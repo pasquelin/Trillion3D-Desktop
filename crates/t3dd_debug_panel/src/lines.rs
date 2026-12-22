@@ -13,9 +13,10 @@ pub(crate) const COLUMNS: u32 = 34;
 pub(crate) const ROWS: u32 = 9;
 /// Fixed (format): the letters of the name of a line, the spaces after it included.
 pub(crate) const NAME_COLUMNS: usize = 11;
-/// Fixed (format): the last line, the same at all times: a window at rest draws no image, not even
-/// to say so, and its last figures are no slowness.
-pub(crate) const REST_NOTE: &str = "NO MOTION: THE LAST FIGURES STAY";
+/// Fixed (format): the last line. A window at rest draws no image, not even to say so: before any
+/// movement, why there is no rate; from then on, what its figures are once it stops.
+const NOTHING_MOVED: &str = "NO IMAGE DRAWN: NOTHING MOVES";
+const REST_NOTE: &str = "STILL WINDOW KEEPS LAST FIGURES";
 
 /// Fixed (math): the nanoseconds of a tenth of a millisecond, and the bytes of a megabyte.
 const TENTH_OF_MS: u64 = 100_000;
@@ -127,7 +128,12 @@ pub(crate) fn lines_of(figures: &Figures) -> Vec<String> {
             format!("{:<NAME_COLUMNS$}{figure}", line.name)
         })
         .collect();
-    lines.push(REST_NOTE.to_owned());
+    let note = if figures.rates.fps.is_some() {
+        REST_NOTE
+    } else {
+        NOTHING_MOVED
+    };
+    lines.push(note.to_owned());
     lines
 }
 
@@ -178,6 +184,7 @@ mod tests {
     fn every_line_fits_and_is_drawn() {
         let largest = Figures {
             rates: Rates {
+                by_display: true,
                 fps: Some(1_000.0),
                 mean_ns: Some(10_000_000_000),
                 worst_ns: Some(10_000_000_000),
@@ -189,10 +196,17 @@ mod tests {
             gpu_bytes: Some(9_999_999_999_999),
             image: Some([16_384, 16_384]),
         };
-        for line in lines_of(&largest) {
+        for line in lines_of(&largest)
+            .into_iter()
+            .chain(lines_of(&Figures::default()))
+        {
             assert!(line.len() <= COLUMNS as usize, "{line}");
             for letter in line.chars().filter(|letter| *letter != ' ') {
-                assert_ne!(crate::font::rows_of(letter), [0; 7], "{letter}");
+                assert_ne!(
+                    crate::font::rows_of(letter),
+                    crate::font::rows_of(' '),
+                    "{letter}"
+                );
             }
         }
     }

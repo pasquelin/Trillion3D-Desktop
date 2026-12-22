@@ -12,7 +12,7 @@
 //! - `module`: the module, and the windows it follows.
 //!
 //! A module a project chooses, kept to its outputs for development. Hidden (`debug_panel.visible`,
-//! or the command `debug_panel.show`), it has no thread, no pass and no texture, and nothing of an
+//! or the command `debug_panel.visibility.set`), it has no thread, no pass and no texture, and nothing of an
 //! image is noted for it.
 
 pub(crate) mod commands;

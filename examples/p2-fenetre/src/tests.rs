@@ -34,7 +34,11 @@ use t3dd_module::{
 use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowBackend, WindowError, WindowModule};
 
-use super::{GPU, HEADLESS_FORMAT, INPUT, MARK, PRESENT, RENDER_GRAPH, TEST_PATTERN_ENTRY, WINDOW};
+#[cfg(feature = "t3dd-development")]
+use super::DEBUG_PANEL;
+use super::{
+    GPU, HEADLESS_FORMAT, INPUT, MARK, MODULES, PRESENT, RENDER_GRAPH, TEST_PATTERN_ENTRY, WINDOW,
+};
 
 /// The bound of a whole run: a machine loaded by other builds may be slow to prepare the modules.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -626,10 +630,10 @@ static WITH_THE_PANEL: [&PresentModule; 8] = [
 static THE_PANEL: [Step; 7] = [
     Step::Passes { count: 2 },
     Step::Measured { windows: 1 },
-    Step::Call("debug_panel.show", r#"{"visible":false}"#),
+    Step::Call("debug_panel.visibility.set", r#"{"visible":false}"#),
     Step::Passes { count: 1 },
     Step::Measured { windows: 0 },
-    Step::Call("debug_panel.show", "{}"),
+    Step::Call("debug_panel.visibility.set", "{}"),
     Step::Passes { count: 2 },
 ];
 

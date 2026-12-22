@@ -23,15 +23,19 @@ A project takes it for its outputs for development only. It is not in a game shi
 - `--` means that the figure is not measured. It never means zero.
 - The times and the images per second are those of the last second (`debug_panel.window_ms`).
 - A window with nothing new to show draws no image. The panel then keeps its last figures, and does
-  not ask for an image: its last line, `NO MOTION: THE LAST FIGURES STAY`, recalls it. Such a rest is not counted as a slow image.
-- A window that was never in movement has no images per second: `FPS --` is right.
+  not ask for an image: its last line, `STILL WINDOW KEEPS LAST FIGURES`, recalls it. Such a rest is not counted as a slow image.
+- A window that was never in movement has no images per second: `FPS --` is right, and the last line
+  says `NO IMAGE DRAWN: NOTHING MOVES`.
+- The times are those the images showed, when the system says them. Otherwise they are those the
+  images were handed to the system, and `debug_panel.status` says `by_display: false`: an image
+  replaced before it showed is then counted.
 
 ## Show or hide it
 
 | Way | Effect |
 |-----|--------|
-| `t3dd debug_panel show --args '{"visible":false}'` | hides it, until the setting changes or the program ends |
-| `t3dd debug_panel show` | hides the panel shown, shows the panel hidden |
+| `t3dd debug_panel visibility set --args '{"visible":false}'` | hides it, until the setting changes or the program ends |
+| `t3dd debug_panel visibility set` | hides the panel shown, shows the panel hidden |
 | `--set debug_panel.visible=false` | starts the program with the panel hidden |
 
 Hidden, the panel costs nothing: it has no thread, no pass and no texture, and it measures nothing.

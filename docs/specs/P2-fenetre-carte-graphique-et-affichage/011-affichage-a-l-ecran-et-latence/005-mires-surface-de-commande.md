@@ -101,7 +101,7 @@ Précision du 2026-12-22 ([004](004-mires-les-familles-de-l-image-le-cadre.md) �
 | Commande | Arguments | Résultat | Effet |
 |----------|-----------|----------|-------|
 | `debug_panel.status` | — | panneau montré ou caché ; par fenêtre, les chiffres du panneau ; un chiffre absent n'est pas mesuré | `observe` |
-| `debug_panel.show` | `visible?` ; absent : l'inverse de l'état présent | panneau montré ou caché, jusqu'au prochain changement du réglage | `control` |
+| `debug_panel.visibility.set` | `visible?` ; absent : l'inverse de l'état présent | panneau montré ou caché, jusqu'au prochain changement du réglage | `control` |
 
 | Réglage | Défaut | Bornes | Raison |
 |---------|--------|--------|--------|

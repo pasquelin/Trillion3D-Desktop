@@ -32,7 +32,7 @@ use crate::settings::DebugPanelSettings;
 pub const MODULE_NAME: ModuleName = ModuleName("debug_panel");
 
 /// Setting default (journal.level.debug_panel): what keeps the panel from being drawn.
-pub const CHANNEL_LEVEL: JournalLevel = JournalLevel::Warn;
+pub const CHANNEL_LEVEL: JournalLevel = JournalLevel::Warning;
 
 /// Fixed (format): the name of the thread that draws the panel.
 const DRAWER_THREAD: &str = "t3dd-debug-panel";
@@ -40,7 +40,7 @@ const DRAWER_THREAD: &str = "t3dd-debug-panel";
 /// Fixed (look): the dots between the panel and the corner of its window.
 const MARGIN_DOTS: u32 = 6;
 
-/// Fixed (format): what the panel is by the command `debug_panel.show`: what its setting says, or
+/// Fixed (format): what the panel is by the command `debug_panel.visibility.set`: what its setting says, or
 /// shown, or hidden.
 const AS_SET: u8 = 0;
 const SHOWN: u8 = 1;

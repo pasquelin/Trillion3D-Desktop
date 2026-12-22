@@ -10,7 +10,7 @@ use t3dd_settings::Settings;
 pub struct DebugPanelSettings {
     /// Whether the panel of measures is drawn over the windows. Hidden, it measures nothing.
     #[setting(default = true, machine = none,
-              origin = "reasoning: a project that takes the module in development wants its measures on the image; the command debug_panel.show hides them",
+              origin = "reasoning: a project that takes the module in development wants its measures on the image; the command debug_panel.visibility.set hides them",
               sources = "project, user, session", writer = author)]
     pub visible: bool,
 

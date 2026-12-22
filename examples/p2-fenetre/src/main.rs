@@ -20,7 +20,7 @@
 //! development. Closing the window stops it.
 //!
 //! In a build for development the panel of measures (`debug_panel`) is over the image; the command
-//! `debug_panel.show` hides it and shows it again (`docs/help/en/tools/debug-panel.md`).
+//! `debug_panel.visibility.set` hides it and shows it again (`docs/help/en/tools/debug-panel.md`).
 //!
 //! Without a window (`--set module.window.initial_state=off`), the conductor runs on the calling
 //! thread, the device opens off screen (`gpu.headless = offscreen`), and the test pattern is drawn

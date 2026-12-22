@@ -157,7 +157,7 @@ moins. Il ne va pas dans `present`, qu'un jeu livré garde. Marque par défaut `
 
 | Ligne | Sens | Source |
 |-------|------|--------|
-| `FPS` | images montrées par seconde, sur `debug_panel.window_ms` ; puis la cadence de l'écran ; `SCREEN` quand les images la suivent (3 % près) : l'écran limite, pas le moteur | heures d'affichage de la surface (`presented_times`) |
+| `FPS` | images montrées par seconde, sur `debug_panel.window_ms` ; puis la cadence de l'écran ; `SCREEN` quand les images la suivent (3 % près) : l'écran limite, pas le moteur | heures d'affichage de la surface (`presented_times`) ; à défaut, heures de remise des images au système |
 | `FRAME` | temps moyen entre deux images montrées | idem |
 | `WORST` | temps le plus long entre deux images montrées | idem |
 | `CPU` | temps moyen d'une image, de son départ à son retour dans la boucle ; ce n'est pas la charge du processeur | `ImageReport` |
@@ -176,17 +176,23 @@ l'affichage, pas celui de la demande. Vérifié le 2026-12-22 :
 - PresentMon sépare « FPS-Display » (images affichées) de « FPS-Presents » (demandes), et `MsBetweenDisplayChange` de
   `MsBetweenPresents` : <https://github.com/GameTechDev/PresentMon/blob/main/IntelPresentMon/metrics.csv>,
   <https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md> ;
-- MangoHud calcule sa moyenne par `1000 / (somme des temps / nombre)`, et ses centiles sur les temps triés :
-  <https://github.com/flightlessmango/MangoHud/blob/master/src/fps_metrics.h>.
+- MangoHud calcule sa moyenne par `1000 / (somme des temps / nombre)`, et ses centiles sur les temps triés (dépôt
+  <https://github.com/flightlessmango/MangoHud>, calcul des cadences).
 
 Le panneau montre la pire image, pas un centile : sur une seconde, un centile de 1 % porte sur une image ou moins à 60 images
 par seconde.
 
+**Les deux sources du temps.** Le panneau compte les heures d'affichage quand le système les dit. Sinon, il compte les heures où
+chaque image est remise au système et acceptée. `debug_panel.status` dit laquelle sert (`by_display`). Le 2026-12-22, sous
+Metal, avec une surface de deux images, aucune heure d'affichage n'arrive : la seconde source sert. Elle ne voit pas une image
+acceptée puis remplacée avant son affichage. Sans elle, le fil du panneau dormait sans fin, tous les chiffres à `--`.
+Essai `images_without_a_display_time_give_a_rate`.
+
 **Le repos.** Une fenêtre sans nouveauté ne dessine pas. Le temps qui la sépare de l'image suivante n'est pas une lenteur. Il sort
 du calcul si deux conditions tiennent : la boucle a refusé une image faute de nouveauté (ou la fenêtre était cachée), et ce temps
 passe `debug_panel.rest_gap_ms`. Sans refus, il compte, même long : c'est un vrai blocage. Au repos, le panneau garde ses derniers
-chiffres et ne demande aucune image, pas même pour le dire. Sa dernière ligne, toujours la même, donne donc la règle :
-`NO MOTION: THE LAST FIGURES STAY`.
+chiffres et ne demande aucune image, pas même pour le dire. Sa dernière ligne donne donc la règle. Avant tout mouvement :
+`NO IMAGE DRAWN: NOTHING MOVES`. Dès qu'il y a une cadence : `STILL WINDOW KEEPS LAST FIGURES`.
 
 **Le coût.** Le fil `t3dd-debug-panel` fait tout hors de l'image : mémoire lue au système, calcul, écriture des lettres, envoi à la
 carte. L'image paie une copie d'une petite texture, sans shader. Au repos, le fil dort sans délai ; l'heure de l'image suivante le
@@ -196,7 +202,7 @@ ni passe, ni texture, ni note.
 **Ce qui reste sans panneau** : la texture d'une vue, donc `gpu.texture.export` d'une vue et les essais scellés. Le panneau est
 posé sur la sortie de la fenêtre seulement.
 
-**Montrer, cacher** : le réglage `debug_panel.visible`, et la commande `debug_panel.show`, qui tient jusqu'au prochain changement du
+**Montrer, cacher** : le réglage `debug_panel.visible`, et la commande `debug_panel.visibility.set`, qui tient jusqu'au prochain changement du
 réglage. `debug_panel.status` rend les mêmes chiffres. Aide : `docs/help/en/tools/debug-panel.md`.
 
 ---

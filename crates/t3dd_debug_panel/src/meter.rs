@@ -25,6 +25,9 @@ pub(crate) struct MeterRules {
 /// The rates of an output; `None`, not measured.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(crate) struct Rates {
+    /// Whether the times are those the images showed, said by the system; else those they were handed
+    /// to it.
+    pub(crate) by_display: bool,
     /// The images shown per second.
     pub(crate) fps: Option<f64>,
     /// The mean time between two images shown.
@@ -45,54 +48,20 @@ struct Work {
     gpu_ns: Option<u64>,
 }
 
-/// The images of one output over the last window.
+/// The images of one source, one instant each: the times between them over the last window.
 #[derive(Debug, Default)]
-pub(crate) struct Meter {
-    /// When the last image showed.
+struct Suite {
+    /// The instant of the last image.
     last: Option<Nanos>,
     /// The times between two images: when each ended, how long it was.
     gaps: VecDeque<(Nanos, u64)>,
-    works: VecDeque<Work>,
-    /// The images that left after a rest and are not shown yet.
+    /// The images that left after a rest and are not met yet.
     rested: Vec<u64>,
 }
 
-/// The mean of `values`, `None` of none.
-fn mean(values: impl Iterator<Item = u64>) -> Option<u64> {
-    let (sum, count) = values.fold((0_u64, 0_u64), |(sum, count), value| {
-        (sum.saturating_add(value), count + 1)
-    });
-    sum.checked_div(count)
-}
-
-impl Meter {
-    /// Takes one note. Whether an image showed.
-    pub(crate) fn take(&mut self, event: ImageEvent, rules: MeterRules) -> bool {
-        match event {
-            ImageEvent::AfterRest { image } => {
-                self.rested.push(image);
-                false
-            }
-            ImageEvent::Worked { at, cpu_ns, gpu_ns } => {
-                self.works.push_back(Work { at, cpu_ns, gpu_ns });
-                while self
-                    .works
-                    .front()
-                    .is_some_and(|work| out_of(work.at, at, rules))
-                {
-                    self.works.pop_front();
-                }
-                false
-            }
-            ImageEvent::Shown { image, at } => {
-                self.shown(image, at, rules);
-                true
-            }
-        }
-    }
-
-    /// Takes the image `image` shown at `at`.
-    fn shown(&mut self, image: u64, at: Nanos, rules: MeterRules) {
+impl Suite {
+    /// Takes the image `image`, whose instant is `at`.
+    fn take(&mut self, image: u64, at: Nanos, rules: MeterRules) {
         // The one that left after the rest may have been replaced by this one before it showed.
         let waiting = self.rested.len();
         self.rested.retain(|rested| *rested > image);
@@ -113,18 +82,89 @@ impl Meter {
         }
     }
 
-    /// Forgets the last image shown: notes were missed, the next time would not be one between two
-    /// images that follow.
-    pub(crate) fn broken(&mut self) {
+    /// Forgets the last image: the next time would not be one between two images that follow.
+    fn broken(&mut self) {
         self.last = None;
         self.rested.clear();
     }
+}
 
-    /// The rates of the window.
+/// The images of one output over the last window: by the instants the system says they showed, and by
+/// those they were handed to it.
+#[derive(Debug, Default)]
+pub(crate) struct Meter {
+    shown: Suite,
+    presented: Suite,
+    works: VecDeque<Work>,
+}
+
+/// The mean of `values`, `None` of none.
+fn mean(values: impl Iterator<Item = u64>) -> Option<u64> {
+    let (sum, count) = values.fold((0_u64, 0_u64), |(sum, count), value| {
+        (sum.saturating_add(value), count + 1)
+    });
+    sum.checked_div(count)
+}
+
+impl Meter {
+    /// Takes one note. Whether an image was presented or showed.
+    pub(crate) fn take(&mut self, event: ImageEvent, rules: MeterRules) -> bool {
+        match event {
+            ImageEvent::AfterRest { image } => {
+                self.shown.rested.push(image);
+                self.presented.rested.push(image);
+                false
+            }
+            ImageEvent::Worked { at, cpu_ns, gpu_ns } => {
+                self.works.push_back(Work { at, cpu_ns, gpu_ns });
+                while self
+                    .works
+                    .front()
+                    .is_some_and(|work| out_of(work.at, at, rules))
+                {
+                    self.works.pop_front();
+                }
+                false
+            }
+            ImageEvent::Presented { image, at } => {
+                self.presented.take(image, at, rules);
+                // The system tells no instant any more: what it told is of another movement.
+                if self
+                    .shown
+                    .last
+                    .is_some_and(|shown| out_of(shown, at, rules))
+                {
+                    self.shown.last = None;
+                    self.shown.gaps.clear();
+                }
+                true
+            }
+            ImageEvent::Shown { image, at } => {
+                self.shown.take(image, at, rules);
+                true
+            }
+        }
+    }
+
+    /// Notes were missed: the times across the hole are of no image.
+    pub(crate) fn broken(&mut self) {
+        self.shown.broken();
+        self.presented.broken();
+    }
+
+    /// The rates of the window: by the instants the images showed when the system tells them, by
+    /// those they were handed to it otherwise.
     pub(crate) fn rates(&self) -> Rates {
-        let gaps = || self.gaps.iter().map(|(_, gap)| *gap);
+        let by_display = !self.shown.gaps.is_empty();
+        let suite = if by_display {
+            &self.shown
+        } else {
+            &self.presented
+        };
+        let gaps = || suite.gaps.iter().map(|(_, gap)| *gap);
         let mean_ns = mean(gaps());
         Rates {
+            by_display,
             fps: mean_ns
                 .filter(|mean| *mean > 0)
                 .map(|mean| t3dd_base::seconds_from_nanoseconds(mean).recip()),
@@ -263,6 +303,39 @@ mod tests {
         assert_eq!(meter.rates().gpu_ns, None);
         meter.take(worked(3, 3_000, Some(500)), RULES);
         assert_eq!(meter.rates().gpu_ns, Some(500), "of those that say it");
+    }
+
+    /// A system that never says when an image showed: the images handed to it give the rate. Fault seen
+    /// failing: the images handed over left out (every figure absent, the window in movement).
+    #[test]
+    fn images_without_a_display_time_give_a_rate() {
+        let mut meter = Meter::default();
+        for image in 0..=10_u64 {
+            let at = Nanos(image * 20 * MS);
+            assert!(meter.take(ImageEvent::Presented { image, at }, RULES));
+        }
+        let rates = meter.rates();
+        assert!(!rates.by_display);
+        assert_eq!(rates.mean_ns, Some(20 * MS));
+        assert!((rates.fps.unwrap_or_default() - 50.0).abs() < 0.01);
+    }
+
+    /// The instants of display, told, are the ones counted; once they stop coming, those of the images
+    /// handed over are. Fault seen failing: the figures of the display kept for ever.
+    #[test]
+    fn the_times_of_display_go_first_while_they_come() {
+        let mut meter = meter(&[0, 10, 20]);
+        let hand = |meter: &mut Meter, image: u64, at: u64| {
+            let at = Nanos(at * MS);
+            meter.take(ImageEvent::Presented { image, at }, RULES);
+        };
+        hand(&mut meter, 3, 0);
+        hand(&mut meter, 4, 30);
+        assert_eq!(meter.rates().mean_ns, Some(10 * MS));
+        for image in 0..=40_u64 {
+            hand(&mut meter, 5 + image, 1_100 + image * 30);
+        }
+        assert_eq!(meter.rates().mean_ns, Some(30 * MS));
     }
 
     /// Notes missed cut the suite of the images. Fault seen failing: the hole counted as one image.

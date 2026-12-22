@@ -24,7 +24,7 @@
 //! comes. Closing the window stops it too.
 //!
 //! In a build for development the panel of measures (`debug_panel`) is over the image; the command
-//! `debug_panel.show` hides it and shows it again (`docs/help/en/tools/debug-panel.md`).
+//! `debug_panel.visibility.set` hides it and shows it again (`docs/help/en/tools/debug-panel.md`).
 //!
 //! The packages of shaders of `render` and of `screen_pass` are read from the folder
 //! `shader.package.dir` names, in the settings of the project alone. They are sealed by the key of

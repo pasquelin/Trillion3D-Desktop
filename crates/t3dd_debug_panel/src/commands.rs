@@ -21,6 +21,9 @@ mod set {
         pub window: String,
         /// The images shown per second, over `debug_panel.window_ms`.
         pub fps: Option<f64>,
+        /// Whether `fps`, `mean_ns` and `worst_ns` count the instants the images showed, said by the
+        /// system; else those the images were handed to it.
+        pub by_display: bool,
         /// The images per second its screen shows at most.
         pub screen_hz: Option<f64>,
         /// Whether the images come at the cadence of the screen: more cannot be shown.
@@ -51,6 +54,7 @@ mod set {
             Self {
                 window: reading.window.raw().to_string(),
                 fps: rates.fps,
+                by_display: rates.by_display,
                 screen_hz: figures.screen_hz,
                 at_screen_rate: figures.at_screen_rate(),
                 mean_ns: rates.mean_ns,
@@ -90,18 +94,18 @@ mod set {
         })
     }
 
-    /// The arguments of `debug_panel.show`.
+    /// The arguments of `debug_panel.visibility.set`.
     #[t3dd_command::command_args]
-    #[reflect(name = "debug_panel.show_args", default)]
+    #[reflect(name = "debug_panel.visibility_set_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct ShowArgs {
         /// Whether the panel is shown; absent, the other of what it is now.
         pub visible: Option<bool>,
     }
 
-    /// What `debug_panel.show` answers.
+    /// What `debug_panel.visibility.set` answers.
     #[t3dd_command::command_result]
-    #[reflect(name = "debug_panel.show_result", default)]
+    #[reflect(name = "debug_panel.visibility_set_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct ShowResult {
         /// Whether the panel is shown from now on.
@@ -113,12 +117,12 @@ mod set {
     /// Without `visible`, the panel shown is hidden and the panel hidden is shown. The setting
     /// `debug_panel.visible` is not written: changed later, it decides again.
     #[command(
-        name = "debug_panel.show",
+        name = "debug_panel.visibility.set",
         effect = control,
         scope = global,
         example(args = "{\"visible\":false}"),
     )]
-    fn debug_panel_show(
+    fn debug_panel_visibility_set(
         args: &ShowArgs,
         result: &mut ShowResult,
         ctx: &mut ControlCtx<'_>,
@@ -137,9 +141,12 @@ mod set {
         })
     }
 
-    /// What `debug_panel.show` would do.
+    /// What `debug_panel.visibility.set` would do.
     #[plan]
-    fn debug_panel_show_plan(args: &ShowArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    fn debug_panel_visibility_set_plan(
+        args: &ShowArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
         ctx.with_module_state::<DebugPanelState, _>(|state| {
             let visible = args.visible.unwrap_or(!state.shared.visible());
             let shown = if visible { "shown" } else { "hidden" };
