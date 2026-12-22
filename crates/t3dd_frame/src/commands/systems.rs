@@ -195,6 +195,18 @@ impl StepSystems {
         before
     }
 
+    /// Whether the graph of steps installed in `world` holds systems that came in since the last
+    /// look (`AwakeSystems::came_in`): after a lot of service that installed the graph, or switched
+    /// on a module that has a system in it.
+    pub(crate) fn came_in(world: &World) -> bool {
+        world.resource::<Self>().is_ok_and(|table| {
+            table
+                .graphs
+                .iter()
+                .any(|of| of.graph == STEP_GRAPH && of.installed.is_some() && of.awake.came_in())
+        })
+    }
+
     /// The scheduler refused the graph of steps bound last to `world`, and the graph before
     /// stays: its systems are again the only ones.
     pub(crate) fn refused(world: &mut World) {
