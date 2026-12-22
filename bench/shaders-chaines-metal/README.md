@@ -48,7 +48,7 @@ et les shaders passent par tours, dans un ordre tiré à chaque tour.
 ## Règle, écrite avant la mesure
 
 1. Une chaîne est admise si elle compile tous les shaders, texture comprise.
-2. Ses valeurs sont celles de la première chaîne, à l'écart réglé près.
+2. Ses valeurs sont celles de la première chaîne qui compile le shader, à l'écart réglé près.
 3. Pour chaque shader, la part d'une chaîne est sa médiane divisée par la plus basse médiane.
    La part vaut 1 quand la règle du bruit (DEC-103) ne sépare pas les deux.
 4. La chaîne choisie a le plus petit produit de ses parts.

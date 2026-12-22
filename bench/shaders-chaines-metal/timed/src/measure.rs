@@ -45,8 +45,9 @@ fn way(card: &Card, place: &Place, route: MetalRoute) -> Result<Way, String> {
     let mut refused = Map::new();
     let mut pipelines = Vec::new();
     for case in fields::TIMED_CASES {
-        pipelines.push(match built(place, case, route)? {
-            Ok(package) => Some(card.pipeline(&package, case)?),
+        let made = built(place, case, route)?.and_then(|package| card.pipeline(&package, case));
+        pipelines.push(match made {
+            Ok(pipeline) => Some(pipeline),
             Err(why) => {
                 refused.insert(case.to_owned(), json!(why));
                 None
@@ -136,16 +137,20 @@ pub fn run(reader: &ParamsReader<'_>) -> Result<Value, String> {
         }
     }
 
+    // The values of a case are compared with those of the first way that computes it.
+    let compared = |case: usize| ways.iter().find(|way| way.pipelines[case].is_some());
     let mut written = Vec::new();
     for way in &ways {
         let mut times = Map::new();
         let mut gaps = Map::new();
         for (case, name) in fields::TIMED_CASES.into_iter().enumerate() {
-            if way.pipelines[case].is_some() {
+            if way.pipelines[case].is_some()
+                && let Some(first) = compared(case)
+            {
                 times.insert(name.to_owned(), json!(way.times[case]));
                 gaps.insert(
                     name.to_owned(),
-                    json!(largest_gap(&ways[0].values[case], &way.values[case])),
+                    json!(largest_gap(&first.values[case], &way.values[case])),
                 );
             }
         }
