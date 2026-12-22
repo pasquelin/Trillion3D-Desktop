@@ -1557,7 +1557,7 @@ mod tests {
     use t3dd_base::test_support::{
         Lift, TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, held_until, until_within,
     };
-    use t3dd_base::{HostKind, NanoDuration, TrackId};
+    use t3dd_base::{HostKind, NanoDuration, Nanos, TrackId};
     use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
     use t3dd_frame::conductor::{
