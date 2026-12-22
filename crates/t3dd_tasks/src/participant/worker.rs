@@ -842,6 +842,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             );
             drop(arena);
             drop(stage);
+            if family == Family::Service && !start.waited {
+                super::scheduler::SchedulerControl::of(shared).replace_last_of_service();
+            }
             std::panic::resume_unwind(payload);
         }
     }
@@ -2626,6 +2629,35 @@ pub(super) mod tests {
         assert_eq!(usize::try_from(at).ok(), Some(place));
         let (_, origin) = crate::diagnostics::panic_kind_parts(kind);
         assert_eq!(origin, 0, "the origin: the application");
+        Ok(())
+    }
+
+    /// Under `task.panic.on_system = stop`, the one worker of service panics twice in a row: each
+    /// time it leaves, and a new one plays the work of the service that waits, which the stop of
+    /// a host may await. Fault posed: nobody takes its place → the work is never played.
+    #[test]
+    fn the_last_worker_of_service_lost_to_a_panic_is_replaced() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.graph.panic_on_system = crate::graph::PanicPolicy::Stop;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let service = |run: Box<dyn FnOnce(&TaskContext<'_>) + Send>| {
+            scheduler.spawn_boxed(Band::Service, crate::fixed::TaskTraits::default(), run)
+        };
+        for panics in 1..=2 {
+            service(Box::new(|_| {
+                panic!("a task of the service panics under stop")
+            }))?;
+            let played = std::sync::Arc::new(AtomicBool::new(false));
+            let mark = std::sync::Arc::clone(&played);
+            service(Box::new(move |_| mark.store(true, Ordering::Release)))?;
+            assert!(
+                until(|| played.load(Ordering::Acquire)),
+                "the work of the service waits for a worker after the panic {panics}"
+            );
+            assert_eq!(scheduler.status().worker_panics_application, panics);
+        }
+        assert_eq!(scheduler.shared.workers_of(Family::Service), 1);
         Ok(())
     }
 

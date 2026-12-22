@@ -265,6 +265,14 @@ Elle ne reprend que la panique d'un appel au code de l'application qu'un garde a
 la crate, ou d'un site non couvert, n'est pas reprise (le worker rend sa place et finit), et
 `task.panic.on_system = stop` ne reprend rien ; `worker_panics` et `task.worker_panicked` les montrent
 (amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](001-ordonnanceur-sommaire-et-validation.md) points 21 et 22).
+**Le dernier worker de service perdu est remplacé** (issue #125). Une panique non reprise peut faire partir le
+dernier worker de service ; le travail de service en attente n'aurait alors plus de fil, et l'arrêt attendrait en
+vain le fichier du joueur. Le fil qui part rend sa place, puis fait naître un worker de service neuf dans une place
+libre. Il ne le fait que si aucun autre worker de service ne reste, si `task.service_workers` n'est pas 0, et si
+l'ordonnanceur ne s'arrête pas. La panique n'est pas reprise pour autant : elle est comptée, dite, et arrête le
+moteur sous `stop`. Le remplacement est écrit au journal ; un fil refusé y est écrit en erreur. Aucun coût sans
+panique. Essais : `the_last_worker_of_service_lost_to_a_panic_is_replaced` (`t3dd_tasks`),
+`a_panic_during_the_stop_of_a_host_without_a_track_fails_the_exit` (`t3dd_engine`, avec `task.service_workers=1`).
 Essais : ceux du amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](001-ordonnanceur-sommaire-et-validation.md) point 13 (lot `tasks-fin-sans-blocage`).
 
 **Ce que ce design tranche pour le banc `prep-panne-systeme`** (fiche `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/P1-bancs-preparatoires/

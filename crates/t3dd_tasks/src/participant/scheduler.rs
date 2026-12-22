@@ -230,7 +230,25 @@ fn counts_of(shared: &Shared) -> WorkerCounts {
     }
 }
 
+/// The refusal of a worker of the two families for want of a free place.
+fn no_place_for_a_worker() -> TaskError {
+    TaskError::TooManyThreads {
+        places: t3dd_base::joined_text!(
+            "the workers (`",
+            crate::TaskSettings::MAX_PARTICIPANTS_NAME,
+            "`)"
+        ),
+    }
+}
+
 impl SchedulerControl {
+    /// The control of the scheduler of `shared`.
+    pub(crate) fn of(shared: &Arc<Shared>) -> Self {
+        Self {
+            shared: Arc::clone(shared),
+        }
+    }
+
     /// The topology the scheduler runs on now: a copy taken under its lock, off the frame. What
     /// an application of settings that fails part way reads to know whether the scheduler took
     /// the topology it was given.
@@ -298,10 +316,6 @@ impl SchedulerControl {
     fn grow(&self, family: Family, count: u32, resolved: &Resolved) -> Result<(), TaskError> {
         let shared = &self.shared;
         let plan = &resolved.plan;
-        let domains = match family {
-            Family::Frame => &plan.frame_domains,
-            Family::Service => &plan.service_domains,
-        };
         let occupant = Occupant::of_family(family);
         let mut started = self.keep_leaving(occupant, count);
         if started == count {
@@ -335,27 +349,7 @@ impl SchedulerControl {
             if shared.stopping.load(Ordering::Acquire) {
                 return Err(TaskError::Stopping);
             }
-            let domain = domains.get(rank).copied().unwrap_or(0);
-            let placed_on = worker_placement(
-                &shared.topology.locked(),
-                plan,
-                resolved.placement,
-                family == Family::Frame,
-                rank,
-            );
-            slot.state
-                .rank
-                .store(t3dd_base::saturated_u32(rank), Ordering::Relaxed);
-            for mask in shared.domain_masks.iter() {
-                mask.remove(place, Ordering::Relaxed);
-            }
-            if let Some(mask) = shared.domain_masks.get(usize::from(domain)) {
-                mask.insert(place, Ordering::Relaxed);
-            }
-            slot.state
-                .domain
-                .store(u32::from(domain), Ordering::Relaxed);
-            spawn_worker(shared, place, family, placed_on, false)?;
+            self.start_at(place, family, rank, plan, resolved.placement)?;
             started += 1;
             // The first worker of service, the keeper of time among its family, comes with the
             // timekeeper that wakes it at its deadline (amendment 38): once.
@@ -367,15 +361,95 @@ impl SchedulerControl {
             }
         }
         if started < count {
-            return Err(TaskError::TooManyThreads {
-                places: t3dd_base::joined_text!(
-                    "the workers (`",
-                    crate::TaskSettings::MAX_PARTICIPANTS_NAME,
-                    "`)"
-                ),
-            });
+            return Err(no_place_for_a_worker());
         }
         Ok(())
+    }
+
+    /// Starts a worker of `family` in the free place `place`, of rank `rank` in its family, with
+    /// the domain `plan` gives it and the units `placement` gives it.
+    fn start_at(
+        &self,
+        place: usize,
+        family: Family,
+        rank: usize,
+        plan: &WorkerPlan,
+        placement: Placement,
+    ) -> Result<(), TaskError> {
+        let shared = &self.shared;
+        let slot = &shared.slots[place];
+        let domains = match family {
+            Family::Frame => &plan.frame_domains,
+            Family::Service => &plan.service_domains,
+        };
+        let domain = domains.get(rank).copied().unwrap_or(0);
+        let placed_on = worker_placement(
+            &shared.topology.locked(),
+            plan,
+            placement,
+            family == Family::Frame,
+            rank,
+        );
+        slot.state
+            .rank
+            .store(t3dd_base::saturated_u32(rank), Ordering::Relaxed);
+        for mask in shared.domain_masks.iter() {
+            mask.remove(place, Ordering::Relaxed);
+        }
+        if let Some(mask) = shared.domain_masks.get(usize::from(domain)) {
+            mask.insert(place, Ordering::Relaxed);
+        }
+        slot.state
+            .domain
+            .store(u32::from(domain), Ordering::Relaxed);
+        spawn_worker(shared, place, family, placed_on, false)
+    }
+
+    /// Starts a new worker of service when the last one just left on a panic not taken up: work
+    /// of the service that a stop in order waits for (a file of the player being written) would
+    /// otherwise be played by nobody. Called by the thread that leaves, its place given back.
+    /// Nothing when another worker of service stays, when none is asked, or once the scheduler
+    /// stops. A thread refused is said in the journal: the service then has no worker.
+    pub(crate) fn replace_last_of_service(&self) {
+        let shared = &self.shared;
+        // As an application does, one at a time: the count read and the worker made belong
+        // together. An application that ran first made the missing worker itself.
+        let _applying = shared.applying.locked();
+        if shared.stopping.load(Ordering::Acquire)
+            || shared.family_size(Family::Service) == 0
+            || shared.workers_of(Family::Service) > 0
+        {
+            return;
+        }
+        // No worker of service stays: the lowest free rank is the first.
+        let plan = shared.plan.locked().clone();
+        let free = (0..shared.family_places).find(|place| {
+            let slot = &shared.slots[*place];
+            slot.occupant() == Occupant::Free && slot.queues_empty()
+        });
+        let started = match free {
+            Some(place) => self.start_at(
+                place,
+                Family::Service,
+                0,
+                &plan,
+                shared.tunables.placement(),
+            ),
+            None => Err(no_place_for_a_worker()),
+        };
+        match started {
+            Ok(()) => t3dd_journal::journal!(
+                info,
+                crate::CHANNEL,
+                "the last worker of service left on a panic: a new one takes up the work of the service that waits"
+            ),
+            Err(refused) => t3dd_journal::journal!(
+                error,
+                crate::CHANNEL,
+                "the last worker of service left on a panic and no new one could start, the work of the service waits: {}",
+                refused.to_string()
+            ),
+        }
     }
 
     /// Keeps up to `count` workers occupied by `occupant` asked to leave and not gone yet: no
@@ -1895,9 +1969,7 @@ impl Scheduler {
     /// A handle that applies new settings or a new topology to this scheduler from a job of
     /// the background, never from the cycle of the conductor: a clone of its shared state.
     pub fn control(&self) -> SchedulerControl {
-        SchedulerControl {
-            shared: Arc::clone(&self.shared),
-        }
+        SchedulerControl::of(&self.shared)
     }
 
     /// The period of the image aimed at (from the conductor, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.5): the budgets of
