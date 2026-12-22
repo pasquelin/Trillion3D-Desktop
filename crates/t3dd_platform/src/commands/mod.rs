@@ -51,7 +51,8 @@ mod set {
     };
     use crate::client::WindowSpec;
     use crate::codes::{
-        BUSY, FOCUS_REFUSED, LOOP_FAILED, NO_DISPLAY, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY,
+        BUSY, FOCUS_REFUSED, HEADER_CONFLICT, HEADER_NEEDS_SYSTEM_UI, HEADER_UNAVAILABLE,
+        LOOP_FAILED, NO_DISPLAY, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY,
     };
     use crate::settings::{TITLE_MAX_BYTES_MOST, WINDOW_MAX_MOST};
 
@@ -150,6 +151,10 @@ mod set {
         pub display: Option<u64>,
         /// Whether the system draws its frame; `window.decorations_default` when absent.
         pub decorations: Option<bool>,
+        /// Who draws its header: `system` when absent, or `own` for the interface, the buttons
+        /// staying the system's (the module `system_ui`; macOS only today).
+        #[reflect(pattern = "^(system|own)$")]
+        pub header: Option<String>,
         /// Whether the method of input is open; `window.ime_default` when absent.
         pub ime: Option<bool>,
     }
@@ -164,6 +169,7 @@ mod set {
                 self.size_px.as_deref(),
                 mode,
                 self.decorations,
+                self.header.as_deref(),
                 self.ime,
             )
         }
@@ -178,7 +184,16 @@ mod set {
         name = "window.create",
         effect = control,
         scope = global,
-        errors(TABLE_FULL, NO_DISPLAY, UNKNOWN_DISPLAY, BUSY, LOOP_FAILED),
+        errors(
+            TABLE_FULL,
+            NO_DISPLAY,
+            UNKNOWN_DISPLAY,
+            BUSY,
+            LOOP_FAILED,
+            HEADER_CONFLICT,
+            HEADER_NEEDS_SYSTEM_UI,
+            HEADER_UNAVAILABLE
+        ),
         example(args = "{\"title\":\"main\"}"),
     )]
     fn window_create(
@@ -216,7 +231,14 @@ mod set {
         name = "window.set",
         effect = control,
         scope = global,
-        errors(STALE_HANDLE, UNKNOWN_DISPLAY, FOCUS_REFUSED, BUSY, LOOP_FAILED),
+        errors(
+            STALE_HANDLE,
+            UNKNOWN_DISPLAY,
+            FOCUS_REFUSED,
+            BUSY,
+            LOOP_FAILED,
+            HEADER_CONFLICT
+        ),
         example(args = "{\"id\":\"0v1\",\"visible\":false}"),
     )]
     fn window_set(

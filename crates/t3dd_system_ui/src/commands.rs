@@ -1,0 +1,396 @@
+//! The commands of the domain `system_ui` and its event.
+
+pub(crate) use set::{BUTTONS_CHANGED, EXIT_GIVEN_UP, SET};
+
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
+mod set {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+    };
+    use t3dd_math::Rect;
+    use t3dd_platform::{SystemButtonsRow, WindowId};
+
+    use crate::codes::{HEADER_NOT_OWN, ROW_INVALID, UNAVAILABLE};
+    use crate::module::SystemUiState;
+    use crate::state::{ExitAsked, SystemUi};
+
+    /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window.
+    const WINDOW_MAX_BYTES: u32 = t3dd_base::exact_u32_of_usize(t3dd_base::RAW_HANDLE_TEXT_BYTES);
+
+    /// An exit from the full screen a command asked, not finished yet.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.exit_asked", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ExitEntry {
+        /// The window, as `window.list` writes it.
+        #[reflect(trusted)]
+        pub window: String,
+        /// The times it was sent to the system; 0 while it waits for the end of the entry.
+        pub sends: u64,
+        /// The instant it is looked at again, in nanoseconds of the clock of the engine; absent
+        /// while it waits for the end of the entry.
+        pub due_at_ns: Option<u64>,
+    }
+
+    /// What `system_ui.status` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.status_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct Status {
+        /// Whether this system is served: a window may be created with `header: own`.
+        pub available: bool,
+        /// Why it is not; absent when it is.
+        #[reflect(trusted)]
+        pub reason: Option<String>,
+        /// The rows the system refused, or moved the buttons off.
+        pub buttons_unplaced: u64,
+        /// The full screens in which the header could not be held.
+        pub full_screen_unheld: u64,
+        /// The full screens in which the title bar of the system stayed after every call the
+        /// pointer may make.
+        pub full_screen_bar_not_hidden: u64,
+        /// The windows of the title bar of the system taken off the screen after a full screen.
+        pub full_screen_bar_windows_put_away: u64,
+        /// The full screens after which the content of that title bar was in a window neither ours
+        /// nor its own.
+        pub full_screen_bar_in_another_window: u64,
+        /// The looks at a window while it leaves the full screen; an exit that never ends makes it
+        /// grow.
+        pub full_screen_exit_mask_reads: u64,
+        /// The exits asked during an entry, kept until it ended.
+        pub full_screen_exit_requests_kept: u64,
+        /// The exits the system took no notice of, sent again.
+        pub full_screen_exits_ignored: u64,
+        /// The exits from the full screen the system never took.
+        pub full_screen_exits_given_up: u64,
+        /// The exits from the full screen asked and not finished.
+        pub full_screen_exits_asked: Vec<ExitEntry>,
+    }
+
+    /// What the status says of an exit asked.
+    fn exit_entry((window, exit): &(WindowId, ExitAsked)) -> ExitEntry {
+        ExitEntry {
+            window: window.to_string(),
+            sends: exit.sends,
+            due_at_ns: exit.due.map(|due| due.0),
+        }
+    }
+
+    /// The headers drawn by the interface: served on this system or not, and what did not go.
+    #[command(name = "system_ui.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
+    fn system_ui_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Status, CommandError> {
+        ctx.with_module_state::<SystemUiState, _>(|state| {
+            let counts = &state.ui.shared.counts;
+            let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+            let available = state.ui.available();
+            Status {
+                available,
+                reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
+                buttons_unplaced: count(&counts.unplaced),
+                full_screen_unheld: count(&counts.unheld),
+                full_screen_bar_not_hidden: count(&counts.bar_not_hidden),
+                full_screen_bar_windows_put_away: count(&counts.bar_windows_put_away),
+                full_screen_bar_in_another_window: count(&counts.bar_in_another_window),
+                full_screen_exit_mask_reads: count(&counts.exit_mask_reads),
+                full_screen_exit_requests_kept: count(&counts.exit_requests_kept),
+                full_screen_exits_ignored: count(&counts.exits_ignored),
+                full_screen_exits_given_up: count(&counts.exits_given_up),
+                full_screen_exits_asked: state.ui.shared.exits().iter().map(exit_entry).collect(),
+            }
+        })
+    }
+
+    /// The arguments of the commands that name one window.
+    #[t3dd_command::command_args]
+    #[reflect(name = "system_ui.window_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct WindowArgs {
+        /// The window, as `window.list` writes it.
+        #[reflect(length(1..=WINDOW_MAX_BYTES))]
+        pub window: String,
+    }
+
+    /// The row the buttons are centred in, in points from the window's top-left corner.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.buttons_row", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct Row {
+        /// Its top.
+        pub top_pt: f64,
+        /// Its height.
+        pub height_pt: f64,
+        /// The margin of the first button from the side the title starts at: the right one in a
+        /// language written from right to left.
+        pub left_pt: f64,
+    }
+
+    impl Row {
+        fn of(row: SystemButtonsRow) -> Self {
+            Self {
+                top_pt: row.top_pt,
+                height_pt: row.height_pt,
+                left_pt: row.left_pt,
+            }
+        }
+    }
+
+    /// The numbers of `rect`: left, top, width, height.
+    fn numbers(rect: Rect) -> Vec<f64> {
+        rect.parts().to_vec()
+    }
+
+    /// The window `text` names: a text that does not read as one is a bad argument.
+    fn window_of(text: &str) -> Result<WindowId, CommandError> {
+        WindowId::parse(text).map_err(|_| {
+            CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!("the argument window is not what the command takes"),
+            )
+        })
+    }
+
+    /// What `system_ui.buttons.get` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.buttons_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct Buttons {
+        /// Where they are: `placed` on the row, `full_screen` on the row in full screen, `system`
+        /// where the system puts them, `none`, or `unplaced` when the system refused the row.
+        #[reflect(trusted)]
+        pub placement: String,
+        /// The rectangle of the three on the row, in points: left, top, width, height.
+        pub rect_pt: Option<Vec<f64>>,
+        /// The same in pixels.
+        pub rect_px: Option<Vec<f64>>,
+        /// The row asked; absent when the buttons are left to the system.
+        pub row: Option<Row>,
+        /// The rows the system refused in this window.
+        pub unplaced: u32,
+        /// The title bar of the system in full screen: `hidden`, `not_found` or `in_window`.
+        #[reflect(trusted)]
+        pub bar: Option<String>,
+        /// Whether close and zoom show their signs, in full screen.
+        pub signs_shown: bool,
+    }
+
+    /// The three buttons of the system in a window: where they are, and the row asked.
+    #[command(
+        name = "system_ui.buttons.get",
+        effect = observe,
+        scope = global,
+        idempotent,
+        example(args = "{\"window\":\"0v1\"}"),
+    )]
+    fn system_ui_buttons_get(
+        args: &WindowArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Buttons, CommandError> {
+        let window = window_of(&args.window)?;
+        ctx.with_module_state::<SystemUiState, _>(|state| {
+            state.ui.known(window).map_err(CommandError)?;
+            let said = state.ui.buttons(window);
+            Ok(Buttons {
+                placement: said.place.name().to_owned(),
+                rect_pt: said.rect_pt.map(numbers),
+                rect_px: said.rect_px().map(numbers),
+                row: state.ui.shared.row(window).map(Row::of),
+                unplaced: said.unplaced,
+                bar: said.bar.map(|bar| bar.name().to_owned()),
+                signs_shown: state.ui.shared.signs(window),
+            })
+        })?
+    }
+
+    /// The arguments of `system_ui.buttons.set`: a window, and a row or none of its three numbers.
+    #[t3dd_command::command_args]
+    #[reflect(name = "system_ui.buttons_set_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct SetArgs {
+        /// The window, as `window.list` writes it; its header is `own`.
+        #[reflect(length(1..=WINDOW_MAX_BYTES))]
+        pub window: String,
+        /// The top of the row, in points from the top of the window.
+        pub top_pt: Option<f64>,
+        /// The height of the row, in points: the buttons are centred in it.
+        pub height_pt: Option<f64>,
+        /// The margin of the first button from the side the title starts at, in points.
+        pub left_pt: Option<f64>,
+    }
+
+    impl SetArgs {
+        /// The window and the row asked, checked against `ui`.
+        fn checked(
+            &self,
+            ui: &SystemUi,
+        ) -> Result<(WindowId, Option<SystemButtonsRow>), CommandError> {
+            let window = window_of(&self.window)?;
+            let row = match (self.top_pt, self.height_pt, self.left_pt) {
+                (Some(top_pt), Some(height_pt), Some(left_pt)) => Some(SystemButtonsRow {
+                    top_pt,
+                    height_pt,
+                    left_pt,
+                }),
+                (None, None, None) => None,
+                _ => {
+                    return Err(CommandError::new(
+                        ROW_INVALID,
+                        t3dd_base::message!("a part of the row of the buttons is missing";
+                            hint = "give top_pt, height_pt and left_pt, or none of them"),
+                    ));
+                }
+            };
+            ui.checked_row(window, row).map_err(CommandError)?;
+            Ok((window, row))
+        }
+    }
+
+    /// What `system_ui.buttons.set` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.buttons_set_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct SetResult {
+        /// The row asked before the call, which the same command gives back; absent when the
+        /// buttons were left to the system.
+        pub before: Option<Row>,
+    }
+
+    /// Place the three buttons of the system in a row of the header, or leave them to the system.
+    ///
+    /// Without a row, they go back where the system puts them. Applied by the main thread at its
+    /// next turn; `system_ui.buttons.get` says what the system did. The answer gives the row
+    /// before.
+    #[command(
+        name = "system_ui.buttons.set",
+        effect = control,
+        scope = global,
+        errors(UNAVAILABLE, ROW_INVALID, HEADER_NOT_OWN),
+        example(args = "{\"window\":\"0v1\",\"top_pt\":8,\"height_pt\":28,\"left_pt\":14}"),
+    )]
+    fn system_ui_buttons_set(
+        args: &SetArgs,
+        result: &mut SetResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        result.before = ctx
+            .with_module_state::<SystemUiState, _>(|state| {
+                let (window, row) = args.checked(&state.ui)?;
+                state.ui.set_row(window, row).map_err(CommandError)
+            })??
+            .map(Row::of);
+        Ok(Applied::Done)
+    }
+
+    /// What `system_ui.buttons.set` would ask: the row checked, nothing asked.
+    #[plan]
+    fn system_ui_buttons_set_plan(
+        args: &SetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let (_, row) =
+            ctx.with_module_state::<SystemUiState, _>(|state| args.checked(&state.ui))??;
+        let summary = if row.is_some() {
+            "the buttons of the system would be centred in the row"
+        } else {
+            "the buttons would go back where the system puts them"
+        };
+        Ok(Plan {
+            summary: summary.to_owned(),
+            ..Plan::default()
+        })
+    }
+
+    /// One zone of a header, as `system_ui.header.get` says it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.header_zone", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct Zone {
+        /// `content` or `drag`.
+        #[reflect(trusted)]
+        pub part: String,
+        /// Its rectangle in pixels: left, top, width, height.
+        pub rect_px: Vec<f64>,
+    }
+
+    /// What `system_ui.header.get` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.header_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct Header {
+        /// The zones in place; where two cover each other, the last one wins.
+        pub zones: Vec<Zone>,
+        /// The most zones a map of this header holds.
+        pub zones_max: u32,
+        /// The maps put in place.
+        pub publishes: u64,
+        /// The maps deferred to the next image.
+        pub publish_deferred: u64,
+        /// The rectangle of the three buttons, in pixels, that the header keeps free.
+        pub rect_px: Option<Vec<f64>>,
+        /// The band to keep free above the header in full screen, in points.
+        pub top_band_pt: f64,
+        /// Who leaves it: `system`, `reserved` by us, `unknown` or `none`.
+        #[reflect(trusted)]
+        pub top_band_source: String,
+        /// What the interface paints it with: `black` or `header`.
+        #[reflect(trusted)]
+        pub top_band_fill: String,
+    }
+
+    /// The header of a window: its zones, the place of the buttons, the band above it.
+    ///
+    /// The zones are written by who draws the header alone, never by a command.
+    #[command(
+        name = "system_ui.header.get",
+        effect = observe,
+        scope = global,
+        idempotent,
+        example(args = "{\"window\":\"0v1\"}"),
+    )]
+    fn system_ui_header_get(
+        args: &WindowArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Header, CommandError> {
+        let window = window_of(&args.window)?;
+        ctx.with_module_state::<SystemUiState, _>(|state| {
+            state.ui.known(window).map_err(CommandError)?;
+            let said = state.ui.buttons(window);
+            let mut header = Header {
+                rect_px: said.rect_px().map(numbers),
+                top_band_pt: said.top_band.map_or(0.0, |band| band.pt),
+                top_band_source: said.top_band_source().to_owned(),
+                top_band_fill: state.ui.band_fill().name().to_owned(),
+                ..Header::default()
+            };
+            if let Some(parts) = state.ui.shared.parts(window) {
+                header.zones = parts
+                    .zones()
+                    .into_iter()
+                    .map(|zone| Zone {
+                        part: zone.part.name().to_owned(),
+                        rect_px: numbers(zone.rect_px),
+                    })
+                    .collect();
+                header.zones_max = t3dd_base::saturated_u32(parts.zones_max());
+                header.publishes = parts.publishes();
+                header.publish_deferred = parts.deferred();
+            }
+            Ok(header)
+        })?
+    }
+
+    /// The buttons of the system of a window moved, or the band above its header changed.
+    ///
+    /// Its words: the slot and the generation of the window; `system_ui.buttons.get` says the rest.
+    /// The signs shown under the pointer make no event.
+    #[event_topic(name = "system_ui.buttons.changed")]
+    pub(crate) type ButtonsChanged;
+
+    /// An exit from the full screen asked by a command was given up: the system never took it.
+    ///
+    /// The window keeps the full screen; ask the exit again.
+    /// Its words: the slot and the generation of the window, then how many times it was sent.
+    #[event_topic(name = "system_ui.full_screen.exit_given_up")]
+    pub(crate) type ExitGivenUp;
+}

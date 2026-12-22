@@ -64,7 +64,7 @@ use crate::settings_target::{
 /// which the guard of the sets holds to (`guard.rs`, its third guard, with its half of the
 /// tooling).
 #[cfg(test)]
-pub(crate) const LEFT_OUT: [(&str, &str); 13] = [
+pub(crate) const LEFT_OUT: [(&str, &str); 15] = [
     ("cx.settings", TEST_SET_LEFT_OUT),
     ("command.provider_settings", FEDERATION_LEFT_OUT),
     ("project.build_mark_settings", PROJECT_LEFT_OUT),
@@ -78,7 +78,16 @@ pub(crate) const LEFT_OUT: [(&str, &str); 13] = [
     ("http.settings", TOOL_LEFT_OUT),
     ("utcp.settings", TOOL_LEFT_OUT),
     ("ecs.rollback_settings", ROLLBACK_LEFT_OUT),
+    ("system_ui.buttons_settings", SYSTEM_UI_LEFT_OUT),
+    ("system_ui.header_settings", SYSTEM_UI_LEFT_OUT),
 ];
+
+/// Why the settings of the buttons and of the header of `t3dd_system_ui` are left out: the editor
+/// does not take the module yet; its own buttons go to it with spec 357, which carries these sets
+/// and removes these lines.
+#[cfg(test)]
+const SYSTEM_UI_LEFT_OUT: &str = "the editor does not take the module system_ui yet; \
+     docs/specs/P3-rendu-3d-editeur-et-personnages/357-editeur-boutons-du-systeme";
 
 /// Why the sets of the tool `t3dd_project` are left out: a tool no host links (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md
 /// §3.2), which the editor does not link either; its sets wait for their declaration in a crate a
