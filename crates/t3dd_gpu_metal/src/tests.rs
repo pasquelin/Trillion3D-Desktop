@@ -46,6 +46,8 @@ mod draw;
 use draw::{cleared, copies_tape, render_tape};
 // The tests that need the sealed test shaders, run by the step `sealed-draw`.
 mod sealed_tests;
+// The times of the card: the ranges of timing written, read back and calibrated.
+mod timing;
 
 /// The texels of the textures: a row of 16 bytes in `rgba8_unorm`.
 const EXTENT: [u32; 2] = [4, 4];

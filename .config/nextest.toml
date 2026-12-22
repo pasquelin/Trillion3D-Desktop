@@ -26,11 +26,3 @@ windows = { max-threads = 1 }
 # Named with their crate: `t3dd_mcp` has a program `surface` of its own, without a window.
 filter = 'binary_id(/^(t3dd_gpu_metal::(surface_on_main|presents_alone)|t3dd_metal_bridge::(surface|window_buttons)|t3dd_platform::winit_wait|t3dd_present::(winit_child_view|stale_layer_image))$/)'
 test-group = "windows"
-
-[[profile.default.overrides]]
-# Issue #160: under Windows this test waits for ever and fails, as the host launched keeps the output
-# of `t3dd` open. It is stopped after five minutes, not ten: it first waits for the build of the
-# host, which took under four there. To remove with the correction of the issue.
-platform = 'cfg(windows)'
-filter = 'binary_id(t3dd_cli::host) and test(=a_host_launched_by_the_terminal_announces_itself_through_a_job)'
-slow-timeout = { period = "30s", terminate-after = 10 }

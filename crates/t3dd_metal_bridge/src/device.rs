@@ -549,6 +549,7 @@ fn open_on_system(
             // A function of the binding, safe: the page of the system, read once.
             heap_round: u64::try_from(NSPageSize()).unwrap_or(u64::MAX),
             access: crate::access::AccessHome::default(),
+            counters: crate::counters::CounterHome::default(),
             pipelines,
         },
         service: ServicePoint::new(id, residency, heaps_back, options.max_heaps, service_home),
@@ -622,6 +623,8 @@ pub struct BridgeDevice {
     /// The check of the declared accesses: whether it is reserved, and its table of records
     /// (§3.9; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 3 (f) and 5 (d)).
     access: crate::access::AccessHome,
+    /// The heap of the timestamps of the card, once reserved (§3.21, F16k).
+    counters: crate::counters::CounterHome,
     /// What the making of pipelines keeps: the capabilities the device carries, read once here
     /// (P119), the state of a draw without a state of depth, and the compiler of Metal 4, made at the first pipeline (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3 (a)).
     pipelines: crate::pipeline::PipelineHome,
@@ -840,6 +843,11 @@ impl BridgeDevice {
 
     pub(crate) fn events(&self) -> &QueueEvents {
         &self.events
+    }
+
+    /// The times of the card.
+    pub(crate) fn counters(&self) -> &crate::counters::CounterHome {
+        &self.counters
     }
 
     pub(crate) fn readback_slots(&self) -> &Arc<ReadbackSlots> {
@@ -1409,6 +1417,7 @@ impl Drop for BridgeDevice {
         kept += self.table.keep_all(NativeObject::holds_native);
         kept += self.pipelines.keep();
         kept += self.readback.keep_memory();
+        kept += self.counters.keep();
         kept += self.bind.keep();
         kept += self.events.keep();
         for queue in self.queues.iter() {

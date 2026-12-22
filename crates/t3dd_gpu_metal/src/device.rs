@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
+use t3dd_base::MonotonicClock;
 use t3dd_gpu::{
-    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, GpuPoolSettings,
-    NativeQueue, ObjectSizes, QueueMap, QueueRole,
+    ClockSample, DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError,
+    GpuPoolSettings, GpuTimestamp, NativeQueue, ObjectSizes, QueueMap, QueueRole,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -19,6 +20,7 @@ use crate::encode_base::{Batches, ReadRings};
 use crate::image_cases::ImageCases;
 use crate::memory::ServiceSleep;
 use crate::table::{HeldUpload, ObjectTable, widen};
+use crate::timing::CardTimes;
 use crate::watch::Watch;
 
 /// The tag the next device opened carries in its slots: two devices never share one.
@@ -104,6 +106,8 @@ pub(crate) struct MetalDevice {
     /// Whether its boundary judges the declared accesses of each submission
     /// (`gpu.validate.declared_accesses`), its records reserved at the opening.
     pub(crate) access_check: bool,
+    /// The times of the card (§3.21), or why this device gives none, which its calibration says.
+    pub(crate) timing: Result<CardTimes, GpuError>,
     /// The states of depth its pipelines share (spec `331-carte-graphique-metal-dessin-et-calcul`
     /// point 5).
     pub(crate) pipeline_states: crate::pipeline::DepthStates,
@@ -193,6 +197,20 @@ impl DeviceBackend for MetalDevice {
         signature: &[u8; t3dd_gpu::SIGNATURE_BYTES],
     ) -> Result<t3dd_gpu::VerifiedPackage, GpuError> {
         self.verify_sealed(table, signature)
+    }
+
+    fn calibrate_clocks(&self, clock: &MonotonicClock) -> Result<ClockSample, GpuError> {
+        self.sample_clocks(clock)
+    }
+
+    fn take_timestamps(&self, out: &mut [GpuTimestamp]) -> usize {
+        self.timing
+            .as_ref()
+            .map_or(0, |times| times.take(self.bridge(), &self.queues, out))
+    }
+
+    fn timestamps_lost(&self) -> u64 {
+        self.timing.as_ref().map_or(0, CardTimes::lost)
     }
 
     fn create_pipeline(
@@ -312,6 +330,14 @@ pub(crate) fn open(
         },
         other => refusal(other),
     })?;
+    let timestamp_slots = options.watch.readback_slots()?;
+    let timing = CardTimes::open(
+        &device,
+        capabilities,
+        natives,
+        images,
+        timestamp_slots.get(),
+    );
     let regions = images.saturating_add(sizes.upload_background_regions);
     // One cell per object the boundary counts, and one per case of the table of resources for
     // the views, which the boundary counts with their resource; one per case of the table of
@@ -377,6 +403,7 @@ pub(crate) fn open(
         registry,
         api_validation: metal_validation_in_force(),
         access_check: options.validate.declared_accesses,
+        timing,
         pipeline_states: crate::pipeline::DepthStates::default(),
         pipelines_alive: crate::pipeline::PipelineCount::default(),
     })

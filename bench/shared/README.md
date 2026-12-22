@@ -360,7 +360,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
 
   Ce que la mesure lit en clair (ses réglages par variable, ceux de la partie « machine », sa
   machine) est comparé **sous le même masquage que l'enveloppe écrite** (`hidden_value` : le
-  dossier personnel, le nom d'utilisateur, le dossier temporaire), sans quoi un dossier de travail
+  dossier personnel, les noms d'utilisateur, le dossier temporaire), sans quoi un dossier de travail
   ou une valeur relevée qui les contient ferait refuser toute mesure.
 
   Ce que la mesure garde du contrôle (sa date, son commit, sa tête, sa décision, ses p50 et p99
@@ -885,8 +885,8 @@ s'en servent.
    est écrit `<temp>`, comme dans les messages du terminal (sous ses deux noms : tel que le
    système le donne et sous sa forme canonique, `/var/folders/…` et `/private/var/folders/…`
    sur macOS, là où il est un dossier entier, ni le début ni la fin d'un nom plus long), le
-   dossier personnel `<home>`, le nom d'utilisateur `<user>` là où il est un mot entier (jamais
-   dans un commit ni dans un autre mot). Chaque texte est masqué avant que JSON ne l'écrive : une
+   dossier personnel `<home>`, chaque nom d'utilisateur (`USER` et `USERNAME`, le plus long d'abord)
+   `<user>` là où il est un mot entier (jamais dans un commit ni dans un autre mot). Chaque texte est masqué avant que JSON ne l'écrive : une
    couleur de terminal ou un séparateur doublé ne cache pas un dossier. La racine d'un système ou
    d'un disque n'est pas un dossier à masquer, et le nom d'un champ garde le nom
    d'utilisateur ; les programmes des relevés de
