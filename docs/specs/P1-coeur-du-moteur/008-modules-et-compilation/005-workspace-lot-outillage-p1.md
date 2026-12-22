@@ -541,6 +541,17 @@ demande D5.
 | `&'static mut` pris pour un `static mut`, **tranché** (A6 (a), DEC-224) | `syn` distingue l'élément `static mut` (refusé) du type `&'static mut` (admis, le compilateur en tient la sûreté) ; l'alias de `prep-ecs` peut partir |
 | `[lints.cargo] unused_dependencies = "deny"` dans les bancs | §15.6 |
 
+**Le contrôle d'un lot qui corrige Windows** (précision du 2026-12-22, issue #134). GitHub contrôle
+une branche `lot/windows-…` sous Windows, macOS et Linux : une partie de l'éditeur ne compile que sous
+macOS, et un lot Windows peut y toucher. Sa branche de faute, `lot/windows-…-faute`, est contrôlée sous Windows seul : c'est là que l'essai doit échouer.
+Sous Windows, les étapes `fmt`, `conformity`, `hardcoded` et `sealed-draw` ne tournent pas. Les trois
+premières lisent des textes et tournent sous Linux ; la dernière demande Metal.
+
+**La durée limite d'un essai** (précision du 2026-12-22, issue #160). Sur tous les systèmes,
+`cargo-nextest` arrête un essai après dix minutes et le dit en échec, par son nom. Sans cela, un essai
+qui attend sans fin cache le résultat de tous les autres. Sous Windows, l'essai de l'issue #160 a sa
+propre limite, cinq minutes, jusqu'à la correction. Les limites sont dans `.config/nextest.toml`.
+
 **Les renvois vers un fichier absent** (précision du 2026-12-22, issues #41, #76, #102 et #107).
 Un renvoi mort ne dit plus où lire la raison. Le contrôle le refuse à trois endroits. Il
 compare les chemins à la liste des fichiers qu'il a déjà : il n'ouvre pas le fichier visé.

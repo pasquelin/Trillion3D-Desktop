@@ -72,20 +72,15 @@ struct Running {
 }
 
 impl Drop for Running {
-    /// The place of the build is given back however its command ended, a cancellation included,
-    /// and an end without its packages is said, once.
+    /// The place of the build is given back however its command ended, a cancellation included.
     fn drop(&mut self) {
-        let ended = self.serving.end().filter(|ended| ended.tells);
-        if let (Some(ended), Some(registry)) = (ended, self.serving.host.registry.upgrade()) {
-            announce(&registry, FAILED_TOPIC, [job_word(ended.job)]);
-        }
+        self.serving.end();
     }
 }
 
 /// One step of the command that runs the build `request` gives: the report once every job ended,
-/// `None` while compilers run, the command then asleep. With `tells`, the events of a build are
-/// emitted: a refusal before its start is said here, any other end without its packages by
-/// [`Running`].
+/// `None` while compilers run, the command then asleep. With `tells`, each compiler stopped at its
+/// deadline is said by an event.
 fn step(
     ctx: &mut JobCtx<'_>,
     tells: bool,
@@ -93,15 +88,10 @@ fn step(
 ) -> Result<Option<Arc<BuildReport>>, CommandError> {
     let id = ctx.job();
     let registry = ctx.registry();
-    let tell = |topic: &str| {
-        if tells {
-            announce(registry, topic, [job_word(id)]);
-        }
-    };
-    let started = ctx.state(|_| {
+    let running = ctx.state(|_| {
         let serving = serving().map_err(|error| refusal(&error))?;
         let request = request(serving)?;
-        serving.begin(id, tells).map_err(|error| refusal(&error))?;
+        serving.begin(id).map_err(|error| refusal(&error))?;
         let waker = JobWaker {
             registry: serving.host.registry.clone(),
             job: id,
@@ -117,14 +107,7 @@ fn step(
                 Err(refusal(&error))
             }
         }
-    });
-    let running = match started {
-        Ok(running) => running,
-        Err(error) => {
-            tell(FAILED_TOPIC);
-            return Err(error);
-        }
-    };
+    })?;
     if let Some(made) = &running.made {
         return Ok(Some(Arc::clone(made)));
     }
@@ -140,8 +123,10 @@ fn step(
             Ok(None)
         }
         BuildProgress::Finished(report) => {
-            for _late in report.timed_out() {
-                tell(TIMED_OUT_TOPIC);
+            if tells {
+                for _late in report.timed_out() {
+                    announce(registry, TIMED_OUT_TOPIC, [job_word(id)]);
+                }
             }
             if !report.failures.is_empty() {
                 return Err(refusal_text(COMPILE_FAILED, &failures_text(&report)));
@@ -354,16 +339,18 @@ fn trim(serving: &Serving) -> Result<u64, CommandError> {
 #[t3dd_command::command_set]
 pub mod shader_build {
     use t3dd_command::{
-        CommandError, ControlCtx, JobCtx, JobStep, NoArgs, NoResult, ObserveCtx, Plan, StoragePath,
+        Applied, CommandError, ControlCtx, EditCtx, JobCtx, JobState, JobStep, NoArgs, NoResult,
+        ObserveCtx, Plan, Prepared, StoragePath,
     };
 
     use super::{
         AxisRow, BuildGoal, BuildProfile, BuildResult, CHECK_FAILED, CacheFreed, CacheStatus,
-        CheckResult, ExportArgs, ExportedFile, ExportedFiles, FILE_EXISTS, FINISHED_TOPIC,
-        GenerateArgs, GeneratedFiles, PackageRow, RunArgs, SourceList, SourceRow, StatusResult,
-        UNKNOWN_VARIANT, VariantList, VariantsArgs, announce, axis_costs, blocked_rows, bytes_of,
-        findings, job_word, path_of_entry, profile_of, project_path, refusal, refusal_text,
-        run_request, serving, source_rows, step, trim, variant_of, write_files,
+        CheckResult, ExportArgs, ExportedFile, ExportedFiles, FAILED_TOPIC, FILE_EXISTS,
+        FINISHED_TOPIC, GenerateArgs, GeneratedFiles, PackageRow, RunArgs, SourceList, SourceRow,
+        StatusResult, UNKNOWN_VARIANT, VariantList, VariantsArgs, announce, axis_costs,
+        blocked_rows, bytes_of, findings, job_word, path_of_entry, profile_of, project_path,
+        refusal, refusal_text, run_request, serving, source_rows, step, trim, variant_of,
+        write_files,
     };
     use crate::commands::host::package_file;
     use crate::commands::status;
@@ -381,6 +368,8 @@ pub mod shader_build {
         effect = persist,
         phase = background,
         scope = global,
+        prepared_at_boundary = build_run_prepare,
+        applied_at_boundary = build_run_apply,
         example(args = r#"{"profile": "dev"}"#),
     )]
     pub(crate) fn shader_build_run(
@@ -420,7 +409,6 @@ pub mod shader_build {
         if !ctx.dry_run() {
             trim(serving)?;
         }
-        serving.succeeded();
         announce(
             ctx.registry(),
             FINISHED_TOPIC,
@@ -439,6 +427,36 @@ pub mod shader_build {
                     .sum(),
             ],
         );
+        Ok(JobStep::Done)
+    }
+
+    /// The preparation of `shader_build.run`: it takes nothing, and makes the end below applied
+    /// however the job ends. A dry run answers its plan alone: nothing is compiled.
+    fn build_run_prepare(
+        _args: &RunArgs,
+        _out: &mut BuildResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        Ok(if ctx.site().dry_run() {
+            Prepared::Answered(Applied::Done)
+        } else {
+            Prepared::Job(Box::new(()))
+        })
+    }
+
+    /// The end of `shader_build.run`, applied once for each job: one that ended without its
+    /// packages is said here and only here, whether it was refused, failed, or was cancelled, its
+    /// first step run or not.
+    fn build_run_apply(
+        _args: &RunArgs,
+        _out: &mut BuildResult,
+        ctx: &mut EditCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        if ctx.job_outcome() != JobState::Finished {
+            // No place for its job: it has no number.
+            let job = ctx.job().map_or(0, job_word);
+            announce(ctx.site().registry(), FAILED_TOPIC, [job]);
+        }
         Ok(JobStep::Done)
     }
 
@@ -980,7 +998,9 @@ pub mod shader_build {
 
     /// A build was refused, failed or was cancelled: nothing was written.
     ///
-    /// Its words: `{job, 0, 0, 0, 0, 0}`, `job` the number of the job, whose end says why.
+    /// Its words: `{job, 0, 0, 0, 0, 0}`, `job` the number of the job, whose end says why;
+    /// 0 when no place was left for a job. Said once for each `shader_build.run` that ends without
+    /// its packages, cancelled before its first step included.
     #[event_topic(name = "shader_build.failed")]
     pub type Failed;
 

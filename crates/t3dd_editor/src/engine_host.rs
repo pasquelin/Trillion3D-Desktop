@@ -538,7 +538,7 @@ impl HostEnd {
             let _ = thread.join();
             true
         } else {
-            eprintln!(
+            t3dd_base::say_error!(
                 "t3dd-editor: the host of the engine did not end within {} ms: left to the end of the program",
                 self.bound.as_millis()
             );
@@ -667,7 +667,7 @@ impl HostStart {
                         if entry.is_none() {
                             entry = crate::link::LinkServing::open(&served, &woken).unwrap_or_else(
                                 |why| {
-                                    eprintln!(
+                                    t3dd_base::say_error!(
                                         "t3dd-editor: the host of the engine opens no entry \
                                          point: {why}"
                                     );

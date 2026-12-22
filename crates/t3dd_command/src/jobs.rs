@@ -846,7 +846,7 @@ pub struct Waiting {
     /// topics while it lives, for the sorter of the events (`Registry::sort_events`): given back
     /// when it goes, however it goes (answered, dropped, its source ended or dropped).
     counted: Option<WaitCounts>,
-    /// A wait of an end or on topics also counts itself among the readers of its topics, the
+    /// Such a wait also counts itself among the readers of its topics, the
     /// count `emit` reads: given back when it goes, however it goes.
     readers: Option<std::sync::Arc<[AtomicU32]>>,
     /// A wait of an end owes its module the word that it ended, when it goes, however it goes.
@@ -864,30 +864,43 @@ struct EndingHold {
 }
 
 impl Waiting {
-    /// The wait of `invocation` until `deadline_ns` on `on`, counted among the waits of
-    /// `counts` when it waits for events.
-    fn new(
-        invocation: InvocationId,
-        deadline_ns: u64,
-        on: WaitOn,
-        counts: &std::sync::Arc<[AtomicU32]>,
-    ) -> Self {
-        let counted = match &on {
-            WaitOn::Events { topics, .. } => Some(WaitCounts::enter(counts, topics)),
+    /// The wait of `invocation` until `deadline_ns` on `on`. One of events is counted among the
+    /// readers of its topics on `registry`, then among the waits of the sorter: an event nobody
+    /// reads is never written, so a wait that is no reader would sleep through the event it waits
+    /// for when no one subscribed to its topic.
+    fn new(registry: &Registry, invocation: InvocationId, deadline_ns: u64, on: WaitOn) -> Self {
+        let (counted, readers) = match &on {
+            WaitOn::Events { topics, .. } => {
+                let (counted, readers) = Self::count_on(registry, topics);
+                (Some(counted), Some(readers))
+            }
             WaitOn::Job { .. }
             | WaitOn::Prepared(_)
             | WaitOn::Ending(_)
             | WaitOn::Held
-            | WaitOn::Topics(_) => None,
+            | WaitOn::Topics(_) => (None, None),
         };
         Self {
             invocation,
             deadline_ns,
             on,
             counted,
-            readers: None,
+            readers,
             ending: None,
         }
+    }
+
+    /// Counts a wait among the readers of `topics` on `registry`, then among the waits of the
+    /// sorter: what the wait holds, to give both counts back as it goes.
+    fn count_on(
+        registry: &Registry,
+        topics: &[crate::events::TopicId],
+    ) -> (WaitCounts, std::sync::Arc<[AtomicU32]>) {
+        registry.count_topic_reader(topics);
+        (
+            WaitCounts::enter(&registry.events.waited, topics),
+            std::sync::Arc::clone(&registry.events.readers),
+        )
     }
 
     /// The wait of `invocation` on topics, `wait`, until `deadline_ns`, registered on `registry`
@@ -901,9 +914,7 @@ impl Waiting {
         deadline_ns: u64,
         mut wait: TopicsWait,
     ) -> Self {
-        registry.count_topic_reader(&wait.topics);
-        let readers = std::sync::Arc::clone(&registry.events.readers);
-        let counted = WaitCounts::enter(&registry.events.waited, &wait.topics);
+        let (counted, readers) = Self::count_on(registry, &wait.topics);
         wait.looked = registry.events_level_in_order();
         Self {
             invocation,
@@ -1929,6 +1940,9 @@ impl Registry {
             .map_or(decl.priority, |spawned| spawned.asked.priority);
         let mut job_envelope = envelope.hand_over();
         job_envelope.job = Some(id);
+        if let Some(prepared) = job_envelope.prepared.as_mut() {
+            prepared.job = Some(id);
+        }
         job_envelope.stamp = None;
         // Only a prepared command runs its job in a dry run: its storage refuses every change;
         // and the job of a command a provider inscribed, whose provider answers the dry run.
@@ -2474,6 +2488,9 @@ impl Registry {
                 prepared.outcome = state;
             }
             task.control.ending = true;
+            // No step comes after: what the command kept between its steps goes before its end is
+            // said, so a caller that starts another at once finds free what this one held.
+            task.control.state = None;
             slot.state
                 .store(JobState::Finishing.byte(), Ordering::Release);
             return self.post_job_end(slot, task);
@@ -2902,6 +2919,8 @@ impl Registry {
             self.give_case_back(&spawned);
         }
         self.close_script_job(task.control.id, task.control.state.as_deref_mut());
+        // Before its end is said, as in `close_job`.
+        task.control.state = None;
         self.job_event(
             true,
             task.control.id,
@@ -4690,10 +4709,7 @@ impl Registry {
         if !self.wait_has_room(source) {
             return false;
         }
-        Self::hold_wait(
-            source,
-            Waiting::new(invocation, deadline_ns, on, &self.events.waited),
-        );
+        Self::hold_wait(source, Waiting::new(self, invocation, deadline_ns, on));
         // A wait of events counted now: what the sorter numbered before it saw the count wakes
         // no one, so the wait looks itself, and wakes the endpoint when it finds something;
         // finding nothing, it keeps how far it looked, so no service reads that again.

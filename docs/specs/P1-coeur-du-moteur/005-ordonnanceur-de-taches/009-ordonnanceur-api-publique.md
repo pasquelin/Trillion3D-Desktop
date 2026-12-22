@@ -61,12 +61,21 @@ impl Scheduler {
 }
 pub struct LoopPlayer; // the attachment by which the thread of a loop plays what has no worker, behind the frontier of a worker (§3.24)
 impl LoopPlayer {
-    pub const fn new(name: &'static str, family: Family) -> Self; // attached at its first slice; poses no class
+    pub fn new(scheduler: &Scheduler, name: &'static str, family: Family, waker: Waker) -> Self; // attached at its first slice; poses no class; the waker ends the sleep of the loop (§3.9)
+    pub fn falls_asleep(&self, until: Option<Nanos>) -> Option<LoopSleep<'_>>; // just before the wait of the loop; None: play instead (§3.9)
+    pub fn leave(&mut self); // nothing left to play: gives its place and its arena back (§3.7)
+    pub fn rest(&mut self); // attached, plays nothing now: says its cache of the graphs is clean (§3.7)
     pub fn pump(&mut self, scheduler: &Scheduler, budget: NanoDuration) -> Result<PumpReport, TaskError>;
     pub fn pump_service(&mut self, scheduler: &Scheduler, budget: NanoDuration) -> Result<PumpReport, TaskError>; // the bands of the service too, whatever its workers
 }
+pub struct LoopSleep<'a>; // the loop among the sleepers of the service, held during its wait
+impl LoopSleep<'_> {
+    pub const fn until(&self) -> Option<Nanos>; // the deadline of the timers bounds it
+}
 pub struct AttachedThread; // !Send: belongs to the thread that attached
 impl AttachedThread {
+    pub fn woken_by(&self, waker: Waker); // its loop sleeps by a wait of its own, which the waker ends
+    pub fn falls_asleep(&self, until: Option<Nanos>) -> Option<LoopSleep<'_>>; // the same, for a loop that plays on its own attachment
     /// frame.md's lots (step or service): the input is moved in, without allocation, and comes back
     /// through the registered port with the report, whatever happens (end, early end, fault).
     /// Posts one start task; evaluates no plan, runs nothing.

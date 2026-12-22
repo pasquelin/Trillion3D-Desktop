@@ -252,9 +252,10 @@ pub(crate) struct EventHub {
     pub(crate) topics: Box<[TopicState]>,
     /// The topics this crate emits itself, found once.
     pub(crate) core: CoreTopics,
-    /// The readers of each topic, by rank: its subscriptions and the waits of an end on it
+    /// The readers of each topic, by rank: its subscriptions, the waits of an end on it, the waits on
+    /// topics and the reads of events that wait
     /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3): the one count `emit` reads, so that an
-    /// event nobody reads is never built. Shared with the waits of an end, which give their
+    /// event nobody reads is never built. Shared with those waits, which give their
     /// count back however they go.
     pub(crate) readers: Arc<[AtomicU32]>,
     next_subscription: AtomicU64,
@@ -817,7 +818,8 @@ impl Registry {
         topic_named(&self.events.topics, name)
     }
 
-    /// How many read `topic`, by its identity: its subscriptions, the waits of an end on it and
+    /// How many read `topic`, by its identity: its subscriptions, the waits of an end on it,
+    /// the reads of events that wait and
     /// the waits on topics that count it (`ObserveCtx::wait_on_topics`); one atomic read, no
     /// search by name (a module finds its topics once by `topic`, then reads this at each of its
     /// passes). 0 for a topic this registry does not know.
