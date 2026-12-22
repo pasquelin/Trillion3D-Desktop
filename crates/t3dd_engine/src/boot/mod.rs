@@ -1631,7 +1631,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         state,
         host_sets: Arc::clone(&host_sets),
         pending_facts: None,
-        saves_start: crate::service_only::SavesStart::WhenDue,
+        writes_saves: false,
         stop_due: None,
         active_since_poll: false,
         signals,

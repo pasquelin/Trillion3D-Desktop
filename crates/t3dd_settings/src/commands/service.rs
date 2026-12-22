@@ -171,6 +171,15 @@ pub struct UserSave {
     pub generation: u64,
     /// Whether its write runs: one at a time.
     pub writing: bool,
+    /// The count of changes the stop of the host last tried to write; 0 before it.
+    tried_at_the_stop: u64,
+}
+
+impl UserSave {
+    /// Whether the stop has still to start its write: a change it tried no write of, none running.
+    pub fn waits_for_the_stop(&self) -> bool {
+        !self.writing && self.generation != 0 && self.tried_at_the_stop != self.generation
+    }
 }
 
 /// The topics the service emits, found once per service batch in the registry of commands:
@@ -211,6 +220,8 @@ pub struct SettingsService {
     /// lent to S2 to every thread, holds nothing that cannot be shared.
     saves: SourceId,
     users: Vec<UserSave>,
+    /// Whether no file of them is due by its delay any more: the host stops (`hold_user_saves`).
+    users_held: bool,
     /// The profiles the registry posed itself, taken from it at the end of each entry.
     posed: Vec<UserProfileId>,
     /// The values that began to wait, changed while they wait, or ended to wait, taken from the
@@ -254,6 +265,7 @@ impl SettingsService {
             compiler: Some(compiler),
             saves,
             users: Vec::new(),
+            users_held: false,
             posed: Vec::new(),
             waits: Vec::new(),
             reloads: ReloadWaits::new(),
@@ -625,7 +637,7 @@ impl SettingsService {
         let save = self
             .users
             .iter()
-            .filter(|save| !save.writing && save.due < STALLED)
+            .filter(|save| !self.users_held && !save.writing && save.due < STALLED)
             .map(|save| save.due)
             .min();
         match (self.registry.next_fact_due(), save) {
@@ -644,6 +656,33 @@ impl SettingsService {
         source: &mut CallSource,
         now: Nanos,
     ) -> u32 {
+        if self.users_held {
+            return 0;
+        }
+        self.start_saves(commands, source, now, false)
+    }
+
+    /// The stop of the host: from now on no file of the player is due by its delay; only
+    /// `start_saves_at_the_stop` starts a write.
+    pub fn hold_user_saves(&mut self) {
+        self.users_held = true;
+    }
+
+    /// `start_due_saves` at the stop of the host: each change of a file of the player is tried
+    /// once, whatever its delay. The writes started.
+    pub fn start_saves_at_the_stop(&mut self, commands: &Registry, source: &mut CallSource) -> u32 {
+        self.start_saves(commands, source, self.now, true)
+    }
+
+    /// Starts the write of each file of the player that is due at `now` or, `at_the_stop`, whose
+    /// last change the stop has not tried yet.
+    fn start_saves(
+        &mut self,
+        commands: &Registry,
+        source: &mut CallSource,
+        now: Nanos,
+        at_the_stop: bool,
+    ) -> u32 {
         debug_assert_eq!(
             source.id(),
             self.saves,
@@ -659,7 +698,12 @@ impl SettingsService {
         let mut started = 0_u32;
         for at in 0..self.users.len() {
             let save = self.users[at];
-            if save.writing || save.due > now {
+            let starts = if at_the_stop {
+                save.waits_for_the_stop()
+            } else {
+                !save.writing && save.due <= now
+            };
+            if !starts {
                 continue;
             }
             let args = match save.profile {
@@ -675,6 +719,9 @@ impl SettingsService {
                 CallTicket::Queued(_) => false,
             };
             if let Some(held) = self.users.get_mut(at) {
+                if at_the_stop {
+                    held.tried_at_the_stop = save.generation;
+                }
                 if refused {
                     held.due = now.saturating_add(delay);
                 } else {
@@ -705,6 +752,7 @@ impl SettingsService {
                 due,
                 generation: 1,
                 writing: false,
+                tried_at_the_stop: 0,
             }),
         }
     }
@@ -757,6 +805,7 @@ impl SettingsService {
                     due: STALLED,
                     generation: 0,
                     writing: true,
+                    tried_at_the_stop: 0,
                 });
                 true
             }

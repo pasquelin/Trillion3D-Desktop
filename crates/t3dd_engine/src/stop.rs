@@ -23,7 +23,7 @@ use t3dd_tasks::{DedicatedThread, Scheduler};
 use crate::ExitCause;
 use crate::engine_commands::StopAsk;
 use crate::events::HostSorter;
-use crate::service_only::{SavesStart, ServiceOnlyLoop};
+use crate::service_only::ServiceOnlyLoop;
 use crate::settings::foundation::StopSettings;
 use crate::settings::resolved;
 use crate::tasks::upkeep::WorkerPanicWatch;
@@ -71,12 +71,13 @@ impl LotsAtTheStop for ServiceOnlyLoop {
     fn write_saves(&mut self, deadline: Nanos) {
         self.flush_saves(deadline);
         self.run_at_the_stop(&|lot| {
-            every_save_tried(lot.lent.service.user_saves(), lot.now()) || lot.stop_due_past()
+            every_save_tried(lot.lent.service.user_saves()) || lot.stop_due_past()
         });
     }
 
     fn end_the_jobs(&mut self, deadline: Nanos) {
-        self.saves_start = SavesStart::Held;
+        self.lent.service.hold_user_saves();
+        self.writes_saves = false;
         self.stop_due = Some(deadline);
         self.run_at_the_stop(&|lot| {
             lot.commands.cancel_jobs_for_the_stop() == 0 || lot.stop_due_past()
@@ -84,10 +85,15 @@ impl LotsAtTheStop for ServiceOnlyLoop {
     }
 }
 
-/// Whether no file of `saves` is being written, and none waits that the stop has not tried once
-/// by `now`: written, or its write ended in failure.
-pub(crate) fn every_save_tried(saves: &[UserSave], now: Nanos) -> bool {
-    saves.iter().all(|save| !save.writing && save.due > now)
+/// Whether no file of `saves` is being written, and none has a change the stop has not tried
+/// once: written, or its write ended in failure.
+pub(crate) fn every_save_tried(saves: &[UserSave]) -> bool {
+    saves.iter().all(|save| !save.writing) && !a_save_waits(saves)
+}
+
+/// Whether a file of `saves` has a change the stop has still to try.
+pub(crate) fn a_save_waits(saves: &[UserSave]) -> bool {
+    saves.iter().any(UserSave::waits_for_the_stop)
 }
 
 /// The part of the stop both kinds of host make while `lots` still serves, all within `deadline`:
@@ -145,7 +151,7 @@ fn say_files_left(left: &[UserSave]) {
             || String::from("of the user"),
             |profile| format!("of the profile {profile}"),
         );
-        let why = if save.writing {
+        let why = if save.writing || save.waits_for_the_stop() {
             t3dd_base::joined_text!(
                 "its write had not ended within ",
                 StopSettings::USER_FILES_BUDGET_MS_NAME
@@ -489,9 +495,7 @@ mod tests {
         let commands = Arc::clone(test.host.commands());
         let _waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
         let lots = test.host.service_loop();
-        let deadline = lots
-            .now()
-            .saturating_add(NanoDuration::from_duration(TEST_WAIT_LIMIT));
+        let deadline = far_due(lots);
         lots.flush_saves(deadline);
         lots.lent.service.mark_user_changed(None);
         lots.end_the_jobs(deadline);
@@ -502,6 +506,63 @@ mod tests {
         );
         lots.write_saves(deadline);
         assert!(lots.user_saves().is_empty(), "{:?}", lots.user_saves());
+    }
+
+    /// The due the lots of `lots` write the files of the player by, far above what they take.
+    fn far_due(lots: &crate::service_only::ServiceOnlyLoop) -> t3dd_base::Nanos {
+        lots.now()
+            .saturating_add(NanoDuration::from_duration(TEST_WAIT_LIMIT))
+    }
+
+    /// A file of the player changed again while the stop writes it is written again, its delay not
+    /// awaited. Fault posed: a change after the first write taken for tried → the file is left.
+    #[test]
+    fn a_file_changed_during_its_write_at_the_stop_is_written_again() {
+        use super::LotsAtTheStop as _;
+        let mut test = host(&["--set=setting.user_save_delay_ms=60000"]);
+        let files = Arc::clone(&test.files);
+        let lots = test.host.service_loop();
+        lots.lot();
+        let deadline = far_due(lots);
+        lots.flush_saves(deadline);
+        files.answer_later(true);
+        lots.lent.service.mark_user_changed(None);
+        wait_until(
+            || {
+                lots.lot();
+                files.held() > 0
+            },
+            "the write of the file of the player began",
+            TEST_WAIT_LIMIT,
+        );
+        lots.lent.service.mark_user_changed(None);
+        files.answer_later(false);
+        files.release();
+        lots.write_saves(deadline);
+        assert!(lots.user_saves().is_empty(), "{:?}", lots.user_saves());
+    }
+
+    /// A write that fails at the stop is tried once, even without a delay between two writes
+    /// (`setting.user_save_delay_ms = 0`), and never holds the stop until its due. Fault posed: a
+    /// file tried as long as it is due → the stop waits for its due.
+    #[test]
+    fn a_write_that_fails_never_holds_the_stop() {
+        use super::LotsAtTheStop as _;
+        /// Fixed (test): more files written than the writes that succeed.
+        const TRIES: usize = 4;
+        let mut test = host(&["--set=setting.user_save_delay_ms=0"]);
+        let files = Arc::clone(&test.files);
+        let lots = test.host.service_loop();
+        lots.lot();
+        let deadline = far_due(lots);
+        // The storage refuses every write but the first.
+        files.fail_writes_after(1);
+        for _ in 0..TRIES {
+            lots.lent.service.mark_user_changed(None);
+            lots.write_saves(deadline);
+        }
+        assert!(!lots.stop_due_past(), "the stop waited for its due");
+        assert_eq!(lots.user_saves().len(), 1, "{:?}", lots.user_saves());
     }
 
     /// With no time at all for the waits of the stop (`engine.stop.user_files_budget_ms = 0`), a

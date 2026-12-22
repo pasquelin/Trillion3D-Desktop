@@ -641,9 +641,8 @@ impl LotsAtTheStop for ConductorAtTheStop<'_> {
     }
 
     fn write_saves(&mut self, deadline: Nanos) {
-        let clock = self.commands.clock();
         self.serve(deadline, true, &mut |service| {
-            service.is_none_or(|service| every_save_tried(service.user_saves(), clock.now()))
+            service.is_none_or(|service| every_save_tried(service.user_saves()))
         });
     }
 

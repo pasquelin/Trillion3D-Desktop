@@ -328,8 +328,7 @@ pub(crate) fn global_pass_at_the_stop(
     service.begin_lot(now, commands);
     service.apply_waiting();
     if starts_saves && let Some(source) = load.saves.as_mut() {
-        // Every file that waits is due.
-        service.start_due_saves(commands, source, Nanos(u64::MAX));
+        service.start_saves_at_the_stop(commands, source);
     }
     if let Err(fault) = play_calls(lot) {
         t3dd_journal::journal!(

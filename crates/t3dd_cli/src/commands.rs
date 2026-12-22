@@ -100,6 +100,8 @@ impl ToolContext {
         let running = self.http.locked().take();
         if let Some(running) = running {
             running.stop_with_the_tool();
+        } else {
+            crate::http::tool_stops();
         }
         for action in actions {
             action();

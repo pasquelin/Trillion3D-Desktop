@@ -220,6 +220,14 @@ pub(crate) fn servers_ended(most: Duration) -> u64 {
     })
 }
 
+/// The tool stops: each server not ended, those `http.disable` stopped before included, has the
+/// connections it cuts said by the process (`servers_ended`).
+pub(crate) fn tool_stops() {
+    for shared in &SERVERS.0.locked().running {
+        shared.with_the_tool.store(true, Ordering::Release);
+    }
+}
+
 /// Says that the server of `shared` cut `left` connections at `command.stop_wait_max_ms`: in the
 /// journal, or by the process as it ends (`servers_ended`) when the tool stops with it.
 fn say_cut(shared: &Shared, left: u64) {
@@ -290,7 +298,7 @@ impl HttpRunning {
     /// their answers are still written (`servers_ended`). Never waits for a call.
     pub(crate) fn stop_with_the_tool(self) {
         let gate = Arc::clone(&self.gate);
-        self.shared.with_the_tool.store(true, Ordering::Release);
+        tool_stops();
         // Its files gone and its loop told first.
         drop(self);
         gate.close();

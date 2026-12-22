@@ -14,7 +14,7 @@ use t3dd_command::InvocationId;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_profiling::{CpuZone, ZoneSite};
-use t3dd_settings::commands::SettingsService;
+use t3dd_settings::commands::{SettingsService, UserSave};
 use t3dd_settings::{
     Address, Lookup, PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry,
 };
@@ -5002,11 +5002,16 @@ impl FrameConductor {
             if ended(service) || self.clock.now() >= until {
                 return Ok(());
             }
+            let saves = service.map_or(&[][..], SettingsService::user_saves);
+            let to_write = starts_saves && saves.iter().any(UserSave::waits_for_the_stop);
             if scheduler.worker_counts().service == 0 && self.play_alone(scheduler, Some(until))? {
                 continue;
             }
-            // What the pass left within its budget goes on now: nothing wakes this thread for it.
-            if served && (commands.calls_waiting(TrackId::MAIN) || commands.global_work()) {
+            // What the pass left within its budget goes on now, as a file of the player it changed
+            // once the writes had started: nothing wakes this thread for them.
+            if served
+                && (to_write || commands.calls_waiting(TrackId::MAIN) || commands.global_work())
+            {
                 continue;
             }
             let _woken = self.waiter.wait_until(Some(until));

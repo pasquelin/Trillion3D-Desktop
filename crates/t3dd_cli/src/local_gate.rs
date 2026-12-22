@@ -307,7 +307,11 @@ impl LocalGate {
                 let Some(mut held) = place.try_locked() else {
                     continue;
                 };
-                let (Some(source), Some(asked)) = (held.as_mut(), request.take()) else {
+                // The request taken once a source is there: a place closed meanwhile holds none.
+                let Some(source) = held.as_mut() else {
+                    continue;
+                };
+                let Some(asked) = request.take() else {
                     continue;
                 };
                 // The scopes of the surface as they are now (one call of a function that reads a
