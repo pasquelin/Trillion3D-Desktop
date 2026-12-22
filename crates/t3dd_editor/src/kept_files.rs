@@ -85,6 +85,12 @@ pub(crate) struct KeptEnd {
     pub(crate) written: Option<Result<(), String>>,
 }
 
+/// What is said of the file at `path`, what it is, not kept, and why: its path once, before the
+/// cause. **The one wording** of it, during the session as at the close.
+pub(crate) fn not_kept(what: &str, path: &Path, why: impl std::fmt::Display) -> String {
+    format!("{what} not kept in {}: {why}", path.display())
+}
+
 /// The thread that writes: where the files are given, their words and whether they are durable
 /// with them, where what came of each comes back, in their order, and those not answered yet.
 #[derive(Debug)]
@@ -153,7 +159,7 @@ impl KeptFiles {
             match Writer::start(self.write) {
                 Ok(writer) => self.writer = Some(writer),
                 Err(error) => {
-                    t3dd_base::say_error!("t3dd-editor: {what} not kept: {error}");
+                    t3dd_base::say_error!("t3dd-editor: {}", not_kept(what, path, error));
                     return;
                 }
             }
@@ -166,8 +172,7 @@ impl KeptFiles {
             if let Some(end) = writer.ended(Some(written))
                 && let Some(Err(why)) = &end.written
             {
-                let (what, path) = (end.what, end.path.display());
-                t3dd_base::say_error!("t3dd-editor: {what} not kept in {path}: {why}");
+                t3dd_base::say_error!("t3dd-editor: {}", not_kept(end.what, &end.path, why));
             }
         }
         if writer
@@ -636,12 +641,12 @@ pub(crate) mod tests {
         assert_eq!(ends.len(), 2);
         assert_eq!(ends[0].written, Some(Ok(())));
         assert!(std::fs::read_to_string(&recent).is_ok_and(|words| words.contains("/b")));
-        // Who tells it names the file: why does not name it a second time before its cause.
         let Some(Err(why)) = &ends[1].written else {
             panic!("{ends:?}");
         };
+        let said = not_kept(ends[1].what, &ends[1].path, why);
         let named = under_a_file.display().to_string();
-        assert!(!why.starts_with(&named), "the file is named twice: {why}");
+        assert_eq!(said.matches(&named).count(), 1, "named once: {said}");
     }
 
     /// Fixed (structure): what the pipe a silent disk writes into is named, beside the file.
