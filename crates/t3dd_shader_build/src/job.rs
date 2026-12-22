@@ -338,7 +338,7 @@ impl BuildJob {
     }
 
     /// Makes the deadline of every compiler in flight pass now.
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, unix, feature = "signing"))]
     pub(crate) fn pass_deadlines(&self) {
         self.runs.pass_deadlines();
     }
