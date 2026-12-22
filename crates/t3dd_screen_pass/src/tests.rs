@@ -47,6 +47,8 @@ const NEAR: f32 = 1.0e-5;
 const PUBLISHED: f32 = 1.0e-4;
 
 const RECORDED: Option<PassDecision> = Some(PassDecision::Record);
+/// Drawn again, with the commands it kept: its source has a new content, its commands are the same.
+const REUSED: Option<PassDecision> = Some(PassDecision::Reuse);
 const UNCHANGED: Option<PassDecision> = Some(PassDecision::Skip(SkipReason::Unchanged));
 const NOT_DUE: Option<PassDecision> = Some(PassDecision::Skip(SkipReason::NotDue));
 
@@ -436,7 +438,7 @@ fn two_final_passes_on_one_window_are_refused() {
         Ok(_) => panic!("two writers of one output"),
     }
     rig.version.publish(1);
-    assert_eq!(shown.play(), RECORDED, "the form in place goes on");
+    assert_eq!(shown.play(), REUSED, "the form in place goes on");
 
     let (mut set, source) = rig.producer(1, "scene", SourceExtent::Output);
     for _ in 0..2 {
@@ -538,8 +540,9 @@ fn a_source_smaller_than_the_window_fills_it() {
     assert_eq!([shown.play(), shown.play()], [RECORDED, UNCHANGED]);
 }
 
-/// Nothing new: the pass is skipped, image after image; the source drawn again, it records. Fault to be
-/// seen: a stamp that always differs.
+/// Nothing new: the pass is skipped, image after image; the source drawn again, it draws with the
+/// commands it kept. Faults to be seen: a stamp that always differs; the content in the key of the
+/// encoding.
 #[test]
 fn a_still_view_records_no_final_pass() {
     let rig = Rig::new();
@@ -549,7 +552,7 @@ fn a_still_view_records_no_final_pass() {
         assert_eq!(shown.play(), UNCHANGED);
     }
     rig.version.publish(1);
-    assert_eq!(shown.play(), RECORDED);
+    assert_eq!(shown.play(), REUSED);
 }
 
 /// A thousand images, the pass recorded at each, allocate nothing. Fault to be seen: the lines of the

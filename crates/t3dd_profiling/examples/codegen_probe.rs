@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 use t3dd_profiling::{
     GpuApi, GpuClock, GpuTimeline, GpuTimelineError, cpu_zone, is_profiler_connected,
-    let_last_events_leave, mark_frame, name_current_thread, plot, zone_site,
+    let_last_events_leave, mark_frame, name_current_thread, plot, start_client, zone_site,
 };
 
 /// Which loop this build contains.
@@ -67,6 +67,7 @@ fn bare_frames(frames: u32, seed: u64) -> Result<u64, GpuTimelineError> {
 /// The bare loop with every entry point of the interface called around the same work.
 #[inline(always)]
 fn instrumented_frames(frames: u32, seed: u64) -> Result<u64, GpuTimelineError> {
+    start_client();
     name_current_thread("probe");
     let mut timeline = GpuTimeline::new("probe queue", GpuApi::Metal, CLOCK)?;
     let mut state = seed;

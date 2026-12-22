@@ -259,9 +259,14 @@ published `table` and `variant_table` of a device, `follow_packages`, which asks
 module each time a package is loaded), `VariantTable` (`get`, `fill_list`) and
 `ListFill`, `LoadGate`
 (`pending`, `failed`), `RecipeDecl`, `ShaderError`, the handles and words of the recipes
-(`RecipeId`, `PackageId`, `OwnerKey`, `AxisValues`, `AxisKind`, `Need`, `PipelineQuality`,
+(`RecipeId`, `PackageId`, `AxisValues`, `AxisKind`, `Need`, `PipelineQuality`,
 `Resolved`), the module (`MODULE`, `MODULE_NAME`, `ShaderModule`) and its settings
 (`settings::SETTING_SETS`); nothing else leaves the crate.
+
+`t3dd_gpu::OwnerKey` says who holds pipelines. Make it with `OwnerKey::new(head, number)`: there is
+no other way. The head names the module that owns the pipelines, and `t3dd_gpu::OwnerHead` is the one
+table of the heads: a new module that owns pipelines adds its line there. Two lines of the same value
+do not compile.
 
 `crates/t3dd_shader_build/`: `shaders/t3dd_binding.slang` (the bindings), `src/manifest.rs`,
 `src/job.rs` (`BuildJob`, moved by `advance` after a wake), `src/metal_chain.rs` (the ways to Metal,

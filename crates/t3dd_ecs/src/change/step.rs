@@ -299,15 +299,15 @@ impl GraphWrites {
 }
 
 /// What the world tells a node of a system of the versions dropped of the steps abandoned
-/// (those after the last point of application applied in each), so that the node takes
-/// back, at its next plan, the state it had before a plan made in them; and what the world
-/// gives back at once, at the abandon: the deadline of the node and the cursors of the
-/// readers of its inboxes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 points 14 to 18). Nothing is
+/// (those after the last point of application applied in each), and the node itself of a run
+/// left by a panic (`run_panicked`), so that the node takes back, at its next plan, the state it
+/// had before a plan made in them; and what the world gives back at once, at the abandon: the
+/// deadline of the node and the cursors of the readers of its inboxes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 points 14 to 18). Nothing is
 /// written in it at a plan, but for a node that asks to be called back; the readers are kept
 /// by the runs.
 #[derive(Debug)]
 pub(crate) struct NodeRewind {
-    /// A step was abandoned since the node last read it.
+    /// A step was abandoned, or a run of the node panicked, since the node last read it.
     pending: AtomicBool,
     /// The first version of the steps abandoned since the node last read the mark: those of
     /// several steps in a row, no plan of the node between them, or it would have read it.
@@ -354,8 +354,8 @@ impl NodeRewind {
         }
     }
 
-    /// Whether a step was abandoned since the last call that holds the version `last`: one
-    /// plain read when none was (the exchange only when the mark is set).
+    /// Whether a step was abandoned, or a run left by a panic, since the last call that holds the
+    /// version `last`: one plain read when none was (the exchange only when the mark is set).
     pub(crate) fn abandoned(&self, last: Option<u64>) -> bool {
         if !self.pending.load(Ordering::Acquire) || !self.pending.swap(false, Ordering::AcqRel) {
             return false;
@@ -390,6 +390,36 @@ impl NodeRewind {
         (planned != u64::MAX).then_some(planned)
     }
 
+    /// The run of the last plan of the node was left by a panic, its step going on: the deadline
+    /// before that plan is back at once, beside what the run asked before it panicked, the
+    /// earliest of each kept, so that a task of the same run that still goes on loses nothing it
+    /// asks; and the node takes back, at its next plan, what it compared with.
+    /// Its readers keep their cursors: a read of the events that came to its end
+    /// is not made again, one the panic cut is made again whole. Called by each task that
+    /// panics, whatever their order: the same words written, the deadline given back once.
+    /// Nothing allocated.
+    pub(crate) fn run_panicked(&self) {
+        self.mark(one_version(self.planned.load(Ordering::Acquire)));
+        if let Some(cell) = &self.deadline
+            && self.deadline_held.swap(false, Ordering::Relaxed)
+        {
+            cell.keep_earliest(self.deadline_before.load());
+            if self.deadline_before.reopens() {
+                cell.set_reopen(true);
+            }
+        }
+    }
+
+    /// Marks the versions `step` as dropped, widening those marked since the node last read the
+    /// mark.
+    fn mark(&self, step: VersionRange) {
+        if !self.pending.load(Ordering::Acquire) {
+            self.start.store(step.start.0, Ordering::Release);
+        }
+        self.end.store(step.end.0, Ordering::Release);
+        self.pending.store(true, Ordering::Release);
+    }
+
     /// Gives back, out of a run, what a run of the node in `step` changed outside it: the
     /// deadline it had before, its due step found again for the step mode of the world `mode`
     /// (`RunVersions::mode`: never behind a change of the anchor or of the mode), and the cursor
@@ -418,11 +448,7 @@ impl NodeRewind {
     /// The step `step` is abandoned: marked, the versions widened to it, and what a run in it
     /// changed outside the node given back, for the step mode of the world `mode`.
     fn abandon(&self, step: VersionRange, events: &EventCells, mode: Option<StepMode>) {
-        if !self.pending.load(Ordering::Acquire) {
-            self.start.store(step.start.0, Ordering::Release);
-        }
-        self.end.store(step.end.0, Ordering::Release);
-        self.pending.store(true, Ordering::Release);
+        self.mark(step);
         self.give_back(step, events, mode);
     }
 }

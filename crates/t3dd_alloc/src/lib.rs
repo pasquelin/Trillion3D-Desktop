@@ -30,12 +30,15 @@ pub mod counting;
 mod direct;
 mod frame_buffer;
 mod machine;
+// Absent from the web, as `system_reads`: a page has neither a file of the kernel nor a process.
+#[cfg(not(target_family = "wasm"))]
 pub mod own_groups;
 mod pool;
 mod pressure;
 pub mod rules;
 pub mod settings;
 mod status;
+#[cfg(not(target_family = "wasm"))]
 pub mod system_reads;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;
