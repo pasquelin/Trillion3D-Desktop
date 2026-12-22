@@ -5,12 +5,15 @@ use core::mem::{offset_of, size_of};
 
 use t3dd_base::test_support::without_line_comment;
 use t3dd_frame::publish::TransformRecord;
+use t3dd_geometry::MeshletHeader;
 
+use crate::scene::at;
 use crate::shaders::generated::{
     CameraBlock, CullCounts, CullInstancesPush, CullMeshletsPush, DrawDelta, InstanceRecord,
     MeshRecord, PlacementMove, PlainLight, RasterPush, SceneApplyPush, SceneTable, ShadePush,
     ViewSetupPush,
 };
+use crate::view::passes::AXIS_GROUPS;
 
 const SOURCE: &str = include_str!("../shaders/scene.slang");
 
@@ -351,6 +354,17 @@ fn the_words_of_the_shaders_follow_the_structures() {
         ("CullCounts", "triangles", "COUNT_TRIANGLES"),
         ("CullCounts", "double_sided_as_one", "COUNT_DOUBLE_SIDED"),
         ("CullCounts", "mesh_pending", "COUNT_MESH_PENDING"),
+        ("MeshRecord", "sphere_center", "MESH_CENTER"),
+        ("MeshRecord", "sphere_radius", "MESH_RADIUS"),
+        ("MeshRecord", "grid_step", "MESH_GRID_STEP"),
+        ("MeshRecord", "meshlet_count", "MESH_MESHLET_COUNT"),
+        ("MeshRecord", "headers_buffer", "MESH_HEADERS_BUFFER"),
+        ("MeshRecord", "headers_word", "MESH_HEADERS_WORD"),
+        ("MeshRecord", "vertices_buffer", "MESH_VERTICES_BUFFER"),
+        ("MeshRecord", "vertices_word", "MESH_VERTICES_WORD"),
+        ("MeshRecord", "triangles_buffer", "MESH_TRIANGLES_BUFFER"),
+        ("MeshRecord", "triangles_word", "MESH_TRIANGLES_WORD"),
+        ("MeshRecord", "vertex_words", "MESH_VERTEX_WORDS"),
     ] {
         // The tail of a view follows its constants in one buffer.
         let before = if structure == "ViewTail" {
@@ -385,6 +399,39 @@ fn the_words_of_the_shaders_follow_the_structures() {
             "{constant}"
         );
     }
+}
+
+/// The words read from the header of a meshlet are those of the structure of the geometry. Fault to
+/// see failing: the first triangle read in the place of the first vertex.
+#[test]
+fn the_words_of_a_header_follow_the_geometry() {
+    for (offset, constant) in [
+        (offset_of!(MeshletHeader, sphere_center), "HEADER_CENTER"),
+        (offset_of!(MeshletHeader, sphere_radius), "HEADER_RADIUS"),
+        (
+            offset_of!(MeshletHeader, first_vertex),
+            "HEADER_FIRST_VERTEX",
+        ),
+        (
+            offset_of!(MeshletHeader, first_triangle),
+            "HEADER_FIRST_TRIANGLE",
+        ),
+        (
+            offset_of!(MeshletHeader, counts_and_material),
+            "HEADER_COUNTS",
+        ),
+        (offset_of!(MeshletHeader, origin), "HEADER_ORIGIN"),
+        (size_of::<MeshletHeader>(), "HEADER_WORDS"),
+    ] {
+        assert_eq!(offset, word_of(constant) * size_of::<u32>(), "{constant}");
+    }
+}
+
+/// The shaders and the processor lay a dispatch on grids of one width. Fault to see failing: the
+/// width of the shaders changed alone.
+#[test]
+fn the_grid_of_a_dispatch_has_one_width() {
+    assert_eq!(at(AXIS_GROUPS), word_of("AXIS_GROUPS"));
 }
 
 /// The parts of the views follow one another at the size of the constants and their tail. Fault to

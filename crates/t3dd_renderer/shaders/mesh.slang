@@ -1,9 +1,31 @@
 // The meshes as the card reads them: the record of a mesh, the header of a meshlet, its triangles
 // and the positions of its vertices (crates/t3dd_geometry/shaders/meshlet.slang says the format).
 
-// Fixed (format): the words of the record of a mesh and of the header of a meshlet.
+// Fixed (format): the words of the record of a mesh, and where its fields start.
+static const uint MESH_CENTER = 0;
+static const uint MESH_RADIUS = 3;
+static const uint MESH_GRID_STEP = 4;
+static const uint MESH_MESHLET_COUNT = 5;
+static const uint MESH_HEADERS_BUFFER = 6;
+static const uint MESH_HEADERS_WORD = 7;
+static const uint MESH_VERTICES_BUFFER = 8;
+static const uint MESH_VERTICES_WORD = 9;
+static const uint MESH_TRIANGLES_BUFFER = 10;
+static const uint MESH_TRIANGLES_WORD = 11;
+static const uint MESH_VERTEX_WORDS = 12;
 static const uint MESH_WORDS = 16;
+// Fixed (format): the words of the header of a meshlet, and where its fields start.
+static const uint HEADER_CENTER = 0;
+static const uint HEADER_RADIUS = 3;
+static const uint HEADER_FIRST_VERTEX = 5;
+static const uint HEADER_FIRST_TRIANGLE = 6;
+static const uint HEADER_COUNTS = 7;
+static const uint HEADER_ORIGIN = 8;
 static const uint HEADER_WORDS = 16;
+// Fixed (format): the bits of a count of a header, each kept minus one: the vertices, then the
+// triangles.
+static const uint HEADER_COUNT_BITS = 8;
+static const uint HEADER_COUNT_MASK = (1 << HEADER_COUNT_BITS) - 1;
 // Fixed (format): the bits of an offset of a vertex on the grid of its mesh.
 static const uint OFFSET_BITS = 16;
 static const uint OFFSET_MASK = (1 << OFFSET_BITS) - 1;
@@ -16,14 +38,14 @@ struct Mesh
 {
     Words words;
 
-    float3 sphere_center() { return float3_at(words, 0); }
-    float sphere_radius() { return asfloat(words[3]); }
-    float grid_step() { return asfloat(words[4]); }
-    uint meshlet_count() { return words[5]; }
-    Words headers() { return buffer_of(words[6]).from(words[7]); }
-    Words vertices() { return buffer_of(words[8]).from(words[9]); }
-    Words triangles() { return buffer_of(words[10]).from(words[11]); }
-    uint vertex_words() { return words[12]; }
+    float3 sphere_center() { return float3_at(words, MESH_CENTER); }
+    float sphere_radius() { return asfloat(words[MESH_RADIUS]); }
+    float grid_step() { return asfloat(words[MESH_GRID_STEP]); }
+    uint meshlet_count() { return words[MESH_MESHLET_COUNT]; }
+    Words headers() { return buffer_of(words[MESH_HEADERS_BUFFER]).from(words[MESH_HEADERS_WORD]); }
+    Words vertices() { return buffer_of(words[MESH_VERTICES_BUFFER]).from(words[MESH_VERTICES_WORD]); }
+    Words triangles() { return buffer_of(words[MESH_TRIANGLES_BUFFER]).from(words[MESH_TRIANGLES_WORD]); }
+    uint vertex_words() { return words[MESH_VERTEX_WORDS]; }
 };
 
 Mesh mesh_at(Scene scene, uint mesh)
@@ -37,12 +59,21 @@ struct Meshlet
 {
     Words words;
 
-    float3 sphere_center() { return float3_at(words, 0); }
-    float sphere_radius() { return asfloat(words[3]); }
-    uint first_vertex() { return words[5]; }
-    uint first_triangle() { return words[6]; }
-    uint triangle_count() { return ((words[7] >> 8) & 0xFF) + 1; }
-    int3 origin() { return int3(asint(words[8]), asint(words[9]), asint(words[10])); }
+    float3 sphere_center() { return float3_at(words, HEADER_CENTER); }
+    float sphere_radius() { return asfloat(words[HEADER_RADIUS]); }
+    uint first_vertex() { return words[HEADER_FIRST_VERTEX]; }
+    uint first_triangle() { return words[HEADER_FIRST_TRIANGLE]; }
+    uint triangle_count()
+    {
+        return ((words[HEADER_COUNTS] >> HEADER_COUNT_BITS) & HEADER_COUNT_MASK) + 1;
+    }
+    int3 origin()
+    {
+        return int3(
+            asint(words[HEADER_ORIGIN]),
+            asint(words[HEADER_ORIGIN + 1]),
+            asint(words[HEADER_ORIGIN + 2]));
+    }
 };
 
 Meshlet meshlet_at(Mesh mesh, uint meshlet)

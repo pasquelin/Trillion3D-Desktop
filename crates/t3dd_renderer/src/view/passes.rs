@@ -13,7 +13,7 @@ use t3dd_render_graph::{BufferRead, PassContext, RecordFault, RenderGraphError, 
 use crate::shaders::generated::{CameraBlock, PlainLight};
 
 /// Fixed (standard): the most groups on one axis of a dispatch, on every card.
-const AXIS_GROUPS: u32 = 65_535;
+pub(crate) const AXIS_GROUPS: u32 = 65_535;
 /// Fixed (format): the words of the camera, and of the light.
 pub(crate) const BLOCK_WORDS: usize = 16;
 /// Fixed (format): the stamp of a pass whose commands follow its declaration alone.
