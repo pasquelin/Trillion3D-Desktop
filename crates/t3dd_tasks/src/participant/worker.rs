@@ -1065,8 +1065,8 @@ impl Frontier {
     /// interval `task.overflow_report_interval_ms` for those taken up, with the stack the hook
     /// captured. `Ok` when taken up — its payload kept, to be let go at the next turn —, its
     /// source and its payload back otherwise: a panic of the engine or of a site no guard covers,
-    /// or any panic under `task.panic.on_system = stop`. `role` names the worker in the journal: its family,
-    /// or `waited` for a waited worker of the service family. After a panic only.
+    /// or any panic under `task.panic.on_system = stop`. `role` names the worker in the journal:
+    /// its family, or `waited` for a waited worker of the service family. After a panic only.
     #[cold]
     #[inline(never)]
     pub(crate) fn caught(

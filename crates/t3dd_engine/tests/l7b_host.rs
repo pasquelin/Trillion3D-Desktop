@@ -3312,21 +3312,11 @@ static PANICKING_LIST: [&PresentModule; 1] = [&PANICKING];
 fn a_task_that_panics_during_the_start_stops_the_engine() {
     let _alone = alone();
     let project = Project::new(None);
-    let (mut engine, lent) = started_with(builder(&project, &PANICS_STOP), &PANICKING_LIST);
-    let (done, ended) = std::sync::mpsc::channel::<()>();
-    let asks = std::thread::spawn(move || {
-        if ended.recv_timeout(TEST_WAIT_LIMIT).is_err() {
-            let _asked = lent.call(
-                &mut interface_person(),
-                CallRequest::json(EngineStopCommand::NAME, "{}"),
-            );
-        }
-    });
-    let run = ran(&mut engine);
-    let _told = done.send(());
-    assert!(asks.join().is_ok(), "the thread of the test ends");
-    assert_eq!(run.cause, t3dd_engine::ExitCause::StoppedOnPanic);
-    let _report = engine.stop();
+    let (engine, lent) = started_with(builder(&project, &PANICS_STOP), &PANICKING_LIST);
+    stopped_in_order_on_panic(
+        run_to_a_stop_on_panic(engine, lent),
+        "a task of a preparation",
+    );
 }
 
 /// An engine of `project`, its arguments then `more`, driven by `drive` until a panic of a

@@ -18,11 +18,13 @@ use crate::threads::CoreOccupancy;
 
 /// The attachment by which the thread of a loop plays what has no worker: a `Participant`, on the
 /// place the scheduler keeps for it (`Scheduler::attach_conductor_player`), made the first time it
-/// plays and kept until the player falls. A loop that never plays takes no place, no arena.
+/// plays and kept until a panic not taken up, or until the player falls. A loop that never plays
+/// takes no place, no arena.
 pub struct LoopPlayer {
     /// The name of the participant, for the diagnostics.
     name: &'static str,
-    /// The family `task.worker_panicked` names for a panic it caught.
+    /// The family `task.worker_panicked` names for a panic it caught: that of the loop, whatever
+    /// the band of the task.
     family: Family,
     attached: Option<(AttachedThread, Frontier)>,
 }
@@ -101,7 +103,7 @@ impl LoopPlayer {
             Err(payload) => payload,
         };
         if let Err((source, payload)) = attached.caught(frontier, self.family, self.name, payload) {
-            // Its place given back before the panic goes on.
+            // Its place given back before the panic is let go, or goes on.
             self.attached = None;
             match source {
                 PanicSource::Application => crate::diagnostics::let_go_caught(payload),
@@ -117,13 +119,10 @@ impl LoopPlayer {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use t3dd_topology::CpuTopology;
-    use t3dd_topology::test_support::TEST_CORES;
+    use t3dd_topology::ThreadClass;
 
     use super::*;
+    use crate::test_support::threadless_on_one_core;
     use crate::{Band, SchedulerConfig, TaskTraits};
 
     /// The thread of a loop keeps its class while its player plays, and after: a host without a
@@ -131,29 +130,31 @@ mod tests {
     /// attached as any participant → a class posed on the thread.
     #[test]
     fn the_player_of_a_loop_poses_no_class() -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(
-            &SchedulerConfig::for_tests(0, 0),
-            &CpuTopology::given_one_level(TEST_CORES)?,
-        )?;
-        let ran = Arc::new(AtomicBool::new(false));
-        let mark = Arc::clone(&ran);
-        scheduler.spawn_boxed(
-            Band::Service,
-            TaskTraits::default(),
-            Box::new(move |_| mark.store(true, Ordering::Release)),
-        )?;
+        let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
+        scheduler.spawn_boxed(Band::Service, TaskTraits::default(), Box::new(|_| {}))?;
         // A thread of its own, whose class nothing posed before.
         let posed = std::thread::scope(|threads| {
             threads
                 .spawn(|| {
                     let mut player = LoopPlayer::new("test-loop-player", Family::Service);
+                    let ran = player.pump(&scheduler, NanoDuration(u64::MAX))?.ran;
+                    let posed = crate::participant::posed_class_here();
+                    // The conductor's class changed on the thread: the listing follows it.
+                    crate::participant::note_posed_class(ThreadClass::Economy);
                     player.pump(&scheduler, NanoDuration(u64::MAX))?;
-                    Ok::<_, TaskError>(crate::participant::posed_class_here())
+                    let listed = scheduler
+                        .thread_list()
+                        .iter()
+                        .find(|record| record.name == "test-loop-player")
+                        .map(|record| record.requested);
+                    Ok::<_, TaskError>((ran, posed, listed))
                 })
                 .join()
         });
-        assert!(ran.load(Ordering::Acquire), "the player played the task");
-        assert!(matches!(posed, Ok(Ok(None))), "a class posed: {posed:?}");
+        assert!(
+            matches!(posed, Ok(Ok((1, None, Some(ThreadClass::Economy))))),
+            "the task not played, a class posed, or listed wrong: {posed:?}"
+        );
         Ok(())
     }
 }

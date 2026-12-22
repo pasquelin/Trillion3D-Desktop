@@ -2076,10 +2076,10 @@ impl Scheduler {
         attach(&self.shared, role, occupancy)
     }
 
-    /// Attaches the calling thread, which holds the attachment of a conductor, a second time as a
-    /// `Participant` named `name`, to play what has no worker (`002-boucle-d-image` A34): on the
-    /// place of participant kept for it, out of the count of `task.attached_participants_max`,
-    /// so that a conductor without a worker of a family always finds one; that place taken (a
+    /// Attaches the calling thread, that of a loop — the conductor, attached a second time, or the
+    /// loop of a host without a track — as a `Participant` named `name`, to play
+    /// what has no worker (`002-boucle-d-image` A34): on the place of participant kept for it, out
+    /// of the count of `task.attached_participants_max`, so that a conductor without a worker of a family always finds one; that place taken (a
     /// second conductor on the same scheduler), on a place of the attached threads. The class of
     /// the thread is left as it is.
     ///
