@@ -175,7 +175,8 @@ can be refused whole, before it records (`gpu.usage_mismatch`); the next one goe
 
 A node of the card that panics, at the encoding or at the submission, loses its image alone. The run
 of the image fails with `gpu.node_panicked`, the journal gives the text of the panic, the region of the
-image is given back, and the next image goes.
+image is given back, and the next image goes. When the panic comes while the image is sent, the card may
+read that region: it is given back only once the card has ended everything sent before.
 
 See [The tapes of an image](gpu-tapes.md) for the reading of the ring by a shader.
 

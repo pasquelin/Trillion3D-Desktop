@@ -1316,17 +1316,18 @@ fn device_id_names_the_group_of_its_images() -> Outcome {
 }
 
 /// A panic of a node of the card, in the plan of the encoding, in an encoding, in a submission, in the
-/// taking back, fails its image alone, each time, its list left lent: the outcome of the image before
-/// is never said for it. The next image runs whole, on the same nodes, its kept tape found again;
+/// taking back, fails its image alone, each time, its list given back: the outcome of the image before
+/// is never said for it, and an image of another output runs whole just after. The next image runs whole, on the same nodes, its kept tape found again;
 /// the tapes of an image lost are never submitted by another. Fault seen failing: the panic let out
 /// of the node (issue 111), suspended for good: the images after end `Done` and `TakenBack`, nothing
-/// encoded or nothing submitted.
+/// encoded or nothing submitted; the list left lent: the other output refused (`LendRefused`).
 #[test]
 fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
     for step in [
         CardStep::EncodePlan,
         CardStep::Encode,
         CardStep::Submit,
+        CardStep::Submitted,
         CardStep::TakeBack,
     ] {
         let mut images = Images::new(2)?;
@@ -1340,6 +1341,8 @@ fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
         let mut nodes = vec![recorder.node(), added_after(&slot, &given)];
         nodes.extend(card_nodes(&access, &slot));
         let image = images.graph(nodes)?;
+        let other_slot = ImageTapesSlot::new(&access, 0)?;
+        let other = images.graph(card_nodes(&access, &other_slot).into())?;
         assert_eq!(images.run(image)?, RunOutcome::Done);
         assert_eq!(words(&device, x), [1]);
         for round in 0..2_u32 {
@@ -1364,6 +1367,8 @@ fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
                     !device.upload_ring().held_by_an_image(),
                     "{step:?}: its region"
                 );
+                assert_eq!(images.run(other)?, RunOutcome::Done, "{step:?}");
+                assert_eq!(other_slot.last_outcome(), ImageTapesOutcome::TakenBack);
             }
             let before = words(&device, x);
             for value in [2 + round, 20 + round] {

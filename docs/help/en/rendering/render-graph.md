@@ -256,7 +256,8 @@ like any other, with `render_graph.pass_panicked`. A panic in its stamp or in `d
 the graph or of the card, loses the image (`render_graph.node_panicked`, `gpu.node_panicked`, said by
 `frame.stage_failed`). The journal, channel `task`, gives the text of the panic once per series.
 After `render_graph.trial.lost_images` images lost so in a row, the output goes back to the graph
-before, or fails and opens again.
+before, or fails and opens again. For a node that panicked, the output then shows
+`render_graph.form_rejected`: the cause is in `frame.stage_failed`.
 
 A pass that declares more images and buffers than the whole place of a list is refused before any
 image, with `render_graph.pass_over_declared`: the graph in place stays, and `render_graph.status`

@@ -958,9 +958,10 @@ impl LendTapesTask {
 /// without it: no encoding, or a submission that never comes, the end of an image before read for
 /// theirs.
 ///
-/// What the image held is found again by the next one: its list lent (`take_for_new_image`), its
+/// What the image held is found again by the next one: its list, given back to its case, its
 /// batches in their cases (the plan of the encoding), its lists filled (the submission). Its region
-/// of the upload ring is given back at once: held, it would keep the ring from ever changing.
+/// of the upload ring is given back at once: held, it would keep the ring from ever changing. One the
+/// card may read waits for the proof that it ended (`GpuDevice::prove_doubtful_regions`).
 #[derive(Debug)]
 pub(crate) struct CardNode {
     name: &'static str,
@@ -1035,10 +1036,16 @@ impl CardNode {
         if panicked { Err(self.lose()) } else { Ok(()) }
     }
 
-    /// The fault of the image, its region given back.
+    /// The fault of the image, its region and its list given back: left lent, the list would refuse
+    /// the images of every other output until the next one of its own.
     fn lose(&self) -> TaskFault {
         if let Some(device) = self.access.enter() {
             device.abandon_image_region();
+            if let Some(tapes) = device.take_back_image_tapes()
+                && let Some(case) = tapes.home().and_then(TapesHome::case)
+            {
+                case.give_back(tapes);
+            }
         }
         TaskFault {
             code: codes::NODE_PANICKED,
@@ -1063,15 +1070,17 @@ pub enum CardStep {
     EncodePlan,
     /// In the encoding of a part.
     Encode,
-    /// In the submission of a list to its native queue.
+    /// In the submission of a list to its native queue, before the native call.
     Submit,
+    /// In the same, once the native call took the list, its value not read.
+    Submitted,
     /// In the taking back of the tapes.
     TakeBack,
 }
 
-/// Fixed (structure): the steps of `CardStep`.
+/// Fixed (structure): the steps of `CardStep`, the last one named here.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-const CARD_STEPS: usize = 4;
+const CARD_STEPS: usize = CardStep::TakeBack as usize + 1;
 
 /// The panics the tests ask of the nodes of the card, one count per `CardStep`.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]

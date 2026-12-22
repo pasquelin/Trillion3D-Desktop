@@ -151,6 +151,18 @@ impl Drop for SubmittedNotes<'_> {
     }
 }
 
+/// The region of the image whose lists leave: a panic that goes on past this puts it in doubt, a list
+/// having perhaps reached the card at a value no one read.
+struct RegionThatLeaves<'a>(&'a GpuDevice, u32);
+
+impl Drop for RegionThatLeaves<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.upload_ring().doubt(self.1);
+        }
+    }
+}
+
 /// The flag of the drain of a queue, held: given back as it falls, a panic of a submission
 /// included, or no deposit of the queue would ever leave again.
 struct DrainFlag<'a>(&'a AtomicBool);
@@ -605,6 +617,7 @@ impl GpuDevice {
         let mut values = [None; QueueRole::COUNT];
         // One bit per native queue whose list is deposited.
         let (mut on_main, mut deposited) = (false, 0_u32);
+        let _leaves = RegionThatLeaves(self, region);
         // In the order of the waits of this image, which the plan made: a queue after those it
         // waits for.
         for rank in work.native_order() {
@@ -646,7 +659,8 @@ impl GpuDevice {
             // A list of the main queue deposited is sealed by its drainer; one submitted is
             // sealed already: only an open region, its list thrown, is sealed here.
             if deposited & queue_bit(main) == 0 {
-                self.seal_thrown_region(region);
+                let left = deposited != 0 || values.iter().any(Option::is_some);
+                self.close_thrown_region(region, left);
             }
             work.say_refused();
         }
@@ -752,6 +766,8 @@ impl GpuDevice {
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         self.image.asked_panics.play(CardStep::Submit);
         let sent = self.backend_ref().submit(queue, list, waits);
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.image.asked_panics.play(CardStep::Submitted);
         if let (Some(judged), Ok(value)) = (judged, &sent) {
             judged.sent(*value);
         }
@@ -1065,9 +1081,69 @@ impl GpuDevice {
             .seal_thrown(region, self.last_submitted(main));
     }
 
+    /// `seal_thrown_region`, or the region in doubt when a part of its image `left` for the card on
+    /// another queue, or may have: the main queue says nothing of the end of that part.
+    fn close_thrown_region(&self, region: u32, left: bool) {
+        if left {
+            self.upload_ring().doubt(region);
+            self.objects.ask_service();
+        } else {
+            self.seal_thrown_region(region);
+        }
+    }
+
+    /// Whether a list of the image of `region` waits in its case of a native queue.
+    pub(crate) fn holds_a_deposit(&self, region: u32) -> bool {
+        self.background.queues.iter().any(|deposits| {
+            let case = deposits.images.get(widen(region));
+            // Acquire: as a claim reads it.
+            case.is_some_and(|case| case.word.load(Ordering::Acquire) == PENDING)
+        })
+    }
+
+    /// Submits nothing on every native queue, the main one last, after the others: its value on the
+    /// main queue, which the card reaches once it ended everything submitted before this call, a
+    /// submission that panicked included, whatever became of its value. `None` when a queue does not
+    /// take it (its token held, a refusal, a panic). At the service point: it allocates its list.
+    pub(crate) fn submit_after_everything(&self) -> Option<u64> {
+        let main = self.queues().native(QueueRole::Main);
+        let mut waits = [NativeWait {
+            queue: main,
+            value: 0,
+        }; QueueRole::COUNT];
+        let mut count = 0;
+        let mut list = BatchList::with_places(0, 0);
+        let mut send = |queue: NativeQueue, waits: &[NativeWait]| {
+            // Its panic goes no further: the regions stay in doubt.
+            let (sent, _) = self.submit_deposited(queue, &mut list, waits);
+            match sent {
+                Ok(value) => {
+                    self.arm_submitted(queue, value);
+                    Some(value)
+                }
+                Err(error) => {
+                    if error == GpuError::QueueBusy {
+                        self.objects.ask_service();
+                    }
+                    None
+                }
+            }
+        };
+        let others = (0..self.background.queues.len()).map(queue_at);
+        for queue in others.filter(|queue| *queue != main) {
+            let value = send(queue, &[])?;
+            if let Some(wait) = waits.get_mut(count) {
+                *wait = NativeWait { queue, value };
+                count += 1;
+            }
+        }
+        send(main, waits.get(..count).unwrap_or(&[]))
+    }
+
     /// Gives back the region of the image in progress, lost by a panic of a node of the card, no
     /// recorder of it left. A list of it deposited on the main queue keeps it: its drainer seals it.
-    /// Nothing for a region sealed already.
+    /// Nothing for a region sealed already, nor for one in doubt, which the service point opens again
+    /// once the card is done with it.
     pub(crate) fn abandon_image_region(&self) {
         // Relaxed: written by `claim_image_cases` before the image, which the graph orders.
         let region = self.image.region.load(Ordering::Relaxed);
@@ -1370,6 +1446,10 @@ impl GpuDevice {
         // The waits by case of its entry, read now (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4).
         self.finish_case_waits(list, waits);
         let (submitted, panicked) = self.submit_deposited(queue, list, waits);
+        if panicked.is_some() {
+            // Given to the card or not: its region waits for the proof, whatever its queue.
+            self.upload_ring().doubt(index);
+        }
         // Submitted or discarded: the epoch holds the objects its forms name, and each part is
         // let go.
         if !matches!(submitted, Err(GpuError::QueueBusy)) {
@@ -1395,7 +1475,7 @@ impl GpuDevice {
             // the case is freed and the count goes down, the count of the lifts raised.
             Err(error) => {
                 if queue == self.queues().native(QueueRole::Main) {
-                    self.seal_thrown_region(index);
+                    self.close_thrown_region(index, count != 0);
                 }
                 // Acquire: written before its count went up (release).
                 let owed = PassKinds::of_bits(case.owed.load(Ordering::Acquire));
@@ -1536,8 +1616,10 @@ impl GpuDevice {
                 value
             }
             Err(error) => {
-                if let Some(region) = deposit.region {
-                    ring.seal_given(region, None, main);
+                match deposit.region {
+                    Some(region) if panicked.is_some() => ring.doubt_given(region),
+                    Some(region) => ring.seal_given(region, None, main),
+                    None => {}
                 }
                 // Release: a reader that reads this code reads the generation of the deposit
                 // it refuses, raised before; the word below publishes it to the others.
@@ -2922,6 +3004,58 @@ pub(crate) mod tests {
         assert_eq!(device.background_pending(QueueRole::Main), 0);
         run_image(&device, &mut images, 1, 2, (each, last));
         assert_eq!(words(&device, last), [1, 2], "the next image of its case");
+    }
+
+    /// The region of an image whose submission panicked once the native call took its list is written
+    /// again only when the card is done with it: by the node, then by the drainer of a deposit. Its
+    /// value was never read: a submission of nothing, made after it, proves its end; refused, the
+    /// region waits. Fault seen failing: the region given back at its seal before, open while the card
+    /// reads it.
+    #[test]
+    fn a_region_the_card_may_read_waits_for_the_proof_of_its_end() {
+        use crate::image_gate::CardStep;
+
+        let (device, mut images) = opened();
+        let main = main_of(&device);
+        let buffers = (buffer(&device, 1), buffer(&device, 2));
+        let caught = |act: &mut dyn FnMut()| {
+            device.panic_for_tests(CardStep::Submitted, 1);
+            let act = core::panic::AssertUnwindSafe(act);
+            assert!(std::panic::catch_unwind(act).is_err(), "it goes on");
+        };
+        for deposited in [false, true] {
+            assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
+            assert_eq!(device.claim_image_cases(1), Ok(()));
+            lend_ranked(&device, 2, buffers.0, buffers.1);
+            // The card never reaches what is submitted before the test says so.
+            reference(&device).hold_queue(main, true);
+            if deposited {
+                reference(&device).hold_token(main, true);
+                images.run();
+                reference(&device).hold_token(main, false);
+                caught(&mut || device.drain_every_queue());
+            } else {
+                caught(&mut || images.run());
+                device.abandon_image_region();
+            }
+            assert!(device.take_back_image_tapes().is_some());
+            assert_eq!(words(&device, buffers.1), [1, 2], "the card took it");
+            let opens = |outcome| assert_eq!(device.begin_upload_region(1), Ok(outcome));
+            reference(&device).hold_token(main, true);
+            opens(RegionOutcome::NotYet);
+            assert_eq!(device.upload_ring().switched(), 0, "the ring waits too");
+            reference(&device).hold_token(main, false);
+            opens(RegionOutcome::NotYet);
+            let proof = device.last_submitted(main);
+            reference(&device).simulate_progress(main, proof - 1);
+            opens(RegionOutcome::NotYet);
+            reference(&device).simulate_progress(main, proof);
+            opens(RegionOutcome::Opened);
+            reference(&device).hold_queue(main, false);
+            // The next image of the region runs.
+            run_image(&device, &mut images, 1, 2, buffers);
+            assert_eq!(refused_images(&device), u64::from(deposited));
+        }
     }
 
     #[test]

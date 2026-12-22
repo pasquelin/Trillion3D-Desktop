@@ -888,8 +888,13 @@ impl OutputImage {
         self.current.settle(ran.then_some(last));
         // An image planned that never left recorded nothing on the card: what the tables say
         // unchanged was never drawn.
-        if core::mem::take(&mut state.planned) && !ran {
-            state.plan.forget_all();
+        if core::mem::take(&mut state.planned) {
+            if !ran {
+                state.plan.forget_all();
+            } else if self.takes_over.load(Ordering::Relaxed) > 0 {
+                // The facts of that image still, none of this one being written yet.
+                self.took_over(state, &self.facts());
+            }
         }
         state.images += 1;
         let number = image.unwrap_or(state.images);
@@ -1532,9 +1537,6 @@ impl OutputImage {
             Self::submitted(state, position)
         });
         self.outcome.gathered();
-        if self.takes_over.load(Ordering::Relaxed) > 0 {
-            self.took_over(state, &facts);
-        }
         ExclusiveOutcome::Continue
     }
 
@@ -1567,8 +1569,10 @@ impl OutputImage {
             && !state.broken.get(position).copied().unwrap_or(true)
     }
 
-    /// Clears the cases that took the heaps of the form before over at the image `facts`, now
-    /// submitted: each pass recorded and not broken. Off once none is left.
+    /// Clears the cases that took the heaps of the form before over at the image `facts`, which left
+    /// for the card: each pass recorded and not broken. By the plan of the next image, which reads
+    /// how that one ended: lost after its gathering, its cuts never ran, and are due again. Off once
+    /// none is left.
     fn took_over(&self, state: &ImageState, facts: &ImageFacts) {
         for (position, pass) in self.form.passes.iter().enumerate() {
             if Self::submitted(state, position)

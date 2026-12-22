@@ -3398,7 +3398,12 @@ fn a_panic_of_the_notice_loses_one_image_and_fails_at_the_bound() {
 /// submission, the window still for ever and nothing said).
 #[test]
 fn a_panic_of_the_card_loses_one_image_and_fails_at_the_bound() {
-    for step in [CardStep::EncodePlan, CardStep::Encode, CardStep::Submit] {
+    for step in [
+        CardStep::EncodePlan,
+        CardStep::Encode,
+        CardStep::Submit,
+        CardStep::Submitted,
+    ] {
         let mut bench = Bench::new(true);
         let window = bench.window();
         assert!(bench.presented(window, 1), "an image presented");
@@ -3418,6 +3423,10 @@ fn a_panic_of_the_card_loses_one_image_and_fails_at_the_bound() {
         assert_eq!(bench.listed(window).restarts, 0);
         drop(device);
         drop(bench);
+        // The images sent all the same: the proof of the end of each panics too.
+        if step == CardStep::Submitted {
+            continue;
+        }
         let mut bench = Bench::new(true);
         let (listed, presented) = bench.fails_from_its_first_form(|bench, _| {
             bench.strong_device().panic_for_tests(step, ALL_FAIL);

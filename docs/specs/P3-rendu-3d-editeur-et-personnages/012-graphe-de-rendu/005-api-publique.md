@@ -402,6 +402,8 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    | le prêt, l'encodage, la soumission, la reprise | le tour échoue, `gpu.node_panicked` | `Interrupted` |
 
    Chacune compte contre la forme. L'état du plan, la liste des bandes et la région de l'anneau d'envoi reviennent à leur place : l'image
-   suivante tourne. La reprise ne tourne pas après une panique : elle ne lit donc jamais le résultat de l'image
+   suivante tourne. La liste revient aussi : l'image d'une autre sortie tourne. Une forme neuve reprend les octets
+   de la forme d'avant à une image **partie** seulement : une image perdue après le rassemblement laisse la
+   reprise à faire. La reprise ne tourne pas après une panique : elle ne lit donc jamais le résultat de l'image
    d'avant. `loss_code` rend le code de la passe ; pour un nœud, `frame.stage_failed` dit le code et le journal
    (canal `task`) dit le texte, une fois par série. Essai `a_panic_of_a_pass_loses_its_images_alone`
