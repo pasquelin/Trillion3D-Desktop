@@ -65,8 +65,8 @@ pub struct DeviceScene {
     headroom_permille: u32,
     /// `render.scene.waiting_capacity`.
     waiting_capacity: u32,
-    /// How the last image that carried the scene ended, and the images its output had begun before.
-    maker: Option<(OutputOutcome, u64)>,
+    /// The last image that carried the scene.
+    maker: Option<Maker>,
     /// What the model was when the arrays were last written whole: what changed since did not leave.
     written: Option<u64>,
     /// A larger lot, taken by the head of the next image when it is ready; then the lot it
@@ -77,8 +77,8 @@ pub struct DeviceScene {
     region_bytes: u64,
     /// The first image whose content the card may not have; `None` when it has everything.
     carried_from: Option<u64>,
-    /// The records of placement of the last complete publication.
-    whole_records: u64,
+    /// The records of the last complete publication that place no instance: a camera, a light.
+    placed_apart: u64,
     /// Whether steps were left out, the card having no array yet: they are published again.
     left_out: bool,
     /// Where the cameras of its views are.
@@ -144,16 +144,20 @@ impl DeviceScene {
             spare_ready: false,
             region_bytes: 0,
             carried_from: None,
-            whole_records: 0,
+            placed_apart: 0,
             left_out: false,
             cameras: WatchedCameras::default(),
         }
     }
 
-    /// The records of placement of the last complete publication.
-    #[cfg(test)]
-    pub(crate) fn whole_records(&self) -> u64 {
-        self.whole_records
+    /// The bytes a complete publication asks of the upload ring: it names every entity with a
+    /// placement, and each instance twice, as moved and as added.
+    pub(crate) fn whole_bytes(&self) -> u64 {
+        let instances = self.model.instances_named();
+        self.placed_apart
+            .saturating_add(instances)
+            .saturating_add(instances)
+            .saturating_mul(bytes_of::<TransformRecord>())
     }
 
     /// `render.scene.upload_unit_slots`.
@@ -172,14 +176,9 @@ impl DeviceScene {
 
     /// Whether the image that carried `lot` left with everything.
     pub(crate) fn has_arrived(&self, lot: &ImageLot, link: &SceneLink) -> bool {
-        // The end read is that of the image that carried the lot, neither of the one before it nor of
-        // one whose head missed the scene: that one read the same lot, but sent none of its arrays.
         self.carried_from.is_some()
             && link.applied(lot.serial).is_some()
-            && self.maker.as_ref().is_some_and(|(maker, begun)| {
-                let end = maker.last();
-                end.begun == begun.wrapping_add(1) && ran(end)
-            })
+            && self.maker.as_ref().is_some_and(Maker::has_left)
     }
 
     /// Settles the lot of an image that is over, at the point of service. It is taken alone only
@@ -318,10 +317,9 @@ impl DeviceScene {
         self.model.end_step();
         let lanes = step.placements.iter().chain(step.added);
         if step.complete {
-            self.whole_records = lanes
-                .clone()
-                .map(|lane| t3dd_base::saturated_u64(lane.len()))
-                .sum();
+            let placed: usize = step.placements.iter().map(|lane| lane.len()).sum();
+            let added: usize = step.added.iter().map(|lane| lane.len()).sum();
+            self.placed_apart = t3dd_base::saturated_u64(placed.saturating_sub(added));
         }
         lot.add_step(lanes.map(|lane| &**lane), self.upload_unit);
     }
@@ -373,6 +371,7 @@ impl DeviceScene {
         now: Nanos,
     ) -> SceneServed {
         let mut served = SceneServed::default();
+        let whole = self.whole_bytes();
         served.again |= !self.settle_beside_the_images(link);
         // What an image lost read is read again by the one that carries it: nothing it names is
         // given to another before.
@@ -416,10 +415,6 @@ impl DeviceScene {
         if served.republish {
             self.room.forget_ring();
         } else {
-            // As the last one was: it names every entity with a placement, a camera too, and an
-            // instance twice, as moved and as added.
-            let records = self.whole_records.max(u64::from(model.instances()));
-            let whole = records.saturating_mul(bytes_of::<TransformRecord>());
             served.republish = self.room.is_ring_repaired(self.region_bytes, whole, now);
         }
         served.due = card.due().into_iter().chain(self.room.ring_due()).min();
@@ -459,6 +454,35 @@ pub struct SharedScene {
     pub link: Arc<SceneLink>,
 }
 
+/// The image that carried a scene last.
+#[derive(Debug)]
+struct Maker {
+    /// How the images of its output end.
+    outcome: OutputOutcome,
+    /// Which of them reached the scene.
+    images: Arc<ImagesMade>,
+    /// The images its output had begun before.
+    begun: u64,
+}
+
+impl Maker {
+    /// Whether it left with everything. The end read is its own, neither that of the image before it
+    /// nor that of one after it whose head missed the scene.
+    fn has_left(&self) -> bool {
+        // Before the word that says which one it is of: an image begun meanwhile said it first.
+        let end = self.outcome.last();
+        let (begun, ran) = if self.images.has_missed() {
+            (
+                self.images.reached.load(Ordering::Relaxed),
+                self.images.reached_ran.load(Ordering::Relaxed),
+            )
+        } else {
+            (end.begun, ran(end))
+        };
+        begun != self.begun && ran
+    }
+}
+
 /// How far an output is with the images of a scene, by the numbers of its lots: what one still
 /// reads is given to nobody.
 #[derive(Debug, Default)]
@@ -467,9 +491,30 @@ pub struct ImagesMade {
     read: AtomicBool,
     begun: AtomicU64,
     done: AtomicU64,
+    /// Whether the head of the last image missed the scene: its passes send none of the arrays. The
+    /// two others say how the last image whose head reached it ended, read before they change.
+    missed: AtomicBool,
+    reached: AtomicU64,
+    reached_ran: AtomicBool,
 }
 
 impl ImagesMade {
+    /// The head of the image to come missed the scene; `end` is how the one before ended. The end of
+    /// an image that reached the scene is kept through all those that miss it.
+    fn note_missed(&self, end: ImageEnd) {
+        if !self.missed.load(Ordering::Relaxed) {
+            self.reached.store(end.begun, Ordering::Relaxed);
+            self.reached_ran.store(ran(end), Ordering::Relaxed);
+            // Release: a point of service that reads it missed reads the end kept.
+            self.missed.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether the head of the image under way missed the scene.
+    pub(crate) fn has_missed(&self) -> bool {
+        self.missed.load(Ordering::Acquire)
+    }
+
     /// The image `image` begins. In its head, before it reads anything of the scene.
     fn begin(&self, image: u64) {
         self.begun.store(image, Ordering::Release);
@@ -572,16 +617,23 @@ impl IntakeOutput {
             let taken = link.lots.change(|lot| {
                 scene.settle(lot, link, true);
                 lot.serial = image;
-                scene.maker = Some((self.outcome.clone(), self.outcome.last().begun));
+                scene.maker = Some(Maker {
+                    outcome: self.outcome.clone(),
+                    images: Arc::clone(&self.images),
+                    begun: self.outcome.last().begun,
+                });
+                self.images.missed.store(false, Ordering::Release);
                 steps(scene, lot, link);
             });
             if taken.is_none() {
+                self.images.note_missed(self.outcome.last());
                 scene.left_out = true;
             }
             write(Some(&scene.cameras));
         });
         if written.is_none() {
             // The point of service holds the scene: its steps are published again.
+            self.images.note_missed(self.outcome.last());
             link.note_missed();
             write(None);
         }
