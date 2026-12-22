@@ -780,6 +780,8 @@ impl Rig {
             other => panic!("an image that ends: {other:?}"),
         }
         let end = output.drawn.place.outcome.last();
+        // What the owner of passes that write in the ring does after each of its images.
+        open_upload_regions(&self.device);
         if ran(end) {
             let id = output.drawn.place.graph;
             self.graphs
