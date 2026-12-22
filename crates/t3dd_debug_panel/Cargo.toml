@@ -29,6 +29,8 @@ initial-state = { development = "on", shipped = "off" }
 default-only-in = "development"
 
 [dependencies]
+# The picture, from its thread to the images without a lock.
+arc-swap = { workspace = true }
 # The memory of the program, and the account of the pictures.
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
@@ -36,7 +38,7 @@ t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command = { path = "../t3dd_command" }
 t3dd_ecs = { path = "../t3dd_ecs" }
-# The texture of the panel, sent off the image, and the memory of the card.
+# The buffer of the panel, the copies of its passes, and the memory of the card.
 t3dd_gpu = { path = "../t3dd_gpu" }
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_module = { path = "../t3dd_module" }
@@ -59,6 +61,9 @@ t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # The reference device, on which the pass of the panel runs without a graphics card.
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
 t3dd_render_graph = { path = "../t3dd_render_graph", features = ["test-support"] }
+# The scheduler the watcher of that device runs on, and the machine it is started for.
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 
 [lints]
 workspace = true

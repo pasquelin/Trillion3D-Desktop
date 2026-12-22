@@ -79,7 +79,7 @@ const LINES: [Line; (ROWS - 1) as usize] = [
         figure: |figures| figures.rates.gpu_ns.map(milliseconds),
     },
     Line {
-        name: "RAM",
+        name: "CPU RAM",
         figure: |figures| figures.ram_bytes.map(megabytes),
     },
     Line {

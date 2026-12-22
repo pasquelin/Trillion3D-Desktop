@@ -3479,6 +3479,7 @@ name = "t3dd_debug_panel"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "arc-swap",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",

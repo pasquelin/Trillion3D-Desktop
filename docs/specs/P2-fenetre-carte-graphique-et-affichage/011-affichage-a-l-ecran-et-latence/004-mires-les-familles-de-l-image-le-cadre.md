@@ -162,7 +162,7 @@ moins. Il ne va pas dans `present`, qu'un jeu livré garde. Marque par défaut `
 | `WORST` | temps le plus long entre deux images montrées | idem |
 | `CPU` | temps moyen d'une image, de son départ à son retour dans la boucle ; ce n'est pas la charge du processeur | `ImageReport` |
 | `GPU` | temps moyen de la carte par image | `ImageReport.gpu_ns` |
-| `RAM` | mémoire vive que le système tient en place pour le programme | `t3dd_alloc::resident_bytes` |
+| `CPU RAM` | mémoire vive que le système tient en place pour le programme, sans celle de la carte. Le moniteur du système additionne les deux ; ce total demande un appel du noyau sans voie sûre, il n'est donc pas lu | `t3dd_alloc::resident_bytes` |
 | `GPU MEMORY` | mémoire de la carte employée par le programme ; si le système ne la dit pas, celle que le moteur a prise | `GpuDevice::memory_status` |
 | `IMAGE` | taille de l'image, en pixels | sortie de la fenêtre |
 
@@ -194,10 +194,15 @@ passe `debug_panel.rest_gap_ms`. Sans refus, il compte, même long : c'est un vr
 chiffres et ne demande aucune image, pas même pour le dire. L'aide le dit. Avant tout mouvement, la dernière ligne
 dit pourquoi il n'y a pas de cadence : `NO IMAGE DRAWN: NOTHING MOVES`. Elle s'efface dès qu'il y en a une.
 
-**Le coût.** Le fil `t3dd-debug-panel` fait tout hors de l'image : mémoire lue au système, calcul, écriture des lettres, envoi à la
-carte. L'image paie une copie d'une petite texture, sans shader. Au repos, le fil dort sans délai ; l'heure de l'image suivante le
-réveille. Le panneau demande une image quand il apparaît et quand la sortie est refaite, jamais pour un chiffre. Caché : ni fil,
-ni passe, ni texture, ni note.
+**Le coût.** Le fil `t3dd-debug-panel` fait hors de l'image la mémoire lue au système, le calcul et l'écriture des lettres.
+L'image paie la copie d'un petit tampon de la carte vers la fenêtre, sans shader. Après chaque nouveau chiffre, quelques images
+y envoient d'abord les pixels, par leur propre région de l'anneau d'envoi : une image perdue n'a rien envoyé, donc l'envoi se
+refait jusqu'à une image présentée. Au repos, le fil dort sans délai ; l'heure de l'image suivante le réveille. Le panneau demande
+une image quand il apparaît et quand la sortie est refaite, jamais pour un chiffre. Caché : ni fil, ni passe, ni tampon, ni note.
+
+**Le fil ne soumet rien à la carte.** Il l'a fait d'abord, sur la file principale. Mesuré le 2026-12-22 sur une machine chargée :
+le système interrompait ce fil au milieu de son envoi, et la file restait tenue de 6 à 80 ms. Trois présentations de suite
+étaient refusées par `gpu.queue_busy`, puis la sortie redémarrait.
 
 **Ce qui reste sans panneau** : la texture d'une vue, donc `gpu.texture.export` d'une vue et les essais scellés. Le panneau est
 posé sur la sortie de la fenêtre seulement.

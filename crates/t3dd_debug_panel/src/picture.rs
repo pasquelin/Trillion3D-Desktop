@@ -55,10 +55,16 @@ fn colour_at(lines: &[String], [x, y]: [u32; 2]) -> [u8; 3] {
     drawn().unwrap_or(GROUND)
 }
 
-/// The texels of the panel that shows `lines`, in `format`, its dots `dot` pixels wide. Off the
-/// image.
-pub(crate) fn texels_of(lines: &[String], format: TextureFormat, dot: u32) -> Vec<u8> {
+/// The texels of the panel that shows `lines`, in `format`, its dots `dot` pixels wide, each row
+/// taking `row_bytes`. Off the image.
+pub(crate) fn texels_of(
+    lines: &[String],
+    format: TextureFormat,
+    dot: u32,
+    row_bytes: u32,
+) -> Vec<u8> {
     let [across, down] = DOTS;
+    let row_bytes = usize::try_from(row_bytes).unwrap_or(0);
     let dot = usize::try_from(dot).unwrap_or(1);
     let mut texels = Vec::new();
     let mut row = Vec::new();
@@ -75,6 +81,8 @@ pub(crate) fn texels_of(lines: &[String], format: TextureFormat, dot: u32) -> Ve
                 row.extend_from_slice(&texel);
             }
         }
+        // The end of a row is never read; a row is never cut.
+        row.resize(row.len().max(row_bytes), 0);
         for _ in 0..dot {
             texels.extend_from_slice(&row);
         }
@@ -103,7 +111,7 @@ mod tests {
                 (TextureFormat::Rgba8Unorm, 0),
                 (TextureFormat::Bgra8Unorm, 2),
             ] {
-                let texels = texels_of(&lines, format, dot);
+                let texels = texels_of(&lines, format, dot, 0);
                 let [width, height] = extent_of(dot);
                 assert_eq!(texels.len(), (width * height) as usize * TEXEL);
                 let at = |x: u32, y: u32| texel(&texels, [x * dot, y * dot], dot);

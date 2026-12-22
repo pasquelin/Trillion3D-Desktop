@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_ecs::{Resource, ResourceSet, World};
-use t3dd_gpu::GpuDevice;
+use t3dd_gpu::{GpuDevice, TextureFormat};
 use t3dd_journal::JournalLevel;
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
@@ -16,17 +16,17 @@ use t3dd_module::{
 };
 use t3dd_present::{OutputFollow, OutputShared, PresentShared};
 use t3dd_reflect::{Reflect, value_as};
-use t3dd_render_graph::{
-    ContributionSink, FirstEntry, RenderGraphState, RenderOutputId, TextureCell,
-};
+use t3dd_render_graph::{ContributionSink, RenderGraphState, RenderOutputId};
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::{DedicatedSpec, DedicatedThread};
 
 use crate::CHANNEL;
 use crate::contribution::{CONTRIBUTION, contribution};
-use crate::drawer::{ACCOUNT, Desk, Drawer, Pace, Reading, Target};
+use crate::drawer::{Desk, Drawer, Pace, Reading, Target};
 use crate::meter::MeterRules;
+use crate::picture::{draws_in, extent_of};
 use crate::settings::DebugPanelSettings;
+use crate::sheet::{ACCOUNT, Layout, Sheet, Slot};
 
 /// Fixed (format): the name a project takes the module under, its domain of commands.
 pub const MODULE_NAME: ModuleName = ModuleName("debug_panel");
@@ -160,6 +160,10 @@ impl ModuleDefinition for DebugPanelModule {
     }
 }
 
+/// A window that wants a panel: its output in the graph and in `present`, the side of a dot, its
+/// format.
+type Wanted = (RenderOutputId, Arc<OutputShared>, u32, TextureFormat);
+
 /// The panel of one window.
 struct Panel {
     /// Its window in the graph of rendering.
@@ -175,7 +179,7 @@ struct Drawing {
 }
 
 impl Drawing {
-    /// Asks the thread to end: it takes its pictures back itself, nothing waits for it.
+    /// Asks the thread to end: nothing waits for it.
     fn end(self) {
         self.thread.request_stop();
         self.desk.wake();
@@ -252,8 +256,8 @@ impl Running {
         }
     }
 
-    /// Lets go the thread that draws on another device than `device`, and the panels it drew: each
-    /// takes its last picture off as it ends, so that the next thread has panels of its own.
+    /// Lets go the thread that draws on another device than `device`, and the panels it drew: their
+    /// buffers are of that device.
     fn leave_other_device(&mut self, device: &Weak<GpuDevice>) {
         if self.drawing.as_ref().is_some_and(|drawing| {
             drawing.thread.is_finished() || !Weak::ptr_eq(&drawing.device, device)
@@ -275,7 +279,7 @@ impl Running {
     }
 
     /// Follows the outputs of `present`, in its life of now, and gives each its panel.
-    fn follow(&mut self, world: &World, sink: &ContributionSink) {
+    fn follow(&mut self, world: &World, sink: &ContributionSink, device: &Weak<GpuDevice>) {
         let Some(present) = t3dd_present::present_outputs(world) else {
             self.following = None;
             self.hide();
@@ -297,22 +301,24 @@ impl Running {
                 .map_or(1.0, |view| view.scale)
         };
         // Those that have an output: before it, neither their format nor their scale is known.
-        let wanted: Vec<(RenderOutputId, Arc<OutputShared>, u32)> = present
+        let wanted: Vec<Wanted> = present
             .outputs()
             .iter()
             .filter(|record| record.shared.output().is_some())
             .filter_map(|record| Some((record.graph?, Arc::clone(&record.shared))))
-            .map(|(output, shared)| {
+            .filter_map(|(output, shared)| {
+                let format = shared.output_format().filter(|format| draws_in(*format))?;
                 let dot = dot_of(self.settings.dot_px, scale(&shared));
-                (output, shared, dot)
+                Some((output, shared, dot, format))
             })
             .collect();
         let withdrawing = &mut self.withdrawing;
         self.panels.retain(|panel| {
-            let same = |(output, shared, dot): &(RenderOutputId, Arc<OutputShared>, u32)| {
+            let same = |(output, shared, dot, format): &Wanted| {
                 *output == panel.output
                     && Arc::ptr_eq(shared, &panel.target.shared)
                     && *dot == panel.target.dot
+                    && *format == panel.target.layout.format
             };
             // A panel of another size replaces the pass of the one before by its deposit.
             let kept = wanted.iter().any(same);
@@ -321,23 +327,42 @@ impl Running {
             }
             kept
         });
-        for (output, shared, dot) in wanted {
-            if self.panels.iter().all(|panel| panel.output != output) {
-                self.place(sink, output, shared, dot);
+        let Some(device) = device.upgrade() else {
+            return;
+        };
+        for wanted in wanted {
+            if self.panels.iter().all(|panel| panel.output != wanted.0) {
+                self.place(sink, &device, wanted);
             }
         }
     }
 
-    /// Places the panel of the window `shared`, its dots `dot` pixels wide: its pass deposited.
+    /// Places the panel of the window `shared`, its dots `dot` pixels wide: its passes deposited.
     fn place(
         &mut self,
         sink: &ContributionSink,
-        output: RenderOutputId,
-        shared: Arc<OutputShared>,
-        dot: u32,
+        device: &Arc<GpuDevice>,
+        (output, shared, dot, format): Wanted,
     ) {
-        let cell = TextureCell::new(FirstEntry::AsDeclared);
-        match contribution(&cell, shared.output_cell(), dot.saturating_mul(MARGIN_DOTS)) {
+        // Past what a copy counts: a panel no window has room for.
+        let Some(layout) = Layout::on(device, extent_of(dot), format) else {
+            return;
+        };
+        let sheet = match Sheet::new(device, &layout) {
+            Ok(sheet) => Arc::new(sheet),
+            Err(error) => {
+                t3dd_journal::journal!(
+                    warn,
+                    CHANNEL,
+                    "the card refused the buffer of the panel of measures: {}",
+                    error.to_string()
+                );
+                return;
+            }
+        };
+        let slot = Arc::new(Slot::new());
+        let margin = dot.saturating_mul(MARGIN_DOTS);
+        match contribution(&slot, &sheet, layout, &shared, margin) {
             Ok(set) => {
                 if sink.deposit(output, set).is_err() {
                     // A cause that passes: the queue of the graph is full.
@@ -347,7 +372,13 @@ impl Running {
                 self.withdrawing.retain(|waiting| *waiting != output);
                 self.panels.push(Panel {
                     output,
-                    target: Arc::new(Target { shared, cell, dot }),
+                    target: Arc::new(Target {
+                        shared,
+                        slot,
+                        buffer: sheet.buffer,
+                        layout,
+                        dot,
+                    }),
                 });
             }
             Err(error) => t3dd_journal::journal!(
@@ -430,7 +461,7 @@ impl RunningModule for Running {
         let device = t3dd_gpu::module_device(ctx.world);
         if let (true, Some(sink), Some(device)) = (self.shared.visible(), &sink, device) {
             self.leave_other_device(&device);
-            self.follow(ctx.world, sink);
+            self.follow(ctx.world, sink, &device);
             self.draw_on(device);
         } else {
             if !self.shared.visible() {

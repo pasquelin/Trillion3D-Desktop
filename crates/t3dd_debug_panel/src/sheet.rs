@@ -1,0 +1,178 @@
+//! The buffer of the card that holds the picture of a panel, and the picture its thread hands to the
+//! images: a word swapped, never a lock, never a submission of the thread. An image sends the picture
+//! itself, through its own region of the upload ring: a submission of the thread on the main queue,
+//! interrupted by the system half way, would hold back every image behind it.
+
+use std::sync::{Arc, Weak};
+
+use arc_swap::ArcSwapOption;
+use t3dd_gpu::{
+    BufferDesc, BufferId, BufferUsage, DeviceObject, EXTENT_AXES, GpuDevice, GpuError, MemoryKind,
+    TextureFormat,
+};
+use t3dd_present::{OutputCounters, OutputShared};
+use t3dd_render_graph::VersionCell;
+
+use crate::CHANNEL;
+
+/// Fixed (format): the account of the memory of the pictures.
+pub(crate) const ACCOUNT: &str = "debug_panel.pictures";
+/// Fixed (format): the name of their buffers.
+const SHEET_NAME: &str = "debug_panel.picture";
+
+/// Fixed (structure): the most images in flight at once, the bound of
+/// `gpu.images_in_flight_capacity`: past as many images out since a picture came, one of them at
+/// least sent it.
+const IN_FLIGHT_MOST: u64 = 4;
+
+/// How the texels of a panel lie, in the memory of the thread and in the buffer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Layout {
+    pub(crate) extent: [u32; EXTENT_AXES],
+    pub(crate) format: TextureFormat,
+    /// The bytes from a row to the next, on the step of the rows of a copy of the card.
+    pub(crate) row_bytes: u32,
+}
+
+impl Layout {
+    /// The layout of a panel of `extent` in `format` on `device`; `None` past what a copy counts.
+    pub(crate) fn on(
+        device: &GpuDevice,
+        extent: [u32; EXTENT_AXES],
+        format: TextureFormat,
+    ) -> Option<Self> {
+        // The step of a row is what one row more takes.
+        let of = |rows| device.texels_upload_bytes([extent[0], rows], format);
+        let row_bytes = u32::try_from(of(2)?.checked_sub(of(1)?)?).ok()?;
+        Some(Self {
+            extent,
+            format,
+            row_bytes,
+        })
+    }
+
+    /// The bytes of the whole panel.
+    pub(crate) fn bytes(&self) -> u64 {
+        u64::from(self.row_bytes) * u64::from(self.extent[1])
+    }
+}
+
+/// A picture of the panel.
+#[derive(Debug)]
+struct Picture {
+    texels: Vec<u8>,
+    /// The images out of its window as it came.
+    since: u64,
+}
+
+/// The picture of a panel, from its thread to the images.
+#[derive(Debug)]
+pub(crate) struct Slot {
+    now: ArcSwapOption<Picture>,
+    /// Says to the graph that the content of the buffer changes.
+    pub(crate) version: VersionCell,
+}
+
+impl Slot {
+    pub(crate) fn new() -> Self {
+        Self {
+            now: ArcSwapOption::empty(),
+            version: VersionCell::new(),
+        }
+    }
+
+    /// Whether a picture came.
+    pub(crate) fn filled(&self) -> bool {
+        self.now.load().is_some()
+    }
+
+    /// Whether the buffer may not hold the picture yet, `presented` images out of the window: an
+    /// image lost sent nothing, so that the picture leaves again until one that sent it is out.
+    pub(crate) fn unsent(&self, presented: u64) -> bool {
+        self.now
+            .load()
+            .as_ref()
+            .is_some_and(|picture| presented.saturating_sub(picture.since) <= IN_FLIGHT_MOST)
+    }
+
+    /// Lends the texels of the picture to `read`.
+    pub(crate) fn with_texels<R>(&self, read: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        self.now
+            .load()
+            .as_ref()
+            .map(|picture| read(&picture.texels))
+    }
+}
+
+/// The pictures replaced, held by the thread until no image reads them: the memory of a picture is
+/// never given back on an image.
+#[derive(Debug, Default)]
+pub(crate) struct Replaced {
+    pictures: Vec<Arc<Picture>>,
+    /// The pictures put so far: the version of the content of the buffer.
+    put: u64,
+}
+
+impl Replaced {
+    /// Puts `texels` in `slot`, for the window `shared`.
+    pub(crate) fn put(&mut self, slot: &Slot, shared: &OutputShared, texels: Vec<u8>) {
+        let since = OutputCounters::read(&shared.counters.presented);
+        self.put += 1;
+        let before = slot.now.swap(Some(Arc::new(Picture { texels, since })));
+        slot.version.publish(self.put);
+        self.pictures.extend(before);
+        self.pictures
+            .retain(|picture| Arc::strong_count(picture) > 1);
+    }
+}
+
+/// The buffer of a panel, given back with the last form of the graph that names it.
+#[derive(Debug)]
+pub(crate) struct Sheet {
+    device: Weak<GpuDevice>,
+    pub(crate) buffer: BufferId,
+}
+
+impl Sheet {
+    /// A buffer for a panel of `layout`.
+    ///
+    /// # Errors
+    ///
+    /// What the card refused.
+    pub(crate) fn new(device: &Arc<GpuDevice>, layout: &Layout) -> Result<Self, GpuError> {
+        let refused = |reason| GpuError::InvalidDescription { reason };
+        let account = t3dd_alloc::declare_account(ACCOUNT)
+            .map_err(|_| refused("the account of the panel of measures"))?;
+        let name = t3dd_collections::intern(SHEET_NAME)
+            .map_err(|_| refused("the name of the panel of measures"))?;
+        let buffer = device.create_buffer(
+            &BufferDesc {
+                bytes: layout.bytes(),
+                kind: MemoryKind::Device,
+                usage: BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
+                account,
+                name,
+            },
+            None,
+        )?;
+        Ok(Self {
+            device: Arc::downgrade(device),
+            buffer,
+        })
+    }
+}
+
+impl Drop for Sheet {
+    fn drop(&mut self) {
+        if let Some(device) = self.device.upgrade()
+            && let Err(error) = device.destroy(DeviceObject::Buffer(self.buffer))
+        {
+            t3dd_journal::journal!(
+                warn,
+                CHANNEL,
+                "the buffer of the panel of measures stays on the card: {}",
+                error.to_string()
+            );
+        }
+    }
+}

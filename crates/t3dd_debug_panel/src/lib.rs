@@ -24,6 +24,7 @@ pub(crate) mod meter;
 pub mod module;
 pub(crate) mod picture;
 pub mod settings;
+mod sheet;
 
 pub use module::{DebugPanelModule, MODULE, MODULE_NAME};
 pub use settings::DebugPanelSettings;

@@ -16,7 +16,7 @@ A project takes it for its outputs for development only. It is not in a game shi
 | `WORST` | the longest time between two images shown |
 | `CPU` | the mean time of an image, from its start on the processor to its return. It is not the load of the processor |
 | `GPU` | the mean time the graphics card spent on an image |
-| `RAM` | the memory of the program the system holds in place |
+| `CPU RAM` | the memory of the program the system holds in place, without that of the graphics card. The activity monitor of the system may show one figure for both: near `CPU RAM` plus `GPU MEMORY` |
 | `GPU MEMORY` | the memory of the graphics card the program uses |
 | `IMAGE` | the size of the image, in pixels |
 
@@ -38,7 +38,7 @@ A project takes it for its outputs for development only. It is not in a game shi
 | `t3dd debug_panel visibility set` | hides the panel shown, shows the panel hidden |
 | `--set debug_panel.visible=false` | starts the program with the panel hidden |
 
-Hidden, the panel costs nothing: it has no thread, no pass and no texture, and it measures nothing.
+Hidden, the panel costs nothing: it has no thread, no pass and no buffer, and it measures nothing.
 
 `t3dd debug_panel status` gives the same figures to a tool, window by window.
 
