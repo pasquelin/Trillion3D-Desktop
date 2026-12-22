@@ -55,7 +55,7 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 | STOP-chantier | fin de chaque chantier | accord sur le rapport |
 
 - **Exceptions** (DEC-240, DEC-242, DEC-258) : `docs/regles/15-plan-d-action.md`.
-- **Validation** : un sous-agent n'écrit jamais `Statut : VALIDÉ`. Seul l'agent qui conduit valide une spec RELUE, par délégation du mainteneur (`CLAUDE.md`).
+- **Validation** : un sous-agent n'écrit jamais `Statut : VALIDÉ`. Seul l'agent qui conduit valide une spec RELUE, par délégation du mainteneur (`docs/regles/19-conduire-le-travail.md`).
 - **Mainteneur absent** (DEC-090) : ne pose pas de question et ne t'arrête pas pour un doute. Cherche dans les specs, sinon regarde comment font les autres applications 3D, choisis, écris le choix dans la spec du sujet et dans le rapport. Les portes restent au mainteneur.
 - **Doute sur un comportement** (DEC-277) : aucune question au mainteneur (mainteneur, 2026-12-21). Regarde comment fait l'app de référence. Reprends ce que voit et obtient la personne, jamais le code, les noms ni la structure ; fais au moins aussi bien. Une règle écrite par le mainteneur passe avant.
 
@@ -80,6 +80,7 @@ Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception :
 | Les règles | `docs/regles/` |
 | Décisions du mainteneur | dans la spec de leur sujet, sous « Choix du mainteneur » ; cherche par numéro (`git grep DEC-123 docs/specs`) |
 | Le plan et la ligne de conduite | `docs/regles/15-plan-d-action.md` |
+| Conduire le travail (la session principale seulement) | `docs/regles/19-conduire-le-travail.md` |
 | Ton rôle | `.claude/agents/<role>.md` ; détail des rôles : `docs/regles/18-details-des-roles.md` ; lancement : `docs/regles/12-lancer-les-agents.md` |
 | Les gabarits (spec, design, rapport, banc) | `docs/regles/gabarits/` |
 | Trillion3D, cible web | `docs/regles/11-trillion3d.md` |
@@ -121,7 +122,7 @@ tools/check.sh --cargo-nextest-install  # installe cargo-nextest
 
 - Toute livraison de code (lot, banc, outil) passe par une **relecture complète** avant le mainteneur. Celui qui a lancé l'auteur la lance. Elle précède la conformité. Détail : `docs/regles/12-lancer-les-agents.md`.
 - Corrige tout défaut de performance avant de rendre (DEC-080).
-- Fusion, push, fin de chantier et CI : `CLAUDE.md` (DEC-079, DEC-085, DEC-089).
+- Fusion, push, fin de chantier et CI : `docs/regles/19-conduire-le-travail.md` (DEC-079, DEC-085, DEC-089).
 - Un lot fusionné perd son arbre, ses `target/` et sa branche locale.
 
 ## Règles de code, en bref
