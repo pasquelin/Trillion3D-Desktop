@@ -1307,8 +1307,9 @@ impl Life {
     }
 
     /// The graph of `output` draws no more (`code`: no form left, or its images lost in a row by a
-    /// consumer): a failure of the output, said by `present.output_failed`; within the bound of its restarts, said restarted, its graph opened
-    /// again at the next point of service, its thread kept; past it, failed, its thread stopped.
+    /// consumer): a failure of the output, said by `present.output_failed`; within the bound of its
+    /// restarts, said restarted, its graph opened again at the next point of service, its thread
+    /// kept; past it, failed, its thread stopped.
     fn graph_failed(
         &self,
         output: &mut Output,

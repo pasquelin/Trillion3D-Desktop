@@ -54,6 +54,8 @@ const SETTLING_IMAGES: u32 = 60;
 const MEASURED_IMAGES: u64 = 1_000;
 /// Fixed (test): the panics of the consumer on a form on trial.
 const PANICS: u32 = 3;
+/// Fixed (test): the run that counts as healthy, the shortest the setting takes.
+const HEALTHY_RUN_MS: u64 = 1_000;
 /// Fixed (test): the rounding of an instant to a nanosecond, twice per image and once per step.
 const ROUNDING_NS: u64 = 4;
 
@@ -172,6 +174,8 @@ struct CallSeen {
     taken: Vec<(u64, bool)>,
     /// The steps the key had taken already.
     already: Vec<u64>,
+    /// Whether one of its steps, taken here or already, is a complete publication.
+    whole: bool,
     /// The end of the newest step received so far.
     newest_end: u64,
 }
@@ -282,6 +286,7 @@ impl SlotConsumer for Watching {
             for slot in feed.taken() {
                 for step in slot.steps() {
                     call.newest_end = step.clock.end.0;
+                    call.whole |= step.complete;
                     if slot.already_taken() {
                         call.already.push(step.clock.tick.0);
                     } else {
@@ -374,22 +379,44 @@ impl Bench {
             "the consumer inscribed: {:?}",
             lease.state()
         );
+        // An image may be on its way since: called now, never beside the next one.
+        self.settle();
         (lease, watched)
     }
 
     /// One image of the display, its instant noted for `watched`: a point of service, an image
-    /// asked, then cycles at that instant until every lot is back.
+    /// asked, then cycles at that instant until every lot is back and the threads of presentation,
+    /// which run at the pace of the machine, handled every notice: the clock of the bench never
+    /// goes on while they hold the next image.
     fn play_image(&mut self, watched: &Watched) {
         self.serve();
         self.show_everywhere();
         self.ask_images();
         self.now = self.now.saturating_add(self.period);
         watched.at.store(self.now.0, Ordering::Release);
+        self.settle();
+    }
+
+    /// Cycles at the instant of the last cycle until every lot is back and its notice handled.
+    #[track_caller]
+    fn settle(&mut self) {
         let back = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             self.cycle_now();
-            self.conductor.in_flight() == 0
+            self.conductor.in_flight() == 0 && self.notices_waiting() == 0
         });
-        assert!(back, "every lot comes back");
+        assert!(back, "every lot comes back, its notice handled");
+    }
+
+    /// The notices the threads of presentation have not handled.
+    fn notices_waiting(&self) -> u32 {
+        let state = self.world.resource::<PresentState>();
+        state.map_or(0, |state| {
+            let outputs = state.shared.outputs();
+            outputs
+                .iter()
+                .map(|record| record.shared.in_flight.waiting())
+                .sum()
+        })
     }
 
     /// Plays images until `watched` is called once more: an image the bound of the images in flight
@@ -410,6 +437,25 @@ impl Bench {
     fn next_seen(&mut self, watched: &Watched) -> CallSeen {
         self.next_call(watched);
         watched.last()
+    }
+
+    /// Plays until a call that takes a new step: what it saw.
+    #[track_caller]
+    fn next_steps(&mut self, watched: &Watched) -> CallSeen {
+        let mut last = CallSeen::default();
+        let received = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            last = self.next_seen(watched);
+            !last.taken.is_empty()
+        });
+        assert!(received, "steps received: {last:?}");
+        last
+    }
+
+    /// The stage of `window`, once published.
+    fn stage_of(&self, window: WindowId) -> Option<OutputId> {
+        self.output_of(window)
+            .and_then(|(stage, _)| stage)
+            .map(|(stage, _)| stage)
     }
 
     /// Plays until a call that took a new step is followed by one that took none: what the second
@@ -574,22 +620,18 @@ fn the_instant_goes_on_through_a_new_graph() {
         bench.next_call(&watched);
     }
     assert_eq!(lease.state(), ConsumerState::Added, "the consumer kept");
-    assert_eq!(
-        bench
-            .output_of(window)
-            .and_then(|(now, _)| now)
-            .map(|(now, _)| now),
-        Some(stage),
-        "the stage kept"
-    );
+    assert_eq!(bench.stage_of(window), Some(stage), "the stage kept");
     assert!(watched.calls() > settled + u64::from(SETTLING_IMAGES));
     let seen = watched.seen.locked();
+    let replacing = usize::try_from(settled).unwrap_or(usize::MAX);
     let completes = seen
+        .get(replacing..)
+        .unwrap_or_default()
         .iter()
         .flat_map(|call| &call.taken)
         .filter(|(_, complete)| *complete)
         .count();
-    assert_eq!(completes, 1, "one complete publication, at its inscription");
+    assert_eq!(completes, 0, "no complete publication for the new graph");
     let most = period_at(STEPS_HZ).0
         / u64::from(FrameInterpolationSettings::DELAY_SLEW_FRACTION_DEFAULT)
         + ROUNDING_NS;
@@ -624,10 +666,9 @@ fn feeding_a_window_allocates_nothing() {
 }
 
 /// The panic of a consumer fails its image alone: said to the host as a fault of the head of the
-/// image, a node of the template, never as a panic, which would stop the engine; the head runs at
-/// the next image, and feeds the consumer again. Faults: the head left a system (its panic suspends
-/// it, no run fails, the consumer is never called again); the panic let out of the head (the code
-/// of a panic, which stops the engine).
+/// image, never as a panic, which would suspend the head; the head runs at the next image, and
+/// feeds the consumer again. Fault: the panic let out of the head (no run fails, the consumer is
+/// never called again).
 #[test]
 fn a_consumer_panic_fails_its_image_alone() {
     let (mut bench, window, stage) = paced(&Setup::new(true), STEPS_HZ);
@@ -644,7 +685,7 @@ fn a_consumer_panic_fails_its_image_alone() {
                 RunOwner::Output(owner),
                 RunOutcome::Failed {
                     node: "present.root",
-                    origin: NodeOrigin::Template,
+                    origin: NodeOrigin::System,
                     code,
                 },
             )] if *owner == stage && *code == crate::codes::CONSUMER_PANICKED
@@ -661,11 +702,40 @@ fn a_consumer_panic_fails_its_image_alone() {
     assert_eq!(consumer_faults(&bench, window), 1);
 }
 
+/// The image a consumer panics at took its steps away from every consumer: the one at fault, and
+/// the one after it, of the same key, never called. Both receive a complete publication after it.
+/// Fault: the image lost said to its stage alone (what moved at that step stays where it was for
+/// both).
+#[test]
+fn a_consumer_panic_costs_no_consumer_its_scene() {
+    let (mut bench, window, _) = paced(&Setup::new(true), STEPS_HZ);
+    let (_at_fault, first) = bench.inscribe(window, "scene");
+    let (_after, second) = bench.inscribe(window, "scene");
+    // Past the complete publications of the inscriptions.
+    for _ in 0..SETTLING_IMAGES {
+        bench.next_call(&first);
+    }
+    first.panics.store(1, Ordering::Release);
+    let called = second.calls();
+    bench.next_call(&first);
+    assert_eq!(second.calls(), called, "the image stopped at the first");
+    let before = [&first, &second].map(|watched| watched.seen.locked().len());
+    let whole = |watched: &Watched, from: usize| {
+        let seen = watched.seen.locked();
+        seen.iter().skip(from).any(|call| call.whole)
+    };
+    for _ in 0..SETTLING_IMAGES {
+        bench.next_call(&first);
+    }
+    assert!(whole(&first, before[0]), "the one at fault");
+    assert!(whole(&second, before[1]), "the one never called");
+}
+
 /// A form on trial whose consumer panics three times in a row stays: it drew nothing, it is neither
 /// rejected nor proved, and the first image that leaves proves it. The bound of the images lost is
-/// raised above three, which reach the default one (`a_consumer_that_always_panics_fails_its_output`
-/// holds it). Fault: `OutputOutcome::last` read before `consumer_fault` (the images charged to the
-/// form, no fault of a consumer counted).
+/// raised above three, which reach the default one
+/// (`a_consumer_that_always_panics_fails_its_output` holds it). Fault: `OutputOutcome::last` read
+/// before `consumer_fault` (the images charged to the form, no fault of a consumer counted).
 #[test]
 fn a_consumer_that_panics_never_rejects_a_form() {
     let setup = Setup {
@@ -701,14 +771,7 @@ fn a_consumer_that_panics_never_rejects_a_form() {
     assert_eq!(bench.graph_facts(window).forms_rejected, 0);
     let listed = bench.listed(window);
     assert_eq!((listed.restarts, listed.failure), (0, None));
-    assert_eq!(
-        bench
-            .output_of(window)
-            .and_then(|(now, _)| now)
-            .map(|(now, _)| now),
-        Some(stage),
-        "the stage kept"
-    );
+    assert_eq!(bench.stage_of(window), Some(stage), "the stage kept");
 }
 
 /// A consumer that panics at every image fails its output by its own code, which starts again
@@ -765,6 +828,35 @@ fn a_consumer_that_always_panics_fails_its_output() {
     );
 }
 
+/// An output its consumer fails, started again with its thread kept, runs healthy, then fails again:
+/// the restarts count from nothing. Fault: the start noted with its thread alone (failures an hour
+/// apart add up, until the window stays failed).
+#[test]
+fn failures_apart_never_add_up() {
+    let (mut bench, window, _) = paced(&Setup::new(true), STEPS_HZ);
+    bench.change_setting(
+        crate::settings::PresentOutputSettings::HEALTHY_RUN_MS_NAME,
+        SettingValue::Unsigned(HEALTHY_RUN_MS),
+    );
+    let mut leases = Vec::new();
+    for restarts in 1..=2 {
+        let watched = Arc::new(Watched::default());
+        watched.panics.store(ALL_FAIL, Ordering::Release);
+        leases.push(bench.deposit_consumer(window, "scene", &watched));
+        let again = bench.until(|bench| {
+            bench.listed(window).restarts == restarts && bench.stage_of(window).is_some()
+        });
+        assert!(again, "started again: {}", bench.status());
+        assert_eq!(
+            bench.status_now(window).restarts_counted,
+            1,
+            "a healthy run before each failure"
+        );
+        assert!(bench.proved(window), "{}", bench.status());
+        thread::sleep(Duration::from_millis(HEALTHY_RUN_MS));
+    }
+}
+
 /// Two windows of one device whose consumers share a key: each step goes to one of them alone, the
 /// other finds it taken already. Fault: one key per window (each step given twice).
 #[test]
@@ -816,24 +908,99 @@ fn a_consumer_leaves_and_comes_back_without_the_window() {
     );
     assert_eq!(watched.calls(), calls, "no call after it left");
     let (_lease, again) = bench.inscribe(window, "scene");
-    let received = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-        !bench.next_seen(&again).taken.is_empty()
-    });
-    assert!(received, "steps received again");
+    let received = bench.next_steps(&again);
     assert_eq!(
-        again.last().taken.first().map(|(_, complete)| *complete),
+        received.taken.first().map(|(_, complete)| *complete),
         Some(true),
         "a complete publication first"
     );
-    assert_eq!(
-        bench
-            .output_of(window)
-            .and_then(|(now, _)| now)
-            .map(|(now, _)| now),
-        Some(stage),
-        "the stage kept"
-    );
+    assert_eq!(bench.stage_of(window), Some(stage), "the stage kept");
     assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
+}
+
+/// A window made larger keeps its stage and its consumer: each image feeds it once, before, during
+/// and after the resizes, and what is shown never goes back. Fault: the stage added again as the
+/// output is made again (the consumer gone with the first).
+#[test]
+fn a_window_resized_keeps_its_consumer() {
+    let (mut bench, window, stage) = paced(&Setup::new(true), STEPS_HZ);
+    let (mut lease, watched) = bench.inscribe(window, "scene");
+    bench.next_call(&watched);
+    let shared = bench.shared_of(window);
+    let (rendered, calls) = (
+        OutputCounters::read(&shared.counters.rendered),
+        watched.calls(),
+    );
+    for times in [2, 1] {
+        let _ = bench.timed_resize(window, &shared, SIZE.map(|side| side * times));
+        bench.settle();
+        bench.next_call(&watched);
+    }
+    assert_eq!(
+        OutputCounters::read(&shared.counters.rendered) - rendered,
+        watched.calls() - calls,
+        "one call per image"
+    );
+    assert_eq!(lease.state(), ConsumerState::Added, "the consumer kept");
+    assert_eq!(bench.stage_of(window), Some(stage), "the stage kept");
+    let seen = watched.seen.locked();
+    assert!(
+        seen.windows(2)
+            .all(|pair| matches!(pair, [before, after] if after.tau >= before.tau)),
+        "never back: {seen:?}"
+    );
+}
+
+/// A window hidden calls no consumer while the simulation goes on; shown again, its consumer
+/// receives a complete publication first: nothing was kept for it. Fault: the changes alone given
+/// on the return (what moved while hidden stays where it was).
+#[test]
+fn a_hidden_window_feeds_no_consumer_then_the_whole_scene() {
+    let (mut bench, window, _) = paced(&Setup::new(true), STEPS_HZ);
+    let (_lease, watched) = bench.inscribe(window, "scene");
+    bench.next_steps(&watched);
+    let entry = bench.entry_of(window);
+    entry.hide_for_tests(true);
+    // The image under way as the window was hidden ends.
+    bench.cycle();
+    bench.settle();
+    let calls = watched.calls();
+    for _ in 0..SETTLING_IMAGES {
+        bench.play_image(&watched);
+    }
+    assert_eq!(watched.calls(), calls, "no call while hidden");
+    entry.hide_for_tests(false);
+    let received = bench.next_steps(&watched);
+    assert_eq!(
+        received.taken.first().map(|(_, complete)| *complete),
+        Some(true),
+        "a complete publication first: {received:?}"
+    );
+}
+
+/// `present` stopped takes its stage and the consumers of it away; started again, the consumer
+/// inscribed on the new stage receives a complete publication first. Fault: the consumer kept past
+/// its stage; the changes alone given on the new one.
+#[test]
+fn a_reload_of_present_drops_the_consumer_and_feeds_the_next_whole() {
+    let (mut bench, window, _) = paced(&Setup::new(true), STEPS_HZ);
+    let (lease, watched) = bench.inscribe(window, "scene");
+    bench.next_call(&watched);
+    bench.switch_present(SwitchSense::Off { cascade: false }, ModuleState::Off);
+    assert!(
+        bench.until(|_| watched.dropped.load(Ordering::Acquire)),
+        "the consumer gone with its stage"
+    );
+    drop(lease);
+    bench.switch_present(SwitchSense::On, ModuleState::On);
+    assert!(bench.stage_added(window).is_some(), "{}", bench.status());
+    let (_lease, again) = bench.inscribe(window, "scene");
+    let received = bench.next_steps(&again);
+    assert_eq!(
+        received.taken.first().map(|(_, complete)| *complete),
+        Some(true),
+        "a complete publication first"
+    );
 }
 
 /// A module of the tests that follows the outputs of `present`, as one that draws for the windows
@@ -878,7 +1045,7 @@ impl ModuleDefinition for &'static Follower {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         Ok(Box::new(Following {
-            follower: *self,
+            follower: self,
             service: context.opener().service_requester(),
         }))
     }

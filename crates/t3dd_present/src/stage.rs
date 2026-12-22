@@ -910,6 +910,29 @@ impl PresentStage {
         }
     }
 
+    /// The word that says its consumers failed the output, read by the point of service of the
+    /// module.
+    pub(crate) fn consumers_failed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.consumers_failed)
+    }
+
+    /// An image a consumer lost by its panic: counted, and another asked, unless it is the last the
+    /// bound of the images lost allows in a row, after which the output fails and no image more is
+    /// asked. The form drew nothing: neither proved nor given up for it.
+    fn lost_by_a_consumer(&mut self) {
+        let shared = &self.shared;
+        OutputCounters::count(&shared.counters.consumer_faults);
+        shared.counters.lose(LostReason::ImageAborted);
+        self.consumer_row = self.consumer_row.saturating_add(1);
+        if self.consumer_row >= self.outcome.bound() {
+            self.retired = true;
+            self.consumers_failed.store(true, Ordering::Release);
+            shared.ask_service();
+        } else {
+            self.asked = true;
+        }
+    }
+
     /// How the image that returned with `report` ended, and whether its run failed; the rows of
     /// images begin again with another form. One that ended before its plan left no word in the
     /// outcome, which says the image before it: it is interrupted, of the form its head said.
@@ -942,31 +965,6 @@ impl PresentStage {
             0
         };
         (end, failed)
-    }
-
-    /// The word that says its consumers failed the output, read by the point of service of the
-    /// module.
-    pub(crate) fn consumers_failed(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.consumers_failed)
-    }
-
-    /// An image a consumer lost by its panic: counted, and another asked, unless it is the last the
-    /// bound of the images lost allows in a row, after which the output fails and no image more is
-    /// asked. The form drew nothing: neither proved nor given up for it.
-    fn lost_by_a_consumer(&mut self) {
-        let shared = &self.shared;
-        OutputCounters::count(&shared.counters.consumer_faults);
-        shared.counters.lose(LostReason::ImageAborted);
-        self.consumer_row = self.consumer_row.saturating_add(1);
-        // The bound reached by this row, never by the images of the form, which it has its own
-        // way out for.
-        if self.consumer_row >= self.outcome.bound() {
-            self.retired = true;
-            self.consumers_failed.store(true, Ordering::Release);
-            shared.ask_service();
-        } else {
-            self.asked = true;
-        }
     }
 
     /// Follows an image of the form `form` on trial that the card did not run whole: shown, it
@@ -1042,7 +1040,7 @@ impl OutputStage for PresentStage {
 
     fn image_done(&mut self, report: &ImageReport, _copies: &PublishedCopies) {
         OutputCounters::count(&self.shared.counters.rendered);
-        // Before the end the graph says: its plan did not run, that end is of an image before.
+        // Its plan never began: no end of the graph is read for it, no row of its form moves.
         if report.consumer_fault {
             self.lost_by_a_consumer();
             return;

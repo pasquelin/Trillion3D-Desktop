@@ -645,14 +645,14 @@ impl World {
 
     /// The least step a system of the graph `graph` asked to be called back at (`WakeAt`), in
     /// the steps of the track, if one asked: what the end of the last step of a lot reads to
-    /// put its track to sleep. Three reads per system of the graph that asks to be called back
-    /// (its due step and two flags), none for the others; nothing allocated. A system switched
-    /// off (`GraphSystems::switch_deadline`) gives nothing. A deadline whose gate
-    /// a cadence shut when it came gives the step the gate reopens at, the first step that ends
-    /// at or after the instant the cadence opens again: the track sleeps until it, and the
-    /// system is called back there, as by a track that never sleeps. A deadline whose gate shut
-    /// for another reason (a quota of zero, a module off) gives nothing: it waits in its node
-    /// for the gate to open, and the family keeps its track awake meanwhile. The next step only
+    /// put its track to sleep. Four reads per system of the graph that asks to be called back
+    /// (its due step and three flags), none for the others; nothing allocated. A system switched
+    /// off (`GraphSystems::switch_deadline`) or suspended (`suspend_deadlines`) gives nothing. A
+    /// deadline whose gate a cadence shut when it came gives the step the gate reopens at, the
+    /// first step that ends at or after the instant the cadence opens again: the track sleeps
+    /// until it, and the system is called back there, as by a track that never sleeps. A deadline whose
+    /// gate shut for another reason (a quota of zero, a module off) gives nothing: it waits in its
+    /// node for the gate to open, and the family keeps its track awake meanwhile. The next step only
     /// in a world no track stepped yet, which has no anchor to make a step of the reopening
     /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, amendment 77 point 1). A deadline in simulated time is the
     /// step it falls on at a fixed step; under a variable step it gives the next step while it
@@ -664,9 +664,24 @@ impl World {
             .get(graph)?
             .deadlines
             .iter()
-            .filter(|(_, cell)| !cell.is_off())
+            .filter(|(_, cell)| !cell.is_stopped())
             .filter_map(|(_, cell)| cell.earliest_call(next))
             .min()
+    }
+
+    /// The systems of the graph `graph` suspended after a panic, as `suspended` says it of the rank
+    /// of a node: none of their deadlines is one the world waits for (`next_deadline`,
+    /// `next_deadlines`); resumed, a system finds the deadline it asked before, due at once when
+    /// its step has passed. It stops no system: the scheduler does. At the last node of a step,
+    /// when what is suspended changed. One call and one store per system that asks to be called
+    /// back; nothing allocated.
+    pub fn suspend_deadlines(&self, graph: GraphSlot, suspended: &dyn Fn(NodeRank) -> bool) {
+        let Some(slot) = self.node_writes.graphs.get(graph) else {
+            return;
+        };
+        for (rank, cell) in &slot.deadlines {
+            cell.set_suspended(suspended(NodeRank(t3dd_base::saturated_u32(*rank))));
+        }
     }
 
     /// The deadlines of the systems of the graph `graph`, by their kind: the least step asked
@@ -675,8 +690,8 @@ impl World {
     /// (`after_duration`, or the instant a gate shut by a cadence reopens at, at a variable
     /// step); a gate shut for another reason gives nothing (amendment 77 point 1). What a track at a variable step
     /// reads at the end of its step: a step is reached only by playing the steps before it, an
-    /// instant by one step that covers the time up to it. A system switched off gives nothing.
-    /// Four reads per system that asks to be called back, none for the others; nothing
+    /// instant by one step that covers the time up to it. A system switched off or suspended gives
+    /// nothing. Five reads per system that asks to be called back, none for the others; nothing
     /// allocated.
     pub fn next_deadlines(&self, graph: GraphSlot) -> (Option<TickIndex>, Option<SimInstant>) {
         let next = TickIndex(self.cells.run_versions.tick().0.saturating_add(1));
@@ -685,7 +700,7 @@ impl World {
         };
         slot.deadlines
             .iter()
-            .filter(|(_, cell)| !cell.is_off())
+            .filter(|(_, cell)| !cell.is_stopped())
             .fold((None, None), |(step, instant), (_, cell)| {
                 (
                     earlier_of(step, cell.asked_step(next)),

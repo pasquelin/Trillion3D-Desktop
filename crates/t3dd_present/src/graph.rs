@@ -22,7 +22,6 @@ use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, FrameIndex, HasErrorCode, NameKey};
 use t3dd_frame::conductor::{GraphState, ImageInput, OutputBoard, StageLease, StageRequest};
-use t3dd_frame::interp::DisplayInstant;
 use t3dd_gpu::{EXTENT_AXES, ImageAccess, TextureCopy, TextureRegion};
 use t3dd_module::ServiceRequester;
 use t3dd_platform::WindowId;
@@ -34,8 +33,8 @@ use t3dd_render_graph::{
     TextureCell, Use, UseToken,
 };
 use t3dd_tasks::{
-    BoundGraph, ExclusiveOutcome, ExclusiveTask, GraphCompiler, NodeKind, NodeOrigin, NodeSpec,
-    RunInput, TaskContext, TaskFault,
+    BoundGraph, ExclusiveOutcome, ExclusiveTask, GraphCompiler, NodeKind, NodeSpec, RunInput,
+    TaskContext, TaskFault,
 };
 
 use crate::counters::{LostReason, OutputCounters};
@@ -102,20 +101,16 @@ impl PresentHooks {
 
 impl OutputHooks for PresentHooks {
     fn head(&self, image: &Arc<OutputImage>) -> Vec<NodeSpec> {
-        let mut root = exclusive(
+        vec![exclusive(
             ROOT_NODE,
             Box::new(RootTask {
                 shared: Arc::clone(&self.shared),
                 form: image.number(),
                 drawn: image.content_slot(DRAWN_OUTPUT).is_some(),
-                consumer_said: AtomicBool::new(false),
                 panic_said: AtomicBool::new(false),
+                consumer_said: AtomicBool::new(false),
             }),
-        );
-        // A node of the frame of the image, never a system a fault suspends: suspended, the head
-        // would leave the settings and the consumers of every image after it aside.
-        root.origin = NodeOrigin::Template;
-        vec![root]
+        )]
     }
 
     fn before_submit(&self, _image: &Arc<OutputImage>) -> Option<NodeSpec> {
@@ -145,27 +140,31 @@ fn exclusive(name: &'static str, task: Box<dyn ExclusiveTask>) -> NodeSpec {
     NodeSpec::new(name, crate::MODULE_NAME, NodeKind::Exclusive(task))
 }
 
-/// Runs `body`, what a node of the graph of a window does, and turns its panic into the fault
-/// `code`: let out of the node, it would suspend it for good, and the window would show nothing
-/// more without a word, or stop the host; it costs its image alone. `what` names who panicked in
-/// the journal, said once a series, `said` holding whether it was since the last image without one.
+/// Runs `body`, what the node `what` of the module does, and turns its panic into the fault
+/// `present.node_panicked`, counted against the form `form` its graph draws: let out of the node,
+/// it would suspend it for good, and the window would show nothing more without a word, or stop the
+/// host; it costs its image alone. The journal says it once a series, `said` holding whether it did
+/// since the last image without one.
 ///
 /// # Errors
 ///
 /// `code`, when `body` panicked.
-fn caught(
+fn caught<T>(
     shared: &OutputShared,
     said: &AtomicBool,
     (what, code): (&str, ErrorCode),
-    body: impl FnOnce(),
-) -> Result<(), TaskFault> {
+    body: impl FnOnce() -> T,
+) -> Result<T, TaskFault> {
     // Unwind safe: the image is lost, and nothing `body` wrote of it is read after.
-    let Err(panic) = catch_unwind(AssertUnwindSafe(body)) else {
-        // Read first: no write of the word at each image.
-        if said.load(Ordering::Relaxed) {
-            said.store(false, Ordering::Relaxed);
+    let panic = match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(done) => {
+            // Read first: no write of the word at each image.
+            if said.load(Ordering::Relaxed) {
+                said.store(false, Ordering::Relaxed);
+            }
+            return Ok(done);
         }
-        return Ok(());
+        Err(panic) => panic,
     };
     if !said.swap(true, Ordering::Relaxed) {
         t3dd_journal::journal!(
@@ -183,17 +182,13 @@ fn caught(
 
 /// `caught` for the node `what` of the module, whose panic counts against the form `form` its graph
 /// draws.
-///
-/// # Errors
-///
-/// `present.node_panicked`, when `body` panicked.
-fn node_caught(
+fn node_caught<T>(
     shared: &OutputShared,
     said: &AtomicBool,
     form: u64,
     what: &str,
-    body: impl FnOnce(),
-) -> Result<(), TaskFault> {
+    body: impl FnOnce() -> T,
+) -> Result<T, TaskFault> {
     let ended = caught(shared, said, (what, crate::codes::NODE_PANICKED), body);
     if ended.is_err() {
         shared.panicked.store(form, Ordering::Relaxed);
@@ -211,62 +206,35 @@ struct RootTask {
     form: u64,
     /// Whether a pass of another module fills the output in this form.
     drawn: bool,
+    /// Whether its panic was said (`node_caught`).
+    panic_said: AtomicBool,
     /// Whether the panic of a consumer was said (`caught`).
     consumer_said: AtomicBool,
-    /// Whether its own panic was said (`node_caught`).
-    panic_said: AtomicBool,
 }
 
 impl RootTask {
-    /// What the head does for the image of `input`, `None` outside an image of the conductor.
+    /// What the head does for the image of `input`. The panic of its own work counts against its
+    /// form; that of a consumer against none: the form drew nothing. The conductor reads which
+    /// consumer it was as the image returns (`ImageReport::consumer_fault`).
     ///
     /// # Errors
     ///
-    /// `present.consumer_panicked`: nothing after the head runs, the image is lost.
-    fn root(&self, input: Option<&mut ImageInput>) -> Result<(), TaskFault> {
-        if let Some(input) = input {
-            #[cfg(test)]
-            self.shared.measuring(|| self.place_and_feed(input))?;
-            #[cfg(not(test))]
-            self.place_and_feed(input)?;
-        }
-        self.shared.note_drawn(self.drawn);
-        #[cfg(test)]
-        self.shared.note_node_thread();
-        #[cfg(test)]
-        if let Some(watch) = self.shared.watch.get() {
-            let out = watch.out.fetch_add(1, Ordering::AcqRel) + 1;
-            watch.most.fetch_max(out, Ordering::AcqRel);
-        }
-        Ok(())
-    }
-
-    /// The settings of the stage applied, the image noted, its instant placed, its consumers fed.
-    ///
-    /// # Errors
-    ///
-    /// As `root`.
+    /// `present.node_panicked` or `present.consumer_panicked`: nothing after the head runs, the
+    /// image is lost.
     fn place_and_feed(&self, input: &mut ImageInput) -> Result<(), TaskFault> {
-        input.apply_settings();
-        self.shared.image.store(input.image.0, Ordering::Relaxed);
-        let instant = input.place_image();
-        self.feed(input, instant)
-    }
-
-    /// Feeds the consumers of the image of `input` at `instant`. The panic of one ends here: let
-    /// out of the node, it would stop the host as a fault of the engine, when it costs its image
-    /// alone; the conductor reads which consumer it was as the image returns
-    /// (`ImageReport::consumer_fault`).
-    fn feed(&self, input: &mut ImageInput, instant: DisplayInstant) -> Result<(), TaskFault> {
-        // The packages handed to the consumer at fault are thrown by the conductor.
+        let shared = &self.shared;
+        let instant = node_caught(shared, &self.panic_said, self.form, ROOT_NODE, || {
+            input.apply_settings();
+            shared.image.store(input.image.0, Ordering::Relaxed);
+            input.place_image()
+        })?;
         caught(
-            &self.shared,
+            shared,
             &self.consumer_said,
             ("a consumer", crate::codes::CONSUMER_PANICKED),
-            || {
-                let _ = input.feed_consumers(instant);
-            },
-        )
+            || input.feed_consumers(instant),
+        )?;
+        Ok(())
     }
 }
 
@@ -280,13 +248,21 @@ impl ExclusiveTask for RootTask {
         self.shared.drawing.store(self.form, Ordering::Release);
         #[cfg(test)]
         self.shared.head_fault_for_tests(self.form)?;
-        // The panic of a consumer is caught inside, under its own code: it never counts against the
-        // form.
-        let mut fed = Ok(());
-        node_caught(&self.shared, &self.panic_said, self.form, ROOT_NODE, || {
-            fed = self.root(input.as_any_mut().downcast_mut::<ImageInput>());
-        })?;
-        fed?;
+        // `None` outside an image of the conductor.
+        if let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() {
+            #[cfg(test)]
+            self.shared.measuring(|| self.place_and_feed(input))?;
+            #[cfg(not(test))]
+            self.place_and_feed(input)?;
+        }
+        self.shared.note_drawn(self.drawn);
+        #[cfg(test)]
+        self.shared.note_node_thread();
+        #[cfg(test)]
+        if let Some(watch) = self.shared.watch.get() {
+            let out = watch.out.fetch_add(1, Ordering::AcqRel) + 1;
+            watch.most.fetch_max(out, Ordering::AcqRel);
+        }
         Ok(ExclusiveOutcome::Continue)
     }
 }
