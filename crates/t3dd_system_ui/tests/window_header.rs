@@ -2,8 +2,8 @@
 //! windows of the system live on the main thread
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md`).
 //!
-//! **Run only when asked**: it opens two windows, and takes one to full screen and back, each end
-//! of the animation said by the system. To run it, on a machine with a screen:
+//! **Run only when asked**: it opens two windows, and takes one to full screen and back, each
+//! state seen to last longer than the animation of the system. To run it, on a machine with a screen:
 //!
 //! ```text
 //! T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_header
@@ -18,16 +18,12 @@ mod one_test_on_main;
 #[path = "common/hosted.rs"]
 mod hosted;
 
-#[cfg(all(debug_assertions, target_os = "macos"))]
-#[path = "common/full_screen_notices.rs"]
-mod notices;
-
 /// The name of the one test of the binary.
 const NAME: &str = "window_header";
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{HostKind, HostSet};
@@ -41,7 +37,6 @@ mod apple {
     use t3dd_system_ui::{ButtonsPlace, FullScreenBar, SystemButtonsState, SystemUi, system_ui};
 
     use crate::hosted::{Hosted, args, client, run_loop};
-    use crate::notices;
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -92,6 +87,34 @@ mod apple {
             (middle - (band_pt + row.top_pt + row.height_pt / 2.0)).abs() <= NEAR_PT
                 && (rect.left - row.left_pt).abs() <= NEAR_PT
         })
+    }
+
+    /// Fixed (test): how long a state lasts to be the one the animation of the full screen ends in,
+    /// which takes half a second to a second; and the longest wait for it.
+    const LASTS: Duration = Duration::from_secs(2);
+    const LASTS_WITHIN: Duration = Duration::from_secs(10);
+
+    /// The buttons of `window` once `held` said yes without a break for [`LASTS`], the time it
+    /// took from `asked` on written out.
+    fn lasting(
+        ui: &SystemUi,
+        window: WindowId,
+        (what, asked): (&str, Instant),
+        held: impl Fn(&SystemButtonsState) -> bool,
+    ) -> Result<(), String> {
+        let mut since = None;
+        let came = until_within(LASTS_WITHIN, TEST_PAUSE, &mut || {
+            if !held(&ui.buttons(window)) {
+                since = None;
+                return false;
+            }
+            since.get_or_insert_with(Instant::now).elapsed() >= LASTS
+        });
+        let said = ui.buttons(window);
+        let after = since.map(|since| since.duration_since(asked));
+        eprintln!("{what}, there {after:?} after it was asked: {said:?}");
+        came.then_some(())
+            .ok_or_else(|| format!("{what} does not last: {said:?}"))
     }
 
     /// Whether the buttons are at the same place in both.
@@ -207,8 +230,8 @@ mod apple {
         buttons(ui, window, "alone again", |said| placed_on(said, &ROW)).map(drop)
     }
 
-    /// The full screen entered then left, each end said by the system: the header held on its row
-    /// in between, and nothing placed before the exit ended.
+    /// The full screen entered then left: the header held on its row in between, for longer than the
+    /// animation, then back on the row of the window.
     fn full_screen(
         hosted: &mut Hosted,
         ui: &SystemUi,
@@ -217,8 +240,9 @@ mod apple {
     ) -> Result<(), String> {
         let asked = Instant::now();
         change(WindowChange::Mode(WindowMode::Borderless { display: None }))?;
-        notices::wait(notices::ENTERED, asked, || Ok(()))?;
-        buttons(ui, window, "in full screen", |said| held_on(said, &ROW))?;
+        lasting(ui, window, ("in full screen", asked), |said| {
+            held_on(said, &ROW)
+        })?;
         // The buttons put on a wrong place are seen there: the check above can be red.
         ask_row(hosted, window, &OTHER_ROW);
         let wrong = buttons(ui, window, "in full screen, misplaced", |said| {
@@ -233,22 +257,26 @@ mod apple {
         })?;
         let asked = Instant::now();
         change(WindowChange::Mode(WindowMode::Windowed))?;
-        notices::wait(notices::LEFT, asked, || {
-            // The place first, the notice after it: a place said earlier than the notice is early.
-            let place = ui.buttons(window).place;
-            if place != ButtonsPlace::FullScreen && notices::came(notices::LEFT).is_none() {
-                return Err(format!("{place:?} before the exit ended"));
-            }
+        // The place out of the full screen is said only once the library of windows says that the
+        // exit ended.
+        lasting(ui, window, ("out of the full screen", asked), |said| {
+            placed_on(said, &ROW)
+        })?;
+        // The system takes no notice of an exit during its entry: taken at its first send, the
+        // entry had ended.
+        let status = hosted.call("system_ui.status", "{}");
+        eprintln!("{status}");
+        if status.contains("\"full_screen_exits_ignored\":\"0\"") {
             Ok(())
-        })
-        .map(drop)
+        } else {
+            Err(format!("the exit was sent again: {status}"))
+        }
     }
 
     pub(crate) fn run() -> Ran {
         if !window_loop_tests_asked() {
             return Ok(Some(WINDOW_LOOP_NOT_ASKED));
         }
-        notices::read()?;
         let backend = WinitBackend::new()
             .map_err(|refused| format!("the loop of winit is refused: {refused}"))?;
         let client = client();

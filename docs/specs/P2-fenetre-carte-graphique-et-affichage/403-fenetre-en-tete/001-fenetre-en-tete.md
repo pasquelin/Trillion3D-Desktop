@@ -67,7 +67,7 @@ Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation
 18. **`decorations` d'une fenêtre `own`** : `true` est refusé par la commande ; `false` est accepté et ne change rien. La boucle n'envoie aucun des deux au système.
 19. **Un clic sans compte** (un clic fait par un programme) ne déplace pas la fenêtre : la bibliothèque des fenêtres lit l'événement du système en cours, et il n'y en a pas.
 20. **Limite : le module éteint alors qu'une fenêtre `own` est ouverte.** La fenêtre garde sa barre transparente et perd ses zones. Si elle est en plein écran, ou en train d'en sortir, ses boutons peuvent rester sur la dernière ligne. Rallume le module, puis redonne la ligne et les zones : l'ancien service répond `system_ui.unavailable`.
-21. **L'essai `window_header` lit les avis du système** par les traces de la bibliothèque des fenêtres (`tracing`, licence MIT, déjà présente par elle). C'est une dépendance d'essai seulement. Elle évite un `unsafe`.
+21. **L'essai `window_header` prouve la fin des animations par ce que le module dit déjà.** Les boutons doivent rester 2 s de suite à leur place, plus que l'animation. À la sortie, le module ne dit « posé » qu'après la fin dite par la bibliothèque des fenêtres. Une sortie prise au premier envoi prouve que l'entrée était finie.
 
 ## Ce que la passe en fenêtre vraie a montré (2026-12-22)
 

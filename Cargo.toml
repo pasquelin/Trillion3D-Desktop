@@ -235,9 +235,6 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "
 # harness does, by lists that follow this version (`tests/common/main_thread_arguments.rs` of
 # `t3dd_base`); they are read again at each new version.
 libtest-mimic = "=0.8.2"
-# Tests only: the traces winit writes, read by the test of a real window of `t3dd_system_ui`. The
-# version winit pulls in already, so no package more. Default features off.
-tracing = { version = "0.1.44", default-features = false }
 # The bindings of Metal and of its presentation layer, for the boundary crate
 # `t3dd_metal_bridge` alone (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §10): default features off, only the files
 # of the types the boundary uses, and `block2`, the block of the notifications of the

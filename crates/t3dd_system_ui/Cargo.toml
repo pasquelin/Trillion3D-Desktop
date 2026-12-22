@@ -70,10 +70,6 @@ libtest-mimic = { workspace = true }
 # The handle of the window of the tests, which has none.
 raw-window-handle = { workspace = true }
 
-# The notices of AppKit about the full screen, read in the traces of winit (`window_header`).
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-tracing = { workspace = true }
-
 # The header of a real window: the main thread runs the loop, which this binary's `main` does; run
 # only when asked.
 [[test]]
