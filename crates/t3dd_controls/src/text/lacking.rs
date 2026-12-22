@@ -123,16 +123,16 @@ fn writing_of(character: char) -> usize {
         .unwrap_or(WRITINGS.len())
 }
 
-/// What the person reads when none of the fonts asked has `character`: what is lacking, what is drawn
-/// in its place, what to do.
+/// What the person reads when none of the fonts asked has `character`: what is lacking, what is
+/// drawn in its place, what to do.
 pub(super) fn message(character: char) -> String {
     let name = WRITINGS
         .get(writing_of(character))
         .map_or(OTHER, |writing| writing.name);
     format!(
         "none of the fonts asked has the letter U+{:04X} ({name}): a box is drawn in its \
-         place, and in that of any other letter lacking; install a font that has these letters, then open \
-         the program again",
+         place, and in that of any other letter lacking; install a font that has these \
+         letters, then open the program again",
         u32::from(character)
     )
 }

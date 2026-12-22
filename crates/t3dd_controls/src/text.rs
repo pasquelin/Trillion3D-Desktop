@@ -560,7 +560,8 @@ struct Smooth {
     sans: String,
     /// The family of the monospace read, if any.
     mono: Option<String>,
-    /// The writings none of the fonts asked has, said already, by this text or another of the same fonts.
+    /// The writings none of the fonts asked has, said already, by this text or another of the
+    /// same fonts.
     lacking: Lacking,
     /// The lines laid out.
     layouts: Layouts,
