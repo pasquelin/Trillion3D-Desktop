@@ -403,6 +403,7 @@ fn every_file_a_source_takes_in_is_in_its_closure() -> Outcome {
     let shaders = folder.path().join("shaders");
     write_file(&folder.path().join("out.slang"), "// Out of the folder.\n");
     write_file(&shaders.join("sub/part-one.slang"), "// A part.\n");
+    write_file(&shaders.join("part.slang"), "// Another.\n");
     let closure = |text: &str| {
         write_file(&shaders.join("a.slang"), text);
         Closure::read(&shaders, "shaders", ["a.slang"])
@@ -412,6 +413,9 @@ fn every_file_a_source_takes_in_is_in_its_closure() -> Outcome {
         "#/**/ include \\\n  \"sub/part-one.slang\"\n",
         "__exported import sub.part_one;\n",
         "import\n    sub.part_one\n;\n",
+        "__import part; import sub.part_one;\n",
+        "static const int QUOTE = '\"'; import sub.part_one;\n",
+        "#define SAID \"a \\\" // b\"\nimport sub.part_one;\n",
         "\u{feff}#include \"sub/part-one.slang\"\n",
         "namespace N { import \"sub/part-one.slang\"; }\n",
         "#define TAKE import sub.part_one;\nTAKE\n",
@@ -424,6 +428,7 @@ fn every_file_a_source_takes_in_is_in_its_closure() -> Outcome {
     for text in [
         "// import sub.part_two;\n/* #include \"none.slang\" */\n",
         "static const uint important = 1; // \"import\"\n",
+        "#ifdef NEVER\n#error the import is off\n#endif\n",
     ] {
         assert_eq!(closure(text)?.texts().count(), 1, "{text}");
     }

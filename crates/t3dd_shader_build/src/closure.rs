@@ -125,8 +125,8 @@ struct Taken {
 }
 
 /// The files the text `text` takes in, each with its line, from 1; or the line of a word that takes
-/// one in a way this reading does not follow (a macro, a line cut before its `;`): it is refused,
-/// because a file left out of the closure would change without a new compilation.
+/// one in a way this reading does not follow (a macro): it is refused, because a file left out of
+/// the closure would change without a new compilation.
 fn taken_files(text: &str) -> Result<Vec<(u32, Taken)>, u32> {
     let is_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
     // Between a word and what it names: the blanks, and the mark of a line that goes on.
@@ -140,7 +140,11 @@ fn taken_files(text: &str) -> Result<Vec<(u32, Taken)>, u32> {
             rest.find(|character| !is_word(character))
                 .unwrap_or(rest.len())
         } else {
+            let next = rest[first.len_utf8()..].chars().next();
             first.len_utf8()
+                + next
+                    .filter(|next| is_quote_alone(first, *next))
+                    .map_or(0, char::len_utf8)
         };
         let (word, after) = rest.split_at(length);
         rest = after;
@@ -152,10 +156,16 @@ fn taken_files(text: &str) -> Result<Vec<(u32, Taken)>, u32> {
             '"' => quoted = !quoted,
             _ => {}
         }
+        // The rest of these lines is a text, not a source.
+        if directive && matches!(word, "error" | "warning" | "pragma") {
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            directive = false;
+            continue;
+        }
         let named = after.trim_start_matches(is_blank);
         let file = match word {
             "include" if directive => Some(taken_file(named).filter(|_| named.starts_with('"'))),
-            "import" | "__include" | "implementing" => Some(taken_file(named)),
+            "import" | "__import" | "__include" | "implementing" => Some(taken_file(named)),
             _ => None,
         };
         if let Some(file) = file {
@@ -230,6 +240,11 @@ fn normal(path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// Whether the mark `next`, which follows `mark`, opens and closes no text: `\"`, `\\` and `'"'`.
+fn is_quote_alone(mark: char, next: char) -> bool {
+    matches!((mark, next), ('\\', '"' | '\\') | ('\'', '"'))
+}
+
 /// The text with every comment made blank, its lines kept.
 pub(crate) fn without_comments(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
@@ -237,6 +252,10 @@ pub(crate) fn without_comments(text: &str) -> String {
     let mut quoted = false;
     while let Some(character) = characters.next() {
         match (character, characters.peek()) {
+            (_, Some(&next)) if is_quote_alone(character, next) => {
+                kept.push(character);
+                kept.extend(characters.next());
+            }
             ('"', _) => {
                 quoted = !quoted;
                 kept.push(character);
