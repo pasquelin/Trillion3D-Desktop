@@ -300,10 +300,9 @@ impl GraphWrites {
 
 /// What the world tells a node of a system of the versions dropped of the steps abandoned
 /// (those after the last point of application applied in each), and the node itself of a run
-/// left by a panic (`run_panicked`), so that the node takes
-/// back, at its next plan, the state it had before a plan made in them; and what the world
-/// gives back at once, at the abandon: the deadline of the node and the cursors of the
-/// readers of its inboxes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 points 14 to 18). Nothing is
+/// left by a panic (`run_panicked`), so that the node takes back, at its next plan, the state it
+/// had before a plan made in them; and what the world gives back at once, at the abandon: the
+/// deadline of the node and the cursors of the readers of its inboxes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 points 14 to 18). Nothing is
 /// written in it at a plan, but for a node that asks to be called back; the readers are kept
 /// by the runs.
 #[derive(Debug)]
@@ -391,15 +390,16 @@ impl NodeRewind {
         (planned != u64::MAX).then_some(planned)
     }
 
-    /// The run of the last plan of the node, of version `version`, was left by a panic, its step
-    /// going on: the deadline before that plan is back at once, beside what the run asked before
-    /// it panicked, the earliest of each kept, so that a task of the same run that still goes on
-    /// loses nothing it asks; and the node takes back, at its next plan, what it compared with.
-    /// Its readers keep their cursors: an event read is not read again. Called by each task that
+    /// The run of the last plan of the node was left by a panic, its step going on: the deadline
+    /// before that plan is back at once, beside what the run asked before it panicked, the
+    /// earliest of each kept, so that a task of the same run that still goes on loses nothing it
+    /// asks; and the node takes back, at its next plan, what it compared with.
+    /// Its readers keep their cursors: a read of the events that came to its end
+    /// is not made again, one the panic cut is made again whole. Called by each task that
     /// panics, whatever their order: the same words written, the deadline given back once.
     /// Nothing allocated.
-    pub(crate) fn run_panicked(&self, version: u64) {
-        self.mark(one_version(version));
+    pub(crate) fn run_panicked(&self) {
+        self.mark(one_version(self.planned.load(Ordering::Acquire)));
         if let Some(cell) = &self.deadline
             && self.deadline_held.swap(false, Ordering::Relaxed)
         {

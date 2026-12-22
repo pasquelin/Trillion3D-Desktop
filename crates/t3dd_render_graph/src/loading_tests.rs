@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{handle_at, name_key};
 use t3dd_gpu::{
-    DeviceId, LoadAction, OWNER_NUMBER_BITS, OwnerHead, PipelineId, ShapePipelines, ShapeReleased,
+    DeviceId, LoadAction, OwnerHead, OwnerKey, PipelineId, ShapePipelines, ShapeReleased,
     StoreAction, TextureFormat,
 };
 use t3dd_module::{DepotFull, LoadingPhase};
@@ -90,12 +90,12 @@ impl Played {
 /// A value posted, as the test reads it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Seen {
-    Placed(u64, Vec<PipelineId>),
-    Released(u64),
+    Placed(OwnerKey, Vec<PipelineId>),
+    Released(OwnerKey),
 }
 
 impl Seen {
-    fn owner(&self) -> u64 {
+    fn owner(&self) -> OwnerKey {
         match self {
             Self::Placed(owner, _) | Self::Released(owner) => *owner,
         }
@@ -232,10 +232,8 @@ fn compiled_shape_is_posted_with_its_pipelines() {
         panic!("one shape posted: {posted:?}");
     };
     assert_eq!(pipelines, &[pipeline(3), pipeline(5)]);
-    assert_eq!(
-        owner >> OWNER_NUMBER_BITS,
-        OwnerHead::RenderGraph.key(0) >> OWNER_NUMBER_BITS
-    );
+    // The head written again over the number leaves the owner as it is: it was already there.
+    assert_eq!(*owner, OwnerKey::new(OwnerHead::RenderGraph, owner.word()));
 }
 
 /// `dropped_variant_is_posted_released` (R2.3 (b); spec 334, point 5): a form replaced — no variant is

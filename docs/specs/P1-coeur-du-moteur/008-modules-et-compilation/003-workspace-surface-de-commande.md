@@ -32,7 +32,7 @@ Ce qui n'est pas encore exposé, et remonte à P1 :
   pas encore exposé. Il ne se lit que dans le code et dans la première ligne de l'exemple.
   Il deviendra une requête du registre.
 - Le démarrage du client Tracy n'est pas une action : il démarre de lui-même, ou, sous Apple,
-  au premier appel de `t3dd_profiling`.
+  le programme le démarre à son lancement (`t3dd_profiling::start_client`).
 - Rattachement en P1 (PIL-1 à PIL-7) : chaque commande ci-dessus devient une commande du
   registre, décrite par schéma. Reportés à ce moment : un identifiant stable par erreur,
   émis en JSON ; des champs structurés dans chaque violation ; un délai maximal sur un

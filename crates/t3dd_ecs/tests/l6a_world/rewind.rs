@@ -103,8 +103,11 @@ fn a_run_that_panics_keeps_its_deadline() -> Outcome {
     machine.play(1)?;
     assert_eq!(CHIMES.rung(), 1);
     resume(&machine, "flock.chime")?;
-    machine.play(1)?;
+    let mut back = Ok(());
+    let in_back = allocations_of!(|| back = machine.play(1));
+    back?;
     assert_eq!(CHIMES.rung(), 2, "called back at once");
+    assert_eq!(in_back, 0, "the step that takes back allocates nothing");
     // Served once: the next step comes before the deadline it asked.
     machine.play(1)?;
     assert_eq!(CHIMES.rung(), 2);

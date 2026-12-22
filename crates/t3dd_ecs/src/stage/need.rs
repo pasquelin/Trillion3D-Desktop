@@ -805,8 +805,8 @@ impl<'w> SystemNeed for Random<'w> {
 /// steps opens the next with its own number, and a deadline among the steps skipped is due at
 /// once. A system run alone reads the step of the last step its track opened. A run that does
 /// not ask again has no deadline; a run left by a panic gives back the one it had; the earliest
-/// asked in a run holds. A step and a duration
-/// asked in one run are both kept, and the system runs at the first of the two that comes.
+/// asked in a run holds. A step and a duration asked in one run are both kept, and the system runs
+/// at the first of the two that comes.
 pub struct WakeAt<'w> {
     cell: &'w DeadlineCell,
     versions: &'w RunVersions,

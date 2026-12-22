@@ -360,15 +360,13 @@ impl<B: SystemBody> SystemNode<B> {
 /// (`NodeRewind::run_panicked`). The scheduler catches the panic past it and suspends the system.
 struct PanicWatch<'a> {
     rewind: &'a NodeRewind,
-    /// The version of the plan of the run.
-    version: WorldVersion,
     returned: bool,
 }
 
 impl Drop for PanicWatch<'_> {
     fn drop(&mut self) {
         if !self.returned {
-            self.rewind.run_panicked(self.version.0);
+            self.rewind.run_panicked();
         }
     }
 }
@@ -528,13 +526,17 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             blocks.clone()
         };
         let since = state.reads_since.unwrap_or(state.seen.since);
+        // Taken before the watch: this refusal is not a panic.
+        let writer = if self.structural {
+            Some(self.writer.ok_or(EcsError::NodeNotBound)?)
+        } else {
+            None
+        };
         let mut watch = PanicWatch {
             rewind: &self.rewind,
-            version: state.seen.version,
             returned: false,
         };
-        let ran = if self.structural {
-            let writer = self.writer.ok_or(EcsError::NodeNotBound)?;
+        let ran = if let Some(writer) = writer {
             // One call of the body per block: the deferred writer is the block's, so that the
             // key of each record is (rank, block, rank in the block) whatever the cutting. The
             // writer, its cases and the lane are borrowed once for the task, not per block.

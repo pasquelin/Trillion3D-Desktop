@@ -19,7 +19,9 @@ use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, handle_at
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
 use t3dd_command::JobPriority;
 use t3dd_command::JobStep;
-use t3dd_gpu::{GpuDevice, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased};
+use t3dd_gpu::{
+    GpuDevice, OwnerHead, OwnerKey, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased,
+};
 use t3dd_module::test_support::SilentLoadingRelay;
 use t3dd_module::{
     LoadingDepot, LoadingHold, LoadingPhase, ModuleDeclarations, ModuleDefinition, ModuleHost,
@@ -35,7 +37,7 @@ use super::load::{GPU, host_of_modules, package_of, serve};
 use super::system::{failing_none_shipped, triangle_of};
 use crate::module::ShaderState;
 use crate::module::tests::SHADER;
-use crate::recipe::{AxisValues, Need, OwnerKey};
+use crate::recipe::{AxisValues, Need};
 use crate::settings::ShaderPackageSettings;
 
 /// What a test of the window holds: its scheduler, its host, its world.
@@ -309,8 +311,8 @@ fn shape_lists_reach_admit_shape() {
     loading.end();
 }
 
-/// Fixed (test): the owner of the shape of the test, under the prefix of no module.
-const SHAPE_OWNER: u64 = 0xff << 56;
+/// Fixed (test): the owner of the shape of the test, numbered as no other of the tests.
+const SHAPE_OWNER: OwnerKey = OwnerKey::new(OwnerHead::RenderGraph, 0xff);
 
 static REFUSED: Shapes = Shapes::new();
 static REFUSED_POSTER: ShapePoster = ShapePoster {
@@ -388,8 +390,8 @@ static P_AFTER_POSTER: PresentModule = PresentModule::new(
     &AFTER_POSTER,
 );
 
-/// Fixed (test): the owner of the request of the test, under the prefix of no module.
-const REQUEST_OWNER: u64 = 0xfe << 56;
+/// Fixed (test): the owner of the request of the test, numbered as no other of the tests.
+const REQUEST_OWNER: OwnerKey = OwnerKey::new(OwnerHead::RenderGraph, 0xfe);
 
 /// `shape_taken_after_the_loading_stays_out_of_the_gate` (spec 334, point 1; shaders and
 /// pipelines §3.8): a shape taken at the point of service where the module first reads the end of
@@ -420,7 +422,7 @@ fn shape_taken_after_the_loading_stays_out_of_the_gate() {
             recipe,
             AxisValues(0),
             Need::OnDemand,
-            OwnerKey(REQUEST_OWNER),
+            REQUEST_OWNER,
         );
         let Ok(asked) = asked else {
             panic!("the recipe is asked");

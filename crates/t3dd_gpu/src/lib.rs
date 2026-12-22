@@ -166,7 +166,7 @@ pub use pipeline::desc::{
 };
 pub use pipeline::key::{DynamicStates, PipelineKey};
 pub use pipeline::shape_list::{
-    OWNER_NUMBER_BITS, OwnerHead, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased,
+    OwnerHead, OwnerKey, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased,
 };
 pub use pipeline::state::{PipelineCountsReading, PipelineEnds, PipelineState};
 pub use queue::timeline::TimelinePoint;

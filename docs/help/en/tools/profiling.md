@@ -120,8 +120,9 @@ instrumentation = ["t3dd_profiling/instrumentation"]
 Then mark what you want to see:
 
 ```rust
-use t3dd_profiling::{cpu_zone, mark_frame, name_current_thread, plot};
+use t3dd_profiling::{cpu_zone, mark_frame, name_current_thread, plot, start_client};
 
+start_client(); // once, first thing in `main`
 name_current_thread("main");
 for frame in 0..3_u32 {
     let _frame_zone = cpu_zone!("frame"); // timed until the end of the scope
@@ -213,8 +214,9 @@ values a build was made with, or `None` without `instrumentation`.
   records in memory until a profiler reads it: left running with no profiler connected,
   its memory keeps growing, unless it records on demand.
 - **The start of an instrumented program is slower.** Tracy calibrates its clock before
-  `main` runs. On Apple systems it does so at the first call of `t3dd_profiling` instead:
-  call `name_current_thread` first thing in `main`, so that no frame pays for it.
+  `main` runs. On Apple systems it does so in `start_client()`, which every host of the
+  engine and the editor call at launch. In a program of your own, call it first thing in
+  `main`: without it, the first zone starts the client and pays for it.
 - **On macOS, call `let_last_events_leave()` before the program ends.** Tracy cannot
   flush what it still holds when a program exits on Apple systems; without that call,
   the end of the last frame may be missing from the capture. The example does it.

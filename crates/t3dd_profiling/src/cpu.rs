@@ -73,6 +73,17 @@ pub fn mark_frame() {
     sink::mark_frame();
 }
 
+/// Starts the profiler client, so that no event pays for its start (`crate`, "On").
+///
+/// Call it once, when the program is launched, before its first thread and its first event. The
+/// hosts of the engine and the editor do. A program that forgets it loses nothing but time: the
+/// first event starts the client. Called again, it does nothing. The client is already started
+/// before `main` elsewhere than on Apple systems, and without instrumentation there is none.
+#[inline(always)]
+pub fn start_client() {
+    sink::start_client();
+}
+
 /// Names the calling thread in the capture.
 ///
 /// Call it once, from the thread itself, when the thread starts: never per task nor per

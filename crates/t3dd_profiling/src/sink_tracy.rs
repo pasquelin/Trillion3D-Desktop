@@ -85,6 +85,10 @@ pub fn mark_frame() {
     client().frame_mark();
 }
 
+pub fn start_client() {
+    client();
+}
+
 pub fn name_current_thread(name: &str) {
     // The client copies the name and keeps the copy until the process ends: one call per
     // thread, not one per task. It turns the name into a C string and panics when the name

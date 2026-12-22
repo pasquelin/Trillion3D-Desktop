@@ -15,7 +15,7 @@ use crate::model::handles::PipelineId;
 pub const SHAPE_PIPELINES_DEPOT: &str = "render.shape_pipelines";
 
 /// Fixed (format): the bits of the number of an owner, under its head.
-pub const OWNER_NUMBER_BITS: u32 = 56;
+const OWNER_NUMBER_BITS: u32 = 56;
 
 /// The module an owner of pipelines comes from: the eight bits of head of its key, so that the
 /// owners of two modules (shapes, assets, outputs) never meet in `shader`. The one table of the
@@ -28,11 +28,35 @@ pub enum OwnerHead {
     RenderGraph = 0x01,
 }
 
-impl OwnerHead {
-    /// The key of the owner the module numbers `number`, on `OWNER_NUMBER_BITS` bits: the bits
-    /// above are dropped, never written over the head.
-    pub const fn key(self, number: u64) -> u64 {
-        ((self as u64) << OWNER_NUMBER_BITS) | (number & ((1 << OWNER_NUMBER_BITS) - 1))
+/// Who holds pipelines: a compiled shape of the graph of rendering, an asset, an output. Made
+/// from the head of its module (`OwnerHead`), never from a bare word, so that no module takes the
+/// head of another:
+///
+/// ```compile_fail,E0423
+/// let owner = t3dd_gpu::OwnerKey(0x01 << 56);
+/// ```
+///
+/// ```
+/// use t3dd_gpu::{OwnerHead, OwnerKey};
+///
+/// assert_ne!(
+///     OwnerKey::new(OwnerHead::RenderGraph, 1),
+///     OwnerKey::new(OwnerHead::RenderGraph, 2)
+/// );
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct OwnerKey(u64);
+
+impl OwnerKey {
+    /// The owner the module of `head` numbers `number`, on 56 bits: the bits above are dropped,
+    /// never written over the head.
+    pub const fn new(head: OwnerHead, number: u64) -> Self {
+        Self(((head as u64) << OWNER_NUMBER_BITS) | (number & ((1 << OWNER_NUMBER_BITS) - 1)))
+    }
+
+    /// The word of the key, for a message.
+    pub const fn word(self) -> u64 {
+        self.0
     }
 }
 
@@ -42,8 +66,8 @@ impl OwnerHead {
 pub struct ShapePipelines {
     /// The device of the shape.
     pub device: DeviceId,
-    /// The owner of the shape (`OwnerHead::key`): its head names the module that posts it.
-    pub owner: u64,
+    /// The owner of the shape (`OwnerKey::new`): its head names the module that posts it.
+    pub owner: OwnerKey,
     /// The pipelines the shape declares, in the order of its passes.
     pub pipelines: Box<[PipelineId]>,
 }
@@ -54,5 +78,5 @@ pub struct ShapeReleased {
     /// The device of the shape.
     pub device: DeviceId,
     /// The owner of the shape, as its `ShapePipelines` said it.
-    pub owner: u64,
+    pub owner: OwnerKey,
 }

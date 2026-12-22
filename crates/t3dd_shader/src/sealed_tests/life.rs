@@ -13,7 +13,7 @@ use t3dd_gpu::{GpuError, GpuHandleSettings, PipelineFallbacks, PipelineId, Pipel
 use super::load::{package_of, package_value, package_with, shipped, test_recipes, written};
 use super::system::{config, load, on_device, on_device_with, system_of, until_open};
 use crate::error::ShaderError;
-use crate::recipe::{AxisValues, Need, OwnerKey, PipelineQuality};
+use crate::recipe::{AxisValues, Need, PipelineQuality, owner_key};
 use crate::system::ShaderSystem;
 
 /// `shader_gate_opens_without_polling` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1, `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` amendment
@@ -159,7 +159,7 @@ fn a_full_table_of_the_layer_waits_for_a_place() {
             panic!("the triangle is declared");
         };
         assert_eq!(
-            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1)),
             Err(ShaderError::PipelinesFull)
         );
         assert_eq!(system.waiting(), (3, 0));
@@ -183,7 +183,7 @@ fn a_full_table_of_the_layer_waits_for_a_place() {
         assert_eq!(system.pipelines().count(), 3);
         assert!(!system.awaits_room());
         // The request parked is answered by the pipeline made.
-        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1));
+        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1));
         assert_eq!(
             asked.map(|resolved| resolved.quality),
             Ok(PipelineQuality::Specialized)
@@ -210,7 +210,7 @@ fn a_table_smaller_than_the_inventory_ends_the_loading() {
             panic!("the triangle is declared");
         };
         assert_eq!(
-            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1)),
             Err(ShaderError::PipelinesFull)
         );
         assert_eq!(system.parked_count(), 1);
@@ -252,7 +252,7 @@ fn trim_gives_back_unowned_pipelines() {
             panic!("the triangle is declared");
         };
         // The variant 1, asked during the loading, by a content that lets it go later.
-        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1));
+        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1));
         let Ok(asked) = asked else {
             panic!("the variant 1 is asked: {asked:?}");
         };
@@ -263,7 +263,7 @@ fn trim_gives_back_unowned_pipelines() {
         let released = device.pipeline_counts().released;
         // Owned, it stays.
         assert_eq!(system.trim(), 0);
-        assert_eq!(system.release(device.id(), OwnerKey(1)), 1);
+        assert_eq!(system.release(device.id(), owner_key(1)), 1);
         // No content asks it: forgotten by the module, still drawn until a table without it.
         assert_eq!(system.trim(), 1);
         assert_eq!(system.pipelines().count(), made - 1);
@@ -414,7 +414,7 @@ fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
             panic!("the triangle of the second package is declared");
         };
         assert_eq!(
-            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1)),
             Err(ShaderError::PipelinesFull)
         );
         assert!(system.awaits_room());

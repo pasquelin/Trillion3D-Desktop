@@ -12,13 +12,13 @@
 //!   Tracy client is not even built. `tests/zero_cost.rs` proves it: a program that calls
 //!   the whole interface builds to the same executable, byte for byte, as the same program
 //!   with the calls removed.
-//! - **On**: events go to the Tracy client compiled into the executable. Nothing has to be
-//!   called to start it. On Apple systems the first call of this crate starts it, whatever
-//!   the thread, and the calls made meanwhile wait for it; everywhere else it starts by
-//!   itself when the program is loaded, before `main`. The start pays for its threads and
-//!   its socket, and, wherever the client reads a hardware counter for its clock, for the
-//!   200 ms it takes to calibrate that counter: on Apple systems, name the main thread first
-//!   thing in `main`, so that no image pays them. What the client records is kept
+//! - **On**: events go to the Tracy client compiled into the executable. The client
+//!   starts by itself when the program is loaded, before `main`, except on Apple systems,
+//!   where [`start_client`] starts it. The start pays for the threads of the client and its
+//!   socket, and, wherever the client reads a hardware counter for its clock, for the
+//!   200 ms it takes to calibrate that counter. No event of this crate pays for it: a
+//!   program calls [`start_client`] when it is launched, as every host of the engine does.
+//!   What the client records is kept
 //!   in memory until a profiler connects and reads it. An instrumented build is a
 //!   profiling build: left running with no profiler, its capture keeps growing. And on
 //!   Apple systems the client is never stopped: what a program emits just before it ends
@@ -84,6 +84,7 @@
 //!
 //! | Need | Entry point |
 //! |------|-------------|
+//! | Start the client when the program is launched | [`start_client`] |
 //! | Time a scope on the CPU | [`cpu_zone!`] |
 //! | Mark the end of a frame | [`mark_frame`] |
 //! | Draw a value over time, in its domain | [`plot!`], [`ProfileDomain`] |
@@ -94,8 +95,9 @@
 //! | Let the last events reach the profiler | [`let_last_events_leave`] |
 //!
 //! ```
-//! use t3dd_profiling::{cpu_zone, mark_frame, name_current_thread, plot};
+//! use t3dd_profiling::{cpu_zone, mark_frame, name_current_thread, plot, start_client};
 //!
+//! start_client();
 //! name_current_thread("main");
 //! for frame in 0..3_u32 {
 //!     let _frame_zone = cpu_zone!("frame");
@@ -128,7 +130,7 @@ use sink_tracy as sink;
 
 pub use cpu::{
     CpuZone, ZoneSite, is_profiler_connected, let_last_events_leave, mark_frame,
-    name_current_thread,
+    name_current_thread, start_client,
 };
 pub use gpu::{GpuApi, GpuClock, GpuTimeline, GpuTimelineError, GpuTimestampSlot};
 
