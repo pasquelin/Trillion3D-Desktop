@@ -3278,7 +3278,7 @@ fn a_rejected_form_is_not_compiled_again_by_itself() {
 }
 
 /// `a_passing_loss_never_rejects_a_form`: images refused by the card while a form is tried — the
-/// slice of its block not free, its region never opened — leave it in place, whatever their
+/// region of its blocks still read by the card — leave it in place, whatever their
 /// number, and prove nothing; the next image that leaves proves it. Fault seen failing: every
 /// loss counted.
 #[test]
@@ -3294,7 +3294,8 @@ fn a_passing_loss_never_rejects_a_form() {
     let (mut me, slot) = attached_with_slot(&opened.scheduler);
     let form = opened.tried_at(slot);
     let outcome = opened.outcome();
-    // Every region sealed by an image, none opened again: the next ones find no reserve.
+    // Every region sealed by an image the card does not end: the next ones find no reserve.
+    crate::nodes_tests::hold_the_card(&opened.device, true);
     let mut lost = 0;
     while lost < 3 {
         run_once(&mut me, slot);
@@ -3309,7 +3310,7 @@ fn a_passing_loss_never_rejects_a_form() {
     assert_eq!((outcome.lost_images(), outcome.gives_up()), (0, false));
     assert_eq!(opened.image().number(), form, "the form stays");
     assert_eq!(opened.facts().forms_rejected, 0);
-    crate::graphs::open_upload_regions(&opened.device);
+    crate::nodes_tests::hold_the_card(&opened.device, false);
     run_once(&mut me, slot);
     assert_eq!(outcome.last().lost, None);
 }
