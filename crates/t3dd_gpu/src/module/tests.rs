@@ -3248,8 +3248,10 @@ mod objects_served {
             .result_as::<Plan>()
             .ok_or("the dry run answers its plan")?;
         assert!(
-            plan.summary
-                .starts_with(&format!("{} bytes in 1 empty blocks", before.block_bytes)),
+            plan.summary.starts_with(&format!(
+                "{} bytes in 1 empty blocks",
+                before.block_open_bytes
+            )),
             "{}",
             plan.summary
         );
@@ -3261,7 +3263,8 @@ mod objects_served {
         assert_eq!(
             trimmed,
             TrimReport {
-                given_back_bytes: before.block_bytes,
+                given_back_bytes: before.block_open_bytes,
+                given_back_blocks: before.blocks,
                 refused_blocks: 0,
             }
         );
@@ -3290,6 +3293,7 @@ mod objects_served {
             trimmed,
             TrimReport {
                 given_back_bytes: 0,
+                given_back_blocks: 0,
                 refused_blocks: 1,
             }
         );
@@ -3838,7 +3842,7 @@ mod objects_served {
         running.lot();
         assert_eq!(
             trimmed_heard(&mut heard, &running.registry),
-            [words(&[before.block_bytes, 0, 0])]
+            [words(&[before.block_open_bytes, 0, 0])]
         );
         assert_eq!(running.device.memory_report().blocks, 0);
         running.stop();
@@ -3856,7 +3860,7 @@ mod objects_served {
         running.lot();
         assert_eq!(
             trimmed_heard(&mut heard, &running.registry),
-            [words(&[before.block_bytes, 0, 1])]
+            [words(&[before.block_open_bytes, 0, 1])]
         );
         running.requester.request();
         running.lot();

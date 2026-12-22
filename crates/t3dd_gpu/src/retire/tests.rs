@@ -1769,7 +1769,7 @@ fn small_resources_share_a_block_and_large_ones_have_their_own() {
 #[test]
 fn a_range_given_back_is_taken_before_a_new_block() {
     let device = device(&DeviceOptions::default());
-    let block = device.objects.sizes.block_bytes;
+    let block = device.objects.sizes.first_block_bytes;
     let quarter = block / 4;
     assert!(
         quarter < device.objects.dedicated_min_bytes(),
@@ -1798,6 +1798,37 @@ fn a_range_given_back_is_taken_before_a_new_block() {
     };
     assert_eq!(heap_of(again), heap_of(first[0]));
     assert_ne!(heap_of(spill), heap_of(first[0]));
+}
+
+/// Fixed (test): the buffers a small scene keeps in the blocks, and the bytes of one.
+const SCENE_BUFFERS: u64 = 48;
+const SCENE_BUFFER_BYTES: u64 = 256 << 10;
+
+/// The blocks follow the need: whatever the budget, what is open is at most the first block and
+/// twice what is taken, by a few creations. Faults seen failing: a first block of the largest size;
+/// blocks that never grow, one creation per first block of content.
+#[test]
+fn the_blocks_open_follow_the_need() {
+    let mut options = DeviceOptions::default();
+    options.objects.heap.first_block_bytes = *GpuHeapSettings::FIRST_BLOCK_BYTES_RANGE.start();
+    let device = device(&options);
+    let first = device.objects.sizes.first_block_bytes;
+    for _ in 0..SCENE_BUFFERS {
+        device
+            .create_buffer(&buffer_desc(SCENE_BUFFER_BYTES), None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        let report = device.memory_report();
+        assert!(
+            report.block_open_bytes <= first + 2 * report.block_taken_bytes,
+            "{} open for {} taken",
+            report.block_open_bytes,
+            report.block_taken_bytes
+        );
+    }
+    let taken = device.memory_report().block_taken_bytes;
+    assert!(taken > 2 * first, "the scene passes the first block");
+    let doublings = (taken / first).ilog2() + 1;
+    assert!(device.memory_report().blocks <= doublings);
 }
 
 #[test]
@@ -1835,7 +1866,7 @@ fn memory_pressure_trims() {
     assert_eq!(report.budget.pressure, Some(MemoryPressure::Critical));
     assert_eq!(
         report.trim.given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     // No queue holds the block: it is released by the same service point.
     assert_eq!(report.released, 1, "the block retires and is released");
@@ -1931,7 +1962,7 @@ fn budget_unread_is_said_unread() {
     let taken = device.memory_status().taken_bytes;
     assert_eq!(
         taken,
-        ring_bytes + own_bytes + device.objects.sizes.block_bytes,
+        ring_bytes + own_bytes + device.objects.sizes.first_block_bytes,
         "the engine counts the ring, the buffer of its own and the block"
     );
     // What the engine took fills the budget: critical, though the system said nothing.
@@ -2177,6 +2208,7 @@ fn trim_under_a_full_queue_keeps_the_block_and_counts_nothing() {
         device.trim(false),
         TrimReport {
             given_back_bytes: 0,
+            given_back_blocks: 0,
             refused_blocks: 1,
         }
     );
@@ -2187,7 +2219,8 @@ fn trim_under_a_full_queue_keeps_the_block_and_counts_nothing() {
     assert_eq!(
         device.trim(false),
         TrimReport {
-            given_back_bytes: device.objects.sizes.block_bytes,
+            given_back_bytes: device.objects.sizes.first_block_bytes,
+            given_back_blocks: 1,
             refused_blocks: 0,
         }
     );
@@ -4263,7 +4296,7 @@ fn a_critical_pressure_trims_only_once_a_block_empties() {
     assert_eq!(walks(), 1);
     assert_eq!(
         report.trim.given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     device.serve_objects();
     assert_eq!(walks(), 1);
@@ -4307,7 +4340,7 @@ fn a_refused_creation_leaves_the_blocks_as_they_were() {
     // Still among the empty ones, as a trim counts them.
     assert_eq!(
         device.trim(true).given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     // The range the refused creation took is back in its block: the next one takes the block
     // from its start.
@@ -4326,7 +4359,7 @@ fn a_refused_creation_leaves_the_blocks_as_they_were() {
     // The block is still among the empty ones: a trim gives it back.
     assert_eq!(
         device.trim(false).given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     assert_eq!(device.memory_report().blocks, 0);
 }
@@ -4345,7 +4378,7 @@ fn a_trim_says_the_bytes_the_blocks_took() {
         .and_then(|entry| entry.taken_bytes)
         .unwrap_or_else(|| panic!("the bytes the block took"));
     assert_ne!(
-        taken, device.objects.sizes.block_bytes,
+        taken, device.objects.sizes.first_block_bytes,
         "made past its bytes"
     );
     assert_eq!(device.trim(true).given_back_bytes, taken, "counted");
@@ -4386,7 +4419,7 @@ fn a_block_the_queue_refuses_is_given_back_later() {
     let given_back = device.trim(false);
     assert_eq!(
         given_back.given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     assert_eq!(device.memory_report().blocks, 0);
     // The realization refuses `retire`.
@@ -4399,7 +4432,7 @@ fn a_block_the_queue_refuses_is_given_back_later() {
     watch.refuse.store(false, Ordering::Relaxed);
     assert_eq!(
         device.trim(false).given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     assert_eq!(device.memory_report().blocks, 0);
 }
@@ -4451,7 +4484,7 @@ fn a_full_queue_makes_the_service_point_trim_again() {
     let given_back: u64 = (0..CRITICAL_SERVICE_POINTS)
         .map(|_| device.serve_objects().trim.given_back_bytes)
         .sum();
-    assert_eq!(given_back, device.objects.sizes.block_bytes);
+    assert_eq!(given_back, device.objects.sizes.first_block_bytes);
     assert_eq!(device.memory_report().blocks, 0);
 }
 
@@ -4642,7 +4675,7 @@ fn a_dry_trim_changes_nothing() {
     let places = device.objects.places.load(Ordering::Relaxed);
     // Counted, nothing given back.
     let dry = device.trim(true);
-    assert_eq!(dry.given_back_bytes, device.objects.sizes.block_bytes);
+    assert_eq!(dry.given_back_bytes, device.objects.sizes.first_block_bytes);
     assert_eq!(device.memory_report(), before);
     assert_eq!(device.objects.places.load(Ordering::Relaxed), places);
     // The same block, given back for real afterwards.

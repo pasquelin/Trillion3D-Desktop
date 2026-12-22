@@ -9,9 +9,10 @@
 //! (`gpu.region_submitted`) and the count of the refusals. A region opens again only once the
 //! GPU reached its seal; a full region refuses (`gpu.upload_full`), and counts what it refused.
 //!
-//! The ring changes only at the service point (§3.8): it grows there to the size that would
-//! have held what a sealed region refused, at most the upper bound of
-//! `gpu.upload.bytes_per_image`, and goes back to the size of that setting when
+//! The ring opens small and changes only at the service point (§3.8): it grows there to twice its
+//! size once an image took more than `gpu.upload.grow_permille` of its region, before anything is
+//! refused, or to the size that would have held what a sealed region refused, at most the upper
+//! bound of `gpu.upload.bytes_per_image`. It goes back to the size of that setting when
 //! `gpu.memory.trim` asked it. A change takes two service points: at the first, the layer makes the
 //! new buffer; at the next one, once it is resident, the layer writes its views, the realization
 //! switches to it once no slice of the current ring lives, and the old buffer and its views are
@@ -59,7 +60,9 @@ use crate::module::GPU_CHANNEL;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::{ObjectSlots, ViewInfo, widen};
-use crate::settings::memory::{ObjectSizes, UPLOAD_BACKGROUND_HIGHEST, UPLOAD_BYTES_HIGHEST};
+use crate::settings::memory::{
+    ObjectSizes, PERMILLE, UPLOAD_BACKGROUND_HIGHEST, UPLOAD_BYTES_HIGHEST,
+};
 use crate::tape::recorder::PassRegion;
 use crate::watch::image_thread;
 
@@ -477,6 +480,8 @@ pub struct UploadRing {
     desc: BufferDesc,
     /// The bytes of a region the setting gave at the opening, which a trim goes back to.
     set_bytes: u64,
+    /// The share of a region, in thousandths, past which the ring grows (`gpu.upload.grow_permille`).
+    grow_permille: u32,
     /// The regions of the images, the first of `regions`; the background regions follow.
     images: u32,
     regions: Box<[Region]>,
@@ -550,6 +555,17 @@ pub(crate) fn wanted_region_bytes(
         .saturating_add(refused_bytes)
         .saturating_add(refused_slices.saturating_mul(align - 1));
     wanted.div_ceil(align).saturating_mul(align).min(bound)
+}
+
+/// The bytes of a region the ring asks after a turn that took `taken` of a region of `current`
+/// bytes and refused nothing: twice as many past `permille` thousandths of it, at most `bound`;
+/// 0 under that share, nothing asked. A function without state.
+pub(crate) fn wanted_ahead(taken: u64, current: u64, permille: u32, bound: u64) -> u64 {
+    if taken.saturating_mul(PERMILLE) > current.saturating_mul(u64::from(permille)) {
+        current.saturating_mul(2).min(bound)
+    } else {
+        0
+    }
 }
 
 /// Says in the journal a region of `asked` bytes brought to `given`, what one view of the card reads.
@@ -685,6 +701,7 @@ impl UploadRing {
             taken: AtomicU64::new(taken),
             desc,
             set_bytes: region_bytes,
+            grow_permille: sizes.upload_grow_permille,
             images: sizes.images_in_flight,
             regions: (0..regions).map(|_| Region::idle()).collect(),
             ready: BoundedQueue::new(NonZeroUsize::new(background).unwrap_or(NonZeroUsize::MIN)),
@@ -864,7 +881,8 @@ impl UploadRing {
     /// to zero, and kept for [`UploadRing::high_bytes`]: one indirect call. A region that
     /// refused slices raises the size the ring wants, once, its refusals taken out: what would
     /// have held its turn, on steps of `align`, kept until the ring changes or a growth held
-    /// consumes it.
+    /// consumes it. One that refused nothing but took a large share raises it too
+    /// ([`wanted_ahead`]), so that a demand that rises finds its room before a refusal.
     fn note_turn(
         &self,
         backend: &dyn DeviceBackend,
@@ -881,14 +899,23 @@ impl UploadRing {
         // consumed (a growth held) comes back only with a new refusal, never from a region
         // still sealed. Nothing counts a refusal into a sealed region.
         let slices = held.refused_slices.swap(0, Ordering::Relaxed);
-        if slices != 0 {
-            let wanted = wanted_region_bytes(
+        let wanted = if slices == 0 {
+            wanted_ahead(
+                taken,
+                self.region_bytes(),
+                self.grow_permille,
+                UPLOAD_BYTES_HIGHEST,
+            )
+        } else {
+            wanted_region_bytes(
                 taken,
                 held.refused_bytes.swap(0, Ordering::Relaxed),
                 slices,
                 align,
                 UPLOAD_BYTES_HIGHEST,
-            );
+            )
+        };
+        if wanted != 0 {
             // Relaxed: read and consumed by the service point.
             self.wanted.fetch_max(wanted, Ordering::Relaxed);
         }
@@ -2320,6 +2347,48 @@ mod tests {
                 "{past_pages} past whole pages"
             );
         }
+    }
+
+    /// An image that takes more than the share of its region makes the ring grow to twice its size,
+    /// before anything is refused; one under the share leaves it. Faults seen failing: the growth
+    /// after a refusal only; a growth whatever the share taken.
+    #[test]
+    fn a_ring_grows_before_it_refuses() {
+        use crate::retire::tests::reference;
+
+        let device = device(&DeviceOptions::default());
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        let share = set / PERMILLE * u64::from(GpuUploadSettings::default().grow_permille);
+        let align = device.upload_align();
+        // One image takes `bytes` of its region, is over on the card, and the next one opens it.
+        let turn = |bytes: u64| {
+            assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+            assert!(device.take_upload_chunk(0, bytes, &mut |_| {}).is_ok());
+            let main = device.queues().native(QueueRole::Main);
+            let value = reference(&device).simulate_submission(main);
+            let point = TimelinePoint {
+                role: QueueRole::Main,
+                value,
+            };
+            assert_eq!(ring.seal(0, point), Ok(()));
+            reference(&device).simulate_progress(main, value);
+            assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+            serve_ring_steps(&device, false);
+            serve_ring_steps(&device, false);
+            let nothing = reference(&device).simulate_submission(main);
+            let point = TimelinePoint {
+                role: QueueRole::Main,
+                value: nothing,
+            };
+            let _ = ring.seal(0, point);
+            reference(&device).simulate_progress(main, nothing);
+        };
+        turn(share / align * align);
+        assert_eq!((ring.region_bytes(), ring.switched()), (set, 0));
+        turn((share / align + 2) * align);
+        assert_eq!((ring.region_bytes(), ring.switched()), (set * 2, 1));
+        assert_eq!(ring.refused.load(Ordering::Relaxed), 0, "nothing refused");
     }
 
     #[test]

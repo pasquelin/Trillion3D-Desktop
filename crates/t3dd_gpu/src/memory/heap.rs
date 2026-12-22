@@ -1,6 +1,7 @@
 //! The heaps of a device and the resources made in them. A durable resource under
-//! `gpu.heap.dedicated_min_bytes`, and that an empty block holds, lives in a block of
-//! `gpu.heap.block_bytes` the device makes itself, sub-allocated in a constant time per block
+//! `gpu.heap.dedicated_min_bytes`, and that an empty block holds, lives in a block the device
+//! makes itself: small first (`gpu.heap.first_block_bytes`), then twice the largest open of its
+//! kind, up to `gpu.heap.block_bytes`. It is sub-allocated in a constant time per block
 //! tried, without allocating on the processor once the block is open; otherwise, it has an
 //! allocation of its own; a resource placed by its owner lives at the offset of a heap the
 //! owner made, its aliasing the owner's (the render graph's). Every resource carries the
@@ -53,6 +54,9 @@ const BLOCK_ACCOUNT: &str = "gpu.blocks";
 /// only, at a creation or at the service point.
 pub(crate) struct HeapBlocks {
     inner: Mutex<BlockSet>,
+    /// The bytes of the first block of a kind of memory.
+    first_block_bytes: u64,
+    /// The bytes of the largest block.
     block_bytes: u64,
     account: MemoryAccount,
     name: NameId,
@@ -88,6 +92,8 @@ thread_local! {
 pub struct TrimReport {
     /// The bytes of the empty blocks destroyed: given back once the counters pass them.
     pub given_back_bytes: u64,
+    /// Those blocks.
+    pub given_back_blocks: u32,
     /// The empty blocks whose destruction was refused (the queue of retirements full, or the
     /// realization): they stay open, and a later trim takes them again.
     pub refused_blocks: u32,
@@ -107,6 +113,15 @@ struct BlockSet {
 }
 
 impl BlockSet {
+    /// The bytes of the largest block open of `kind`; `None` when none is.
+    fn largest_open(&self, kind: MemoryKind) -> Option<u64> {
+        self.of_kind[kind.rank()]
+            .iter()
+            .filter_map(|number| self.open.get(number)?.open())
+            .map(|block| block.bytes)
+            .max()
+    }
+
     /// Lists the number `number` open for `block`, in the blocks of its kind.
     fn list_open(&mut self, number: usize, block: OpenBlock) {
         self.open[number] = BlockSlot::Open(block);
@@ -148,6 +163,30 @@ struct OpenBlock {
     heap: HeapId,
     native: NativeSlot,
     kind: MemoryKind,
+    /// The bytes it was made of.
+    bytes: u64,
+}
+
+/// What the open blocks of a device hold: what `gpu.memory.status` says of them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct BlockUsage {
+    /// The blocks open.
+    pub(crate) blocks: u32,
+    /// The bytes they were made of.
+    pub(crate) open_bytes: u64,
+    /// The bytes taken in them.
+    pub(crate) taken_bytes: u64,
+}
+
+/// The bytes of the next block of a kind of memory whose largest open block has `largest` bytes:
+/// `first` when none is open, else twice the largest, at most `most`; doubled again until it holds
+/// `asked` bytes. A function without state.
+fn next_block_bytes(largest: Option<u64>, (first, most): (u64, u64), asked: u64) -> u64 {
+    let mut bytes = largest.map_or(first, |largest| largest.saturating_mul(2));
+    while bytes < asked && bytes < most {
+        bytes = bytes.saturating_mul(2);
+    }
+    bytes.min(most)
 }
 
 impl HeapBlocks {
@@ -173,6 +212,7 @@ impl HeapBlocks {
                 of_kind: core::array::from_fn(|_| BitSet::with_capacity(numbers)),
                 empty: BitSet::with_capacity(numbers),
             }),
+            first_block_bytes: sizes.first_block_bytes,
             block_bytes: sizes.block_bytes,
             account,
             name,
@@ -252,7 +292,7 @@ impl HeapBlocks {
         self.inner.locked()
     }
 
-    /// The bytes of a block.
+    /// The bytes of the largest block.
     pub(crate) fn block_bytes(&self) -> u64 {
         self.block_bytes
     }
@@ -266,16 +306,20 @@ impl HeapBlocks {
             .map(|open| open.heap)
     }
 
-    /// The blocks open and the bytes taken in them: a walk of the blocks open only.
-    pub(crate) fn usage(&self) -> (u32, u64) {
+    /// The blocks open, their bytes and those taken in them: a walk of the blocks open only.
+    pub(crate) fn usage(&self) -> BlockUsage {
         let set = self.lock();
-        let mut blocks = 0;
-        let mut taken = 0;
+        let mut usage = BlockUsage::default();
         for number in set.of_kind.iter().flat_map(BitSet::iter) {
-            blocks += 1;
-            taken += u32::try_from(number).map_or(0, |number| set.ranges.taken_bytes(number));
+            let Some(block) = set.open.get(number).and_then(|slot| slot.open()) else {
+                continue;
+            };
+            usage.blocks += 1;
+            usage.open_bytes += block.bytes;
+            usage.taken_bytes +=
+                u32::try_from(number).map_or(0, |number| set.ranges.taken_bytes(number));
         }
-        (blocks, taken)
+        usage
     }
 }
 
@@ -614,7 +658,8 @@ impl GpuDevice {
 
     /// A range of `footprint` in an open block of `kind`, its dependant taken on the block: in
     /// the first block that holds it, or in a block made for it, its heap and its lists made
-    /// outside the lock.
+    /// outside the lock. A new block is twice the largest open of its kind, and holds the resource
+    /// ([`next_block_bytes`]): the memory taken follows the need, by a few creations of blocks.
     fn block_range(
         &self,
         kind: MemoryKind,
@@ -622,14 +667,14 @@ impl GpuDevice {
     ) -> Result<(Range, OpenBlock), GpuError> {
         let blocks = &self.objects.blocks;
         let heaps = &self.objects.heaps;
-        let (number, block_number, needs_lists) = {
+        let (number, block_number, bytes, needs_lists) = {
             let mut set = blocks.lock();
             let BlockSet {
                 ranges,
                 open,
-                free,
                 of_kind,
                 empty,
+                ..
             } = &mut *set;
             // The open blocks of the kind alone are tried, in the order of their numbers. The
             // dependant is taken under the lock, so that no trim sees the block empty in
@@ -657,23 +702,30 @@ impl GpuDevice {
                     }
                 };
             }
-            let Some(number) = free.iter().next() else {
+            let next = set.free.iter().next();
+            let bytes = next_block_bytes(
+                set.largest_open(kind),
+                (blocks.first_block_bytes, blocks.block_bytes),
+                footprint.bytes,
+            );
+            let Some(number) = next else {
                 return Err(GpuError::TableFull {
                     table: "heaps",
-                    capacity: t3dd_base::saturated_u32(open.len()),
+                    capacity: t3dd_base::saturated_u32(set.open.len()),
                     setting: crate::GpuHandleSettings::MAX_HEAPS_NAME,
                 });
             };
-            free.remove(number);
-            open[number] = BlockSlot::Making;
+            set.free.remove(number);
+            set.open[number] = BlockSlot::Making;
             let block_number = t3dd_base::saturated_u32(number);
-            (number, block_number, ranges.needs_lists(block_number))
+            let needs_lists = set.ranges.needs_lists(block_number);
+            (number, block_number, bytes, needs_lists)
         };
         // The lists of a number never opened are made here, outside the lock; dropped after
         // it, when they are not taken.
         let lists = needs_lists.then(Lists::new);
         let desc = HeapDesc {
-            bytes: blocks.block_bytes,
+            bytes,
             kind,
             account: blocks.account,
             name: blocks.name,
@@ -688,10 +740,13 @@ impl GpuDevice {
                 return Err(error);
             }
         };
-        let block = OpenBlock { heap, native, kind };
-        let opened = set
-            .ranges
-            .open_block(block_number, blocks.block_bytes, lists);
+        let block = OpenBlock {
+            heap,
+            native,
+            kind,
+            bytes,
+        };
+        let opened = set.ranges.open_block(block_number, bytes, lists);
         let range = opened
             .then(|| {
                 set.ranges
@@ -805,9 +860,10 @@ impl GpuDevice {
             let taken = objects
                 .heaps
                 .held_at(block_open.heap.raw().index())
-                .map_or(objects.blocks.block_bytes, |held| held.info.taken);
+                .map_or(block_open.bytes, |held| held.info.taken);
             if dry_run {
                 report.given_back_bytes += taken;
+                report.given_back_blocks += 1;
                 continue;
             }
             // Destroying takes no lock of the blocks: it is called under this one, so that no
@@ -818,6 +874,7 @@ impl GpuDevice {
                 continue;
             }
             report.given_back_bytes += taken;
+            report.given_back_blocks += 1;
             ranges.close_block(block);
             open[number] = BlockSlot::Free;
             of_kind[block_open.kind.rank()].remove(number);
@@ -869,6 +926,25 @@ mod tests {
     use super::*;
     use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
     use crate::retire::tests::device_with_budget_in_pages;
+
+    /// Fixed (test): the first and the largest block of the rule below, in mebibytes.
+    const FIRST: u64 = 32;
+    const MOST: u64 = 256;
+
+    /// The blocks of a kind double from the first to the largest, never past it, and a block holds
+    /// what opens it. Faults seen failing: a first block of the largest size; no doubling; a block
+    /// smaller than the resource.
+    #[test]
+    fn a_block_doubles_the_largest_open_and_holds_its_resource() {
+        let next = |largest, asked| next_block_bytes(largest, (FIRST, MOST), asked);
+        assert_eq!(next(None, 1), FIRST);
+        assert_eq!(next(Some(FIRST), 1), FIRST * 2);
+        assert_eq!(next(Some(MOST), 1), MOST);
+        assert_eq!(next(None, FIRST * 2 + 1), FIRST * 4);
+        assert_eq!(next(Some(FIRST), MOST), MOST);
+        // Every block of one size, `gpu.heap.block_bytes` set.
+        assert_eq!(next_block_bytes(None, (MOST, MOST), 1), MOST);
+    }
 
     /// The step the realization of the test rounds its footprints to, and aligns them on.
     const PAGE: u64 = 256;

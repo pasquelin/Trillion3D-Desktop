@@ -18,8 +18,20 @@ lue).
 sous-alloué par un allocateur à deux niveaux de listes libres (temps constant à l'allocation
 et à la libération, fragmentation bornée), dont les métadonnées sont dans un `Pool` réservé
 à la création du tas : **aucune allocation du tas du processeur pour allouer de la mémoire
-GPU**. Au-delà de `gpu.heap.dedicated_min_bytes`, une ressource a son allocation propre. Les
-classes de tas suivent ce que l'appareil permet (Direct3D 12 au palier 1 sépare tampons,
+GPU**. Au-delà de `gpu.heap.dedicated_min_bytes`, une ressource a son allocation propre.
+
+**La taille d'un bloc suit le besoin** (issue #178). Le budget de la machine ne dit pas ce qu'un
+projet emploie : un bloc d'un soixante-quatrième du budget prenait 1 Gio pour 94 Mo. Chaque genre de
+mémoire ouvre donc un premier bloc de `gpu.heap.first_block_bytes`. Le bloc suivant double le plus
+grand bloc ouvert de ce genre, jusqu'à `gpu.heap.block_bytes`, et tient toujours la ressource
+demandée. `gpu.heap.block_bytes_ceiling` borne ce que la règle du budget donne. Un
+`gpu.heap.block_bytes` écrit par la personne donne tous les blocs de cette taille. La mémoire
+ouverte reste ainsi sous un premier bloc plus deux fois la mémoire prise, par genre. L'ouverture
+d'un bloc garde sa place et ses promesses d'avant. État de l'art lu le 2026-12-22 : Vulkan Memory
+Allocator (blocs de 256 Mio au plus, commencés au huitième), D3D12 Memory Allocator (64 Mio, même
+départ), `gpu-allocator` (4 à 256 Mio, croissance par genre).
+
+Les classes de tas suivent ce que l'appareil permet (Direct3D 12 au palier 1 sépare tampons,
 cibles et autres textures ; le palier 2 les mêle). Chaque allocation porte un
 `MemoryAccount` déclaré par le module qui la demande (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) : la mémoire GPU se lit par
 module.
@@ -36,6 +48,13 @@ render graph.
 `gpu.upload.bytes_per_image` octets en `Upload` (ou `DeviceVisible`). Un enregistreur y prend
 ses octets exacts par la réalisation (`upload_write`, ligne 110 du amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](001-gpu-sommaire-et-validation.md)), le décalage aligné sur `GpuLimits::upload_align_bytes`, sans verrou ; aucun morceau n'est gardé d'un envoi à l'autre ; il écrit dans sa
 tranche, le temps du rappel, sans plus rien partager. La région revient quand le compteur de l'image est atteint.
+**La taille d'une région suit le besoin** (issue #178). `gpu.upload.bytes_per_image_ceiling` borne
+la région de départ que donne le budget. L'anneau grandit au point de service, comme après un refus,
+dès qu'une image prend plus de `gpu.upload.grow_permille` de sa région : il demande le double, et
+une scène qui grossit ne perd pas d'image. Un envoi qui saute d'un coup au-delà de la région est
+refusé une fois, compté, puis tient après l'agrandissement. `gpu.upload.bytes_per_image` écrit par
+la personne passe outre le plafond.
+
 **Dans la frontière** (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md), ligne 4) : l'anneau est un `UploadRing`, un tampon marqué
 « anneau d'envoi » (F6) coupé en régions, une par image en vol ; le pointeur de la mémoire est lu
 une fois à la création par `contents()` et gardé dans un `AtomicPtr<u8>` de l'anneau (aucune marque
