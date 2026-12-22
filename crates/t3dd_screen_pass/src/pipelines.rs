@@ -5,20 +5,17 @@
 //! line, blocked: it is written, said, and never created.
 
 use t3dd_base::{ErrorCode, HasErrorCode as _};
-use t3dd_gpu::{GpuDevice, PipelineId, PipelineState, TextureFormat};
+use t3dd_gpu::{GpuDevice, OwnerHead, OwnerKey, PipelineId, PipelineState, TextureFormat};
 use t3dd_present::{FinalProfile, SDR_FORMATS};
-use t3dd_shader::{
-    AxisValues, Need, OwnerKey, PipelineQuality, RecipeDecl, ShaderError, ShaderSystem,
-};
+use t3dd_shader::{AxisValues, Need, PipelineQuality, RecipeDecl, ShaderError, ShaderSystem};
 
 use crate::error::ScreenPassError;
 use crate::shaders::generated::{
     SCREEN_PASS_FINAL_BGRA8, SCREEN_PASS_FINAL_RGBA8, SCREEN_PASS_FINAL_RGBA16F,
 };
 
-/// Fixed (structure): the owner of the pipelines of the pass in `shader`: a head of eight bits of
-/// its own, as the render graph gives its forms theirs, so that two modules never share an owner.
-pub(crate) const OWNER: OwnerKey = OwnerKey(0x02 << 56);
+/// Fixed (structure): the owner of the pipelines of the pass in `shader`, the one of its module.
+pub(crate) const OWNER: OwnerKey = OwnerKey::new(OwnerHead::ScreenPass, 0);
 
 /// Fixed (format): the format the profiles of a high range are tried in, off screen, until the
 /// outputs of a high range name theirs.

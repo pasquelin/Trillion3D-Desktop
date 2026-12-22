@@ -2293,7 +2293,11 @@ mod objects_served {
         assert_eq!(running.lot(), 1);
         assert_eq!(held(&device).1, before.1);
         assert!(!running.asked());
-        // A sampler alone, the same.
+        // A sampler two owners hold: the first to leave gives nothing back and asks nothing.
+        assert_eq!(device.create_sampler(&SamplerDesc::default())?, sampler);
+        device.destroy(DeviceObject::Sampler(sampler))?;
+        assert!(!running.asked());
+        // Its last use, the same as a view.
         device.destroy(DeviceObject::Sampler(sampler))?;
         assert_eq!(running.lot(), 1);
         assert_eq!(

@@ -1,8 +1,8 @@
 //! The control group of the process under Linux and Android, proven to be its own: the one rule
 //! the memory (this crate) and the processors (`t3dd_topology`) read their limits by. A folder
 //! that only bears the name of the group may be another's, in a container that reads the names
-//! of the host: nothing is read there. Built on every system, for its tests, which run on trees
-//! of files.
+//! of the host: nothing is read there. Built on every system but the web, for its tests, which
+//! run on trees of files.
 
 use std::path::{Component, Path, PathBuf};
 

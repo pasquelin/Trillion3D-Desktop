@@ -28,13 +28,14 @@ use t3dd_gpu::{
     TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, ViewDesc, ViewResource,
 };
 use t3dd_gpu_words::SealTable;
-use t3dd_math::half::from_half;
+use t3dd_math::half::{from_half, to_half};
 use t3dd_math::{AXES, VEC4_AXES};
 use t3dd_present::FinalProfile;
 
 use crate::pass::{SourceSpace, TRIANGLE, push_of};
 use crate::shaders::FLAG_EXACT_READ;
 use crate::shaders::generated::{FinalPassPush, SCREEN_PASS_FINAL_BGRA8};
+use crate::state::stretched_sampler;
 
 /// Fixed (format): the file of the signed table of the package.
 const TABLE_FILE: &str = "table";
@@ -264,23 +265,28 @@ impl Card {
         });
     }
 
-    /// A texture that holds `picture`, in whole floats, so that the card reads the very numbers the
-    /// processor does.
-    fn source(&self, picture: &Picture) -> TextureId {
+    /// A texture that holds `picture`: in whole floats for an `exact` read, so that the card reads the
+    /// very numbers the processor does; else in half floats, which every card filters.
+    fn source(&self, picture: &Picture, exact: bool) -> TextureId {
         let usage = TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION);
-        let texture = self.texture(picture.size, TextureFormat::Rgba32Float, usage);
-        let texels: Vec<[f32; VEC4_AXES]> = picture
+        let texels = picture
             .colors
             .iter()
-            .map(|[red, green, blue]| [*red, *green, *blue, 1.0])
-            .collect();
-        let bytes: &[u8] = bytemuck::cast_slice(&texels);
-        let row_bytes = picture.size[0] * t3dd_base::saturated_u32(size_of::<[f32; VEC4_AXES]>());
+            .map(|[red, green, blue]| [*red, *green, *blue, 1.0]);
+        let (format, bytes): (_, Vec<u8>) = if exact {
+            let whole = texels.flat_map(|texel: [f32; VEC4_AXES]| texel.map(f32::to_le_bytes));
+            (TextureFormat::Rgba32Float, whole.flatten().collect())
+        } else {
+            let halves = texels.flat_map(|texel| texel.map(|part| to_half(part).to_le_bytes()));
+            (TextureFormat::Rgba16Float, halves.flatten().collect())
+        };
+        let texture = self.texture(picture.size, format, usage);
+        let row_bytes = t3dd_base::saturated_u32(bytes.len()) / picture.size[1];
         self.submit(&mut |region| {
             let mut pass = self.device.begin_copy(&PassHeader::main(1, region))?;
             let range = pass.upload(bytes.len(), &mut |slice| {
                 // The slice holds exactly the bytes asked: the write is never refused.
-                let _ = slice.write(0, bytes);
+                let _ = slice.write(0, &bytes);
             })?;
             pass.copy_texture(&TextureCopy::BufferToTexture {
                 from: BufferTexels { range, row_bytes },
@@ -293,8 +299,8 @@ impl Card {
     }
 
     /// The bytes the program `profile` writes into an output of `size` and `format`, of the source
-    /// `picture`, `push` completed by the index of the source, which it reads by an exact read; by
-    /// rows, packed.
+    /// `picture`, `push` completed by the index of the source and, for a stretched read, by that of
+    /// the sampler the module makes; by rows, packed.
     fn drawn(
         &self,
         (profile, format): (FinalProfile, TextureFormat),
@@ -303,8 +309,9 @@ impl Card {
         size: [u32; EXTENT_AXES],
     ) -> Vec<u8> {
         let pipeline = self.pipeline(profile, format);
+        let exact = push.flags & FLAG_EXACT_READ != 0;
         let view = ViewDesc {
-            resource: ViewResource::Texture(self.source(picture)),
+            resource: ViewResource::Texture(self.source(picture, exact)),
             writable: false,
         };
         let mut source = None;
@@ -313,12 +320,11 @@ impl Card {
             source.is_some()
         });
         push.set_source(source.unwrap_or_else(|| panic!("the index of the source")));
-        // No sampler: the boundary of Metal makes none yet, and an exact read takes none.
-        assert_ne!(
-            push.flags & FLAG_EXACT_READ,
-            0,
-            "a source of the size of the output"
-        );
+        if !exact {
+            let sampler = stretched_sampler(&self.device)
+                .unwrap_or_else(|code| panic!("the sampler of a stretched read: {code:?}"));
+            push.set_sampler(sampler.index());
+        }
         let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE);
         let output = self.texture(size, format, usage);
         self.submit(&mut |region| {

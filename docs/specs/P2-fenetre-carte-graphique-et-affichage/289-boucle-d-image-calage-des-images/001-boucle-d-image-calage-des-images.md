@@ -18,6 +18,8 @@ Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du
 La part de l'image qui prend le retard mesuré passe à `present-consommateurs` (PC.5 de la présentation, 2026-12-21, à
 valider). Ce lot garde la cadence de l'écran, le verrouillage de phase et l'événement `frame.cadence_changed`.
 
+Les trois essais de A21.42 existent déjà pour la décision et le placement (issue 44). Ce lot les étend au conducteur.
+
 ## Rapport
 
 (à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)

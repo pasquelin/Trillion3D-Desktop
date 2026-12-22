@@ -58,6 +58,8 @@ const DESTROYED: u32 = 8;
 /// the head and the neutral values of the views, then the views and the heap they put back,
 /// then the texture and the buffer the views put back, then the trim of the block they emptied.
 const SERVICE_POINTS: u32 = 4;
+/// The uses of the sampler of a round past its first one.
+const SHARED_USES: u32 = 100;
 /// The service points of a round before the GPU reached it: one, which finds the head waiting.
 const SERVICE_POINTS_BEFORE: u32 = 1;
 /// The budget of a critical round: one byte, which any byte in use passes, whatever the
@@ -147,6 +149,13 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     let sampler = device
         .create_sampler(&SamplerDesc::default())
         .unwrap_or_else(|error| panic!("a sampler: {error}"));
+    // The same description asked again: one more use of the same sampler, given back at once.
+    for _ in 0..SHARED_USES {
+        assert_eq!(device.create_sampler(&SamplerDesc::default()), Ok(sampler));
+    }
+    for _ in 0..SHARED_USES {
+        assert_eq!(device.destroy(DeviceObject::Sampler(sampler)), Ok(()));
+    }
     // Each path the round counts is taken: a size the rule of the device moves would leave
     // one out loudly, never in silence. Reading a placement allocates nothing.
     let placement = |object| device.placement(object);
