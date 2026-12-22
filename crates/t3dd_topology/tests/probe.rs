@@ -293,6 +293,28 @@ fn throttle_probe_detects_injected_slowdown() {
     assert!(release > 1.0 && release < factor);
 }
 
+/// A run the clock reads as nothing is never the reference: the best seen stays, and a run as
+/// long as it is not judged slow. Fault seen failing: the run kept as a best of 1 ns, against
+/// which every later run is slower than any factor.
+#[test]
+fn a_run_read_as_nothing_is_never_the_reference() {
+    const CLOCK_STEP_NS: u64 = 100;
+    let clock = TestClock::new(PS_PER_NS, CLOCK_STEP_NS);
+    let length = calibrated(&clock, CLOCK_STEP_NS);
+    let mut reference = ProbeReference::new(length);
+    let factor = 1.7;
+    // The clock does not move during the run.
+    clock.picos.set(0);
+    let nothing = run_probe_loop(length.iterations, &clock, None);
+    assert_eq!(nothing.duration, NanoDuration(0));
+    assert!(!reference.judge(&nothing, factor).slower_than_factor);
+    assert_eq!(reference.best(), length.reference);
+    clock.picos.set(PS_PER_NS);
+    let sound = run_probe_loop(length.iterations, &clock, None);
+    let verdict = reference.judge(&sound, factor);
+    assert!(!verdict.slower_than_factor, "{verdict:?}");
+}
+
 #[test]
 fn throttled_from_start_seen_by_main_thread_class() {
     // Launched under a cap of class, the main thread reads `utility`: bridled from start.

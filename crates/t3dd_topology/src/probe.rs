@@ -281,15 +281,20 @@ impl ProbeReference {
     }
 
     /// Judges `run` against the best seen, then keeps it when it is a whole run faster
-    /// than the best.
+    /// than the best, and not one the clock read as nothing: a reference of nothing would
+    /// make every later run slower than any factor.
     pub fn judge(&mut self, run: &ProbeRun, factor: f64) -> ProbeVerdict {
         let ratio = real(run.duration.0) / real(self.best.0);
         let verdict = ProbeVerdict {
             ratio,
             slower_than_factor: !run.is_whole() || ratio > factor,
         };
-        if run.is_whole() && run.iterations == self.iterations && run.duration < self.best {
-            self.best = run.duration.max(NanoDuration(1));
+        if run.is_whole()
+            && run.iterations == self.iterations
+            && run.duration < self.best
+            && run.duration.0 > 0
+        {
+            self.best = run.duration;
         }
         verdict
     }
