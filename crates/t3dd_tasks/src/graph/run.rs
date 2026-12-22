@@ -679,6 +679,8 @@ impl<'a> Exec<'a> {
                 slot: self.index,
                 node,
                 units: &state.units_left,
+                body: self.body,
+                state: self.state,
             })
     }
 
@@ -1528,6 +1530,7 @@ impl<'a> Exec<'a> {
             let step = step_of_the_input(self.state);
             state.suspended_step.store(step, Ordering::Relaxed);
             state.suspend();
+            self.state.suspensions_changed();
             self.shared.signals.raise(
                 crate::diagnostics::Signal::SystemSuspended,
                 self.node_word(node),
