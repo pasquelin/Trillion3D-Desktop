@@ -28,9 +28,10 @@ use crate::manifest::{Manifest, RecipeSource, StructureDecl};
 use crate::reflection::Layout;
 use crate::variants::plan;
 
-/// Fixed (format): the starts of the two lines that hold the hashes.
-const SOURCE_LINE: &str = "pub const SOURCE_HASH: &str = ";
-const GENERATED_LINE: &str = "pub const GENERATED_HASH: &str = ";
+/// Fixed (format): the starts of the two lines that hold the hashes: comments, for the check of
+/// the text alone.
+const SOURCE_LINE: &str = "// SOURCE_HASH: ";
+const GENERATED_LINE: &str = "// GENERATED_HASH: ";
 
 /// Fixed (format): the bytes of a hash on one line of the text, which the formatter keeps.
 const HASH_BYTES_PER_LINE: usize = 15;
@@ -97,11 +98,7 @@ impl fmt::Display for Outdated {
 ///
 /// `shader_build.source_missing` when a source does not read.
 pub fn check_hashes(manifest: &Manifest, text: &str) -> Result<Option<Outdated>, BuildError> {
-    let held = |start: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(start))
-            .map(|rest| rest.trim_matches(['"', ';']))
-    };
+    let held = |start: &str| text.lines().find_map(|line| line.strip_prefix(start));
     if held(SOURCE_LINE) != Some(&*source_hash(manifest)?.to_string()) {
         return Ok(Some(Outdated::Sources));
     }
@@ -127,8 +124,8 @@ pub(crate) fn generate(
     written.map_err(|error| BuildError::new(STRUCTURE_SHAPE, error.to_string()))?;
     let hash = text_hash(&out);
     Ok(out.replacen(
-        &format!("{GENERATED_LINE}\"\";"),
-        &format!("{GENERATED_LINE}\"{hash}\";"),
+        &format!("{GENERATED_LINE}\n"),
+        &format!("{GENERATED_LINE}{hash}\n"),
         1,
     ))
 }
@@ -150,10 +147,10 @@ fn write_text(
     written = written.and_then(|()| {
         writeln!(
             out,
-            "/// The hash of the manifest and of the sources of the structures.\n\
-             {SOURCE_LINE}\"{sources}\";\n\n\
-             /// The hash of this text, this line left out.\n\
-             {GENERATED_LINE}\"\";"
+            "// The hash of the manifest and of the sources of the structures, then that of this text,\n\
+             // its line left out.\n\
+             {SOURCE_LINE}{sources}\n\
+             {GENERATED_LINE}"
         )
     });
     for structure in &manifest.structures {

@@ -194,6 +194,14 @@ carried shader.pieces_settings
 carried shader.prepare_settings
 carried shader.reload_settings
 carried shader.unforeseen_settings
+carried shader_build.budget_settings
+carried shader_build.compile_settings
+carried shader_build.job_cache_settings
+carried shader_build.job_settings
+carried shader_build.key_settings
+carried shader_build.language_settings
+carried shader_build.settings
+carried shader_build.tools_settings
 carried system_ui.full_screen_settings
 carried task.background_settings
 carried task.dedicated_class_settings
