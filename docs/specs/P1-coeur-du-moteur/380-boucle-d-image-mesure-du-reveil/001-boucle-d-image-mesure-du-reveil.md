@@ -13,8 +13,8 @@ repos : cette mesure revient au banc `bench/prep-frame-attente`, partie A, avec 
 conducteur posée. Rejoue-la aussi sur une machine macOS virtuelle. Une trace, qui n'est pas un chiffre
 de banc, y a montré des attentes de 20 ms en retard de 30 à 37 ms en moyenne, sans le moteur et sans
 classe posée (`park_timeout`, `sleep` et attente d'une condition de la bibliothèque standard ;
-passage 50999768218). Au même passage, les services au repos du moteur avaient de 36 à 46 ms de retard
-moyen dans les deux premiers repos.
+passage 50999768218). Au même passage, les services au repos du moteur avaient de 31 à 46 ms de retard
+moyen, repos par repos.
 
 ## Rapport
 
