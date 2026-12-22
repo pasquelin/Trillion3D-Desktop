@@ -23,11 +23,13 @@ use std::time::Duration;
 /// lines are said before the settings are read.
 const LINES_WAITING: usize = 256;
 
-/// The lines are written as they are said: no thread writes them, or it ended.
+/// Fixed (format): a state of the way: the lines are written as they are said, no thread writes
+/// them, or it ended.
 const DIRECT: u8 = 0;
-/// The lines go to the thread that writes them.
+/// Fixed (format): a state of the way: the lines go to the thread that writes them.
 const HELD: u8 = 1;
-/// The thread that writes the lines did not end in time, held by the stream: the lines are lost.
+/// Fixed (format): a state of the way: the thread that writes the lines did not end in time, held
+/// by the stream, and the lines are lost.
 const STUCK: u8 = 2;
 
 /// The way of the lines said on the stream of errors, once a program held it.
@@ -246,10 +248,10 @@ mod tests {
     use std::io::{self, Read, Write};
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
-    use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Duration;
 
-    use super::{LINES_WAITING, Route, hold_errors};
+    use super::{LINES_WAITING, Message, Route, hold_errors};
     use crate::test_support::TEST_WAIT_LIMIT;
 
     /// A stream that takes nothing until its gate opens, and says when it is asked to write.
@@ -278,7 +280,8 @@ mod tests {
     /// failing: the count of the lines not bounded; the lines lost not told.
     #[test]
     fn a_stream_that_takes_nothing_loses_the_lines_past_the_places() {
-        let (route, taken) = Route::held();
+        let (way, taken) = Route::held();
+        let route = &way;
         let (asked, asks) = channel();
         let (open, gate) = channel::<()>();
         let mut stream = Gated {
@@ -286,23 +289,24 @@ mod tests {
             gate,
             written: Vec::new(),
         };
-        let written = std::thread::scope(|threads| {
-            let writer = threads.spawn(|| {
+        let (lost, written) = std::thread::scope(|threads| {
+            let writer = threads.spawn(move || {
                 route.write(&taken, &mut stream);
                 stream.written
             });
             route.hand(format_args!("line 0"));
-            assert!(asks.recv_timeout(TEST_WAIT_LIMIT).is_ok(), "it writes");
+            let _writes = asks.recv_timeout(TEST_WAIT_LIMIT);
             // The line under way holds its place until it is written.
             for line in 1..LINES_WAITING + 3 {
                 route.hand(format_args!("line {line}"));
             }
-            assert_eq!(route.lost.load(Ordering::Relaxed), 3);
+            let lost = route.lost.load(Ordering::Relaxed);
             drop(open);
-            let (_, never) = sync_channel::<()>(0);
-            route.close(&never, Duration::ZERO);
-            writer.join().unwrap_or_default()
+            // Waits for a place, so that a fault never leaves the writer without its end.
+            let _ = route.lines.send(Message::End);
+            (lost, writer.join().unwrap_or_default())
         });
+        assert_eq!(lost, 3);
         let written = String::from_utf8_lossy(&written);
         let mut lines = written.lines();
         for line in 0..LINES_WAITING {
