@@ -265,7 +265,9 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     `claim_image_cases` (`GpuDevice::hold_image_region`, `gpu.md` G-R3.20), que sa forme porte des blocs
     ou non. La carte lit encore la région : l'image est perdue avant tout enregistrement, sans attente.
     Elle est comptée (`images_lost`, `ImageLoss::NoReserve`), sa prise est rendue, et la fenêtre garde la
-    dernière bonne image. Le rythme des images en vol attend déjà la fin de l'image d'avant : cette perte
+    dernière bonne image. Si la fin de l'image d'avant n'est pas prouvée (la soumission a paniqué), la
+    perte est `ImageLoss::Interrupted` : elle compte contre la borne. Une carte qui échoue à chaque
+    soumission fait donc échouer la sortie, et le dit. Le rythme des images en vol attend déjà la fin de l'image d'avant : cette perte
     n'arrive pas en régime établi.
 
 **R1.17** **Le nombre d'unités au plus d'une passe longue** est le plus petit de ses éléments et des

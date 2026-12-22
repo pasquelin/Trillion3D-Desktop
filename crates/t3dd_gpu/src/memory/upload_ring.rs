@@ -1119,8 +1119,9 @@ impl UploadRing {
         }
     }
 
-    /// Whether the end of the region `region` is still to prove.
-    pub(crate) fn is_in_doubt(&self, region: u32) -> bool {
+    /// Whether the end of the region `region` is still to prove: the submission of its image
+    /// panicked, or was refused once a part of it left.
+    pub fn is_in_doubt(&self, region: u32) -> bool {
         self.region(region)
             .is_ok_and(|held| state_of(held.state.load(Ordering::Acquire)) == DOUBTFUL)
     }
@@ -1311,6 +1312,8 @@ impl GpuDevice {
                 return Ok(RegionOutcome::NotYet);
             }
         }
+        #[cfg(test)]
+        tests::stop_opening(tests::OpeningStop::BeforeExchange);
         // Acquire: the seal read again below is the one of this word.
         if held
             .state
@@ -1324,6 +1327,8 @@ impl GpuDevice {
         {
             return Ok(RegionOutcome::NotYet);
         }
+        #[cfg(test)]
+        tests::stop_opening(tests::OpeningStop::Marked);
         let after = sealed.then(|| held.seal_wait(main));
         let outcome = backend.open_upload_region(region, after);
         let next = if outcome == Ok(RegionOutcome::Opened) {
@@ -2541,9 +2546,6 @@ mod tests {
         );
     }
 
-    /// Fixed (test): the turns of a region an image and a service point open together.
-    const OPENING_ROUNDS: usize = 2_000;
-
     /// Opens every region of `device` whose image ended, as whoever opens the regions ahead of
     /// their images does.
     fn open_every_region(device: &GpuDevice) {
@@ -2682,8 +2684,7 @@ mod tests {
 
     /// An image opens its own region once the card is done with the image that held it, no point of
     /// service between; while the card still reads it, or while the ring changes, the image is refused
-    /// and the service asked, the region left as it was (#162). Faults seen failing: the region opened
-    /// whatever the card reached, the pushed data of two images on the same bytes; a sealed region not
+    /// and the service asked, the region left as it was (#162). Fault seen failing: a sealed region not
     /// set aside, opened by its image in the buffer that leaves.
     #[test]
     fn an_image_opens_the_region_the_card_is_done_with() {
@@ -2716,39 +2717,88 @@ mod tests {
         assert!(!device.hold_image_region(u32::MAX));
     }
 
-    /// The image and the point of service that come together for the same sealed region: whoever
-    /// comes first, the region opens once, and a slice the image took is never taken again. Fault seen
-    /// failing: the opening left without its exchange, the point of service that puts the position of
-    /// a region its image takes from back to its start.
-    #[test]
-    fn an_image_and_a_service_point_open_a_region_once() {
-        let device = device(&DeviceOptions::default());
+    /// Where a test stops the opening of an image region, to play there what another thread does.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) enum OpeningStop {
+        /// Its state read, the card found done with it, nothing marked yet.
+        BeforeExchange,
+        /// Marked as being opened, the realization not called yet.
+        Marked,
+    }
+
+    /// What an opening plays, and where.
+    type AtOpening = Option<(OpeningStop, Box<dyn FnOnce()>)>;
+
+    std::thread_local! {
+        /// What the next opening of this thread plays, once.
+        static AT_OPENING: core::cell::RefCell<AtOpening> =
+            const { core::cell::RefCell::new(None) };
+    }
+
+    /// Plays what the test left for the stop `at`, once.
+    pub(super) fn stop_opening(at: OpeningStop) {
+        let play = AT_OPENING.with_borrow_mut(|left| left.take_if(|(stop, _)| *stop == at));
+        if let Some((_, play)) = play {
+            play();
+        }
+    }
+
+    /// A device whose region 0 the card is done with, a service point of it opening that region:
+    /// what the image that comes at the stop `at` finds, its region held and the offset of its first
+    /// slice, or none; and what the service point answers.
+    fn image_during_an_opening(
+        at: OpeningStop,
+    ) -> (std::sync::Arc<GpuDevice>, Option<u64>, RegionOutcome) {
+        let device = std::sync::Arc::new(device(&DeviceOptions::default()));
         device.serve_upload_ring(false);
         assert!(device.hold_image_region(0));
-        for _ in 0..OPENING_ROUNDS {
-            let value = submit_image(&device, 0);
-            reach(&device, value);
-            let start = std::sync::Barrier::new(2);
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    start.wait();
-                    assert!(device.begin_upload_region(0).is_ok());
-                });
-                start.wait();
-                // An opening the service point has begun refuses the image: its next one goes.
-                while !device.hold_image_region(0) {
-                    std::thread::yield_now();
-                }
-                let mut offsets = [0, 1].map(|_| {
-                    device
-                        .take_upload_chunk(0, 16, &mut write_nothing)
-                        .map(|chunk| chunk.offset)
-                        .unwrap_or_else(|error| panic!("a chunk: {error}"))
-                });
-                offsets.sort_unstable();
-                assert_ne!(offsets[0], offsets[1], "two slices of one turn");
-            });
-        }
+        let value = submit_image(&device, 0);
+        reach(&device, value);
+        let found = std::rc::Rc::new(core::cell::Cell::new(None));
+        let (other, noted) = (std::sync::Arc::clone(&device), std::rc::Rc::clone(&found));
+        AT_OPENING.set(Some((
+            at,
+            Box::new(move || {
+                let ring = other.upload_ring();
+                let first = other.hold_image_region(0).then(|| first_slice(&other));
+                assert!(!ring.set_aside_unused(), "the change of the ring waits");
+                ring.put_back_unused();
+                noted.set(first);
+            }),
+        )));
+        let outcome = device
+            .begin_upload_region(0)
+            .unwrap_or_else(|error| panic!("the opening: {error}"));
+        (device, found.get(), outcome)
+    }
+
+    /// The offset of a slice taken from the region 0 of `device`.
+    fn first_slice(device: &GpuDevice) -> u64 {
+        device
+            .take_upload_chunk(0, 16, &mut write_nothing)
+            .map(|chunk| chunk.offset)
+            .unwrap_or_else(|error| panic!("a slice: {error}"))
+    }
+
+    /// An image that opens its region while a point of service is about to: the point of service
+    /// changes nothing, and the slices of the image stay its own. Fault seen failing: the opening
+    /// without its exchange, the position of the region back at its start under a slice taken.
+    #[test]
+    fn an_image_before_the_service_point_keeps_its_region() {
+        let (device, first, outcome) = image_during_an_opening(OpeningStop::BeforeExchange);
+        let first = first.unwrap_or_else(|| panic!("the image holds its region"));
+        assert_eq!(outcome, RegionOutcome::NotYet);
+        assert_ne!(first_slice(&device), first, "two slices of one turn");
+    }
+
+    /// An image that comes while a point of service opens its region is refused, and the ring does
+    /// not change; the next one goes. Fault seen failing: the opening without its exchange, the image
+    /// that takes a slice before the region starts again.
+    #[test]
+    fn an_image_during_the_opening_of_its_region_is_refused() {
+        let (device, first, outcome) = image_during_an_opening(OpeningStop::Marked);
+        assert_eq!((first, outcome), (None, RegionOutcome::Opened));
+        assert!(device.hold_image_region(0), "the next one goes");
     }
 
     /// An image lost before its submission gives its region back: what it refused grows the ring,
