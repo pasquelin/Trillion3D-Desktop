@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::layout::SPECS_FOLDER;
 use crate::repository::followed_under;
 use crate::text::numbered_lines;
 
@@ -26,10 +27,8 @@ pub const MAP_LAYER_HEADING: &str = "### Couche ";
 /// The fixed text of the map, with a line `@@<name>@@` where each generated part goes.
 const TEMPLATE: &str = include_str!("../templates/crate-map.md");
 
-/// The folder of the specs, which holds a folder per work package, and in it its brief:
+/// The folder of a work package, under the folder of the specs, that holds its brief:
 /// `P<number>-<name>/000-presentation-du-chantier/<NNN>-chantier-<name>.md`.
-const PLAN: &str = "docs/specs";
-/// The folder of a work package that holds its brief.
 const BRIEF_FOLDER: &str = "000-presentation-du-chantier/";
 /// What the name of the brief of a work package holds, in that folder: `001-chantier-<name>.md`.
 const BRIEF_NAME: &str = "-chantier-";
@@ -61,8 +60,8 @@ const TABLE_COMMENT: &str = "#";
 /// given. Unlike the check, which also reads the files git would follow, a file git does not
 /// follow counts not. A work package the table names outside them is an error.
 fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
-    let followed = followed_under(root, PLAN).map_err(|error| GenerateError {
-        message: format!("cannot list {PLAN}: {error}"),
+    let followed = followed_under(root, SPECS_FOLDER).map_err(|error| GenerateError {
+        message: format!("cannot list {SPECS_FOLDER}: {error}"),
     })?;
     let mut found: Vec<(u32, String)> = Vec::new();
     // What lies on the disk, its links not followed, as the check reads it.
@@ -71,7 +70,7 @@ fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
     };
     for path in followed.iter().filter(|path| on_disk(path)) {
         let name = path
-            .strip_prefix(PLAN)
+            .strip_prefix(SPECS_FOLDER)
             .and_then(|rest| rest.strip_prefix('/'))
             .and_then(|rest| rest.split_once('/'))
             .and_then(|(family, file)| {

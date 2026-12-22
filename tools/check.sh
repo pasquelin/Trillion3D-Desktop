@@ -564,6 +564,18 @@ parity_wanted() {
     return 1
 }
 
+# The lines read that say a skip, `skipped:`, for another reason than `no_card_skip`; succeeds when
+# there is one. The reason is read from the first `skipped:` of the line to its end, wherever it
+# starts: a test program with its own harness writes it after the name of the test (issue #142).
+skips_but_no_card() {
+    ADMITTED="$no_card_skip" awk '
+        {
+            at = index($0, "skipped:")
+            if (at && substr($0, at) != ENVIRON["ADMITTED"]) { print; found = 1 }
+        }
+        END { exit !found }'
+}
+
 # The boundary crates and the realizations on them, one test at a time: first without the debug
 # assertions (profile `bridge-alloc`), then the bounds of time of a stop in slices of the
 # realization of Metal, which need them for the brake of the boundary (profile `dev`; the
@@ -611,9 +623,7 @@ bridge_alloc() {
             --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests:: \
             ${without_package[@]+"${without_package[@]}"} 2>&1 | tee /dev/stderr
     )" || return 1
-    # A test program with its own harness writes the reason after `test <name> ... `.
-    if printf '%s\n' "$output" | grep 'skipped:' \
-        | sed 's/^test [^ ]* *\.\.\. *//' | grep -vqxF "$no_card_skip"; then
+    if printf '%s\n' "$output" | skips_but_no_card; then
         printf 'bridge-alloc: a test was skipped for another reason than no card at the floor\n' >&2
         return 1
     fi

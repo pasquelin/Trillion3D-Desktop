@@ -177,11 +177,7 @@ const REFUSED_PARTS: &[(&str, &str)] = &[
 /// Reads `text`, a file of Rust; `Err` with the line and why when it does not cut into tokens
 /// (a delimiter left open, a literal left unterminated).
 pub fn read(text: &str) -> Result<Reading, Unreadable> {
-    let tokens = TokenStream::from_str(text).map_err(|error| Unreadable {
-        line: line_of(error.span()),
-        why: error.to_string(),
-    });
-    let reading = tokens.map(|tokens| {
+    with_tokens(text, |tokens| {
         let mut reading = Reading {
             parts_in_text: REFUSED_PARTS.iter().any(|(part, _)| text.contains(part)),
             unchecked_in_text: text.contains(UNCHECKED_SUFFIX),
@@ -189,11 +185,22 @@ pub fn read(text: &str) -> Result<Reading, Unreadable> {
         };
         walk(tokens, Content::Plain, &mut reading);
         reading
-    });
-    // Every token of the file is gone: the positions this thread kept for it are let go, so
-    // that a thread that reads many files does not keep them all.
+    })
+}
+
+/// What `read` draws from `text`, read as tokens of Rust; `Err` as [`read`](self::read) says. The
+/// tokens are let go before this returns, read or not, and so are the positions this thread kept
+/// for them: whatever `read` keeps holds no position, and a thread that reads many files does not
+/// keep them all. The one reading of a source as tokens, for this check and for `xtask`.
+pub fn with_tokens<T>(text: &str, read: impl FnOnce(TokenStream) -> T) -> Result<T, Unreadable> {
+    let drawn = TokenStream::from_str(text)
+        .map_err(|error| Unreadable {
+            line: line_of(error.span()),
+            why: error.to_string(),
+        })
+        .map(read);
     proc_macro2::extra::invalidate_current_thread_spans();
-    reading
+    drawn
 }
 
 /// The line, from 1, a span starts on.
