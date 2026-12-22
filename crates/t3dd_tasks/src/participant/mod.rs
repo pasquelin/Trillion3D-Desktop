@@ -9,6 +9,7 @@ mod check;
 mod config;
 mod context;
 mod error;
+mod loop_player;
 mod perf_hint;
 mod post;
 mod rest;
@@ -43,6 +44,7 @@ pub use config::{
 };
 pub use context::{NodeRank, TaskContext};
 pub use error::{SettingNumber, TaskError, codes};
+pub use loop_player::LoopPlayer;
 pub use perf_hint::{NoPerfHint, OsThreadId, PerfHintSink, PerfHintState};
 pub use scheduler::{
     ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerControl,
@@ -1249,20 +1251,19 @@ pub(crate) struct WaitedTestHooks {
     /// How many wakes of a waited worker still wait, on the thread that wakes it, until one is
     /// asleep again: that thread as slow as a loaded machine makes it.
     pub(crate) asleep_again_waits: AtomicU32,
+    /// The same for the wakes of every worker asleep of the two families (`sleep::wake_all`).
+    pub(crate) families_asleep_again_waits: AtomicU32,
 }
 
 #[cfg(test)]
 impl WaitedTestHooks {
-    /// Waits until a waited worker of `shared` is asleep, while `asleep_again_waits` asks it.
-    pub(crate) fn wait_asleep_again(&self, shared: &Shared) {
-        let asked =
-            self.asleep_again_waits
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                    left.checked_sub(1)
-                });
+    /// Waits until a worker of `sleepers` is asleep, while `waits` asks it.
+    pub(crate) fn wait_asleep_again(waits: &AtomicU32, sleepers: &ParticipantMask) {
+        let asked = waits.try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+            left.checked_sub(1)
+        });
         if asked.is_ok() {
-            let _asleep =
-                test_waits::until(|| !shared.sleep.waited_sleepers.is_empty(Ordering::SeqCst));
+            let _asleep = test_waits::until(|| !sleepers.is_empty(Ordering::SeqCst));
         }
     }
 }

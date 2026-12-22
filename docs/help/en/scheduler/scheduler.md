@@ -265,12 +265,17 @@ is not: the worker gives its place back and leaves, and the scheduler counts one
 Under `task.panic.on_system = "stop"`, no panic is taken up: every worker that catches one
 leaves.
 
-In both cases, when the worker that leaves was the last one of the service, a new worker takes its
-place at once: the work of the service that waits still ends, such as the player's file the stop
-writes, even with `task.service_workers = 1`. A worker that panics before it played anything is
+In both cases, when the worker that leaves was the last one of its family, a new worker takes its
+place at once: the work of the family that waits still ends, such as the player's file the stop
+writes or the steps of an image under way, even with `task.service_workers = 1` or
+`task.frame_workers = 1`. A worker that panics before it played anything is
 not replaced, so that a fault every worker meets never makes threads without end. The system may
-also refuse the new thread. The service then has no worker, and its work waits. The journal says
+also refuse the new thread. The family then has no worker, and its work waits. The journal says
 each of these cases, the last two as errors.
+
+With no worker in a family (`task.frame_workers = 0` or `task.service_workers = 0`), the loop that
+plays its work catches the panic of a task in the same way, and goes on. Under
+`task.panic.on_system = "stop"`, the engine then stops in order, and the player's file is written.
 
 Each panic caught is counted, always, in `worker_panics` — `application` and `engine`
 — per worker in `task.worker.list` and summed in `task.status`, and told by the topic
@@ -285,7 +290,8 @@ journal at the level `error`, in clear (`template_node`, `system` or `worker`), 
 order; the program then ends in failure. A worker's panic is read by the loop of the engine,
 however loaded the machine: in a program with a main track, at its next cycle where the main
 track is home — at most the length of one batch of that track —; in a program without a track
-(a service only), at its next batch. A program at rest is woken for it. A panic that comes
+(a service only), at its next batch. A program at rest is woken for it. A panic that comes while
+the modules prepare, before the first cycle, is read at that cycle. A panic that comes
 during the stop — a module's stop included, in a program with a main track, and one that comes
 while the engine waits for its workers to leave — is read by the stop, in either kind of
 program, and the program then ends in failure too. Whether a worker's panic stops the engine
@@ -335,7 +341,7 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 
 | Setting | Default | When to change it |
 |---------|---------|-------------------|
-| `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places (a second frame loop on the same scheduler finds that place taken and falls back on one of them), by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two; a task it plays may submit work to the graphics card, but never waits for it |
+| `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places (a second frame loop on the same scheduler finds that place taken and falls back on one of them), by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two; a task it plays may submit work to the graphics card, but never waits for it. In a program without a track, the loop of the engine plays the work of the service itself, by slices of `engine.service_only.lot_budget_us`, the stop included: the player's file is written |
 | `task.frame_class` | `critical` | `fixed_realtime` gives the frame workers a fixed real-time priority: faster under foreign load on some machines, but the system no longer spares them for energy or heat |
 | `task.service_class` | the rule of the machine; `prompt` under Windows, where a thread below the normal priority waits while other programs fill the cores, and the stop of the engine with it | the class of the service workers; a class below `task.service_class_floor` is lifted to it, and writing one answers the warning `setting.masked`, naming the floor and its value |
 | `task.service_class_floor` | `economy` under macOS and the mobile systems of Apple, for every kind of host; `idle` (no floor) elsewhere | the lowest class the service workers take, whatever `task.service_class` says. On the systems of Apple, the lowest class (`idle`, the quality of service `background`) stays mostly on the efficiency cores: while the machine is busy with other programs, the work of the service workers — saving the journal, reading the cores again, the topics of the scheduler — has waited there at least 600 s, the bound of the test that saw it. So under Apple an `idle` you write for `task.service_class` is lifted to `economy`, in a tool or a server too, and the answer to the write says so; writing the floor above the class set answers `setting.outweighs`; and if you also set `task.waited_class` to `economy`, the host has no waited worker, since it would run no higher than the service workers. Lower the floor to `idle` to have `idle` back, or to measure what it saves |
