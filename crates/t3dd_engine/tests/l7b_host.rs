@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, code_files, literal_at, without_items};
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, TrackId};
 use t3dd_command::test_support::{
     Heard, KeptAnswers, answer_json, envelope_json, interface_person,
@@ -653,19 +653,12 @@ fn declared_codes() -> Vec<String> {
         }
     }
     let mut codes = Vec::new();
-    while let Some(folder) = folders.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            if path.is_dir() {
-                if name != "tests" {
-                    folders.push(path);
-                }
-            } else if path.extension().is_some_and(|ext| ext == "rs") && name != "tests.rs" {
-                codes.extend(codes_in(&read_source(&path)));
+    for folder in folders {
+        let files = code_files(&folder)
+            .unwrap_or_else(|error| panic!("the code of {} is read: {error}", folder.display()));
+        for (path, code) in files {
+            if !path.ends_with("tests.rs") {
+                codes.extend(codes_in(&code));
             }
         }
     }
@@ -680,69 +673,57 @@ fn read_source(path: &std::path::Path) -> String {
         .unwrap_or_else(|error| panic!("{} is read: {error}", path.display()))
 }
 
-/// The texts of the codes `source` declares, out of the items kept for its tests: the item
-/// that follows `#[cfg(test)]` is skipped, a declaration (`mod tests;`) or a block to its
-/// closing brace, and what comes after it is read.
-fn codes_in(source: &str) -> Vec<String> {
+/// The texts of the codes `code`, a source without its comments, declares out of the items kept
+/// for its tests (`#[cfg(test)]`): each text given to `ErrorCode::declare`, and each a name takes
+/// (`NAME = "text"`) in `error_code!` or `error_codes!`, on whatever line it lies.
+fn codes_in(code: &str) -> Vec<String> {
+    let code = without_items(code, &["#[cfg(test)]"]);
     let mut codes = Vec::new();
-    let mut in_list = false;
-    // After `#[cfg(test)]`, until the item it marks begins.
-    let mut item_of_tests = false;
-    // The braces of the item of tests left open.
-    let mut open_braces = 0_i64;
-    for line in source.lines() {
-        let line = line.trim();
-        if open_braces > 0 {
-            open_braces += braces(line);
+    let mut depth = 0_usize;
+    // The depth of the call of the macro being read.
+    let mut call = None;
+    let mut at = 0;
+    while let Some(sign) = code.as_bytes().get(at) {
+        if let Some(literal) = literal_at(&code, at) {
+            let before = code[..at].trim_end();
+            let declared = before.ends_with("ErrorCode::declare(")
+                || (call.is_some() && before.ends_with('='));
+            let text = literal.text.and_then(|text| code.get(text));
+            codes.extend(text.filter(|_| declared).map(str::to_owned));
+            at = literal.end;
             continue;
         }
-        if t3dd_base::test_support::is_comment_line(line) || line.is_empty() {
-            continue;
-        }
-        if line == "#[cfg(test)]" {
-            item_of_tests = true;
-            continue;
-        }
-        if item_of_tests {
-            if !line.starts_with("#[") {
-                item_of_tests = false;
-                open_braces = braces(line);
+        match sign {
+            b'(' | b'{' | b'[' => {
+                let before = code[..at].trim_end();
+                if before.ends_with("error_code!") || before.ends_with("error_codes!") {
+                    call = Some(depth);
+                }
+                depth += 1;
             }
-            continue;
-        }
-        if line.contains("error_codes!") && !line.contains("macro_rules") {
-            in_list = true;
-            continue;
-        }
-        let literal = |after: &str| {
-            after
-                .split('"')
-                .nth(1)
-                .filter(|text| text.contains('.') && !text.contains('{'))
-                .map(str::to_owned)
-        };
-        if let Some((_, after)) = line.split_once("ErrorCode::declare(") {
-            codes.extend(literal(after));
-        } else if line.contains("error_code!(") && !line.contains("macro_rules") {
-            codes.extend(line.split_once(" = ").and_then(|(_, after)| literal(after)));
-        } else if in_list {
-            if line == "}" {
-                in_list = false;
-            } else if let Some((_, after)) = line.split_once(" = \"") {
-                codes.extend(literal(&format!("\"{after}")));
+            b')' | b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                call = call.filter(|opened| *opened < depth);
             }
+            _ => {}
         }
+        at += 1;
     }
     codes
 }
 
-/// The braces `line` opens, less those it closes.
-fn braces(line: &str) -> i64 {
-    line.chars().fold(0, |open, c| match c {
-        '{' => open + 1,
-        '}' => open - 1,
-        _ => open,
-    })
+/// A code is read on whatever line it lies, after an item of tests whose text holds a brace too;
+/// one of the tests, or a text that is no code, is not.
+#[test]
+fn a_code_is_read_wherever_it_is_declared() {
+    let source = concat!(
+        "#[cfg(test)]\nmod tests { const A: &str = \"{\"; error_code!(B = \"no.b\"); }\n",
+        "t3dd_base::error_code!(\n    pub(crate) C\n        = \"yes.c\"\n);\n",
+        "error_codes! { list MORE;\n    pub D = \"yes.d\";\n    pub E = \"yes.e\"; }\n",
+        "static F: ErrorCode = ErrorCode::declare(\n    \"yes.f\");\n",
+        "const G: &str = \"no.g\";\n",
+    );
+    assert_eq!(codes_in(source), ["yes.c", "yes.d", "yes.e", "yes.f"]);
 }
 
 /// Each code the foundation declares, read in its sources, is in the table of the host: no list

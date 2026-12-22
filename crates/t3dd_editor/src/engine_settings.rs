@@ -4116,25 +4116,21 @@ mod tests {
     /// commands of the host (a command of the editor, a write in a copy of the registry).
     #[test]
     fn the_settings_window_calls_only_setting_commands() {
+        use t3dd_base::test_support::{TEST_MODULE_START, texts_in, without_items};
+
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let read = |name: &str| crate::test_kit::text_of(&folder.join(name));
         // The window's client of the host, and where it keeps a value (the commands of each level).
         let code: String = ["engine_settings.rs", "settings_target.rs"]
             .into_iter()
             .map(|file| {
-                let own = read(file);
-                let code = own
-                    .split("#[cfg(test)]\nmod tests")
-                    .next()
-                    .unwrap_or_default();
-                code.to_owned()
+                // Its modules of tests left out, wherever they lie; the code after them read.
+                without_items(&read(file), &[TEST_MODULE_START])
             })
             .collect();
         // Every name of a command the code holds: a text of words between dots, quoted.
-        let named: Vec<&str> = code
-            .split('"')
-            .skip(1)
-            .step_by(2)
+        let named: Vec<&str> = texts_in(&code)
+            .into_iter()
             .filter(|text| {
                 text.contains('.')
                     && text.split('.').all(|word| {
