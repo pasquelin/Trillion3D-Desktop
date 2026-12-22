@@ -251,8 +251,9 @@ impl OutputCadence {
     /// The instant the image that starts at the real instant `start` shows when the steps do not
     /// follow the real time: the end of `newest`, the newest step published, whatever the mode. No
     /// delay places it, no blend goes on, and the delay of display is taken whole again at the
-    /// first image placed by it.
-    pub(crate) fn newest_shown(&mut self, start: Nanos, newest: SimClock) -> DisplayInstant {
+    /// first image placed by it. A stage that places its images itself calls it, in place of
+    /// `instant`, when the newest step it took has no anchor.
+    pub fn newest_shown(&mut self, start: Nanos, newest: SimClock) -> DisplayInstant {
         self.delay_ns = 0;
         self.meter.forget_delay();
         self.blend = None;
