@@ -484,6 +484,39 @@ réveil par `mio::Waker` (forme B retenue ; son chemin lu par le banc : un `keve
 suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube nommé réservé
 à l'utilisateur sous Windows aurait demandé un appel non sûr ; il est écarté (§3.9.1).
 
+**Dossier : `t3dd launch` lu par un tuyau sous Windows** (2026-12-22, issue #160 ; correction non
+écrite : l'agent qui conduit tranche).
+
+- **Le défaut, prouvé sous Windows.** `t3dd launch` écrit dans un fichier : l'essai passe en 1,1 s.
+  Dans un tuyau : il ne finit pas. Windows donne au programme lancé tous les descripteurs
+  transmissibles de celui qui le lance. L'hôte garde donc le tuyau de `t3dd`, même si
+  `Launching::start` lui donne une autre sortie. Qui lit ce tuyau attend la fin de l'hôte.
+- **La recherche** (bibliothèque standard, crates.io, GitHub, 2026-12-22).
+
+| Piste | Verdict |
+|-------|---------|
+| `filedescriptor` 0.8.3 (MIT), `FileDescriptor::redirect_stdio` | **voie sûre, lue dans son source, pas encore essayée** : voir plus bas |
+| `CommandExt::inherit_handles` (bibliothèque standard) | instable dans Rust 1.100, stable à partir de 1.101.0 (rust-lang/rust#146407) ; à faux, elle retire aussi la sortie d'erreur donnée à l'hôte |
+| La liste des descripteurs à transmettre (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) | instable dans la bibliothèque standard, et `unsafe` |
+| `process-wrap` 11.1.0, déjà employée | elle lance par la bibliothèque standard, qui transmet tout |
+| `SetHandleInformation` par la crate `windows` 0.62, déjà employée | l'appel est `unsafe` : une crate-frontière serait nécessaire |
+| `subprocess` (Apache-2.0) | son appel sûr est interne, elle ne l'offre pas |
+| Un programme entre les deux | il hérite du tuyau et le transmet à son tour |
+| Lancer par PowerShell | perd la sortie d'erreur, dépend des règles de la machine, démarre lentement |
+
+- **La voie sûre.** `redirect_stdio(&flux, …)` fait une copie non transmissible du flux, met la copie
+  à la place du flux de `t3dd`, puis rend l'original. Quand l'original est fermé, l'hôte n'a plus de
+  tuyau à recevoir. La bibliothèque standard relit le flux à chaque écriture : `t3dd` écrit donc dans
+  la copie. L'hôte reçoit toujours la sortie d'erreur, dont la bibliothèque standard fait une copie
+  transmissible au lancement.
+- **À prendre en compte.** Remplace les trois flux d'abord, ferme les originaux ensuite : la sortie et
+  la sortie d'erreur peuvent être un seul descripteur, à ne fermer qu'une fois. La crate dépend de
+  `libc`, de `winapi` 0.3 et de `thiserror` 1, déjà dans `Cargo.lock`. Quand la copie échoue,
+  `redirect_stdio` ferme le flux d'origine : le lancement doit alors dire son échec autrement. Sa dernière version date de février 2025.
+- **Conclusion.** Aucune crate-frontière n'est justifiée tant que cette voie n'a pas échoué sous
+  Windows. L'essai existe : `a_host_launched_by_the_terminal_announces_itself_through_a_job`, rouge
+  sous Windows.
+
 ## 11. Alternatives rejetées
 
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |

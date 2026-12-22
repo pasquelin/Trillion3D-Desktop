@@ -12,10 +12,11 @@ use core::num::{NonZeroU64, NonZeroUsize};
 use core::sync::atomic::Ordering;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::Waker;
 
 use t3dd_alloc::WorkerArena;
-use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::{NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{ReadBack, ThreadClass, current_thread_class};
 
@@ -24,7 +25,9 @@ use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
 use super::take::{Found, Seeker, has_work};
 use super::worker::{Stage, hand_over_queues, run_due, run_found};
-use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, put_cell};
+use super::{
+    Family, LoopSleep, Occupant, ParticipantIndex, PlacedThread, Shared, TaskError, put_cell,
+};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::fixed::{TaskOutcome, WaitFor};
@@ -33,7 +36,7 @@ use crate::graph::{
     VersionBase,
 };
 use crate::queue::{Band, TaskRef};
-use crate::sleep::{StopSearch, park, spin, stop_searching, wake_one_after_write};
+use crate::sleep::{StopSearch, park, pass_time_on, spin, stop_searching, wake_one_after_write};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 use crate::wait::Awaited;
 
@@ -411,7 +414,7 @@ fn attach_enlisted(
                 .collect(),
         ),
     );
-    put_cell(&slot.thread, Some(std::thread::current()));
+    put_cell(&slot.thread, Some(PlacedThread::current()));
     slot.state
         .os_id
         .store(u64::try_from(place).unwrap_or(u64::MAX), Ordering::Release);
@@ -794,6 +797,34 @@ impl AttachedThread {
         Ok(())
     }
 
+    /// The loop of this thread sleeps by a wait of its own that `waker` ends: whoever wakes this
+    /// participant ends that wait too. Said once, before the first `falls_asleep`; nothing without
+    /// a place of participant.
+    pub fn woken_by(&self, waker: Waker) {
+        if let Some(place) = self.participant_place() {
+            let slot = &self.shared.slots[place];
+            put_cell(&slot.thread, Some(PlacedThread::of_loop(waker)));
+        }
+    }
+
+    /// Its place, when it runs tasks as a `Participant`.
+    fn participant_place(&self) -> Option<usize> {
+        self.place
+            .filter(|_| matches!(self.role, AttachedRole::Participant(_)))
+    }
+
+    /// The loop of this thread is about to sleep, until `until` at most, by a wait of its own
+    /// (`woken_by`), nothing left for it to play: a `Participant` sleeps among the sleepers of the
+    /// service while it has no worker, so that a task of the service posted meanwhile, or a
+    /// deadline of the timers posed nearer, ends the sleep. The sleep to make, held for as long as
+    /// it lasts; `None` when work came meanwhile: the loop plays it instead of sleeping.
+    pub fn falls_asleep(&self, until: Option<Nanos>) -> Option<LoopSleep<'_>> {
+        match self.participant_place() {
+            Some(place) => LoopSleep::among_the_service(&self.shared, place, until),
+            None => Some(LoopSleep::alone(until)),
+        }
+    }
+
     /// Waits for the task of `handle` (§3.10): a `Participant` runs work while it waits,
     /// spins, then parks until the task, or new work it serves, wakes it; a `Main` runs its
     /// inbox, then parks; the conductor never waits (it answers "not yet"). Where the
@@ -946,7 +977,7 @@ impl AttachedThread {
     /// Between two tasks, when it launches a run (amendment 14 point 4): its cache of the
     /// graphs drops the bodies replaced, so that a thread that launches without ever pumping
     /// nor waiting never holds a retirement back.
-    fn at_rest(&mut self) {
+    pub(super) fn at_rest(&mut self) {
         if let Some(place) = self.place {
             self.shared
                 .graphs
@@ -1035,6 +1066,9 @@ impl AttachedThread {
         // search found its own queues empty and took their bits out (amendment 25 point 20).
         // True after each empty search, false again as soon as a task runs.
         let mut emptied = false;
+        // Whether a deadline may have been told to it alone in its last sleep, and it has not slept
+        // since: it kept time, or was woken among the sleepers of the service.
+        let mut told_time = false;
         let answer = loop {
             let shared = &self.shared;
             if awaited.finished(shared) {
@@ -1054,6 +1088,9 @@ impl AttachedThread {
             }
             if let Some(found) = seeker.find(shared) {
                 searching.stop(StopSearch::Found);
+                if core::mem::take(&mut told_time) {
+                    pass_time_on(shared);
+                }
                 run_found(shared, place, arena, &mut self.stage, found);
                 emptied = false;
                 continue;
@@ -1103,12 +1140,14 @@ impl AttachedThread {
                 }
                 // The keeper of time sleeps until its deadline at most.
                 kept_time = park(shared, place, keeper);
+                told_time = kept_time;
                 parked = true;
             }
             for family in families.iter().flatten() {
                 if !shared.sleep.sleepers[family.rank()].remove(place, Ordering::SeqCst) {
                     // A poster took its bit and counted it as searching.
                     searching.woken(*family);
+                    told_time |= *family == Family::Service;
                 } else if !parked {
                     // It declined to sleep — work seen, its task ended: it counts again as
                     // searching, so that leaving from here passes the wake on.
@@ -1130,8 +1169,11 @@ impl AttachedThread {
                 }
             }
         };
-        // It leaves its search.
+        // It leaves its search, and the time told to it.
         drop(searching);
+        if told_time {
+            pass_time_on(&self.shared);
+        }
         if self.place.is_some() {
             if emptied {
                 // `find` found its own queues empty and took their bits out.

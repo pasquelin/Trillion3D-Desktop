@@ -515,7 +515,7 @@ Précisions écrites par les lots (amendement `001-les-huit-reponses-du-maintene
 
 ## Amendements
 
-Les anciens amendements de cette spec (DEC-365) ne sont plus dans le dépôt. L'historique de git garde leur texte (commit `6e98e0341`). Leurs titres :
+Les anciens amendements de cette spec (DEC-365) ne sont plus dans le dépôt. Le commit `6e98e0341` les supprime ; son parent garde leur texte (`6e98e0341~1`). Leurs titres :
 
 - `001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4`
 - `002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`

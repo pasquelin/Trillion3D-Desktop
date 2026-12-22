@@ -468,7 +468,7 @@ fn the_guard_reads_whether_the_editor_asks_for_the_federation() {
 
 /// The files whose texts are not the words of the window, each with its reason: the guard of the
 /// texts shown reads every other source of the editor.
-const TEXTS_ASIDE: [(&str, &str); 13] = [
+const TEXTS_ASIDE: [(&str, &str); 14] = [
     (
         "command/scene_tests.rs",
         "the tests of the commands of the scene: what they look for in the world",
@@ -517,6 +517,10 @@ const TEXTS_ASIDE: [(&str, &str); 13] = [
     (
         "scene_file/tests.rs",
         "the tests of the files of the scenes: the texts of the files they write and read",
+    ),
+    (
+        "space/floor_noise_tests.rs",
+        "the tests of the noise of the floor: the measures they print in the terminal",
     ),
 ];
 
@@ -645,8 +649,8 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 30] = [
 /// The calls whose texts go to the terminal, to a journal, to a file or to an error, never to the
 /// window: a text inside one of them, at any depth, is not read as shown; `#[` is an attribute.
 const NOT_SHOWN: [&str; 25] = [
-    "eprintln!",
-    "println!",
+    "say_error!",
+    "say!",
     "format!",
     "format_args!",
     "message!",
@@ -808,7 +812,7 @@ fn no_text_shown_is_written_in_the_code() {
 fn the_guard_of_the_texts_sees_a_word_and_not_a_log_a_comment_a_key_nor_a_test() {
     let source = "let a = \"Bonjour le monde\";\n\
                   // let b = \"a comment\";\n\
-                  eprintln!(\"to the terminal\");\n\
+                  t3dd_base::say_error!(\"to the terminal\");\n\
                   let c = \"⇧⌘G\";\n\
                   let d = \"{shown} / {}\";\n\
                   let e = \"plain_name\";\n\

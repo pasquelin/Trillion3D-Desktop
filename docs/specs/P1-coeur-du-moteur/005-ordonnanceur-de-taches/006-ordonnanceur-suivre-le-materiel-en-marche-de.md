@@ -45,6 +45,12 @@ continue, par exemple dans la frame d'un ordonnanceur démarré après. Raison d
 sous charge, des fils encore vivants peuvent tenir tous les nœuds de lecture ; un nœud pris
 alors naît d'une allocation. L'essai « worker de service né dans l'arrêt » (§12) le prouve.
 
+**Un placement changé pendant une naissance** (issue #164). Le fil qui crée un worker lit le numéro des placements, puis
+calcule les unités du worker, et lui donne les deux. Le worker compare ce numéro à celui du moment à chaque repos. Un
+placement changé entre ce calcul et son premier tour est donc repris à son premier repos. Lu par le worker à sa naissance,
+le numéro serait déjà le neuf avec les unités d'avant. Essai :
+`a_placement_changed_during_a_birth_reaches_the_worker` (`t3dd_tasks`).
+
 Ce qui en dérive suit seul : le nombre de lots d'un nœud se calcule à chaque exécution sur
 le nombre de participants **du moment** ; les tâches bloquantes permises et le budget de pas
 de fond se recalculent avec la règle. Les files et les emplacements de participants sont

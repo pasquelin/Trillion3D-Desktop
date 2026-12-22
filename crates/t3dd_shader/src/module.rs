@@ -18,27 +18,29 @@
 
 use core::num::NonZeroUsize;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos};
 use t3dd_ecs::{Resource, ResourceSet, RoomToFree};
 use t3dd_gpu::{DeviceId, GpuDevice, OwnerKey, PipelineEnds, PipelineId};
+use t3dd_journal::{JournalLevel, journal};
 use t3dd_module::{
     BackgroundContext, BackgroundDone, BackgroundEnd, BackgroundStep, BackgroundTicket,
     BackgroundWork, HeldResource, JobPriority, JobTraits, ModuleDeclarations, ModuleDefinition,
     ModuleOpener, PrepareContext, PreparedModule, RunningModule, ServiceContext, ServiceRequester,
-    StartOutput, StopContext, TopicEmitter,
+    StartOutput, StopContext, TopicEmitter, channel_level,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 use t3dd_shader_package::{HashPart, HashedPart, PACKAGE_EXTENSION, PackageBytes, PackageError};
 
-use crate::error::ShaderError;
+use crate::error::{READING_PART, SEAL_PART, SEAL_REMEDY, ShaderError};
 use crate::known::Drained;
 use crate::loading::ShaderLoading;
 use crate::recipe::PackageId;
+use crate::refusals::Refusals;
 use crate::settings::{HostRules, SETTING_SETS, ShaderSettings};
 use crate::system::{
     PreparedPackage, RereadPackage, ShaderSystem, prepare_package, reread_package,
@@ -55,7 +57,12 @@ const ACCOUNT: &str = "shader.pipelines";
 const LEAST_PARTS: usize = 2;
 
 /// A reading lost or not posted: its package refused.
-const LOST_READING: ShaderError = ShaderError::PackageRefused { part: "reading" };
+const LOST_READING: ShaderError = ShaderError::PackageRefused { part: READING_PART };
+
+/// Setting default (journal.level.shader): what the module says of its packages, read in
+/// development; a shipped game keeps its warnings, a package refused among them (the rule of the
+/// levels of the facade).
+pub const SHADER_CHANNEL_LEVEL: JournalLevel = JournalLevel::Info;
 
 /// What a reading reads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,6 +131,9 @@ pub struct ShaderState {
     /// The modules asked each time a package is loaded, by the owner of their pipelines.
     #[reflect(skip)]
     package_followers: Vec<(OwnerKey, ServiceRequester)>,
+    /// The packages refused that did not load since.
+    #[reflect(skip)]
+    pub(crate) refusals: Refusals,
 }
 
 impl core::fmt::Debug for ShaderState {
@@ -169,7 +179,11 @@ impl ShaderState {
     ///
     /// `shader.unknown_package`, `shader.package_in_use`.
     pub(crate) fn unload(&mut self, package: PackageId) -> Result<(), ShaderError> {
+        let path = self.system.package_path(package).map(Path::to_path_buf);
         self.system.unload_package(package)?;
+        if let Some(path) = path {
+            self.refusals.unloaded(&path);
+        }
         self.asked
             .retain(|asked| asked.reading != Reading::Restore(package));
         self.unloaded.push(package);
@@ -225,6 +239,7 @@ impl ModuleDefinition for ShaderModule {
         declared.error_codes(&t3dd_shader_package::codes::LIST);
         declared.resources(&SHADER_RESOURCES);
         declared.commands(&crate::commands::SET);
+        declared.journal_channel(crate::CHANNEL, channel_level!(SHADER_CHANNEL_LEVEL));
         let _ = declared.memory_account(ACCOUNT)?;
         // The lists of the pipelines of the compiled shapes, handed by the render graph through
         // the window of loading (core decision 090, row 5 (b):
@@ -280,6 +295,7 @@ impl ModuleDefinition for ShaderModule {
                 device: None,
                 unloaded: Vec::new(),
                 package_followers: Vec::new(),
+                refusals: Refusals::default(),
             },
             opener: context.opener().clone(),
             clock: context.clock(),
@@ -336,7 +352,7 @@ impl PreparedModule for Prepared {
             emitters: self.emitters,
             clock: self.clock,
             pacing: self.pacing,
-            reading: Reading::Path,
+            reading: Asked::load(PathBuf::new()),
             hashing: None,
             said: Said::default(),
             ends: None,
@@ -591,8 +607,8 @@ struct Running {
     /// The clock of the engine: the dues of service are read on it.
     clock: MonotonicClock,
     pacing: Pacing<BackgroundTicket>,
-    /// What the reading in flight reads.
-    reading: Reading,
+    /// The reading in flight, or the last: its path names a package whose reading is lost.
+    reading: Asked,
     /// The package read whose parts are being hashed.
     hashing: Option<Hashing>,
     /// What the events last said.
@@ -628,7 +644,6 @@ struct Hashing {
     most: usize,
     /// The value of each part, as its work ends.
     values: Vec<Option<HashedPart>>,
-    path: PathBuf,
 }
 
 impl Hashing {
@@ -682,10 +697,52 @@ const fn traits(blocking: bool) -> JobTraits {
 }
 
 impl Running {
-    /// Counts a package refused and says it, by the code of `error`.
-    fn refuse(&self, state: &mut ShaderState, error: &ShaderError) {
+    /// Counts the package of `path` refused and says it ([`Self::say_refused`]).
+    fn refuse(&self, state: &mut ShaderState, path: &Path, error: ShaderError, loaded: bool) {
         state.system.count_refused();
-        self.emitters.refused(error);
+        self.say_refused(state, path, error, loaded);
+    }
+
+    /// Says the package of `path` refused: kept for the commands, written to the journal with what
+    /// to do for a seal, emitted by the code of `error`. A package refused again for the same cause
+    /// writes no second line: read in a loop, it would fill the journal. The journal names the file
+    /// alone, since a record holds a short text, and it last: a long name cuts neither the code nor
+    /// the cause.
+    /// `shader.package.list` gives the whole path.
+    /// `loaded`: the bytes read again were those of a loaded package.
+    fn say_refused(&self, state: &mut ShaderState, path: &Path, error: ShaderError, loaded: bool) {
+        let most = state.settings.refusals_kept();
+        let news = state.refusals.note(path, error, loaded, most);
+        self.emitters.refused(&error);
+        if !news {
+            return;
+        }
+        let named = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        if matches!(error, ShaderError::PackageRefused { part: SEAL_PART }) {
+            journal!(
+                warn,
+                crate::CHANNEL,
+                code = crate::codes::PACKAGE_REFUSED,
+                t3dd_base::joined_text!(
+                    "the package {} was refused by its seal: the key this program trusts does not verify it, and nothing of it is drawn; ",
+                    SEAL_REMEDY,
+                    "; shader.package.list gives its path"
+                ),
+                &*named
+            );
+        } else {
+            journal!(
+                warn,
+                crate::CHANNEL,
+                "a package was refused ({}), {}: {}; shader.package.list gives its path and what to do",
+                error.code(),
+                error.cause(),
+                &*named
+            );
+        }
     }
 
     /// The device of the module `gpu`, while it lives.
@@ -732,7 +789,7 @@ impl Running {
                 return;
             };
             let work = ReadWork {
-                path: asked.path,
+                path: asked.path.clone(),
                 reading: asked.reading,
                 layouts: state.system.layouts().into(),
                 max_bytes,
@@ -743,33 +800,34 @@ impl Running {
             match self.opener.spawn_background(Box::new(work), traits(true)) {
                 Ok(ticket) => {
                     self.pacing.reading = Some(ticket);
-                    self.reading = asked.reading;
+                    self.reading = asked;
                 }
-                Err(_) => self.lost(state, asked.reading, false),
+                Err(_) => self.lost(state, &asked, false),
             }
         }
     }
 
-    /// A reading of `reading` lost, or not posted: a package to load refused and said; a listing
+    /// The reading `asked` lost, or not posted: a package to load refused and said; a listing
     /// lost (`listed`) nothing; a reading again nothing, its package asked again by a next request.
-    fn lost(&self, state: &mut ShaderState, reading: Reading, listed: bool) {
-        match reading {
+    fn lost(&self, state: &mut ShaderState, asked: &Asked, listed: bool) {
+        match asked.reading {
             Reading::Restore(package) => state.system.reread_lost(package),
             Reading::Path if listed => {}
-            Reading::Path | Reading::File => self.refuse(state, &LOST_READING),
+            Reading::Path | Reading::File => self.refuse(state, &asked.path, LOST_READING, false),
         }
     }
 
-    /// Hashes `bytes`, read by `work`, in parts, as many as the cores allowed at most: one work
-    /// of the background each, posted as places free. A package of one part only, then, is
-    /// checked at once, hashed in one pass; one whose works cannot be posted loses the reading.
-    fn hash_parts(&mut self, state: &mut ShaderState, work: ReadWork, bytes: PackageBytes) {
+    /// Hashes `bytes`, those of the reading in flight, in parts of `part_bytes` at least, as many
+    /// as the cores allowed at most: one work of the background each, posted as places free. A
+    /// package of one part only, then, is checked at once, hashed in one pass; one whose works
+    /// cannot be posted loses the reading.
+    fn hash_parts(&mut self, state: &mut ShaderState, part_bytes: usize, bytes: PackageBytes) {
         let most_parts = usize::try_from(state.rules.allowed_units)
             .unwrap_or(usize::MAX)
             .max(LEAST_PARTS);
-        let parts = bytes.hash_parts(work.part_bytes, most_parts);
+        let parts = bytes.hash_parts(part_bytes, most_parts);
         if parts.len() < LEAST_PARTS {
-            return self.check(state, work.path, bytes);
+            return self.check(state, bytes);
         }
         let mut hashing = Hashing {
             bytes: Arc::new(bytes),
@@ -777,23 +835,23 @@ impl Running {
             most: parts.len(),
             next: 0,
             parts,
-            path: work.path,
         };
         let opener = &self.opener;
         let posted = hashing.post(&mut self.pacing.hashes, |hash| {
             opener.spawn_background(Box::new(hash), traits(false)).ok()
         });
         if !posted {
-            return self.lost(state, work.reading, false);
+            return self.lost(state, &self.reading, false);
         }
         self.hashing = Some(hashing);
     }
 
-    /// Posts the work that checks the bytes read, their hash joined (or hashed then in one pass).
-    fn check(&mut self, state: &mut ShaderState, path: PathBuf, bytes: PackageBytes) {
+    /// Posts the work that checks the bytes of the reading in flight, their hash joined (or hashed
+    /// then in one pass).
+    fn check(&mut self, state: &mut ShaderState, bytes: PackageBytes) {
         let work = ReadWork {
-            path,
-            reading: self.reading,
+            path: self.reading.path.clone(),
+            reading: self.reading.reading,
             layouts: state.system.layouts().into(),
             max_bytes: state.settings.package.max_bytes,
             part_bytes: usize::try_from(state.settings.package.parallel_hash_bytes)
@@ -803,7 +861,7 @@ impl Running {
         };
         match self.opener.spawn_background(Box::new(work), traits(false)) {
             Ok(ticket) => self.pacing.reading = Some(ticket),
-            Err(_) => self.lost(state, self.reading, false),
+            Err(_) => self.lost(state, &self.reading, false),
         }
     }
 
@@ -837,7 +895,7 @@ impl Running {
             self.cancel_hashes();
             // The reading in flight is the one hashed: no other is posted while it is hashed.
             if self.hashing.take().is_some() {
-                self.lost(state, self.reading, false);
+                self.lost(state, &self.reading, false);
             }
             return;
         }
@@ -854,8 +912,8 @@ impl Running {
             .zip(Arc::into_inner(hashing.bytes))
             .and_then(|(values, mut bytes)| bytes.join_hash(&values).then_some(bytes));
         match joined {
-            Some(bytes) => self.check(state, hashing.path, bytes),
-            None => self.lost(state, self.reading, false),
+            Some(bytes) => self.check(state, bytes),
+            None => self.lost(state, &self.reading, false),
         }
     }
 
@@ -869,8 +927,11 @@ impl Running {
         state: &mut ShaderState,
     ) {
         let prepared = match work.outcome.take() {
-            Some(ReadOutcome::Hash(bytes)) => return self.hash_parts(state, work, *bytes),
+            Some(ReadOutcome::Hash(bytes)) => {
+                return self.hash_parts(state, work.part_bytes, *bytes);
+            }
             Some(ReadOutcome::Listed(files)) => {
+                state.refusals.listed(&work.path, &files);
                 for path in files.into_iter().rev() {
                     state.asked.push_front(Asked {
                         path,
@@ -881,8 +942,9 @@ impl Running {
             }
             Some(ReadOutcome::Reread { package, reread }) => {
                 match state.system.restore_bytes(package, reread) {
-                    Ok(()) | Err(ShaderError::UnknownPackage) => {}
-                    Err(error) => self.refuse(state, &error),
+                    Ok(()) => state.refusals.forget(&work.path),
+                    Err(ShaderError::UnknownPackage) => {}
+                    Err(error) => self.refuse(state, &work.path, error, true),
                 }
                 return;
             }
@@ -896,10 +958,13 @@ impl Running {
         });
         let (prepared, device) = match loading {
             Ok(loading) => loading,
-            Err(error) => return self.refuse(state, &error),
+            Err(error) => return self.refuse(state, &work.path, error, false),
         };
+        // Its folder read again: refused as loaded already, and nothing to mend.
+        let held = state.system.holds(&prepared);
         match state.system.load_package(device, prepared) {
             Ok(package) => {
+                state.refusals.forget(&work.path);
                 let raw = package.raw();
                 let _ = self.emitters.loaded.emit([
                     u64::from(raw.index()),
@@ -913,7 +978,11 @@ impl Running {
                 state.ask_package_followers();
             }
             // Counted by `load_package`.
-            Err(error) => self.emitters.refused(&error),
+            Err(error) if held => {
+                state.refusals.forget_unloaded(&work.path);
+                self.emitters.refused(&error);
+            }
+            Err(error) => self.say_refused(state, &work.path, error, false),
         }
     }
 }
@@ -1018,6 +1087,8 @@ impl RunningModule for Running {
             && state.settings.write(values)
         {
             let config = state.settings.config(state.rules);
+            let most = state.settings.refusals_kept();
+            state.refusals.bound(most);
             self.pacing.configure(&state.settings);
             // The clock of every output is real time until an output off line exists: a policy
             // `wait_offline` is refused and the one before kept, which `shader.status` says.
@@ -1070,7 +1141,7 @@ impl RunningModule for Running {
                         let listed = read.is_some_and(|read| {
                             matches!(read.outcome, Some(ReadOutcome::Listed(_)))
                         });
-                        self.lost(&mut state, self.reading, listed);
+                        self.lost(&mut state, &self.reading, listed);
                     }
                 }
                 // The next reading posted now, without waiting for a point of service.

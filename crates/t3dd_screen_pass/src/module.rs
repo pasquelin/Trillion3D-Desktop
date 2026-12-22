@@ -151,7 +151,7 @@ struct Running {
 /// The words of `screen_pass.unavailable`: the format by its number, then the code by its own.
 fn event_words(said: Unavailable) -> [u64; EVENT_PAYLOAD_WORDS] {
     let format = u64::from(t3dd_base::saturated_u32(said.format.rank())) + 1;
-    [format, crate::codes::number_of(said.code), 0, 0, 0, 0]
+    [format, crate::codes::LIST.number_of(said.code), 0, 0, 0, 0]
 }
 
 impl Running {
