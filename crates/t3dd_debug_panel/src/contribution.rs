@@ -57,8 +57,13 @@ struct PanelSend {
 
 impl PassRecord for PanelSend {
     fn due(&self, _image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
-        self.slot
-            .unsent(OutputCounters::read(&self.shared.counters.presented))
+        let due = self
+            .slot
+            .unsent(OutputCounters::read(&self.shared.counters.presented));
+        if due {
+            self.slot.note_written();
+        }
+        due
     }
 
     fn record(
@@ -132,7 +137,8 @@ impl PassRecord for PanelCopy {
     }
 
     fn due(&self, _image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
-        self.slot.filled()
+        // Not on a picture that came: the pass that sends may be switched off, or judged before it.
+        self.slot.written()
             && current
                 .get(self.window.0)
                 .is_some_and(|window| shared_part(&self.layout, window, self.margin).is_some())

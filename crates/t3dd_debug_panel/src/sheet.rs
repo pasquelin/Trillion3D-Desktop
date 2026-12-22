@@ -75,6 +75,8 @@ pub(crate) struct Slot {
     now: ArcSwapOption<Picture>,
     /// Says to the graph that the content of the buffer changes.
     pub(crate) version: VersionCell,
+    /// Whether an image had to write the buffer.
+    written: AtomicBool,
     /// Whether an image sent a picture: before it, the buffer holds none.
     sent: AtomicBool,
     /// Whether the upload ring had no room for a picture since the thread last looked.
@@ -86,14 +88,21 @@ impl Slot {
         Self {
             now: ArcSwapOption::empty(),
             version: VersionCell::new(),
+            written: AtomicBool::new(false),
             sent: AtomicBool::new(false),
             refused: AtomicBool::new(false),
         }
     }
 
-    /// Whether a picture came.
-    pub(crate) fn filled(&self) -> bool {
-        self.now.load().is_some()
+    /// Whether an image had to write the buffer, with a picture or blank: before it, the buffer
+    /// holds anything.
+    pub(crate) fn written(&self) -> bool {
+        self.written.load(Ordering::Relaxed)
+    }
+
+    /// Notes that an image has to write the buffer.
+    pub(crate) fn note_written(&self) {
+        self.written.store(true, Ordering::Relaxed);
     }
 
     /// Whether an image sent a picture into the buffer.
