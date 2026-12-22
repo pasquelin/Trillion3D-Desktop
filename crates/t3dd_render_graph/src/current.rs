@@ -109,7 +109,7 @@ impl TextureCell {
 
     /// Publishes `texture`, or withdraws the one before with `None`: read at the next image. From
     /// any thread, one writer at a time. Publishing the same texture again says its content
-    /// changed: the passes that touch it record again.
+    /// changed: the passes that touch it run again, with the commands they kept.
     pub fn publish(&self, texture: Option<CurrentTexture>) {
         let words = &*self.words;
         let begun = words.count.load(Ordering::Relaxed).wrapping_add(1);
