@@ -5,6 +5,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::Nanos;
+use t3dd_math::PAIR_PARTS;
 use t3dd_platform::{HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowId};
 
 use super::system_buttons::{ButtonsBridge, Follow};
@@ -21,7 +22,7 @@ pub(crate) type Changed = Box<dyn Fn(WindowId)>;
 struct Followed {
     id: WindowId,
     follow: Follow,
-    pointer_px: Option<[f64; 2]>,
+    pointer_px: Option<[f64; PAIR_PARTS]>,
     said: Option<SystemButtonsState>,
 }
 
@@ -113,7 +114,12 @@ impl HeaderLine for ButtonsLine {
         });
     }
 
-    fn pointer(&mut self, id: WindowId, at_px: Option<[f64; 2]>, window: &dyn HeaderWindow) {
+    fn pointer(
+        &mut self,
+        id: WindowId,
+        at_px: Option<[f64; PAIR_PARTS]>,
+        window: &dyn HeaderWindow,
+    ) {
         self.with(id, |one, values| {
             one.pointer_px = at_px;
             one.follow.pointer(at_px, window, values);

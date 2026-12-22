@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos};
-use t3dd_math::Rect;
+use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_platform::{
     BandSource, DisplayKey, HeaderPress, HeaderWindow, MenuBandReading, ReservedBand,
     SystemButtonsRow, reserved_menu_band,
@@ -357,7 +357,7 @@ impl Follow {
     /// title bar of the system is not hidden, the header is asked again, a bounded count of times.
     pub(crate) fn pointer(
         &mut self,
-        at_px: Option<[f64; 2]>,
+        at_px: Option<[f64; PAIR_PARTS]>,
         window: &dyn HeaderWindow,
         values: &Values,
     ) {

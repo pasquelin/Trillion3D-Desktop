@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use t3dd_base::EngineError;
-use t3dd_math::Rect;
+use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_platform::{
     BandSource, ReservedBand, SystemButtonsRow, WindowClient, WindowHeader, WindowId,
     WindowPartCell, WindowPartWriter,
@@ -239,7 +239,7 @@ impl Shared {
     }
 
     /// Whether the point `at_px` of `window` drags it.
-    pub(crate) fn drags(&self, window: WindowId, at_px: [f64; 2]) -> bool {
+    pub(crate) fn drags(&self, window: WindowId, at_px: [f64; PAIR_PARTS]) -> bool {
         self.slot(window).is_some_and(|slot| {
             slot.parts
                 .load()

@@ -435,6 +435,34 @@ fn full_screen_row_refused_gives_the_system_its_own_and_is_counted_once() {
     assert_eq!(tried.calls(), []);
 }
 
+/// A system that has not laid its full screen out yet is asked again, and is no refusal.
+#[test]
+fn full_screen_not_laid_out_yet_is_looked_at_again() {
+    let mut tried = Tried::new();
+    tried.system(|system| system.holding = Holding::NotYet);
+    tried.enter();
+    assert_eq!(tried.state().place, ButtonsPlace::System);
+    assert!(tried.line.due().is_some());
+    tried.system(|system| {
+        system.holding = Holding::Held(GROUP, FullScreenBar::Hidden);
+    });
+    tried.after(100);
+    assert_eq!(tried.state().place, ButtonsPlace::FullScreen);
+    assert_eq!(tried.shared.counts.unheld.load(Ordering::Relaxed), 0);
+    assert_eq!(tried.line.due(), None);
+}
+
+/// A window the system gives no buttons says so, and is no row refused.
+#[test]
+fn a_window_without_buttons_says_none() {
+    let mut tried = Tried::new();
+    tried.system(|system| system.placement = Placement::NoButtons);
+    tried.moment(HeaderMoment::Changed);
+    assert_eq!(tried.state().place, ButtonsPlace::NoButtons);
+    assert_eq!(tried.state().rect_pt, None);
+    assert_eq!(tried.state().unplaced, 0);
+}
+
 #[test]
 fn full_screen_bar_recalls_are_bounded() {
     let mut tried = Tried::new();
