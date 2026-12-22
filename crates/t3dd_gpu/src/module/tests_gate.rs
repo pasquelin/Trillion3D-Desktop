@@ -43,7 +43,7 @@ use crate::retire::tests::{DEVICE_ENDED, EndLog, SYSTEM_ENDED, device, ends_note
 use crate::settings::watch::IMAGE_EXIT_WARN_MS_HIGHEST;
 use crate::submit::SubmitTask;
 use crate::tape::kept::KeptTape;
-use crate::{BufferId, DeviceObject, SkipReason};
+use crate::{BufferId, DeviceObject, RegionOutcome, SkipReason};
 
 /// Fixed (structure): the name of the module of the nodes of the images: the module `gpu`.
 const MODULE: ModuleName = MODULE_NAME;
@@ -1341,6 +1341,12 @@ fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
         for round in 0..2_u32 {
             // More in a row than the cases of a round hold.
             for lost in 0..3_u32 {
+                // Claimed as the plan of an image does, its region open.
+                assert!(until(
+                    || device.begin_upload_region(0) == Ok(RegionOutcome::Opened)
+                ));
+                device.claim_image_cases(0)?;
+                assert!(device.upload_ring().held_by_an_image(), "{step:?}");
                 device.panic_for_tests(step, 1);
                 given.locked().push(ImageTape::Recorded(fill_word(
                     &device,
