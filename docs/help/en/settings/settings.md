@@ -296,8 +296,10 @@ in their profile. A session value (a test, the CI) changes nothing in the profil
   When the reload was refused, write the value again, the same or another: it is asked once
   more. Every command that writes a value does so (`setting.set`, `setting.user.set`,
   `setting.project.set`, `setting.all_projects.set`, `setting.platform.set`,
-  `setting.profile.set`, `setting.save`), as long as the waiting value is the one written. A
-  value already in force, or hidden by a stronger one, asks nothing;
+  `setting.profile.set`, `setting.save`), as long as the waiting value is the one written. The
+  same choice of a selector, written again, does so for every waiting value its profile gives, and
+  the same limit of a platform for the waiting value it bounds. A value already in force, or
+  hidden by a stronger one, asks nothing;
 - **build**: fixed when the program is built; it is read, never written while the program runs,
   and no file can set it. `setting.get` and the editor show the value this program was built
   with, read-only. When it is not the default, its position is `default, by the build`;
