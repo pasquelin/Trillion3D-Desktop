@@ -349,6 +349,7 @@ settings_no_default() {
 # cargo-nextest, each test in a process of its own, the tests of all the selected crates at once
 # (.config/nextest.toml says which are slow); then the documentation tests by `cargo test --doc`,
 # which cargo-nextest does not run. Both build what `cargo test` builds, so neither compiles twice.
+# These run after a failure of the others too, so that one failure hides no other.
 # A selection with no library has no documentation test (`with_library` false, which
 # `tests_on_crates` sets): the second command is left out, and said. `played_tests`, set by a step,
 # is the filter of cargo-nextest that plays some of the tests built: a narrower selection would
@@ -357,12 +358,14 @@ with_library=true
 played_tests=""
 run_tests() {
     require_cargo_nextest || return 1
-    cargo nextest run --no-tests=warn "$@" ${played_tests:+-E "$played_tests"} || return 1
+    local result=0
+    cargo nextest run --no-tests=warn "$@" ${played_tests:+-E "$played_tests"} || result=1
     if [ "$with_library" = false ]; then
         printf 'no crate tested has a library: no documentation test to run\n'
-        return 0
+        return "$result"
     fi
-    cargo test --doc "$@"
+    cargo test --doc --no-fail-fast "$@" || result=1
+    return "$result"
 }
 
 # The crates a step that builds or tests the workspace takes: `--workspace`, or, in the check of a
@@ -564,6 +567,16 @@ parity_wanted() {
     return 1
 }
 
+# Writes each line read on the error stream too, once whole, so that what a step reads is shown.
+# Never `tee /dev/stderr`: under Windows that name is of no file when the error stream is a pipe.
+shown_too() {
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line"
+        printf '%s\n' "$line" >&2
+    done
+}
+
 # The lines read that say a skip, `skipped:`, for another reason than `no_card_skip`; succeeds when
 # there is one. The reason is read from the first `skipped:` of the line to its end, wherever it
 # starts: a test program with its own harness writes it after the name of the test (issue #142).
@@ -585,7 +598,7 @@ skips_but_no_card() {
 # leave the step passing with nothing run. Those three tests exist only on a host of Apple's
 # systems (the line `host:` of `rustc -vV`, read once, names `apple`): off them the library of
 # the realization of Metal is empty, and the second command must pass saying "0 passed"
-# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 31 line 6). Its output is echoed as it comes. The first leaves
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 31 line 6). Its output is echoed line by line. The first leaves
 # out every test under a module named `by_hand`: the measures, ignored too, run by their name
 # alone, never by a check; and every test under a module named `sealed_tests`, which the step
 # `sealed-draw` runs, so that no test runs twice. It shows the output of every test
@@ -621,7 +634,7 @@ bridge_alloc() {
         set -o pipefail
         cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored \
             --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests:: \
-            ${without_package[@]+"${without_package[@]}"} 2>&1 | tee /dev/stderr
+            ${without_package[@]+"${without_package[@]}"} 2>&1 | shown_too
     )" || return 1
     if printf '%s\n' "$output" | skips_but_no_card; then
         printf 'bridge-alloc: a test was skipped for another reason than no card at the floor\n' >&2
@@ -630,7 +643,7 @@ bridge_alloc() {
     (
         set -o pipefail
         cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices:: 2>&1 \
-            | tee /dev/stderr | grep "^test result: ok\. $expected_passed passed" >/dev/null
+            | shown_too | grep "^test result: ok\. $expected_passed passed" >/dev/null
     )
 }
 
@@ -792,13 +805,13 @@ step() {
             set -- with_permitted_features on_crates cargo clippy --all-targets ;;
         test)
             description="tests, default features: cargo-nextest, then the documentation tests"
-            shown="cargo nextest run --no-tests=warn --workspace; then cargo test --doc --workspace"
+            shown="cargo nextest run --no-tests=warn --workspace; then cargo test --doc --no-fail-fast --workspace"
             taken_crates="$touched_crates"
             set -- tests_on_crates ;;
         test-all-features)
             # `xtask` has no feature: its suite would only run a second time.
             description="tests, every feature permitted on this system on, without xtask: cargo-nextest, then the documentation tests"
-            shown="cargo nextest run --no-tests=warn --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument); then cargo test --doc with the same selection"
+            shown="cargo nextest run --no-tests=warn --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument); then cargo test --doc --no-fail-fast with the same selection"
             # In the check of a lot, built with the crates of the step `test`, so that no dependency
             # is compiled again; only the tests a feature changes are played.
             taken_crates="$touched_crates"
@@ -811,7 +824,7 @@ step() {
             set -- with_permitted_features tests_on_crates ;;
         settings-no-default)
             description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author), then its graph without options"
-            shown="cargo clippy --all-targets, then cargo nextest run --no-tests=warn and cargo test --doc, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused)"
+            shown="cargo clippy --all-targets, then cargo nextest run --no-tests=warn and cargo test --doc --no-fail-fast, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused)"
             set -- settings_no_default ;;
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"
