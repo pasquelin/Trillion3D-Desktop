@@ -401,21 +401,44 @@ const _: () = assert!(TEST_RUN_LIMIT.as_nanos() > super::TEST_WAIT_LIMIT.as_nano
 /// Runs `body` on a thread of its own, and fails if it does not end within [`TEST_RUN_LIMIT`];
 /// failed on that thread, it fails with the same message. The bound of a whole test, past which
 /// a fault is said, never a time the test measures.
+///
+/// The calling thread waits parked, and allocates nothing once `body` may run: a channel allocates
+/// as its reader first blocks, which a loaded machine may delay into a window that `body` opened on
+/// the allocations of the process.
 pub fn within_limit<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let limit = TEST_RUN_LIMIT;
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let _ = sender.send(body());
-    });
-    match receiver.recv_timeout(limit) {
-        Ok(value) => value,
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
-            Err(payload) => std::panic::resume_unwind(payload),
-            Ok(()) => panic!("the test ended without its result"),
-        },
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            panic!("the test did not end within {limit:?}")
+    /// Says that the body ended, by its return or its panic, and wakes who waits for it.
+    struct Ended {
+        flag: std::sync::Arc<AtomicBool>,
+        waiter: std::thread::Thread,
+    }
+
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            self.flag.store(true, Ordering::Release);
+            self.waiter.unpark();
         }
+    }
+
+    let limit = TEST_RUN_LIMIT;
+    let flag = std::sync::Arc::new(AtomicBool::new(false));
+    let ended = Ended {
+        flag: std::sync::Arc::clone(&flag),
+        waiter: std::thread::current(),
+    };
+    let started = std::time::Instant::now();
+    let thread = std::thread::spawn(move || {
+        let _ended = ended;
+        body()
+    });
+    while !flag.load(Ordering::Acquire) {
+        let Some(left) = limit.checked_sub(started.elapsed()) else {
+            panic!("the test did not end within {limit:?}")
+        };
+        std::thread::park_timeout(left);
+    }
+    match thread.join() {
+        Ok(value) => value,
+        Err(payload) => std::panic::resume_unwind(payload),
     }
 }
 

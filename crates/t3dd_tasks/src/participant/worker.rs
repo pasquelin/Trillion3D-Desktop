@@ -5132,8 +5132,18 @@ mod waited_tests {
             Box::new(Probe::new("test.waited", 1, &log)),
             JobPriority::Interactive,
         )?;
+        // The thread that changes the class looks again only once the worker it woke is asleep
+        // again, more often than the bound below. The fault: it woke that worker each time.
+        shared
+            .waited_test
+            .asleep_again_waits
+            .store(4, Ordering::Release);
         config.waited_class = ThreadClass::Standard;
         scheduler.apply(&config, &topology)?;
+        shared
+            .waited_test
+            .asleep_again_waits
+            .store(0, Ordering::Release);
         assert!(until(|| {
             waited_listed(&scheduler)
                 .is_some_and(|record| record.requested == ThreadClass::Standard)
