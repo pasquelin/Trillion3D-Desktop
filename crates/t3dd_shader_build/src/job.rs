@@ -11,7 +11,7 @@
 //! whose key is in the cache launches nothing. One that fails leaves the others go on, and the
 //! build then gives no package.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -776,6 +776,22 @@ impl BuildJob {
         text
     }
 
+    /// The axes a source that is probed may name, those of the recipes that take it, each at its
+    /// first value: the probe runs none of its entry points, and yet compiles them.
+    fn probe_axes(&self, manifest: usize, rank: usize) -> impl Iterator<Item = Argument> {
+        let source = &self.probed[manifest][rank];
+        let names: BTreeSet<&str> = self.loaded[manifest]
+            .manifest
+            .recipes
+            .iter()
+            .filter(|recipe| recipe.entries.iter().any(|entry| entry.source == *source))
+            .flat_map(|recipe| recipe.axes.iter().map(|axis| &*axis.name))
+            .collect();
+        names
+            .into_iter()
+            .map(|name| Argument::from(&*axis_define(name, "0")))
+    }
+
     /// The arguments of `slangc` every compilation of the source `source` takes.
     fn slangc_args(&self, source: Argument, entry: &str, stage: Stage) -> Vec<Argument> {
         let options = &self.request.options;
@@ -832,11 +848,12 @@ impl BuildJob {
                     .map(Argument::from)
                     .collect(),
             }],
-            Work::Probe(..) => {
+            Work::Probe(manifest, rank) => {
                 let mut args =
                     self.slangc_args(Argument::Work(PROBE_FILE), PROBE_ENTRY, Stage::Compute);
                 // The probe is in the folder of work: its source is found from that of the shaders.
                 args.extend(texts(["-I", "."]));
+                args.extend(self.probe_axes(manifest, rank));
                 vec![to_module(args)]
             }
             Work::Module(rank) => {
@@ -1257,13 +1274,11 @@ fn programs_of(
                     .iter()
                     .zip(&variant.axes)
                     .map(|(axis, given)| {
-                        let name = axis.name.to_ascii_uppercase();
-                        match given {
-                            AxisUse::Value(value) => format!("-DT3DD_AXIS_{name}={value}"),
-                            AxisUse::Runtime => {
-                                format!("-DT3DD_AXIS_{name}=(push.{})", axis.name)
-                            }
-                        }
+                        let value = match given {
+                            AxisUse::Value(value) => value.to_string(),
+                            AxisUse::Runtime => format!("(push.{})", axis.name),
+                        };
+                        axis_define(&axis.name, &value)
                     })
                     .collect();
                 let mut stages = Vec::with_capacity(recipe.entries.len());
@@ -1317,7 +1332,7 @@ fn said_program(manifest: &Manifest, entry: &EntryDecl, defines: &[String]) -> S
     );
     for define in defines {
         said.push(' ');
-        said.push_str(define.trim_start_matches("-DT3DD_AXIS_"));
+        said.push_str(define.trim_start_matches(AXIS_DEFINE));
     }
     said
 }
@@ -1402,6 +1417,14 @@ fn remove(folder: &Path) {
 
 fn count(length: usize) -> u32 {
     t3dd_base::saturated_u32(length)
+}
+
+/// Fixed (format): the start of the option that gives an axis its value.
+const AXIS_DEFINE: &str = "-DT3DD_AXIS_";
+
+/// The option of `slangc` that gives the axis `name` the text `value`.
+fn axis_define(name: &str, value: &str) -> String {
+    format!("{AXIS_DEFINE}{}={value}", name.to_ascii_uppercase())
 }
 
 /// The first place a compiler names in `text`: `--> file:line:column` of `slangc`, or
