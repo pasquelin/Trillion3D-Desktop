@@ -7,7 +7,7 @@
 | **Validation par le mainteneur** | **Réponse du mainteneur au questionnaire du 2026-12-03** : « Je valide (Recommandé) » ; et pour les bulles d'aide sous Mac : « Les garder en attendant (Recommandé) » (versé au §13.4 et au lot E2 le 2026-12-03). Le bloc « Validation » du §16 reste à remplir par lui (règle : un agent ne l'écrit jamais). |
 | **Date** | 2026-12-03 ; repris le même jour après sa conformité (2 bloquants, 20 majeurs, 10 mineurs, tous versés) ; accordé le même jour avec `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` après sa seconde conformité (4 majeurs, 3 mineurs, tous versés) |
 | **Specs d'entrée** | `docs/specs/000-etudes/009-editeur/etude-reference.md` (toute, §1 à §18) ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/024-etude-reference.md` (ce que l'éditeur en emploie) ; à connaître : `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` |
-| **Études et références** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md` (la charte : ses valeurs sont des défauts) ; `docs/specs/000-etudes/009-editeur/etudes/etude-editeur.md` (verrouillée, DEC-150) ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md` ; les écarts voulus au web (`.claude/worktrees/comptes-rendus/interface/ecarts-voulus-au-web.md`, hors de git, **font foi**) ; les défauts vus par le mainteneur (`.claude/worktrees/comptes-rendus/relecture-editeur/defauts-vus-par-le-mainteneur.md`) |
+| **Études et références** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md` (la charte : ses valeurs sont des défauts) ; `docs/specs/000-etudes/009-editeur/etudes/etude-editeur.md` (verrouillée, DEC-150) ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md` ; les écarts voulus au web (liste refaite depuis les specs : [§8, « Écarts voulus avec l'éditeur web »](009-editeur-sommaire-et-validation.md#écarts-voulus-avec-léditeur-web) ; le texte d'origine est perdu) ; les défauts vus par le mainteneur (`.claude/worktrees/comptes-rendus/relecture-editeur/defauts-vus-par-le-mainteneur.md`) |
 | **Décisions qui l'encadrent** | la décision du 2026-12-03 (ci-dessous) ; DEC-040, DEC-063, DEC-081, DEC-101, DEC-236, DEC-258, DEC-260, DEC-264, DEC-265, DEC-266, DEC-272, DEC-275, DEC-276, DEC-277, DEC-279 à DEC-285 |
 | **Crates concernées** | `t3dd_controls` (neuve, couche 4 : les composants), `t3dd_editor` (couche 5 : l'éditeur, bibliothèque et programme `t3dd-editor`) |
 | **Designs dont celui-ci dépend** | validés : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` ; en brouillon : `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md` (`t3dd_ui`), `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` (décision intégrée 1, le calibreur), `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` (la fenêtre Réglages du moteur dans l'éditeur, §3.7 ; ses lots dans la file du §14.2) |
@@ -418,6 +418,39 @@ Recherche faite le 2026-12-03.
 | la grille du sol du web finit en moiré et s'arrête à 50 m | dépassé (DEC-284) | `the_floor_draws_no_line_finer_than_the_step_of_the_grid` |
 | le compteur du web : une moyenne sur 500 ms, « – FPS » au repos | dépassé (écarts voulus 4, 9, 11) | essais de `readout.rs` |
 | documents récents absents du web | ajoutés (DEC-283), le web prévenu | essais de `documents.rs` |
+
+### Écarts voulus avec l'éditeur web
+
+Le texte d'origine de cette liste est perdu. Cette liste vient seulement de ce que les specs en gardent.
+« Non écrit » veut dire : aucune spec lue ne le dit. Les numéros sont ceux de la liste d'origine.
+
+**Règle 1.** L'éditeur de bureau reprend l'apparence de l'éditeur web à la valeur près : charte, composants,
+disposition et mots (§8, « Notions tirées de Trillion3D »).
+
+| N° | L'éditeur web | L'éditeur de bureau | Raison écrite | Source |
+|----|---------------|---------------------|---------------|--------|
+| 1 | un bouton de plein écran | le plein écran du système (bouton vert), sans bouton à nous | le système le fait (DEC-275) | `010` §3.3 ; §8 |
+| 2 et 5 | un calque dessiné et un voile. La source ne dit pas quel numéro porte lequel | le système fait ce travail | le web le fait parce qu'il est un navigateur (DEC-275) | §8 |
+| 3 | non écrit | l'en-tête tient sur une ligne, avec autant d'air dessous que dessus | non écrite | `010` §3.4 ; `015`, point 4 |
+| 4, 9 et 11 | le compteur montre une moyenne sur 500 ms, et « – FPS » au repos | le compteur montre par défaut la dernière image de vue, et au clic une moyenne sur 200 ms. Au repos, il montre la mémoire seule. La source ne dit pas ce que porte chacun des trois numéros | pour le 9 : choix du mainteneur (`editor.readout.period_ms`, `editor.readout.per_image`) | `010` §3.9 ; `011` ; §8 |
+| 9 (b) | non écrit | la bulle à courbes du compteur reste dessinée par l'éditeur | le mainteneur l'a demandée ; elle passe avant les bulles du système (DEC-276 (2)) | `010` §3.3 ; `012` |
+| 6 | non écrit | aucun panneau ne dessine un champ à la main ; un composant qui manque se demande | DEC-265 | `002` ; `010` §3.5 |
+| 8 | la grille du sol finit en moiré et s'arrête à 50 m | la grille a plusieurs tailles de cases et des lignes qui s'effacent, sans moiré ; elle passe au rendu du moteur avec ses règles | DEC-284 | `010` §3.10 ; §8 |
+| 12 | la réduction des animations est indépendante du système | `editor.look.reduce_motion` suit le système par défaut ; `on` et `off` passent avant | choix du mainteneur : « Suit le système (Recommandé) », 2026-12-07 | `017` |
+
+Les specs disent aussi ces écarts, sans numéro.
+
+| L'éditeur web | L'éditeur de bureau | Raison écrite | Source |
+|---------------|---------------------|---------------|--------|
+| aucun anneau de focus au clavier | chaque contrôle montre le focus clavier, écrit une seule fois | DEC-292 | `037` de P6/016, §12.6 (EX-39, Q-28) |
+| une ligne de liste ne se remplit pas au survol | les lignes de liste s'éclairent au survol | DEC-292 : comme une application de bureau | `037` de P6/016, §12.6 (EX-38, Q-29) |
+| non écrit | le sous-menu `Outils › Débogage` | non écrite | `018`, point 3 |
+| l'encre d'un accent choisi suit la luminance ; un gris moyen reste sous 4,5:1 | l'encre va vers le blanc ou le noir, celui qui contraste le plus avec le fond, jusqu'au premier pas lisible à 4,5:1 | mieux que le web | `017` |
+| Maj gauche seule accélère le vol | les deux touches Maj accélèrent le vol | la seconde n'a pas d'autre usage pendant un vol | `011`, `editor.navigation.boost_key` |
+| pas de documents récents | des documents récents ; le web est prévenu | DEC-283 | §8 |
+| non écrit | une ligne de réglage d'exemple a un curseur et sa lecture, sans saisie ; une ligne du moteur a le curseur et le champ de saisie | non écrite | `007`, point 13 (n) |
+
+Dans la colonne « Source », `002` à `018` désignent les textes de ce dossier.
 
 ### Export web
 

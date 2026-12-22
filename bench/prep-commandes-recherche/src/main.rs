@@ -136,7 +136,7 @@ const NO_TABLE: &str = concat!(
     synonyms_setting!(),
     "). The \
      design wants it written by someone who wrote neither the intentions nor the ranking, after \
-     the intentions are frozen (commandes.md, answers to the questions of the bench); none is \
+     the intentions are frozen (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/017-commandes-plan-de-tests-et-de-mesures.md, answers to the questions of the bench); none is \
      written yet. Given one, these parts run with no other change"
 );
 
@@ -943,7 +943,7 @@ impl Bench for PrepCommandesRecherche {
                 fields::DEPTH: p.depth,
             },
             "rule": format!(
-                "the right command among the first {} results in at least {} % of the intentions ({} of {}), on each of the two catalogues, the real one and the synthetic one; otherwise the ranking is amended, never the search mode (commandes.md §3.12.2, §12)",
+                "the right command among the first {} results in at least {} % of the intentions ({} of {}), on each of the two catalogues, the real one and the synthetic one; otherwise the ranking is amended, never the search mode (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/017-commandes-plan-de-tests-et-de-mesures.md §12)",
                 p.rule_rank,
                 p.rule_percent,
                 required(inputs.intentions.len(), p.rule_percent),
