@@ -614,7 +614,8 @@ pub(crate) mod tests {
     }
 
     /// Each file given is written before the close ends, the projects opened only when they
-    /// changed; one refused by the disk is told. The fault: a file given was lost with the thread.
+    /// changed; one refused by the disk is told, its path once. The faults: a file given was lost
+    /// with the thread; the message of a file refused said its path twice.
     #[test]
     fn each_file_given_is_written_or_told_at_the_close() {
         let folder = t3dd_base::test_support::TestFolder::new("kept-files");
@@ -633,7 +634,12 @@ pub(crate) mod tests {
         assert_eq!(ends.len(), 2);
         assert_eq!(ends[0].written, Some(Ok(())));
         assert!(std::fs::read_to_string(&recent).is_ok_and(|words| words.contains("/b")));
-        assert!(matches!(ends[1].written, Some(Err(_))), "{ends:?}");
+        // Who tells it names the file: why does not name it a second time before its cause.
+        let Some(Err(why)) = &ends[1].written else {
+            panic!("{ends:?}");
+        };
+        let named = under_a_file.display().to_string();
+        assert!(!why.starts_with(&named), "the file is named twice: {why}");
     }
 
     /// Fixed (structure): what the pipe a silent disk writes into is named, beside the file.
