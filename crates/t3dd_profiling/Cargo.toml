@@ -40,5 +40,14 @@ t3dd_base = { path = "../t3dd_base", optional = true }
 # tracing, no crash handler. `ondemand` is turned on by `instrumentation-on-demand` only.
 tracy-client = { workspace = true, optional = true, features = ["enable", "only-localhost"] }
 
+# Under Apple's systems one option more, `manual-lifetime`: the client starts at the first call
+# of `src/sink_tracy.rs`, which makes it once, and not when the program is loaded. Loaded there,
+# the client makes itself on first use under a lock whose taking does not acquire what the last
+# holder wrote: on ARM, one of its own threads could make a second client, and the process
+# stopped on `Assertion failed: (!s_instance)`. Started by hand, it makes its data before its
+# threads, without that lock.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+tracy-client = { workspace = true, optional = true, features = ["manual-lifetime"] }
+
 [lints]
 workspace = true

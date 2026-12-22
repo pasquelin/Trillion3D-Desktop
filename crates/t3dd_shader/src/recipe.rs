@@ -14,9 +14,11 @@ t3dd_base::define_handle! {
     pub struct PackageId;
 }
 
-/// Who holds pipelines: a compiled shape of the graph of rendering, an asset, an output.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-pub struct OwnerKey(pub u64);
+/// The owner of the tests numbered `number`.
+#[cfg(test)]
+pub(crate) const fn owner_key(number: u64) -> t3dd_gpu::OwnerKey {
+    t3dd_gpu::OwnerKey::new(t3dd_gpu::OwnerHead::RenderGraph, number)
+}
 
 /// The values of the axes of a recipe, packed by their declared bit ranges in one word of 64
 /// bits (a recipe whose axes need more is refused when its package is read).

@@ -25,7 +25,6 @@ use t3dd_gpu::{ShapePipelines, ShapeReleased};
 use t3dd_module::{LoadingDepotIntake, LoadingHold, LoadingPhase, LoadingWatch};
 
 use crate::gate::LoadGate;
-use crate::recipe::OwnerKey;
 use crate::system::ShaderSystem;
 
 /// The handles of the module in the window of loading: its hold, its watch, the taking side of the
@@ -57,12 +56,11 @@ impl ShaderLoading {
         while let Some(value) = self.intake.take() {
             match value.downcast::<ShapePipelines>() {
                 Ok(shape) => {
-                    let _refused =
-                        system.admit_shape(shape.device, &shape.pipelines, OwnerKey(shape.owner));
+                    let _refused = system.admit_shape(shape.device, &shape.pipelines, shape.owner);
                 }
                 Err(value) => match value.downcast::<ShapeReleased>() {
                     Ok(released) => {
-                        let _released = system.release(released.device, OwnerKey(released.owner));
+                        let _released = system.release(released.device, released.owner);
                     }
                     Err(value) => self.intake.refuse_foreign(value),
                 },

@@ -75,7 +75,10 @@ fn in_use(state: &crate::module::ShaderState, package: PackageId) -> CommandErro
     let Ok((owners, recipes)) = state.system.package_holders(package) else {
         return unknown_package();
     };
-    let owners: Vec<String> = owners.iter().map(|owner| owner.0.to_string()).collect();
+    let owners: Vec<String> = owners
+        .iter()
+        .map(|owner| owner.word().to_string())
+        .collect();
     let recipes: Vec<&str> = recipes
         .iter()
         .map(|name| t3dd_collections::name_text(*name))

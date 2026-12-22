@@ -100,7 +100,7 @@ constatés dans la spec, pas à des chiffres.
 | `EX-1` petits modules acycliques, vérifiés au build | spec, §14 | §3.3 : `crate-graph`, six couches ; vérifié par `tools/check.sh crate-graph` avant chaque fusion et en CI. |
 | `EX-2` dépendances publiques et privées distinguées ; API peu génériques | spec | En partie. L'API de `t3dd_profiling` n'a aucun générique (§4). La distinction publique / privée n'est pas vérifiée en P0 : à confier à P1 (§13). **Depuis le amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md)** : le contrôle vérifie les deux sens (une dépendance nommée par l'API publique et non déclarée publique est refusée, une dépendance déclarée publique que l'API ne nomme pas aussi), lot `outils-dependances-publiques`. |
 | `EX-3` hôte, phase de chargement, plateformes déclarés par données | spec | En partie : chaque crate déclare son chantier, sa couche et son design (`[package.metadata.t3dd]`). Rien ne se charge à l'exécution en P0. Hôte et phase : à confier à P1 (§13). |
-| `EX-4` ordre de démarrage tiré du graphe ; arrêt inverse | spec | Tout est lié statiquement en P0. Seule exception, hors de notre code : le client Tracy démarre avant `main` dans un build instrumenté (§5). À confier à P1 (§13). |
+| `EX-4` ordre de démarrage tiré du graphe ; arrêt inverse | spec | Tout est lié statiquement en P0. Seule exception, hors de notre code : le client Tracy démarre avant `main` dans un build instrumenté, ou, sous Apple, au lancement du programme (§5). À confier à P1 (§13). |
 | `EX-5` liaison dynamique en dev, statique en livraison | spec | Non tenue en P0 : rien n'est activé, faute de code à lier (§3.5). **La spec fait foi (amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md))** : le build **permet** la liaison dynamique des crates du moteur en développement (réglage de build `dev.build.linking`, crate `t3dd_dev_dylib`), jamais dans un jeu livré, avec un comportement identique vérifié ; son défaut se tranche par la mesure ; lot `build-liaison-dynamique`. |
 | `EX-6` modifier un module feuille ne recompile que lui et ses dépendants par l'API | spec | En partie. Cargo relance le compilateur sur toutes les crates qui dépendent d'une crate modifiée ; l'incrémental limite le travail sans le borner à l'API. **« Feuille » se lit comme la spec l'emploie** (amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md) point 6) : un module hors du socle, qui peut avoir des dépendants, puisque EX-6 lui en donne ; pour une crate sans dépendant, c'est tenu (la mesure incrémentale échoue si un essai recompile autre chose, §3.4) ; pour une crate qui a des dépendants, ce qui est visé et le lot qui le mesure : amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md), point 6 ; **écart déclaré et daté** (2026-11-30 : un dépendant par une partie privée est relancé, presque sans travail refait), **accepté par le mainteneur (DEC-271)**, mesuré et publié par le lot `outils-recompilation-dependants`. |
 | `EX-7` pas de génération de code séparée et bloquante | spec | Tenue : les macros procédurales s'exécutent pendant la compilation (D5). |
@@ -151,6 +151,7 @@ pub struct ZoneSite;                 // Copy, Send, Sync
 pub struct CpuZone;                  // closes on drop; not Send
 impl CpuZone { pub fn enter(site: ZoneSite) -> Self; }
 
+pub fn start_client();               // once, at the launch of the program (§5)
 pub fn mark_frame();
 pub fn name_current_thread(name: &str);
 pub fn is_profiler_connected() -> bool;
@@ -196,7 +197,20 @@ commande (§9).
 - Une `GpuTimeline` appartient au backend qui la tient (`&mut self`) : ni partage, ni
   verrou de notre côté.
 - **Le client Tracy démarre de lui-même**, avant `main`, hors de l'ordonnanceur. Aucun
-  appel de la crate ne paie son démarrage.
+  appel de la crate ne paie son démarrage. Sous Apple, le programme le démarre au lancement
+  (point suivant).
+- **Sous Apple, `start_client()` démarre le client au lancement** (précision, issue 92). Le
+  départ commun à tous les hôtes du moteur l'appelle, l'éditeur aussi : avant leur premier
+  thread et leur premier événement. Aucune zone, aucune image ne paie donc ce démarrage. Un
+  programme écrit sans hôte l'appelle en tête de `main` ; s'il l'oublie, son premier événement
+  démarre le client et paie. Pourquoi : démarré avant `main`, le client se crée au premier
+  usage, sous un verrou pris sans l'ordre mémoire « acquire ». Sur ARM, un de ses propres
+  threads pouvait alors en créer un second, et le programme s'arrêtait
+  (`Assertion failed: (!s_instance)`). Le défaut est dans `tracy-client-sys` 0.30.1, et encore
+  dans 0.31.0. L'option `manual-lifetime` crée les données du client avant ses threads, sans ce
+  verrou. Un `OnceLock` de `t3dd_profiling` garde ce démarrage unique : les appels faits
+  pendant ce temps attendent. Essais : `start_client_leaves_nothing_to_start`,
+  `the_first_zones_of_many_threads_start_one_client`.
 - **200 ms de calibration au démarrage.** Là où le client lit un compteur matériel pour
   son horloge, comme sur la machine de mesure, il retient le programme 200 ms pour le
   calibrer. Valeur lue dans le source du client (`tracy-client-sys` 0.30.1) : une
@@ -216,7 +230,7 @@ quatre exceptions suivantes sont demandées au mainteneur (§13, questions) :
 |--------------------|----------------|------|
 | Trois threads créés par le client Tracy | Thread d'envoi ; thread de compression des images de frame ; thread de résolution des symboles, présent sous macOS. Lu dans le source du client 0.30.1 ; leurs fonctions de lancement figurent dans l'exécutable release instrumenté (`bench/resultats/P0/symboles-release-profiling.txt`). Non comptés à l'exécution. | Trois threads de plus, en build instrumenté seulement |
 | Verrous du client sur le chemin d'une frame | Un par marque de fin de frame ; quatre par zone GPU (début, fin, et leurs deux instants). Les zones CPU et les tracés n'en prennent pas. Aucun moyen sûr de s'en passer (§10). | **Non mesuré en P0.** Se mesure en P2, avec de vraies zones GPU |
-| Le client Tracy hors de l'ordonnanceur | Il démarre avant `main` et vit sa vie ; l'ordonnanceur n'existe pas encore (P1) | Les 200 ms de calibration au démarrage |
+| Le client Tracy hors de l'ordonnanceur | Il démarre avant `main` (sous Apple, au lancement du programme, par `start_client`) et vit sa vie ; l'ordonnanceur n'existe pas encore (P1) | Les 200 ms de calibration au démarrage |
 | Les threads de travail de l'exemple | `examples/p0-profilage` lance des threads nommés (2 par défaut, option `--workers`) à côté de sa boucle. Ils montrent plusieurs threads nommés côte à côte dans Tracy. L'ordonnanceur du moteur n'existe pas encore ; les conventions s'appliquent pourtant aux exemples. | Aucun pour le moteur : l'exemple n'est pas du moteur |
 
 La recommandation : les admettre **pour les seuls builds instrumentés, jamais dans un
@@ -353,7 +367,7 @@ Sans objet : `docs/regles/11-trillion3d.md` n'attache aucune étude à ce design
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
-| `tracy-client` | 0.19.0 | `enable`, `only-localhost` ; options par défaut coupées | MIT/Apache-2.0 | toutes dans la liste blanche : `cargo-deny` 0.21.0, `all-features = true` ; 50 paquets tiers dans `Cargo.lock` | admise |
+| `tracy-client` | 0.19.0 | `enable`, `only-localhost` ; sous Apple, `manual-lifetime` en plus (§5) ; options par défaut coupées | MIT/Apache-2.0 | toutes dans la liste blanche : `cargo-deny` 0.21.0, `all-features = true` ; 50 paquets tiers dans `Cargo.lock` | admise |
 | `tracy-client-sys` | 0.30.1 (Tracy 0.14.1) | par `tracy-client` | (MIT OR Apache-2.0) AND BSD-3-Clause | idem ; construite par `cc` | admise |
 | `xtask` | — | aucune dépendance | — | — | — |
 
