@@ -27,7 +27,7 @@ use crate::scene::{at, headroom};
 use crate::shaders::generated::{InstanceRecord, MeshRecord, SceneTable};
 
 /// The bytes of a shared structure.
-fn bytes_of<T>() -> u64 {
+pub(crate) fn bytes_of<T>() -> u64 {
     t3dd_base::saturated_u64(size_of::<T>())
 }
 

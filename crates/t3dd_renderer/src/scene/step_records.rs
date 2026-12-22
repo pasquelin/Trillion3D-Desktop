@@ -247,26 +247,32 @@ impl StepRoom {
     }
 
     /// Whether a publication may repair at `now` what the ring refused, its regions holding
-    /// `region_bytes`: once they have grown; else further and further apart, the geometry sent
-    /// before the steps having filled them, or the ring being as large as it may.
-    pub fn is_ring_repaired(&mut self, region_bytes: u64, now: Nanos) -> bool {
+    /// `region_bytes`: once they have grown; else, when they hold the `whole_bytes` of such a
+    /// publication, further and further apart, the geometry sent before the steps having filled them.
+    pub fn is_ring_repaired(&mut self, region_bytes: u64, whole_bytes: u64, now: Nanos) -> bool {
         let Some(short) = self.ring_short else {
             if self.ring_again.is_over(now) {
                 self.ring_again = Retry::default();
             }
             return false;
         };
-        if !self.ring_waits {
-            self.ring_waits = true;
+        let fits = whole_bytes <= region_bytes;
+        if fits && !self.ring_waits {
             self.ring_again.put_off(now);
         }
-        if region_bytes <= short && !self.ring_again.is_due(now) {
+        self.ring_waits = fits;
+        if region_bytes <= short && !(fits && self.ring_again.is_due(now)) {
             return false;
         }
-        self.ring_short = None;
-        self.ring_waits = false;
+        self.forget_ring();
         self.republished = self.republished.saturating_add(1);
         true
+    }
+
+    /// A complete publication is asked for another reason: it brings back what the ring refused.
+    pub fn forget_ring(&mut self) {
+        self.ring_short = None;
+        self.ring_waits = false;
     }
 
     /// When what the ring refused is published again, for a scene at rest.
@@ -417,12 +423,12 @@ mod tests {
     fn a_full_ring_asks_a_publication_once_it_has_grown() {
         let start = Nanos(0);
         let mut room = StepRoom::default();
-        assert!(!room.is_ring_repaired(64, start));
+        assert!(!room.is_ring_repaired(64, 128, start));
         room.note_refused(3, 64);
-        assert!(!room.is_ring_repaired(64, start));
+        assert!(!room.is_ring_repaired(64, 128, start));
         room.note_refused(3, 128);
-        assert!(room.is_ring_repaired(128, start));
-        assert!(!room.is_ring_repaired(256, start));
+        assert!(room.is_ring_repaired(128, 128, start));
+        assert!(!room.is_ring_repaired(256, 128, start));
         assert_eq!((room.lost, room.republished), (6, 1));
     }
 
@@ -435,14 +441,18 @@ mod tests {
         let mut waits = Vec::new();
         for _ in 0..3 {
             room.note_refused(1, 64);
-            assert!(!room.is_ring_repaired(64, now));
+            assert!(!room.is_ring_repaired(64, 64, now));
             let due = room.ring_due().unwrap_or(now);
             waits.push(due.0 - now.0);
             now = due;
-            assert!(room.is_ring_repaired(64, now));
+            assert!(room.is_ring_repaired(64, 64, now));
             assert_eq!(room.ring_due(), None);
         }
         assert_eq!([waits[1], waits[2]], [waits[0] * 2, waits[0] * 4]);
+        // A publication the regions do not hold is not asked: they would refuse it again.
+        room.note_refused(1, 64);
+        assert!(!room.is_ring_repaired(64, 65, Nanos(u64::MAX)));
+        assert_eq!(room.ring_due(), None);
     }
 
     /// The card gives no more: the room still follows the slots there are, so that a publication of

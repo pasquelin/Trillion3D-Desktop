@@ -37,9 +37,8 @@ impl Retry {
         now >= self.due
     }
 
-    /// Whether as long as the last wait went by since, nothing refused: the next refusal is a first
-    /// one.
+    /// Whether the longest wait went by since, however slow the images: a refusal now is a first one.
     pub fn is_over(&self, now: Nanos) -> bool {
-        now >= self.due.saturating_add(self.apart)
+        now >= self.due.saturating_add(APART_MOST)
     }
 }

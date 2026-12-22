@@ -395,6 +395,21 @@ fn a_refused_growth_leaves_the_room_the_card_holds() {
     assert!(!scene.serve(2, &mut |_| Growth::Refused(held)).republish);
 }
 
+/// The table of the entities alone was larger on the card: the instances it had no place for come
+/// back. Fault to see failing: the slots alone looked at.
+#[test]
+fn a_larger_table_of_entities_brings_back_what_it_lost() {
+    let mut scene = scene_with(0, 0);
+    let held = SceneRoom {
+        entities: BLOCK * 4,
+        ..scene.room()
+    };
+    scene.begin_image(1);
+    assert!(step(&mut scene, 1, &[], &[add(BLOCK * 2)], &[]));
+    assert!(scene.serve(1, &mut |_| Growth::Refused(held)).republish);
+    assert_eq!(scene.capacity(), BLOCK);
+}
+
 /// An instance without a room is counted once, however many steps name it. Fault to see failing: the
 /// room asked grows with each step.
 #[test]
