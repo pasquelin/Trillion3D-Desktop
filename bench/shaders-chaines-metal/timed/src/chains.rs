@@ -47,6 +47,7 @@ fn request(place: &Place, case: &str, route: MetalRoute) -> BuildRequest {
             shown: format!("shaders/{case}.toml"),
         }],
         apis: vec![PackageApi::Metal],
+        leaves_apis: false,
         profile: BuildProfile::Dev,
         first: Vec::new(),
         last_axes: BTreeMap::new(),

@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use t3dd_collections::{ContentHash, ContentHasher};
+use t3dd_shader_package::format::PackageApi;
 
 use crate::BuildError;
 use crate::closure::{hash_bytes, hash_text};
@@ -36,6 +37,15 @@ impl Tool {
             Self::SpirvVal => "spirv-val",
             Self::SpirvCross => "spirv-cross",
             Self::Metal => "xcrun",
+        }
+    }
+
+    /// The one API whose chain takes it; `None` for the compiler every API takes.
+    pub(crate) const fn api(self) -> Option<PackageApi> {
+        match self {
+            Self::Slangc => None,
+            Self::SpirvVal => Some(PackageApi::Vulkan),
+            Self::SpirvCross | Self::Metal => Some(PackageApi::Metal),
         }
     }
 
@@ -104,6 +114,17 @@ impl Tool {
             )
         })
     }
+}
+
+/// What is said of a program stopped after `waited_ms`, past the deadline the setting `setting`
+/// gives.
+pub(crate) fn past_deadline(waited_ms: u64, setting: &str) -> String {
+    format!("stopped after {waited_ms} ms, the deadline of `{setting}`")
+}
+
+/// What is said of `program`, asked its version and silent, for the reason `what`.
+pub(crate) fn without_version(program: &str, what: &str) -> String {
+    format!("`{program}` does not say its version: {what}")
 }
 
 /// What a program of the chain says of its version, in `out` or, when that says nothing, in `err`,

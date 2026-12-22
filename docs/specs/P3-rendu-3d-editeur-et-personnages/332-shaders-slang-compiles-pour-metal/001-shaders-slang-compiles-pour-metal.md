@@ -17,10 +17,11 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 ## Rapport
 
-Lot `shader-build`, fusionné le 2026-12-22. La spec n'est pas finie : sa suite (`shader-build-suite`) est en relecture, et sa mesure attend.
+Lots `shader-build` et `shader-build-suite`, fusionnés le 2026-12-22. La spec n'est pas finie : sa mesure attend.
 
 - **Fait** : les shaders Slang sont compilés et signés pour Metal. Les shaders d'essai suivent le mode de calcul que leur manifeste demande.
-- **Relecture complète et conformité** : faites par un relecteur neuf ; ses corrections sont dans le lot. L'auteur a lu ces corrections et n'y voit aucun écart à la spec.
+- **Suite** : une variante peut rester hors du jeu livré (`development_only`, R6.16) ; un Mac sans les outils de Metal écarte Metal seul (R6.17) ; `shader_build.failed` sort une fois par travail sans ses paquets (R6.18), sauf le cas de l'issue #132.
+- **Relecture complète et conformité** : faites par un relecteur neuf pour chaque lot ; ses corrections sont dans le lot. L'auteur a lu les corrections du premier lot et n'y voit aucun écart à la spec.
 - **Fichiers hors de la ligne du plan** : R6.13 les couvre.
 - **Essais** : sous Linux, réunis avec les corrections de l'issue #114, tous passent sauf un, qui est l'issue #126 et ne vient pas de ce lot. Sous macOS, avant ces corrections, huit essais échouent : ils sont dans l'issue #120.
 - **Non essayé** : `spirv-val` réel, un paquet Vulkan sur une carte, Direct3D 12.

@@ -1,5 +1,6 @@
 # Section 3, documentation: no C, C++ or shader block, no marker of the studied engine's code,
-# no path of its source in docs/; no code block in a spec; no local path in any file.
+# no path of its source in docs/; no code block in a spec; no dead relative link in docs/specs/;
+# no local path in any file.
 
 ### case a-cpp-block | tool: 3
 === docs/notes/a.md
@@ -160,3 +161,26 @@ int x;
 ```
 {marker:0}Abcd)
 see {folder:0}
+
+### case a-dead-link-in-a-spec | tool: 3 | change: a relative link of docs/specs/ aims at a file or a folder the repository holds
+=== docs/specs/P1/033-lot/001-lot.md
+See [the other lot](../034-other/001-other.md).
+
+### case a-link-of-a-spec-that-leaves-the-repository | tool: 3 | change: a relative link of docs/specs/ aims at a file or a folder the repository holds
+=== docs/specs/P1/033-lot/001-lot.md
+See [outside](../../../../../a.md).
+
+### case the-links-of-a-spec-that-aim-at-something | tool: -
+=== docs/specs/P1/033-lot/001-lot.md
+See [the other lot](../034-other/001-other.md#part), [its folder](../034-other/),
+[here](#part) and [a site](https://example.org/a.md); a link is written `[a](b.md)`.
+
+```
+[a](b.md)
+```
+=== docs/specs/P1/034-other/001-other.md
+# The other lot
+
+### case a-dead-link-outside-the-specs | tool: -
+=== docs/notes/a.md
+See [nothing](absent.md).

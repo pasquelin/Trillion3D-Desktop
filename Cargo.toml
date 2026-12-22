@@ -57,8 +57,8 @@ unused_workspace_dependencies = "allow"
 
 # --- Imposed stack ----------------------------------------------------------
 # docs/regles/04-stack-imposee.md. The Foundation, Commands, Scheduler, ECS, Frame, Settings
-# and Scene sections follow §10 of their design (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, commandes.md,
-# ordonnanceur.md, ecs.md, frame.md, reglages.md, scene.md): a version there moves only
+# and Scene sections follow §10 of their design (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md,
+# docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md, docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md): a version there moves only
 # through an amendment of its design. The other sections hold versions read on crates.io on
 # 2026-11-16: a starting point, to be confirmed by the design of each work package before
 # use. Crates inherit them with `workspace = true`; no version anywhere but here.
@@ -73,12 +73,13 @@ unused_workspace_dependencies = "allow"
 # `loom`, `allocation-counter` and `cap` are for tests only.
 glam = { version = "0.34.3", default-features = false, features = ["std", "f64", "i32", "u32"] }
 wide = { version = "1.7.1", default-features = false, features = ["std"] }
-# The latest 3.x of mimalloc (DEC-154, core.md §6.7 and point C-M5 of §13): the newest
+# The latest 3.x of mimalloc (DEC-154, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/013-core-vider-les-caches-du-moteur-sur-c.md §6.7, and
+# docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/019-core-ecarts-risques-questions-ouvertes.md §13, point C-M5): the newest
 # release of the crate, 0.1.52, embeds mimalloc 3.3.2; none embeds 3.4.1 or later yet
 # (crates.io, read on 2026-11-19). Version 2 is its `v2` option, never a second key. Its
 # option `extended` (the reading of its version and of its statistics) is not here: Cargo
 # adds a key's options to every target, and that one does not build on every system;
-# `t3dd_alloc` turns it on per target, where it builds (core.md amendment 25, points 33 and 285).
+# `t3dd_alloc` turns it on per target, where it builds (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 25, points 33 and 285).
 mimalloc = { version = "0.1.52", default-features = false }
 quanta = { version = "0.13.0", default-features = false }
 bumpalo = { version = "3.20.4", default-features = false, features = ["collections", "allocator-api2"] }
@@ -121,12 +122,12 @@ cap = { version = "0.1.2", features = ["stats"] }
 # Optional: taken by the `deterministic` option of `t3dd_math`, which also turns on the
 # `libm` option of glam. Default features off: no `arch` option.
 libm = { version = "0.2.16", default-features = false }
-# Imposed stack, not a key of core.md: kept for the work package that first uses it.
+# Imposed stack, not a key of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md: kept for the work package that first uses it.
 rkyv = "0.8"
 # Profiling (P0)
 tracy-client = { version = "0.19", default-features = false }
 # Commands (P1, rule 3): the keys of docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, §10, with its versions and
-# options, written by the lot L0 of core.md. `getrandom` is declared once, above.
+# options, written by the lot L0 of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md. `getrandom` is declared once, above.
 # No UTCP crate: `rs-utcp` pulls in a dependency under MPL-2.0, refused (DEC-061).
 # The UTCP manual is generated straight from the command registry.
 # No `schemars` key: the engine's reflection describes every type, commands included; the
@@ -164,7 +165,7 @@ jsonschema = { version = "0.61.2", default-features = false }
 # option `provider`, with the options `std`, `job-object` and `kill-on-drop`.
 process-wrap = { version = "=11.1.0", default-features = false }
 # Scheduler (P1): the keys of docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md, §10, with its versions and
-# options, written by the lot L0b of core.md. `loom`, `crossbeam-queue`, `sysctl` and
+# options, written by the lot L0b of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md. `loom`, `crossbeam-queue`, `sysctl` and
 # `allocation-counter` are declared once, under Foundation.
 # Default features off: they take `rtkit`, which the design does not name.
 gdt-cpus = { version = "0.2606.1", default-features = false }
@@ -189,9 +190,9 @@ rustix = { version = "1.1.6", default-features = false, features = ["thread", "s
 # priority of the normal policy, by its safe `set_thread_priority_and_policy`. MIT.
 thread-priority = "=3.1.1"
 # ECS (P1): the keys of docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md, §10, with its versions and options, written by
-# the lot L0b of core.md. `atomic_refcell` is declared once, above; `serde` once, under
+# the lot L0b of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md. `atomic_refcell` is declared once, above; `serde` once, under
 # Commands, in the form the design asks. No `hecs` key: it enters only if the measure moves
-# the storage to it (ecs.md, §10 and §14).
+# the storage to it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md, §10 and §14).
 # The options of the procedural macros. A crate that also walks a syntax tree adds `visit`
 # where it inherits the key (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md, §10).
 syn = { version = "3.0.10", default-features = false, features = ["derive", "full", "parsing", "printing", "proc-macro", "clone-impls"] }
@@ -200,16 +201,16 @@ proc-macro2 = "1.0.107"
 # Frame (P1): docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md, §10, has one third-party key, `rustix`, declared once,
 # under Scheduler. No key here.
 # Settings (P1): the keys of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md, §10, with its versions and options,
-# written by the lot L0b of core.md. `syn`, `quote` and `proc-macro2` are declared once,
+# written by the lot L0b of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md. `syn`, `quote` and `proc-macro2` are declared once,
 # under ECS.
 # Default features off, the two needed restated. No `serde`: values are read through the
-# engine's reflection (reglages.md §10, §3.11).
+# engine's reflection (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §10, §3.11).
 # Optional in `t3dd_settings`, behind its `author-files` option: never in a shipped game.
 toml_edit = { version = "0.25.19", default-features = false, features = ["parse", "display"] }
 # Writes the floats of the player's file. Also the key of docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md, §10.
 zmij = "1.0.23"
 # Scene (P1): the keys of docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md, §10 and §14, with its versions and options,
-# written by the lot L0b of core.md. `zmij` is declared once, above.
+# written by the lot L0b of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md. `zmij` is declared once, above.
 # Pinned exactly, on the versions `toml_edit` above is built on: the scene and the settings
 # share one base parser (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md, §3.11). Its `unsafe` option is never on.
 toml_parser = { version = "=1.1.5", default-features = false, features = ["std", "simd"] }
@@ -388,7 +389,7 @@ opt-level = 0
 # release: imposed by the brief (T-BUILD-1). Not to be changed without a decision of the
 # maintainer. `strip`: shipped code is not readable, the symbols are removed (DEC-067).
 # A shipped game is not built with this profile but with `game-release`, below, which
-# unwinds (DEC-204, core.md §3.16, workspace.md §15.18).
+# unwinds (DEC-204, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/010-core-le-temps-du-film-et-de-la-video-l.md §3.16, docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18).
 # Checked in P0 on the example (bench/resultats/P0/symboles-release-profiling.txt): no
 # symbol of the engine is left in a release executable, but paths of source files are,
 # 68 of them, 3 under the home directory (bench/temps-de-build/README.md, DEC-067); a
@@ -427,7 +428,7 @@ debug-assertions = false
 # checked to build by the step `test-optimized` of tools/check.sh. The code of `release`, with
 # the debug assertions and the overflow checks of `dev`: the aids of the tests sit behind the
 # debug assertions (docs/regles/07-conventions-rust.md, the test aids shared between crates), so
-# `--release` cannot build the tests that take them (core.md amendment 69 point 9 (a)). No
+# `--release` cannot build the tests that take them (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 69 point 9 (a)). No
 # link-time optimisation and the codegen units of Cargo's default: a check of tests, not a
 # shipped program, built in a fraction of the time. `panic = "unwind"` as the test harness needs
 # it, the programs a test runs included; the symbols kept, so a failure names its functions.
