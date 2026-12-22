@@ -358,8 +358,9 @@ mod lock_system {
         /// creation holds it open, or another program (an antivirus reads a new file): it is
         /// tried again as `again` says, then the file stays, theirs.
         pub(in crate::create) fn let_go(lock: File, lock_path: &Path, again: Again) {
-            drop(lock);
-            remove_again(again, &mut || std::fs::remove_file(lock_path));
+            t3dd_base::let_go_lock_file(lock, &mut || {
+                remove_again(again, &mut || std::fs::remove_file(lock_path));
+            });
         }
     }
 
@@ -391,9 +392,10 @@ mod lock_system {
         /// this one, held by a child process started at that moment, may still keep. Nothing is
         /// tried again: an open file never refuses its removal here.
         pub(in crate::create) fn let_go(lock: File, lock_path: &Path, _again: Again) {
-            // A lock file left behind is the worst that happens; the next creation takes it.
-            let _ = std::fs::remove_file(lock_path);
-            drop(lock);
+            t3dd_base::let_go_lock_file(lock, &mut || {
+                // A lock file left behind is the worst that happens; the next creation takes it.
+                let _ = std::fs::remove_file(lock_path);
+            });
         }
     }
 

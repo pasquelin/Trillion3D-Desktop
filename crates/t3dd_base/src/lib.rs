@@ -100,7 +100,8 @@ pub use label::{
 pub use lock_file::LOCK_FILE_SHARING;
 #[cfg(not(target_family = "wasm"))]
 pub use lock_file::{
-    NO_LOCK_ERRORS, keeps_no_lock, lock_want_may_pass, share_lock_file, still_names,
+    NO_LOCK_ERRORS, keeps_no_lock, let_go_lock_file, lock_want_may_pass, share_lock_file,
+    still_names,
 };
 pub use message::{
     BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
