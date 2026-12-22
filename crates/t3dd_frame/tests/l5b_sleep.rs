@@ -164,6 +164,9 @@ const VERIFY_SAID: [&str; 2] = ["the system sleep_b.pulse wrote", "no system wro
 /// The value written by hand in `verify_at_a_variable_step_says_nothing_false`.
 const VARIABLE_VALUE: u64 = 13;
 
+/// The value of the source `stumbling_counter` panics at.
+const PANIC_VALUE: u64 = 17;
+
 /// Reads a value nothing changes and writes nothing: it runs once, then on a change.
 #[system(module = "sleep_b")]
 fn quiet_reader(mirrored: ResourceRead<'_, Mirrored>) {
@@ -266,6 +269,13 @@ fn resumed_mirror(source: ResourceRead<'_, Source>, mut mirrored: ResourceWrite<
     }
 }
 
+/// Declared to run at each step, counts its runs, and panics while the source is `PANIC_VALUE`.
+#[system(module = "sleep_b", always)]
+fn stumbling_counter(source: ResourceRead<'_, Source>, mut called: ResourceWrite<'_, Called>) {
+    assert!(source.value != PANIC_VALUE, "the panic of the test");
+    called.runs += 1;
+}
+
 /// Copies the source as `mirror` does, under its own name, at a variable step.
 #[system(module = "sleep_b")]
 fn variable_mirror(source: ResourceRead<'_, Source>, mut mirrored: ResourceWrite<'_, Mirrored>) {
@@ -324,6 +334,14 @@ fn resource_of<R: Resource + Copy>(rig: &mut Rig, track: TrackId) -> R {
     match rig.home_lot(track).world.resource::<R>() {
         Ok(value) => *value,
         Err(error) => panic!("a resource of the tests: {error}"),
+    }
+}
+
+/// Writes `value` in the source of the world of `track`, at home, from outside the systems.
+fn set_source(rig: &mut Rig, track: TrackId, value: u64) {
+    match rig.home_lot(track).world.resource_mut::<Source>() {
+        Ok(mut source) => source.value = value,
+        Err(error) => panic!("the source: {error}"),
     }
 }
 
@@ -507,10 +525,7 @@ fn verify_names_the_system_that_wrote() {
         let after = t3dd_journal::newest_sequence();
         // A change no system declared, which a system copies: the step wrote, the sleep would
         // have skipped it, and the system that wrote is named.
-        match rig.home_lot(track).world.resource_mut::<Source>() {
-            Ok(mut source) => source.value = 7,
-            Err(error) => panic!("the source: {error}"),
-        }
+        set_source(&mut rig, track, 7);
         rig.play_steps(start, 4, 1);
         assert_eq!(resource_of::<Mirrored>(&mut rig, track).value, 7);
         assert!(
@@ -540,10 +555,7 @@ fn a_resume_ends_the_skip_verify_watches() {
         // the pause; resumed: the sleep plays the step after a resume, which copies the change.
         let paused = clock.due_at(TickIndex(RESUME_STEPS + 1));
         let _ = rig.sim_mut(track).pause(paused);
-        match rig.home_lot(track).world.resource_mut::<Source>() {
-            Ok(mut source) => source.value = RESUMED_VALUE,
-            Err(error) => panic!("the source: {error}"),
-        }
+        set_source(&mut rig, track, RESUMED_VALUE);
         let after = t3dd_journal::newest_sequence();
         let resumed = clock.due_at(TickIndex(2 * RESUME_STEPS));
         rig.sim_mut(track).resume(resumed);
@@ -834,6 +846,60 @@ fn a_lone_track_asleep_until_a_deadline_is_woken_by_the_images() {
 /// step asked and past the time asked, with room.
 const DEADLINE_CYCLES: u64 = 96;
 
+/// A system suspended after a panic, on a track kept awake at a variable step under a master that
+/// draws on demand: no image is made for it; resumed, it runs again with nothing else to ask for
+/// an image. Fault caught: only an asleep track that looks for the resume.
+#[test]
+fn a_resume_at_a_variable_step_asks_for_its_image() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let track = add_track(
+            &mut rig,
+            "l5b.variable_resumed",
+            &[StepSystem::core(&STUMBLING_COUNTER)],
+            0,
+        );
+        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
+        settings.born(&mut rig, track, "variable_resumed");
+        let name = FrameIdleSettings::SLEEP_NAME;
+        settings.write(&mut rig, track, name, SettingValue::Bool(false));
+        variable_steps(&mut rig, &[track], start);
+        set_source(&mut rig, track, PANIC_VALUE);
+        rig.cycle_then_back(start);
+        let images = drawn_by(&mut rig, start, OutputRedraw::OnDemand);
+        let mut now = start;
+        let mut play = |rig: &mut Rig| {
+            for _ in 0..VARIABLE_CYCLES {
+                now = now.saturating_add(NanoDuration(IMAGE_NS / 2));
+                rig.cycle_then_back(now);
+            }
+            home(rig, now, &[track]);
+        };
+        play(&mut rig);
+        let suspended = rig.scheduler.suspended_systems();
+        let [system] = suspended.as_slice() else {
+            panic!("one system is suspended: {suspended:?}");
+        };
+        // Awake all along, and at rest: no image is made any more.
+        let at_rest = images.images_count();
+        play(&mut rig);
+        assert_eq!(images.images_count(), at_rest, "an image for nothing");
+        assert_eq!(rig.track_state(track), TrackState::Awake);
+        set_source(&mut rig, track, 0);
+        play(&mut rig);
+        let runs = resource_of::<Called>(&mut rig, track).runs;
+        if let Err(error) = rig.scheduler.resume_system(system.slot, system.node) {
+            panic!("the system is resumed: {error}");
+        }
+        play(&mut rig);
+        assert!(
+            resource_of::<Called>(&mut rig, track).runs > runs,
+            "the system resumed never ran"
+        );
+    });
+}
+
 /// The longest variable step of `a_deadline_at_a_variable_step_gets_its_images`, in nominal steps
 /// (`frame.sim.variable.max_step_ticks`, its highest value): longer than the wait asked.
 const LONGEST_STEP_TICKS: u32 = 64;
@@ -988,10 +1054,7 @@ fn verify_at_a_variable_step_says_nothing_false() {
         // the track would have played that step too, woken by the image.
         home(&mut rig, now, &[watched, awake]);
         let after = t3dd_journal::newest_sequence();
-        match rig.home_lot(watched).world.resource_mut::<Source>() {
-            Ok(mut source) => source.value = VARIABLE_VALUE,
-            Err(error) => panic!("the source: {error}"),
-        }
+        set_source(&mut rig, watched, VARIABLE_VALUE);
         for _ in 0..VARIABLE_CYCLES {
             now = now.saturating_add(half);
             rig.cycle_then_back(now);
@@ -1175,10 +1238,7 @@ fn a_failed_lot_keeps_the_images_its_wake_asked() {
             "{:?}",
             rig.track_state(track)
         );
-        match rig.home_lot(track).world.resource_mut::<Source>() {
-            Ok(mut source) => source.value = FAIL_VALUE,
-            Err(error) => panic!("the source: {error}"),
-        }
+        set_source(&mut rig, track, FAIL_VALUE);
         let name = FrameIdleSettings::VERIFY_NAME;
         settings.write(&mut rig, track, name, SettingValue::Bool(true));
         wait_for("the track paused by its failed step", || {

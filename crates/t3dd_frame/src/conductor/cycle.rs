@@ -8064,6 +8064,16 @@ impl FrameConductor {
                     },
                 };
                 if !due {
+                    // Its step waits for an image nobody may ask for: a system resumed since its last
+                    // step asks for it, the step played there decides again.
+                    if sim.clock.next_due() == Due::NextImage
+                        && !matches!(entry.images_wanted, ImagesWanted::Each)
+                        && track_lot(&mut entry.carrier)
+                            .and_then(|lot| lot.suspensions)
+                            .is_some_and(|seen| scheduler.suspensions_moved(seen))
+                    {
+                        entry.images_wanted = ImagesWanted::Each;
+                    }
                     return StepsLaunch::Nothing;
                 }
                 true

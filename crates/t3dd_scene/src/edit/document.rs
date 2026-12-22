@@ -1695,8 +1695,8 @@ impl EditedDocument {
         }
     }
 
-    /// `redo` emptied: the buffers of a subtree its entries held go back to the reserve, the room
-    /// of the stack is kept.
+    /// `redo` emptied, its room kept: the buffers of a subtree its entries held go back to the
+    /// reserve.
     fn emptied(&mut self, mut redo: Vec<Redo>) -> Vec<Redo> {
         for entry in redo.drain(..) {
             self.spend(entry.after);
@@ -1802,7 +1802,11 @@ impl DocumentAccess for EditedDocument {
             BatchMoment::PutBack => core::mem::replace(&mut self.redo, kept),
             BatchMoment::Opens | BatchMoment::Ends => kept,
         };
-        self.emptied(gone);
+        let gone = self.emptied(gone);
+        // The room of the stack is kept from a batch that ends well.
+        if self.redo.capacity() == 0 {
+            self.redo = gone;
+        }
     }
 }
 
