@@ -28,7 +28,7 @@ use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch, SkipReason,
 };
 use crate::device::GpuDevice;
-use crate::image_gate::{ImageAccess, SlotShared, TapesHome};
+use crate::image_gate::{ImageAccess, ImageShortfall, ShortfallWords, SlotShared, TapesHome};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::timeline::TimelinePoint;
@@ -734,9 +734,9 @@ pub(crate) struct ImageWork {
     /// The commands the images skipped at their encoding since the opening, by reason, in the
     /// order of `SkipReason::ALL`: `encode.skipped` of `gpu.status`.
     skipped: [AtomicU64; SkipReason::COUNT],
-    /// Whether the image in progress skipped a command for an object gone, written by its
-    /// submission: read by the taking back of its tapes (`ran_whole`).
-    named_a_gone_object: AtomicBool,
+    /// What the card skipped of the image in progress, and the code of the command that said it,
+    /// written by its submission: read by the taking back of its tapes (`shortfall`).
+    fell_short: ShortfallWords,
     /// The kept forms the plan of the image in progress chose, in the order of submission,
     /// `gpu.kept.max_tapes` places reserved: one per part, never full. Emptied by the
     /// submission, or thrown by the next plan.
@@ -884,7 +884,7 @@ impl ImageWork {
             min_block_words: AtomicU32::new(options.encode.min_block_words),
             region: AtomicU32::new(0),
             skipped: core::array::from_fn(|_| AtomicU64::new(0)),
-            named_a_gone_object: AtomicBool::new(false),
+            fell_short: ShortfallWords::whole(),
             kept: AtomicRefCell::new(Vec::with_capacity(kept_places)),
             kept_reencoded: AtomicU64::new(0),
             image_case_growth_refused: AtomicU64::new(0),
@@ -1269,27 +1269,28 @@ impl ImageWork {
     }
 
     /// Adds the commands an image skipped, by reason, to the counts since the opening, and notes
-    /// whether one named an object gone: one atomic addition per reason that skipped any, one
-    /// atomic store.
-    pub(crate) fn count_skipped(&self, skipped: &[u32; SkipReason::COUNT]) {
+    /// what they lack to the image, with their code: one atomic addition per reason that skipped
+    /// any, one atomic store.
+    pub(crate) fn count_skipped(&self, report: &EncodeReport) {
+        let skipped = &report.skipped;
         for (count, more) in self.skipped.iter().zip(skipped) {
             if *more > 0 {
                 // Relaxed: a count shown, never a proof.
                 count.fetch_add(u64::from(*more), Ordering::Relaxed);
             }
         }
-        let gone = [SkipReason::StaleHandle, SkipReason::UseAfterDestroy]
-            .iter()
-            .any(|reason| skipped.get(reason.rank()).is_some_and(|more| *more > 0));
-        // Relaxed: read by the taking back of the tapes, which the graph orders after.
-        self.named_a_gone_object.store(gone, Ordering::Relaxed);
+        self.fell_short.write(ImageShortfall::of(report));
     }
 
-    /// Whether the card was given every command of the image submitted last but those at fault of
-    /// themselves: the image was not refused, and no command of it named an object gone. Read
-    /// after its submission, in its own graph. Two atomic loads.
-    pub(crate) fn ran_whole(&self) -> bool {
-        !self.is_refused() && !self.named_a_gone_object.load(Ordering::Relaxed)
+    /// What the card was not given of the image submitted last, and the code that says it when one
+    /// does; `None` for an image given whole. Read after its submission, in its own graph. Two
+    /// atomic loads for an image given whole.
+    pub(crate) fn shortfall(&self) -> Option<(ImageShortfall, Option<ErrorCode>)> {
+        if self.is_refused() {
+            return Some((ImageShortfall::Refused, None));
+        }
+        let shortfall = self.fell_short.read()?;
+        Some((shortfall, self.fell_short.take_code()))
     }
 
     /// The commands the images skipped at their encoding since the opening, by reason, in the

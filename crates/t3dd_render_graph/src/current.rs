@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::Arc;
 
 use t3dd_base::{pair_of_word, word_of_pair};
-use t3dd_gpu::{EXTENT_AXES, TextureFormat, TextureId};
+use t3dd_gpu::{EXTENT_AXES, GpuDevice, ResourceState, TextureFormat, TextureId};
 
 use crate::compile::CompiledRenderGraph;
 use crate::declare::DeclaredTexture;
@@ -394,6 +394,18 @@ impl CurrentSlots {
     pub(crate) fn retaken(&self, resource: u32) -> bool {
         self.slot(resource)
             .is_some_and(|slot| slot.cell.publication() != slot.publication.load(Ordering::Relaxed))
+    }
+
+    /// Whether a texture the plan read was replaced since and `device` names it no more: what its
+    /// commands named is gone for its owner made another, never for good. A texture replaced by its
+    /// owner and still there explains nothing (a producer that shows another at each image).
+    pub(crate) fn any_replaced(&self, device: &GpuDevice) -> bool {
+        self.slots.iter().any(|slot| {
+            slot.cell.publication() != slot.publication.load(Ordering::Relaxed)
+                && self
+                    .texture(slot.resource)
+                    .is_some_and(|read| device.texture_state(read.texture) != ResourceState::Ready)
+        })
     }
 
     /// Notes in its cell each first entry whose pass is in the image `image` gathered now:
