@@ -5,8 +5,7 @@
 //! A shader of the engine sees three buffers, at three bindings fixed by the form of the shaders:
 //! the buffer of the identifiers of the resources (the table of resources of the boundary), the
 //! buffer of the identifiers of the samplers (the table of samplers), and the block of its push
-//! data, a range of an upload ring. Nothing else is bound, per resource or per
-//! draw.
+//! data, a range of an upload ring. Nothing else is bound, per resource or per draw.
 //!
 //! - **Metal 4**: one argument table per kind of encoder (render, compute), made with the native
 //!   parts of a batch, off the image, and kept by them from batch to batch: it moves between

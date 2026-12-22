@@ -11,6 +11,7 @@ use t3dd_gpu::{
 
 use super::super::draw::{
     AFTER_COMPUTE, BLACK, COLOUR, DrawCard, ONE_TRIANGLE, case_of, cleared, copies_tape,
+    kernel_bytes,
 };
 use super::super::{EXTENT, account, name, paths, run_tapes, served_until};
 
@@ -42,6 +43,10 @@ const ADDRESSES: [SamplerAddress; 3] = [
     SamplerAddress::Repeat,
     SamplerAddress::Mirror,
 ];
+
+/// Fixed (format): where the start of the readings is in the block of pushed data, the step after
+/// it: past the four words and the case.
+const WALK_AT: usize = 20;
 
 /// Which filter of a sampler a reading goes through.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,13 +88,15 @@ fn expected(filter: SamplerFilter, address: SamplerAddress, at: f32) -> u8 {
 }
 
 /// The block of pushed data of `sample_case`: `words`, the case `target`, the start and the step.
-fn walk_bytes(words: [u32; 4], target: u32, start: f32, step: f32) -> Vec<u8> {
-    let mut bytes: Vec<u8> = words
-        .into_iter()
-        .chain([target, start.to_bits(), step.to_bits()])
-        .flat_map(u32::to_le_bytes)
-        .collect();
-    bytes.resize(KERNEL_PUSH_BYTES as usize, 0);
+fn walk_bytes(
+    words: [u32; 4],
+    target: u32,
+    start: f32,
+    step: f32,
+) -> [u8; KERNEL_PUSH_BYTES as usize] {
+    let mut bytes = kernel_bytes(words, target);
+    bytes[WALK_AT..WALK_AT + 4].copy_from_slice(&start.to_le_bytes());
+    bytes[WALK_AT + 4..WALK_AT + 8].copy_from_slice(&step.to_le_bytes());
     bytes
 }
 
@@ -234,7 +241,7 @@ fn a_stretched_image_follows_its_sampler() {
             let colors = [cleared(target, BLACK.0)];
             let tape = draw.render(lease.pass_region(), (&colors, None), |pass| {
                 assert_eq!(pass.set_pipeline(pipeline), Ok(()));
-                assert_eq!(pass.push_data(&walk_bytes(words, 0, 0.0, 0.0)), Ok(()));
+                assert_eq!(pass.push_data(&kernel_bytes(words, 0)), Ok(()));
                 pass.draw(&ONE_TRIANGLE);
             });
             draw.submit(&[&tape], lease);

@@ -6,8 +6,8 @@
 //! space of a surface, the metadata of a high dynamic range, what a time of presentation is, what
 //! a display link is made with, the bound of the settings a boundary holds as its structure, the
 //! primitives, the blendings and the comparisons of the fixed state of a pipeline, the description
-//! of a sampler, the form of the signed table of a package of shaders and the key of the build it is verified under, and
-//! the codes of the refusals of the domain `gpu`.
+//! of a sampler, the form of the signed table of a package of shaders and the key of the build it
+//! is verified under, and the codes of the refusals of the domain `gpu`.
 //!
 //! Data and their rules only: no state, no `unsafe`, no call to a system or to an API, no
 //! allocation (the signed table is read and written through its caller, which keeps the bytes).

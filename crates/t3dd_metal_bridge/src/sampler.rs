@@ -113,20 +113,10 @@ impl BridgeDevice {
 mod tests {
     use super::*;
     use crate::common::{allocations, options, paths};
+    use crate::device::tests::settle;
     use crate::device::{OpenedDevice, open};
     use crate::table::{NotYet, ReleaseRefusal};
     use crate::test_support::Must;
-
-    /// Fixed (test): the service points after which the epoch of a retirement is reached, nothing
-    /// in flight.
-    const SETTLING: usize = 4;
-
-    /// Service points until nothing retired before is still named.
-    fn settle(opened: &mut OpenedDevice) {
-        for _ in 0..SETTLING {
-            opened.service.service(&opened.device).must();
-        }
-    }
 
     /// `every_field_of_a_sampler_is_said_to_metal`: each of the 216 descriptions gives a
     /// description of Metal whose every field is the one asked, read back from it, and that a
@@ -180,10 +170,10 @@ mod tests {
     /// `a_case_holds_its_sampler_then_the_neutral_one` (§3.7; the two steps of a view): the case of
     /// a sampler holds its identifier; a case held, or past the table, is refused, nothing counted;
     /// two equal descriptions have a case and a life each. Retired, a sampler keeps its case until
-    /// the epoch; the first step writes the neutral identifier in it, and
-    /// the case is free only once the sampler is given back. A table whose every case is held
-    /// refuses one more (`gpu.table_full`). On each path. Faults seen failing: the neutral
-    /// identifier not written; the case not given back.
+    /// the epoch; the first step writes the neutral identifier in it, and the
+    /// case is free only once the sampler is given back. A table whose every case is held refuses
+    /// one more (`gpu.table_full`). On each path. Faults seen failing: the neutral identifier not
+    /// written; the case not given back.
     #[test]
     fn a_case_holds_its_sampler_then_the_neutral_one() {
         /// The cases of the two samplers.

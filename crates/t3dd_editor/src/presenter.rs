@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use objc2_quartz_core::CACurrentMediaTime;
 use raw_window_handle::HasWindowHandle;
-use t3dd_gpu::{GpuBindSettings, GpuWatchSettings};
+use t3dd_gpu::{GpuBindSettings, GpuWatchSettings, SAMPLER_SLOTS_LOWEST};
 use t3dd_metal_bridge::{
     AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, BufferDesc,
     BufferToTexture, BufferUsage, CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc,
@@ -189,8 +189,8 @@ const MAX_HEAPS: usize = 1;
 /// Fixed (structure): the cases of the table of resources: none used, a few reserved.
 const TABLE_CASES: usize = 16;
 
-/// Fixed (structure): the cases of the table of samplers: none used, as few as its setting takes.
-const SAMPLER_CASES: usize = 16;
+/// The cases of the table of samplers: none used, as few as `gpu.table.sampler_slots` takes.
+const SAMPLER_CASES: usize = SAMPLER_SLOTS_LOWEST as usize;
 
 /// The bytes of the neutral buffer of the table of resources: the default of
 /// `gpu.bind.neutral_buffer_bytes`, the one the engine makes.

@@ -361,8 +361,8 @@ fn mac_facts(_device: &ProtocolObject<dyn MTLDevice>) -> (bool, bool, bool) {
 
 /// What the opening of a device reserves: every size here is a setting of the engine, given by
 /// its caller (`gpu.queue.*`, `gpu.objects.*`, `gpu.epoch.snapshots`, `gpu.table.resource_slots`,
-/// `gpu.table.sampler_slots`, `gpu.bind.neutral_buffer_bytes`, `gpu.readback.max_rings`, the readback slots of `t3dd_gpu`),
-/// with the two durations of its destruction (`gpu.device.close_wait_ms`,
+/// `gpu.table.sampler_slots`, `gpu.bind.neutral_buffer_bytes`, `gpu.readback.max_rings`, the
+/// readback slots of `t3dd_gpu`), with the two durations of its destruction (`gpu.device.close_wait_ms`,
 /// `gpu.device.metal_close_step_us`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenOptions {
@@ -372,8 +372,8 @@ pub struct OpenOptions {
     pub queues: NonZeroUsize,
     /// The largest numbers of buffers, textures, pipelines, acceleration structures and heaps
     /// (`gpu.objects.max_buffers`, `.max_textures`, `.max_pipelines`, `.max_accels`,
-    /// `.max_heaps`): the table of the native objects holds their sum and the samplers. A view counts with its
-    /// resource.
+    /// `.max_heaps`): the table of the native objects holds their sum and the samplers. A view
+    /// counts with its resource.
     pub max_buffers: usize,
     /// See `max_buffers`.
     pub max_textures: usize,
@@ -1607,7 +1607,7 @@ pub(crate) mod tests {
     }
 
     /// Service points until the epochs closed every batch and the GPU reached them.
-    fn settle(opened: &mut OpenedDevice) {
+    pub(crate) fn settle(opened: &mut OpenedDevice) {
         for _ in 0..4 {
             opened.service.service(&opened.device).must();
         }

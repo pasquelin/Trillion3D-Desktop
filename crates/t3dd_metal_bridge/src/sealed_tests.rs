@@ -1617,8 +1617,6 @@ fn a_sampler_retired_serves_the_batch_that_reads_it() {
     /// The case of the view, and that of the sampler.
     const VIEW: u32 = 0;
     const SAMPLER: u32 = 3;
-    /// The service points played while the batch is held.
-    const WHILE_HELD: usize = 4;
     for mut stage in stages() {
         let api = stage.api;
         let linear = SamplerDesc {
@@ -1668,7 +1666,7 @@ fn a_sampler_retired_serves_the_batch_that_reads_it() {
         let held = |stage: &DrawStage| stage.device().bind_table().samplers.read(SAMPLER as usize);
         let identifier = held(&stage);
         stage.device().retire(sampler).must();
-        for _ in 0..WHILE_HELD {
+        for _ in 0..SETTLING_SERVICE_POINTS {
             let opened = &mut stage.stage.opened;
             opened.service.service(&opened.device).must();
             assert_eq!(
@@ -1694,7 +1692,7 @@ fn a_sampler_retired_serves_the_batch_that_reads_it() {
 
         let opened = &mut stage.stage.opened;
         let mut steps = Vec::new();
-        for _ in 0..WHILE_HELD {
+        for _ in 0..SETTLING_SERVICE_POINTS {
             opened.service.service(&opened.device).must();
             steps.push(opened.service.release(&opened.device, sampler));
             if steps.last() == Some(&Ok(())) {
