@@ -2800,6 +2800,44 @@ mod tests {
         assert!(!device.hold_image_region(u32::MAX));
     }
 
+    /// Two images in preparation, the ring that grows for the first while the card still reads it:
+    /// the image after them opens no region the card reads, the second keeps its slices until it
+    /// leaves, then each opens its region in the larger buffer once the card is done with it, the
+    /// buffer that left kept until then. Faults seen failing: a region opened whatever the card
+    /// reached; the growth after a refusal only.
+    #[test]
+    fn a_ring_grows_between_two_images_while_the_card_reads_the_first() {
+        let device = device(&DeviceOptions::default());
+        let ring = device.upload_ring();
+        device.serve_upload_ring(false);
+        let set = ring.region_bytes();
+        let takes = |region: u32, bytes: u64| {
+            device
+                .take_upload_chunk(region, bytes, &mut write_nothing)
+                .is_ok()
+        };
+        // Past the share of a region, within the region: nothing is refused.
+        assert!(device.hold_image_region(0) && takes(0, set - 256));
+        let first = submit_image(&device, 0);
+        assert!(device.hold_image_region(1) && takes(1, 16));
+        assert!(!device.hold_image_region(0), "the card still reads it");
+        serve_ring_steps(&device, false);
+        assert_eq!(ring.switched(), 0, "held by the second image");
+        assert!(takes(1, 16), "its region still open");
+        let second = submit_image(&device, 1);
+        serve_ring_steps(&device, false);
+        assert_eq!((ring.switched(), ring.region_bytes()), (1, set * 2));
+        reach(&device, first);
+        assert!(device.hold_image_region(0) && takes(0, set + 16));
+        serve_ring_steps(&device, false);
+        assert!(ring.leaves(), "the second image still reads the old buffer");
+        reach(&device, second);
+        assert!(device.hold_image_region(1) && takes(1, set + 16));
+        serve_ring_steps(&device, false);
+        assert!(!ring.leaves());
+        assert_eq!(ring.refused.load(Ordering::Relaxed), 0, "nothing refused");
+    }
+
     /// The image and the point of service that come together for the same sealed region: whoever
     /// comes first, the region opens once, and a slice the image took is never taken again. Fault seen
     /// failing: the opening left without its exchange, the point of service that puts the position of
