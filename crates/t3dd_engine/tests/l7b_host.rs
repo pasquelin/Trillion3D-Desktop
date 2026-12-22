@@ -2392,6 +2392,12 @@ const SOURCES_REST: std::time::Duration = std::time::Duration::from_millis(600);
 /// pause of a loaded machine loses one or two.
 const READINGS_DUE_PER_ONE_FALLEN: u64 = 2;
 
+/// The fewest readings of the pressure that fall in a rest of `SOURCES_REST`.
+fn readings_at_rest() -> u64 {
+    let rest_ms = u64::try_from(SOURCES_REST.as_millis()).unwrap_or(u64::MAX);
+    rest_ms / REST_POLL_MS / READINGS_DUE_PER_ONE_FALLEN
+}
+
 /// Fixed (test): the rests tried after each call of the test (g) before it fails, when a drain
 /// of the journal took the records of each one by one.
 const REST_ATTEMPTS: u32 = 5;
@@ -2429,6 +2435,14 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
             continue;
         }
         std::thread::sleep(SOURCES_REST);
+        // A machine that wakes its threads late plays fewer readings in that time: the rest goes on
+        // until they fell, its waits held to the same bound. Read off the scheduler, as a command
+        // would end the rest. A reading that never falls spends the patience, and fails the test.
+        let scheduler = scheduler_of(registry)?;
+        let _fell =
+            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, DRIVER_LOOK, &mut || {
+                scheduler.status().timers.fired.saturating_sub(fired) >= readings_at_rest()
+            });
         let (closed, _) = ran_counts(registry)?;
         let (_, fired_after) = timers(registry)?;
         return Ok((closed - opened, fired_after - fired));
@@ -2477,8 +2491,7 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
         Ok((rests, idle_after - idle_before))
     })
     .unwrap_or_else(|said| panic!("{said}"));
-    let rest_ms = u64::try_from(SOURCES_REST.as_millis()).unwrap_or(u64::MAX);
-    let fewest = rest_ms / REST_POLL_MS / READINGS_DUE_PER_ONE_FALLEN;
+    let fewest = readings_at_rest();
     for (name, (waits, fired)) in &rests {
         assert!(
             *fired >= fewest,
