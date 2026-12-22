@@ -221,10 +221,9 @@ impl RootTask {
             shared,
             &self.consumer_said,
             ("a consumer", crate::codes::CONSUMER_PANICKED),
-            || {
-                let _ = input.feed_consumers(instant);
-            },
-        )
+            || input.feed_consumers(instant),
+        )?;
+        Ok(())
     }
 }
 

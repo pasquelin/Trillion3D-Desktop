@@ -434,6 +434,25 @@ impl Bench {
         watched.last()
     }
 
+    /// Plays until a call that takes a new step: what it saw.
+    #[track_caller]
+    fn next_steps(&mut self, watched: &Watched) -> CallSeen {
+        let mut last = CallSeen::default();
+        let received = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            last = self.next_seen(watched);
+            !last.taken.is_empty()
+        });
+        assert!(received, "steps received: {last:?}");
+        last
+    }
+
+    /// The stage of `window`, once published.
+    fn stage_of(&self, window: WindowId) -> Option<OutputId> {
+        self.output_of(window)
+            .and_then(|(stage, _)| stage)
+            .map(|(stage, _)| stage)
+    }
+
     /// Plays until a call that took a new step is followed by one that took none: what the second
     /// saw. At `SLOW_STEPS_HZ`, the calls after it take none either.
     #[track_caller]
@@ -596,14 +615,7 @@ fn the_instant_goes_on_through_a_new_graph() {
         bench.next_call(&watched);
     }
     assert_eq!(lease.state(), ConsumerState::Added, "the consumer kept");
-    assert_eq!(
-        bench
-            .output_of(window)
-            .and_then(|(now, _)| now)
-            .map(|(now, _)| now),
-        Some(stage),
-        "the stage kept"
-    );
+    assert_eq!(bench.stage_of(window), Some(stage), "the stage kept");
     assert!(watched.calls() > settled + u64::from(SETTLING_IMAGES));
     let seen = watched.seen.locked();
     let replacing = usize::try_from(settled).unwrap_or(usize::MAX);
@@ -687,9 +699,9 @@ fn a_consumer_panic_fails_its_image_alone() {
 
 /// A form on trial whose consumer panics three times in a row stays: it drew nothing, it is neither
 /// rejected nor proved, and the first image that leaves proves it. The bound of the images lost is
-/// raised above three, which reach the default one (`a_consumer_that_always_panics_fails_its_output`
-/// holds it). Fault: `OutputOutcome::last` read before `consumer_fault` (the images charged to the
-/// form, no fault of a consumer counted).
+/// raised above three, which reach the default one
+/// (`a_consumer_that_always_panics_fails_its_output` holds it). Fault: `OutputOutcome::last` read
+/// before `consumer_fault` (the images charged to the form, no fault of a consumer counted).
 #[test]
 fn a_consumer_that_panics_never_rejects_a_form() {
     let setup = Setup {
@@ -725,14 +737,7 @@ fn a_consumer_that_panics_never_rejects_a_form() {
     assert_eq!(bench.graph_facts(window).forms_rejected, 0);
     let listed = bench.listed(window);
     assert_eq!((listed.restarts, listed.failure), (0, None));
-    assert_eq!(
-        bench
-            .output_of(window)
-            .and_then(|(now, _)| now)
-            .map(|(now, _)| now),
-        Some(stage),
-        "the stage kept"
-    );
+    assert_eq!(bench.stage_of(window), Some(stage), "the stage kept");
 }
 
 /// A consumer that panics at every image fails its output by its own code, which starts again
@@ -840,23 +845,13 @@ fn a_consumer_leaves_and_comes_back_without_the_window() {
     );
     assert_eq!(watched.calls(), calls, "no call after it left");
     let (_lease, again) = bench.inscribe(window, "scene");
-    let received = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-        !bench.next_seen(&again).taken.is_empty()
-    });
-    assert!(received, "steps received again");
+    let received = bench.next_steps(&again);
     assert_eq!(
-        again.last().taken.first().map(|(_, complete)| *complete),
+        received.taken.first().map(|(_, complete)| *complete),
         Some(true),
         "a complete publication first"
     );
-    assert_eq!(
-        bench
-            .output_of(window)
-            .and_then(|(now, _)| now)
-            .map(|(now, _)| now),
-        Some(stage),
-        "the stage kept"
-    );
+    assert_eq!(bench.stage_of(window), Some(stage), "the stage kept");
     assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
 }
 
@@ -884,11 +879,7 @@ fn a_window_resized_keeps_its_consumer() {
         "one call per image"
     );
     assert_eq!(lease.state(), ConsumerState::Added, "the consumer kept");
-    assert_eq!(
-        bench.stage_added(window).map(|(now, _)| now),
-        Some(stage),
-        "the stage kept"
-    );
+    assert_eq!(bench.stage_of(window), Some(stage), "the stage kept");
     let seen = watched.seen.locked();
     assert!(
         seen.windows(2)
@@ -904,10 +895,7 @@ fn a_window_resized_keeps_its_consumer() {
 fn a_hidden_window_feeds_no_consumer_then_the_whole_scene() {
     let (mut bench, window, _) = paced(&Setup::new(true), STEPS_HZ);
     let (_lease, watched) = bench.inscribe(window, "scene");
-    let received = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-        !bench.next_seen(&watched).taken.is_empty()
-    });
-    assert!(received, "steps received before");
+    bench.next_steps(&watched);
     let entry = bench.entry_of(window);
     entry.hide_for_tests(true);
     // The image under way as the window was hidden ends.
@@ -919,15 +907,11 @@ fn a_hidden_window_feeds_no_consumer_then_the_whole_scene() {
     }
     assert_eq!(watched.calls(), calls, "no call while hidden");
     entry.hide_for_tests(false);
-    let received = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-        !bench.next_seen(&watched).taken.is_empty()
-    });
-    assert!(received, "steps received again");
+    let received = bench.next_steps(&watched);
     assert_eq!(
-        watched.last().taken.first().map(|(_, complete)| *complete),
+        received.taken.first().map(|(_, complete)| *complete),
         Some(true),
-        "a complete publication first: {:?}",
-        watched.last()
+        "a complete publication first: {received:?}"
     );
 }
 
@@ -948,12 +932,9 @@ fn a_reload_of_present_drops_the_consumer_and_feeds_the_next_whole() {
     bench.switch_present(SwitchSense::On, ModuleState::On);
     assert!(bench.stage_added(window).is_some(), "{}", bench.status());
     let (_lease, again) = bench.inscribe(window, "scene");
-    let received = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-        !bench.next_seen(&again).taken.is_empty()
-    });
-    assert!(received, "steps received on the new stage");
+    let received = bench.next_steps(&again);
     assert_eq!(
-        again.last().taken.first().map(|(_, complete)| *complete),
+        received.taken.first().map(|(_, complete)| *complete),
         Some(true),
         "a complete publication first"
     );
