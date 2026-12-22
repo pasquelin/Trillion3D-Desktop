@@ -1,7 +1,7 @@
 # 357 — `editeur-boutons-systeme`
 
 - **Famille** : P3b
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-22)
 - **Ce que c'est** : pas 8a
 
 
@@ -28,4 +28,12 @@ La spec 403 a écrit le module `t3dd_system_ui` (macOS). L'éditeur ne l'emploie
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `editeur-boutons-du-systeme`, fusionné le 2026-12-22.
+
+- **Fait** : l'éditeur place ses trois boutons par le module `system_ui`. Il sert l'en-tête sur sa propre boucle par `SoleHeader`, jusqu'au pas 8 (spec 356). Son ancien code des boutons (1 969 lignes) est supprimé. Les trois jeux de réglages sont sur la page Général. Les anciens noms `editor.system_buttons.*` restent lus.
+- **Relecture complète** : deux tours, par un relecteur neuf. Elle a corrigé une bande en retard d'une image en plein écran. Aucun essai ne tient cette correction.
+- **Conformité** : aucun écart bloquant.
+- **Contrôle** : Linux et macOS verts sur `71afdb23d` ; ensuite, seuls des textes ont changé. Windows n'est pas essayé.
+- **Essais dans de vraies fenêtres** (macOS 27.2.1, M2 Max) : `window_buttons`, cachées puis montrées, 38 verts et aucun échec. `window_header` : deux passages verts sur trois ; l'échec est l'issue #208. Ces deux essais ne passent pas par la fenêtre de l'éditeur.
+- **Passe à la main dans l'éditeur** : faite par le mainteneur le 2026-12-22. Le double clic, le déplacement et le plein écran sont bons.
+- **Non essayé** : les choix `maximize`, `minimize` et `none` de `system_ui.header.double_click` dans l'éditeur ; un ancien nom lu d'un fichier déjà enregistré.
