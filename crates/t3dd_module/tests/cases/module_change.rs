@@ -214,13 +214,14 @@ impl Loop {
         Ok(self.host()?.board().state_of("switched"))
     }
 
-    /// The steps the track played.
+    /// The number of the next step of the track: past those played and those slept through.
     fn steps(&self) -> u64 {
-        self.conductor.track_steps(self.track).unwrap_or_default()
+        let played = self.conductor.track_steps(self.track).unwrap_or_default();
+        played + self.conductor.steps_slept(self.track).unwrap_or_default()
     }
 
-    /// One turn: the steps due, then a lot of service lent the host. The steps played before it
-    /// and after it.
+    /// One turn: the steps due, then a lot of service lent the host. The number of the next step
+    /// before it and after it.
     fn turn(&mut self) -> Outcome<(u64, u64)> {
         let before = self.steps();
         self.lots_home()?;
