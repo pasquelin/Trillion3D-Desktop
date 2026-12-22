@@ -360,7 +360,7 @@ impl Backend {
     }
 
     /// Makes the deadline of every launch in flight pass now, and wakes the thread of every end.
-    #[cfg(all(unix, any(test, all(feature = "test-support", debug_assertions))))]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) fn pass_deadlines(&self, shared: &Shared) {
         let mut table = shared.table.locked();
         let now = Instant::now();

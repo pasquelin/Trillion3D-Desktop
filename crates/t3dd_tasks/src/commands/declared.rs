@@ -466,9 +466,8 @@ mod set {
     /// Relaunch a system suspended after a panic, unless it is switched off.
     ///
     /// It runs again from the next step, every pass of it at once; a resume never switches a
-    /// system on. The system keeps
-    /// what it wrote before its panic; it is suspended again at its next panic. Emits
-    /// `task.system_resumed` once per graph. Under the scope `admin` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13).
+    /// system on. The system keeps what it wrote before its panic; it is suspended again at its
+    /// next panic. Emits `task.system_resumed` once per graph. Under the scope `admin` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13).
     #[command(
         name = "task.system.resume",
         effect = control,

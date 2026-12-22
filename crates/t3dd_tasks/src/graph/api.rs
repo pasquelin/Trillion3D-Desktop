@@ -408,8 +408,8 @@ impl Scheduler {
     /// Resumes the system of node `node`, suspended after a panic: it runs again from the next
     /// step, unless it is switched off, which a resume never undoes. Every pass of it suspended in
     /// this graph is resumed at once, never in a step already begun: no step runs one without the
-    /// others. The host is woken (`HostWake::SystemResumed`):
-    /// a graph no run of which is due may owe that step.
+    /// others. The host is woken (`HostWake::SystemResumed`): a graph no run of which is due may
+    /// owe that step.
     ///
     /// # Errors
     ///

@@ -125,8 +125,9 @@ pub fn executable_script(folder: &TemporaryDirectory, name: &str, body: &str) ->
 }
 
 /// Fixed (test): how long a program a test leaves running sleeps, in seconds: past every bound of
-/// the tests (`LEFT_RUNNING_END_WAIT`, and the bound of a run in `within`), so that still running it is one a stop missed or one that holds a stream, never
-/// one that ended of itself. Stopped by its guard when the test ends, however it ends.
+/// the tests (`LEFT_RUNNING_END_WAIT`, and the bound of a run in `within`), so that still running
+/// it is one a stop missed or one that holds a stream, never one that ended of itself. Stopped by
+/// its guard when the test ends, however it ends.
 #[cfg(unix)]
 pub const LEFT_RUNNING_SECONDS: u64 = 120;
 

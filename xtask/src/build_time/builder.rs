@@ -770,8 +770,9 @@ fn stop(
 }
 
 /// Waits for `build` to end; with a `limit`, its longest time and the clock that says when it is
-/// past, stops it once it is, each reading of the processes tried as `tries` says, in `rounds` rounds at most on Windows. Gives its status,
-/// whether it was stopped, and when it ended, read before the watch of the limit is joined.
+/// past, stops it once it is, each reading of the processes tried as `tries` says, in `rounds`
+/// rounds at most on Windows. Gives its status, whether it was stopped, and when it ended, read
+/// before the watch of the limit is joined.
 ///
 /// Under Unix, the end of the build is waited for without taking it back by the one wait of the
 /// repository (`t3dd_process_transport::TreeHeld::wait_unreaped`), which on macOS, where the system

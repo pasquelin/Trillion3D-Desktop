@@ -420,7 +420,7 @@ fn hung_compiler_tree_stopped_at_deadline() -> Outcome {
     });
     driven.job.pass_deadlines();
     let report = driven.end()??;
-    assert_eq!(report.failures.len(), usize::try_from(VALUES)?);
+    assert_eq!(report.failures.len(), hanging);
     assert_eq!(report.timed_out().count(), report.failures.len());
     for failure in &report.failures {
         assert_eq!(failure.error.code(), crate::codes::JOB_TIMED_OUT);
