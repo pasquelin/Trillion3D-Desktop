@@ -24,7 +24,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{name_key, within_limit};
 use t3dd_base::{FrameIndex, Nanos, TrackId};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES};
-use t3dd_ecs::{Component as _, EntityHandle, ReflectedValues, TypeRegistry, World};
+use t3dd_ecs::{Component as _, EntityHandle, ReflectedValues, TypeRegistry, World, system};
 use t3dd_frame::conductor::{ConsumerLease, ConsumerState, FrameSettings, OutputRedraw};
 use t3dd_frame::publish::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, DISPLAY_SET_TYPES,
@@ -134,6 +134,10 @@ struct Play {
     lent: Arc<AtomicU32>,
 }
 
+/// Keeps the track awake: a world changed from outside its steps would not wake it.
+#[system(module = "render", always)]
+fn keep_awake() {}
+
 /// The place of the entity of rank `rank`.
 fn placed(rank: u32) -> Placement {
     Placement {
@@ -197,7 +201,10 @@ fn play(drawn: u32) -> (Play, Vec<EntityHandle>) {
         &mut rig,
         "render.track",
         StepTemplate::ordinary().with_channels(board.clone()),
-        &[StepSystem::core(&EXTRACT_RENDERED_MESHES)],
+        &[
+            StepSystem::core(&EXTRACT_RENDERED_MESHES),
+            StepSystem::core(&KEEP_AWAKE),
+        ],
         false,
         service,
         world,

@@ -55,6 +55,10 @@ impl ChannelValue for AddedPlacements {
 /// Fixed (format): the generation no entity has.
 const NOBODY: u32 = 0;
 
+/// Fixed (structure): the generation of an index the room took in after rows were published: whether
+/// its entity was is not known, so its removal is said; the intake leaves one it never held.
+const UNKNOWN: u32 = u32::MAX;
+
 /// Which entities the extraction already published: the generation of the entity of each index.
 /// It tells a row new to the render, which goes with its placement, from a row that changed.
 /// An index past its room counts as new: the intake takes an instance added twice as changed, so
@@ -93,7 +97,8 @@ impl PublishedRows {
             // More than asked, in proportion: a world that grows is not moved at each step.
             self.generations.reserve(wanted - self.generations.len());
             let room = self.generations.capacity();
-            self.generations.resize_with(room, AtomicU32::default);
+            self.generations
+                .resize_with(room, || AtomicU32::new(UNKNOWN));
         }
     }
 
@@ -131,8 +136,10 @@ impl PublishedRows {
         let entity = record.entity().raw();
         let generation = entity.generation().get();
         self.generations.get(at(entity.index())).is_none_or(|held| {
-            held.compare_exchange(generation, NOBODY, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
+            [generation, UNKNOWN].into_iter().any(|known| {
+                held.compare_exchange(known, NOBODY, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            })
         })
     }
 }

@@ -21,7 +21,7 @@ use t3dd_collections::{NameId, intern};
 use t3dd_ecs::EntityHandle;
 use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_geometry::build_shape;
-use t3dd_gpu::conformance::{open_reference_with, service_point, unrun_pipeline};
+use t3dd_gpu::conformance::{open_reference_with, service_point, unrun_kernel, unrun_pipeline};
 use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{DeviceOptions, EXTENT_AXES, GpuDevice, GpuError, PipelineId, TextureFormat};
 use t3dd_math::{Quat, Vec3, WorldPosition};
@@ -47,7 +47,7 @@ use super::scene::{Accounts, SceneMaking, WorldScene, array_names};
 use crate::component::RenderedMesh;
 use crate::pipelines::Pipelines;
 use crate::scene::delta::DeltaKind;
-use crate::scene::intake::{ImagesMade, IntakeSetup, SceneChannels, SceneIntake, SceneStep};
+use crate::scene::intake::{ImagesMade, IntakeSetup, SceneChannels, SceneIntake, SceneStep, ran};
 use crate::scene::model::SceneCounts;
 use crate::scene::passes::ScenePipelines;
 use crate::scene::table::Place;
@@ -318,14 +318,18 @@ fn graph_settings() -> GraphSettings {
     }
 }
 
-/// Pipelines of the reference, which run nothing: one stands for all.
+/// Pipelines of the reference, which run nothing: one stands for the computations, one for the draws.
 pub(super) fn unrun(device: &GpuDevice) -> Pipelines {
-    let pipeline: PipelineId = unrun_pipeline(
+    let push = t3dd_base::saturated_u32(size_of::<ShadePush>());
+    let counted = account("render.tests");
+    let pipeline: PipelineId =
+        unrun_kernel(device, push, named("render.tests.unrun_kernel"), counted);
+    let draws = unrun_pipeline(
         device,
         TextureFormat::R32Uint,
-        t3dd_base::saturated_u32(size_of::<ShadePush>()),
+        push,
         named("render.tests.unrun"),
-        account("render.tests"),
+        counted,
     );
     Pipelines {
         scene: ScenePipelines {
@@ -338,7 +342,7 @@ pub(super) fn unrun(device: &GpuDevice) -> Pipelines {
             write_meshlet_dispatch: pipeline,
             cull_meshlets: pipeline,
             write_draw: pipeline,
-            raster_instances: pipeline,
+            raster_instances: draws,
             shade_plain: pipeline,
         },
     }
@@ -776,7 +780,7 @@ impl Rig {
             other => panic!("an image that ends: {other:?}"),
         }
         let end = output.drawn.place.outcome.last();
-        if end.lost.is_none() {
+        if ran(end) {
             let id = output.drawn.place.graph;
             self.graphs
                 .form_proved(id, form)
@@ -804,7 +808,7 @@ impl Rig {
             }
             let drawn = (0..self.outputs.len())
                 .map(|rank| self.image(rank, &[]))
-                .all(|end| end.is_some_and(|end| end.lost.is_none()));
+                .all(|end| end.is_some_and(ran));
             if drawn && self.is_whole() && !self.republish {
                 quiet += 1;
             } else {
@@ -923,7 +927,7 @@ impl Rig {
             self.serve();
             if !asked {
                 let end = self.image(rank, &[]);
-                asked = end.is_some_and(|end| end.lost.is_none()) && self.probe.is_under_way();
+                asked = end.is_some_and(ran) && self.probe.is_under_way();
             }
             taken = self.probe.take(&self.device);
             taken.is_some()

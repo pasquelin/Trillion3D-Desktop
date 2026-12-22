@@ -22,7 +22,7 @@ use t3dd_frame::track::FrameError;
 use t3dd_geometry::BuiltMesh;
 use t3dd_gpu::GpuDevice;
 use t3dd_module::ServiceRequester;
-use t3dd_render_graph::{OutputExtent, OutputOutcome};
+use t3dd_render_graph::{ImageEnd, ImageLoss, OutputExtent, OutputOutcome};
 
 use crate::scene::at;
 use crate::scene::card::CardScene;
@@ -110,6 +110,12 @@ pub struct SceneServed {
     pub again: bool,
 }
 
+/// Whether the card ran what the passes of an image recorded. A command it does not encode is
+/// refused again at each image: everything else ran, and sending it again would change nothing.
+pub(crate) fn ran(end: ImageEnd) -> bool {
+    end.lost.is_none_or(|lost| lost == ImageLoss::PathBlocked)
+}
+
 impl DeviceScene {
     /// A scene the card holds nothing of yet.
     pub fn new(setup: SceneSetup, card: CardScene, upload_unit: u32) -> Self {
@@ -149,10 +155,7 @@ impl DeviceScene {
             return;
         }
         let over = link.applied(lot.serial);
-        let left = self
-            .maker
-            .as_ref()
-            .is_some_and(|maker| maker.last().lost.is_none());
+        let left = self.maker.as_ref().is_some_and(|maker| ran(maker.last()));
         let arrived = over.is_some() && left;
         if !arrived && !in_head {
             return;

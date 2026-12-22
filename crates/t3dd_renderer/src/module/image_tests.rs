@@ -16,6 +16,7 @@ use super::output::BoundView;
 use super::rig::{Object, Rig, Rules, Step};
 use crate::component::RenderedMesh;
 use crate::error::RenderError;
+use crate::scene::intake::ran;
 use crate::scene::model::SceneCounts;
 use crate::scene::table::Place;
 use crate::settings::RenderSceneSettings;
@@ -90,10 +91,10 @@ fn a_step_is_copied_once_whatever_the_views() {
         let steps = [step];
         rig.head(0, &steps);
         let first = carried(&rig);
-        assert!(rig.passes(0).is_some_and(|end| end.lost.is_none()));
+        assert!(rig.passes(0).is_some_and(ran));
         rig.head_from(1, number, &steps);
         let second = carried(&rig);
-        assert!(rig.passes(1).is_some_and(|end| end.lost.is_none()));
+        assert!(rig.passes(1).is_some_and(ran));
         assert_eq!((first, second), (MOVED, 0));
         assert_eq!(size_of::<TransformRecord>(), 64);
         for rank in 0..2 {
@@ -163,7 +164,7 @@ fn a_step_of_a_lost_image_is_carried_by_the_next_one() {
         assert_eq!(carried(&rig), 1);
         rig.head(0, &[]);
         assert_eq!(carried(&rig), 1, "kept for the image that leaves");
-        assert!(rig.passes(0).is_some_and(|end| end.lost.is_none()));
+        assert!(rig.passes(0).is_some_and(ran));
         rig.head(0, &[]);
         assert_eq!(carried(&rig), 0, "the card has it");
         rig.serve();
@@ -185,7 +186,7 @@ fn extent_change_under_capacity_recompiles_nothing() {
         for extent in [[32, 48], [64, 16], [64, 48]] {
             rig.resize(0, extent);
             rig.serve();
-            assert!(rig.image(0, &[]).is_some_and(|end| end.lost.is_none()));
+            assert!(rig.image(0, &[]).is_some_and(ran));
         }
         assert_eq!((rig.compiled(0), rig.given), (compiled, given));
     });
@@ -383,7 +384,7 @@ fn view_image_change_requests_a_redraw_without_dirtying_the_ui() {
             panic!("the view has an image");
         };
         for _ in 0..3 {
-            assert!(rig.image(0, &[]).is_some_and(|end| end.lost.is_none()));
+            assert!(rig.image(0, &[]).is_some_and(ran));
             rig.serve();
             assert!(!bound.serve(&rig.device, &rig.board));
         }
