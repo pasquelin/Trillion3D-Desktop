@@ -807,7 +807,8 @@ fn image_allocates_nothing_once_warm() {
                 let (left, made) = rig.image_by_hand(0, core::slice::from_ref(&step));
                 if turn >= WARM {
                     assert!(left, "the image is recorded whole");
-                    assert_eq!(carried(&rig), MOVED + ADDED);
+                    // A record of each that moves, of each that left and of each that entered.
+                    assert_eq!(carried(&rig), MOVED + 2 * ADDED);
                     assert_eq!(made, 0, "unified {unified}, turn {turn}");
                 }
                 // The card plays an image that carries the same records.
