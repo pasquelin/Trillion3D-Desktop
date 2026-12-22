@@ -74,7 +74,9 @@ d'un réglage, dit à la compilation de la vue.
 
 - **Borne** : `B = 2^(32 − b)`, où `b` est le nombre de bits du numéro de triangle (7 jusqu'à 128
   triangles par paquet, donc `B = 2²⁵` au défaut de 124 ; 6 jusqu'à 64, donc `B = 2²⁶`). C'est un
-  invariant de structure, dit à la compilation de la vue.
+  invariant de structure, dit à la compilation de la vue. **Ce qui reste** : `rendu-L1` fixe `b` à 7, dans le
+  code et dans les shaders. `B` vaut donc `2²⁵` à tout réglage. `rendu-chemins`, qui mesure les tailles de paquet,
+  déduira `b` de `render.meshlet.max_triangles`.
 - **Capacité** (`render.cull.visible_capacity`, de 2¹⁰ à `B`) : **avant `rendu-niveaux`**, le nombre
   de paquets de toutes les instances de la scène, borné par `B` ; **à partir de `rendu-niveaux`**, un
   paquet pour 8 pixels de la plus grande vue, borné par `B`, plus la réserve grossière (§3.10). Dans

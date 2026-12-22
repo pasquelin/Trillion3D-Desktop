@@ -45,8 +45,8 @@ d'occlusion matérielle, pas de second chemin pour la géométrie faite à chaqu
 
 ### 3.2 Module au choix ou socle (DEC-101)
 
-`render` est un **module au choix**, dans la crate `t3dd_renderer` (couche 3). Il requiert `gpu`,
-`render_graph`, `shader` et `frame` (`requires = ["gpu", "render_graph", "shader", "frame"]`).
+`render` est un **module au choix**, dans la crate `t3dd_renderer` (couche 3). Il requiert `present`,
+`render_graph`, `screen_pass` et `shader`, comme son manifeste l'écrit. `gpu` et `frame` viennent avec eux.
 
 - **Pris par défaut** dans un nouveau projet des hôtes « jeu » et « éditeur » ; jamais par l'hôte
   « serveur » (aucune carte), ni par un outil sans sortie.
@@ -54,10 +54,11 @@ d'occlusion matérielle, pas de second chemin pour la géométrie faite à chaqu
   et ses nœuds n'existent pas ; une scène qui nomme `render.rendered_mesh` le garde dans son réceptacle,
   au sens de `scene.md` (composant d'un module absent : gardé, listé, jamais perdu), et rien ne se
   dessine ; l'éditeur dit « module de rendu non choisi » dans la vue 3D.
-- **Pris mais sans vue** (aucune sortie ne montre de vue 3D) : son extraction publie les changements
-  (la scène de la carte reste à jour pour la vue suivante) ; aucune passe n'est déclarée ; aucune
-  image n'est demandée ; coût par image : un nœud qui lit un mot de résumé et rend la main. Essai
-  `render_without_views_costs_one_word_per_image`.
+- **Pris mais sans vue** (aucune sortie ne montre de vue 3D) : la scène ne prend ni temps ni mémoire sur
+  la carte (« Tout libérer », choix du mainteneur du 2026-12-22). Aucun consommateur, aucune passe, aucun
+  tableau, aucun maillage n'est gardé ; aucune image n'est demandée. Coût par image : un nœud qui lit un
+  mot de résumé et rend la main. Rouvrir une vue demande un envoi complet, donc une courte attente
+  (précision 16). Essai `render_without_views_costs_one_word_per_image`.
 - **Éteint en marche** (`module.disable render`) : ses vues ferment leurs contributions, la scène de
   la carte est rendue par `gpu.md` après les images en vol ; ses composants restent dans le monde.
 
@@ -737,14 +738,17 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
     d'image que le graphe promet (§3.16 de sa spec), et `rewrite_before_submit` n'existe pas. Chaque passe
     écrit donc son bloc par `recorder().upload` et le lit par son adresse. Raccord : le jour où ces blocs
     s'écrivent, `view_setup` et `shade_plain` changent chacune d'une ligne.
-15. **Le point de service ouvre les régions de l'anneau d'envoi** (`open_upload_regions`), dès qu'une sortie a
-    ses passes. Le graphe les ouvre seulement pour les formes qui ont des blocs d'image.
+15. **Les régions de l'anneau d'envoi s'ouvrent à deux endroits.** Le point de service les ouvre d'avance
+    (`open_upload_regions`), dès qu'une sortie a ses passes. L'image qui s'enregistre ouvre la sienne quand ce
+    point est passé trop tôt (graphe de rendu, R1.12 et R1.31). Si la carte lit encore cette région, l'image se
+    perd et l'image d'avant reste à l'écran.
 16. **Sans vue, un monde ne garde rien** : ni consommateur, ni passe, ni tableau, ni maillage. Une vue qui
     revient refait la scène depuis une publication complète.
 17. **Les liaisons des shaders** viennent de `t3dd_binding.slang` (spec des shaders, §3.7). `words.slang` ajoute
     seulement la lecture par mots.
 18. **Une croissance refusée se redemande de plus en plus tard.** L'attente double à chaque refus, avec un
-    plafond. Elle se compte en temps : une scène immobile redemande aussi. La scène prend entre-temps la place
+    plafond (`render.scene.retry_least_ms`, `render.scene.retry_most_ms`). Elle se compte en temps : une scène
+    immobile redemande aussi. La scène prend entre-temps la place
     que la carte tient déjà, et la place des placements suit celle de la scène.
 19. **Un lot d'image plus grand se prépare au point de service**, jamais pendant l'image. Une image dont le
     lot dépasse le tampon déclaré garde l'image d'avant ; sa contribution se redonne.
@@ -765,3 +769,7 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
     Tant que la scène ne sait pas que la carte a eu les tableaux entiers, cette image se perd
     (`render.scene_not_arrived`) et l'image d'avant reste. Cette perte ne compte pas contre le graphe : plusieurs
     de suite ne le font pas abandonner.
+24. **Une forme plus ancienne que la scène n'est pas en faute quand sa suite est donnée.** Deux croissances de
+    suite et une compilation longue lui font perdre plus d'images que `render_graph.trial.lost_images`.
+    `render.scene_replaced` ne l'accuse donc plus dès que la contribution suivante est déposée. Sans suite
+    déposée, elle l'accuse encore.

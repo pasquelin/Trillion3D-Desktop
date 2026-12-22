@@ -60,16 +60,22 @@ nothing is compiled again. A view may be smaller than its output, never larger
 | `render.view.open` | opens a view of the camera entity `camera`, on `output` or on the first output |
 | `render.view.set` | changes its camera, its projection, its size, its layers or its rules |
 | `render.view.close` | closes it |
-| `render.view.get`, `render.view.list` | what a view is, its sections and their hooks, its last image |
+| `render.view.get`, `render.view.list` | what a view is, its sections and their hooks, what it draws in (`resources`), its last image |
 
 The answer gives `image_texture`, which `gpu.texture.export` writes to a file, and `image_index`, where
-a shader reads it. A world other than the main one is refused for now (`render.capability_missing`).
+a shader reads it. The texture may be larger than the view: `drawn_px` is the part that shows it, the
+`region` to export. A world other than the main one is refused for now (`render.capability_missing`).
 
 Another module adds its passes to a section of every view with a `SectionHook`. A hook that fails is
 left out and said (`render.view_section_failed`): the view is still drawn. A hook in the section
 `lighting` takes the place of the plain light.
 
-The program `examples/p3-premiere-scene` opens a window with a first scene.
+The program `examples/p3-premiere-scene` opens a window with a first scene. Started with
+`--set module.window.initial_state=off`, it draws the same scene without a window, for a capture.
+
+An output without a window belongs to the module that opened it. It says so with
+`RenderViews::set_offscreen`, once the output is open, then again once its stage is added. Its views are
+drawn as any other; no final pass is declared for it.
 
 ## The plain light
 
@@ -80,23 +86,27 @@ shows the sky, or the ground, of its direction.
 ## Reading what the card holds
 
 `render.scene.get` gives, for each graphics card, the scene it holds: instances, instances waiting
-for a slot, meshes and meshlets, the version of the scene, the last step in which something moved,
-and the memory on the card and on the processor.
+for a slot, meshes, meshlets and triangles, the visible meshlets a view has room for, the bytes the last
+image sent (`sent_bytes`), the version of the scene, the last step in which something moved, and the
+memory on the card and on the processor.
 
 `render.cull.read` gives, for each view, what the card kept and left out of the last image it is
 done with: instances and meshlets tested, kept, left out by their distance or by the field of view,
 triangles drawn. `overflow` is not zero when the list of the visible meshlets was too small: some
-were not drawn.
+were not drawn. With `images`, it gives the last images of each view, the newest first, as many as
+`render.stats.history_ms` keeps.
 
 ```
 render.scene.get {"device": 0}
 render.cull.read {}
+render.cull.read {"view": "0v1", "images": 8}
 ```
 
 A view that never drew gives the error `render.unknown_view`.
 
 `render.status` says the state of each pipeline, what each output draws or why it does not, and the
-passes recorded at every image. `render.mesh.list` gives the meshes by pages, each with its state and,
+passes recorded at every image. Each path says how it was decided (`policy`): `unmeasured` for now.
+`render.mesh.list` gives the meshes by pages, each with its state and,
 for one that failed, the cause.
 
 ## Settings
@@ -107,6 +117,10 @@ for one that failed, the cause.
 | `render.scene.headroom_permille` | 250 | the free slots kept over the instances alive, in thousandths |
 | `render.scene.upload_unit_slots` | 4096 | the records one unit of the upload copies at most |
 | `render.scene.waiting_capacity` | 4096 | the instances that may wait for a slot |
+| `render.scene.retry_least_ms` | 100 | the first wait before what the memory of the card or the upload ring refused is asked again; each one lasts twice the one before |
+| `render.scene.retry_most_ms` | 4000 | the longest of these waits |
+| `render.cull.visible_capacity` | empty | the visible meshlets a view has room for; empty, those of every instance of the scene |
+| `render.stats.history_ms` | 2000 | how long the counts of the images of a view are kept |
 | `render.meshlet.max_triangles` | 124 | the most triangles of a meshlet |
 | `render.meshlet.max_vertices` | 64 | the most vertices of a meshlet |
 | `render.meshlet.cone_weight` | 0.5 | how much a meshlet prefers triangles that face the same way |
