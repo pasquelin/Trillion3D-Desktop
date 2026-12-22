@@ -215,11 +215,18 @@ impl FinalPass {
 }
 
 /// The stamp of what a recording depends on besides the graph: the flags, the space and the drawn
-/// part of the source, each in its bits. Never `Stamp::ALWAYS`: its highest bits stay zero.
-pub(crate) fn stamp_of(flags: u32, space: u8, [width, height]: [u32; EXTENT_AXES]) -> Stamp {
+/// part of the source, each in its bits, then the case of the sampler, mixed in: its commands name
+/// it. A mix equal to `Stamp::ALWAYS`, one in 2^64, only records again.
+pub(crate) fn stamp_of(
+    flags: u32,
+    space: u8,
+    [width, height]: [u32; EXTENT_AXES],
+    sampler: SamplerIndex,
+) -> Stamp {
     let side = |side: u32| u64::from(side) & SIDE_MASK;
     let sizes = (side(height) << SIDE_BITS) | side(width);
-    Stamp((((sizes << SPACE_BITS) | u64::from(space)) << FLAG_BITS) | u64::from(flags))
+    let read = (((sizes << SPACE_BITS) | u64::from(space)) << FLAG_BITS) | u64::from(flags);
+    Stamp(t3dd_base::mix::mix_into(read, u64::from(sampler.0)))
 }
 
 /// The block of pushed data of an image: `flags` of the settings, the source drawn over
@@ -255,7 +262,12 @@ pub(crate) fn push_of(
 
 impl PassRecord for FinalPass {
     fn stamp(&self, image: &ImageFacts) -> Stamp {
-        stamp_of(self.flags(), self.space.rank, self.source_size(image))
+        stamp_of(
+            self.flags(),
+            self.space.rank,
+            self.source_size(image),
+            self.sampler,
+        )
     }
 
     /// Due when the output is there, in the format the pipeline writes. In another one, counted, the

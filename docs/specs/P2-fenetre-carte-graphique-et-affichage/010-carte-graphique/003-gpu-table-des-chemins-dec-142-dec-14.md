@@ -230,6 +230,10 @@ deux temps.
    - *Le compte* est celui des dépendants, dans le mot d'état de la case. Rendre le dernier emploi
      et marquer le retrait sont un seul échange : aucun emploi ne se prend sur un échantillonneur
      qui part. `destroy` ne prend aucun verrou.
+   - *La fin des images* est prouvée par la réalisation, comme pour une vue. Elle compte les listes
+     que la carte a reçues : une panique après l'envoi (§3.10) ne rend donc pas la case trop tôt.
+     L'empreinte d'une passe suit la case de l'échantillonneur que ses commandes nomment (spec 012,
+     §3.13) : une bande gardée ne lit jamais une case passée à une autre description.
    - *La création* se fait hors de l'image, une à la fois, sous un verrou à elle. Elle parcourt les
      échantillonneurs tenus. Une demande égale n'alloue rien. Il y a 216 descriptions différentes :
      le parcours reste court, et une table de recherche n'apporterait rien.

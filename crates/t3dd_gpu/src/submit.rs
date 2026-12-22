@@ -3080,6 +3080,49 @@ pub(crate) mod tests {
         }
     }
 
+    /// The case of a sampler whose last use leaves after an image lost by a panic, the card holding
+    /// its list at a value no one read, is given back only once the card is past that list. Fault
+    /// to be seen: the case given back at the service point, without the proof of the realization.
+    #[test]
+    fn a_sampler_outlives_an_image_the_panic_of_its_submission_lost() {
+        use crate::binding::SamplerDesc;
+        use crate::image_gate::CardStep;
+        use crate::memory::kinds::DeviceObject;
+
+        let (device, mut images) = opened();
+        let main = main_of(&device);
+        let buffers = (buffer(&device, 1), buffer(&device, 2));
+        let asked = || {
+            device
+                .create_sampler(&SamplerDesc::default())
+                .unwrap_or_else(|error| panic!("a sampler: {error}"))
+        };
+        let sampler = asked();
+        assert_eq!(asked(), sampler);
+        assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
+        assert_eq!(device.claim_image_cases(1), Ok(()));
+        lend_ranked(&device, 2, buffers.0, buffers.1);
+        reference(&device).hold_queue(main, true);
+        device.panic_for_tests(CardStep::Submitted, 1);
+        images.run();
+        assert_eq!(device.panics_left_for_tests(CardStep::Submitted), 0);
+        assert!(device.take_back_image_tapes().is_some());
+        for _ in 0..2 {
+            assert_eq!(device.destroy(DeviceObject::Sampler(sampler)), Ok(()));
+        }
+        let held = || device.objects.samplers.held_count();
+        for _ in 0..3 {
+            let _ = device.serve_objects();
+            assert_eq!(held(), 1, "the card may still read the case");
+        }
+        reference(&device).hold_queue(main, false);
+        for _ in 0..3 {
+            reference(&device).simulate_progress(main, device.last_submitted(main));
+            let _ = device.serve_objects();
+        }
+        assert_eq!(held(), 0);
+    }
+
     /// A region put in doubt by a deposit while its image still sends its other lists is proved only
     /// after the last of them. Fault seen failing: the proof submitted between two lists, the region
     /// open again while the card reads it for the second.

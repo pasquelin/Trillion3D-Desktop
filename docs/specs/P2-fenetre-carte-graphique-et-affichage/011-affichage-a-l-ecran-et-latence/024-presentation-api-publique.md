@@ -585,7 +585,7 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
   | rien n'a changé | la passe est sautée, l'image de sortie est présentée de nouveau |
   | casque, rendu hors écran | une sortie comme une autre |
 
-- (PF.11) **Zéro allocation, verrou, attente par image.** La passe lit trois mots atomiques (la courbe, l'étendue de la source, la cellule), écrit 80 octets et enregistre un triangle. Son empreinte mêle la courbe, l'espace et l'étendue ; la version de la cellule et de la source fait le reste. `plan`, la demande des pipelines et les suiveurs vivent aux points de service
+- (PF.11) **Zéro allocation, verrou, attente par image.** La passe lit trois mots atomiques (la courbe, l'étendue de la source, la cellule), écrit 80 octets et enregistre un triangle. Son empreinte mêle la courbe, l'espace, l'étendue et la case de l'échantillonneur (ses commandes la nomment) ; la version de la cellule et de la source fait le reste. `plan`, la demande des pipelines et les suiveurs vivent aux points de service
 
 - (PF.12) **Réglage.** `present.final.tone_curve` : choix `neutral`, `none` ; défaut `neutral` ; origine `standard:` Khronos PBR Neutral ; portée globale ; sources projet, utilisateur, session ; `writer = author` ; effet à l'image suivante, qu'il redemande. `none` sert au diagnostic. Second réglage, `present.final.dither` : oui ou non, défaut oui, mêmes sources et même effet ; origine `reasoning:` un dégradé sans bandes à 8 bits. Il est lu dans les données poussées, avec la courbe. Un module absent n'a aucun choix listé : L18 (`ombres-ciel-et-image`) ajoutera `peak_adaptive` par une ligne. L'éditeur le montre dans la fenêtre des réglages, par le module
 

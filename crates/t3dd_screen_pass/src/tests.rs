@@ -11,7 +11,8 @@ use t3dd_gpu::conformance::{open_reference_with, unrun_pipeline};
 use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{
     BindIndex, DeviceOptions, EXTENT_AXES, GpuDevice, PipelineId, PipelineState, SamplerId,
-    TargetShape, TextureDesc, TextureFormat, TextureId, TextureUsage, ViewDesc, ViewResource,
+    SamplerIndex, TargetShape, TextureDesc, TextureFormat, TextureId, TextureUsage, ViewDesc,
+    ViewResource,
 };
 use t3dd_platform::WindowId;
 use t3dd_present::test_support::set_final;
@@ -28,7 +29,9 @@ use t3dd_tasks::{Scheduler, SchedulerConfig};
 use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 use crate::error::ScreenPassError;
-use crate::pass::{FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of};
+use crate::pass::{
+    FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of, stamp_of,
+};
 use crate::pipelines::{Supply, Unavailable, reason_of, recipe_for};
 use crate::reference::{neutral_curve, written};
 use crate::shaders::generated::FinalPassPush;
@@ -536,6 +539,24 @@ fn a_source_smaller_than_the_window_fills_it() {
     assert_eq!([shown.play(), shown.play()], [RECORDED, UNCHANGED]);
     drawn.write([4, 4]);
     assert_eq!([shown.play(), shown.play()], [RECORDED, UNCHANGED]);
+}
+
+/// The stamp follows everything the commands name besides the graph, the case of the sampler
+/// included: a kept tape never reads a case given to another description. Fault to be seen: the case
+/// left out of the stamp.
+#[test]
+fn the_stamp_follows_the_case_of_the_sampler() {
+    let read = |flags, space, size, case| stamp_of(flags, space, size, SamplerIndex(case));
+    let kept = read(FLAG_DITHER, 1, SIZE, 0);
+    assert_eq!(read(FLAG_DITHER, 1, SIZE, 0), kept);
+    for changed in [
+        read(FLAG_DITHER, 1, SIZE, 1),
+        read(FLAG_DITHER, 1, [SIZE[0], SIZE[1] + 1], 0),
+        read(FLAG_DITHER, 2, SIZE, 0),
+        read(FLAG_DITHER | FLAG_NEUTRAL_CURVE, 1, SIZE, 0),
+    ] {
+        assert_ne!(changed, kept);
+    }
 }
 
 /// Nothing new: the pass is skipped, image after image; the source drawn again, it records. Fault to be
