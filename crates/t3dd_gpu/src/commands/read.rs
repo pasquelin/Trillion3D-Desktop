@@ -644,8 +644,7 @@ fn png_holds(format: TextureFormat) -> Result<(), GpuError> {
     }
 }
 
-/// The PNG file of the level `mip` of the layer `layer` of `texture` on `device`, read back
-/// tight, waiting at most until `until`; its width and height; the texels bounded between 0 and 1,
+/// The PNG file of `part` of `texture` on `device`, read back tight, waiting at most until `until`; its width and height; the texels bounded between 0 and 1,
 /// which the file does not hold as they were (`rgba_of`).
 ///
 /// # Errors
@@ -656,13 +655,13 @@ fn png_holds(format: TextureFormat) -> Result<(), GpuError> {
 pub(crate) fn texture_png(
     device: &GpuDevice,
     texture: TextureId,
-    (mip, layer): (u32, u32),
+    part: ReadPart,
     until: Instant,
 ) -> Result<(Vec<u8>, [u32; EXTENT_AXES], u64), CommandError> {
     let what = read_of(
         device,
         DeviceObject::Texture(texture),
-        ReadPart::Whole { mip, layer },
+        part,
         device.watch.read_max_bytes(),
     )
     .map_err(|error| gpu_refusal(&error))?;
@@ -776,8 +775,7 @@ pub(crate) struct PngExported {
     pub(crate) clamped: u64,
 }
 
-/// Writes the level `mip` of the layer `layer` of `texture` on `device` into a PNG file at
-/// `path`, by `ctx`, waiting at most `gpu.wait.max_ms`: the device let go before the file is
+/// Writes `part` of `texture` on `device` into a PNG file at `path`, by `ctx`, waiting at most `gpu.wait.max_ms`: the device let go before the file is
 /// written, which never holds it.
 ///
 /// # Errors
@@ -786,12 +784,12 @@ pub(crate) struct PngExported {
 pub(crate) fn export_png(
     device: Arc<GpuDevice>,
     texture: TextureId,
-    (mip, layer): (u32, u32),
+    part: ReadPart,
     path: &StoragePath,
     ctx: &mut JobCtx<'_>,
 ) -> Result<PngExported, CommandError> {
     let (file, [width, height], clamped) =
-        texture_png(&device, texture, (mip, layer), deadline_of(&device))?;
+        texture_png(&device, texture, part, deadline_of(&device))?;
     drop(device);
     let written = ctx.replace_files(&[FileWrite { path, bytes: &file }])?;
     let (bytes, hash) = written.files.first().map_or((0, String::new()), |file| {
@@ -1041,6 +1039,21 @@ mod set {
         Png,
     }
 
+    /// The texels of a level `gpu.texture.export` writes.
+    #[t3dd_command::command_args]
+    #[reflect(name = "gpu.export_region", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ExportRegion {
+        /// The left of the corner, in texels.
+        pub(crate) x: u32,
+        /// The top of the corner, in texels.
+        pub(crate) y: u32,
+        /// The width, in texels.
+        pub(crate) width: u32,
+        /// The height, in texels.
+        pub(crate) height: u32,
+    }
+
     /// The arguments of `gpu.texture.export`.
     #[t3dd_command::command_args]
     #[reflect(name = "gpu.texture_export_args", default)]
@@ -1058,6 +1071,9 @@ mod set {
         pub(crate) mip: u32,
         /// The layer written.
         pub(crate) layer: u32,
+        /// The texels written; the whole level when absent. The image of a view covers a corner of
+        /// its texture, which keeps a margin (`render_graph.extent.headroom_permille`).
+        pub(crate) region: Option<ExportRegion>,
     }
 
     /// What `gpu.texture.export` answers.
@@ -1080,7 +1096,8 @@ mod set {
         pub(crate) clamped: u64,
     }
 
-    /// Write a level of a texture into a PNG file, once its copy back from the card is done.
+    /// Write a level of a texture, or a region of it, into a PNG file, once its copy back from the
+    /// card is done.
     ///
     /// A background job, never on a thread of the image: the texture checked (made with
     /// `copy_source`, of `rgba8_unorm`, `bgra8_unorm` or `rgba16_float`, its bytes at most
@@ -1099,6 +1116,7 @@ mod set {
         requires(gpu),
         prepared_at_boundary = texture_export_prepare,
         example(args = "{\"handle\":\"texture:0v1\",\"path\":\"project:capture.png\"}"),
+        example(args = "{\"handle\":\"texture:0v1\",\"path\":\"project:capture.png\",\"region\":{\"width\":4,\"height\":4}}"),
     )]
     pub(crate) fn gpu_texture_export(
         args: &TextureExportArgs,
@@ -1119,7 +1137,7 @@ mod set {
             bytes,
             hash,
             clamped,
-        } = export_png(device, texture, (args.mip, args.layer), &path, ctx)?;
+        } = export_png(device, texture, export_part(args), &path, ctx)?;
         *result = TextureExported {
             path,
             width,
@@ -1129,6 +1147,20 @@ mod set {
             clamped,
         };
         Ok(JobStep::Done)
+    }
+
+    /// The part of the texture `args` asks.
+    fn export_part(args: &TextureExportArgs) -> ReadPart {
+        let (mip, layer) = (args.mip, args.layer);
+        match &args.region {
+            Some(region) => ReadPart::Region {
+                mip,
+                layer,
+                corner: [region.x, region.y],
+                extent: [region.width, region.height],
+            },
+            None => ReadPart::Whole { mip, layer },
+        }
     }
 
     fn texture_export_prepare(
