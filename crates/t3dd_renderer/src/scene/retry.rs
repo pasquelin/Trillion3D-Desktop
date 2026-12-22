@@ -8,6 +8,9 @@ const APART_LEAST: NanoDuration = NanoDuration::from_millis(100);
 /// Fixed (structure): the longest wait: what another module gave back is seen within a few seconds.
 const APART_MOST: NanoDuration = NanoDuration::from_millis(4_000);
 
+/// Fixed (math): each wait lasts twice the one before.
+const APART_GROWTH: u64 = 2;
+
 /// The wait before something refused is asked again, twice as long each time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Retry {
@@ -21,7 +24,7 @@ impl Retry {
         self.apart = NanoDuration(
             self.apart
                 .0
-                .saturating_mul(2)
+                .saturating_mul(APART_GROWTH)
                 .clamp(APART_LEAST.0, APART_MOST.0),
         );
         self.due = now.saturating_add(self.apart);
