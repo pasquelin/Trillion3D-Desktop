@@ -207,7 +207,9 @@ batch stops, the other systems of the step run as usual, and from the next step 
 system is **suspended**: it plans nothing, as if its module were off. `task.status` lists it
 with its module and the step it failed at; the journal has the message.
 
-Fix the cause, then call `task.system.resume` with the system's name: the topic
+Fix the cause, then call `task.system.resume` with the system's name. A system that runs in
+several passes of a step is resumed whole: all its suspended passes run again from the same
+step, the next one, even when the call comes in the middle of a step. The topic
 `task.system_resumed` tells the subscribers, and a track that fell asleep meanwhile wakes.
 A system of the engine itself (not one of yours) that panics stops the engine in order instead. With
 `task.panic.capture_backtrace` (on by default), the journal also has the stack where the

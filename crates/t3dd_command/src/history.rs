@@ -167,6 +167,22 @@ pub trait DocumentAccess: Send + Sync {
     fn check_expectations(&self, expect: &EditExpectations) -> Result<(), CommandError>;
     /// The document, for the entries of its kind to recover its type.
     fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// Follows a batch all or nothing. A document that keeps by itself what its redos need keeps it
+    /// aside while the batch edits it: the history gives back what could be redone before a batch
+    /// put back (`BatchMoment::PutBack`), and the document must be able to redo it. One whose
+    /// entries hold their own redo has nothing to do.
+    fn follow_batch(&mut self, moment: BatchMoment);
+}
+
+/// Where a batch all or nothing is, for the documents open on its track.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BatchMoment {
+    /// It opens, whatever a batch before it that panicked left.
+    Opens,
+    /// Its steps on the document are undone: what could be redone before it can be again.
+    PutBack,
+    /// It ended, or steps of it stay in the document: what could be redone before it is dropped.
+    Ends,
 }
 
 /// The revisions an `edit` call expects: the form of the conditional requests of HTTP.
@@ -253,6 +269,13 @@ impl OpenDocuments {
             .map(|(_, access)| access.as_mut() as &mut dyn DocumentAccess)
     }
 
+    /// Tells every document where the batch all or nothing under way is.
+    pub(crate) fn follow_batch(&mut self, moment: BatchMoment) {
+        for (_, access) in &mut self.documents {
+            access.follow_batch(moment);
+        }
+    }
+
     /// Each document of `steps` once, with the first step named for it and its revision now (0
     /// when it is open no more).
     pub(crate) fn revisions_of(&self, steps: &[(DocumentId, StepNumber)]) -> Vec<ChangedDocument> {
@@ -297,7 +320,8 @@ pub trait StepSink: Send {
         self.record(scope, document, entry)
     }
     /// Undoes every step recorded under `scope`'s group: the failure of an atomic batch. None of
-    /// them left under the bounds of the history (`HistoryStore::open_batch`).
+    /// them left under the bounds of the history (`HistoryStore::open_batch`), and what could be
+    /// redone before the batch can be again.
     fn rollback_scope(
         &mut self,
         scope: &StepScope,
@@ -439,6 +463,10 @@ struct DocumentHistory {
     /// reading moves the steps that stay.
     steps: VecDeque<Step>,
     applied: usize,
+    /// The steps that could be redone before the batch all or nothing under way edited the
+    /// document, oldest first, their bytes counted: its rollback puts them back, its end drops
+    /// them. Empty outside such a batch.
+    redoable_before_batch: VecDeque<Step>,
     /// The steps the last `history.clear` set aside, oldest first; they too leave by the
     /// front.
     reserve: VecDeque<Step>,
@@ -526,13 +554,14 @@ impl DocumentHistory {
         let Self {
             steps,
             reserve,
+            redoable_before_batch,
             halfway,
             halved,
             ..
         } = self;
         let held = halfway.len();
         halfway.retain(|half| {
-            [&*steps, &*reserve]
+            [&*steps, &*reserve, &*redoable_before_batch]
                 .into_iter()
                 .any(|steps| steps.binary_search_by_key(half, |step| step.number).is_ok())
         });
@@ -601,15 +630,43 @@ impl DocumentHistory {
     }
 
     fn recount(&mut self) {
-        self.bytes = Self::bytes_of(&self.steps) + Self::bytes_of(&self.reserve);
+        self.bytes = Self::bytes_of(&self.steps)
+            + Self::bytes_of(&self.reserve)
+            + Self::bytes_of(&self.redoable_before_batch);
     }
 
-    /// Drops the steps that could be redone: a new edit replaces them.
+    /// Drops the steps that could be redone, those a batch keeps included: a new edit replaces
+    /// them.
     fn drop_redoable(&mut self) {
         let dropped = Self::bytes_of(self.steps.range(self.applied..));
         self.bytes = self.bytes.saturating_sub(dropped);
         self.steps.truncate(self.applied);
+        self.drop_kept_redoable();
+    }
+
+    /// Takes the steps that could be redone out of the steps, kept for the rollback of the batch
+    /// all or nothing under way: an edit of this batch replaces them, for good only once the batch
+    /// ends.
+    fn keep_redoable(&mut self) {
+        self.redoable_before_batch
+            .extend(self.steps.drain(self.applied..));
+    }
+
+    /// Drops the steps [`Self::keep_redoable`] kept: nothing puts them back any more.
+    fn drop_kept_redoable(&mut self) {
+        let dropped = Self::bytes_of(&self.redoable_before_batch);
+        self.bytes = self.bytes.saturating_sub(dropped);
+        self.redoable_before_batch.clear();
         self.forget_halves();
+    }
+
+    /// The edits of the batch undone, puts the steps that could be redone before it in their
+    /// place.
+    fn put_redoable_back(&mut self) {
+        self.steps.truncate(self.applied);
+        self.steps.append(&mut self.redoable_before_batch);
+        self.forget_halves();
+        self.recount();
     }
 
     /// Trims under the bounds: the reserve first, then the oldest steps; a step bigger than
@@ -871,6 +928,8 @@ impl HistoryStore {
         self.batch = group;
         for history in &mut self.documents {
             history.batch_bytes = 0;
+            // Left by a batch that panicked.
+            history.drop_kept_redoable();
         }
     }
 
@@ -900,13 +959,15 @@ impl HistoryStore {
     }
 
     /// Ends the batch all or nothing under way, every step applied: the documents it edited come
-    /// back under the bounds. What each lost, for `history.trimmed`.
+    /// back under the bounds, and what could be redone in them before it is dropped. What each
+    /// lost to the bounds, for `history.trimmed`.
     pub(crate) fn close_batch(&mut self) -> Vec<RecordedStep> {
         let mut out = Vec::new();
         let Some(group) = self.batch.take() else {
             return out;
         };
         for history in &mut self.documents {
+            history.drop_kept_redoable();
             if let Some(document) = history.document
                 && history
                     .last_applied_step()
@@ -941,6 +1002,10 @@ impl HistoryStore {
     /// history keeps its last step and every step that can be redone. What each document
     /// lost, in `out`.
     pub fn trim_to(&mut self, share: u64, out: &mut Vec<RecordedStep>) {
+        // No batch is under way here: one that panicked left what no rollback puts back.
+        for history in &mut self.documents {
+            history.drop_kept_redoable();
+        }
         let mut total = self.total_bytes();
         let Self {
             documents, slicing, ..
@@ -1608,8 +1673,12 @@ impl HistoryStore {
             ));
         }
         let history = self.history_or_new(document);
-        // A new edit drops what could be redone.
-        history.drop_redoable();
+        // A new edit drops what could be redone; that of a batch all or nothing, at its end only.
+        if in_batch {
+            history.keep_redoable();
+        } else {
+            history.drop_redoable();
+        }
         // A gesture stays one step: its edits join its last step even past a step of another
         // author (an agent's call during a person's drag).
         let saved = history.saved;
@@ -1722,14 +1791,24 @@ impl StepSink for HistoryStore {
             let count = history.newest_of(scope.invocation).count();
             if let Err(failed) = self.undo_steps(document, count, documents, call) {
                 let error = failed.said(&ROLLBACK_STOPPED);
+                // Edits of the batch stay in these documents: what could be redone does not
+                // follow them.
+                for &left in &targets[rank..] {
+                    if let Some(history) = self.history(left) {
+                        history.drop_kept_redoable();
+                    }
+                    if let Some(access) = documents.get_mut(left) {
+                        access.follow_batch(BatchMoment::Ends);
+                    }
+                }
+                documents.follow_batch(BatchMoment::PutBack);
                 return Err(self.naming_left(error, &targets[rank..], scope.invocation));
             }
             if let Some(history) = self.history(document) {
-                history.steps.truncate(history.applied);
-                history.forget_halves();
-                history.recount();
+                history.put_redoable_back();
             }
         }
+        documents.follow_batch(BatchMoment::PutBack);
         Ok(())
     }
 

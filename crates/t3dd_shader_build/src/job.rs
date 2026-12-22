@@ -146,7 +146,8 @@ enum Work {
 }
 
 /// A folder of work, removed when its job ends, however it ends. The runs of a build are dropped
-/// before its jobs (the order of [`BuildJob`]): no compiler still writes in it.
+/// before its jobs (the order of [`BuildJob`]): no compiler still writes in it, but under Windows in
+/// a build let go by its own wake (`ToolRuns`), whose folder may then stay for the trim of the cache.
 struct WorkFolder(PathBuf);
 
 impl core::ops::Deref for WorkFolder {
@@ -334,6 +335,12 @@ impl BuildJob {
         if !self.given {
             self.stop(BuildError::new(CANCELLED, "the build was cancelled"));
         }
+    }
+
+    /// Makes the deadline of every compiler in flight pass now.
+    #[cfg(all(test, unix))]
+    pub(crate) fn pass_deadlines(&self) {
+        self.runs.pass_deadlines();
     }
 
     /// Stops everything for `error`; the first one said stays.
