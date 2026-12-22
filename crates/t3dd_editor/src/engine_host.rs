@@ -176,7 +176,7 @@ pub(crate) static SYSTEM_UI: PresentModule = PresentModule::new(
 /// ([`crate::link`]) and serves the header of its window by `system_ui` ([`crate::own_header`]),
 /// on the values of their sets and their switches as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
-pub(crate) static MODULES: [&PresentModule; 9] = [
+pub(crate) static MODULES: [&PresentModule; 10] = [
     &GPU,
     &INPUT,
     &WINDOW,
