@@ -1,6 +1,6 @@
 //! The kernels of the artifact, the pipeline each one is made from, and the set of their
 //! pipelines a caller holds. The artifact comes from the package of the engine, sealed as every
-//! artifact (gpu.md §3.14): the caller verifies it and gives it; this crate embeds no bytes.
+//! artifact (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md §3.14): the caller verifies it and gives it; this crate embeds no bytes.
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_collections::NameId;
