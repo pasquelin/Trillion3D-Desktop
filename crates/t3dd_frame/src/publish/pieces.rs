@@ -44,12 +44,9 @@ impl PieceList {
         for piece in &mut self.pieces {
             reserve.raise_to_room(&mut piece.get_mut().lane);
         }
-        if self.pieces.capacity() < wanted {
-            // A lane a consumer took counts for its whole room (`LaneFamily::records`): the next
-            // delay as long may ask up to twice as many.
-            let lanes = wanted.saturating_mul(2);
-            self.hold(lanes);
-        }
+        let missing = wanted.saturating_sub(self.pieces.len());
+        self.pieces.reserve(missing);
+        reserve.place_past(missing);
         while self.pieces.len() < wanted {
             let Some(lane) = reserve.spare_or_made() else {
                 return;

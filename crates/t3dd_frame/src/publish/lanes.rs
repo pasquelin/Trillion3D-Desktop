@@ -864,6 +864,22 @@ impl<T> LaneReserve<T> {
         Some(spare.unwrap_or_else(|| FrameBuffer::new(account, self.room)))
     }
 
+    /// A place among the spares for each lane past them that `lanes` taken now will make
+    /// (`spare_or_made`): those of a delay past the reserve come back to it from whatever slot
+    /// holds them, so that the next delay as long finds them all. The trim gives them up: their
+    /// bytes are counted as left of a peak. Off the steps, at the launch of a lot.
+    pub(crate) fn place_past(&mut self, lanes: usize) {
+        let made = lanes.saturating_sub(self.spares.len());
+        if made > 0 && self.account.is_some() {
+            let places = self.spares.capacity().saturating_add(made);
+            self.spares
+                .reserve_exact(places.saturating_sub(self.spares.len()));
+            let bytes = bytes_of::<T>(made.saturating_mul(self.room));
+            self.left = self.left.saturating_add(bytes);
+            self.left_rose = true;
+        }
+    }
+
     /// Puts a lane at the room in place of `lane`, empty, when it holds less: a spare taken is not
     /// owed, the lane goes back to the spares. Off the steps.
     pub(crate) fn raise_to_room(&mut self, lane: &mut FrameBuffer<T>) {
