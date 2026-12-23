@@ -2,7 +2,18 @@
 //! reads, how much its charts keep, what each ink means, where its pill lies.
 
 use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
+use t3dd_settings::{SettingChoice, Settings};
+
+/// What the chart of the images shows of each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.debug_image_unit", version = 1, default)]
+pub(crate) enum ImageUnit {
+    /// The images a second it makes: the higher, the smoother.
+    #[default]
+    ImagesPerSecond,
+    /// Its time, in milliseconds.
+    Milliseconds,
+}
 
 /// The debugging of the engine (`editor.debug.*`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -36,7 +47,15 @@ pub(crate) struct DebugSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) readings: u32,
 
-    /// The last images whose steps each reading asks.
+    /// What the chart of the images shows of each, in the panel and in the pill: its images a second or
+    /// its time.
+    #[reflect(editor(title = "Unit of the chart of images", category = "debug"))]
+    #[setting(default = ImageUnit::ImagesPerSecond, machine = none,
+              origin = "reasoning: the images a second are what a person compares with the rate of the screen; the time is one choice away",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) image_unit: ImageUnit,
+
+    /// The last images whose steps each reading asks, and those `editor.debug.get` lists.
     #[reflect(range(1..=64), unit = "count(images)", editor(title = "Images whose steps are read", category = "debug"))]
     #[setting(default = 8, machine = none,
               origin = "reasoning: a few images a reading show how the steps change, for a fraction of the cost of them all",

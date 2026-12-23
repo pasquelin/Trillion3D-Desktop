@@ -149,6 +149,8 @@ pub struct OutputShared {
     /// Whether an image to show was given since the last image asked: the next image due is
     /// launched for it (amendment 25 line 1).
     shown_new: AtomicBool,
+    /// What its painter says came before the image to show ([`crate::Lead`]), until one is asked for it.
+    lead: AtomicU8,
     /// Whether the output was published anew (its surface made, resized, or of another format)
     /// since the point of service of the module last looked: the module then asks the service of
     /// the producer of the images it shows (amendment 25 line 1). An atomic word, so that the
@@ -328,6 +330,7 @@ impl OutputShared {
             given_up_form: AtomicU64::new(NO_FORM),
             restored_form: AtomicU64::new(NO_FORM),
             shown_new: AtomicBool::new(false),
+            lead: AtomicU8::new(crate::Lead::Unsaid.byte()),
             republished: AtomicBool::new(false),
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
@@ -609,6 +612,23 @@ impl OutputShared {
     /// it is shown again. From any thread.
     pub fn ask_image(&self) {
         self.shown_new.store(true, Ordering::Release);
+    }
+
+    /// Says, before an image to show is given, what came before it. Several given for one image of the
+    /// output: the first says it, the others follow it.
+    pub(crate) fn say_lead(&self, lead: crate::Lead) {
+        let _said = self.lead.compare_exchange(
+            crate::Lead::Unsaid.byte(),
+            lead.byte(),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Takes what its painter said came before the image to show.
+    fn take_lead(&self) -> crate::Lead {
+        let unsaid = crate::Lead::Unsaid.byte();
+        crate::Lead::of_byte(self.lead.swap(unsaid, Ordering::Relaxed))
     }
 
     /// The number of a stage made now, from 1: the numbers of its images start again.
@@ -1029,6 +1049,8 @@ pub struct PresentStage {
     /// Whether an image was asked and none came back since: asked again so, the one before was
     /// refused for want of news.
     offered: bool,
+    /// Whether the image asked last ends a rest.
+    after_rest: bool,
 }
 
 impl core::fmt::Debug for PresentStage {
@@ -1074,6 +1096,7 @@ impl PresentStage {
             asked,
             retired: false,
             offered: false,
+            after_rest: false,
         }
     }
 
@@ -1224,14 +1247,26 @@ impl OutputStage for PresentStage {
         let shown_new = self.shared.shown_new.load(Ordering::Acquire)
             && self.shared.shown_new.swap(false, Ordering::AcqRel);
         let redraw = core::mem::take(&mut self.asked) | shown_new;
-        if core::mem::replace(&mut self.offered, true) {
-            self.shared.events.note_rest();
+        // Said before the image is given: read with it.
+        let lead = if shown_new {
+            self.shared.take_lead()
+        } else {
+            crate::Lead::Unsaid
+        };
+        self.after_rest = core::mem::replace(&mut self.offered, true);
+        if self.after_rest {
+            self.after_rest = lead != crate::Lead::Work;
+            self.shared.events.note_lead(lead);
         }
         Some(ImageRequest {
             at: now,
             display_at: Some(self.timer.next(now)),
             redraw,
         })
+    }
+
+    fn after_rest(&self) -> bool {
+        self.after_rest
     }
 
     fn next_due(&self) -> Option<Nanos> {

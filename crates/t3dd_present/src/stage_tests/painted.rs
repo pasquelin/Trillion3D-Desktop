@@ -644,6 +644,7 @@ fn a_painted_window_at_rest_asks_no_image() {
     // An image painted then ends the rest, and says so to who measures.
     shared.events.follow();
     let area = Area::new(0, 0, 1, 1);
+    layer.say_lead(crate::Lead::Rest);
     assert_eq!(
         canvas.hand(&mut layer, &changes(&[area]), None).0,
         Handed::Taken
@@ -652,7 +653,10 @@ fn a_painted_window_at_rest_asks_no_image() {
     let told = bench.until(|_| {
         while let Some(event) = shared.events.next() {
             match event {
-                ImageEvent::AfterRest { image } => rested = rested.or(Some(image)),
+                ImageEvent::AfterRest { image, said } => {
+                    assert!(said, "as its painter says");
+                    rested = rested.or(Some(image));
+                }
                 ImageEvent::Presented { image, .. } => presented = presented.or(Some(image)),
                 ImageEvent::Shown { .. } | ImageEvent::Worked { .. } => {}
             }

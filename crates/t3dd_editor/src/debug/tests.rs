@@ -252,8 +252,8 @@ fn what_limits_the_image_is_said_or_not_known() {
     assert!(debug.in_trouble(Row::Card) && !debug.in_trouble(Row::Processor));
 }
 
-/// Times of different ages accuse nobody: a card that says nothing any more, a first image after a
-/// rest, an engine that refuses to answer. Fault to see failing: the time of the card kept from a
+/// Times of different ages accuse nobody: a card that says nothing any more, an image that follows
+/// none, an engine that refuses to answer. Fault to see failing: the time of the card kept from a
 /// reading before weighed against the processor of now.
 #[test]
 fn measures_of_different_ages_accuse_nobody() {
@@ -268,16 +268,22 @@ fn measures_of_different_ages_accuse_nobody() {
     take(&mut debug, rows::MEASURES, &window(None));
     assert_eq!(debug.text(Row::Card), "22,00\u{a0}ms", "its last is kept");
     assert_eq!(debug.cause, Cause::Unknown);
-    // One image, three seconds after the last: the window is of the movement before.
-    let image =
-        |period: u64| json!({"images": [{"image": 91, "period_ns": period * MILLI}], "last": 91});
+    // One image after a rest, as the engine says it: the window is of the movement before.
+    let image = |period: u64, after_rest: bool| {
+        json!({"images": [{"image": 91, "period_ns": period * MILLI, "after_rest": after_rest}],
+            "last": 91})
+    };
     debug.begin(false);
     take(&mut debug, rows::MEASURES, &window(Some(22 * MILLI)));
-    take(&mut debug, rows::HISTORY, &image(3_000));
+    take(&mut debug, rows::HISTORY, &image(8, true));
     assert_eq!(debug.cause, Cause::Still);
+    // As long, it follows the one before: the view moves, and it is slow.
+    debug.begin(false);
+    take(&mut debug, rows::HISTORY, &image(3_000, false));
+    assert_ne!(debug.cause, Cause::Still);
     debug.begin(false);
     take(&mut debug, rows::MEASURES, &window(Some(22 * MILLI)));
-    take(&mut debug, rows::HISTORY, &image(24));
+    take(&mut debug, rows::HISTORY, &image(24, false));
     assert_eq!(debug.cause, Cause::Card);
     // The view stops: what limited it is still said, and its section still shown.
     debug.begin(true);
@@ -365,7 +371,10 @@ fn a_peak_pointed_says_its_image_and_its_steps() {
     // The image 40, a hitch, whose steps were read; the image 10, whose steps were not.
     debug.point(Some((Chart::Images, 39)));
     let [image, steps] = debug.captions(Chart::Images).clone();
-    assert!(image.starts_with("Image 40 · 45,00"), "{image}");
+    assert!(
+        image.starts_with("Image 40 · 22\u{a0}FPS · 45,00\u{a0}ms"),
+        "{image}"
+    );
     assert!(steps.contains("Lumière et matières"), "{steps}");
     debug.point(Some((Chart::Images, 9)));
     let [_, steps] = debug.captions(Chart::Images);
@@ -713,14 +722,14 @@ fn pace(period: Duration) -> Pace {
         period,
         figures: Duration::ZERO,
         steps: 8,
+        waits: false,
     }
 }
 
-/// The last reading waits for the figures of the engine, and an image of the readout of the header
-/// alone wakes none. Fault to see failing: the end of a movement never read, or the readout and the
-/// debugging that wake each other without end.
+/// The last reading waits for the figures of the engine. Fault to see failing: the end of a movement
+/// never read.
 #[test]
-fn the_last_reading_waits_for_the_figures_and_the_readout_wakes_none() {
+fn the_last_reading_waits_for_the_figures() {
     let (_turn, _host, _session, link) = crate::test_kit::opened_on_host(0);
     let Ok(source) = link.source_beside() else {
         panic!("the host gives a source");
@@ -734,32 +743,30 @@ fn the_last_reading_waits_for_the_figures_and_the_readout_wakes_none() {
     };
     reader.read(&mut debug(), now, paced);
     assert_eq!(reader.due, Some(now + figures));
-    reader.image(now, period, true);
+    reader.image(now, period);
     assert_eq!(reader.due, Some(now + period), "an image is read as soon");
-    reader.due = None;
-    reader.image(now, period, false);
-    assert_eq!(reader.due, None, "the readout alone");
 }
 
-/// The history cut at a page is read on, its pages weighed together, and an image the timing cut is
+/// The history cut at a page is read on, its pages weighed together (one that follows no other after
+/// one that does is of the movement), and an image the timing cut is
 /// left out. Fault to see failing: a chart that stays on images seconds old, a step missing drawn as
 /// a step that took no time.
 #[test]
 fn a_page_cut_is_read_on_and_an_image_cut_is_left_out() {
     let mut debug = debug();
     debug.page = Some(2);
-    let page = |from: u64, count: u64, period: u64| {
+    let page = |from: u64, count: u64, after_rest: bool| {
         let images: Vec<_> = (from..from + count)
-            .map(|at| json!({"image": at, "period_ns": period * MILLI}))
+            .map(|at| json!({"image": at, "period_ns": 10 * MILLI, "after_rest": after_rest}))
             .collect();
         json!({"images": images, "last": from + count})
     };
     debug.begin(false);
-    take(&mut debug, rows::HISTORY, &page(1, 2, 10));
+    take(&mut debug, rows::HISTORY, &page(1, 2, false));
     assert!(debug.behind, "a whole page: more may wait");
-    take(&mut debug, rows::HISTORY, &page(3, 1, 30));
+    take(&mut debug, rows::HISTORY, &page(3, 1, true));
     assert!(!debug.behind);
-    assert_eq!(debug.fresh, Some(10.0), "both pages weighed");
+    assert_eq!(debug.followed, Some(true), "both pages weighed");
     let image = |number: u64, complete: bool| {
         json!({"image": number, "complete": complete, "ranges": [
             {"label": "render_shade_plain", "depth": 0, "begin_ns": 0, "end_ns": MILLI}]})
@@ -805,8 +812,10 @@ fn a_pill_dropped_waits_for_its_settings() {
     assert!(!dropped.awaits((0.3, 0.0)), "written elsewhere");
 }
 
-/// A view at rest is read once more, then never: the image that shows what was read wakes no
-/// reading, one of the view does. Fault to see failing: the panel that keeps its own images going.
+/// A view at rest is read once more, then never, whatever woke the window for itself: the calls of a
+/// reading played, its figures shown, the readout of the header, an image refused and composed again.
+/// One of the view asks a reading. Fault to see failing: the panel that keeps its own images going,
+/// eight a second for ever.
 #[test]
 fn a_still_view_is_read_no_more() {
     let (_turn, _host, _session, link) = crate::test_kit::opened_on_host(0);
@@ -818,6 +827,7 @@ fn a_still_view_is_read_no_more() {
     let period = Duration::from_millis(1);
     let mut now = Instant::now();
     let mut reads = 0;
+    let mut movement = crate::movement::Movement::default();
     while reader.due.is_some() {
         now += period * 2;
         reader.read(&mut debug, now, pace(period));
@@ -827,11 +837,369 @@ fn a_still_view_is_read_no_more() {
         }));
         assert!(reader.ended().is_some(), "its cost, once");
         assert!(reader.ended().is_none(), "never again");
-        reader.asks_image();
-        reader.image(now, period, true);
+        // The images of a window at rest, as the window asks a reading for them.
+        for _ in 0..4 {
+            movement.want(true, now);
+            if movement.compose(false) {
+                reader.image(now, period);
+            }
+            movement.hand(now);
+        }
         reads += 1;
         assert!(reads <= 2, "it reads on by itself");
     }
-    reader.image(now, period, true);
+    if movement.compose(true) {
+        reader.image(now, period);
+    }
     assert!(reader.due.is_some(), "the view moved");
+}
+
+/// The images of a window at rest, each after a rest, as the engine says it.
+fn rest_of(debug: &mut Debug) {
+    let images: Vec<_> = [8_u64, 208, 8, 276]
+        .iter()
+        .zip(91..)
+        .map(|(period, image)| json!({"image": image, "period_ns": period * MILLI, "after_rest": true}))
+        .collect();
+    debug.begin(false);
+    take(debug, rows::HISTORY, &json!({"images": images, "last": 94}));
+}
+
+/// A view at rest says so and nothing of it is red, though its last movement was slow; its images make
+/// no point of the chart. Moving again, slow, it is red again. Fault to see failing: « 5 FPS » in red
+/// on a view nobody moves.
+#[test]
+fn a_view_at_rest_says_so_and_a_slow_movement_stays_bad() {
+    let mut debug = debug();
+    read(&mut debug, (40, 5, 38));
+    assert_eq!(debug.state(Row::Rate), Some(MeasureState::Bad));
+    rest_of(&mut debug);
+    assert_eq!(debug.text(Row::Rate), "au repos");
+    assert_eq!(debug.number(Row::Rate), None);
+    for row in super::TIMES {
+        assert_eq!(debug.state(row), None, "{row:?}");
+        let why = debug.why(row as u8).unwrap_or_default();
+        assert!(why.contains("immobile"), "{row:?}: {why}");
+    }
+    assert_eq!(debug.cause, Cause::Still);
+    let chart = debug.chart(Chart::Images);
+    assert_eq!(chart.value(chart.len() - 1, 0), None, "a gap, no point");
+    read(&mut debug, (40, 5, 38));
+    assert_eq!(debug.state(Row::Rate), Some(MeasureState::Bad));
+    assert_eq!(debug.text(Row::Rate), "25\u{a0}FPS");
+    assert_eq!(
+        debug.why(Row::ImageTime as u8),
+        Some("Trop lent : 40,00\u{a0}ms, l’écran en donne 16,67\u{a0}ms.")
+    );
+}
+
+/// The chart shows the images a second and the rate of the screen, or the time of each on the setting;
+/// pointed, an image says both, and a program reads both. Fault to see failing: a chart in
+/// milliseconds under the title « images a second ».
+#[test]
+fn the_chart_of_the_images_reads_in_images_a_second() {
+    let mut bench = Bench::new();
+    let debug = &mut bench.session.debug;
+    read(debug, (24, 5, 22));
+    // The image 40, a hitch of 45 ms.
+    assert!(debug.is_rate(Chart::Images));
+    let value = |debug: &Debug| debug.chart(Chart::Images).value(39, 0).unwrap_or(0.0);
+    assert!((value(debug) - 1000.0 / 45.0).abs() < 1e-3);
+    assert_eq!(debug.limit(Chart::Images), Some(60.0));
+    let said = debug.captions(Chart::Images)[0].clone();
+    assert_eq!(said, "Ligne : rythme de l’écran 60\u{a0}Hz");
+    debug.show_images_in(super::settings::ImageUnit::Milliseconds);
+    assert!((value(debug) - 45.0).abs() < 1e-3);
+    assert!(
+        debug
+            .limit(Chart::Images)
+            .is_some_and(|ms| (ms - 16.67).abs() < 0.01)
+    );
+    let state = bench.state();
+    assert_eq!(state.images.len(), 8, "`editor.debug.step_images`");
+    let last = &state.images[7];
+    assert_eq!(last.image, 90);
+    assert_eq!(last.milliseconds, Some(24.0));
+    assert!(
+        last.images_per_second
+            .is_some_and(|rate| (rate - 1000.0 / 24.0).abs() < 1e-3)
+    );
+}
+
+/// The engine stopped under the editor: nothing it said holds any more, the panel and each line say
+/// why; it answers again, the panel reads it from the start. Fault to see failing: « not enough
+/// measures, move the view » before an engine that is gone.
+#[test]
+fn an_engine_stopped_is_said_and_read_again_when_it_answers() {
+    let mut debug = debug();
+    read(&mut debug, (24, 5, 22));
+    let version = debug.version;
+    debug.stop();
+    let said = Label::EngineStopped.text(Language::French);
+    assert_eq!((debug.sentence(), debug.cause.key()), (said, "stopped"));
+    assert!(debug.version > version);
+    for spec in &ROWS {
+        assert_eq!(debug.text(spec.row), NO_VALUE, "{}", spec.key);
+        assert_eq!(debug.why(spec.row as u8), Some(said), "{}", spec.key);
+    }
+    let version = debug.version;
+    debug.stop();
+    assert_eq!(debug.version, version, "said once");
+    // Its images and its records are numbered from the start.
+    assert_eq!(debug.history_at(), None);
+    read(&mut debug, (24, 5, 22));
+    assert_eq!(
+        (debug.cause, debug.text(Row::Rate)),
+        (Cause::Card, "41\u{a0}FPS")
+    );
+    assert!(debug.known(Row::SlowestStep));
+}
+
+/// An output made again numbers its images from one: their steps are read all the same. Fault to see
+/// failing: no step any more until its images pass the number of the last one read before.
+#[test]
+fn the_steps_of_an_output_made_again_are_read() {
+    let mut debug = debug();
+    let image = |generation: u64, number: u64, millis: u64| {
+        json!({"images": [{"generation": generation, "image": number, "ranges": [
+            {"label": "render_shade_plain", "depth": 0, "begin_ns": 0, "end_ns": millis * MILLI}]}]})
+    };
+    take(&mut debug, rows::TIMING, &image(1, 4_000, 3));
+    take(&mut debug, rows::TIMING, &image(2, 1, 7));
+    assert!(debug.text(Row::SlowestStep).contains("7,00"));
+}
+
+/// The commands a reading plays, with the arguments it gives them.
+const ASKED: [(&str, &str); 10] = [
+    (rows::MEASURES, "{}"),
+    (rows::HISTORY, r#"{"kind":"image"}"#),
+    (rows::TIMING, r#"{"images":8,"limit":4294967295}"#),
+    (rows::PRESENT, "{}"),
+    (rows::CARD_MEMORY, "{}"),
+    (rows::RENDER, "{}"),
+    (rows::MESHES, "{}"),
+    (rows::GRAPH, "{}"),
+    (rows::TASKS, "{}"),
+    (rows::ADAPTERS, "{}"),
+];
+
+/// What a window that draws a scene answers to each command of [`ASKED`], the fields the lines read:
+/// their names are held to those the engine declares.
+fn window_answers() -> [serde_json::Value; 10] {
+    let image = |number: u64, period: u64, after_rest: bool| {
+        json!({"image": number, "period_ns": period, "delay_ns": null, "starved": true,
+            "cpu_ns": 2_100_000, "gpu_ns": 1_300_000, "after_rest": after_rest})
+    };
+    let range = |label: &str, begin: u64, end: u64| json!({"label": label, "depth": 1, "begin_ns": begin, "end_ns": end, "gpu_ns": end - begin});
+    [
+        json!({"visible": true, "windows": [{"fps": 119.8, "screen_hz": 120.0,
+            "at_screen_rate": true, "mean_ns": 8_347_000, "worst_ns": 24_410_000,
+            "cpu_ns": 2_100_000, "gpu_ns": 1_300_000, "ram_bytes": 412_090_368_u64,
+            "gpu_bytes": 731_906_048_u64, "width_px": 4112, "height_px": 2580}]}),
+        json!({"images": [image(7, 90_000_000, true), image(8, 8_333_000, false)], "last": 41}),
+        json!({"images": [{"image": 8, "generation": 1, "complete": true, "ranges": [
+            {"label": "image", "depth": 0, "begin_ns": 0, "end_ns": 900_000, "gpu_ns": 900_000},
+            range("render_view_setup", 0, 58_584), range("render_cull_instances", 60_000, 400_000)]}]}),
+        json!({"outputs": [{"in_flight": 2, "mode": "fifo",
+            "lost": [{"cause": "skipped", "count": 0}, {"cause": "refused", "count": 0}]}]}),
+        json!({"budget_bytes": 28_991_029_248_u64, "textures": 214, "buffers": 387,
+            "pressure": "none"}),
+        json!({"instances": 12, "mesh_pending": 0, "meshes_building": 0}),
+        json!({"meshes": []}),
+        json!({"outputs": [{"counts": {"last_fault_code": ""}}]}),
+        json!({"live_workers": 9, "frame_asleep": 5, "service_asleep": 2}),
+        json!({"adapters": [{"name": "card", "api": "metal", "opened": true}]}),
+    ]
+}
+
+/// What the line `row` is to read of `answers`, in the order of [`ASKED`], computed apart from the
+/// panel: its number, or none when the engine gives none.
+fn expected(row: Row, answers: &[serde_json::Value; 10]) -> Option<f64> {
+    let [
+        measures,
+        history,
+        _,
+        present,
+        memory,
+        render,
+        meshes,
+        _,
+        tasks,
+        _,
+    ] = answers;
+    let window = &measures["windows"][0];
+    let millis = |value: &serde_json::Value| value.as_f64().map(|nanos| nanos / 1e6);
+    let sum = |list: &serde_json::Value, of: fn(&serde_json::Value) -> Option<f64>| {
+        list.as_array()
+            .map(|all| all.iter().filter_map(of).fold(0.0, |sum, one| sum + one))
+    };
+    match row {
+        Row::Rate => window["fps"].as_f64(),
+        Row::ScreenRate => window["screen_hz"].as_f64(),
+        Row::ImageTime => millis(&window["mean_ns"]),
+        Row::WorstTime => millis(&window["worst_ns"]),
+        Row::Delay => millis(&history["images"].as_array()?.last()?["delay_ns"]),
+        Row::Lost => sum(&present["outputs"][0]["lost"], |one| one["count"].as_f64())
+            .or_else(|| present["outputs"].get(0).map(|_| 0.0)),
+        Row::InFlight => present["outputs"][0]["in_flight"].as_f64(),
+        Row::Processor => millis(&window["cpu_ns"]),
+        Row::Card => millis(&window["gpu_ns"]),
+        Row::ProcessMemory => window["ram_bytes"].as_f64(),
+        Row::CardMemory => window["gpu_bytes"].as_f64(),
+        Row::CardBudget => memory["budget_bytes"].as_f64().filter(|bytes| *bytes > 0.0),
+        Row::Textures => memory["textures"].as_f64(),
+        Row::Buffers => memory["buffers"].as_f64(),
+        Row::Objects => render["instances"].as_f64(),
+        Row::Building => render["mesh_pending"].as_f64(),
+        Row::Triangles => sum(&meshes["meshes"], |mesh| {
+            Some(mesh["triangles"].as_f64()? * mesh["users"].as_f64()?)
+        }),
+        Row::Workers => tasks["live_workers"].as_f64(),
+        Row::Asleep => Some(tasks["frame_asleep"].as_f64()? + tasks["service_asleep"].as_f64()?),
+        _ => None,
+    }
+}
+
+/// Holds each line of `debug` to `answers`, its value, its unit and its sign, and says it when the test
+/// shows what it writes.
+fn hold_lines(debug: &Debug, answers: &[serde_json::Value; 10]) {
+    for spec in &ROWS {
+        let (key, text, number) = (spec.key, debug.text(spec.row), debug.number(spec.row));
+        eprintln!(
+            "{key} | {} | {text} | {number:?} | {:?}",
+            spec.command,
+            debug.state(spec.row)
+        );
+        assert!(!text.starts_with('-') || text == NO_VALUE, "{key}: {text}");
+        assert!(
+            !text.contains("NaN") && !text.contains("inf"),
+            "{key}: {text}"
+        );
+        // The cost of the panel is its own measure, written by its window.
+        if spec.row == Row::OwnCost {
+            continue;
+        }
+        let wanted = expected(spec.row, answers);
+        if spec.unit != rows::Unit::Words {
+            assert_eq!(number, wanted, "{key}");
+            assert!(
+                number.is_none_or(|number| !number.is_sign_negative()),
+                "{key}"
+            );
+            assert_eq!(text == NO_VALUE, wanted.is_none(), "{key}: {text}");
+        }
+        let unit = match spec.unit {
+            _ if text == NO_VALUE => "",
+            rows::Unit::ImagesPerSecond => "FPS",
+            rows::Unit::Hertz => "Hz",
+            rows::Unit::Millis => "ms",
+            rows::Unit::Bytes => "o",
+            rows::Unit::Count | rows::Unit::Words => "",
+        };
+        assert!(text.ends_with(unit), "{key}: {text}");
+    }
+}
+
+/// Each line says what its command answers, on a host started as a person starts it, then for a window
+/// that draws, whose fields are those the engine declares: the value, the unit, the sign, the state,
+/// and nothing where the engine says nothing. Fault to see failing: « -0 », a zero for an absent
+/// measure, or « -- » under a value the engine gives, its field read by another name.
+#[test]
+fn every_line_says_what_its_source_answers() {
+    let mut turn = crate::test_kit::host_turn();
+    // Never the host the tests share: its project gives settings of its own.
+    let folder = turn.alone();
+    let (link, _served) = match folder.start(&[]) {
+        Ok(joined) => joined,
+        Err(why) => panic!("the host starts: {why}"),
+    };
+    let Ok((commands, source)) = link.source_beside() else {
+        panic!("the host gives a source");
+    };
+    let mut reader = Reader::new((std::sync::Arc::clone(&commands), source));
+    let mut debug = debug();
+    let answers = ASKED.map(|(command, args)| {
+        let mut told: Vec<Said> = reader.ask(command, args).into_iter().collect();
+        assert!(crate::test_kit::until(|| {
+            reader.answers(&mut debug, |said| told.push(said));
+            !told.is_empty()
+        }));
+        eprintln!("{command}: {}", told[0].answer);
+        if told[0].refused {
+            debug.refused(command);
+            return serde_json::Value::Null;
+        }
+        match serde_json::from_str(&told[0].answer) {
+            Ok(answer) => {
+                debug.take(command, &answer);
+                answer
+            }
+            Err(why) => panic!("{command}: {why}"),
+        }
+    });
+    debug.end();
+    hold_lines(&debug, &answers);
+
+    let window = window_answers();
+    for ((command, _), answer) in ASKED.iter().zip(&window) {
+        let declared = match commands.describe(command) {
+            Ok(described) => String::from_utf8_lossy(&described).into_owned(),
+            Err(why) => panic!("{command} is declared: {why}"),
+        };
+        let mut names = Vec::new();
+        names_in(answer, &mut names);
+        for name in names {
+            assert!(
+                declared.contains(&format!("\"{name}\"")),
+                "{command}: {name}"
+            );
+        }
+    }
+    debug.begin(false);
+    for ((command, _), answer) in ASKED.iter().zip(&window) {
+        debug.take(command, answer);
+    }
+    debug.end();
+    hold_lines(&debug, &window);
+    let words = [
+        (Row::SlowestStep, "0,34\u{a0}ms"),
+        (Row::CardName, "card"),
+        (Row::Api, "metal"),
+        (Row::Mode, "fifo"),
+        (Row::Size, "4112 × 2580"),
+        (Row::Fault, NO_VALUE),
+    ];
+    for (row, said) in words {
+        assert!(debug.text(row).ends_with(said), "{}", debug.text(row));
+    }
+    for (row, state) in [
+        (Row::Rate, Some(MeasureState::Good)),
+        (Row::ImageTime, Some(MeasureState::Good)),
+        (Row::WorstTime, Some(MeasureState::Bad)),
+        (Row::Processor, Some(MeasureState::Good)),
+        (Row::Lost, Some(MeasureState::Good)),
+        (Row::ScreenRate, None),
+    ] {
+        assert_eq!(debug.state(row), state, "{row:?}");
+    }
+    assert_eq!(debug.text(Row::Lost), "0");
+    assert_eq!(debug.text(Row::Triangles), "0");
+    let why = debug.why(Row::Delay as u8);
+    assert_eq!(why, Some(Label::DebugNoDelay.text(Language::French)));
+    drop(reader);
+    link.stop();
+}
+
+/// The names of the fields of `answer`, its lists and its objects within.
+fn names_in<'a>(answer: &'a serde_json::Value, names: &mut Vec<&'a str>) {
+    match answer {
+        serde_json::Value::Object(fields) => {
+            for (name, value) in fields {
+                names.push(name);
+                names_in(value, names);
+            }
+        }
+        serde_json::Value::Array(all) => all.iter().for_each(|one| names_in(one, names)),
+        _ => {}
+    }
 }

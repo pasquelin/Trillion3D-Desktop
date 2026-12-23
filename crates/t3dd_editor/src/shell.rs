@@ -762,7 +762,7 @@ pub(crate) const fn panel_icon(panel: PanelId) -> Icon {
         PanelId::Log => Icon::Log,
         PanelId::Problems => Icon::Alert,
         PanelId::History => Icon::History,
-        PanelId::Debug => Icon::Effects,
+        PanelId::Debug => Icon::Bug,
     }
 }
 

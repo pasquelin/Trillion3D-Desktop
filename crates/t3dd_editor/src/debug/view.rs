@@ -70,6 +70,13 @@ impl DebugHit {
     }
 }
 
+impl DebugHit {
+    /// Whether it lies in the panel, not over the view.
+    pub(crate) const fn in_panel(self) -> bool {
+        !matches!(self, Self::Pill | Self::PillClose)
+    }
+}
+
 /// Fixed (structure): the heights of a control a chart is high.
 const CHART_CONTROLS: i64 = 3;
 
@@ -339,7 +346,6 @@ fn draw_chart(
     if let Some((rect, seen)) = lines.part(look.control * CHART_CONTROLS) {
         paint.note(seen, Hit::Debug(DebugHit::Chart(chart)));
         let image = [inks.image];
-        let limit = debug.budget().map(|budget| (budget as f32, look.warning));
         let spec = ChartSpec {
             lay: match chart {
                 Chart::Steps => ChartLay::Stacked,
@@ -350,10 +356,8 @@ fn draw_chart(
                 Chart::Work | Chart::Memory => &inks.work,
                 Chart::Steps => &inks.steps,
             },
-            limit: match chart {
-                Chart::Images | Chart::Work => limit,
-                Chart::Steps | Chart::Memory => None,
-            },
+            limit: debug.limit(chart).map(|limit| (limit, look.warning)),
+            least_worst: debug.is_rate(chart),
             marked: debug
                 .pointed
                 .filter(|(on, _)| *on == chart)
@@ -413,7 +417,10 @@ impl Pill {
                 ChartSpec {
                     lay: ChartLay::Lines,
                     inks: std::slice::from_ref(&inks.image),
-                    limit: debug.budget().map(|budget| (budget as f32, look.warning)),
+                    limit: debug
+                        .limit(Chart::Images)
+                        .map(|limit| (limit, look.warning)),
+                    least_worst: debug.is_rate(Chart::Images),
                     marked: None,
                     ground: look.surface,
                 },

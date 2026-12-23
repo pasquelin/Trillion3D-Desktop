@@ -6,7 +6,8 @@
 //! The images per second are a count over a time, never a mean of rates: a mean of rates hides the
 //! slow images. The window ends at the last image shown, so that a window at rest keeps the figures
 //! of its last movement. A time between two images counts unless the output had nothing new to show
-//! during it and it is longer than `debug_panel.rest_gap_ms`: a rest.
+//! during it and it is longer than `debug_panel.rest_gap_ms`: a rest. A rest its painter said counts
+//! in no figure, however short.
 
 use std::collections::VecDeque;
 
@@ -59,21 +60,25 @@ struct Suite {
     last: Option<Nanos>,
     /// The times between two images: when each ended, how long it was.
     gaps: VecDeque<(Nanos, u64)>,
-    /// The images that left after a rest and are not met yet.
-    rested: Vec<u64>,
+    /// The images that left after a rest and are not met yet, each with whether its painter said it.
+    rested: Vec<(u64, bool)>,
 }
 
 impl Suite {
     /// Takes the image `image`, whose instant is `at`.
     fn take(&mut self, image: u64, at: Nanos, rules: MeterRules) {
         // The one that left after the rest may have been replaced by this one before it showed.
-        let waiting = self.rested.len();
-        self.rested.retain(|rested| *rested > image);
-        let rested = self.rested.len() < waiting;
+        let (mut rested, mut said) = (false, false);
+        self.rested.retain(|(after, by_painter)| {
+            let ended = *after <= image;
+            rested |= ended;
+            said |= ended && *by_painter;
+            !ended
+        });
         if let Some(last) = self.last {
             let gap = at.0.saturating_sub(last.0);
             // An image alone after a rest measures nothing: the last figures stay.
-            if !(rested && gap > rules.rest_gap.0) {
+            if !(said || rested && gap > rules.rest_gap.0) {
                 self.gaps.push_back((at, gap));
                 while self
                     .gaps
@@ -117,9 +122,9 @@ impl Meter {
     /// Takes one note. Whether an image was presented or showed.
     pub(crate) fn take(&mut self, event: ImageEvent, rules: MeterRules) -> bool {
         match event {
-            ImageEvent::AfterRest { image } => {
-                self.shown.rested.push(image);
-                self.presented.rested.push(image);
+            ImageEvent::AfterRest { image, said } => {
+                self.shown.rested.push((image, said));
+                self.presented.rested.push((image, said));
                 false
             }
             ImageEvent::Worked { at, cpu_ns, gpu_ns } => {
@@ -197,6 +202,32 @@ mod tests {
         rest_gap: NanoDuration(250 * MS),
     };
 
+    /// The image `image` leaves after a refresh without news.
+    fn rest(image: u64) -> ImageEvent {
+        ImageEvent::AfterRest { image, said: false }
+    }
+
+    /// A window painted again every 125 ms, at rest between two: said by who paints it, none of them is
+    /// slow, and the figures are those of the movement before. Fault to see failing: a still window
+    /// said at eight images a second.
+    #[test]
+    fn a_rest_said_counts_in_no_figure_however_short() {
+        let mut meter = meter(&[0, 10, 20]);
+        for (image, at) in [(3, 145), (4, 270), (5, 395)] {
+            let said = ImageEvent::AfterRest {
+                image: u64::try_from(image).unwrap_or(0),
+                said: true,
+            };
+            meter.take(said, RULES);
+            show(&mut meter, image, at);
+        }
+        let rates = meter.rates();
+        assert_eq!(
+            (rates.mean_ns, rates.worst_ns),
+            (Some(10 * MS), Some(10 * MS))
+        );
+    }
+
     /// A meter given images at `at`, in milliseconds of a clock of the test.
     fn meter(at: &[u64]) -> Meter {
         let mut meter = Meter::default();
@@ -251,7 +282,7 @@ mod tests {
     #[test]
     fn a_rest_is_no_slow_image_and_a_freeze_is_one() {
         let mut rested = meter(&[0, 10, 20]);
-        rested.take(ImageEvent::AfterRest { image: 3 }, RULES);
+        rested.take(rest(3), RULES);
         show(&mut rested, 3, 3_020);
         assert_eq!(
             rested.rates().worst_ns,
@@ -271,12 +302,7 @@ mod tests {
     fn a_slow_source_is_said_at_its_rate() {
         let mut meter = Meter::default();
         for image in 0..5 {
-            meter.take(
-                ImageEvent::AfterRest {
-                    image: u64::try_from(image).unwrap_or(0),
-                },
-                RULES,
-            );
+            meter.take(rest(u64::try_from(image).unwrap_or(0)), RULES);
             show(&mut meter, image, 100 * u64::try_from(image).unwrap_or(0));
         }
         let fps = meter.rates().fps.unwrap_or_default();
@@ -288,7 +314,7 @@ mod tests {
     #[test]
     fn a_rest_ended_by_a_replaced_image_is_a_rest() {
         let mut meter = meter(&[0, 10]);
-        meter.take(ImageEvent::AfterRest { image: 2 }, RULES);
+        meter.take(rest(2), RULES);
         show(&mut meter, 3, 5_000);
         assert_eq!(meter.rates().worst_ns, Some(10 * MS));
     }
@@ -367,7 +393,7 @@ mod tests {
         let mut meter = Meter::default();
         for image in 0..1_000 {
             let at = Nanos(image * 500 * MS);
-            meter.take(ImageEvent::AfterRest { image }, RULES);
+            meter.take(rest(image), RULES);
             meter.take(ImageEvent::Presented { image, at }, RULES);
         }
         let kept = meter.shown.rested.len() + meter.presented.rested.len();

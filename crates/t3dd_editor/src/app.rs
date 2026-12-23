@@ -1541,6 +1541,8 @@ struct Running {
     /// asked only to write it again is not one), whether it shows a rate, the memory last read,
     /// where it is written over each image, and the machine whose memory it reads.
     readout: Readout,
+    /// Whether its images follow one another.
+    movement: crate::movement::Movement,
     /// Why the last image drew no view or played no step, none when it did: said once.
     view_failed: Option<String>,
     /// Where the pointer is over the window, and what a press let go out of it reads.
@@ -2859,6 +2861,7 @@ impl Running {
         };
         link.leave_engine();
         let wake = std::sync::Arc::clone(link.wake());
+        self.debug_stopped();
         if let Some(alone) = self.host.leave_engine(&wake)? {
             self.read_answers();
             self.host.go_on_alone(&mut self.session, alone);
@@ -7545,6 +7548,8 @@ impl Running {
         }
         // The status bar lies in the main window alone.
         self.link_open = open;
+        // The engine serves again: the debugging reads it again by itself.
+        self.debugging.try_again();
         self.stale_parts.mark(Part::Status);
         self.woken = true;
     }
@@ -10282,6 +10287,7 @@ impl App {
             making: None,
             period_ms,
             screen,
+            movement: crate::movement::Movement::default(),
             readout: Readout::new(Duration::from_secs_f64(
                 self.options.readout_period_ms / crate::readout::MILLI,
             )),
@@ -10357,7 +10363,6 @@ impl App {
         }
         // An image asked only to write the readout again is not one the readout counts.
         let counted = !std::mem::take(&mut running.readout.refresh);
-        running.debugging.image(running.debug_period(), counted);
         let began = Instant::now();
         // The moves of a gesture since the last image, played as one call (§6).
         running.play_gesture_moves();
@@ -10458,6 +10463,10 @@ impl App {
         // The view is drawn again only when what it shows changed or the world moves: only such an
         // image has a rate; one for the interface alone lays the view kept and shows the memory.
         let draws_view = running.view_kept.draws(key, (scene, moving));
+        // Only an image of a movement asks a reading of the debugging: none of its own does.
+        if running.movement.compose(draws_view) {
+            running.debugging.image(running.debug_period());
+        }
         if running.write_texts(now) {
             running.follow_screens()?;
         }
@@ -10656,6 +10665,10 @@ impl App {
         // A window covered is given no image by the system: the image composed is not presented.
         // Handed over to the thread of presentation, never waiting for the screen.
         let shown = if on_screen {
+            let rest = running.session.settings.rest_gap();
+            running
+                .presenter
+                .say_lead(running.movement.lead(began, rest));
             Some(running.presenter.present_changed(
                 &mut running.gpu,
                 (&running.frame, &running.changed),
@@ -10669,6 +10682,7 @@ impl App {
         if shown == Some(true) {
             // Sent: the next image starts from nothing changed.
             running.changed.clear();
+            running.movement.hand(presented);
             let sent = running.presenter.sent();
             running.events.fact(format_args!(
                 "main: image by {cause}, {:.1} ms, handed over at {:.6} s, {} bytes sent in {}",
@@ -12397,6 +12411,17 @@ fn tip_asked(
             false,
         ));
     }
+    // A line of the debugging that says more than what it is: why it stands so, or has no value.
+    if let Hit::Debug(DebugHit::Line { row, .. }) = hit
+        && let Some(why) = sources.debug.why(row)
+    {
+        let tip = widgets::Tip {
+            name: "",
+            shortcut: "",
+            explains: why,
+        };
+        return Some((anchor, placement_of(sources.zones, hit, anchor), tip, false));
+    }
     // A step of an image: its plain name, then the passes of the engine it is made of.
     if let Hit::Debug(DebugHit::Step(rank)) = hit {
         let step = sources.debug.step(rank)?;
@@ -12486,6 +12511,15 @@ fn placement_of(zones: &Zones, hit: Hit, anchor: Rect) -> widgets::Placement {
         widgets::Placement::Left
     } else if anchor.x < zones.left_rail.right() || anchor.x >= zones.right_rail.x {
         widgets::Placement::Right
+    } else if let Hit::Debug(piece) = hit
+        && piece.in_panel()
+    {
+        // Beside its panel, over the view: under its line, it would hide the values of the next ones.
+        if anchor.x > zones.view.x {
+            widgets::Placement::Left
+        } else {
+            widgets::Placement::Right
+        }
     } else {
         widgets::Placement::Bottom
     }
@@ -12888,6 +12922,22 @@ impl App {
             running.system_dark.0 = *dark;
             running.woken = true;
         }
+        // What a person does in the main window makes a movement of the image it asks.
+        if let Some(running) = self.running.as_mut()
+            && id == running.window.id()
+            && matches!(
+                event,
+                PlatformEvent::PointerMoved { .. }
+                    | PlatformEvent::MouseButton { .. }
+                    | PlatformEvent::Motion { .. }
+                    | PlatformEvent::Wheel { .. }
+                    | PlatformEvent::Touch { .. }
+                    | PlatformEvent::Key { .. }
+                    | PlatformEvent::Text { .. }
+            )
+        {
+            running.movement.act();
+        }
         // A press, the wheel or a key, in any window: the bubble of help goes until the pointer
         // leaves its control. Its own window takes no input: it is only drawn.
         if let Some(running) = self.running.as_mut() {
@@ -13106,12 +13156,16 @@ impl App {
         if let Some(running) = self.running.as_mut()
             && !running.woken
             && running.host.calls_waiting()
-            && running.boundary(turn) > 0
         {
-            closing::settle(&mut running.closing_turn(turn));
             // The calls of a reading of the debugging wake no other reading.
-            running.debugging.asks_image();
-            running.woken = true;
+            let read = running.debugging.awaits();
+            if running.boundary(turn) > 0 {
+                closing::settle(&mut running.closing_turn(turn));
+                if !read {
+                    running.debugging.image(running.debug_period());
+                }
+                running.woken = true;
+            }
         }
 
         // The windows asked at an event, where none is made.
@@ -13252,7 +13306,9 @@ impl App {
             // An image is asked now: the readout counts the time of the next one from here if
             // none was presented since (a rest before it is not its time).
             let live = running.live_reason().is_some() || testing;
-            if wants_image(running.woken, live, running.composes(testing)) {
+            let wanted = wants_image(running.woken, live, running.composes(testing));
+            running.movement.want(wanted, now);
+            if wanted {
                 running.readout.ask(now);
             }
         }
@@ -15765,6 +15821,25 @@ mod tests {
         );
         assert_eq!(
             placement_of(&zones, Hit::Crumbs, Rect::new(600, 700, 80, 20)),
+            widgets::Placement::Bottom
+        );
+        // Over a line of the debugging, it would hide the values under it: beside its panel, over the
+        // view, whichever side the panel is on.
+        let line = Hit::Debug(DebugHit::Line {
+            row: 0,
+            known: true,
+        });
+        let (view, row) = (zones.view, |x| Rect::new(x, 300, 200, 24));
+        assert_eq!(
+            placement_of(&zones, line, row(view.right() + 4)),
+            widgets::Placement::Left
+        );
+        assert_eq!(
+            placement_of(&zones, line, row(zones.left_rail.right() + 4)),
+            widgets::Placement::Right
+        );
+        assert_eq!(
+            placement_of(&zones, Hit::Debug(DebugHit::Pill), row(view.x + 40)),
             widgets::Placement::Bottom
         );
     }

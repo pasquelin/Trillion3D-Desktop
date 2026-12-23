@@ -54,7 +54,7 @@ Hidden, the panel costs nothing: it has no thread, no pass and no buffer, and it
 | `debug_panel.visible` | `true` | | whether the panel is shown |
 | `debug_panel.refresh_ms` | 500 | 100 to 2000 | how often the figures change while the window draws |
 | `debug_panel.window_ms` | 1000 | 250 to 10000 | the time the images per second, the mean and the worst are taken over |
-| `debug_panel.rest_gap_ms` | 250 | 50 to 5000 | the time past which a window with nothing new to show was at rest |
+| `debug_panel.rest_gap_ms` | 250 | 50 to 5000 | the time past which a window with nothing new to show was at rest; a painter that says its rests itself (`Lead`) needs no such time |
 | `debug_panel.dot_px` | 2 | 1 to 8 | the size of the letters: the side of one of their dots, before the scale of the window |
 | `debug_panel.margin_dots` | 6 | 0 to 100 | the dots between the panel and the corner of its window, or the sides of the 3D view of the editor |
 | `debug_panel.ground_color` | `[0.055, 0.063, 0.078]` | 0 to 1 each | the red, the green and the blue of the ground, as the screen takes them |

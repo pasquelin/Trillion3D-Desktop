@@ -8,7 +8,7 @@
 //! rests: the thread of presentation wakes it at the next instant read, never a node of the image.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
@@ -21,6 +21,13 @@ use t3dd_gpu::{PresentedKind, PresentedTime};
 /// a second at a thousand images per second. Past them the follower is told that notes were missed.
 const NOTES: usize = 4096;
 
+/// Fixed (format): the byte of no rest since the last image submitted.
+const NO_REST: u8 = 0;
+/// Fixed (format): the byte of a rest seen: a refresh had nothing new to show.
+const SEEN: u8 = 1;
+/// Fixed (format): the byte of a rest its painter said.
+const SAID: u8 = 2;
+
 /// Fixed (format): the instant of no image read yet.
 const NO_INSTANT: u64 = 0;
 
@@ -32,6 +39,10 @@ pub enum ImageEvent {
     AfterRest {
         /// Its number.
         image: u64,
+        /// Whether its painter said the rest ([`Lead::Rest`]): however short, that time is of no
+        /// movement. Else a refresh without news is all that is known, which a source slower than
+        /// the screen has too.
+        said: bool,
     },
     /// The image showed.
     Shown {
@@ -59,6 +70,38 @@ pub enum ImageEvent {
     },
 }
 
+/// What came before an image, as who paints it says it: only it knows whether the refreshes without
+/// news were a rest, or the time it took to paint.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
+pub enum Lead {
+    /// Nothing said: a refresh without news is a rest.
+    #[default]
+    Unsaid,
+    /// Work: the image was wanted since the one before, which it follows however late it is.
+    Work,
+    /// A rest: nothing was to paint, whatever its length.
+    Rest,
+}
+
+impl Lead {
+    /// Fixed (structure): every lead, each at the place of its byte.
+    const ALL: [Self; 3] = [Self::Unsaid, Self::Work, Self::Rest];
+
+    /// The byte it is kept as.
+    pub(crate) const fn byte(self) -> u8 {
+        self as u8
+    }
+
+    /// The lead kept as `byte`.
+    pub(crate) fn of_byte(byte: u8) -> Self {
+        Self::ALL
+            .get(usize::from(byte))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
 /// The turn of a follower of an output, given in the order they were wanted: one never takes the place
 /// of a later one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -82,9 +125,10 @@ pub struct ImageEvents {
     /// The last instant noted, `NO_INSTANT` before one: what the surface kept from before the follow
     /// is not told. Written by the thread of presentation, cleared by the follow.
     last: AtomicU64,
-    /// Whether a rest came since the last image submitted: written by the stage as it asks an image,
-    /// taken by the notice of the first that leaves. An image lost before its notice ends no rest.
-    after_rest: AtomicBool,
+    /// The rest since the last image submitted (`NO_REST`, `SEEN`, `SAID`): written by the stage as it
+    /// asks an image, taken by the notice of the first that leaves. An image lost before its notice
+    /// ends no rest.
+    rest: AtomicU8,
     asleep: AtomicBool,
     /// The turns given.
     turns: AtomicU64,
@@ -176,22 +220,32 @@ impl ImageEvents {
         }
     }
 
-    /// Notes, as an image is asked, that the one asked before it was refused for want of news.
-    pub(crate) fn note_rest(&self) {
+    /// Notes, as an image is asked, what came before it when the one asked before it was refused for
+    /// want of news: `Unsaid`, that alone; else what its painter says of that time.
+    pub(crate) fn note_lead(&self, lead: Lead) {
+        let noted = match lead {
+            Lead::Unsaid => SEEN,
+            Lead::Work => NO_REST,
+            Lead::Rest => SAID,
+        };
         // Written only when it changes: a window at rest asks at each refresh.
-        if !self.after_rest.load(Ordering::Relaxed) {
-            self.after_rest.store(true, Ordering::Relaxed);
+        if self.rest.load(Ordering::Relaxed) != noted {
+            self.rest.store(noted, Ordering::Relaxed);
         }
     }
 
     /// Notes the image `image` submitted.
     pub(crate) fn note_submitted(&self, image: u64) {
         // Read first: most images follow one another.
-        if self.after_rest.load(Ordering::Relaxed)
-            && self.after_rest.swap(false, Ordering::Relaxed)
-            && self.on()
-        {
-            self.push(ImageEvent::AfterRest { image });
+        if self.rest.load(Ordering::Relaxed) == NO_REST {
+            return;
+        }
+        let rest = self.rest.swap(NO_REST, Ordering::Relaxed);
+        if self.on() {
+            self.push(ImageEvent::AfterRest {
+                image,
+                said: rest == SAID,
+            });
         }
     }
 
@@ -281,7 +335,7 @@ mod tests {
     #[test]
     fn nothing_is_noted_for_nobody() {
         let events = ImageEvents::default();
-        events.note_rest();
+        events.note_lead(Lead::Unsaid);
         events.note_submitted(1);
         events.note_worked(Nanos(1), 1, None);
         events.note_shown(&[shown(1, 1, PresentedKind::Displayed)]);
@@ -404,10 +458,18 @@ mod tests {
     fn the_image_after_a_rest_says_so_once() {
         let events = ImageEvents::default();
         events.follow();
-        events.note_rest();
+        events.note_lead(Lead::Unsaid);
         events.note_submitted(7);
         events.note_submitted(8);
-        assert_eq!(taken(&events), [ImageEvent::AfterRest { image: 7 }]);
+        let after = |image, said| ImageEvent::AfterRest { image, said };
+        assert_eq!(taken(&events), [after(7, false)]);
+        // What the painter says goes first: the refreshes without news were its work, or a rest.
+        events.note_lead(Lead::Unsaid);
+        events.note_lead(Lead::Work);
+        events.note_submitted(9);
+        events.note_lead(Lead::Rest);
+        events.note_submitted(10);
+        assert_eq!(taken(&events), [after(10, true)]);
     }
 
     /// A queue full says so, once.
@@ -433,7 +495,7 @@ mod tests {
         let clock = MonotonicClock::start();
         let next = [shown(2, 20, PresentedKind::Displayed)];
         let counted = t3dd_base::test_support::allocations_of!(|| {
-            events.note_rest();
+            events.note_lead(Lead::Unsaid);
             events.note_submitted(2);
             events.note_worked(Nanos(15), 1, Some(1));
             events.note_presented(2, &clock);

@@ -108,6 +108,7 @@ mod labels;
 mod layout;
 // How the mouse and the keys drive the camera of the view.
 #[cfg(target_os = "macos")]
+mod movement;
 mod navigation;
 // The profiles of the navigation: what each press does, as data.
 #[cfg(target_os = "macos")]
