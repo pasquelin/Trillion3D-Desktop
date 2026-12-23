@@ -510,12 +510,26 @@ mod tests {
         let floor = bench_runner::floor_cpu(config, &read.host);
         assert!(floor.is_ok(), "{floor:?}");
         let Ok(Some(floor)) = floor else { return };
-        // Read as every level a bench names is (`CpuLevel::named`), refused when unknown.
-        let at_floor = read.named(&floor);
-        assert!(at_floor.is_ok(), "{at_floor:?}");
-        assert_eq!(
-            at_floor.map(|at| at.level_features).unwrap_or_default(),
-            read.default_features,
+        // The two levels as the compiler describes them, whatever the processor that plays the test:
+        // a virtual machine may hide features of the floor itself. An unknown level is only a
+        // warning of the compiler, then read as its default: it must say nothing.
+        let printed = |level: &[&str]| {
+            let read_at = Command::new("rustc")
+                .current_dir(&timed)
+                .args(["--target", &read.host, "--print", "cfg"])
+                .args(level)
+                .output();
+            assert!(
+                read_at
+                    .as_ref()
+                    .is_ok_and(|read_at| read_at.status.success() && read_at.stderr.is_empty()),
+                "{level:?}: {read_at:?}"
+            );
+            read_at.map(|read_at| read_at.stdout).unwrap_or_default()
+        };
+        let at_floor = format!("target-cpu={floor}");
+        assert!(
+            printed(&["-C", &at_floor]) == printed(&[]),
             "the floor {floor} of .cargo/config.toml for {} is not the compiler's default",
             read.host
         );
