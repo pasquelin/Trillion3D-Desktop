@@ -484,14 +484,12 @@ impl<T> LaneFamily<T> {
 
     /// Makes in `reserve` the lanes a consumer took and gave none for, noted (`note_missing`), for a
     /// slot about to start again: a step that says again leaves more of them than a package gives
-    /// back. At the launch of its lot, the lanes and the vector it keeps first, so that its first
-    /// step (`settle_lanes`) takes no spare and finds none owed. A slot that has its part to take
-    /// (`adopt`) waits for that step. One test without any missing.
+    /// back. At the launch of its lot, the slot settled and given the lanes it keeps first, so that
+    /// its first step takes no spare and finds none owed. One test without any missing.
     #[inline]
     pub(crate) fn make_missing(&mut self, reserve: &mut LaneReserve<T>) {
-        if self.missing != 0 && self.used == 0 && self.round == reserve.round {
-            reserve.owed += core::mem::take(&mut self.missing);
-            self.ready_vector(reserve.vector_lanes());
+        if self.missing != 0 && self.used == 0 {
+            self.settle(reserve, reserve.slot_steps);
             while self.lanes.len() < reserve.width
                 && let Some(lane) = reserve.spare_or_made()
             {
@@ -1090,7 +1088,7 @@ impl<T> LaneReserve<T> {
     /// after a trim, which brings every lane of the slots it trims to the room.
     #[cold]
     #[inline(never)]
-    pub(crate) fn raise(&mut self, lane: &mut FrameBuffer<T>) {
+    fn raise(&mut self, lane: &mut FrameBuffer<T>) {
         let owed = usize::from(!self.spares.is_empty());
         if let Some(raised) = self.spare_or_made() {
             self.owed += owed;

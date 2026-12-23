@@ -287,10 +287,6 @@ fn hand_family(
     wrote.lanes += 1;
     if wrote.lanes > reserve.marks().width && !pieces.is_empty() {
         case.go_on(pieces);
-        // A lane made ready before a step of the lot raised the room.
-        if case.open.is_empty() && case.open.capacity() < reserve.room() {
-            reserve.raise(&mut case.open);
-        }
     }
     case.each_filled(pieces, |lane| {
         wrote.need = wrote.need.max(lane.len());
@@ -1080,6 +1076,8 @@ impl PublishFeed {
                 .transforms
                 .hold(reserves.transforms.most_pieces());
             reserves.pieces.sets.hold(reserves.sets.most_pieces());
+            reserves.pieces.transforms.raise(reserves.transforms.room());
+            reserves.pieces.sets.raise(reserves.sets.room());
             let raised = self.raise_cases(reserves, parts);
             // A case still borrowed is a fault of construction: the step goes on, such a case
             // grows in a walk later at worst.

@@ -61,6 +61,17 @@ impl PieceList {
         }
     }
 
+    /// Makes each lane below `room` again at it, the spares left whole: in the step that raised the
+    /// room, for the step of its lot that says again, still to come.
+    pub(crate) fn raise(&mut self, room: usize) {
+        for piece in &mut self.pieces {
+            let lane = &mut piece.get_mut().lane;
+            if lane.capacity() < room {
+                *lane = FrameBuffer::new(lane.account(), room);
+            }
+        }
+    }
+
     /// Opens the list to a round, every lane to take; or closes it (`open` false), so that the
     /// cases grow.
     #[inline]
