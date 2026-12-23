@@ -599,19 +599,6 @@ fn boundary_steps_allocate_nothing() -> Outcome {
     Ok(())
 }
 
-/// A press, as a sampler of the inputs hands it.
-struct Press(t3dd_command::CommandId, t3dd_command::InputPress);
-
-impl t3dd_command::PlayArgs for Press {
-    fn command(&self) -> t3dd_command::CommandId {
-        self.0
-    }
-
-    fn as_any(&self) -> &dyn core::any::Any {
-        &self.1
-    }
-}
-
 /// A sampler that presses once a step.
 struct Pressing(t3dd_command::CommandId);
 
@@ -621,10 +608,7 @@ impl crate::input::BoundarySampler for Pressing {
         _: crate::input::BoundaryAt,
         sink: &mut dyn t3dd_command::PlayActionSink,
     ) -> crate::input::SampleReport {
-        let press = Press(self.0, t3dd_command::InputPress { down: true });
-        let written = sink
-            .push(self.0, t3dd_command::SourceId::live(1), &press)
-            .is_ok();
+        let written = tally::push_press(self.0, sink);
         crate::input::SampleReport {
             written: u32::from(written),
             refused: u32::from(!written),

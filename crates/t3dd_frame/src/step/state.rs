@@ -172,8 +172,9 @@ impl TrackBoundary {
     }
 
     /// Places the sampler of the inputs on this track, the track of the inputs, or takes it
-    /// away; gives back the one placed before. Off the frame, the lot at home: it makes the
-    /// reserve of the actions sampled, here or when the table of the commands opens.
+    /// away; gives back the one placed before. Its sources start anew: each is bound to its
+    /// player again (`action_sources`). Off the frame, the lot at home: it makes the reserve of
+    /// the actions sampled, here or when the table of the commands opens.
     pub fn set_sampler(
         &mut self,
         sampler: Option<Box<dyn BoundarySampler>>,
