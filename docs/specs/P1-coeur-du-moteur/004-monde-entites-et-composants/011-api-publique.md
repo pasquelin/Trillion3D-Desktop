@@ -615,7 +615,7 @@ Réglages ajoutés au §9 (`machine = none`, portée moteur, projet) :
 | `ecs.log.derived_cap_bytes` | entier | 256 Mio | 1 Mio à 4 Gio ; refusé sous le plancher (REG-6) | octets | immédiat |
 | `ecs.log.retained_backlog_factor` | entier | 2 (règle `auto` de `ecs.log.retained_ticks`) | 1 à 16 | fois `frame.sim.max_backlog_ticks` | immédiat |
 | `ecs.deferred.reference_depth` | entier, build | 16 (précision 23 point 13, constante `Setting default`) ; borne aussi, dans toute marche des références, les valeurs imbriquées : au-delà de 31 × (1 + la profondeur), 527 au défaut, la valeur est refusée (précision 42 (b)) | 1 à 32 (point 23) | niveaux | build (`T3DD_ECS_DEFERRED_REFERENCE_DEPTH`) |
-| `reflect.pattern.program_capacity` | entier, build | 256 (précision 5 point 6) ; lu par la dérivation seulement : il borne la compilation d'un motif, rien à l'exécution n'en dépend | 16 à 4 096 (accordé par la précision 31 point 46) | instructions | build (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`) ; précision 31 point 36 : `interval_capacity`, `kept_on_stack` et `stack_room_bytes` sont retirés |
+| `reflect.pattern.program_capacity` | entier, build | 256 (précision 5 point 6) ; lu par la dérivation seulement : il borne la compilation d'un motif, rien à l'exécution n'en dépend | 165 à 4 096 (accordé par la précision 31 point 46) | instructions | build (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`) ; précision 31 point 36 : `interval_capacity`, `kept_on_stack` et `stack_room_bytes` sont retirés |
 
 #### Précision 26 : Demandes de frame-L3 au monde
 
