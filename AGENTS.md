@@ -58,6 +58,7 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 - **Validation** : un sous-agent n'écrit jamais `Statut : VALIDÉ`. Seul l'agent qui conduit valide une spec RELUE, par délégation du mainteneur (`docs/regles/19-conduire-le-travail.md`).
 - **Mainteneur absent** (DEC-090) : ne pose pas de question et ne t'arrête pas pour un doute. Cherche dans les specs, sinon regarde comment font les autres applications 3D, choisis, écris le choix dans la spec du sujet et dans le rapport. Les portes restent au mainteneur.
 - **Doute sur un comportement** (DEC-277) : aucune question au mainteneur (mainteneur, 2026-12-21). Regarde comment fait l'app de référence. Reprends ce que voit et obtient la personne, jamais le code, les noms ni la structure ; fais au moins aussi bien. Une règle écrite par le mainteneur passe avant.
+- **Simple, et pilotable par une IA** (mainteneur, 2026-12-23) : fais plus simple que l'app de référence et que les autres moteurs du marché. Pour chaque lot de l'éditeur, le relecteur vérifie deux points. Un débutant trouve le geste sans aide. Une IA fait la même action par une commande (MCP, UTCP) et en lit l'effet.
 
 ## Tout en Rust
 
