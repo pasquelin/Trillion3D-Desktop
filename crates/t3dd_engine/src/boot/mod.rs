@@ -65,7 +65,7 @@ use self::limits::MemoryWatcher;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
 use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
 use crate::events::HostSorter;
-use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
+use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants, SetsOfProgram};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
     FacadeTrack, JournalWaker, Lent, LoopWaker, PlayerWaker, RegistryWaker, ServiceOnlyLoop,
@@ -126,15 +126,27 @@ impl ProgramCommands {
     };
 }
 
-/// Who opens and serves the main track of a host without a conductor (amendment 68 point 5).
+/// Fixed (structure): the number of the track a program holds beside the main one
+/// (`MainTrackHolder::Beside`): the first after the main track, which a conductor sets aside at its
+/// start, before any other track is born.
+pub(crate) const PROGRAM_TRACK: TrackId = TrackId::from_raw(TrackId::MAIN.to_raw() + 1);
+
+/// Who opens and serves the main track, and whether the program holds a track of its own
+/// (amendment 68 point 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MainTrackHolder {
     /// The facade opens and serves the main track: a world without entities, on the thread of the
     /// host.
     Facade,
     /// The program opens it before any server (`ServedBy::program_track_opener`), serves its
-    /// boundary on its own thread, and closes it before `serve` returns.
+    /// boundary on its own thread, and closes it before `serve` returns. Refused with a conductor,
+    /// which holds the main track (`engine.main_track_held`).
     Program,
+    /// The host holds the main track — its conductor, or the facade without one —, and the program
+    /// holds a track of its own beside it: the commands of its sets play there by default, on its
+    /// thread, and no step nor image waits for them (`ServedBy::program_track_opener`, the
+    /// `ServedBy` of a host with a conductor given by `Engine::served`).
+    Beside,
 }
 
 /// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
@@ -793,11 +805,19 @@ fn freeze(
     // Their modules and their sets kept for the program, which reads and follows those values
     // (amendment 110).
     let (to_run, declared_waits, held) = match (declared, with_modules) {
-        (Some(declared), Some(StartModules::Run(conductor))) => (
-            Some((declared, conductor)),
-            Vec::new(),
-            crate::host::DeclaredSettings::default(),
-        ),
+        (Some(declared), Some(StartModules::Run(conductor))) => {
+            // A program beside the conductor reads and follows the values of the modules it runs;
+            // their codes are in the table of the host by the modules themselves.
+            let held = if launch.program.main_track == MainTrackHolder::Beside {
+                crate::host::DeclaredSettings {
+                    codes: Vec::new(),
+                    ..declared.settings_held()
+                }
+            } else {
+                crate::host::DeclaredSettings::default()
+            };
+            (Some((declared, conductor)), Vec::new(), held)
+        }
         (Some(declared), Some(StartModules::Declared(_))) => (
             None,
             declared.stop_waits().collect(),
@@ -1158,6 +1178,13 @@ pub(crate) struct StartParts {
     pub(crate) main_thread: Option<crate::run::MainThreadWait>,
     /// The watch of the stop signals of the system, from now to the end of the stop.
     pub(crate) signals: Option<SignalWatch>,
+    /// The dedicated threads a program beside a conductor starts, which the stop asks to end.
+    pub(crate) threads: Arc<Mutex<Vec<t3dd_tasks::DedicatedThread>>>,
+    /// The sets that program follows, told by the pass of the settings of the conductor; none in
+    /// a host whose program holds no track.
+    pub(crate) followed: Option<Arc<[&'static SettingSetDecl]>>,
+    /// Whether the main track starts paused (`EngineBuilder::paused`).
+    pub(crate) paused: bool,
 }
 
 /// The start common to every host up to the values of the commands in force, for a host with the
@@ -1167,8 +1194,8 @@ pub(crate) fn start_parts(
     conductor: &ConductorLaunch,
     storage_of: StorageOf,
 ) -> Result<StartParts, EngineError> {
-    // A conductor holds its tracks: refused before anything of the process is touched, before
-    // any thread (amendment 68 point 5).
+    // A conductor holds the main track: refused before anything of the process is touched, before
+    // any thread (amendment 68 point 5). A track of the program beside it is not.
     if launch.program.main_track == MainTrackHolder::Program {
         return Err(error::main_track_held());
     }
@@ -1329,6 +1356,9 @@ fn common_start(
     // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
     // answers cannot hold the stop back (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §5, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 60).
     builder.stop_command(STOP_COMMAND);
+    if launch.program.main_track == MainTrackHolder::Beside {
+        builder.program_track(PROGRAM_TRACK, launch.program.sets);
+    }
     // The table of the codes of the host, and the refusal of a code of a module the foundation
     // holds (point 173), before the registry freezes.
     let code_table = CodeTable::build(
@@ -1516,6 +1546,9 @@ fn common_start(
         status_board,
         main_thread,
         signals,
+        threads: Arc::new(Mutex::new(Vec::new())),
+        followed: None,
+        paused: false,
     })
 }
 
@@ -1553,30 +1586,25 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         status_board: _,
         main_thread: _,
         signals,
+        threads,
+        followed: _,
+        paused: _,
     } = parts;
     // The main track, without a world, when the facade holds it; the program opens its own
     // otherwise, before any server (amendment 68 point 5).
     let facade_track = match launch.program.main_track {
-        MainTrackHolder::Facade => Some(facade_main_track(&commands, &play)?),
+        MainTrackHolder::Facade | MainTrackHolder::Beside => {
+            Some(facade_main_track(&commands, &play)?)
+        }
         MainTrackHolder::Program => None,
     };
     // The sets the program passed, then those of the modules it declares, with their copies and
     // whether each module starts on: what its server reads and follows (amendment 110).
-    let host_sets: Arc<[&'static SettingSetDecl]> =
-        launch.sets.iter().chain(&declared.sets).copied().collect();
-    let modules_on = declared
-        .modules
-        .iter()
-        .map(|module| (*module, run::initially_on(service.registry(), *module)))
-        .collect();
-    let resolved_sets: Vec<Box<dyn Reflect>> = host_sets
-        .iter()
-        .filter_map(|set| service.registry().current(set, None))
-        .map(|values| {
-            let copy: Box<dyn Reflect> = values.clone_set();
-            copy
-        })
-        .collect();
+    let SetsOfProgram {
+        sets: host_sets,
+        resolved,
+        modules_on,
+    } = SetsOfProgram::read(launch.sets, &declared, service.registry());
     // The one sorter of the events of the host, taken by its loop at its birth.
     let sorter = HostSorter::taken(&commands)?;
     forget_posted_drain();
@@ -1631,7 +1659,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         state,
         host_sets: Arc::clone(&host_sets),
         pending_facts: None,
-        flush: false,
+        writes_saves: false,
         stop_due: None,
         active_since_poll: false,
         signals,
@@ -1642,11 +1670,11 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         grants,
         agent,
         sets: host_sets,
-        resolved: resolved_sets,
+        resolved,
         modules_on,
         steps,
         reads,
-        threads: Arc::new(Mutex::new(Vec::new())),
+        threads,
         _journal_wake: journal_wake,
     })
 }

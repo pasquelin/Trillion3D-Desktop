@@ -205,6 +205,7 @@ impl RootTask {
             input.apply_settings();
             shared.image.store(input.image.0, Ordering::Relaxed);
             shared.note_drawn(self.drawn);
+            shared.painted.latch();
             input.place_image()
         })?;
         caught(
@@ -281,7 +282,8 @@ impl NoticeTask {
                     texture: self.image.texture_read(slot)?,
                     left: slot.left(),
                 })
-            });
+            })
+            .filter(|drawn| !shared.drawn_by_a_pass() || shared.painted.shows(drawn.texture));
         shared.note_content(shown.is_some());
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
@@ -664,6 +666,10 @@ impl OutputGraph {
             GraphState::Idle | GraphState::Waiting => Ok(()),
             GraphState::InForce => {
                 let _ = graphs.graph_in_force(self.id);
+                if self.step != GraphStep::InForce && shared.painted.awaits() {
+                    // Handed before a form carried its passes: the new form shows it.
+                    shared.ask_image();
+                }
                 self.step = GraphStep::InForce;
                 self.restores = false;
                 Ok(())

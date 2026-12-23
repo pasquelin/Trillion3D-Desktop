@@ -59,6 +59,8 @@ t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_render_graph = { path = "../t3dd_render_graph" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
+# The painted image handed to the image of a window, without a lock (`src/painted.rs`).
+arc-swap = { workspace = true }
 # The handles of a window a surface owns, read through the hold of the module `window`.
 raw-window-handle = { workspace = true }
 

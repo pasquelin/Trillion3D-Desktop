@@ -752,6 +752,11 @@ impl Gpu {
         self.end_by.map_or(own, |by| own.min(by))
     }
 
+    /// What wakes the loop of the main thread.
+    pub(crate) fn wake(&self) -> EventLoopProxy<Wake> {
+        self.wake.clone()
+    }
+
     /// The path of Metal the device is opened on.
     pub(crate) fn api(&self) -> ApiPath {
         self.device.api()
@@ -888,6 +893,18 @@ pub(crate) struct Sent {
     pub(crate) last_handed_at: f64,
 }
 
+impl Sent {
+    /// What was sent in all, `later` sent after these; the last image of the later when it sent one.
+    pub(crate) fn after(self, later: Self) -> Self {
+        let last = if later.images > 0 { later } else { self };
+        Self {
+            images: self.images + later.images,
+            bytes: self.bytes + later.bytes,
+            ..last
+        }
+    }
+}
+
 /// The times of presentation a presenter kept (the journal of the images): each time in seconds of
 /// the clock of the display, and whether the image showed (else a later one showed first, or the
 /// time is estimated); and the times lost past what it kept.
@@ -897,6 +914,15 @@ pub(crate) struct KeptTimes {
     pub(crate) lost: u64,
     /// The times the surface itself lost, more waiting than its history holds.
     pub(crate) surface_lost: u64,
+}
+
+impl KeptTimes {
+    /// Adds those of a presenter made after.
+    pub(crate) fn add(&mut self, later: Self) {
+        self.times.extend(later.times);
+        self.lost += later.lost;
+        self.surface_lost += later.surface_lost;
+    }
 }
 
 impl Presenter {

@@ -1,12 +1,13 @@
 //! The stop of a host, cut in two parts that both kinds of host call (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md`
 //! §3.7, amendment 28 point 4): the files of the player that wait written while what runs the
 //! lots — the loop without a track, or the conductor — serves them until their end or until
-//! `engine.stop.user_files_budget_ms`; then the common end: the settings service let go,
-//! `Scheduler::stop_here`, the last stacks of panics written, the registry of commands let go on
-//! the thread of the facade, and the file of the journal the host opened closed after its last
+//! `engine.stop.user_files_budget_ms`; the jobs of the commands ended, by lots too, within the same
+//! due (`end_the_jobs`); then the common end: the settings service let go,
+//! `Scheduler::stop_here`, the last stacks of panics written, the jobs left told cancelled, the
+//! registry of commands let go on the thread of the facade, and the file of the journal the host opened closed after its last
 //! records. A host without a track
-//! first asks the threads of its server to stop; a host with a conductor closes its conductor
-//! and stops its modules between the two parts. The common end looks a last time at the panics
+//! first asks the threads of its server to stop; a host with a conductor stops its modules and
+//! closes its conductor between the two parts. The common end looks a last time at the panics
 //! of the workers, once the scheduler stopped: one read then fails the exit
 //! (`stop_on_panic_taken`).
 
@@ -16,7 +17,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::Registry;
 use t3dd_settings::SettingsRegistry;
-use t3dd_settings::commands::{SettingsService, UserSave};
+use t3dd_settings::commands::UserSave;
 use t3dd_tasks::{DedicatedThread, Scheduler};
 
 use crate::ExitCause;
@@ -47,29 +48,80 @@ pub struct StopReport {
     pub registry_ended_here: bool,
 }
 
-/// What runs the lots of a host while the files of the player that wait are written: the loop
-/// without a track, or the conductor, which still serves the lots of the main track.
+/// What still serves a host at its stop, while the files of the player that wait are written then
+/// the jobs of the commands ended: the lots of the loop without a track, or the passes of the
+/// conductor without a step.
 pub(crate) trait LotsAtTheStop {
-    /// The settings service, where it is at home between two lots.
-    fn settings_service(&mut self) -> &mut SettingsService;
-    /// Writes every file of the player that waits at the next lot, the stop due at `deadline`.
-    fn flush_saves(&mut self, deadline: Nanos);
-    /// Runs lots until every write started has ended, or the stop due has passed.
-    fn run_until_settled(&mut self);
+    /// Lifts for good the pause the energy of the machine asks of the background jobs: the write of
+    /// a file of the player is one, and a job cancelled ends by a step.
+    fn lift_the_energy_pause(&self);
+    /// The files of the player that wait or are being written; none when the settings service is
+    /// not at home.
+    fn user_saves(&mut self) -> &[UserSave];
+    /// Starts the write of every file of the player that waits, then serves until each was tried
+    /// (`every_save_tried`) or `deadline` has passed.
+    fn write_saves(&mut self, deadline: Nanos);
+    /// Cancels each job that goes on, then serves until none is left or `deadline` has passed,
+    /// starting no write of a file of the player, which is a job; each file left may then be tried
+    /// once more.
+    fn end_the_jobs(&mut self, deadline: Nanos);
 }
 
 impl LotsAtTheStop for ServiceOnlyLoop {
-    fn settings_service(&mut self) -> &mut SettingsService {
-        &mut self.lent.service
+    fn lift_the_energy_pause(&self) {
+        self.scheduler.lift_energy_pause_for_the_stop();
     }
 
-    fn flush_saves(&mut self, deadline: Nanos) {
-        ServiceOnlyLoop::flush_saves(self, deadline);
+    fn user_saves(&mut self) -> &[UserSave] {
+        self.lent.service.user_saves()
     }
 
-    fn run_until_settled(&mut self) {
-        self.run_at_the_stop(&|lot| lot.saves_settled() || lot.stop_due_past());
+    fn write_saves(&mut self, deadline: Nanos) {
+        self.flush_saves(deadline);
+        self.run_at_the_stop(&|lot| {
+            every_save_tried(lot.lent.service.user_saves()) || lot.stop_due_past()
+        });
     }
+
+    fn end_the_jobs(&mut self, deadline: Nanos) {
+        self.lent.service.hold_user_saves();
+        self.writes_saves = false;
+        self.stop_due = Some(deadline);
+        self.run_at_the_stop(&|lot| {
+            lot.commands.cancel_jobs_for_the_stop() == 0 || lot.stop_due_past()
+        });
+        self.lent.service.try_user_saves_again();
+    }
+}
+
+/// Whether no file of `saves` is being written, and none has a change the stop has not tried
+/// once: written, or its write ended in failure.
+pub(crate) fn every_save_tried(saves: &[UserSave]) -> bool {
+    saves.iter().all(|save| !save.writing) && !a_save_waits(saves)
+}
+
+/// Whether a file of `saves` has a change the stop has still to try.
+pub(crate) fn a_save_waits(saves: &[UserSave]) -> bool {
+    saves.iter().any(UserSave::waits_for_the_stop)
+}
+
+/// The part of the stop both kinds of host make while `lots` still serves, all within `deadline`:
+/// the files of the player that wait written first; then the jobs of the commands ended, no lot
+/// when none goes on; then the files of the player that a call served meanwhile changed, answered
+/// done. Each file left is named in the journal.
+pub(crate) fn serve_the_stop(
+    lots: &mut dyn LotsAtTheStop,
+    commands: &Registry,
+    deadline: Nanos,
+    report: &mut StopReport,
+) {
+    lots.lift_the_energy_pause();
+    write_pending_user_files(lots, deadline, report);
+    if commands.cancel_jobs_for_the_stop() > 0 {
+        lots.end_the_jobs(deadline);
+        write_pending_user_files(lots, deadline, report);
+    }
+    say_files_left(lots.user_saves());
 }
 
 /// The limit of the waits of the stop, all together — the writes of the files of the player first,
@@ -83,26 +135,33 @@ pub(crate) fn user_files_budget(registry: &SettingsRegistry) -> NanoDuration {
 /// Writes the files of the player that wait, each once: their delay ends now. `lots` runs lots,
 /// asleep between two, until every write started has ended or until `deadline` has passed
 /// (`engine.stop.user_files_budget_ms` from the start of the stop): it sleeps until the end of a write or until that due,
-/// never woken for nothing. Past it, each file not written is counted and named in the
-/// journal; its former file stays whole, the write being atomic.
-pub(crate) fn write_pending_user_files(
+/// never woken for nothing. Past it, each file not written is counted; its former file stays
+/// whole, the write being atomic. Called again, it counts what the first call left once. No file
+/// waits: no lot.
+fn write_pending_user_files(
     lots: &mut dyn LotsAtTheStop,
     deadline: Nanos,
     report: &mut StopReport,
 ) {
-    let waiting = lots.settings_service().user_saves().len();
-    if waiting == 0 {
-        return;
+    let waiting = lots.user_saves().len();
+    if waiting > 0 {
+        lots.write_saves(deadline);
     }
-    lots.flush_saves(deadline);
-    lots.run_until_settled();
-    let left: &[UserSave] = lots.settings_service().user_saves();
+    let left = lots.user_saves().len();
+    report.user_files_written = report
+        .user_files_written
+        .saturating_add(waiting.saturating_sub(left));
+    report.user_files_failed = left;
+}
+
+/// Names in the journal each file of the player the stop did not write.
+fn say_files_left(left: &[UserSave]) {
     for save in left {
         let file = save.profile.map_or_else(
             || String::from("of the user"),
             |profile| format!("of the profile {profile}"),
         );
-        let why = if save.writing {
+        let why = if save.writing || save.waits_for_the_stop() {
             t3dd_base::joined_text!(
                 "its write had not ended within ",
                 StopSettings::USER_FILES_BUDGET_MS_NAME
@@ -118,15 +177,14 @@ pub(crate) fn write_pending_user_files(
             why
         );
     }
-    report.user_files_written = waiting.saturating_sub(left.len());
-    report.user_files_failed = left.len();
 }
 
 /// The end common to both stops, what holds the settings service let go before it (it holds the
 /// registry of settings, nothing of the scheduler); in this order: `Scheduler::stop_here`, from
 /// this thread whatever other handles of it live; the stacks of panics no service point wrote
-/// (`write_last_stacks`, `stacks_limit` what is left then of the limit of the stop); the last look at the panics of
-/// the workers (`panics`, the watch of the host) and the stop on a panic taken; what that look told sorted,
+/// (`write_last_stacks`, `stacks_limit` what is left then of the limit of the stop); the jobs of the
+/// commands still not over told cancelled, each once (`Registry::end_jobs_left`); the last look at the panics of
+/// the workers (`panics`, the watch of the host) and the stop on a panic taken; what these two told sorted,
 /// when the host holds its sorter (`sorter`: the last emitter of the host, after its last lot,
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 65); the registry of commands, or
 /// this hold of it, let go here, on the thread of the facade; then, when the host opened the file
@@ -145,6 +203,16 @@ pub(crate) fn finish(
     // this thread may wait, then this handle is let go.
     report.workers_left = scheduler.stop_here().workers_left;
     write_last_stacks(&scheduler, stacks_limit());
+    // No step runs any more: the jobs left, those the scheduler gave back included.
+    let cancelled = commands.end_jobs_left();
+    if cancelled > 0 {
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the stop cancelled {} jobs that had not ended in time",
+            cancelled
+        );
+    }
     // A panic of a worker since the last look of the host — during the stop of the threads of
     // the server, of the modules, of the conductor, or while the scheduler waited for its
     // workers —, under `task.panic.on_system = stop`, asks the stop on it now, the workers gone.
@@ -164,7 +232,7 @@ pub(crate) fn finish(
 #[cfg(test)]
 thread_local! {
     /// Tests only: the limit the last stop of this thread gave to the last stacks.
-    static LAST_STACKS_LIMIT: core::cell::Cell<Option<NanoDuration>> =
+    pub(crate) static LAST_STACKS_LIMIT: core::cell::Cell<Option<NanoDuration>> =
         const { core::cell::Cell::new(None) };
 }
 
@@ -208,8 +276,9 @@ fn stop_on_panic_taken(commands: &Registry) -> bool {
 
 /// Stops a host without a track: what `serve_without_track` does once its server ended. In
 /// this order: the threads of the server asked to stop, then the files of the player that wait
-/// written, then the common end (`finish`), with its last look at the panics of the workers; a
-/// thread of the server is counted as left only when it still runs once all this is done.
+/// written, the jobs of the commands ended and the files of the player changed meanwhile written
+/// (`serve_the_stop`), then the common end (`finish`), with its last look at the panics of the
+/// workers; a thread of the server is counted as left only when it still runs once all this is done.
 /// Gives the report and the cause the host stopped by: the one its loop took, or a stop on a
 /// panic read during this stop (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 55 point 3), which wins.
 pub fn stop(
@@ -231,7 +300,9 @@ pub fn stop(
     let clock = service_loop.clock;
     let budget = user_files_budget(service_loop.lent.service.registry());
     let deadline = clock.now().saturating_add(budget);
-    write_pending_user_files(&mut service_loop, deadline, &mut report);
+    let commands = Arc::clone(&service_loop.commands);
+    serve_the_stop(&mut service_loop, &commands, deadline, &mut report);
+    drop(commands);
     let ServiceOnlyLoop {
         commands,
         scheduler,
@@ -283,14 +354,18 @@ mod tests {
 
     use t3dd_base::NanoDuration;
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
-    use t3dd_command::Registry;
     use t3dd_command::test_support::Heard;
+    use t3dd_command::{JobState, Registry};
 
     use super::{StopReport, write_pending_user_files};
+    use crate::boot::ProgramCommands;
     use crate::engine_commands::{
         PANICS_READ_AT_MOST, a_worker_panics, a_worker_panics_in, wait_until,
     };
-    use crate::service_only::test_host::{TestHost, host};
+    use crate::service_only::test_host::{
+        TRIAL_PROGRAM, TestHost, end_told, host, host_of, host_of_project, host_on_project, saving,
+        trial_job,
+    };
 
     /// Fixed (test): the budget of the writes of the stop, in milliseconds, twice
     /// `TEST_WAIT_LIMIT`: the stop never gives up a write the test holds less than it.
@@ -360,6 +435,268 @@ mod tests {
             heard.all(&commands, PANICS_READ_AT_MOST).len(),
             1,
             "engine.stopped_on_panic told once"
+        );
+    }
+
+    /// The stop of a host without a track whose loop left: the end of a job deposited after the
+    /// last lot is applied by a lot of the stop, told finished and once; a job that waits for
+    /// something that never comes is told cancelled, once. Faults posed: no lot for the jobs and
+    /// no last telling → neither end is told; the last telling alone → the job that had finished is
+    /// told cancelled.
+    #[test]
+    fn the_stop_tells_the_end_of_each_job_once() {
+        let mut test = host_of(TRIAL_PROGRAM, &[]);
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let mut heard = Heard::sorted_by_the_host(&commands, &["job.finished"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let ended = trial_job(&commands, "session.trial.run", JobState::Finishing);
+        let threads = Arc::clone(&test.host.threads);
+        let (report, _cause) = super::stop(test.host.service_loop, &threads);
+        let told = |job, heard: &mut Heard| end_told(heard, &commands, job);
+        assert_eq!(
+            told(ended, &mut heard),
+            (1, Some(JobState::Finished)),
+            "{report:?}"
+        );
+        assert_eq!(
+            told(waiting, &mut heard),
+            (1, Some(JobState::Cancelled)),
+            "{report:?}"
+        );
+    }
+
+    /// A value of the player that a lot of the jobs applies at the stop, answered done, is written in
+    /// its file. Fault posed: the files written before the jobs alone → the value is lost.
+    #[test]
+    fn a_value_of_the_player_applied_with_the_jobs_is_written() {
+        let mut test = host_of(TRIAL_PROGRAM, &["--set=setting.user_save_delay_ms=60000"]);
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let _waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let mut person = t3dd_command::test_support::interface_person();
+        let set = commands.call(
+            &mut person,
+            t3dd_command::CallRequest::json(
+                t3dd_settings::commands::commands::UserSetCommand::NAME,
+                r#"{"name":"setting.list_page_size","value":"42"}"#,
+            ),
+        );
+        assert!(
+            matches!(set, t3dd_command::CallTicket::Queued(_)),
+            "the value waits for a lot"
+        );
+        let threads = Arc::clone(&test.host.threads);
+        let (report, _cause) = super::stop(test.host.service_loop, &threads);
+        assert_eq!(
+            (report.user_files_written, report.user_files_failed),
+            (1, 0),
+            "{report:?}"
+        );
+    }
+
+    /// While the jobs are ended, no lot starts the write of a file of the player: a write is a job,
+    /// cancelled at once and started again until the due. The file waits for the write after them.
+    /// Fault posed: the lots go on starting the writes → the file is written, or being written.
+    #[test]
+    fn no_write_starts_while_the_jobs_end() {
+        use super::LotsAtTheStop as _;
+        let mut test = host_of(TRIAL_PROGRAM, &["--set=setting.user_save_delay_ms=60000"]);
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let _waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let lots = test.host.service_loop();
+        let deadline = far_due(lots);
+        lots.flush_saves(deadline);
+        lots.lent.service.mark_user_changed(None);
+        lots.end_the_jobs(deadline);
+        assert!(
+            matches!(lots.user_saves(), [save] if !save.writing),
+            "{:?}",
+            lots.user_saves()
+        );
+        lots.write_saves(deadline);
+        assert!(lots.user_saves().is_empty(), "{:?}", lots.user_saves());
+    }
+
+    /// The due the lots of `lots` write the files of the player by, far above what they take.
+    fn far_due(lots: &crate::service_only::ServiceOnlyLoop) -> t3dd_base::Nanos {
+        lots.now()
+            .saturating_add(NanoDuration::from_duration(TEST_WAIT_LIMIT))
+    }
+
+    /// A file of the player changed again while the stop writes it is written again, its delay not
+    /// awaited. Fault posed: a change after the first write taken for tried → the file is left.
+    #[test]
+    fn a_file_changed_during_its_write_at_the_stop_is_written_again() {
+        use super::LotsAtTheStop as _;
+        let mut test = host(&["--set=setting.user_save_delay_ms=60000"]);
+        let files = Arc::clone(&test.files);
+        let lots = test.host.service_loop();
+        lots.lot();
+        let deadline = far_due(lots);
+        lots.flush_saves(deadline);
+        files.answer_later(true);
+        lots.lent.service.mark_user_changed(None);
+        wait_until(
+            || {
+                lots.lot();
+                files.held() > 0
+            },
+            "the write of the file of the player began",
+            TEST_WAIT_LIMIT,
+        );
+        lots.lent.service.mark_user_changed(None);
+        files.answer_later(false);
+        files.release();
+        lots.write_saves(deadline);
+        assert!(lots.user_saves().is_empty(), "{:?}", lots.user_saves());
+    }
+
+    /// A save refused because the queue of the calls is full is tried again once a lot emptied it.
+    /// Fault posed: the refusal taken for a write tried → the file is left.
+    #[test]
+    fn a_full_queue_never_loses_a_file_at_the_stop() {
+        use super::LotsAtTheStop as _;
+        /// Fixed (test): the places of the queue, few enough to fill it.
+        const PLACES: usize = 16;
+        // The project gives it: a file of the project may set it, never the command line.
+        let project = format!(
+            "format = \"t3dd.settings.v1\"\n[values]\n\"command.inbound_capacity\" = {PLACES}\n"
+        );
+        let mut test = host_on_project(
+            &[(t3dd_settings::PROJECT_FILE, project.as_str())],
+            &["--set=setting.user_save_delay_ms=60000"],
+        );
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let mut person = t3dd_command::test_support::interface_person();
+        // Dry runs: a call that changed the file would have it written again, and hide the loss.
+        let full = (0..=PLACES).any(|_| {
+            let asked = commands.call(
+                &mut person,
+                t3dd_command::CallRequest::json(
+                    t3dd_settings::commands::commands::UserSetCommand::NAME,
+                    r#"{"name":"setting.list_page_size","value":"42"}"#,
+                )
+                .dry_run(),
+            );
+            matches!(
+                asked,
+                t3dd_command::CallTicket::Ready(refused)
+                    if refused.error_code() == Some(t3dd_command::codes::BUSY)
+            )
+        });
+        assert!(full, "the queue of the calls is full");
+        drop(commands);
+        let lots = test.host.service_loop();
+        let deadline = far_due(lots);
+        lots.lent.service.mark_user_changed(None);
+        lots.write_saves(deadline);
+        assert!(!lots.stop_due_past(), "the stop waited for its due");
+        assert!(lots.user_saves().is_empty(), "{:?}", lots.user_saves());
+    }
+
+    /// A write that fails at the stop is tried once, even without a delay between two writes
+    /// (`setting.user_save_delay_ms = 0`), and never holds the stop until its due. Fault posed: a
+    /// file tried as long as it is due → the stop waits for its due.
+    #[test]
+    fn a_write_that_fails_never_holds_the_stop() {
+        use super::LotsAtTheStop as _;
+        /// Fixed (test): more files written than the writes that succeed.
+        const TRIES: usize = 4;
+        let mut test = host(&["--set=setting.user_save_delay_ms=0"]);
+        let files = Arc::clone(&test.files);
+        let lots = test.host.service_loop();
+        lots.lot();
+        let deadline = far_due(lots);
+        // The storage refuses every write but the first.
+        files.fail_writes_after(1);
+        for _ in 0..TRIES {
+            lots.lent.service.mark_user_changed(None);
+            lots.write_saves(deadline);
+        }
+        assert!(!lots.stop_due_past(), "the stop waited for its due");
+        assert_eq!(lots.user_saves().len(), 1, "{:?}", lots.user_saves());
+    }
+
+    /// A machine that saves its energy pauses the background jobs, the write of a file of the
+    /// player among them: the stop writes the file all the same. Fault posed: the pause not lifted
+    /// → the stop waits its whole due and the file is left.
+    #[test]
+    fn the_stop_writes_the_file_of_the_player_while_the_machine_saves_energy() {
+        let mut test = host_of(
+            ProgramCommands::NONE,
+            &["--set=setting.user_save_delay_ms=60000"],
+        );
+        let lots = test.host.service_loop();
+        lots.lot();
+        lots.scheduler.set_energy_state(&saving());
+        assert!(lots.scheduler.status().jobs.background_paused, "paused");
+        lots.lent.service.mark_user_changed(None);
+        let threads = Arc::clone(&test.host.threads);
+        let (report, _cause) = super::stop(test.host.service_loop, &threads);
+        assert_eq!(
+            (report.user_files_written, report.user_files_failed),
+            (1, 0),
+            "{report:?}"
+        );
+    }
+
+    /// The write of a file of the player refused because the jobs hold every place
+    /// (`job.max_running`) is tried once more after the stop ended them. Fault posed: a change
+    /// tried once in the whole stop → the file is left.
+    #[test]
+    fn a_file_refused_for_want_of_a_place_is_written_after_the_jobs() {
+        let project = "format = \"t3dd.settings.v1\"\n[values]\n\"job.max_running\" = 1\n";
+        let mut test = host_of_project(
+            TRIAL_PROGRAM,
+            &[(t3dd_settings::PROJECT_FILE, project)],
+            &["--set=setting.user_save_delay_ms=60000"],
+        );
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let _waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
+        drop(commands);
+        test.host
+            .service_loop()
+            .lent
+            .service
+            .mark_user_changed(None);
+        let threads = Arc::clone(&test.host.threads);
+        let (report, _cause) = super::stop(test.host.service_loop, &threads);
+        assert_eq!(
+            (report.user_files_written, report.user_files_failed),
+            (1, 0),
+            "{report:?}"
+        );
+    }
+
+    /// With no time at all for the waits of the stop (`engine.stop.user_files_budget_ms = 0`), a
+    /// job still going on is told cancelled all the same, once. Fault posed: no last telling →
+    /// its end is never told.
+    #[test]
+    fn a_job_left_at_the_due_of_the_stop_is_told_cancelled() {
+        let mut test = host_of(
+            TRIAL_PROGRAM,
+            &[
+                "--set=engine.stop.user_files_budget_ms=0",
+                "--set=task.service_workers=0",
+            ],
+        );
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let mut heard = Heard::sorted_by_the_host(&commands, &["job.finished"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        // Without a worker of service, and no lot run: its first step waits.
+        let job = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let threads = Arc::clone(&test.host.threads);
+        let (report, _cause) = super::stop(test.host.service_loop, &threads);
+        assert_eq!(
+            end_told(&mut heard, &commands, job),
+            (1, Some(JobState::Cancelled)),
+            "{report:?}"
         );
     }
 

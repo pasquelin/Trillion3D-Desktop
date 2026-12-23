@@ -196,6 +196,9 @@ pub(crate) struct Command {
     pub(crate) result_places: ValueSlots,
     /// The ranks of the arguments `lends_tracks` names, in its order.
     pub(crate) lent_ranks: [Option<usize>; LENT_TRACKS_MOST],
+    /// Whether it plays on the track of the program (`RegistryBuilder::program_track`): a command
+    /// of a track, of a set of the program.
+    pub(crate) of_program: bool,
 }
 
 #[cfg(test)]
@@ -305,6 +308,23 @@ impl<T> TrackSlots<T> {
             .iter()
             .filter_map(OnceLock::get)
             .flat_map(|slots| slots.iter().filter_map(OnceLock::get))
+    }
+
+    /// The number of every slot written, in their order: a place never opened between two others
+    /// is passed over, never counted.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = usize> {
+        self.segments
+            .iter()
+            .enumerate()
+            .flat_map(|(segment, slots)| {
+                // The segments before hold one place less than this one.
+                let first = (1_usize << segment) - 1;
+                slots
+                    .get()
+                    .into_iter()
+                    .flat_map(|slots| slots.iter().enumerate())
+                    .filter_map(move |(offset, slot)| slot.get().map(|_| first + offset))
+            })
     }
 
     pub(crate) fn get_or_init(&self, index: usize, init: impl FnOnce() -> T) -> Option<&T> {
@@ -1009,6 +1029,9 @@ pub struct Registry {
     /// The command that stops the host, given by the facade before the freeze: the one that
     /// takes `stop_lane`. None: no command does.
     pub(crate) stop_command: Option<CommandId>,
+    /// The track of the program beside the main one (`RegistryBuilder::program_track`), written at
+    /// the freeze: none in a game, whose gate reads this word alone.
+    pub(crate) program_track: Option<TrackId>,
     /// The number of the last pass of node S2, from 1: what orders the record of the global
     /// commands, where passes may share a step.
     pub(crate) service_passes: AtomicU64,
@@ -1192,6 +1215,8 @@ pub struct RegistryBuilder {
     capabilities: Option<Capabilities>,
     /// The command that stops the host (`stop_command`); none until given.
     stop: Option<&'static CommandDecl>,
+    /// The track of the program and its sets (`program_track`); none until given.
+    program: Option<(TrackId, &'static [&'static CommandSet])>,
 }
 
 /// Fixed (structure): the places reserved to the stop of the host, in its own place before
@@ -1240,6 +1265,7 @@ impl RegistryBuilder {
             published: Vec::new(),
             capabilities: None,
             stop: None,
+            program: None,
         }
     }
 
@@ -1294,6 +1320,20 @@ impl RegistryBuilder {
     /// again, the last one holds.
     pub fn stop_command(&mut self, decl: &'static CommandDecl) -> &mut Self {
         self.stop = Some(decl);
+        self
+    }
+
+    /// The program of the host plays the commands of `sets` on `track`, a track of its own beside
+    /// the main one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): a command of a track of those sets goes there when its
+    /// call names no track or the main one, which another holds; a batch that holds one goes there
+    /// whole. The sets are added by `add_set` all the same. Never given, every call that names no
+    /// track goes to the main one.
+    pub fn program_track(
+        &mut self,
+        track: TrackId,
+        sets: &'static [&'static CommandSet],
+    ) -> &mut Self {
+        self.program = Some((track, sets));
         self
     }
 
@@ -1510,6 +1550,12 @@ impl RegistryBuilder {
                 places: ValueSlots::of(decl.args).unwrap_or_default(),
                 result_places: ValueSlots::of(decl.result).unwrap_or_default(),
                 lent_ranks: lent_ranks(decl),
+                of_program: self.program.is_some_and(|(_, sets)| {
+                    decl.scope == crate::decl::Scope::Track
+                        && sets
+                            .iter()
+                            .any(|set| set.commands.iter().any(|held| core::ptr::eq(*held, *decl)))
+                }),
                 // A name already known keeps the generation it had; a new one takes this.
                 generation: kept.get(decl.name).copied().unwrap_or(generation),
             })
@@ -1662,6 +1708,7 @@ impl RegistryBuilder {
             stop_due: AtomicU64::new(NO_STOP_DUE),
             global_waiting: AtomicUsize::new(0),
             stop_command,
+            program_track: self.program.map(|(track, _)| track),
             service_passes: AtomicU64::new(0),
             left_counted: Default::default(),
             service_waker,
@@ -3550,6 +3597,13 @@ impl Registry {
         u64::from(LiveSettings::get(&self.live.script_hold_max_ms)).saturating_mul(NS_PER_MS)
     }
 
+    /// `command.stop_wait_max_ms`: the longest a stop waits for who does not move, the calls
+    /// stuck before it as the client of a server that does not read its answer.
+    pub fn stop_wait_max(&self) -> core::time::Duration {
+        let wait_ms = LiveSettings::get(&self.live.stop_wait_max_ms);
+        core::time::Duration::from_millis(u64::from(wait_ms))
+    }
+
     /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its
     /// queue it can read (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10): what the conductor reads for a track in pause or
     /// asleep, to give it its lot, and the node that closes a step for a track that would fall
@@ -3849,6 +3903,35 @@ impl Registry {
             .holder
             .store(crate::events::thread_number(), Ordering::Release);
         true
+    }
+
+    /// The track the program of the host holds beside the main one, when it asked for one
+    /// (`RegistryBuilder::program_track`; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
+    pub fn program_track(&self) -> Option<TrackId> {
+        self.program_track
+    }
+
+    /// The track a call of `command` goes to when it names `asked`: the track of the program for a
+    /// command of its sets, unless the call names another than the main track, which never plays
+    /// them; otherwise the track asked, the main one by default. Without a track of the program,
+    /// one read of a word written at the freeze.
+    pub(crate) fn track_of_call(
+        &self,
+        asked: Option<TrackId>,
+        command: Option<CommandId>,
+    ) -> TrackId {
+        let asked = asked.unwrap_or(TrackId::MAIN);
+        match self.program_track {
+            Some(program) if asked == TrackId::MAIN && self.is_of_program(command) => program,
+            _ => asked,
+        }
+    }
+
+    /// Whether `command` plays on the track of the program.
+    pub(crate) fn is_of_program(&self, command: Option<CommandId>) -> bool {
+        command
+            .and_then(|id| self.commands.get(id.index()))
+            .is_some_and(|command| command.of_program)
     }
 
     /// Whether `track` is open and has its own wake: two atomic reads.

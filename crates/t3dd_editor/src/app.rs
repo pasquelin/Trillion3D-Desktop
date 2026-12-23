@@ -35,6 +35,7 @@ use crate::closing::{self, CallAnswer, CloseNext, CloseStep, Leaves, Leaving, Se
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source, control_key, mods_of};
 use crate::config::{Config, ConfigIntent};
 use crate::densities::Densities;
+use crate::display::MainPresenter;
 use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
@@ -178,6 +179,9 @@ pub(crate) enum Wake {
     Presentation,
     /// The host of the engine answered, or a value of a set the editor follows moved.
     EngineHost,
+    /// The module `window` of the host asks something of the loop: served at the end of the turn
+    /// ([`hosted`]).
+    Pump,
     /// The program of a test image of the calibrator ended: its image, or why there is none.
     TestImage,
     /// The thread of the files of the scenes opened or saved a scene.
@@ -402,7 +406,10 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         &options,
         &options.launch_project(),
         &more,
-        std::sync::Arc::clone(&wake),
+        (
+            std::sync::Arc::clone(&wake),
+            crate::engine_host::EDITOR_BESIDE,
+        ),
     );
     // A run that closes by itself (the self-test, a snapshot, a run of seconds) never takes the
     // hand from the application the person works in: the application is not made active, and
@@ -446,13 +453,21 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     {
         app.person = person;
     }
-    if let Err(error) = event_loop.run_app(&mut app) {
-        t3dd_base::say_error!("t3dd-editor: the loop of events: {error}");
-        // Nothing when the end was written before.
-        app.errors.close(declared_end());
-        return ExitCode::FAILURE;
+    let engine = app.open_host();
+    let (app, ran) = hosted::run(app, event_loop, engine);
+    if let Err(why) = &ran {
+        t3dd_base::say_error!("t3dd-editor: {why}");
     }
-    app.exit_code()
+    match app {
+        Some(app) if ran.is_ok() => app.exit_code(),
+        app => {
+            if let Some(mut app) = app {
+                // Nothing when the end was written before.
+                app.errors.close(declared_end());
+            }
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Until when the last lines are waited for without a session, whose settings say it: the declared
@@ -464,12 +479,16 @@ fn declared_end() -> Instant {
 
 /// Starts the host of the engine on the project of the launch (`--project`, else the sample;
 /// amendment 1 point 6) with the values the command line of `options` gives (`--set`) and the
-/// facade's own arguments `more`; returns at once.
+/// facade's own arguments `more`, the program `program` in its registry
+/// ([`crate::engine_host::EDITOR_BESIDE`] for the editor); returns at once.
 pub(crate) fn begin_host(
     options: &Options,
     project: &std::path::Path,
     more: &[String],
-    wake: std::sync::Arc<crate::engine_host::HostWake>,
+    hands: (
+        std::sync::Arc<crate::engine_host::HostWake>,
+        t3dd_engine::ProgramCommands,
+    ),
 ) -> crate::engine_host::HostStart {
     let given = crate::engine_settings::host_words(&options.given);
     // The stop of a host not joined yet, or joined late, is waited for within the same bound as
@@ -480,7 +499,7 @@ pub(crate) fn begin_host(
         crate::engine_host::arguments(project, &given, more),
         (options.host_wait(), stop),
         &crate::engine_settings::FOLLOWED,
-        (wake, crate::engine_host::EDITOR_PROGRAM),
+        hands,
     )
 }
 
@@ -494,27 +513,39 @@ fn host_woken<W>(window: &mut W, serve: fn(&mut W) -> bool, follow_link: fn(&mut
     moved
 }
 
+/// The host of the engine once joined, or what the editor opens with in its place.
+struct JoinedHost {
+    settings: crate::engine_settings::EngineSettings,
+    link: Option<crate::engine_host::EngineHostLink>,
+    /// The end of a host still starting when the wait for it ran out.
+    end: Option<crate::engine_host::HostEnd>,
+    /// What opens the track of the commands of the editor.
+    track: Option<crate::engine_host::TrackOpener>,
+    /// The engine that runs the loop of the editor, stopped after it: none when a host serves the
+    /// settings alone.
+    engine: Option<t3dd_engine::MainThreadEngine>,
+}
+
 /// The engine's settings once the host `start` serves, waited for at most as long as
 /// `editor.engine_host.start_wait_ms` says on the command line of `options`, and what opens its
 /// main track, which the session of the window takes (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3); without a
 /// host, the declared defaults and why, said once (D11): the editor opens all the same.
-pub(crate) fn join_host(
-    start: crate::engine_host::HostStart,
-    options: &Options,
-) -> (
-    crate::engine_settings::EngineSettings,
-    Option<crate::engine_host::EngineHostLink>,
-    Option<crate::engine_host::HostEnd>,
-    Option<crate::engine_host::TrackOpener>,
-) {
+fn join_host(start: crate::engine_host::HostStart, options: &Options) -> JoinedHost {
     match start.join(options.host_wait()) {
         Ok((link, mut served)) => {
             let track = served.track.take();
+            let engine = served.engine.take();
             // What came before the loop is read once the session holds the main track
             // ([`App::start`]): its first page asked then crosses the track.
             let mut settings = crate::engine_settings::EngineSettings::of_host(served.follows);
             settings.system_ui_on = served.system_ui_on;
-            (settings, Some(link), None, track)
+            JoinedHost {
+                settings,
+                link: Some(link),
+                end: None,
+                track,
+                engine,
+            }
         }
         Err(absent) => {
             t3dd_base::say_error!(
@@ -526,7 +557,13 @@ pub(crate) fn join_host(
                 absent.why,
                 &options.given,
             );
-            (settings, None, absent.end, None)
+            JoinedHost {
+                settings,
+                link: None,
+                end: absent.end,
+                track: None,
+                engine: None,
+            }
         }
     }
 }
@@ -545,9 +582,18 @@ pub(crate) fn open_settings(
         options,
         &options.launch_project(),
         more,
-        crate::engine_host::HostWake::new(),
+        (
+            crate::engine_host::HostWake::new(),
+            crate::engine_host::EDITOR_PROGRAM,
+        ),
     );
-    let (mut settings, mut link, _end, _track) = join_host(start, options);
+    let JoinedHost {
+        mut settings,
+        mut link,
+        end: _end,
+        track: _track,
+        engine: _,
+    } = join_host(start, options);
     // The schema the thread of the host reads, taken before the test looks at the lines.
     if let Some(link) = link.as_mut() {
         let came = crate::test_kit::until(|| {
@@ -1163,8 +1209,11 @@ impl core::fmt::Display for SentAreas {
 /// before the window it is attached to; the host of the engine last, once the window and its
 /// surface are gone, so that nothing of the window waits on it while it stops.
 struct Running {
-    presenter: Presenter,
-    window: Window,
+    presenter: MainPresenter,
+    /// Shared with the module `window` of the host, which lends it to those that present on it.
+    window: std::sync::Arc<Window>,
+    /// This window in the module `window`: none without an engine that runs its loop.
+    engine_window: Option<EngineWindow>,
     /// The header of the window, the three buttons of the system on its line.
     own_header: OwnHeader,
     adapter_name: String,
@@ -2360,7 +2409,7 @@ impl Running {
         let look = self.inputs.look;
         let (anchor, opener) = match owner {
             PickerOwner::Properties(place, _) => {
-                (self.ui.rect_of(Hit::Colour(place)), &self.window)
+                (self.ui.rect_of(Hit::Colour(place)), &*self.window)
             }
             PickerOwner::Settings(index) => (
                 self.config
@@ -2368,7 +2417,7 @@ impl Running {
                     .and_then(|config| config.control_of(index)),
                 self.settings_pane
                     .as_ref()
-                    .map_or(&self.window, |pane| &pane.window),
+                    .map_or(&*self.window, |pane| &pane.window),
             ),
         };
         // Its field out of view: beside the pointer.
@@ -3264,7 +3313,12 @@ impl Running {
             self.presenter.resize(&mut self.gpu, (extent, screen))?;
             self.layer_stale = true;
         }
-        self.presenter.follow(&mut self.gpu, main)
+        self.presenter.follow(&mut self.gpu, main)?;
+        // The display of the engine just came, or left: it holds no image yet.
+        if self.presenter.asks_image() {
+            self.woken = true;
+        }
+        Ok(())
     }
 
     /// Runs `act` on every window but the main one, with the device: on each, even past one that
@@ -5240,7 +5294,7 @@ impl Running {
     /// settings, the picker of a colour, another window of the editor.
     fn window_of(&self, id: WindowId) -> Option<&Window> {
         match self.route(id) {
-            Route::Main => Some(&self.window),
+            Route::Main => Some(&*self.window),
             Route::Settings => self.settings_pane.as_ref().map(|pane| &pane.window),
             Route::Picker => self.picker.as_ref().map(|picker| &picker.pane.window),
             Route::Window(index) => self.windows.get(index).map(|window| &window.pane.window),
@@ -6406,7 +6460,7 @@ impl Running {
                     let opened = main_marker().and_then(|main| {
                         EditorWindow::open(
                             (event_loop, &mut self.gpu),
-                            (&self.window, main),
+                            (&*self.window, main),
                             (kind, self.language, self.zoom),
                             (
                                 &self.project,
@@ -7187,6 +7241,26 @@ impl Running {
         if host_woken(self, Self::serve_settings, Self::follow_link) {
             self.follow_language();
             self.woken = true;
+        }
+        self.follow_engine_window();
+    }
+
+    /// Follows the main window in the module `window` of the host: asked once the module runs, said
+    /// in the journal of the events when it holds it, and why when it refuses it.
+    fn follow_engine_window(&mut self) {
+        let Some(window) = self.engine_window.as_mut() else {
+            return;
+        };
+        let held = window.id();
+        if let Some(why) = window.follow() {
+            self.events.fact(format_args!(
+                "the module window does not hold the main window: {why}"
+            ));
+        }
+        if let Some(id) = window.id().filter(|id| held != Some(*id)) {
+            self.events.fact(format_args!(
+                "the module window holds the main window: {id:?}"
+            ));
         }
     }
 
@@ -9347,8 +9421,16 @@ fn points_of(at: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) -> 
 /// The editor.
 struct App {
     options: Options,
-    /// The host of the engine started at the launch, until the opening of the window joins it.
+    /// The host of the engine started at the launch, until it is joined ([`Self::open_host`]).
     host: Option<crate::engine_host::HostStart>,
+    /// That host joined, until the opening of the window takes it.
+    joined: Option<JoinedHost>,
+    /// What the first image needs, being made since the host was waited for, and the fonts it is
+    /// made with.
+    opening: Option<(Opening, opening::Fonts)>,
+    /// Whether the module `window` of the host runs the loop ([`hosted`]): the main window is then
+    /// lent to it.
+    lends_its_window: bool,
     /// The folders of the person the self-test gives its host, removed with it.
     #[cfg(feature = "self-test")]
     person: Option<self_test_loop::SelfTestFolders>,
@@ -9385,6 +9467,9 @@ impl App {
             errors,
             options,
             host: Some(host),
+            joined: None,
+            opening: None,
+            lends_its_window: false,
             #[cfg(feature = "self-test")]
             person: None,
             proxy,
@@ -9416,63 +9501,30 @@ impl App {
         event_loop.exit();
     }
 
-    /// Opens the window, the device, the surface, the registry and the session.
-    fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
-        let main = main_marker()?;
-        // What the first image needs (the text ready for the density of the window, its two
-        // images at its size) made on a thread of its own while the host of the engine is joined
-        // and the window, the device, the surface and the session open: the first image finds it
-        // ready. The fonts first, on the font the command line gives and the declared values of
-        // the text; made again only when the host gives others.
+    /// Joins the host of the engine started at the launch, on the project of the editor, before its
+    /// loop runs: the engine it started beside, which runs that loop, when there is one. What the
+    /// first image needs is made meanwhile on a thread of its own.
+    fn open_host(&mut self) -> Option<t3dd_engine::MainThreadEngine> {
+        // The fonts first, on the font the command line gives and the declared values of the text;
+        // made again only when the host gives others.
         let guessed = opening::Fonts {
             font: self.options.given_font(),
             values: t3dd_controls::settings::TextValues::default(),
         };
-        let mut opening = Opening::start(guessed.clone());
-        // What the system is, read once and kept for the look of the controls.
-        let system = crate::panes::system_look(event_loop);
-        // Every field of text copies to and pastes from the clipboard of the system.
-        let given = crate::clipboard::give();
-        debug_assert!(
-            given,
-            "the clipboard of the system given once, at the opening"
-        );
-        // Where the system puts the buttons of a window in its head (macOS: at its start), the
-        // header is the bar of the title of the window: its title hidden, the content under it
-        // (winit says so without `unsafe`).
-        let title_bar = system.buttons;
-        // The self-test shows every size, down to a pixel.
-        let least = if self.options.self_testing() {
-            (1.0, 1.0)
-        } else {
-            crate::theme::chart().window_least
-        };
-        // The window of the system and the device, opened hidden while the host of the engine
-        // starts, at the size the command line gives (else the declared one); its size, its state
-        // and its title as the host gives them are put once it is joined, before it shows: nothing
-        // moves on the screen (`009-editeur`).
-        let attributes = opening_size(Window::default_attributes(), &self.options)
-            .with_title(TITLE.text(self.options.language.unwrap_or_else(Language::of_system)))
-            .with_resizable(true)
-            .with_min_inner_size(LogicalSize::new(least.0, least.1))
-            .with_titlebar_transparent(title_bar)
-            .with_title_hidden(title_bar)
-            .with_fullsize_content_view(title_bar)
-            .with_active(!self.options.unattended());
-        let window = event_loop
-            .create_window(hidden_until_ready(attributes))
-            .map_err(|error| format!("the window: {error}"))?;
-        let adapter = presenter::choose_adapter()?;
-        let host = self
-            .host
-            .take()
-            .ok_or("the host of the engine is joined once")?;
-        let (settings, host_link, host_end, track) = join_host(host, &self.options);
+        self.opening = Some((Opening::start(guessed.clone()), guessed));
+        let host = self.host.take()?;
+        let JoinedHost {
+            settings,
+            link: host_link,
+            end: host_end,
+            track,
+            engine,
+        } = join_host(host, &self.options);
         self.options.adopt(&settings);
         // One project for the editor and for its host: the one the command line gives, else
         // `editor.project.path` as the host read it, else the sample. A host started on another
         // one is started again on it (amendment 1 point 6).
-        let (settings, mut host_link, host_end, track) = if self.options.host_project_differs() {
+        let mut joined = if self.options.host_project_differs() {
             // The first host waited for until it ends, said in the journal, within
             // `editor.engine_host.restart_wait_factor` times the bound of its stop: the next one
             // starts only once none runs; one that does not stop leaves the editor without a host,
@@ -9524,6 +9576,10 @@ impl App {
             ));
             let ended = host_link.is_none_or(|link| link.stop_within(bound))
                 && host_end.is_none_or(|end| end.bounded(bound).finish());
+            // What served the editor let go, its engine stops: it never ran.
+            if let Some(engine) = engine {
+                let _report = engine.stop();
+            }
             if !ended {
                 self.events.fact(format_args!(
                     "the host of the engine did not end within {} ms: left to the end of the program",
@@ -9545,7 +9601,12 @@ impl App {
             #[cfg(not(feature = "self-test"))]
             let more: Vec<String> = Vec::new();
             let joined = if ended {
-                let start = begin_host(&self.options, &project, &more, wake);
+                let start = begin_host(
+                    &self.options,
+                    &project,
+                    &more,
+                    (wake, crate::engine_host::EDITOR_BESIDE),
+                );
                 join_host(start, &self.options)
             } else {
                 let language = self.options.language.unwrap_or_else(Language::of_system);
@@ -9553,23 +9614,91 @@ impl App {
                 t3dd_base::say_error!(
                     "t3dd-editor: the editor opens without the host of the engine: {why}"
                 );
-                (
-                    crate::engine_settings::EngineSettings::without_host_given(
+                JoinedHost {
+                    settings: crate::engine_settings::EngineSettings::without_host_given(
                         why,
                         &self.options.given,
                     ),
-                    None,
-                    None,
-                    None,
-                )
+                    link: None,
+                    end: None,
+                    track: None,
+                    engine: None,
+                }
             };
             // What the editor opens with comes from the project kept: its size, its language, its
             // zoom, its font, its full screen.
-            self.options.adopt_keeping_project(&joined.0, project);
+            self.options
+                .adopt_keeping_project(&joined.settings, project);
             joined
         } else {
-            (settings, host_link, host_end, track)
+            JoinedHost {
+                settings,
+                link: host_link,
+                end: host_end,
+                track,
+                engine,
+            }
         };
+        let engine = joined.engine.take();
+        self.joined = Some(joined);
+        engine
+    }
+
+    /// Opens the window, the device, the surface, the registry and the session.
+    fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
+        let main = main_marker()?;
+        // What the first image needs (the text ready for the density of the window, its two
+        // images at its size), made on a thread of its own since before the host of the engine was
+        // joined, while the window, the device, the surface and the session open: the first image
+        // finds it ready.
+        let (mut opening, guessed) = self
+            .opening
+            .take()
+            .ok_or("the first image is prepared once")?;
+        // What the system is, read once and kept for the look of the controls.
+        let system = crate::panes::system_look(event_loop);
+        // Every field of text copies to and pastes from the clipboard of the system.
+        let given = crate::clipboard::give();
+        debug_assert!(
+            given,
+            "the clipboard of the system given once, at the opening"
+        );
+        // Where the system puts the buttons of a window in its head (macOS: at its start), the
+        // header is the bar of the title of the window: its title hidden, the content under it
+        // (winit says so without `unsafe`).
+        let title_bar = system.buttons;
+        // The self-test shows every size, down to a pixel.
+        let least = if self.options.self_testing() {
+            (1.0, 1.0)
+        } else {
+            crate::theme::chart().window_least
+        };
+        // The window of the system and the device, opened hidden, at the size the command line
+        // gives (else the declared one); its size, its state and its title as the host gives them
+        // are put before it shows: nothing moves on the screen (`009-editeur`).
+        let attributes = opening_size(Window::default_attributes(), &self.options)
+            .with_title(TITLE.text(self.options.language.unwrap_or_else(Language::of_system)))
+            .with_resizable(true)
+            .with_min_inner_size(LogicalSize::new(least.0, least.1))
+            .with_titlebar_transparent(title_bar)
+            .with_title_hidden(title_bar)
+            .with_fullsize_content_view(title_bar)
+            .with_active(!self.options.unattended());
+        let window = event_loop
+            .create_window(hidden_until_ready(attributes))
+            .map(std::sync::Arc::new)
+            .map_err(|error| format!("the window: {error}"))?;
+        let adapter = presenter::choose_adapter()?;
+        let JoinedHost {
+            settings,
+            link: mut host_link,
+            end: host_end,
+            track,
+            engine: _,
+        } = self
+            .joined
+            .take()
+            .ok_or("the host of the engine is joined once")?;
         let language = self.options.language.unwrap_or_else(Language::of_system);
         window.set_title(TITLE.text(language));
         // The size first, then the state: the size set stays the standard frame the window takes
@@ -9642,6 +9771,13 @@ impl App {
             &MAIN_LAYER,
             main,
         )?;
+        // Its own until the engine shows the window.
+        let presenter = MainPresenter::new(
+            presenter,
+            std::sync::Arc::clone(&window),
+            largest_pixels,
+            &gpu,
+        );
         let period_ms = screen_period_ms(&window, gpu.assumed_period_ms);
         let screen = ScreenOf::of(&window, gpu.assumed_period_ms);
         let rate_hz = window
@@ -9796,9 +9932,21 @@ impl App {
                 ));
             }
         }
+        // The main window asked of the module `window` once it shows; without it, nothing presents on
+        // it but the editor.
+        let engine_window = host_link
+            .as_ref()
+            .filter(|_| self.lends_its_window)
+            .and_then(|link| {
+                link.source_beside()
+                    .map(EngineWindow::new)
+                    .map_err(|why| t3dd_base::say_error!("t3dd-editor: {why}"))
+                    .ok()
+            });
         Ok(Running {
             presenter,
             window,
+            engine_window,
             own_header,
             system,
             look_version,
@@ -12771,8 +12919,9 @@ impl ApplicationHandler<Wake> for App {
                     window.take_read();
                 }
             }
-            // The turn of the loop that follows reads what the thread of presentation did.
-            Wake::Presentation => {}
+            // The turn of the loop that follows reads what the thread of presentation did, or
+            // serves what the module `window` asked.
+            Wake::Presentation | Wake::Pump => {}
             Wake::TestImage => running.take_test_images(),
             // Read at the next image, after its boundary, as a world made is.
             Wake::SceneFile => running.woken = true,
@@ -12803,6 +12952,7 @@ impl ApplicationHandler<Wake> for App {
                 // Shown only now, everything made: from its first sight it answers its first click.
                 running.window.set_visible(true);
                 running.header_moment(HeaderMoment::Changed);
+                running.follow_engine_window();
                 // The panels the layout kept in windows of their own open in them, on a screen.
                 running.follow_detached(event_loop);
                 self.running = Some(running);
@@ -14204,6 +14354,11 @@ mod self_test_loop;
 
 // What a turn of the loop plays of a close on the window.
 mod closing_turn;
+mod engine_window;
+mod hosted;
+
+use engine_window::EngineWindow;
+pub(crate) use hosted::WINDOW;
 
 // The steps of a continuous gesture, which allocate nothing once warm.
 #[cfg(test)]

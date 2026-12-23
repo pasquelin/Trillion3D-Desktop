@@ -12,6 +12,24 @@ L'éditeur sert lui-même son en-tête par `t3dd_system_ui::SoleHeader`, parce q
 2. Inscrire dans l'éditeur les commandes `system_ui.status`, `system_ui.buttons.*` et `system_ui.header.get`, promises par la spec 403.
 
 
+## Précision : l'éditeur et le conducteur dans le même hôte
+
+L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui présentent peuvent ainsi afficher dans la fenêtre de l'éditeur.
+
+| Ce que l'éditeur demande à la fenêtre | Ce que `t3dd_platform` donne | Ce qui manque |
+|---|---|---|
+| Une boucle sur le fil principal, à côté du conducteur | Le module `window` et sa réalisation, à choisir (`WindowModule::new`) | Rien : l'éditeur donne sa boucle |
+| Sa fenêtre principale connue des modules | `window.create`, l'identité de la fenêtre, sa tenue partagée | Rien : l'éditeur prête sa fenêtre |
+| L'en-tête et ses boutons | `system_ui` sur la boucle du module | Donner l'en-tête à cette boucle, et retirer `SoleHeader` |
+| Le signe d'une touche, la place du pointeur, les fenêtres filles | Rien | Les événements de la branche `lot/plateforme-evenements-de-l-editeur` |
+
+- L'hôte démarre sur son fil. Le fil principal reçoit ensuite le moteur (`Engine::given_to_main`) et fait tourner la boucle.
+- Les commandes de l'éditeur ont leur piste, à côté de celle du conducteur (spec des commandes, §3.5.1).
+- Le monde du moteur commence en pause (`EngineBuilder::paused`). Raison : l'éditeur au repos ne calcule rien.
+- Les modules `input`, `window` et `system_ui` tournent. Les autres sont seulement déclarés, jusqu'à la présentation par le moteur (pas 9).
+- Si le module `window` est éteint au démarrage, l'hôte sert seulement les réglages. L'éditeur fait alors tourner sa boucle seul.
+- Si le moteur s'arrête, l'éditeur reste ouvert et le dit.
+
 ## Rapport
 
 (à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)

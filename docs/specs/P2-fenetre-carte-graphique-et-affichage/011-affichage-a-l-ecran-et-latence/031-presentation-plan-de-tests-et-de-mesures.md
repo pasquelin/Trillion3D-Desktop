@@ -302,3 +302,8 @@ sur le backend de référence ; sur la machine de mesure, ils tournent aussi sur
 chaque module dans un jeu livré, avec et sans lui, se publie au rapport, mesuré par la taille du
 binaire de `examples/p2-fenetre`.
 
+**La ligne des événements et les fenêtres filles (§3.9.1).** Sans fenêtre réelle : chaque événement arrive à
+la ligne, la table à jour ; une touche sans place n'atteint pas l'anneau ; un curseur verrouillé ne donne
+pas de position ; cent déplacements du pointeur n'allouent rien ; une fille se ferme avant sa mère, même si
+une surface la tient ; une fille sans mère est refusée. À la main, sur chaque système : les touches mortes,
+une méthode de saisie, une palette qui reste au-dessus de sa mère et jamais au-dessus d'une autre application.

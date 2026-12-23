@@ -132,6 +132,9 @@ pub(crate) enum CallKind {
     /// The end of a background job, applied at the boundary of its track: an internal
     /// continuation carrying, by move, what the job made.
     JobEnd,
+    /// A game action sampled from the inputs (`crate::PlayActionSink`): nobody waits for its
+    /// answer, and its envelope goes back to the reserve of its track.
+    Sampled,
 }
 
 /// Where the arguments of a call are in the journal of arguments of its source.

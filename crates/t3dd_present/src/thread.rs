@@ -1040,14 +1040,18 @@ pub(crate) fn present_one(
         counters.lose(LostReason::Recreating);
         return None;
     }
-    present_output(
+    let presented = present_output(
         surface,
         &device,
         notice.image,
         drawn,
         parts.acquire_bound(),
         counters,
-    )
+    );
+    if presented.is_some() {
+        parts.shared.painted.presented(drawn.texture);
+    }
+    presented
 }
 
 /// Presents `output` on `surface` of `device` for the image `frame`, by a copy at the last

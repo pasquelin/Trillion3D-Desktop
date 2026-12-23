@@ -856,7 +856,7 @@ fn step_without_reads_touches_no_deadline() {
 }
 
 /// A world of the tally with player 0, whose actions the calls of the tests stamp.
-fn played_world() -> World {
+pub(crate) fn played_world() -> World {
     let mut world = tally_world();
     let (_, limits) = read_boundary(&world, Rate::whole(120));
     let mut players = PlayerTable::new(&limits).unwrap_or_else(|error| panic!("{}", error.0));

@@ -359,6 +359,18 @@ pub(crate) fn check_batch(
     Ok(confirm)
 }
 
+/// Whether a step of a batch is a command of the program, which its track alone plays.
+pub(crate) fn holds_a_program_step(
+    registry: &Registry,
+    args: &dyn Reflect,
+) -> Result<bool, CommandError> {
+    let args = value_as::<BatchArgs>(args).ok_or_else(crate::gate::internal)?;
+    Ok(args
+        .steps
+        .iter()
+        .any(|step| registry.is_of_program(registry.find(&step.name))))
+}
+
 /// The check that each step of a batch is available now on `track`, the one it applies on.
 pub(crate) fn check_steps_available(
     registry: &Registry,

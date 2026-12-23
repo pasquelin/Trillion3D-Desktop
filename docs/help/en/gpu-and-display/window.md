@@ -92,7 +92,7 @@ t3dd call window.status
   `exclusive`, on the display named by `display`), the cursor (`visible`, `hidden`, `confined`,
   `locked`), the shape of the cursor (`cursor_icon`: `default`, `pointer`, `text`, `crosshair`,
   `move`, `grab`, `grabbing`, `wait`, `progress`, `not-allowed`, `help`, `ew-resize`,
-  `ns-resize`, `nesw-resize`, `nwse-resize`), the method of input, the frame, and shows, hides,
+  `ns-resize`, `nesw-resize`, `nwse-resize`, `col-resize`, `row-resize`), the method of input, the frame, and shows, hides,
   minimises, maximises, brings to the front, or asks the attention of the player. A call changes
   at least one of them; without one it is refused (`command.invalid_arguments`). Every change of
   one call is checked before any is sent, then all go to the loop together and are applied at the
@@ -232,6 +232,22 @@ this one and those of the presentation and of the graphics device, give these re
 | `no adapter of this machine meets the floor` | no graphics adapter of the machine meets the floor of the engine |
 | `the system sees no screen` | the system sees no screen |
 | `no loop of windows here` | no loop of windows can be made on the machine; the error of the system goes to the error output |
+
+## For an interface of the engine
+
+A game reads the input. An interface written with the engine, such as the editor, registers a line of
+the events (`WindowClient::serve_events`), called on the main thread:
+
+- **A key** gives its place on the keyboard and its meaning under the layout of the keyboard. A text
+  field reads the text instead: dead keys and methods of input compose there. It opens the method of
+  input while it has the focus; without it, macOS composes no dead key.
+- **The pointer** gives its position in pixels of the window, from the top left corner of its inner
+  area. It goes past the edges while a button is held. A locked cursor gives none.
+- **A child window** names its parent and its role: a palette, a menu or a tooltip. It stays over its
+  parent and closes before it.
+
+Wayland, Android and iOS put no menu nor tooltip over a window where it is asked. The creation is
+refused there with `window.child_unavailable`: draw the menu inside the window.
 
 ## Events
 

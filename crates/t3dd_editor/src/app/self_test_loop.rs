@@ -76,7 +76,7 @@ fn look_in(ui: &Ui, frame: &Canvas, hit: Hit) -> Option<Look> {
 /// [`WindowOrder::ShowAll`]: shown again, only those it hid), through the window library, as a
 /// person would by hand.
 fn apply(running: &mut Running, order: WindowOrder) {
-    let window = &running.window;
+    let window = &*running.window;
     match order {
         WindowOrder::Resize(size) => {
             let _ = window.request_inner_size(size);
@@ -1061,7 +1061,7 @@ impl Running {
     /// The windows of the system that present while they show, the floating ones left out: the
     /// main one and [`Self::presenting_panes`].
     fn presenting_windows(&self) -> impl Iterator<Item = &Window> {
-        std::iter::once(&self.window).chain(self.presenting_panes().map(|pane| &pane.window))
+        std::iter::once(&*self.window).chain(self.presenting_panes().map(|pane| &pane.window))
     }
 
     /// Presses the « + » at the end of the line of the collections, where the line lays it: a

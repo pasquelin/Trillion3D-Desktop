@@ -5,12 +5,11 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use t3dd_base::TrackId;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_tasks::DedicatedSpec;
 
 use super::ServedBy;
-use crate::boot::{MainTrackHolder, RunningHost};
+use crate::boot::RunningHost;
 use crate::service_only::LoopWaker;
 use crate::stop::{StopReport, stop};
 
@@ -72,14 +71,14 @@ impl RunningHost {
             ..
         } = self;
         let state = Arc::clone(&service_loop.state);
-        let main_track = service_loop.main_track_holder();
+        let program_track = service_loop.track_of_program();
         let served = ServedBy {
             commands: Arc::clone(&service_loop.commands),
-            main_track,
-            // Nothing to give when the facade holds the track.
-            opener_closed: AtomicBool::new(main_track == MainTrackHolder::Facade),
+            program_track,
+            // Nothing to give when the program holds no track.
+            opener_closed: AtomicBool::new(program_track.is_none()),
             track_opened: Arc::new(AtomicBool::new(false)),
-            loop_waker: Arc::clone(service_loop.waker()),
+            loop_waker: Some(Arc::clone(service_loop.waker())),
             agent,
             scheduler: Arc::downgrade(&service_loop.scheduler),
             grants,
@@ -109,12 +108,12 @@ impl RunningHost {
         }
         service_loop.run_until(&|_| end.outcome.get().is_some());
         state.serving.store(false, Ordering::Release);
-        // A main track the program left open — its holder lives on, and did not close it —: closed
+        // A track the program left open — its holder lives on, and did not close it —: closed
         // here, the calls of its queue answered `command.unavailable`; those its guard holds are
         // answered when its holder lets it go (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 6 (iv)). The stop never
         // waits for a boundary nobody plays.
-        if main_track == MainTrackHolder::Program {
-            let _closed = service_loop.commands.close_track(TrackId::MAIN);
+        if let Some(track) = program_track {
+            let _closed = service_loop.commands.close_track(track);
         }
         let (report, stopped_by) = stop(service_loop, &threads);
         // A server that failed says why, whatever ended the host: a panic read by the stop

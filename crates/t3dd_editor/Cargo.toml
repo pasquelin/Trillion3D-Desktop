@@ -106,6 +106,8 @@ t3dd_scene = { path = "../t3dd_scene" }
 # without its server on `rmcp` (the editor serves no MCP through it).
 t3dd_module = { path = "../t3dd_module" }
 t3dd_gpu = { path = "../t3dd_gpu" }
+# The module `gpu` with the realization of the platform: the device the main window is shown on.
+t3dd_gpu_module = { path = "../t3dd_gpu_module" }
 t3dd_input = { path = "../t3dd_input" }
 t3dd_link = { path = "../t3dd_link" }
 # The sets of settings of the render graph, which the window of settings shows (engine_settings.rs).
@@ -170,6 +172,10 @@ t3dd_controls = { path = "../t3dd_controls", features = ["test-support"] }
 # build shipped never turns the option on, a build without the debug assertions holds none of it,
 # and the test that reads it is built with the debug assertions only.
 t3dd_engine = { path = "../t3dd_engine", features = ["test-support"] }
+# For the tests only: the reference loop of the module `window` (`conformance`), which runs the host
+# of the editor beside the conductor without a display. As for the controls: a build shipped never
+# turns the option on, and a build without the debug assertions holds none of it.
+t3dd_platform = { path = "../t3dd_platform", features = ["conformance"] }
 # For the tests only: the name a test interns for the default of a selector of profile
 # (`test_support::interned`). As for the controls: a build shipped never turns the option on.
 t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }

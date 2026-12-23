@@ -12,7 +12,8 @@ use t3dd_reflect::Reflect;
 
 use crate::backend::WindowError;
 use crate::client::{
-    AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec, WindowView,
+    AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowPlacement, WindowSpec,
+    WindowView,
 };
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::DisplayKey;
@@ -377,7 +378,13 @@ impl SetValues {
                 WindowChange::Maximized(on) => {
                     out.maximized = Some(was.map_or(*on, |view| view.maximized));
                 }
-                WindowChange::Focus | WindowChange::Attention(_) => {}
+                // The last four are the interface's own, asked by no field of the command.
+                WindowChange::Focus
+                | WindowChange::Attention(_)
+                | WindowChange::Place(_)
+                | WindowChange::LeastSize(_)
+                | WindowChange::CompositionArea { .. }
+                | WindowChange::DocumentEdited(_) => {}
             }
         }
         out
@@ -682,6 +689,7 @@ pub(crate) fn spec_of(
         decorations: !own && decorations.unwrap_or(state.decorations_default),
         header,
         ime: ime.unwrap_or(state.ime_default),
+        placement: WindowPlacement::default(),
     })
 }
 
@@ -710,9 +718,9 @@ pub(crate) struct SetArgs {
     pub cursor: Option<String>,
     /// The shape of the cursor: `default`, `pointer`, `text`, `crosshair`, `move`, `grab`,
     /// `grabbing`, `wait`, `progress`, `not-allowed`, `help`, `ew-resize`, `ns-resize`,
-    /// `nesw-resize` or `nwse-resize`.
+    /// `nesw-resize`, `nwse-resize`, `col-resize` or `row-resize`.
     #[reflect(
-        pattern = "^(default|pointer|text|crosshair|move|grab|grabbing|wait|progress|not-allowed|help|ew-resize|ns-resize|nesw-resize|nwse-resize)$"
+        pattern = "^(default|pointer|text|crosshair|move|grab|grabbing|wait|progress|not-allowed|help|ew-resize|ns-resize|nesw-resize|nwse-resize|col-resize|row-resize)$"
     )]
     pub cursor_icon: Option<String>,
     /// Whether the method of input is open.

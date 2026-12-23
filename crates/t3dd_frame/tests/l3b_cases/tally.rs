@@ -104,11 +104,11 @@ pub struct Total {
 #[command_set(module = "tally")]
 pub mod calls {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, NoResult, ObserveCtx, Plan,
-        PlayCtx, with_resource, with_resource_mut,
+        Applied, CommandError, ControlCtx, HandlerResult, InputPress, NoArgs, NoResult, ObserveCtx,
+        Plan, PlayCtx, with_resource, with_resource_mut,
     };
 
-    use super::{BlockArgs, DigitArgs, Tally, Total};
+    use super::{BlockArgs, DigitArgs, PRESS_DIGIT, Tally, Total};
 
     /// Fold the value of a block in the order of the tally of the world.
     #[command(name = "tally.block.add", effect = control, alloc_free,
@@ -183,6 +183,25 @@ pub mod calls {
         Ok(Plan::default())
     }
 
+    /// Append the digit of a press to the tally of the world, as an action of an input.
+    #[command(name = "tally.press.run", play = input, alloc_free,
+              example(args = r#"{"down": true}"#))]
+    pub fn press_digit(args: &InputPress, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        if args.down {
+            with_resource_mut::<Tally, _>(ctx.world(), |tally| tally.append(PRESS_DIGIT))?;
+        }
+        Ok(NoResult::default())
+    }
+
+    /// What `tally.press.run` would change.
+    #[plan]
+    pub fn press_digit_plan(
+        _args: &InputPress,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
     /// Read the tally of the world, at the boundary.
     #[command(name = "tally.total.get", effect = observe, phase = frame_boundary,
               example(args = "{}"))]
@@ -221,6 +240,9 @@ pub fn tally_commands_with(
     change(&mut settings);
     commands_with(None, DIRECTORY, &[&calls::SET], &settings)
 }
+
+/// The digit a press appends.
+pub const PRESS_DIGIT: u32 = 8;
 
 /// The first digit `tally.send` sends at each step.
 pub const SENT_FIRST: u32 = 1;

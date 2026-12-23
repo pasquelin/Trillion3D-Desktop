@@ -509,8 +509,7 @@ fn the_lots_of_the_stop_leave_a_stop_asked() {
     };
     let _first = ask.ask(crate::ExitCause::StoppedOnPanic);
     let deadline = lots.now();
-    lots.flush_saves(deadline);
-    lots.run_until_settled();
+    lots.write_saves(deadline);
     assert!(
         lots.stopped_by.is_none(),
         "the lots of the stop took the stop asked"

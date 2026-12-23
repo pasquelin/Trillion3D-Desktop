@@ -521,6 +521,16 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             if !closed {
                 let _ended = transports_ended.recv_timeout(wait.saturating_sub(began.elapsed()));
             }
+            // The answers of the calls its server of HTTP accepted, `engine.stop` first, are
+            // written before the process ends: at most `command.stop_wait_max_ms` from its stop,
+            // and what is left of the same wait.
+            let cut = crate::http::servers_ended(wait.saturating_sub(began.elapsed()));
+            // The journal of the host is closed: the standard error is the one place left.
+            if cut > 0 {
+                t3dd_base::say_error!(
+                    "warning: the server of HTTP cut {cut} connections as the tool stopped: their answers were not written in time"
+                );
+            }
             status.map_or(stopped, ExitCode::from)
         }
         Err(refused) => {
@@ -721,10 +731,13 @@ fn serve(
         }
         Mode::Terminal => serve_terminal(served, words, context),
     };
-    // The server of HTTP, if a call switched it on, stops with the tool, waiting for nothing;
-    // let go once the lock is given back, as `ToolContext::stop` does.
+    // The server of HTTP, if a call switched it on, stops with the tool, waiting for nothing here
+    // (`run` waits for its answers); let go once the lock is given back, as `ToolContext::stop`
+    // does.
     let running = context.http.locked().take();
-    drop(running);
+    if let Some(running) = running {
+        running.stop_with_the_tool();
+    }
     status
 }
 
