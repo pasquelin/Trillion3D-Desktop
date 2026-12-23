@@ -2585,6 +2585,8 @@ mod tests {
     fn a_rising_demand_is_not_refused_at_each_step() {
         let device = device(&DeviceOptions::default());
         let ring = device.upload_ring();
+        // Opens the background region.
+        device.serve_upload_ring(false);
         let set = ring.region_bytes();
         refuse_past(&device, set * 2);
         serve_ring_steps(&device, false);
@@ -2613,6 +2615,8 @@ mod tests {
         let past = grown + grown / 4;
         let need = wanted_region_bytes(0, past, 1, device.upload_align(), UPLOAD_BYTES_HIGHEST);
         refuse_past(&device, past);
+        // The bytes in use read again, the larger ring counted.
+        device.serve_objects();
         leave_room_served(&device, &BUDGET, ring.region_count() * (grown + grown / 2));
         assert_eq!((ring.region_bytes(), ring.growth_held()), (need, 0));
     }
@@ -2917,8 +2921,12 @@ mod tests {
                 .take_upload_chunk(region, bytes, &mut write_nothing)
                 .is_ok()
         };
-        // Past the share of a region, within the region: nothing is refused.
+        // Past the share of a region, within the region: nothing is refused. The next image that
+        // opens the region reads what that turn took.
         assert!(device.hold_image_region(0) && takes(0, set - 256));
+        let before = submit_image(&device, 0);
+        reach(&device, before);
+        assert!(device.hold_image_region(0) && takes(0, 16));
         let first = submit_image(&device, 0);
         assert!(device.hold_image_region(1) && takes(1, 16));
         assert!(!device.hold_image_region(0), "the card still reads it");
