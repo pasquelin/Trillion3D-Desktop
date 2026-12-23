@@ -13613,7 +13613,10 @@ impl App {
             running.read_save_box();
             running.follow_rescue_ask();
             running.read_rescue_ask();
-            running.follow_consent();
+            // Not in a self-test, which has no person.
+            if !self.options.self_testing() {
+                running.follow_consent();
+            }
         }
         // What the controls open over the content follows them, in windows of its own; the
         // picker of a colour too, in a window of the editor.

@@ -123,18 +123,18 @@ fn an_object_made_reads_back_as_asked() {
         button.map(|object| object.kind),
         Ok(crate::swarm::EntityKind::Cube)
     );
-    let json = r#"{"kind": "sphere", "position": {"x": 2.0, "y": 1.5, "z": -3.0}, "name": "Lamp"}"#;
+    let json = r#"{"kind": "camera", "position": {"x": 2.0, "y": 1.5, "z": -3.0}, "name": "Eye"}"#;
     assert_eq!(called(&mut both, "editor.entity.create", json), None);
     let session = &both.1;
-    let Ok(lamp) = read_object(session, None, Some("Lamp")) else {
+    let Ok(eye) = read_object(session, None, Some("Eye")) else {
         panic!("the object reads by its name");
     };
-    assert_eq!(lamp.kind, crate::swarm::EntityKind::Sphere);
-    let at = lamp.position;
+    assert_eq!(eye.kind, crate::swarm::EntityKind::Camera);
+    let at = eye.position;
     assert_eq!((at.x, at.y, at.z), (2.0, 1.5, -3.0));
-    assert!(lamp.visible && lamp.chosen);
-    assert_eq!(read_object(session, None, None), Ok(lamp.clone()));
-    assert_eq!(read_object(session, Some(lamp.entity), None), Ok(lamp));
+    assert!(eye.shown && eye.chosen);
+    assert_eq!(read_object(session, None, None), Ok(eye.clone()));
+    assert_eq!(read_object(session, Some(eye.entity), None), Ok(eye));
 }
 
 /// An object is named one way, and by a name that says which: a name unknown, a name two objects
@@ -148,7 +148,6 @@ fn a_name_that_does_not_say_which_object_is_refused() {
         let made = called(&mut both, "editor.entity.create", r#"{"name": "Twin"}"#);
         assert_eq!(made, None);
     }
-    let count = both.1.swarm.objects().count();
     let conflict = Some(t3dd_command::codes::CONFLICT);
     let twin = called(&mut both, "editor.entity.remove", r#"{"name": "Twin"}"#);
     assert_eq!(twin, conflict);
@@ -157,7 +156,8 @@ fn a_name_that_does_not_say_which_object_is_refused() {
     let two_ways = on_chosen(&both.1, r#", "name": "Twin""#);
     let refused = called(&mut both, "editor.entity.remove", &two_ways);
     assert_eq!(refused, Some(t3dd_command::codes::INVALID_ARGUMENTS));
-    assert_eq!(both.1.swarm.objects().count(), count);
+    let twins = both.1.swarm.named("Twin", both.1.names.all());
+    assert_eq!(twins.len(), 2, "both are still there");
 }
 
 /// An object not chosen is removed by its name, the one chosen left there and chosen, and one

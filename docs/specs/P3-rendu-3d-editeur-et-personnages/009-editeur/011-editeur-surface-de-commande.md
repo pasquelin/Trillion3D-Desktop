@@ -81,8 +81,8 @@ rougit si une donnée gardée change sans qu'un appel figure au journal des appe
 outil, document, mode du compteur, la fenêtre Réglages ouverte, sa page et sa ligne), `editor.window.list` (fenêtres, place, taille, écran, état),
 `editor.layout.get` et `editor.layout.apply`, `editor.history.list` (titres, taille, ce qui n'est pas
 annulable et pourquoi), `editor.capture` (l'image d'une fenêtre ou de la vue, sans fenêtre comprise ;
-faite : la dernière image présentée de la fenêtre principale, en PNG, bornée par `editor.capture_side_most` ;
-les autres fenêtres, la vue seule et le mode sans fenêtre restent à faire) et
+faite pour la vue et pour la fenêtre principale : la dernière image présentée, en PNG, bornée par
+`editor.capture_side_most` ; les autres fenêtres et le mode sans fenêtre restent à faire) et
 `editor.session.export` (la session en script de commandes rejouable, PIL-8). Les commandes du calibreur
 (`editor.calibrator.*`) sont celles de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.6 sous ce préfixe. **Rien n'est accessible par la
 seule interface après le pas 2** : la garde des données gardées, l'essai de l'auto-essai et la parité du

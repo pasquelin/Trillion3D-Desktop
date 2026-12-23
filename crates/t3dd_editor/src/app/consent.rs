@@ -232,12 +232,8 @@ fn question(entry: &ConfirmationEntry, language: Language) -> AnswerQuestion {
 
 impl Running {
     /// Follows what an AI asks the person: opened with the host, its alert shown once no other
-    /// alert is, its answer given to the registry. Never waited for. Not in a self-test, which has
-    /// no person.
+    /// alert is, its answer given to the registry. Never waited for.
     pub(super) fn follow_consent(&mut self) {
-        if self.options.self_testing() {
-            return;
-        }
         if self.consent.get().is_none()
             && let Some(link) = self.host_link.as_ref()
         {

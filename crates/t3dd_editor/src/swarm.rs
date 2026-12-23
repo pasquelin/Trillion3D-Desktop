@@ -1002,7 +1002,7 @@ impl Swarm {
     fn component<T: Component + Reflect + Copy>(&self, entity: EntityHandle) -> Option<T> {
         let key = self.world.types().key_of::<T>()?;
         let value = self.world.read_reflected(entity, key).ok()?;
-        value.as_any().downcast_ref::<T>().copied()
+        t3dd_reflect::value_as::<T>(&*value).copied()
     }
 
     /// The entities that do not move and are named `name` as the tree writes it, `given` the
