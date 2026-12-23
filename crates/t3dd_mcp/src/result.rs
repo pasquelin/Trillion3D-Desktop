@@ -10,7 +10,7 @@ use std::fmt::{self, Display, Write as _};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::{Map, Value};
 use t3dd_base::CODE_SEPARATOR;
-use t3dd_command::UNTRUSTED_MARK;
+use t3dd_command::{ImageAnswer, UNTRUSTED_MARK};
 
 use crate::settings::TextMirror;
 
@@ -56,6 +56,9 @@ impl Serialize for Bounded<'_> {
     }
 }
 
+/// Fixed (standard): the start of the type of media of an image (RFC 2046).
+const IMAGE_MEDIA: &str = "image/";
+
 /// What the text block marks against when there is no schema: nothing described, every text
 /// marked.
 static NO_SCHEMA: Value = Value::Null;
@@ -66,6 +69,8 @@ pub(crate) struct ToolAnswer {
     pub(crate) structured: Value,
     /// The text block, when `mcp.text_mirror` asks for one.
     pub(crate) text: Option<String>,
+    /// The image the command answered, as the block `image` of MCP, moved out of the envelope.
+    pub(crate) image: Option<Value>,
     /// Whether the command failed.
     pub(crate) is_error: bool,
     /// The progress to tell, when the client gave a token: the token, how far, out of what.
@@ -85,6 +90,7 @@ impl ToolAnswer {
                 block.insert("text".to_owned(), Value::String(text));
                 Value::Object(block)
             })
+            .chain(self.image)
             .collect();
         let mut result = Map::new();
         result.insert("content".to_owned(), Value::Array(content));
@@ -92,6 +98,27 @@ impl ToolAnswer {
         result.insert("isError".to_owned(), Value::Bool(self.is_error));
         Value::Object(result)
     }
+}
+
+/// The block `image` of MCP for the image `envelope` answers (`ImageAnswer`), its bytes moved out
+/// of the envelope, which keeps the type and the size: never the same bytes twice, nor in the text
+/// block. `None` for any other result.
+pub(crate) fn take_image(envelope: &mut Value) -> Option<Value> {
+    let result = envelope["result"].as_object_mut()?;
+    let media_type = result
+        .get(ImageAnswer::MEDIA_TYPE_KEY)?
+        .as_str()
+        .filter(|media_type| media_type.starts_with(IMAGE_MEDIA))?
+        .to_owned();
+    let data = result
+        .get_mut(ImageAnswer::DATA_KEY)
+        .filter(|data| data.as_str().is_some_and(|text| !text.is_empty()))
+        .map(|data| std::mem::replace(data, Value::from("")))?;
+    let mut block = Map::new();
+    block.insert("type".to_owned(), Value::from("image"));
+    block.insert("data".to_owned(), data);
+    block.insert("mimeType".to_owned(), Value::from(media_type));
+    Some(Value::Object(block))
 }
 
 /// The text block of `envelope` under `mirror`: `command` names the command called, and
@@ -333,6 +360,24 @@ mod tests {
     fn mirrored(envelope: &Value, schema: Option<&Value>) -> Value {
         let text = mirror(envelope, "demo.read", schema, TextMirror::Json).unwrap_or_default();
         serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    /// The image of a result goes in a block of its own, its bytes no longer in the envelope; a
+    /// result that holds none is left as it is.
+    #[test]
+    fn an_image_leaves_the_envelope_for_its_block() {
+        let (media, data) = (ImageAnswer::MEDIA_TYPE_KEY, ImageAnswer::DATA_KEY);
+        let mut envelope = json!({"result": {media: "image/png", data: "QUJD", "width": 4}});
+        let block = json!({"type": "image", "data": "QUJD", "mimeType": "image/png"});
+        assert_eq!(take_image(&mut envelope), Some(block));
+        assert_eq!(envelope["result"][data], "");
+        assert_eq!(envelope["result"]["width"], 4);
+        for result in [json!(null), json!({media: "text/plain", data: "QUJD"})] {
+            let mut envelope = json!({ "result": result });
+            let before = envelope.clone();
+            assert_eq!(take_image(&mut envelope), None);
+            assert_eq!(envelope, before);
+        }
     }
 
     #[test]

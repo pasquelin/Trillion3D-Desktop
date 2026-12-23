@@ -1,6 +1,8 @@
 # Synonyms of the command search: one pair per line, a common English word, a tab, a catalogue word. Write the left word in its base form: the search folds its plural.
 abort	cancel
 abort	stop
+actor	entity
+add	create
 added	add
 adding	add
 allow	approve
@@ -41,6 +43,7 @@ blank	empty
 boilerplate	skeleton
 bootstrap	create
 bootstrap	skeleton
+box	entity
 browse	list
 browser	web
 building	build
@@ -61,6 +64,7 @@ client	source
 closed	close
 closing	close
 cmd	command
+color	colour
 compilation	build
 compilation	compile
 compiling	build
@@ -80,6 +84,7 @@ created	create
 created	made
 creating	create
 cross	targets
+cube	entity
 dead	removal
 decline	reject
 delay	wait
@@ -107,6 +112,7 @@ display	list
 doc	describe
 documentation	describe
 documentation	details
+drag	move
 dump	export
 duration	measure
 duration	time
@@ -148,6 +154,7 @@ hash	fingerprint
 health	status
 hold	pause
 human	person
+image	capture
 incomplete	interrupted
 incomplete	pending
 information	info
@@ -177,16 +184,19 @@ launch	run
 layering	layers
 license	licences
 licensing	licences
+light	entity
 listen	subscribe
 listing	list
 locate	find
 locate	search
 location	path
 logged	recorded
+look	capture
 lookup	find
 lookup	search
 macro	batch
 macro	script
+make	create
 manual	describe
 many	several
 match	search
@@ -207,9 +217,11 @@ monitor	status
 multiplayer	play
 multiplayer	player
 multiple	several
+new	create
 notification	event
 notify	event
 notify	subscribe
+object	entity
 openapi	catalogue
 openapi	schemas
 opened	open
@@ -222,6 +234,7 @@ overview	status
 paginate	page
 pagination	page
 paging	page
+paint	colour
 param	argument
 parameter	argument
 parse	validate
@@ -239,6 +252,8 @@ performance	bench
 performance	measure
 permission	approve
 permission	confirmation
+photo	capture
+picture	capture
 playback	replay
 playback	script
 poll	status
@@ -251,6 +266,7 @@ reapply	redo
 rebuild	build
 recent	last
 recent	newest
+recolor	colour
 record	recorded
 record	script
 recording	recorded
@@ -264,6 +280,7 @@ registry	catalogue
 rejected	reject
 rejecting	reject
 removing	remove
+rename	name
 repeat	redo
 repeat	replay
 reply	result
@@ -287,16 +304,20 @@ revision	step
 rollback	roll
 rollback	undo
 rustfmt	fmt
+save	scene
 save	write
 saved	kept
 saving	write
 scaffold	create
 scaffold	skeleton
+screenshot	capture
 searching	search
+see	capture
 seek	search
 send	call
 server	host
 server	session
+shape	entity
 show	list
 showing	list
 signal	event
@@ -335,6 +356,7 @@ timeout	wait
 transaction	atomic
 transaction	batch
 transcript	script
+translate	move
 trigger	call
 trigger	run
 unapply	undo

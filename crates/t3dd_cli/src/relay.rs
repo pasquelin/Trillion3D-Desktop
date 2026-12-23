@@ -83,6 +83,16 @@ struct Asks {
     admin: bool,
 }
 
+/// What the host may wait for before it answers a relayed call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Waits {
+    /// A person: the host shows her the confirmation of the call.
+    person: bool,
+    /// The end of the job of a call that reads (an image of the view, for one): its caller asks
+    /// once and gets it.
+    read: bool,
+}
+
 /// The catalogue of today, merged, and what the scopes of a relayed call are read against.
 struct Merged {
     /// The pair of generations it was made for: the tool's, the host's.
@@ -513,10 +523,19 @@ impl ToolHost {
     }
 
     /// The refusal of a relayed call of `name` with `args` by the scopes of the surface, when they
-    /// do not admit it or a command it holds.
-    fn judged(&self, name: &str, args: &Value) -> Result<(), CommandError> {
+    /// do not admit it or a command it holds; else what the host may wait for. A class under
+    /// confirmation goes to a host that shows it to a person, which judges it by the same scopes.
+    fn judged(&self, name: &str, args: &Value) -> Result<Waits, CommandError> {
         let Some(grants) = self.surface_grants.as_ref().map(|grants| grants()) else {
-            return Ok(());
+            return Ok(Waits::default());
+        };
+        let asks_person = self
+            .remote
+            .as_ref()
+            .is_some_and(|remote| remote.person_wait().is_some());
+        let mut waits = Waits {
+            person: false,
+            read: true,
         };
         let mut names = Vec::new();
         reached_names(name, args, &mut names)?;
@@ -530,8 +549,10 @@ impl ToolHost {
                 ));
             };
             let effect = asks.effect.as_str().to_owned();
+            waits.read &= asks.effect == Effect::Observe;
             match grants.admits(asks.effect) {
                 Some(false) => {}
+                Some(true) if asks_person => waits.person = true,
                 Some(true) => {
                     return Err(refusal_of(
                         codes::NEEDS_CONFIRMATION,
@@ -555,7 +576,7 @@ impl ToolHost {
                 ));
             }
         }
-        Ok(())
+        Ok(waits)
     }
 
     /// Relays `call` to `remote`, judged first by the scopes of the surface through the command
@@ -569,16 +590,31 @@ impl ToolHost {
         called: &str,
         called_args: &Value,
     ) -> Vec<u8> {
-        if let Err(refused) = self.judged(called, called_args) {
-            return self.refused(refused);
-        }
+        let waits = match self.judged(called, called_args) {
+            Ok(waits) => waits,
+            Err(refused) => return self.refused(refused),
+        };
         if call
             .cancelled
             .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Acquire))
         {
             return Vec::new();
         }
-        match remote.call(&ClientCall::new(call.name, call.args)) {
+        let read = if waits.read {
+            remote.timeout()
+        } else {
+            std::time::Duration::ZERO
+        };
+        let person = remote
+            .person_wait()
+            .filter(|_| waits.person)
+            .unwrap_or_default();
+        let sent = ClientCall {
+            wait_ms: u32::try_from(read.as_millis()).unwrap_or(u32::MAX),
+            client: call.client,
+            ..ClientCall::new(call.name, call.args)
+        };
+        match remote.call_waiting(&sent, read.saturating_add(person)) {
             Ok(envelope) => envelope,
             Err(error) => self.link_failed(called, error),
         }

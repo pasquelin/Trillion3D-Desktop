@@ -10,16 +10,20 @@
 //!
 //! | Header | Way | Body |
 //! |--------|-----|------|
-//! | `{"kind":"hello","wire":"t3dd.link.v1","token":"…","client":"…","terminal":false,"resume":7}` | to the host | — |
-//! | `{"kind":"welcome","wire":"t3dd.link.v1","source":7,"resumed":false,"generation":1}` | to the tool | — |
-//! | `{"kind":"call","id":1,"name":"…","track":0,"dry_run":false,"wait_ms":0,"request_key":"…"}` | to the host | the arguments |
+//! | `{"kind":"hello","wire":"t3dd.link.v1","token":"…","client":"…","terminal":false,"resume":7,"session":"…","scopes":{"grants":["…"],"confirm":["…"]}}` | to the host | — |
+//! | `{"kind":"welcome","wire":"t3dd.link.v1","source":7,"resumed":false,"generation":1,"confirm_ms":60000}` | to the tool | — |
+//! | `{"kind":"call","id":1,"name":"…","track":0,"dry_run":false,"wait_ms":0,"request_key":"…","client":"…"}` | to the host | the arguments |
 //! | `{"kind":"answer","id":1}` | to the tool | the envelope |
 //! | `{"kind":"refused","id":1,"code":"…","message":"…"}` | to the tool | — |
 //!
-//! `resume`, `track`, `dry_run`, `wait_ms`, `request_key` and the `id` of a refusal are
-//! optional.
+//! `resume`, `session`, `scopes`, `confirm_ms`, `track`, `dry_run`, `wait_ms`, `request_key`, the
+//! `client` of a call and the `id` of a refusal are optional. `session` is the secret that names
+//! one client over its connections, `scopes` those it asks to be held to, `confirm_ms` how long a
+//! call may wait for the person in front of the host.
 
 use serde_json::{Map, Value};
+
+use t3dd_command::Grants;
 
 use crate::client::ClientCall;
 
@@ -52,10 +56,13 @@ const CALL_DRY_RUN: &[u8] = br#","dry_run":true"#;
 const CALL_WAIT: &[u8] = br#","wait_ms":"#;
 /// Fixed (format): the key of the key of request of a call, before its text.
 const CALL_KEY: &[u8] = br#","request_key":"#;
+/// Fixed (format): the key of the name of the program a call comes from, before its text.
+const CALL_CLIENT: &[u8] = br#","client":"#;
 /// Fixed (format): the numbers a header of a call holds at most: its id, its track, its wait.
 const CALL_NUMBERS: usize = 3;
-/// Fixed (format): the texts a header of a call holds at most: its name, its key of request.
-const CALL_TEXTS: usize = 2;
+/// Fixed (format): the texts a header of a call holds at most: its name, its key of request,
+/// the name of its program.
+const CALL_TEXTS: usize = 3;
 /// Fixed (format): the two quotes around a text of JSON.
 const TEXT_QUOTES: usize = 2;
 /// Fixed (format): the room of a header of a call but its texts: its prefix, its keys, its
@@ -68,6 +75,7 @@ const CALL_HEADER_ROOM: usize = LENGTH_PREFIX_BYTES
     + CALL_DRY_RUN.len()
     + CALL_WAIT.len()
     + CALL_KEY.len()
+    + CALL_CLIENT.len()
     + CALL_NUMBERS * (u64::MAX.ilog10() as usize + 1)
     + CALL_TEXTS * TEXT_QUOTES
     + size_of::<u8>()
@@ -208,6 +216,29 @@ fn flag(map: &Map<String, Value>, key: &'static str) -> Result<bool, WireFault> 
     }
 }
 
+/// The scopes a greeting asks, `{"grants": […], "confirm": […]}`; absent, none asked.
+fn scopes(map: &Map<String, Value>) -> Result<Option<Grants>, WireFault> {
+    let fault = WireFault::BadField("scopes");
+    let asked = match map.get("scopes") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(asked) => asked,
+    };
+    let words = |key: &str| -> Option<Vec<&str>> {
+        asked
+            .get(key)?
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect()
+    };
+    match (words("grants"), words("confirm")) {
+        (Some(granted), Some(confirmed)) => Grants::from_words(granted, confirmed)
+            .map(Some)
+            .ok_or(fault),
+        _ => Err(fault),
+    }
+}
+
 /// What a client greets the host with. Its `Debug` says nothing of the token.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Hello {
@@ -221,6 +252,10 @@ pub struct Hello {
     pub terminal: bool,
     /// The number of a source it held before a cut, to take its keys of request back.
     pub resume: Option<u32>,
+    /// What tells the client from another, the same on each of its connections: a secret it drew.
+    pub session: Option<String>,
+    /// The scopes it asks to be held to, never wider than those the host gives.
+    pub scopes: Option<Grants>,
 }
 
 impl std::fmt::Debug for Hello {
@@ -231,6 +266,8 @@ impl std::fmt::Debug for Hello {
             .field("client", &self.client)
             .field("terminal", &self.terminal)
             .field("resume", &self.resume)
+            .field("session", &self.session.as_ref().map(|_| "…"))
+            .field("scopes", &self.scopes)
             .finish()
     }
 }
@@ -250,6 +287,9 @@ pub struct CallHeader {
     pub wait_ms: u32,
     /// The key of request.
     pub request_key: Option<String>,
+    /// The name of the program the call comes from, for the person asked to confirm it; never an
+    /// identity.
+    pub client: Option<String>,
 }
 
 /// A message a host reads.
@@ -276,6 +316,8 @@ pub fn read_to_host(message: &[u8]) -> Result<ToHost<'_>, (WireFault, Option<u64
                 .unwrap_or_default(),
             terminal: flag(&map, "terminal").map_err(fault)?,
             resume: optional_number(&map, "resume").map_err(fault)?,
+            session: optional_text(&map, "session").map_err(fault)?,
+            scopes: scopes(&map).map_err(fault)?,
         })),
         kind::CALL => {
             let call = CallHeader {
@@ -287,6 +329,7 @@ pub fn read_to_host(message: &[u8]) -> Result<ToHost<'_>, (WireFault, Option<u64
                     .map_err(fault)?
                     .unwrap_or_default(),
                 request_key: optional_text(&map, "request_key").map_err(fault)?,
+                client: optional_text(&map, "client").map_err(fault)?,
             };
             let args =
                 core::str::from_utf8(body).map_err(|_| (WireFault::BodyNotText, Some(call.id)))?;
@@ -307,6 +350,9 @@ pub enum ToClient<'m> {
         resumed: bool,
         /// The generation of the catalogue of the host.
         generation: u64,
+        /// How long a call may wait for the person in front of the host, in milliseconds, when the
+        /// host holds the client to the scopes it asked and shows a person its confirmations.
+        confirm_ms: Option<u32>,
     },
     /// The answer to the call `id`: the envelope `t3dd.result.v1`.
     Answer {
@@ -338,6 +384,7 @@ pub fn read_to_client(message: &[u8]) -> Result<ToClient<'_>, WireFault> {
                 source: number(&map, "source")?,
                 resumed: flag(&map, "resumed")?,
                 generation: number(&map, "generation")?,
+                confirm_ms: optional_number(&map, "confirm_ms")?,
             })
         }
         kind::ANSWER => Ok(ToClient::Answer {
@@ -440,6 +487,16 @@ pub fn write_hello(out: &mut Vec<u8>, hello: &Hello, most: u64) -> bool {
     if let Some(resume) = hello.resume {
         header.insert("resume".into(), resume.into());
     }
+    if let Some(session) = &hello.session {
+        header.insert("session".into(), session.clone().into());
+    }
+    if let Some(scopes) = hello.scopes {
+        let (granted, confirmed) = scopes.words();
+        header.insert(
+            "scopes".into(),
+            serde_json::json!({ "grants": granted, "confirm": confirmed }),
+        );
+    }
     MessageWriter::start(out, &Value::Object(header)).end(most)
 }
 
@@ -459,7 +516,13 @@ pub fn write_call(
     let key = call.request_key.unwrap_or_default();
     // Its whole room asked once: the texts as they are, their quotes, the numbers at their
     // widest; only a text that JSON escapes asks more.
-    out.reserve(CALL_HEADER_ROOM + call.name.len() + key.len() + call.args.len());
+    out.reserve(
+        CALL_HEADER_ROOM
+            + call.name.len()
+            + key.len()
+            + call.client.map_or(0, str::len)
+            + call.args.len(),
+    );
     let mut message = MessageWriter::open(out, |out| {
         // Writing a number or a text of JSON into a vector cannot fail.
         out.extend_from_slice(CALL_HEADER_OPEN);
@@ -481,6 +544,10 @@ pub fn write_call(
             out.extend_from_slice(CALL_KEY);
             let _key = serde_json::to_writer(&mut *out, key);
         }
+        if let Some(client) = call.client {
+            out.extend_from_slice(CALL_CLIENT);
+            let _client = serde_json::to_writer(&mut *out, client);
+        }
         out.push(OBJECT_CLOSE);
     });
     message.body().extend_from_slice(call.args.as_bytes());
@@ -492,14 +559,23 @@ pub fn write_call(
     }
 }
 
-/// Writes a welcome at the end of `out`.
-pub fn write_welcome(out: &mut Vec<u8>, source: u32, resumed: bool, generation: u64) {
+/// Writes a welcome at the end of `out`; `confirm_ms` as [`ToClient::Welcome`] says it.
+pub fn write_welcome(
+    out: &mut Vec<u8>,
+    source: u32,
+    resumed: bool,
+    generation: u64,
+    confirm_ms: Option<u32>,
+) {
     let mut header = Map::new();
     header.insert("kind".into(), kind::WELCOME.into());
     header.insert("wire".into(), WIRE.into());
     header.insert("source".into(), source.into());
     header.insert("resumed".into(), resumed.into());
     header.insert("generation".into(), generation.into());
+    if let Some(confirm_ms) = confirm_ms {
+        header.insert("confirm_ms".into(), confirm_ms.into());
+    }
     // A welcome is a few tens of bytes: under any bound the setting admits.
     let _whole = MessageWriter::start(out, &Value::Object(header)).end(u64::MAX);
 }
@@ -546,6 +622,8 @@ pub fn prefix(out: &mut Vec<u8>, length: u32) {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_command::Effect;
+
     use super::*;
 
     #[test]
@@ -568,6 +646,7 @@ mod tests {
             dry_run: true,
             wait_ms: 40,
             request_key: Some("k \"1\"\n"),
+            client: Some("a \"client\""),
             ..ClientCall::new("probe.\"text\".get", r#"{"bytes":1}"#)
         };
         let mut out = Vec::new();
@@ -581,6 +660,7 @@ mod tests {
             dry_run: call.dry_run,
             wait_ms: call.wait_ms,
             request_key: call.request_key.map(str::to_owned),
+            client: call.client.map(str::to_owned),
         };
         assert_eq!(read, ToHost::Call(header, call.args));
         // Nothing asked but the name: the header holds the name alone.
@@ -621,6 +701,42 @@ mod tests {
         assert!(out.capacity() < args.len(), "{} reserved", out.capacity());
     }
 
+    /// A greeting that asks scopes reads back as written, `approve` never among them; a scope no
+    /// host knows is a fault.
+    #[test]
+    fn the_scopes_asked_read_back_as_written() -> Result<(), WireFault> {
+        let asked = Grants::NONE
+            .grant(Effect::Observe)
+            .grant_admin()
+            .under_confirmation(Effect::Edit);
+        let hello = Hello {
+            wire: WIRE.to_owned(),
+            token: "00".repeat(32),
+            client: "a".to_owned(),
+            terminal: false,
+            resume: None,
+            session: Some("s".to_owned()),
+            scopes: Some(asked.grant_approve()),
+        };
+        let mut out = Vec::new();
+        assert!(write_hello(&mut out, &hello, u64::MAX));
+        let written = out.get(LENGTH_PREFIX_BYTES..).unwrap_or_default();
+        let expected = Hello {
+            scopes: Some(asked),
+            ..hello
+        };
+        assert_eq!(
+            read_to_host(written).map_err(|(fault, _)| fault)?,
+            ToHost::Hello(expected)
+        );
+        let unknown = String::from_utf8_lossy(written).replace("admin", "approve");
+        assert!(matches!(
+            read_to_host(unknown.as_bytes()),
+            Err((WireFault::BadField("scopes"), None))
+        ));
+        Ok(())
+    }
+
     #[test]
     fn a_greeting_hides_its_token_in_debug() {
         // Neither its `Debug` nor the one of the message that holds it says the token.
@@ -630,7 +746,10 @@ mod tests {
             client: String::new(),
             terminal: false,
             resume: None,
+            session: Some("fedcba9876543210".repeat(4)),
+            scopes: None,
         };
+        assert!(!format!("{hello:?}").contains("fedcba9876543210"));
         assert!(!format!("{hello:?}").contains(&hello.token));
         assert!(!format!("{:?}", ToHost::Hello(hello.clone())).contains(&hello.token));
     }

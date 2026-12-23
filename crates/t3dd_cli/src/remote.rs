@@ -45,6 +45,9 @@ pub(crate) struct RemoteHost {
     idle: Mutex<Vec<(LinkClient, LinkCutter)>>,
     /// The generation of the catalogue of the host, as its last welcome said it.
     generation: AtomicU64,
+    /// How long a call may wait for the person in front of the host, as its first welcome said it
+    /// ([`LinkClient::person_wait`]).
+    person_wait: Option<Duration>,
     /// What cuts each call in flight, by the number the call took.
     in_flight: Mutex<Vec<(u64, LinkCutter)>>,
     /// The number of the next call.
@@ -77,6 +80,7 @@ impl RemoteHost {
         let token = announcement.read_token()?;
         let first = LinkClient::attach_as(&announcement, &token, &identity)?;
         let generation = AtomicU64::new(first.generation());
+        let person_wait = first.person_wait();
         let first_cutter = first.cutter()?;
         Ok(Self {
             announcement,
@@ -85,6 +89,7 @@ impl RemoteHost {
             timeout,
             idle: Mutex::new(vec![(first, first_cutter)]),
             generation,
+            person_wait,
             in_flight: Mutex::new(Vec::new()),
             next_call: AtomicU64::new(0),
             cut: AtomicBool::new(false),
@@ -118,15 +123,36 @@ impl RemoteHost {
         self.announcement.max_message_bytes
     }
 
+    /// How long a call may wait for the person in front of the host; `None` when the host asks no
+    /// person, or does not hold the tool to its scopes.
+    pub(crate) fn person_wait(&self) -> Option<Duration> {
+        self.person_wait
+    }
+
+    /// How long a call waits for its answer.
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// [`Self::call_waiting`], nothing waited for but the answer.
+    pub(crate) fn call(&self, call: &ClientCall<'_>) -> Result<Vec<u8>, LinkError> {
+        self.call_waiting(call, Duration::ZERO)
+    }
+
     /// One call, alone on a connection: the envelope `t3dd.result.v1` it answers, as JSON. A
     /// connection that broke is not given back; one whose read ran out is not either, since its
-    /// answer would come to the next call.
+    /// answer would come to the next call. `more` is what the host itself may wait before it
+    /// answers (a person, a job), past the time an answer takes.
     ///
     /// # Errors
     ///
     /// What the link says: the host not reached, the link broken (`Interrupted`), no answer in
     /// time (`TimedOut`), a call too long for the host (`TooLarge`, nothing sent).
-    pub(crate) fn call(&self, call: &ClientCall<'_>) -> Result<Vec<u8>, LinkError> {
+    pub(crate) fn call_waiting(
+        &self,
+        call: &ClientCall<'_>,
+        more: Duration,
+    ) -> Result<Vec<u8>, LinkError> {
         if self.cut.load(Ordering::Acquire) {
             return Err(LinkError::Interrupted);
         }
@@ -142,7 +168,7 @@ impl RemoteHost {
                 (client, cutter)
             }
         };
-        client.set_read_timeout(Some(self.timeout))?;
+        client.set_read_timeout(Some(self.timeout.saturating_add(more)))?;
         // Known before it waits: a cut that comes while it waits ends it; one that came before
         // it was known is seen just after.
         let number = self.next_call.fetch_add(1, Ordering::Relaxed);

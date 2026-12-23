@@ -64,6 +64,9 @@ pub struct HostCall<'a> {
     pub args: &'a str,
     /// The context of trace the client sent (`traceparent`, `tracestate`).
     pub trace: Option<&'a TraceContext>,
+    /// The name of the program that calls, as it gives it, for the person asked to confirm; never
+    /// an identity.
+    pub client: Option<&'a str>,
     /// Set once the call is cancelled (its client cancelled it, or its connection ended), when
     /// the server can cancel it: what a host that holds the call until an answer of end looks
     /// at, told by [`McpHost::call_cancelled`].
@@ -77,6 +80,7 @@ impl<'a> HostCall<'a> {
             name,
             args,
             trace: None,
+            client: None,
             cancelled: None,
         }
     }

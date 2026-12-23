@@ -231,3 +231,60 @@ fn a_scope_change_written_with_admin_reaches_the_next_greeting() -> Outcome {
     drop((open, person, next));
     hosted.end()
 }
+
+/// A client that asks to be held to its scopes is judged by them, never wider than those of the
+/// host; its call that waits for a person is answered once she answers, when the host shows her
+/// the requests, and at once otherwise. Faults seen: the scopes asked taken for those given; the
+/// request answered before the person.
+#[test]
+fn a_call_waits_for_the_person_in_front_of_the_host() -> Outcome {
+    let (hosted, _lot) = scoped_host()?;
+    let asked = Grants::NONE
+        .grant(Effect::Observe)
+        .under_confirmation(Effect::Destroy);
+    let agent = ClientIdentity {
+        scopes: Some(asked),
+        session: Some(t3dd_command::ClientSession { key: "one".into() }),
+        ..ClientIdentity::default()
+    };
+    let remove = ClientCall::new("probe.text.remove", r#"{"bytes":1}"#);
+    // Nobody in front of the host: answered at once.
+    let mut alone = hosted.attach(&agent)?;
+    assert_eq!(alone.person_wait(), None);
+    let answered = said(&alone.call(&remove)?)?;
+    assert_eq!(code(&answered), "command.needs_confirmation");
+    let mut person = attach(&hosted, true)?;
+    let refuse_all = |person: &mut LinkClient| -> Outcome<u32> {
+        let listed = said(&person.call(&ClientCall::new(t3dd_command::CONFIRMATION_LIST, "{}"))?)?;
+        let waiting = listed["result"]["confirmations"]
+            .as_array()
+            .ok_or("a list")?;
+        let mut refused = 0;
+        for request in waiting {
+            let args = json!({ "token": request["token"] }).to_string();
+            let call = ClientCall::new(t3dd_command::CONFIRMATION_REJECT, &args);
+            assert_eq!(code(&said(&person.call(&call)?)?), "");
+            refused += 1;
+        }
+        Ok(refused)
+    };
+    assert_eq!(refuse_all(&mut person)?, 1);
+    hosted.commands.show_confirmations(Box::new(|| {}));
+    let mut held = hosted.attach(&agent)?;
+    assert!(held.person_wait().is_some());
+    // A class the client did not ask is refused, though the host grants it.
+    let edit = said(&held.call(&ClientCall::new("setting.set", "{}"))?)?;
+    assert_eq!(code(&edit), "command.permission_denied");
+    let id = held.send(&ClientCall {
+        client: Some("claude"),
+        ..remove
+    })?;
+    wait_while(
+        || !matches!(refuse_all(&mut person), Ok(1)),
+        "the request never reached the person",
+    )?;
+    let answer = held.receive()?;
+    assert_eq!(answer.id, Some(id));
+    assert_eq!(code(&said(&answer.outcome?)?), "command.cancelled");
+    Ok(())
+}

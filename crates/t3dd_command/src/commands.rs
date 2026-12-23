@@ -6,6 +6,10 @@
 
 /// The commands and topics of the foundation this crate owns.
 pub use declared::SET as CORE_SET;
+pub use declared::{
+    AccordArgs, AccordEntry, AccordList, ApproveArgs, ConfirmationEntry, ConfirmationList,
+    JobReport, NoArgs, NoResult, TokenArgs,
+};
 pub(crate) use declared::{
     COUNTER_MAX, GestureArgs, HistoryArgs, NAME_ARG_MAX_BYTES, NODE1_READS, PATH_ARG_MAX_BYTES,
     ScriptArgs, TRACK_ARG_MAX, event_page, track_of,
@@ -19,7 +23,6 @@ pub(crate) use declared::{
 /// The results the tests of the federation read.
 #[cfg(all(test, feature = "federation"))]
 pub(crate) use declared::{CatalogResult, SearchResult};
-pub use declared::{JobReport, NoArgs, NoResult};
 /// The commands that change the players of a world, and their arguments, as the boundary
 /// reads them.
 pub(crate) use declared::{PLAYER_ADD, PLAYER_REMOVE, PlayArgs as PlayerArgs};
@@ -65,6 +68,14 @@ pub const EVENT_UNSUBSCRIBE: &str = "event.unsubscribe";
 
 /// The name of `confirmation.list`, which a surface names to a person who must confirm.
 pub const CONFIRMATION_LIST: &str = "confirmation.list";
+/// The command by which a person approves a call that waits.
+pub const CONFIRMATION_APPROVE: &str = "confirmation.approve";
+/// The command by which a person refuses a call that waits.
+pub const CONFIRMATION_REJECT: &str = "confirmation.reject";
+/// The command that lists the clients approved for the session.
+pub const CONFIRMATION_SESSION_LIST: &str = "confirmation.session.list";
+/// The command by which a person takes back the approval of a session.
+pub const CONFIRMATION_SESSION_REVOKE: &str = "confirmation.session.revoke";
 
 pub(crate) use declared::{LocalSourceStatus, page_limit};
 
@@ -1699,6 +1710,50 @@ mod declared {
         pub token: String,
     }
 
+    /// A confirmation to approve.
+    #[crate::command_args]
+    #[reflect(name = "confirmation.approve_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ApproveArgs {
+        /// The token, hexadecimal.
+        #[reflect(length(1..=TOKEN_ARG_MAX_BYTES))]
+        pub token: String,
+        /// Whether the calls of the same client that come after wait for no person until the host
+        /// stops: its classes `control`, `edit` and `persist`, in the project. Refused for a
+        /// call that asks a person each time.
+        pub session: bool,
+    }
+
+    /// The accords given for the session.
+    #[crate::command_result]
+    #[reflect(name = "confirmation.session_list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct AccordList {
+        /// The clients that have one.
+        pub sessions: Vec<AccordEntry>,
+    }
+
+    /// The accord a client has for the session.
+    #[crate::command_result]
+    #[reflect(name = "confirmation.session_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct AccordEntry {
+        /// Its number, for `confirmation.session.revoke`.
+        pub number: u32,
+        /// The name the client gives itself.
+        #[reflect(untrusted)]
+        pub client: String,
+    }
+
+    /// The accord to take back; every one without a number.
+    #[crate::command_args]
+    #[reflect(name = "confirmation.session_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct AccordArgs {
+        /// Its number, as `confirmation.session.list` gives it.
+        pub number: Option<u32>,
+    }
+
     /// The confirmations waiting.
     #[crate::command_result]
     #[reflect(name = "confirmation.list", default)]
@@ -1730,6 +1785,15 @@ mod declared {
         /// source, or while the step of its replay that made the request has not ended (`job`
         /// is given already).
         pub line: u32,
+        /// The name the client that calls gives itself; empty when it gave none.
+        #[reflect(untrusted)]
+        pub client: String,
+        /// The arguments of the call, as JSON.
+        #[reflect(untrusted)]
+        pub args: String,
+        /// Whether an accord for the session would cover it (`session` of
+        /// `confirmation.approve`).
+        pub session: bool,
     }
 
     /// List the confirmations that wait for a person.
@@ -1764,13 +1828,16 @@ mod declared {
                     plan: parked.plan,
                     job: replay.map_or_else(String::new, |(job, _)| job.to_string()),
                     line: replay.map_or(0, |(_, line)| t3dd_base::noise::saturated_u32(line)),
+                    client: parked.client,
+                    args: parked.args,
+                    session: parked.coverable,
                 })
             })
             .collect();
         Ok(Applied::Done)
     }
 
-    fn token_of(ctx: &ControlCtx<'_>, args: &TokenArgs) -> Result<u64, CommandError> {
+    fn person_approves(ctx: &ControlCtx<'_>) -> Result<(), CommandError> {
         // A person approves, by the source of the call: no source (a batch, a script, a system)
         // never approves.
         let approve = ctx
@@ -1779,12 +1846,13 @@ mod declared {
             .as_deref()
             .is_some_and(|source| source.grants().approve());
         if !approve {
-            return Err(built(
-                codes::PERMISSION_DENIED,
-                "only a person approves: this session has no scope approve".to_owned(),
-            ));
+            return Err(crate::gate::not_a_person());
         }
-        let text = &args.token;
+        Ok(())
+    }
+
+    fn token_of(ctx: &ControlCtx<'_>, text: &str) -> Result<u64, CommandError> {
+        person_approves(ctx)?;
         u64::from_str_radix(text, 16)
             .map_err(|_| built(codes::INVALID_ARGUMENTS, format!("not a token: {text}")))
     }
@@ -1797,18 +1865,22 @@ mod declared {
         example(args = "{\"token\":\"100000001\"}"),
     )]
     fn confirmation_approve(
-        args: &TokenArgs,
+        args: &ApproveArgs,
         _out: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let token = token_of(ctx, args)?;
-        ctx.registry().approve(token)?;
+        let token = token_of(ctx, &args.token)?;
+        if args.session {
+            ctx.registry().approve_for_session(token)?;
+        } else {
+            ctx.registry().approve(token)?;
+        }
         Ok(Applied::Done)
     }
     /// What `confirmation.approve` would change.
     #[plan]
     fn confirmation_approve_plan(
-        args: &TokenArgs,
+        args: &ApproveArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         plan_by_name(args)
@@ -1826,7 +1898,7 @@ mod declared {
         _out: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let token = token_of(ctx, args)?;
+        let token = token_of(ctx, &args.token)?;
         ctx.registry().reject(token)?;
         Ok(Applied::Done)
     }
@@ -1834,6 +1906,61 @@ mod declared {
     #[plan]
     fn confirmation_reject_plan(
         args: &TokenArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        plan_by_name(args)
+    }
+
+    /// List the clients whose calls a person approved for the session.
+    #[command(
+        name = "confirmation.session.list",
+        effect = observe,
+        phase = immediate,
+        example(args = "{}"),
+    )]
+    fn confirmation_session_list(
+        _args: &NoArgs,
+        out: &mut AccordList,
+        ctx: &mut ObserveCtx<'_>,
+    ) -> HandlerResult {
+        out.sessions = ctx
+            .registry()
+            .accords
+            .list()
+            .into_iter()
+            .map(|accord| AccordEntry {
+                number: accord.number,
+                client: accord.client,
+            })
+            .collect();
+        Ok(Applied::Done)
+    }
+
+    /// Take back the approval of a session: the calls of the client wait for a person again;
+    /// needs the scope approve.
+    #[command(
+        name = "confirmation.session.revoke",
+        effect = control,
+        phase = immediate,
+        example(args = "{}"),
+    )]
+    fn confirmation_session_revoke(
+        args: &AccordArgs,
+        _out: &mut NoResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        person_approves(ctx)?;
+        let registry = ctx.registry();
+        if registry.accords.take_back(args.number) == 0 {
+            return Ok(Applied::Unchanged);
+        }
+        registry.ring_person();
+        Ok(Applied::Done)
+    }
+    /// What `confirmation.session.revoke` would change.
+    #[plan]
+    fn confirmation_session_revoke_plan(
+        args: &AccordArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         plan_by_name(args)

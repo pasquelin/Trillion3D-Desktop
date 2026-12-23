@@ -855,26 +855,14 @@ pub(crate) mod tool_commands {
         Ok(Applied::Done)
     }
 
-    /// Fixed (standard): the configuration of a local server of MCP its clients read: a server of
-    /// `mcpServers` of the type `stdio`, its command and its arguments (modelcontextprotocol.io,
-    /// « Connect to local MCP servers »; code.visualstudio.com, « MCP configuration reference »,
-    /// its portable form; read on 2026-12-14), and the default name of the server.
-    const CLIENT_CONFIG: (&str, &str, &str, &str, &str, &str) = (
-        "mcpServers",
-        "type",
-        "stdio",
-        "command",
-        "args",
-        t3dd_mcp::SERVER_NAME,
-    );
-
     /// Give the configuration a client of MCP takes to reach the engine through the tool.
     ///
     /// The program is `utcp.cli.program`; its arguments `mcp` and the words that chose the private
     /// folder of this tool, then `--launch <program> -- <those words>` when `launch_program` names a
     /// host for the client to launch (the program made absolute when it is a path, the host
-    /// announcing itself in the same folder), else `--attach <pid>` when the tool serves a host
-    /// now, so that the client reaches the same host. `client` names the server in the
+    /// announcing itself in the same folder), else `--attach <project>` when the tool serves a
+    /// host now, so that the client finds the host of the same project again after a restart (its
+    /// process number when it has no project). `client` names the server in the
     /// configuration of the client.
     #[command(
         name = "mcp.get_client_config",
@@ -913,22 +901,14 @@ pub(crate) mod tool_commands {
             // The host announces itself in the same private folder, which the tool reads.
             words.push(crate::entry::ARGUMENTS_END.to_owned());
             words.extend(context.private_folder_words.iter().cloned());
-        } else if let Some(pid) =
-            host.and_then(|host| host.remote().map(|remote| remote.announcement().pid))
-        {
+        } else if let Some(named) = host.and_then(|host| {
+            host.remote()
+                .map(|remote| crate::hosts::lasting_name(remote.announcement()))
+        }) {
             words.push(format!("--{}", crate::terminal::ATTACH));
-            words.push(pid.to_string());
+            words.push(named);
         }
-        let (servers, kind, stdio, command, arguments, default_name) = CLIENT_CONFIG;
-        let name = if args.client.is_empty() {
-            default_name
-        } else {
-            args.client.as_str()
-        };
-        let config = serde_json::json!({
-            servers: { name: { kind: stdio, command: program, arguments: words } }
-        })
-        .to_string();
+        let config = t3dd_mcp::client_config(&args.client, &program, &words);
         Ok(ClientConfig {
             program,
             args: words,

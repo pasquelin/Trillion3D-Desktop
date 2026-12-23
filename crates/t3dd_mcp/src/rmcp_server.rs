@@ -558,6 +558,9 @@ impl ServerHandler for Adapter {
             let mut server = self.server.locked();
             // A copy of the settings the host posted since the last request, applied first.
             server.take_posted();
+            if let Some(peer) = context.peer.peer_info() {
+                server.name_client(&peer.client_info.name);
+            }
             let stale = !server.fresh();
             let changed = server.take_unlearned();
             let prepared = server.prepare(&id, &params).map(|mut call| {

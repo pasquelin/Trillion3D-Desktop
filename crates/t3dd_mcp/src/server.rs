@@ -20,7 +20,7 @@ use t3dd_command::{
 use crate::host::{HostCall, McpHost, TraceContext};
 use crate::pages::{Catalogue, Page, UnknownCursor};
 use crate::places::Places;
-use crate::result::{Bounded, ToolAnswer, mirror};
+use crate::result::{Bounded, ToolAnswer, mirror, take_image};
 use crate::settings::{McpSettings, PagesInSession, TextMirror};
 use crate::settings_inbox::{Posted, SettingsInbox};
 use crate::subscriptions::{
@@ -50,6 +50,8 @@ a person to confirm it: its result says needs_confirmation, with the token a per
 pub(crate) const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 /// The key of the `_meta` of a request that carries the capabilities of the client.
 pub(crate) const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+/// The key of the `_meta` of a request that names the program of the client.
+const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 /// The key of the `_meta` of a result that names the server.
 pub(crate) const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 
@@ -242,6 +244,8 @@ pub struct McpServer {
     /// The pages served were made under settings that changed since (`mcp.list_ttl_ms`): made
     /// again by the next refresh, out of the lock of a server held under one, never here.
     pages_stale: bool,
+    /// The name the client gave itself when it opened its session; empty for none.
+    client: String,
 }
 
 /// A call in flight: its request, its number, and whether its client cancelled it.
@@ -295,6 +299,8 @@ pub(crate) struct PreparedCall {
     inner: Option<String>,
     args: String,
     trace: Option<TraceContext>,
+    /// The name of the program that calls; empty for none.
+    client: String,
     progress_token: Option<Value>,
     /// Whether the client declared that it answers an elicitation (revision `2026-07-28`).
     elicits: bool,
@@ -329,6 +335,7 @@ impl PreparedCall {
             inner: None,
             args,
             trace: None,
+            client: String::new(),
             progress_token: None,
             elicits: false,
             asked: None,
@@ -427,6 +434,7 @@ pub(crate) fn perform(host: &dyn McpHost, call: &PreparedCall) -> Value {
     };
     let mut host_call = HostCall::new(name, args);
     host_call.trace = call.trace.as_ref();
+    host_call.client = Some(call.client.as_str()).filter(|client| !client.is_empty());
     host_call.cancelled = Some(&call.cancelled);
     host.call_value(&host_call)
 }
@@ -600,6 +608,14 @@ impl McpServer {
             inbox: Arc::default(),
             seen_posts: 0,
             pages_stale: false,
+            client: String::new(),
+        }
+    }
+
+    /// Says the name the client gave itself when it opened its session.
+    pub(crate) fn name_client(&mut self, name: &str) {
+        if self.client != name {
+            name.clone_into(&mut self.client);
         }
     }
 
@@ -1144,6 +1160,11 @@ impl McpServer {
             trace: meta["traceparent"]
                 .as_str()
                 .and_then(|parent| TraceContext::parse(parent, meta["tracestate"].as_str())),
+            // Said by each request of the latest revision, by the opening of an older session.
+            client: meta[META_CLIENT_INFO]["name"]
+                .as_str()
+                .unwrap_or(&self.client)
+                .to_owned(),
             progress_token: meta
                 .get("progressToken")
                 .filter(|token| token.is_string() || token.is_number())
@@ -1498,7 +1519,8 @@ impl McpServer {
     }
 
     /// The result of `call` from `envelope`.
-    fn answer_of(&self, call: &PreparedCall, envelope: Value) -> ToolAnswer {
+    fn answer_of(&self, call: &PreparedCall, mut envelope: Value) -> ToolAnswer {
+        let image = take_image(&mut envelope);
         let result_schema = self
             .catalogue
             .as_ref()
@@ -1511,6 +1533,7 @@ impl McpServer {
         ToolAnswer {
             is_error: envelope["status"] == "failed",
             text,
+            image,
             progress,
             structured: envelope,
         }

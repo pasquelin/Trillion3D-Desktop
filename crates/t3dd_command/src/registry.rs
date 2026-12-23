@@ -1080,6 +1080,8 @@ pub struct Registry {
     pub(crate) opening_harvest: crate::jobs::OpeningHarvest,
     pub(crate) events: EventHub,
     pub(crate) confirmations: Confirmations,
+    /// The accords a person gave for the session, and who shows her the confirmations.
+    pub(crate) accords: crate::consent::Accords,
     pub(crate) counters: Counters,
     pub(crate) scripts: crate::scripts::ScriptInboxes,
     /// The one source of identities of the session: each track takes a range of it at its
@@ -1730,6 +1732,7 @@ impl RegistryBuilder {
             opening_harvest: crate::jobs::OpeningHarvest::default(),
             events: EventHub::new(self.sets.iter().flat_map(|set| set.topics.iter().copied())),
             confirmations: Confirmations::new(self.settings.confirmation_max_pending),
+            accords: crate::consent::Accords::default(),
             counters: Counters::default(),
             scripts: crate::scripts::ScriptInboxes::default(),
             session_ids: std::sync::Mutex::new(
