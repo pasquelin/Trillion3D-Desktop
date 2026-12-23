@@ -604,6 +604,32 @@ fn the_panel_and_the_pill_are_drawn() -> Result<(), String> {
     Ok(())
 }
 
+/// Nothing lost and nothing drawn read « 0 ». Fault to see failing: the sum of no number, which is
+/// minus zero, written « -0 ».
+#[test]
+fn nothing_counted_reads_zero_without_a_sign() {
+    let mut debug = debug();
+    take(
+        &mut debug,
+        rows::PRESENT,
+        &json!({"outputs": [{"lost": []}]}),
+    );
+    take(&mut debug, rows::MESHES, &json!({"meshes": []}));
+    assert_eq!(debug.text(Row::Lost), "0");
+    assert_eq!(debug.text(Row::Triangles), "0");
+}
+
+/// Beside the link of the window, a host in its defaults still gives a source to each reader of the
+/// editor (the module of the window, the settings, the view in space, the debugging, the schema),
+/// to the two of the HTTP door and to a tool. Fault to see failing: `command.local.sources_max` at
+/// 4, where the debugging took the place of the view, which then showed nothing.
+#[test]
+fn every_reader_of_the_editor_has_its_source() {
+    let (_turn, _host, _session, link) = crate::test_kit::opened_on_host(0);
+    let held: Result<Vec<_>, String> = (0..8).map(|_| link.source_beside()).collect();
+    assert_eq!(held.map(|held| held.len()), Ok(8));
+}
+
 /// A click on a line plays its command on the engine, whose answer comes back to be written in the
 /// log under the name of the command, a refusal said as one. Fault to see failing: the answer taken
 /// for one of a reading and never said.
