@@ -4122,7 +4122,8 @@ pub mod commands {
     ///
     /// A part is its atmosphere, its sun, its light of the sky, its fog or its clouds, by the
     /// place of its section among those of the properties of the scene. Refused
-    /// (`editor.part_absent`) while the engine draws none of them.
+    /// (`editor.part_absent`) while the engine draws none of them: the light it draws with is set
+    /// by `setting.set`, on the settings `render.plain_light.*`.
     #[command(name = "editor.scene_part.set", effect = control,
               errors(codes::UNKNOWN, codes::PART_ABSENT),
               example(args = r#"{"part": 3, "on": true}"#))]
@@ -4145,8 +4146,9 @@ pub mod commands {
         Err(refuse(
             &codes::PART_ABSENT,
             t3dd_base::message!(
-                "the engine does not draw this part of the scene yet, nothing was switched: the \
-                 lights of the scene light it"
+                "the engine does not draw this part of the scene yet, nothing was switched: \
+                 `setting.set` on `render.plain_light.sun_direction`, `.sun_color`, `.sky_color` or \
+                 `.ground_color` sets the light it draws with"
             ),
         ))
     }
