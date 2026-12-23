@@ -553,5 +553,6 @@ Un profil est une donnée : ses gestes, son mode de vol et ses touches. Ce qu'il
 - **Écarts voulus avec le web** : dans le profil `walk_and_fly`, les touches volent sous le bouton gauche ou droit, pas sous le droit seul ; Q choisit. Dans `unity`, Alt + Ctrl + gauche fait glisser.
 - **Clavier français** : une touche d'outil d'un profil se lit d'abord par la lettre tapée, puis par sa place. Le W du clavier AZERTY déplace. Les touches du vol se lisent par leur place : Z, Q, S et D volent sur AZERTY.
 - **Vol sans bouton** (`roblox`) : un clic choisit pendant le vol. Le vol s'arrête quand une autre fenêtre prend le clavier.
+- **Molette pendant un vol au bouton droit** : elle change la vitesse de la caméra jusqu'à la fermeture. Le réglage ne change pas. Les crans d'une même image se jouent en une fois.
 - **Commandes** : `editor.navigation.list`, `editor.shortcut.list` (lecture) ; `editor.shortcut.restore`, `editor.shortcut.set`, `setting.set` sur `editor.navigation.*` (changement).
 - **Pas encore fait** : tourner et mettre à l'échelle (E, R), rectangle de sélection, vues numérotées et pas du pavé numérique, marche au pointeur capturé, pivot sous le pointeur ou sur la sélection.

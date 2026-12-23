@@ -649,9 +649,22 @@ mod tests {
         Some(Use::Camera(gesture))
     }
 
-    /// The table holds each profile at its rank, each shown under a name of its own.
+    /// The table holds each profile at its rank, each shown under a name of its own; the window of
+    /// the settings offers them under the same names, in the same order.
     #[test]
     fn the_table_holds_each_profile_at_its_rank() {
+        let line = (crate::sample_data::ROWS.iter()).find(|row| row.name == LINES[0]);
+        let Some(crate::sample_data::Kind::Choice(offered)) = line.map(|row| row.kind) else {
+            panic!("{} is a list", LINES[0]);
+        };
+        let french = Language::French;
+        assert_eq!(
+            offered
+                .iter()
+                .map(|choice| choice.text(french))
+                .collect::<Vec<_>>(),
+            NavigationProfile::ALL.map(|profile| profile.shown(french))
+        );
         for (rank, profile) in NavigationProfile::ALL.into_iter().enumerate() {
             assert_eq!(PROFILES[rank].profile, profile);
             assert_eq!(profile.rank(), rank);
@@ -914,6 +927,27 @@ mod tests {
             plays(&shortcuts, "w", KeyPlace::KeyW),
             Some(Action::ToolMove)
         );
+    }
+
+    /// Keys a profile gives, given by the person to another action: the action that lost them has
+    /// its own again in another profile, and the person's still play first in the first.
+    #[test]
+    fn a_key_given_under_a_profile_takes_nothing_from_another() {
+        let mut shortcuts = Shortcuts::new();
+        shortcuts.follow_profile(scheme(NavigationProfile::Unity).keys());
+        assert!(shortcuts.set(Action::CreateBox, 0, letter('w')));
+        assert_eq!(shortcuts.combinations(Action::ToolMove), [None, None]);
+        shortcuts.follow_profile(scheme(NavigationProfile::Studio).keys());
+        assert_eq!(
+            plays(&shortcuts, "g", KeyPlace::KeyG),
+            Some(Action::ToolMove)
+        );
+        shortcuts.follow_profile(scheme(NavigationProfile::Unity).keys());
+        assert_eq!(
+            plays(&shortcuts, "w", KeyPlace::KeyW),
+            Some(Action::CreateBox)
+        );
+        assert_eq!(shortcuts.combinations(Action::ToolMove), [None, None]);
     }
 
     /// The file of the shortcuts empties no key of a profile: a combination a person gave plays

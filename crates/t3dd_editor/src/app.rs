@@ -1282,6 +1282,9 @@ struct Running {
     /// along an axis) moved to since the last image: played as one call when the image is
     /// composed, never one call per move (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md §6, pas 1).
     gesture_to: GestureMoves,
+    /// The lines the wheel turned over the view since the last image, and where the pointer was at
+    /// the last: played once an image, from the camera as the image finds it.
+    wheel_to: Option<((f64, f64), f32)>,
     /// The size the handle between two zones being dragged gives them, shown before its command
     /// applies it, and the one not sent yet (one call an image, the last, as the camera's).
     sash_echo: Option<(Edge, f64)>,
@@ -2094,6 +2097,9 @@ impl Running {
                 let number = t3dd_base::saturated_u32(place);
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
             }
+        }
+        if let Some((at, lines)) = self.wheel_to.take() {
+            self.wheel_view(at, lines);
         }
         let Some((at, moves)) = self.gesture_to.take() else {
             return;
@@ -10162,6 +10168,7 @@ impl App {
             overlays_stale: true,
             overlays_key: None,
             gesture_to: GestureMoves::default(),
+            wheel_to: None,
             sash_echo: None,
             sash_to: None,
             files_tile_to: None,
@@ -11086,7 +11093,9 @@ impl App {
             }
             running.scrolled();
         } else if running.in_scene(cursor) {
-            running.wheel_view(cursor, lines);
+            let before = running.wheel_to.map_or(0.0, |(_, lines)| lines);
+            running.wheel_to = Some((cursor, before + lines));
+            running.woken = true;
         }
     }
 
@@ -13513,10 +13522,15 @@ impl App {
                 code, down: false, ..
             } => self.key_up(code.and_then(KeyPlace::of_usage)),
             // Another window has the keys now, one of the editor's too: the keys held come up
-            // there, and a flight no button holds would never end.
+            // there, and a flight they go on for would never end. Not while the self-test runs: it
+            // plays that loss itself.
             PlatformEvent::Focus { focused: false, .. } => {
+                #[cfg(feature = "self-test")]
+                if self.self_test.is_some() {
+                    return;
+                }
                 if let Some(running) = self.running.as_mut() {
-                    running.flight.end_free();
+                    running.flight.lose_keys();
                 }
             }
             PlatformEvent::PointerMoved { position_px, .. } => {

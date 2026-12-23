@@ -5478,8 +5478,16 @@ fn bound_rank(action: Action) -> Option<usize> {
 /// The combinations by default of the places of the shortcut of `action`: for each place, the
 /// first of its keys a capture reads.
 pub(crate) fn defaults(action: Action) -> [Option<Combination>; SLOTS] {
+    first_combinations(action, || KEYS.iter())
+}
+
+/// [`defaults`], the keys by default those `keys` reads.
+fn first_combinations<Keys: Iterator<Item = &'static ProfileKey>>(
+    action: Action,
+    keys: impl Fn() -> Keys,
+) -> [Option<Combination>; SLOTS] {
     std::array::from_fn(|slot| {
-        KEYS.iter()
+        keys()
             .filter(|(_, known, place)| *known == action && *place == slot)
             .find_map(|(key, ..)| key.combination())
     })
@@ -5565,10 +5573,21 @@ impl Shortcuts {
     }
 
     /// The keys by default become the editor's with those of the profile `keys` over them; what a
-    /// person gave stays, and plays first.
+    /// person gave stays, and plays first. A place emptied because a person gave its keys by
+    /// default to another action follows the profile again: it lost those keys, not the ones the
+    /// other profile gives it.
     pub(crate) fn follow_profile(&mut self, keys: &'static [ProfileKey]) {
         if std::ptr::eq(self.profile, keys) {
             return;
+        }
+        for (rank, action) in BOUND.into_iter().enumerate() {
+            for (slot, before) in self.defaults(action).into_iter().enumerate() {
+                if self.held[rank][slot] == Held::Given(None)
+                    && before.is_some_and(|keys| self.given_elsewhere(action, keys))
+                {
+                    self.held[rank][slot] = Held::Default;
+                }
+            }
         }
         self.profile = keys;
         self.write_words();
@@ -5601,11 +5620,7 @@ impl Shortcuts {
     /// The combinations by default of the places of the shortcut of `action` ([`defaults`]), the
     /// profile's over the editor's.
     pub(crate) fn defaults(&self, action: Action) -> [Option<Combination>; SLOTS] {
-        std::array::from_fn(|slot| {
-            self.default_keys()
-                .filter(|(_, known, place)| *known == action && *place == slot)
-                .find_map(|(key, ..)| key.combination())
-        })
+        first_combinations(action, || self.default_keys())
     }
 
     /// How many times a place changed.
@@ -5621,16 +5636,18 @@ impl Shortcuts {
     /// The combination each place of the shortcut of `action` holds: none for keys by default a
     /// person gave another action heard with it, which plays them first.
     pub(crate) fn combinations(&self, action: Action) -> [Option<Combination>; SLOTS] {
-        let context = action.context();
-        let given = |keys: &Combination| {
-            BOUND.iter().zip(&self.held).any(|(other, places)| {
-                *other != action
-                    && other.context().meets(context)
-                    && places.contains(&Held::Given(Some(*keys)))
-            })
-        };
-        let left = |keys: Option<Combination>| keys.filter(|keys| !given(keys));
+        let left =
+            |keys: Option<Combination>| keys.filter(|keys| !self.given_elsewhere(action, *keys));
         held_combinations(self.places(action), self.defaults(action).map(left))
+    }
+
+    /// Whether a person gave `keys` to another action heard with `action`.
+    fn given_elsewhere(&self, action: Action, keys: Combination) -> bool {
+        BOUND.iter().zip(&self.held).any(|(other, places)| {
+            *other != action
+                && other.context().meets(action.context())
+                && places.contains(&Held::Given(Some(keys)))
+        })
     }
 
     /// Gives the place `slot` of the shortcut of `action` what `held` says: its keys by default,

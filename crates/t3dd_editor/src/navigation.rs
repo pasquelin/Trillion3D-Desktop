@@ -148,11 +148,13 @@ impl Flight {
         *self = Self::default();
     }
 
-    /// The flight ends if no button holds it: the window that hears the keys let go lost them.
-    pub(crate) fn end_free(&mut self) {
-        if !self.held() {
-            self.end();
-        }
+    /// The window that hears the keys let go lost them: none is held any more. A button that holds
+    /// the flight still does.
+    pub(crate) fn lose_keys(&mut self) {
+        *self = Self {
+            holder: self.holder,
+            ..Self::default()
+        };
     }
 
     /// Whether a button holds the flight: the keys of its shortcuts are the camera's.
@@ -462,10 +464,9 @@ mod tests {
         assert!(!flight.flies());
         assert!(flight.key_down(Way::Back, KeyPlace::KeyS, later(70)));
         flight.hold(ViewButton::Right);
-        flight.end_free();
-        assert!(flight.flies(), "a button holds it");
+        flight.lose_keys();
+        assert!(flight.held(), "the button holds it");
         flight.let_go(ViewButton::Right, true);
-        flight.end_free();
         assert!(!flight.flies(), "S comes up in another window");
     }
 
