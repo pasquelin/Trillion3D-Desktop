@@ -942,7 +942,12 @@ impl OutputImage {
                 self.took_over(state, &self.facts());
             }
         }
-        self.bound.first_layouts().settle(&before, ran);
+        // The head leaves with the rest: an image that lacks a command posed it all the same, unless
+        // the card refused it whole, which `Incomplete` does not tell from an object gone.
+        let head_ran = before
+            .lost
+            .is_none_or(|lost| lost.went_to_its_end() && lost != ImageLoss::Incomplete);
+        self.bound.first_layouts().settle(&before, head_ran);
         state.images += 1;
         let number = image.unwrap_or(state.images);
         // The kept tapes a lost image left taken: given up, never gathered by a later image.

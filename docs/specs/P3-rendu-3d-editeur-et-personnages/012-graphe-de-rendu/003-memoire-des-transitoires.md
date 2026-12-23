@@ -343,7 +343,8 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     Le moteur sert ses modules sur un fil de l'image : une soumission hors image y est refusée
     (`gpu.background_in_frame`), et la forme l'était avec elle. La tête attend tout ce qui précède. Elle
     déclare chaque texture écrite aux étapes de son usage d'entrée, que la première passe attend déjà.
-    Une image perdue laisse cette pose à la suivante ; dès qu'une image est partie, la tête n'en porte
+    Une image perdue laisse cette pose à la suivante. Une image à qui il manque une commande (une ressource
+    pas encore résidente) l'a faite (`an_image_short_of_a_draw_laid_its_textures_out`) ; dès qu'une image est partie, la tête n'en porte
     plus. Une image refaite sur les mêmes textures (code neuf, anneau des temps d'une autre taille, forme
     reprise) ne les pose pas de nouveau : l'indéfini jetterait leur contenu. Sous une interface sans
     dispositions (Metal), rien n'est posé (`a_texture_exported_is_laid_out_by_the_first_image`,

@@ -1760,6 +1760,25 @@ fn an_image_made_again_keeps_what_its_textures_hold() {
     }
 }
 
+/// `an_image_short_of_a_draw_laid_its_textures_out` (R1.55): an image that lacks a command, its
+/// resource not resident yet, ran for the rest: its head posed the first layouts, and the next image
+/// keeps what it wrote; one the card refused whole posed nothing. Fault seen failing: the layouts posed
+/// again until an image lacks nothing.
+#[test]
+fn an_image_short_of_a_draw_laid_its_textures_out() {
+    let (_scheduler, device) = reference();
+    let exported = Exported::on(&device);
+    let short_of = |short| exported.head(&exported.image, Some(Some(short)));
+    assert_eq!(short_of(t3dd_gpu::ImageShortfall::Refused), LAID_OUT);
+    let refused = "the image before was refused";
+    assert_eq!(
+        short_of(t3dd_gpu::ImageShortfall::NotResidentYet),
+        LAID_OUT,
+        "{refused}"
+    );
+    assert_eq!(exported.head(&exported.image, LEFT), Vec::new(), "it ran");
+}
+
 /// The first layout of a texture exported to a shader.
 const LAID_OUT: [(t3dd_gpu::Layout, t3dd_gpu::Layout); 1] =
     [(t3dd_gpu::Layout::Undefined, t3dd_gpu::Layout::ShaderRead)];
