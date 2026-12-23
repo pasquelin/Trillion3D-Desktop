@@ -287,8 +287,8 @@ fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
         let far = clock.now().saturating_add(NanoDuration(30_000 * MS));
         assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
         assert!(waker.join().is_ok());
-        // A near deadline, the helper still in its slice: the conductor keeps it alone, by
-        // the helpers' rule (amendment 9, point 25).
+        // A near deadline, the helper still in its slice: the conductor keeps it alone
+        // (amendment 9, point 25).
         assert_eq!(waiter.helpers_idle(), 0, "no helper free");
         let near = clock.now().saturating_add(NanoDuration(20 * MS));
         let started = Instant::now();
@@ -299,6 +299,48 @@ fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
             started.elapsed()
         );
         assert_eq!(waiter.helper_wakes(), 1, "kept by the conductor itself");
+    });
+}
+
+/// The tries of the test below: a machine that pauses for a whole slice costs one.
+const TRIES: usize = 5;
+
+/// Without a free helper, a wake ends the wait of the conductor at once, never at the end of a
+/// slice: the lots that end wake it several times an image, and each early end leaves a helper in
+/// its slice. A conductor that slept in slices itself returned a whole slice after the wake at
+/// best, in every try.
+#[test]
+fn a_wake_without_a_free_helper_ends_the_wait_before_a_slice() {
+    within(|| {
+        let scheduler = one_worker();
+        let clock = scheduler.clock();
+        let slice = Duration::from_secs(1);
+        let mut waiter = sliced_helper(&scheduler, NanoDuration::from_duration(slice));
+        let woken_soon = |waiter: &mut HelperSleepWaiter| {
+            let handle = waiter.wake_handle();
+            let waker = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(10));
+                handle.wake();
+            });
+            let far = clock.now().saturating_add(NanoDuration(30_000 * MS));
+            let started = Instant::now();
+            assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
+            let waited = started.elapsed();
+            assert!(waker.join().is_ok());
+            waited
+        };
+        let mut lasted = Vec::with_capacity(TRIES);
+        for _ in 0..TRIES {
+            wait_for("the helper free", || waiter.helpers_idle() == 1);
+            // The helper takes this wait, whose early end leaves it in its slice.
+            woken_soon(&mut waiter);
+            let waited = woken_soon(&mut waiter);
+            if waited < slice {
+                return;
+            }
+            lasted.push(waited);
+        }
+        panic!("each wake waited for a slice of {slice:?}: {lasted:?}");
     });
 }
 
