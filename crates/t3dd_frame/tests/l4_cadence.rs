@@ -13,6 +13,8 @@ mod l4_common;
 
 #[path = "l4_cadence/display_change.rs"]
 mod display_change;
+#[path = "l4_cadence/never_back.rs"]
+mod never_back;
 
 use core::num::NonZeroU32;
 use t3dd_base::test_support::allocations_of;

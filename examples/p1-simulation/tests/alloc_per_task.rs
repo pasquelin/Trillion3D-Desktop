@@ -1,17 +1,16 @@
 //! Criterion C-2, task by task (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/017-core-plan-de-tests-et-de-mesures.md` §12): once warmed up, no task of an image of
 //! the example allocates, its world playing the module of the game, `demo`, whose swarm is born and
-//! ends at every step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71). The counting allocator of `t3dd_alloc`
-//! is the global allocator of this program, given to the probe of the scheduler once warmed up; the
-//! probe reads the count of the whole process, not of one thread, around each task and names a task
-//! whose count moved (`task.probe.status`). The image is played on one participant, as the probe
-//! asks: one worker of the frame (`task.frame_workers` at 1), the conductor posting the image and
-//! sleeping until it ends. Other threads still run beside it — the worker of the service, whose
-//! tasks are probed too and named if they allocate, and the thread of the timekeeper, which fires
-//! the timers due — and an allocation of theirs during a task of the image is counted for that
-//! task: a task named is an allocation of the engine during it, not always its own. The services of
-//! the background, out of every task, are turned off by setting for this test only, as the global
-//! guard turns them off: the reading of the pressure, and the probe of the throttling, whose
-//! verdicts change a fact the registry publishes.
+//! ends at every step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71). The measure by
+//! thread of `allocation-counter` is given to the probe of the scheduler once warmed up; the probe
+//! runs each task inside it and names a task that asked its own thread's heap for something
+//! (`task.probe.status`). The image is played by one worker of the frame (`task.frame_workers` at
+//! 1), the conductor posting the image and sleeping until it ends. Other threads run beside it —
+//! the worker of the service, whose tasks are probed too and named if they allocate, and the thread
+//! of the timekeeper, which fires the timers due: an allocation of theirs is never counted for a
+//! task of the image. What the process allocates out of every task is the business of
+//! `alloc_frame.rs`. The services of the background are turned off by setting for this test only,
+//! as the global guard turns them off: the reading of the pressure, and the probe of the
+//! throttling, whose verdicts change a fact the registry publishes.
 
 mod common;
 
@@ -28,8 +27,6 @@ use self::common::{
     Folder, Served, answer, ask_stop, nothing_at_stop, present, run_to_its_stop, started,
 };
 
-t3dd_alloc::install_counting_allocator!();
-
 /// Fixed (test): the images run before the probe counts, past the start and the first image.
 const WARM_UP: u32 = 120;
 
@@ -42,13 +39,15 @@ static SERVICES: AtomicU32 = AtomicU32::new(0);
 /// What `task.probe.status` answered once every image was counted.
 static STATUS: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 
-/// At each service: gives the probe the counting allocator once warmed up; once every image is
-/// counted, reads what the probe saw — before this service allocates for its call, which the
-/// probe counts once the task of the service ends — and asks the stop.
+/// At each service: gives the probe its measure once warmed up; once every image is
+/// counted, reads what the probe saw and asks the stop. That call allocates before it reads: a probe
+/// that counted the whole process gave its bytes to the task of the image then running (#168).
 fn count(commands: &Registry) {
     let service = SERVICES.fetch_add(1, Ordering::Relaxed);
     if service == WARM_UP {
-        assert!(t3dd_tasks::install_allocation_probe(&COUNTING_ALLOCATOR));
+        assert!(t3dd_tasks::install_allocation_probe(|work| {
+            allocation_counter::measure(work).bytes_total
+        }));
     } else if service == WARM_UP + MEASURED {
         let status = answer(commands, "task.probe.status", "{}");
         *STATUS.locked() = status;

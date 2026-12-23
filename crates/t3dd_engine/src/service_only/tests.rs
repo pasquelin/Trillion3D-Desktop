@@ -35,6 +35,10 @@ const ONE_LEVEL: &str = r#"--fact=cpu.levels=[{"name":"p","available":8,"max":8,
 /// The levels the tests give the machine: two of eight cores.
 const TWO_LEVELS: &str = r#"--fact=cpu.levels=[{"name":"p","available":8,"max":8,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4},{"name":"e","available":8,"max":8,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4}]"#;
 
+/// The system the tests give the machine where the class of service must follow its levels: under
+/// Windows it is the same whatever the levels.
+const LEVELS_GIVE_THE_CLASS: &str = "--fact=os=linux";
+
 /// A machine read again of one level of eight cores.
 const ONE_LEVEL_READ: [(&str, u16); 1] = [("p", 8)];
 /// A machine read again of two levels of eight cores.
@@ -427,7 +431,7 @@ fn a_topology_read_again_waits_with_the_facts_that_settle() {
 /// at once, and the scheduler takes it in the same pass, with the class they give.
 #[test]
 fn a_topology_read_again_that_takes_means_away_goes_with_its_facts() {
-    let mut test = host(&[TWO_LEVELS]);
+    let mut test = host(&[TWO_LEVELS, LEVELS_GIVE_THE_CLASS]);
     let host = &mut test.host;
     let service_loop = host.service_loop();
     let before = service_class(service_loop);

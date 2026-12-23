@@ -1,6 +1,7 @@
 //! A device served by hand, outside any image: what a test or a bench needs to give words to a
-//! computation, run it and read its words back. Written once for the crates whose shaders run on
-//! the card (the kernels, the build of the shaders, its bench); a refusal is told as text.
+//! computation or texels to a pass, run it and read back what it wrote. Written once for the crates
+//! whose shaders run on the card (the kernels, the final pass, the build of the shaders, its
+//! bench); a refusal is told as text.
 
 use core::time::Duration;
 use std::time::Instant;
@@ -8,7 +9,7 @@ use std::time::Instant;
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_collections::{NameId, intern};
 
-use super::{open_auto_device, service_point};
+use super::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device, service_point, tight_rows};
 use crate::*;
 
 /// Fixed (structure): the cases of the ring of reading back: one reading at a time, waited for.
@@ -33,6 +34,14 @@ const COMPUTE_TO_COPY: SyncCut = SyncCut::Stages {
 /// The text of a refusal.
 fn said(error: impl core::fmt::Debug) -> String {
     format!("{error:?}")
+}
+
+/// The range of the upload ring `bytes` lie in, written by the pass `pass`.
+pub(super) fn uploaded(pass: &mut PassRecorder<'_>, bytes: &[u8]) -> Result<BufferRange, GpuError> {
+    pass.upload(bytes.len(), &mut |slice| {
+        // The slice holds exactly the bytes asked: the write is never refused.
+        let _written = slice.write(0, bytes);
+    })
 }
 
 /// A device, its rings made, whose every wait is served and bounded: the buffers made go with it.
@@ -81,6 +90,26 @@ impl ServedCard {
         Ok(Some(card))
     }
 
+    /// [`ServedCard::open`] for a sealed test: `None`, said "skipped", without an adapter at the
+    /// floor.
+    ///
+    /// # Panics
+    ///
+    /// On what [`ServedCard::open`] refuses: the test fails.
+    pub fn for_a_test(
+        realization: &Realization,
+        label: &'static str,
+        chunk: u32,
+        limit: Duration,
+    ) -> Option<Self> {
+        let card = Self::open(realization, label, chunk, limit)
+            .unwrap_or_else(|error| panic!("a device opens: {error}"));
+        if card.is_none() {
+            eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
+        }
+        card
+    }
+
     /// Its device.
     pub fn device(&self) -> &GpuDevice {
         &self.device
@@ -127,16 +156,57 @@ impl ServedCard {
         self.wait("the buffer is resident", &mut || {
             self.device.buffer_state(buffer) == ResourceState::Ready
         })?;
-        let view = ViewDesc {
+        let rank = self.view(&ViewDesc {
             resource: ViewResource::Buffer(buffer),
             writable: true,
-        };
+        })?;
+        Ok((buffer, rank))
+    }
+
+    /// The rank of the view `desc` in the table of the resources.
+    ///
+    /// # Errors
+    ///
+    /// As [`ServedCard::open`].
+    pub fn view(&self, desc: &ViewDesc) -> Result<BindIndex, String> {
         let mut rank = None;
-        self.wait("the view of the buffer is made", &mut || {
-            rank = self.device.create_view(&view).ok().map(|view| view.index());
+        self.wait("the view is made", &mut || {
+            rank = self.device.create_view(desc).ok().map(|view| view.index());
             rank.is_some()
         })?;
-        Ok((buffer, rank.ok_or("a view without a rank")?))
+        Ok(rank.ok_or("a view without a rank")?)
+    }
+
+    /// A texture of `size` and `format`, of one level, resident.
+    ///
+    /// # Errors
+    ///
+    /// As [`ServedCard::open`].
+    pub fn texture(
+        &self,
+        size: [u32; EXTENT_AXES],
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> Result<TextureId, String> {
+        let desc = TextureDesc::one_level(size, format, usage, self.account, self.name);
+        let texture = self.device.create_texture(&desc, None).map_err(said)?;
+        self.wait("the texture is resident", &mut || {
+            self.device.texture_state(texture) == ResourceState::Ready
+        })?;
+        Ok(texture)
+    }
+
+    /// The pipeline of `desc`, made now.
+    ///
+    /// # Errors
+    ///
+    /// The state of a pipeline that is not ready.
+    pub fn pipeline(&self, desc: &PipelineDesc<'_>) -> Result<PipelineId, String> {
+        let id = self.device.create_pipeline_now(desc);
+        match self.device.pipeline_state(id) {
+            PipelineState::Ready => Ok(id),
+            other => Err(format!("the pipeline is not made: {other:?}")),
+        }
     }
 
     /// Submits the pass of computation `record` fills, in the background on the main queue, and
@@ -149,13 +219,35 @@ impl ServedCard {
         &self,
         record: &mut dyn FnMut(&mut PassRecorder<'_>) -> Result<(), GpuError>,
     ) -> Result<Duration, String> {
-        self.submit(false, record)
+        self.submit(&mut |region| {
+            let mut pass = self.device.begin_compute(&PassHeader::main(1, region))?;
+            record(&mut pass)?;
+            pass.finish()
+        })
     }
 
-    fn submit(
+    /// Submits the pass of copies `record` fills, as [`ServedCard::compute`] does.
+    fn copy(
         &self,
-        copies: bool,
         record: &mut dyn FnMut(&mut PassRecorder<'_>) -> Result<(), GpuError>,
+    ) -> Result<Duration, String> {
+        self.submit(&mut |region| {
+            let mut pass = self.device.begin_copy(&PassHeader::main(1, region))?;
+            record(&mut pass)?;
+            pass.finish()
+        })
+    }
+
+    /// Submits the tape `record` gives with a region of the upload ring, in the background on the
+    /// main queue, and waits for its end, so that the next submission needs no cut after it: the
+    /// time from its deposit to its end seen.
+    ///
+    /// # Errors
+    ///
+    /// As [`ServedCard::open`], or what `record` refuses.
+    pub fn submit(
+        &self,
+        record: &mut dyn FnMut(PassRegion) -> Result<CommandTape, GpuError>,
     ) -> Result<Duration, String> {
         let device = &self.device;
         let mut lease = None;
@@ -164,15 +256,7 @@ impl ServedCard {
             lease.is_some()
         })?;
         let mut lease = lease.ok_or("no background region")?;
-        let header = PassHeader::main(1, lease.pass_region());
-        let mut pass = if copies {
-            device.begin_copy(&header)
-        } else {
-            device.begin_compute(&header)
-        }
-        .map_err(said)?;
-        record(&mut pass).map_err(said)?;
-        let tape = pass.finish().map_err(said)?;
+        let tape = record(lease.pass_region()).map_err(said)?;
         let start = Instant::now();
         let submitted = device
             .submit_background(QueueRole::Main, &[&tape], &[], Some(&mut lease))
@@ -195,11 +279,8 @@ impl ServedCard {
     pub fn write(&self, buffer: BufferId, bytes: &[u8]) -> Result<(), String> {
         let mut to_offset = 0;
         for chunk in bytes.chunks(self.chunk.max(1)) {
-            self.submit(true, &mut |pass| {
-                let from = pass.upload(chunk.len(), &mut |slice| {
-                    // The slice holds exactly the bytes asked: the write is never refused.
-                    let _written = slice.write(0, chunk);
-                })?;
+            self.copy(&mut |pass| {
+                let from = uploaded(pass, chunk)?;
                 pass.copy_buffer(&BufferCopy {
                     from,
                     to: buffer,
@@ -228,35 +309,93 @@ impl ServedCard {
                 bytes: chunk.min(bytes - offset),
             };
             let mut ticket = None;
-            self.submit(true, &mut |pass| {
+            self.copy(&mut |pass| {
                 pass.cuts(&[COMPUTE_TO_COPY]);
                 ticket = Some(pass.read_back(&self.ring, ReadSource::Buffer(range))?);
                 Ok(())
             })?;
-            let mut failure = None;
-            self.wait("the reading back is taken", &mut || {
-                let Some(waiting) = ticket.take() else {
-                    return true;
-                };
-                let taken = self.ring.try_take(&self.device, waiting, &mut |bytes| {
-                    read.extend_from_slice(bytes);
-                });
-                match taken {
-                    Ok(ReadOutcome::NotYet(again)) => {
-                        ticket = Some(again);
-                        return false;
-                    }
-                    Ok(ReadOutcome::Ready) => {}
-                    Ok(other) => failure = Some(said(other)),
-                    Err(refused) => failure = Some(said(refused.error)),
-                }
-                true
+            self.take(ticket.ok_or("no reading back")?, &mut |bytes| {
+                read.extend_from_slice(bytes);
             })?;
-            if let Some(failure) = failure {
-                return Err(failure);
-            }
             offset += range.bytes;
         }
         Ok(read)
+    }
+
+    /// Writes `texels`, whole rows packed, over `texture`, of `size`, in one submission.
+    ///
+    /// # Errors
+    ///
+    /// As [`ServedCard::open`].
+    pub fn write_texture(
+        &self,
+        texture: TextureId,
+        size: [u32; EXTENT_AXES],
+        texels: &[u8],
+    ) -> Result<(), String> {
+        let row_bytes = t3dd_base::saturated_u32(texels.len()) / size[1].max(1);
+        self.copy(&mut |pass| {
+            let range = uploaded(pass, texels)?;
+            pass.copy_texture(&TextureCopy::BufferToTexture {
+                from: BufferTexels { range, row_bytes },
+                to: TextureRegion::corner(texture),
+                extent: size,
+            });
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// The texels of `texture`, of `size` and `format`, by rows, packed.
+    ///
+    /// # Errors
+    ///
+    /// As [`ServedCard::open`], or a reading back that is lost.
+    pub fn read_texture(
+        &self,
+        texture: TextureId,
+        size: [u32; EXTENT_AXES],
+        format: TextureFormat,
+    ) -> Result<Vec<u8>, String> {
+        let mut ticket = None;
+        self.copy(&mut |pass| {
+            let source = ReadSource::Texture {
+                from: TextureRegion::corner(texture),
+                extent: size,
+                format,
+            };
+            ticket = Some(pass.read_back(&self.ring, source)?);
+            Ok(())
+        })?;
+        let ticket = ticket.ok_or("no reading back")?;
+        let row_bytes = ticket.row_bytes();
+        let row = u64::from(size[0]) * format.texel_bytes();
+        let mut packed = Vec::new();
+        self.take(ticket, &mut |bytes| {
+            packed = tight_rows(bytes, row_bytes, row)
+        })?;
+        Ok(packed)
+    }
+
+    /// Gives `read` the bytes of `ticket`, once they are there.
+    fn take(&self, ticket: ReadTicket, read: &mut dyn FnMut(&[u8])) -> Result<(), String> {
+        let mut waiting = Some(ticket);
+        let mut failure = None;
+        self.wait("the reading back is taken", &mut || {
+            let Some(ticket) = waiting.take() else {
+                return true;
+            };
+            match self.ring.try_take(&self.device, ticket, read) {
+                Ok(ReadOutcome::NotYet(again)) => {
+                    waiting = Some(again);
+                    return false;
+                }
+                Ok(ReadOutcome::Ready) => {}
+                Ok(other) => failure = Some(said(other)),
+                Err(refused) => failure = Some(said(refused.error)),
+            }
+            true
+        })?;
+        failure.map_or(Ok(()), Err)
     }
 }

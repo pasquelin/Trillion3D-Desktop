@@ -6,7 +6,7 @@
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder};
 use t3dd_collections::{NameId, intern};
-use t3dd_gpu::conformance::{COPY_TO_COMPUTE, NO_ADAPTER_AT_THE_FLOOR, ServedCard};
+use t3dd_gpu::conformance::{COPY_TO_COMPUTE, ServedCard};
 use t3dd_gpu::{
     FixedState, PieceUse, PipelineDesc, PipelineFallbacks, PipelineId, PipelineKind, PipelineReads,
     PipelineState, PrimitiveKind, RasterState, SealedArtifact, StageEntry, TARGET_SHAPE_COLORS,
@@ -79,14 +79,10 @@ struct Image {
 }
 
 /// A device of Metal, for the images; `None`, said "skipped", without an adapter at the floor.
-fn open_card() -> Outcome<Option<ServedCard>> {
+fn open_card() -> Option<ServedCard> {
     let bytes = PIXELS * REALS * WORD_BYTES;
     let realization = &t3dd_gpu_metal::REALIZATION;
-    let card = ServedCard::open(realization, "test.shader_build", bytes, TEST_WAIT_LIMIT)?;
-    if card.is_none() {
-        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
-    }
-    Ok(card)
+    ServedCard::for_a_test(realization, "test.shader_build", bytes, TEST_WAIT_LIMIT)
 }
 
 /// The image the pipeline computes, the axis given as pushed data too.
@@ -139,7 +135,7 @@ fn images(label: &str) -> Outcome<Option<Vec<[Image; 2]>>> {
     };
     let bytes = package(&request)?;
     let read = read_package(&bytes)?;
-    let Some(card) = open_card()? else {
+    let Some(card) = open_card() else {
         return Ok(None);
     };
     let verified = card

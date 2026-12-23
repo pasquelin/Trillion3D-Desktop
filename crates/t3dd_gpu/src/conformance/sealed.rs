@@ -8,42 +8,32 @@
 //! Off the frame: reading the package reads files and allocates.
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_collections::{ContentHash, NameId, intern};
-use t3dd_gpu_words::{PrimitiveKind, SealTable, WRITE_ALL};
+use t3dd_collections::{NameId, intern};
+use t3dd_gpu_words::{PrimitiveKind, WRITE_ALL};
 
+use super::package::{PackageFault, SealedPackage};
 use crate::device::GpuDevice;
 use crate::memory::kinds::TextureFormat;
 use crate::pipeline::desc::{
     DepthState, FixedState, PieceUse, PipelineDesc, PipelineFallbacks, PipelineKind, PipelineReads,
-    RasterState, SIGNATURE_BYTES, SealedArtifact, StageEntry, TARGET_SHAPE_COLORS, TargetBlend,
-    TargetShape, VerifiedPackage,
+    RasterState, SealedArtifact, StageEntry, TARGET_SHAPE_COLORS, TargetBlend, TargetShape,
+    VerifiedPackage,
 };
 
-/// Fixed (format): the variable that names the folder of the sealed test shaders
-/// (`057-workspace-decision-049-validation.md` point 5).
-pub const TEST_SHADERS_VARIABLE: &str = "T3DD_TEST_SHADERS";
-/// Fixed (format): what a case or a test that draws says without them.
-pub const NO_TEST_SHADERS: &str = "no sealed test shaders under the key of this build (run cargo xtask call \
-     dev.test_shaders.generate and export what it says)";
-
-/// Fixed (format): the file of the signed table of the package.
-const TABLE_FILE: &str = "table";
-/// Fixed (format): the file of the signature of the table.
-const SIGNATURE_FILE: &str = "signature";
-/// Fixed (format): the file of the artifact of the triangle.
-const TRIANGLE_FILE: &str = "triangle.metallib";
-/// Fixed (format): the file of the artifact of the pair of triangles.
-const DEPTH_PAIR_FILE: &str = "depth_pair.metallib";
-/// Fixed (format): the file of the artifact of the kernels.
-const KERNELS_FILE: &str = "write_args.metallib";
-/// Fixed (format): the file of the artifact of the kernel that reads a texture.
-const READ_TEXELS_FILE: &str = "read_texels.metallib";
-/// Fixed (format): the file of the artifact of the kernel that reads the upload ring.
-const READ_SPAN_FILE: &str = "read_span.metallib";
-/// Fixed (format): the file of the artifact that reads through a sampler.
-const SAMPLE_CASE_FILE: &str = "sample_case.metallib";
-/// Fixed (format): the file of the artifact of the triangle that writes an integer.
-const WRITE_ID_FILE: &str = "write_id.metallib";
+/// Fixed (format): the name of the artifact of the triangle.
+const TRIANGLE: &str = "triangle";
+/// Fixed (format): the name of the artifact of the pair of triangles.
+const DEPTH_PAIR: &str = "depth_pair";
+/// Fixed (format): the name of the artifact of the kernels.
+const KERNELS: &str = "write_args";
+/// Fixed (format): the name of the artifact of the kernel that reads a texture.
+const READ_TEXELS: &str = "read_texels";
+/// Fixed (format): the name of the artifact of the kernel that reads the upload ring.
+const READ_SPAN: &str = "read_span";
+/// Fixed (format): the name of the artifact that reads through a sampler.
+const SAMPLE_CASE: &str = "sample_case";
+/// Fixed (format): the name of the artifact of the triangle that writes an integer.
+const WRITE_ID: &str = "write_id";
 /// Fixed (format): the functions of the triangle, of vertices and of fragments.
 const TRIANGLE_ENTRIES: [&str; 2] = ["triangle_vertex", "triangle_fragment"];
 /// Fixed (format): the functions of the pair of triangles.
@@ -105,17 +95,26 @@ impl SealedKernel {
 pub enum SealedRead {
     /// The variable is not set: nothing was asked.
     Absent,
-    /// The folder the variable names, or a file of it, cannot be read: the package was asked for
-    /// and is not there.
+    /// The folder the variable names, or a file of it, cannot be read, its signed table among them:
+    /// the package was asked for and is not there.
     Unreadable {
         /// The file, or what else failed.
-        what: &'static str,
+        what: String,
     },
     /// The package is signed by another key than the key of this build, or an artifact is not
     /// in its table.
     OtherKey,
     /// The package, verified by the device.
     Read(Box<SealedShaders>),
+}
+
+impl From<PackageFault> for SealedRead {
+    fn from(fault: PackageFault) -> Self {
+        match fault {
+            PackageFault::Unreadable(what) => Self::Unreadable { what },
+            PackageFault::Unlisted(_) => Self::OtherKey,
+        }
+    }
 }
 
 /// The package of the sealed test shaders, verified by a device, and its artifacts.
@@ -149,49 +148,23 @@ struct Names {
 }
 
 impl SealedShaders {
-    /// The package in the folder [`TEST_SHADERS_VARIABLE`] names, verified by `device`. Off the
-    /// frame.
+    /// The package in the folder [`super::TEST_SHADERS_VARIABLE`] names, verified by `device`. Off
+    /// the frame.
     pub fn read(device: &GpuDevice) -> SealedRead {
-        let Some(folder) = std::env::var_os(TEST_SHADERS_VARIABLE) else {
-            return SealedRead::Absent;
+        let package = match SealedPackage::open() {
+            Ok(Some(package)) => package,
+            Ok(None) => return SealedRead::Absent,
+            Err(fault) => return fault.into(),
         };
-        let folder = std::path::PathBuf::from(folder);
-        let read = |name: &'static str| std::fs::read(folder.join(name)).map_err(|_| name);
-        let files = (|| {
-            Ok::<_, &'static str>((
-                [read(TABLE_FILE)?, read(SIGNATURE_FILE)?],
-                [
-                    read(TRIANGLE_FILE)?,
-                    read(DEPTH_PAIR_FILE)?,
-                    read(KERNELS_FILE)?,
-                    read(READ_TEXELS_FILE)?,
-                    read(READ_SPAN_FILE)?,
-                    read(SAMPLE_CASE_FILE)?,
-                    read(WRITE_ID_FILE)?,
-                ],
-            ))
-        })();
-        let ([table, signature], artifacts) = match files {
-            Ok(files) => files,
-            Err(what) => return SealedRead::Unreadable { what },
-        };
-        let Ok(signature) = <[u8; SIGNATURE_BYTES]>::try_from(signature) else {
-            return SealedRead::Unreadable {
-                what: SIGNATURE_FILE,
-            };
-        };
-        let Some(names) = Names::interned() else {
-            return SealedRead::Unreadable {
-                what: "the name of a function",
-            };
-        };
-        let Ok(package) = device.verify_package(&table, &signature) else {
-            return SealedRead::OtherKey;
-        };
-        let Some(ranks) = ranks_of(&table, artifacts.each_ref().map(Vec::as_slice)) else {
-            return SealedRead::OtherKey;
-        };
-        let mut ranks = ranks.into_iter();
+        Self::read_from(&package, device)
+            .map_or_else(|fault| fault, |shaders| SealedRead::Read(Box::new(shaders)))
+    }
+
+    /// The shaders of `package`, verified by `device`; what else was found, as the refusal.
+    fn read_from(package: &SealedPackage, device: &GpuDevice) -> Result<Self, SealedRead> {
+        let names = Names::interned().ok_or_else(|| SealedRead::Unreadable {
+            what: "the name of a function".to_owned(),
+        })?;
         let [
             triangle,
             depth_pair,
@@ -200,9 +173,16 @@ impl SealedShaders {
             read_span,
             sample_case,
             write_id,
-        ] = artifacts.map(|bytes| (bytes, ranks.next().unwrap_or_default()));
-        SealedRead::Read(Box::new(Self {
-            package,
+        ] = package.artifacts([
+            TRIANGLE,
+            DEPTH_PAIR,
+            KERNELS,
+            READ_TEXELS,
+            READ_SPAN,
+            SAMPLE_CASE,
+            WRITE_ID,
+        ])?;
+        Ok(Self {
             triangle,
             depth_pair,
             kernels,
@@ -210,8 +190,9 @@ impl SealedShaders {
             read_span,
             sample_case,
             write_id,
+            package: package.verified(device).map_err(|_| SealedRead::OtherKey)?,
             names,
-        }))
+        })
     }
 
     /// The render pipeline of the triangle, which covers its whole target of `color` in the colour
@@ -419,25 +400,4 @@ impl Names {
             write_id: (name(id_vertex)?, name(id_fragment)?),
         })
     }
-}
-
-/// The rank of each of `artifacts` in the signed `table`, by its hash; `None` when the table is
-/// unreadable or does not hold one of them.
-fn ranks_of<const N: usize>(table: &[u8], artifacts: [&[u8]; N]) -> Option<[u32; N]> {
-    let hashes = artifacts.map(ContentHash::of);
-    let mut ranks = [None; N];
-    let mut at = 0_u32;
-    SealTable::open(table)?.read(&mut |entry| {
-        for (rank, hash) in ranks.iter_mut().zip(&hashes) {
-            if entry.hash == *hash {
-                rank.get_or_insert(at);
-            }
-        }
-        at = at.saturating_add(1);
-    })?;
-    let mut found = [0; N];
-    for (into, rank) in found.iter_mut().zip(ranks) {
-        *into = rank?;
-    }
-    Some(found)
 }

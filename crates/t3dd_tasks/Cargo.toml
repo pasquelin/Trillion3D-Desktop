@@ -30,16 +30,16 @@ public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command", "t3dd
 
 # Each lot of docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md adds the lines of the dependencies its code
 # starts to use, with their targets from §10 (DEC-234, amendment 2), and names in
-# `public-deps` those its interface shows. The `allocation-probe` option (§3.17) comes with
-# its lot, with the dependency it turns on. Lot L2: the core of the scheduler. The global
+# `public-deps` those its interface shows. Lot L2: the core of the scheduler. The global
 # queues and the inboxes are the `BoundedQueue` of t3dd_collections (amendment 2); the
 # borrows checked at run time, without waiting, of `atomic_refcell` hold the cells a thread
 # owns and others read rarely; the journal says what the scheduler refuses.
 # The probe of allocation per task (§3.17, amendment 25 point 11), for a program of diagnosis
-# only: it reads the count of the process kept by the counting allocator of t3dd_alloc, which
-# that program installs; it installs no allocator. Builds on every system.
+# only: it runs each task inside the measure by thread of `allocation-counter`, which that
+# program links and gives it; this crate never links it, as linking it replaces the global
+# allocator of the program. Builds on every system.
 [features]
-allocation-probe = ["t3dd_alloc/counting"]
+allocation-probe = []
 # The aids the tests share (`WAKE_CALIBRATION_THREADS`: the two threads of the calibration of the
 # start, which a provider that counts the threads of the scheduler leaves aside; `test_support`:
 # the scheduler of the tests). Asked only by a `[dev-dependencies]`; what it opens is under

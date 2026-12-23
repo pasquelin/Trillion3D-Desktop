@@ -393,6 +393,21 @@ mod tests {
         Nanos(START.0.saturating_add(after))
     }
 
+    /// Another main track counts another time: what the images showed of the one before holds
+    /// nothing of it.
+    #[test]
+    fn another_main_track_forgets_what_the_one_before_showed() {
+        let copies = PublishedCopies::default();
+        let (mut track, mut placing) = (Track::new(), placing());
+        let at = Nanos(START.0 + PUBLISHED_AFTER_NS);
+        let slot = track.slot(at, 1);
+        let placed = placing.place((TrackId::MAIN, STEPS), at, slot.as_slice(), &copies);
+        assert!(placed.is_some() && placing.cadence.shown.is_some());
+        let other = TrackId::from_raw(TrackId::MAIN.to_raw() + 1);
+        assert!(placing.place((other, STEPS), at, &[], &copies).is_none());
+        assert_eq!(placing.cadence.shown, None);
+    }
+
     /// At 60, 90, 144 and 240 images a second against 120 steps, each image shows a later instant
     /// than the one before, never past the newest step and never far behind it.
     #[test]
