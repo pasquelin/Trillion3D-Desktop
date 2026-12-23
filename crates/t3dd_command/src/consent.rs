@@ -3,9 +3,9 @@
 //! alone, until it is taken back or the host stops. Kept in memory: no setting nor file holds it.
 //!
 //! It never covers a class `destroy` or `external`, what asks the scope `admin` (a write of a
-//! setting marked `admin` included), a tool newer than what the client saw, the replay of a script
-//! (its lines are not read here), nor a call that names a place out of the project. Only a source
-//! that holds the scope `approve` gives it or takes it back.
+//! setting marked `admin` included), a tool newer than what the client saw, a command of
+//! [`ASKED_EACH_TIME`], a call that names a place out of the project, nor one that forgets work not
+//! saved. Only a source that holds the scope `approve` gives it or takes it back.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,6 +14,7 @@ use arc_swap::ArcSwapOption;
 use serde_json::Value;
 use t3dd_base::sync::MutexThroughPoison as _;
 
+use crate::commands::AccordEntry;
 use crate::decl::{CommandDecl, Effect};
 use crate::endpoint::{CallSource, Grants};
 use crate::gate::{CallArgs, CallRequest};
@@ -23,15 +24,40 @@ use crate::registry::Registry;
 /// Fixed (structure): the classes an accord covers, the choice of the maintainer.
 const COVERED: [Effect; 3] = [Effect::Control, Effect::Edit, Effect::Persist];
 
-/// Fixed (format): the command that replays a script, whose lines are judged by its own check.
-const SCRIPT_RUN: &str = "script.run";
+/// Fixed (structure): the commands no accord covers though their class is, by their name, or by the
+/// start of their names (up to a dot): the replay of a script, whose lines are not read here; what
+/// writes out of the project (the files of the person, those of all her projects, another project
+/// opened); what replaces or forgets for good (another scene saved over, the steps of undo).
+const ASKED_EACH_TIME: [&str; 12] = [
+    "script.run",
+    "setting.user.",
+    "setting.all_projects.",
+    // Its file is that of the person when the call names none.
+    "setting.save",
+    "shader_build.key.create",
+    // It ends the writings a stop cut, of any folder.
+    "persist.pending.resume",
+    "editor.project.open",
+    "editor.recent_project.remove",
+    "editor.shortcut.",
+    "editor.scene.save_as",
+    "history.clear",
+    // It may forget what was not saved (its own word for it is `discard_unsaved`).
+    "engine.stop",
+];
 
-/// Fixed (format): the start of the names of the commands that write the file of the player, out
-/// of the project.
-const PLAYER_FILE_COMMANDS: &str = "setting.user.";
+/// Whether `name` is one of [`ASKED_EACH_TIME`].
+fn asked_each_time(name: &str) -> bool {
+    ASKED_EACH_TIME.iter().any(|asked| {
+        if asked.ends_with('.') {
+            name.starts_with(asked)
+        } else {
+            name == *asked
+        }
+    })
+}
 
-/// Who makes the calls of a source, as its connection says it: what a person reads, and what
-/// tells one client from another.
+/// What tells the client that makes the calls of a source from any other, as its connection says it.
 /// Its `Debug` says nothing of the secret.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ClientSession {
@@ -51,12 +77,6 @@ struct Accord {
     number: u32,
     key: Arc<str>,
     client: String,
-}
-
-/// An accord, as `confirmation.session.list` says it.
-pub(crate) struct AccordView {
-    pub(crate) number: u32,
-    pub(crate) client: String,
 }
 
 /// What a host that shows the confirmations to a person hears.
@@ -105,11 +125,11 @@ impl Accords {
     }
 
     /// Those given, in their order.
-    pub(crate) fn list(&self) -> Vec<AccordView> {
+    pub(crate) fn list(&self) -> Vec<AccordEntry> {
         self.given
             .locked()
             .iter()
-            .map(|accord| AccordView {
+            .map(|accord| AccordEntry {
                 number: accord.number,
                 client: accord.client.clone(),
             })
@@ -139,8 +159,8 @@ fn leaves_project(text: &str) -> bool {
     text.starts_with(['/', '\\', '~'])
         || drive
         || text.split(['/', '\\']).any(|part| part == "..")
-        || text == SCRIPT_RUN
-        || text.starts_with(PLAYER_FILE_COMMANDS)
+        // The command a call by name or a step of a batch holds.
+        || asked_each_time(text)
         || StoragePath::parse(text).is_some_and(|path| path.root != StorageRoot::Project)
         // The arguments of a step may be given as a text of JSON.
         || serde_json::from_str::<Value>(text)
@@ -151,16 +171,19 @@ fn leaves_project(text: &str) -> bool {
 /// `editor.document.open`…): what loses the work of a person is never agreed to in advance.
 ///
 /// Fixed (format): the name every command that loses work gives it.
-const FORGETS_WORK: &str = "discard";
+pub const FORGETS_WORK: &str = "discard";
 
 /// Whether the arguments `value` ask a person each time, whatever the accord: a text leaves the
-/// project ([`leaves_project`]), or work not saved is forgotten ([`FORGETS_WORK`]).
+/// project ([`leaves_project`]), or work not saved is forgotten ([`FORGETS_WORK`]) — or may be: a
+/// step of a batch may cite there the result of another, known only once it is played.
 fn asks_each_time(value: &Value) -> bool {
     match value {
         Value::String(text) => leaves_project(text),
         Value::Array(items) => items.iter().any(asks_each_time),
         Value::Object(fields) => {
-            fields.get(FORGETS_WORK) == Some(&Value::Bool(true))
+            fields
+                .get(FORGETS_WORK)
+                .is_some_and(|forgets| *forgets != Value::Bool(false))
                 || fields.values().any(asks_each_time)
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
@@ -181,8 +204,7 @@ impl Registry {
             return None;
         };
         let stays = !decl.admin
-            && decl.name != SCRIPT_RUN
-            && !decl.name.starts_with(PLAYER_FILE_COMMANDS)
+            && !asked_each_time(decl.name)
             && (text.trim().is_empty()
                 || serde_json::from_str::<Value>(text).is_ok_and(|args| !asks_each_time(&args)));
         stays.then(|| covered(source.grants))
@@ -233,7 +255,8 @@ mod tests {
 
     /// A place out of the project, however written, is seen; a name, a sentence and a path of the
     /// project are not. Faults this test is made to see: a path in a step given as a text, a root
-    /// of the storage other than the project, a path that climbs.
+    /// of the storage other than the project, a path that climbs, a command that writes out of the
+    /// project held by another, work forgotten by a value a step cites.
     #[test]
     fn a_place_out_of_the_project_is_seen() {
         for out in [
@@ -244,6 +267,8 @@ mod tests {
             r#"{"path": "C:\\a"}"#,
             r#"{"steps": [{"name": "x.y", "args": "{\"path\": \"/tmp/a\"}"}]}"#,
             r#"{"name": "setting.user.set", "args": {}}"#,
+            r#"{"name": "setting.save", "args": {"all": true}}"#,
+            r#"{"steps": [{"name": "editor.scene.save_as", "args": {"path": "a"}}]}"#,
         ] {
             let args = serde_json::from_str::<Value>(out).unwrap_or_default();
             assert!(asks_each_time(&args), "{out}");
@@ -251,9 +276,10 @@ mod tests {
         let kept = r#"{"name": "Table: a/b", "path": "project:scenes/a", "at": [1, true, null]}"#;
         let args = serde_json::from_str::<Value>(kept).unwrap_or_default();
         assert!(args.is_object() && !asks_each_time(&args));
-        for (forgets, asked) in [(true, true), (false, false)] {
+        let cited = serde_json::json!({"$step": 0, "pointer": "/chosen"});
+        for (forgets, asked) in [(true.into(), true), (false.into(), false), (cited, true)] {
             let args = serde_json::json!({"steps": [{"args": {"discard": forgets}}]});
-            assert_eq!(asks_each_time(&args), asked);
+            assert_eq!(asks_each_time(&args), asked, "{args}");
         }
     }
 

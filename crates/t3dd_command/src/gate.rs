@@ -462,16 +462,15 @@ impl Confirmations {
         taken
     }
 
-    /// The client of the call of `token` still waiting, and its name, when an accord for the
-    /// session would cover it.
-    fn coverable(&self, token: u64, now_ns: u64) -> Option<Asker> {
+    /// Who asks for the call of `token`, while it still waits.
+    fn asker(&self, token: u64, now_ns: u64) -> Option<Asker> {
         let table = self.table.lock().ok()?;
-        let parked = table
+        table
             .places
             .iter()
             .flatten()
-            .find(|parked| parked.token == token && parked.waits(now_ns))?;
-        parked.asker.session.is_some().then(|| parked.asker.clone())
+            .find(|parked| parked.token == token && parked.waits(now_ns))
+            .map(|parked| parked.asker.clone())
     }
 
     /// The calls still waiting that the accord of the client `session` covers.
@@ -1430,32 +1429,23 @@ impl Registry {
     /// covers, which still waits.
     pub(crate) fn approve_for_session(&self, token: u64) -> Result<InvocationId, CommandError> {
         let now = self.clock.now().0;
-        let Some(asker) = self.confirmations.coverable(token, now) else {
-            // Said apart from a call that waits no more.
-            return if self
-                .confirmations
-                .waiting(now)
-                .iter()
-                .any(|held| held.token == token)
-            {
-                Err(built(
-                    codes::INVALID_ARGUMENTS,
-                    "this command asks a person each time: approve it alone".to_owned(),
-                ))
-            } else {
-                Err(built(
-                    codes::NOT_FOUND,
-                    format!("no confirmation {token:x} waits"),
-                ))
-            };
+        let Some(asker) = self.confirmations.asker(token, now) else {
+            return Err(built(
+                codes::NOT_FOUND,
+                format!("no confirmation {token:x} waits"),
+            ));
+        };
+        let Some(session) = &asker.session else {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                "this command asks a person each time: approve it alone".to_owned(),
+            ));
         };
         let approved = self.approve(token)?;
-        if let Some(session) = &asker.session {
-            self.accords.give(&session.key, &asker.client);
-            for other in self.confirmations.covered_by(session, now) {
-                // One that ended meanwhile was told already.
-                let _ended = self.approve(other);
-            }
+        self.accords.give(&session.key, &asker.client);
+        for other in self.confirmations.covered_by(session, now) {
+            // One that ended meanwhile was told already.
+            let _ended = self.approve(other);
         }
         self.ring_person();
         Ok(approved)

@@ -1829,7 +1829,10 @@ mod declared {
                     job: replay.map_or_else(String::new, |(job, _)| job.to_string()),
                     line: replay.map_or(0, |(_, line)| t3dd_base::noise::saturated_u32(line)),
                     client: parked.client,
-                    args: parked.args,
+                    args: match parked.command {
+                        Some(id) => registry.args_with_objects(id, parked.args),
+                        None => parked.args,
+                    },
                     session: parked.coverable,
                 })
             })
@@ -1923,16 +1926,7 @@ mod declared {
         out: &mut AccordList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        out.sessions = ctx
-            .registry()
-            .accords
-            .list()
-            .into_iter()
-            .map(|accord| AccordEntry {
-                number: accord.number,
-                client: accord.client,
-            })
-            .collect();
+        out.sessions = ctx.registry().accords.list();
         Ok(Applied::Done)
     }
 

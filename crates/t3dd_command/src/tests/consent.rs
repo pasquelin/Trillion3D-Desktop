@@ -229,3 +229,31 @@ fn a_late_answer_gives_no_accord() -> Outcome {
     assert_eq!(refusal(&registry, &mut agent, CHANGE.0, CHANGE.1), waits);
     Ok(())
 }
+
+/// The person reads the arguments of the steps of a batch as the client wrote them.
+/// Fault this test is made to see: those of a step given as one text, which the alert cuts.
+#[test]
+fn a_request_says_the_arguments_of_the_steps_as_objects() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
+    let steps = format!(
+        r#"{{"steps":[{{"name":"{}","args":{}}}]}}"#,
+        CHANGE.0, CHANGE.1
+    );
+    let mut agent = client(2, "one");
+    let asked = refusal(&registry, &mut agent, crate::batch::RUN_BATCH, &steps);
+    assert_eq!(asked, Some(codes::NEEDS_CONFIRMATION));
+    let request = CallRequest::json(crate::CONFIRMATION_LIST, "{}");
+    let CallTicket::Ready(listed) = registry.call(&mut interface(), request) else {
+        return Err("the list answers at once".into());
+    };
+    let list = listed
+        .result_as::<crate::ConfirmationList>()
+        .ok_or("a list")?;
+    let [only] = list.confirmations.as_slice() else {
+        return Err("one request waits".into());
+    };
+    let args: serde_json::Value = serde_json::from_str(&only.args)?;
+    assert_eq!(args["steps"][0]["args"], serde_json::json!({"value": 1}));
+    Ok(())
+}

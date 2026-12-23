@@ -144,7 +144,7 @@ pub use commands::{
     ConfirmationList, EVENT_LIST_TOPICS, EVENT_READ, EVENT_SUBSCRIBE, EVENT_UNSUBSCRIBE,
     JOB_CANCEL, JOB_WAIT, JobReport, NoArgs, NoResult, SESSION_INFO, TokenArgs,
 };
-pub use consent::ClientSession;
+pub use consent::{ClientSession, FORGETS_WORK};
 pub use context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, LendRefusal, LentReads,
     LentWorlds, ObserveCtx, PersistCtx, PlayCtx, WorldAccess, WorldRead, published, with_resource,

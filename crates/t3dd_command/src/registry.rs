@@ -2582,6 +2582,25 @@ impl Registry {
         Err(self.unknown(name))
     }
 
+    /// `args`, the arguments of the command `id` as JSON, its places written as the objects the
+    /// client gave (the arguments of each step of a batch), as the journal keeps them: what a
+    /// person reads before she accepts.
+    pub(crate) fn args_with_objects(&self, id: CommandId, args: String) -> String {
+        let Some(command) = self.commands.get(id.index()) else {
+            return args;
+        };
+        if command.places.is_empty() {
+            return args;
+        }
+        match serde_json::from_str::<serde_json::Value>(&args) {
+            Ok(mut value) => {
+                command.places.as_objects(&mut value);
+                value.to_string()
+            }
+            Err(_) => args,
+        }
+    }
+
     /// The name of the command `id`: a command of the host or, under the option `federation`,
     /// a command a provider inscribed in this registry, whatever its generation (the table of
     /// the federated names keeps each name the life of the registry). What `job.status`,
