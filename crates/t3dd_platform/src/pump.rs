@@ -1182,14 +1182,13 @@ impl PumpCore {
         // No display, or a display named that the list does not have: refused before anything
         // is taken from the list, the slot freed, its handle read as stale from now on.
         // A child whose parent went, or closes, since it was asked: refused as well; and a menu or a
-        // tooltip asked before the loop knew that its system floats none.
+        // tooltip asked before the loop knew that its system floats none. A life ended opens nothing
+        // more: its line, still served, may ask.
         let parent = spec.placement.child.map(|child| child.parent);
         let native_parent = parent.and_then(|parent| self.open_native(parent));
-        let floats = spec
-            .placement
-            .child
-            .is_some_and(|child| child.role.floats());
-        let refused = self.displays.kept().is_empty()
+        let floats = spec.placement.floats();
+        let refused = self.ended
+            || self.displays.kept().is_empty()
             || !spec.mode.names_one_of(self.displays.kept())
             || parent.is_some() != native_parent.is_some()
             || (floats && self.shared.link.no_floating.load(Ordering::Acquire));

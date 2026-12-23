@@ -1465,6 +1465,21 @@ mod tests {
         assert!(next.window(driven.ids[0]).is_ok_and(|view| view.created));
     }
 
+    /// The line outlives a life that ended: a window it asks then would open without a module to
+    /// close it.
+    #[test]
+    fn a_window_the_line_asks_of_a_life_ended_is_refused() {
+        let (mut driven, received) = with_events(1);
+        driven.client.shared.ask_close_all();
+        driven.turn();
+        let _ = said(&received);
+        received.locked().at_serve = Some(Box::new(|client| {
+            assert!(client.request_create(&spec()).is_ok(), "not known yet");
+        }));
+        driven.turn();
+        assert_eq!(said(&received), ["closed unknown"]);
+    }
+
     /// A menu asked before the loop runs, on a system that floats none: refused as the loop takes it.
     #[test]
     fn a_menu_asked_before_the_loop_knows_its_system_is_refused_by_it() {

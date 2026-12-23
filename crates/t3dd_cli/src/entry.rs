@@ -731,13 +731,7 @@ fn serve(
         }
         Mode::Terminal => serve_terminal(served, words, context),
     };
-    // The server of HTTP, if a call switched it on, stops with the tool, waiting for nothing here
-    // (`run` waits for its answers); let go once the lock is given back, as `ToolContext::stop`
-    // does.
-    let running = context.http.locked().take();
-    if let Some(running) = running {
-        running.stop_with_the_tool();
-    }
+    context.stop_http();
     status
 }
 

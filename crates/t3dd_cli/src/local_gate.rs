@@ -67,10 +67,15 @@ struct WaitState {
     /// The sources still to be closed once the gate closes: those a call holds, each closed by
     /// that call as it ends.
     sources_left: usize,
-    /// Closed, every source of it: every call that waits still is answered `link.interrupted`.
-    closed: bool,
     /// The answer of each call that waits, once it came.
     awaited: HashMap<InvocationId, Option<Box<Envelope>>>,
+}
+
+impl WaitState {
+    /// Closed, every source of it: every call that waits still is answered `link.interrupted`.
+    fn closed(&self) -> bool {
+        self.closing && self.sources_left == 0
+    }
 }
 
 /// What the registry calls when an answer comes to a source.
@@ -197,7 +202,6 @@ impl LocalGate {
             return;
         }
         state.sources_left = open.len();
-        state.closed = open.is_empty();
         drop(state);
         let places = std::mem::take(&mut *open);
         drop(open);
@@ -231,7 +235,6 @@ impl LocalGate {
             }
         }
         state.sources_left = state.sources_left.saturating_sub(1);
-        state.closed = state.sources_left == 0;
         drop(state);
         self.shared.told.notify_all();
         // A source of another registry cannot be: its place goes back at its drop all the same.
@@ -409,7 +412,7 @@ impl LocalGate {
                 if let Some(Some(_)) = state.awaited.get(&invocation) {
                     return state.awaited.remove(&invocation).flatten();
                 }
-                if state.closed {
+                if state.closed() {
                     state.awaited.remove(&invocation);
                     return Some(Box::new(Envelope::link_interrupted(invocation)));
                 }
@@ -665,7 +668,7 @@ pub(crate) mod tests {
         #[command(name = "session.slow.get", effect = observe, phase = immediate, scope = global,
                   example(args = "{}"))]
         fn slow_get(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
-            super::hold(&super::HELD);
+            t3dd_base::test_support::held_until(&super::HELD);
             Ok(NoResult::default())
         }
 
@@ -673,31 +676,15 @@ pub(crate) mod tests {
         #[command(name = "session.slower.get", effect = observe, phase = immediate, scope = global,
                   example(args = "{}"))]
         fn slower_get(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
-            super::hold(&super::HELD_AT_THE_CLOSE);
+            t3dd_base::test_support::held_until(&super::HELD_AT_THE_CLOSE);
             Ok(NoResult::default())
         }
     }
 
-    /// Whether a command of the tests lets its caller go.
-    type Hold = (Mutex<bool>, Condvar);
-    /// The hold of `session.slow.get`.
-    static HELD: Hold = (Mutex::new(false), Condvar::new());
-    /// The hold of `session.slower.get`.
-    static HELD_AT_THE_CLOSE: Hold = (Mutex::new(false), Condvar::new());
-
-    /// Holds its caller until `let_go`.
-    fn hold((free, told): &Hold) {
-        let mut free = free.locked();
-        while !*free {
-            free = told.wait_locked(free);
-        }
-    }
-
-    /// Lets the callers of `hold` go.
-    fn let_go((free, told): &Hold) {
-        *free.locked() = true;
-        told.notify_all();
-    }
+    /// Whether `session.slow.get` lets its caller go.
+    static HELD: AtomicBool = AtomicBool::new(false);
+    /// Whether `session.slower.get` lets its caller go.
+    static HELD_AT_THE_CLOSE: AtomicBool = AtomicBool::new(false);
 
     /// A slow call holds its own source only: another call of the same surface takes another and
     /// is answered meanwhile (the calls of HTTP pass at once, not one by one).
@@ -715,6 +702,7 @@ pub(crate) mod tests {
             2,
         )?);
         let slow = Arc::clone(&gate);
+        let free = t3dd_base::test_support::Lift::releasing(&HELD);
         let holding =
             std::thread::spawn(move || slow.call(&HostCall::new("session.slow.get", "{}")));
         let (told, answered) = std::sync::mpsc::channel();
@@ -723,7 +711,7 @@ pub(crate) mod tests {
             let _sent = told.send(other.call(&HostCall::new(COMMAND_LIST, "{}")));
         });
         let listed = answered.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
-        let_go(&HELD);
+        drop(free);
         let held = holding.join().map_err(|_| "the slow call fell")?;
         assert_eq!(read(&listed?).0, "done");
         assert_eq!(read(&held).0, "done", "{}", String::from_utf8_lossy(&held));
@@ -854,7 +842,7 @@ pub(crate) mod tests {
     /// → it does not end before the call; the call leaves its source → the gate never closes.
     #[test]
     fn the_closing_never_waits_for_a_slow_call() -> Outcome {
-        use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+        use t3dd_base::test_support::{Lift, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
         let registry = Arc::new(t3dd_command::test_support::test_registry(
             &[&t3dd_command::CORE_SET, &slow_commands::SET],
             Vec::new(),
@@ -868,6 +856,7 @@ pub(crate) mod tests {
         )?);
         let place = Arc::clone(&gate.places.locked()[0]);
         let slow = Arc::clone(&gate);
+        let free = Lift::releasing(&HELD_AT_THE_CLOSE);
         let holding =
             std::thread::spawn(move || slow.call(&HostCall::new("session.slower.get", "{}")));
         let held = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
@@ -881,14 +870,14 @@ pub(crate) mod tests {
         });
         let closed = ended.recv_timeout(TEST_WAIT_LIMIT);
         let left = place.try_locked().is_none();
-        let_go(&HELD_AT_THE_CLOSE);
+        drop(free);
         let answer = holding.join().map_err(|_| "the slow call fell")?;
         assert!(closes.join().is_ok(), "the closing ends");
         assert!(held && left, "the call never held its source");
         assert!(closed.is_ok(), "the closing waited for the call");
         assert_eq!(read(&answer).0, "done");
         assert!(place.locked().is_none(), "the source is left open");
-        assert!(gate.shared.state.locked().closed, "the gate never closed");
+        assert!(gate.shared.state.locked().closed(), "the gate never closed");
         Ok(())
     }
 

@@ -183,7 +183,7 @@ static SERVERS: (Mutex<Servers>, Condvar) = (
     Condvar::new(),
 );
 
-/// Counts the thread of a server until it wrote its last answer.
+/// Counts the thread of a server until it wrote its last answer and let its gate go.
 struct ServerThread(Arc<Shared>);
 
 impl ServerThread {
@@ -204,10 +204,10 @@ impl Drop for ServerThread {
     }
 }
 
-/// Waits, `most` at most, until each server that was stopped wrote its answers and ended: what
-/// the process does before it ends, which would cut them. How many connections were cut before
-/// their answer was written: those a server that stopped with the tool cut at its limit, and
-/// those of each server that has not ended.
+/// Waits, `most` at most, until each server that was stopped wrote its answers, let its gate go
+/// and ended: what the process does before it ends, which would cut them. How many connections
+/// were cut before their answer was written: those a server that stopped with the tool cut at its
+/// limit, and those of each server that has not ended.
 pub(crate) fn servers_ended(most: Duration) -> u64 {
     let (servers, _waited) =
         SERVERS
@@ -374,11 +374,13 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
                 drain(&served).await;
             });
             drop(served);
-            // The answers written, or their time past: the process may end.
-            drop(counted);
             // The connections left and the calls they wait for are let go, never waited for.
             runtime.shutdown_background();
             gate.close();
+            // Its hold of the registry goes, maybe the last one, which ends the registry here.
+            drop(gate);
+            // Last: the process may end now, and would cut what is above.
+            drop(counted);
         })?;
     make_private_folder(dir)?;
     write_by_rename(&token_file, served_token.to_text().as_bytes(), true)?;
@@ -1116,9 +1118,18 @@ mod tests {
         sets: &[&'static t3dd_command::CommandSet],
         stop_wait_ms: Option<u32>,
     ) -> Result<Arc<HttpGate>, Box<dyn std::error::Error>> {
-        use t3dd_command::{
-            AuthorKind, CallOrigin, CommandSettingsChanged, CommandSettingsValues, Effect, Grants,
-        };
+        use t3dd_command::{Effect, Grants};
+        let grants = Arc::new(|| Grants::NONE.grant(Effect::Observe));
+        test_gate_granted(sets, stop_wait_ms, grants)
+    }
+
+    /// `test_gate_within`, the scopes of its source given by `grants`, which goes with the gate.
+    fn test_gate_granted(
+        sets: &[&'static t3dd_command::CommandSet],
+        stop_wait_ms: Option<u32>,
+        grants: crate::local_gate::LiveGrants,
+    ) -> Result<Arc<HttpGate>, Box<dyn std::error::Error>> {
+        use t3dd_command::{AuthorKind, CallOrigin, CommandSettingsChanged, CommandSettingsValues};
         let registry = Arc::new(t3dd_command::test_support::test_registry(sets, Vec::new())?);
         if let Some(stop_wait_max_ms) = stop_wait_ms {
             let before = t3dd_command::test_support::test_command_settings();
@@ -1131,7 +1142,7 @@ mod tests {
         let local = Arc::new(crate::local_gate::LocalGate::open(
             Arc::clone(&registry),
             CallOrigin::Link,
-            Arc::new(|| Grants::NONE.grant(Effect::Observe)),
+            grants,
             (AuthorKind::Agent, 1),
             1,
         )?);
@@ -1163,25 +1174,6 @@ mod tests {
     static CONTEXT_OF_TEST: std::sync::OnceLock<crate::commands::ToolContext> =
         std::sync::OnceLock::new();
 
-    /// Where the command of the test is: 0 not called, 1 holding its source, 2 let go on.
-    static LOOK: (Mutex<u8>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
-
-    /// Moves the command of the test to `step`, and tells whoever waits.
-    fn look_at(step: u8) {
-        *LOOK.0.locked() = step;
-        LOOK.1.notify_all();
-    }
-
-    /// Waits until the command of the test is at `step`, the bound of a wait of the tests at most.
-    fn look_reached(step: u8) -> bool {
-        let (_reached, waited) = LOOK.1.wait_timeout_while_locked(
-            LOOK.0.locked(),
-            t3dd_base::test_support::TEST_WAIT_LIMIT,
-            |now| *now < step,
-        );
-        !waited.timed_out()
-    }
-
     /// A command of the tests that reads the server of the tool, as `http.status` does, once the
     /// test lets it.
     #[t3dd_command::command_set]
@@ -1193,8 +1185,8 @@ mod tests {
         #[command(name = "session.server.get", effect = observe, phase = immediate,
                   scope = global, example(args = "{}"))]
         fn server_look(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
-            super::look_at(1);
-            let _reached = super::look_reached(2);
+            super::hold_at(4, 1);
+            let _reached = super::hold_reached(4, 2);
             if let Some(context) = super::CONTEXT_OF_TEST.get() {
                 drop(context.http.locked());
             }
@@ -1242,7 +1234,7 @@ mod tests {
                 .call(&t3dd_mcp::HostCall::new("session.server.get", "{}"));
             let _told = call_ended.send("call");
         });
-        assert!(look_reached(1), "the call never held its source");
+        assert!(hold_reached(4, 1), "the call never held its source");
         let _stop = std::thread::spawn(move || {
             context.stop();
             let _told = ended.send("stop");
@@ -1251,7 +1243,7 @@ mod tests {
         let taken = until_within(TEST_WAIT_LIMIT, Duration::from_millis(1), &mut || {
             context.http.try_lock().is_ok_and(|server| server.is_none())
         });
-        look_at(2);
+        hold_at(4, 2);
         assert!(
             taken,
             "the stop holds the lock of the server while it stops the server"
@@ -1267,7 +1259,7 @@ mod tests {
 
     /// Where the command of a test of the stop is: 0 not called, 1 holding its caller, 2 let go,
     /// 3 ended (`session.left.get` alone).
-    static HOLDS: [(Mutex<u8>, Condvar); 4] = [const { (Mutex::new(0), Condvar::new()) }; 4];
+    static HOLDS: [(Mutex<u8>, Condvar); 5] = [const { (Mutex::new(0), Condvar::new()) }; 5];
 
     /// Moves the hold `at` to `step`.
     fn hold_at(at: usize, step: u8) {
@@ -1453,6 +1445,13 @@ mod tests {
         Ok(())
     }
 
+    /// What plays the server of a test, on the thread that drives it.
+    fn test_runtime() -> io::Result<tokio::runtime::Runtime> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    }
+
     /// A server over `gate` with a client that still reads its answer, no call left.
     fn served_to_a_reader(gate: Arc<HttpGate>) -> io::Result<Served> {
         let served = Served {
@@ -1476,9 +1475,7 @@ mod tests {
         let gate = test_gate_within(&[&t3dd_command::CORE_SET], Some(LONGEST_STOP_MS))?;
         let served = served_to_a_reader(Arc::clone(&gate))?;
         let shared = Arc::clone(&served.shared);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = test_runtime()?;
         let draining = std::thread::spawn(move || runtime.block_on(drain(&served)));
         let closed = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             let answer = gate
@@ -1594,9 +1591,7 @@ mod tests {
         *gate.settings.locked() = HttpSettings::idle_the_longest();
         let served = served_to_a_reader(gate)?;
         let said = listed_at(&served, 2) + &listed_at(&served, 3);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = test_runtime()?;
         let answer = runtime.block_on(async {
             let mut client = stopped_as_it_answers(&served, HELD_BYTES, &said).await?;
             let reading = tokio::spawn(async move {
@@ -1628,9 +1623,7 @@ mod tests {
         let served = served_to_a_reader(gate)?;
         let shared = Arc::clone(&served.shared);
         let said = listed_at(&served, 2);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = test_runtime()?;
         let (waited, left) = runtime.block_on(async {
             // The client reads no more than the first byte.
             let client = stopped_as_it_answers(&served, HELD_BYTES, &said).await?;
@@ -1657,9 +1650,7 @@ mod tests {
     #[test]
     fn the_connections_cut_are_said() -> t3dd_base::test_support::Outcome {
         use t3dd_journal::test_support::{messages_after, settle};
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = test_runtime()?;
         settle();
         let before = messages_after(0, None).1.last;
         let gate = test_gate_within(&[&t3dd_command::CORE_SET], Some(0))?;
@@ -1679,6 +1670,40 @@ mod tests {
         Ok(())
     }
 
+    /// What a gate holds, slow to go: says when it is gone.
+    struct SlowToGo(Arc<AtomicBool>);
+
+    impl Drop for SlowToGo {
+        fn drop(&mut self) {
+            /// Fixed (test): far longer than a wake of the thread that waits for the servers.
+            const GOING: Duration = Duration::from_millis(100);
+            std::thread::sleep(GOING);
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    /// The process waits until the thread of the server let its gate go, whose hold of the registry
+    /// may be the last: the registry ends, its folder of checkpoints with it. Fault posed: the
+    /// thread told ended before it lets the gate go → the process ends first.
+    #[test]
+    fn the_end_waits_for_the_server_to_let_its_registry_go() -> t3dd_base::test_support::Outcome {
+        use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder};
+        use t3dd_command::{Effect, Grants};
+        let folder = TestFolder::new("cli-http-registry");
+        let gone = Arc::new(AtomicBool::new(false));
+        let held = SlowToGo(Arc::clone(&gone));
+        let grants = Arc::new(move || {
+            let _with_the_gate = &held;
+            Grants::NONE.grant(Effect::Observe)
+        });
+        let gate = test_gate_granted(&[&t3dd_command::CORE_SET], None, grants)?;
+        let dir = folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
+        start(gate, 0, &dir)?.stop_with_the_tool();
+        let _cut = servers_ended(TEST_WAIT_LIMIT);
+        assert!(gone.load(Ordering::Acquire), "the gate outlives the wait");
+        Ok(())
+    }
+
     /// A call whose client left still holds its source, and is counted no more: the stop closes
     /// its gate without waiting for it. Fault posed: a closing that waits for the call → the stop
     /// ends once the call did, whatever its bound.
@@ -1691,9 +1716,7 @@ mod tests {
             std::thread::spawn(move || host.call(&HostCall::new("session.left.get", "{}")));
         assert!(hold_reached(2, 1), "the call never came");
         let served = served_to_a_reader(gate)?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = test_runtime()?;
         runtime.block_on(drain(&served));
         let held = *HOLDS[2].0.locked() == 1;
         hold_at(2, 2);

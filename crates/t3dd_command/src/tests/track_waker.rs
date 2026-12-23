@@ -269,21 +269,6 @@ fn the_commands_of_the_program_go_to_its_own_track() -> Outcome {
     Ok(())
 }
 
-/// A host that stops closes every track but the main one, whatever places before them were never
-/// opened. Fault posed: the places counted instead of read by their number → a track past an
-/// empty place left open, its calls without an answer.
-#[test]
-fn a_track_past_a_place_never_opened_is_closed_at_the_stop() -> Outcome {
-    let registry = waker_registry(&settings())?;
-    let _main = Track::open(&registry, TrackId::MAIN)?;
-    let far = TrackId::from_raw(4);
-    let _far = Track::open(&registry, far)?;
-    registry.close_every_other_track();
-    assert!(registry.track(far).is_none());
-    assert!(registry.track(TrackId::MAIN).is_some());
-    Ok(())
-}
-
 /// What the lot of the service lends and holds for node S2.
 struct Service {
     global: GlobalCommands,

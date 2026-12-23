@@ -17,6 +17,10 @@ pub(super) const FULL_SCREEN_HAS_ITS_LEVEL: bool = false;
 /// Whether a place on the desktop is in points: X11 places them in pixels, the same for every display.
 pub(super) const DESKTOP_IN_POINTS: bool = false;
 
+/// Whether a new window is sized at the scale of a first display, then put on its own: X11 scales it
+/// once shown, and Wayland at its first configuration.
+pub(super) const SIZED_BEFORE_PLACED: bool = false;
+
 /// Whether the level of a child keeps it over its parent, written again by the engine as the focus
 /// comes and goes (X11; Wayland takes no level).
 pub(super) const LEVEL_KEEPS_CHILDREN: bool = true;
@@ -54,6 +58,11 @@ pub(super) fn under_parent(
     attributes
         .with_x11_window_type(vec![kind])
         .with_override_redirect(role.floats())
+}
+
+/// Whether `window` is maximised.
+pub(super) fn maximized(window: &Window) -> bool {
+    window.is_maximized()
 }
 
 /// No mark of a document not saved on a window of this system: its title says it.

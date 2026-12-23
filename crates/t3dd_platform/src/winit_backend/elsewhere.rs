@@ -18,6 +18,10 @@ pub(super) const FULL_SCREEN_HAS_ITS_LEVEL: bool = false;
 /// Whether a place on the desktop is in points: no window is placed here.
 pub(super) const DESKTOP_IN_POINTS: bool = false;
 
+/// Whether a new window is sized at the scale of a first display, then put on its own: no window is
+/// placed here.
+pub(super) const SIZED_BEFORE_PLACED: bool = false;
+
 /// Whether the level of a child keeps it over its parent, written by the engine: no window is over
 /// another here.
 pub(super) const LEVEL_KEEPS_CHILDREN: bool = false;
@@ -42,6 +46,11 @@ pub(super) fn under_parent(
     _role: ChildRole,
 ) -> WindowAttributes {
     attributes
+}
+
+/// Whether `window` is maximised.
+pub(super) fn maximized(window: &Window) -> bool {
+    window.is_maximized()
 }
 
 /// No mark of a document not saved on a window of this system: its title says it.
