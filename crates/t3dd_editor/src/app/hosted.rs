@@ -565,6 +565,8 @@ pub(crate) mod tests {
             let acted = window.id().map(|id| {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&mut link, id)))
             });
+            // This host ends here, its folder with it: nothing to put back for another test.
+            link.keep_what_a_test_wrote();
             drop(window);
             held.close();
             // Its source outlives the call: closed once the engine stopped.
