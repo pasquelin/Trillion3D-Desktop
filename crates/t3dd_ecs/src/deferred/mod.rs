@@ -20,7 +20,9 @@
 //! Three generic points of hold, empty by default and without any code of an option: the
 //! mode of authority of the world (`World::set_authority_check`), the sink of the rows a
 //! store drops and the index it may hold (`RemovedRowSink`, `World::release_index`), and the
-//! check of the records at the node of plan (`RecordCheck`).
+//! check of the records at the node of plan (`RecordCheck`). Beside that hook, the engine checks
+//! the records of each system against what its declaration says it touches and destroys, in a
+//! world whose authority is elsewhere and in the scope `all` of the going back (`reach`).
 //!
 //! ```
 //! # use t3dd_ecs::{EcsError, TypeRegistry, World, EcsRules, EcsFacts};
@@ -51,6 +53,7 @@ pub(crate) mod lanes;
 mod lanes_tests;
 mod nodes;
 pub(crate) mod plan;
+pub(crate) mod reach;
 mod reduce;
 pub(crate) mod reference_table;
 #[cfg(test)]

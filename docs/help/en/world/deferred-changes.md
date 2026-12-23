@@ -511,11 +511,12 @@ its readers have something to read.
 
 An event declared `#[event(presentation)]` is a fact of presentation (an effect starts, a sound
 plays): a predicted system may emit it, and `EventDecl::presentation` says so to the module
-that plays it. The key that lets that module play it once across a replay comes with the
-option `rollback`; until then, a replay sends it again. It travels and is read as any other
+that plays it. With the option `rollback`, `emit_from(source, value)` and
+`EventOutbox::send_from(source, value)` give it a key that lets that module play it once across a
+replay ([Going back in time](rewind.md#playing-an-effect-once)). It travels and is read as any other
 event. A system that says what it touches (`touches(…)`) sends its events by `EventOutbox`,
-never by its deferred writer; until the records are checked against it, with the option
-`rollback`, the world trusts it.
+never by its deferred writer: a world whose authority is elsewhere, and the scope `all` of the
+going back, refuse the others.
 
 ## Commands sent by systems
 

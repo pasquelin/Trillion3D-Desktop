@@ -137,6 +137,10 @@ pub(crate) struct Hooks {
     /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft).
     #[cfg(feature = "rollback")]
     pub(crate) keep_deaths: bool,
+    /// The entities born of a system `predicted`, which the scope `all` follows whatever their
+    /// types (amendment 82 point 11 (b)).
+    #[cfg(feature = "rollback")]
+    pub(crate) born: crate::rollback::BornPredicted,
     /// The switches of the row a change made at once is taking out, by type, read before the
     /// row goes (`SinkTarget::keep_switches`), told to the sinks with the row; their room kept.
     pub(crate) switch_of: Vec<(ComponentKey, bool)>,
@@ -152,6 +156,8 @@ impl Hooks {
             taken: &mut self.taken_sinks,
             #[cfg(feature = "rollback")]
             deaths: self.keep_deaths.then_some(&mut self.deaths),
+            #[cfg(feature = "rollback")]
+            born: &self.born,
             switch_of: &mut self.switch_of,
         }
     }
@@ -171,6 +177,10 @@ pub(crate) struct SinkTarget<'h> {
     /// graveyard of the rollback takes them.
     #[cfg(feature = "rollback")]
     deaths: Option<&'h mut Vec<(EntityHandle, ArchetypeId)>>,
+    /// The entities born of a system `predicted`: the index of one is held even when no store
+    /// has a row of it, so that its death can be undone with its handle.
+    #[cfg(feature = "rollback")]
+    born: &'h crate::rollback::BornPredicted,
     /// The switches of the row being taken out, by type (`keep_switches`).
     switch_of: &'h mut Vec<(ComponentKey, bool)>,
 }
@@ -187,6 +197,10 @@ impl SinkTarget<'_> {
         entity: EntityHandle,
     ) -> Result<IndexFate, EcsError> {
         let mut fate = IndexFate::Free;
+        #[cfg(feature = "rollback")]
+        if self.deaths.is_some() && self.born.has(entity) {
+            fate = IndexFate::Hold;
+        }
         for &key in columns {
             if let Some((_, slot)) = self.taken.iter_mut().find(|(taken, _)| *taken == key) {
                 if slot.sink.as_sink().on_destroy(entity) == IndexFate::Hold {

@@ -17,7 +17,7 @@ use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use atomic_refcell::AtomicRefMut;
-use t3dd_base::FieldPath;
+use t3dd_base::{FieldPath, StableId};
 use t3dd_command::SystemSendable;
 use t3dd_tasks::{BlockOutput, OutputError};
 
@@ -735,7 +735,15 @@ impl<'w> DeferredWriter<'w> {
     /// plan, in the order of the key.
     pub fn emit<E: Event>(&mut self, value: E) {
         let event = self.event_key::<E>();
-        self.emit_held(event, &mut None, value);
+        self.emit_held(event, &mut None, value, None, false);
+    }
+
+    /// `emit`, `value` coming from `source`, the stable identity of an entity or of an object:
+    /// with the option `rollback`, an event of presentation takes it in its key
+    /// (`EventInbox::for_each_keyed`). Everywhere else the source is left, at no cost.
+    pub fn emit_from<E: Event>(&mut self, source: StableId, value: E) {
+        let event = self.event_key::<E>();
+        self.emit_held(event, &mut None, value, Some(source), false);
     }
 
     /// The key of the events of `E` in this build.
@@ -745,12 +753,15 @@ impl<'w> DeferredWriter<'w> {
 
     /// Records the event `value` of the key `event` (`None`: refused), pushed into `held`, the
     /// queue of `E` in the lane, borrowed at its first use and kept by the caller: an outbox
-    /// borrows it once for its block, not once per event.
+    /// borrows it once for its block, not once per event. It comes from `source`; `declared`
+    /// says whether the emission is among the accesses of the system.
     pub(crate) fn emit_held<E: Event>(
         &mut self,
         event: Option<EventKey>,
         held: &mut Option<HeldEvents<'w, E>>,
         value: E,
+        source: Option<StableId>,
+        declared: bool,
     ) {
         let Some(row) = self.row_or_refuse() else {
             return;
@@ -769,10 +780,15 @@ impl<'w> DeferredWriter<'w> {
                 }
             },
         };
-        match queue.push(value) {
+        match queue.push(value, source) {
             Ok(index) => {
                 self.log.filled_event(event, index);
-                self.push(row, Op::Emit { event, index });
+                let op = Op::Emit {
+                    event,
+                    index,
+                    declared,
+                };
+                self.push(row, op);
             }
             Err(_) => self.refuse(),
         }
@@ -788,7 +804,9 @@ impl<'w> DeferredWriter<'w> {
             .ok_or(EcsError::UnknownType)?;
         let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         if queue.is_none() {
-            *queue = Some(EventQueue::<E>::boxed());
+            let decl = self.types.events().decl(event);
+            let presentation = decl.is_some_and(|decl| decl.presentation);
+            *queue = Some(EventQueue::<E>::boxed(presentation));
             self.log.made_event_queue();
         }
         AtomicRefMut::filter_map(queue, |queue| {

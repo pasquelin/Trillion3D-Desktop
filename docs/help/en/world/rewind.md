@@ -30,7 +30,7 @@ The scope says which entities a going back gives back:
 
 | Scope | Followed | Who uses it |
 |-------|----------|-------------|
-| `all` | every entity that carries a component declared `predicted` | a world whose authority is local: rewinding a game |
+| `all` | every entity that carries a component declared `predicted`, and every entity a `predicted` system made while the window is open, whatever its components | a world whose authority is local: rewinding a game |
 | `marked` | the entities whose switch `Predicted` is on | a client: its character, what it holds or touches |
 
 Of a followed entity, the going back gives back:
@@ -91,6 +91,45 @@ The nodes of the photo are built for one scope (`capture_nodes`): run on a world
 another one, they refuse (`ecs.rollback_scope_changed`); build the graph again after
 `set_rollback_scope` changes the scope.
 
+## What a system does outside its declaration
+
+A going back is right only if each system does what it says. In the scope `all`, and in every
+world whose authority is elsewhere, the world checks each change of structure a system records
+against its declaration:
+
+| Refused | Said by |
+|---------|---------|
+| a component created, added or removed that the system does not name | `touches(…)` |
+| an event sent by the deferred writer of a system that says `touches(…)`: send it by `EventOutbox` | `touches(…)` |
+| the destruction of an entity that carries a component the system does not name, by a cascade too | `destroys_with(…)` |
+| a batch of the world (`BatchOrigin::World`) an exclusive system applies, that holds a component it does not name: refused whole, `ecs.batch_outside_touches` | `touches(…)` |
+
+A change refused is left out, counted in `authority_refused` (`world.status`) and written in the
+journal with the system and the component. The components the engine sets itself (the stable
+identity, the placement in the world, the links and the depth of the hierarchy) need no name in
+`destroys_with(…)`; nor do those of the network, except for a system `cosmetic` or `derived`,
+which never destroys an entity of the simulation. What an exclusive system changes at once
+(`create_now`, `insert_now`) is not checked. A world that keeps its own authority and no window
+checks nothing and pays nothing.
+
+## Playing an effect once
+
+A step played again sends its events of presentation again. Each has a key that is the same both
+times: the source, the type of the event, the step, and its rank among the events of that source
+and type in the step. Say the source by its stable identity, and read the key:
+
+```rust,ignore
+bursts.send_from(identity.0, Burst { power: 3.0 }); // in the predicted system
+bursts.for_each_keyed(|key, burst| {                // in the system that plays it
+    if played.insert(key) { play(burst); }
+})?;
+```
+
+`DeferredWriter::emit_from` does the same by the deferred writer. An event sent without a source
+has a key too, ranked among those of its type sent without a source in the step: a single event
+that vanishes moves the ranks of all of them, so say the source when you can. An event that is
+not `#[event(presentation)]` has no key: `for_each_keyed` refuses it (`ecs.wrong_type`).
+
 ## The order of the siblings
 
 The order in which the children of a parent were attached is not a simulated state. A going
@@ -131,7 +170,8 @@ the step, and keeps their old values; the end of a step also looks once at the g
 store. The bytes kept are counted as they change, never summed again: the bound of the memory
 costs nothing to check. The values of an entity the going back does not follow (a local effect
 born and dead in a step) leave the graveyard at the end of the change that took them. Going back
-costs what the steps it undoes changed. Once the first steps have made room, neither the photo,
+costs what the steps it undoes changed. An event of presentation costs one read of a table for
+its rank; the other events pay nothing. Once the first steps have made room, neither the photo,
 nor the changes followed, nor a going back allocates.
 
 Going back in a track — the clock, the actions played again, the effects — is described on the

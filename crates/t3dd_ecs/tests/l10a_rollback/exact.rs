@@ -212,8 +212,8 @@ fn a_type_without_a_starting_value_is_removed_and_comes_back() -> Outcome {
     Ok(())
 }
 
-/// Makes entities, predicted, touching no type and destroying none: all it can make are
-/// entities the scope `all` does not follow.
+/// Makes entities, predicted, touching no type and destroying none: the scope `all` follows
+/// what it makes all the same.
 #[system(module = "rewind", predicted, touches(), destroys_with())]
 pub fn born_bare(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     let _ = deferred;
@@ -228,16 +228,11 @@ pub fn cursor_by_hand(mut cursor: ResourceWrite<'_, FamilyCursor>) -> Result<(),
 }
 
 #[test]
-fn the_scope_all_refuses_bare_births_and_resources_written_unpredicted() -> Outcome {
+fn the_scope_all_admits_bare_births_and_refuses_resources_written_unpredicted() -> Outcome {
     let world = rewind_world()?;
     let setup = SystemSetup::new(world.id(), world.types(), NodeRank(0));
     let bare = BORN_BARE.build_for(&setup)?;
-    assert_eq!(
-        check_rollback_all_scope(world.types(), &[&bare]),
-        Err(RollbackScopeRefusal::PredictedBirthUnfollowed {
-            system: BORN_BARE.name
-        })
-    );
+    assert_eq!(check_rollback_all_scope(world.types(), &[&bare]), Ok(()));
     let writer = CURSOR_BY_HAND.build_for(&setup)?;
     assert!(matches!(
         check_rollback_all_scope(world.types(), &[&writer]),

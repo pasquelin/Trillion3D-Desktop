@@ -922,6 +922,8 @@ impl World {
                 .rewind_in(dropped, &self.cells.events);
             self.drop_deferred();
         }
+        // An exclusive system that panicked runs no more.
+        self.running = None;
         self.close_dropped_step();
     }
 
