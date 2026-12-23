@@ -344,9 +344,11 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     (`gpu.background_in_frame`), et la forme l'était avec elle. La tête attend tout ce qui précède. Elle
     déclare chaque texture écrite aux étapes de son usage d'entrée, que la première passe attend déjà.
     Une image perdue laisse cette pose à la suivante ; dès qu'une image est partie, la tête n'en porte
-    plus. Sous une interface sans dispositions (Metal), rien n'est posé
-    (`a_texture_exported_is_laid_out_by_the_first_image`,
+    plus. Une image refaite sur les mêmes textures (code neuf, anneau des temps d'une autre taille, forme
+    reprise) ne les pose pas de nouveau : l'indéfini jetterait leur contenu. Sous une interface sans
+    dispositions (Metal), rien n'est posé (`a_texture_exported_is_laid_out_by_the_first_image`,
     `a_texture_exported_is_laid_out_until_an_image_ran`,
+    `an_image_made_again_keeps_what_its_textures_hold`,
     `the_layers_of_a_new_history_are_laid_out_once`).
 
 **R1.26** **Un changement de disposition compte comme une écriture** pour les étapes, entre deux lectures
@@ -370,9 +372,8 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     son tour `n mod cases` dans le cycle (au lieu du plus grand des deux).
 
 **R1.29** **Les couches d'un historique neuf, et toute texture gardée ou exportée** faite avec sa forme,
-    passent une fois, hors de l'image, de l'indéfini à la disposition que leur première image suppose
-    (une bande de fond, `submit_background`, au point de service qui les crée), sous Direct3D 12, Vulkan
-    et une console ; sous Metal, rien.
+    passent une fois de l'indéfini à la disposition que leur première image suppose, à la tête de cette
+    image (R1.55), sous Direct3D 12, Vulkan et une console ; sous Metal, rien.
 
 **R1.35** **Les objets d'une forme remplacée** sont rendus quand la forme neuve est éprouvée, c'est-à-dire quand
     une image d'elle est rendue (R5.6) ; ceux d'une forme dont aucun graphe n'a été pris sont rendus dès son

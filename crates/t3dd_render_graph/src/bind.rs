@@ -12,6 +12,8 @@
 //! the image there.
 
 use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use t3dd_gpu::{
     AccessMask, BindIndex, BufferId, BufferRange, BufferRef, ColorAttachment, DeclaredAccess,
@@ -25,6 +27,7 @@ use crate::compile::graph::ResourceRole;
 use crate::current::CurrentSlots;
 use crate::declare::{ResourceOrigin, UseKind};
 use crate::error::RenderGraphError;
+use crate::output::ImageEnd;
 use crate::record::Bound;
 
 /// One object of the card for a resource of a form, and the index a shader reads it by.
@@ -195,8 +198,7 @@ pub struct BoundForm {
 }
 
 impl BoundForm {
-    /// What lays its textures just made out, at the head of its first image: empty when none waits
-    /// for it.
+    /// What lays its textures just made out, at the head of its first image.
     pub(crate) fn first_layouts(&self) -> &FirstLayouts {
         &self.first
     }
@@ -567,12 +569,46 @@ impl BoundCuts {
     }
 }
 
+/// Fixed (structure): the word of textures no image laid out: no form has the number zero.
+const NOT_LAID_OUT: u64 = 0;
+/// Fixed (structure): the word of textures an image that ran laid out: no form has this number.
+const LAID_OUT: u64 = u64::MAX;
+
 /// What lays the textures of a form just made out, once: the cuts, and the accesses their tape
-/// declares.
+/// declares. A clone is of the same textures: it knows what the others laid out.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FirstLayouts {
     pub(crate) cuts: Vec<SyncCut>,
     pub(crate) accesses: Vec<DeclaredAccess>,
+    /// `NOT_LAID_OUT`, `LAID_OUT`, or the number of the form whose last image poses the cuts, how it
+    /// ended not read yet. Written by the plans of the images of one output, one at a time.
+    laid_by: Arc<AtomicU64>,
+}
+
+impl FirstLayouts {
+    /// Reads how the image that posed the cuts ended: `before`, the last of the output, which `ran`
+    /// or not. By every plan, first: one atomic load once the textures are laid out, or without any.
+    pub(crate) fn settle(&self, before: &ImageEnd, ran: bool) {
+        let form = self.laid_by.load(Ordering::Relaxed);
+        if form == NOT_LAID_OUT || form == LAID_OUT {
+            return;
+        }
+        // The image of another form came between: how that one ended is lost, and it says nothing.
+        let laid = ran && before.form == form;
+        self.laid_by.store(
+            if laid { LAID_OUT } else { NOT_LAID_OUT },
+            Ordering::Relaxed,
+        );
+    }
+
+    /// What the head of an image of the form `form` poses; `None` once an image that ran did.
+    pub(crate) fn due(&self, form: u64) -> Option<&Self> {
+        if self.cuts.is_empty() || self.laid_by.load(Ordering::Relaxed) == LAID_OUT {
+            return None;
+        }
+        self.laid_by.store(form, Ordering::Relaxed);
+        Some(self)
+    }
 }
 
 /// The changes of layout that put the layers of every history of `form` and every texture it
@@ -1007,7 +1043,7 @@ mod tests {
             after_access: AccessMask::SHADER_READ,
         };
         let bound = bind(&form, &objects)?;
-        let FirstLayouts { cuts, accesses } = bound.first_layouts();
+        let FirstLayouts { cuts, accesses, .. } = bound.first_layouts();
         let Some((stages, layers)) = cuts.split_first() else {
             panic!("the layers laid out");
         };

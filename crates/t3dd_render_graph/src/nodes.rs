@@ -169,8 +169,6 @@ struct ImageState {
     /// The tape of the head of the image: the first layouts of the textures of the form, the slice of
     /// the image blocks, submitted first.
     head: Option<CommandTape>,
-    /// Whether an image that ran laid out the textures made with the form.
-    laid_out: bool,
     /// The times of the last images, a ring of `render_graph.stats.history_images` places,
     /// written by the gathering alone.
     timings: SequencedRing<ImageTiming>,
@@ -427,7 +425,6 @@ impl OutputImage {
             images: 0,
             planned: false,
             head: None,
-            laid_out: parts.bound.first_layouts().cuts.is_empty(),
             timings: ring,
         }));
         let units = parts
@@ -938,16 +935,14 @@ impl OutputImage {
         // An image planned that never left recorded nothing on the card: what the tables say
         // unchanged was never drawn.
         if core::mem::take(&mut state.planned) {
-            if ran {
-                state.laid_out = true;
-                if self.takes_over.load(Ordering::Relaxed) > 0 {
-                    // The facts of that image still, none of this one being written yet.
-                    self.took_over(state, &self.facts());
-                }
-            } else {
+            if !ran {
                 state.plan.forget_all();
+            } else if self.takes_over.load(Ordering::Relaxed) > 0 {
+                // The facts of that image still, none of this one being written yet.
+                self.took_over(state, &self.facts());
             }
         }
+        self.bound.first_layouts().settle(&before, ran);
         state.images += 1;
         let number = image.unwrap_or(state.images);
         // The kept tapes a lost image left taken: given up, never gathered by a later image.
@@ -992,11 +987,11 @@ impl OutputImage {
         self.region.store(region, Ordering::Release);
         let _held = RegionOfAPanic(self);
         // The head of the image: the textures made with the form laid out, until an image that did it
-        // ran; then the slice of its image blocks, taken from the upload ring of its region, each
-        // block written by its author or by the lock of the owner: nothing written here. A slice no
-        // shader reads yet (the views of the ring not written) loses the image, as a region not open
-        // does.
-        let first = (!state.laid_out).then(|| self.bound.first_layouts());
+        // ran, of this form or of one made on the same textures; then the slice of its image blocks,
+        // taken from the upload ring of its region, each block written by its author or by the lock
+        // of the owner: nothing written here. A slice no shader reads yet (the views of the ring not
+        // written) loses the image, as a region not open does.
+        let first = self.bound.first_layouts().due(self.number);
         if self.form.block_bytes() > 0 || first.is_some() {
             let head = PassHeader {
                 accesses: first.map_or(&[], |first| first.accesses.as_slice()),
