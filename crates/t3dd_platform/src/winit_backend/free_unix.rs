@@ -11,6 +11,12 @@ use crate::client::ChildRole;
 /// menu or a tooltip needs. X11 does; a session of Wayland is told apart by the loop.
 pub(super) const FLOATS_CHILDREN: bool = true;
 
+/// Whether a full screen has a level of its own, which the engine leaves: X11 does not.
+pub(super) const FULL_SCREEN_HAS_ITS_LEVEL: bool = false;
+
+/// Whether a place on the desktop is in points: X11 places them in pixels, the same for every display.
+pub(super) const DESKTOP_IN_POINTS: bool = false;
+
 /// Whether the level of a child keeps it over its parent, written again by the engine as the focus
 /// comes and goes (X11; Wayland takes no level).
 pub(super) const LEVEL_KEEPS_CHILDREN: bool = true;

@@ -58,13 +58,14 @@ pub trait NativeWindows { fn create(&mut self, spec: &WindowSpec) -> Result<Nati
 // What an interface of the engine receives (§3.9.1); a game reads the rings of the input.
 pub struct WindowPlacement { pub place: Option<WindowPlace>, pub child: Option<ChildWindow>, pub least_size_px: Option<[u32; 2]>, pub resizable: bool,
                              pub visible: bool, pub transparent: bool, pub active: bool, pub dark: Option<bool> }   // `WindowSpec::placement`
-pub enum WindowPlace { Desktop([i32; 2]), InParent([i32; 2]), CentredOnParent }
+pub enum WindowPlace { Desktop([i32; 2]), OnDisplay { display: DisplayKey, at_px: [i32; 2] }, InParent([i32; 2]), CentredOnParent }
 pub struct ChildWindow { pub parent: WindowId, pub role: ChildRole }
 pub enum ChildRole { Palette, Menu, Tooltip }
 // `WindowChange` gains Place(WindowPlace), LeastSize(Option<[u32; 2]>), CompositionArea { position_px, size_px }, DocumentEdited(bool).
 // `PlatformEvent::Key` holds `code: Option<u16>` and `logical: LogicalKey`; the enum gains Modifiers, Composition, PointerMoved, PointerLeft, RedrawRequested, AppearanceChanged.
 pub enum LogicalKey<'a> { Named(NamedKey), Sign(&'a str), Dead(Option<char>), Unknown }
-pub trait EventWindows: LineWindows { fn frame_of(&mut self, window: WindowId) -> Option<WindowFrame>; }
+pub trait EventWindows: LineWindows { fn client(&self) -> WindowClient; fn frame_of(&mut self, window: WindowId) -> Option<WindowFrame>;
+                                       fn place_of(&mut self, window: WindowId) -> Option<WindowPlace>; }
 pub trait EventLine { fn opened(&mut self, window: WindowId, windows: &mut dyn EventWindows);
                       fn event(&mut self, window: Option<WindowId>, event: &PlatformEvent<'_>, received: Nanos, windows: &mut dyn EventWindows);
                       fn closed(&mut self, window: WindowId); fn serve(&mut self, windows: &mut dyn EventWindows, now: Nanos);

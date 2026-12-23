@@ -23,9 +23,8 @@ use std::time::{Duration, Instant};
 use t3dd_base::Fnv;
 use t3dd_base::Nanos;
 use t3dd_collections::intern;
-use t3dd_math::PAIR_PARTS;
 use winit::application::ApplicationHandler;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::{PhysicalPosition, PhysicalSize, Position};
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent,
 };
@@ -256,7 +255,7 @@ impl WindowBackend for WinitBackend {
             windows: HashMap::new(),
             buttons: self.buttons,
             posed: None,
-            focus_moved: false,
+            levels: ChildLevels::default(),
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             probe: Arc::clone(&self.probe),
         };
@@ -300,6 +299,8 @@ struct Entry {
     press_taken: bool,
     /// The window it is a child of.
     parent: Option<winit::window::WindowId>,
+    /// Whether it is a menu or a tooltip.
+    floats: bool,
 }
 
 impl HeaderWindow for Entry {
@@ -337,21 +338,74 @@ struct App<'a> {
     buttons: ButtonNumbers,
     /// The time of the turn last posed as `WaitUntil`; `None` for `Wait`.
     posed: Option<Nanos>,
-    /// Whether a window took or lost the focus since the last passage: the level of the children
-    /// is looked at again then, and only then.
-    focus_moved: bool,
+    /// The level of the children, written again as the focus comes and goes, and only then.
+    levels: ChildLevels,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     probe: Arc<WaitProbe>,
 }
 
 /// The level of a child of the engine: over its parent while a window of the engine has the focus
-/// (`front`), then at the level of every window, so that it never covers another application nor a
-/// dialog of the system.
+/// (`front`), then under every ordinary window, so that it never covers another application nor a
+/// dialog of the system. Never the ordinary level then: a window that enters a level may be put before
+/// those already there (AppKit says so, and window managers of X11 do it), the application just
+/// brought forward comprised.
 fn child_level(front: bool) -> WindowLevel {
     if front {
         WindowLevel::AlwaysOnTop
     } else {
+        WindowLevel::AlwaysOnBottom
+    }
+}
+
+/// The level a child opens at. A menu or a tooltip asked while another application has the focus
+/// opens over its parent all the same, which the person points at.
+fn opening_level(front: bool, floats: bool) -> WindowLevel {
+    if floats && !front {
         WindowLevel::Normal
+    } else {
+        child_level(front)
+    }
+}
+
+/// Fixed (structure): how long the engine stays without the focus before its children go down: the
+/// system takes the focus from a window, or closes it, some time before it gives it to the next one
+/// (X11), and the children would go under their parent and come back.
+const FOCUS_SETTLES: Nanos = Nanos(100_000_000);
+
+/// What the level of the children follows.
+#[derive(Default)]
+struct ChildLevels {
+    /// Whether they are over their parents: a window of the engine has the focus, or just lost it.
+    front: bool,
+    /// Whether a window took the focus or lost it since the last passage. A window that takes it may
+    /// come over a child whose level the system wrote again meanwhile (its full screen).
+    moved: bool,
+    /// When they go down, the focus lost.
+    lower_at: Option<Nanos>,
+}
+
+impl ChildLevels {
+    /// The level to write now, if one, `front` saying whether a window of the engine has the focus. The
+    /// windows are looked at, never the events of the focus alone: a window destroyed with the focus
+    /// loses it without one (X11).
+    fn step(&mut self, front: bool, now: Nanos) -> Option<WindowLevel> {
+        let moved = core::mem::take(&mut self.moved);
+        if front {
+            self.lower_at = None;
+            let came = !core::mem::replace(&mut self.front, true);
+            return (came || moved).then(|| child_level(true));
+        }
+        if !self.front {
+            return None;
+        }
+        let at = *self
+            .lower_at
+            .get_or_insert(Nanos(now.0.saturating_add(FOCUS_SETTLES.0)));
+        if now < at {
+            return None;
+        }
+        *self = Self::default();
+        Some(child_level(false))
     }
 }
 
@@ -362,23 +416,53 @@ fn centred(start: i32, length: u32, size: u32) -> i32 {
     i32::try_from(at).unwrap_or(if at < 0 { i32::MIN } else { i32::MAX })
 }
 
-/// Where `place` puts a window of `size` on the desktop, in pixels: over the inner area of `parent`,
-/// given by its corner and its size; `None` when the place asks a parent the system does not place.
+/// What a place is counted from: the inner area of a window, or a display, in its own pixels.
+#[derive(Clone, Copy)]
+struct Area {
+    corner: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    scale: f64,
+}
+
+/// Where `place` puts a window of `size`, in its own pixels at `scale`, on the desktop, counted from
+/// `area`; `None` when the place asks one the system does not give. `in_points`: the
+/// system places its windows in points (`system::DESKTOP_IN_POINTS`), the same for two displays of
+/// different scales, which their pixels are not.
 fn place_on_desktop(
     place: WindowPlace,
-    size: [u32; PAIR_PARTS],
-    parent: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
-) -> Option<PhysicalPosition<i32>> {
+    size: PhysicalSize<u32>,
+    scale: f64,
+    area: Option<Area>,
+    in_points: bool,
+) -> Option<Position> {
+    let from = |area: Area, at: PhysicalPosition<i32>| {
+        if in_points {
+            Position::Logical(at.to_logical(area.scale))
+        } else {
+            Position::Physical(at)
+        }
+    };
     match place {
-        WindowPlace::Desktop([x, y]) => Some(PhysicalPosition::new(x, y)),
-        WindowPlace::InParent([x, y]) => parent.map(|(corner, _)| {
-            PhysicalPosition::new(corner.x.saturating_add(x), corner.y.saturating_add(y))
-        }),
-        WindowPlace::CentredOnParent => parent.map(|(corner, inner)| {
-            PhysicalPosition::new(
-                centred(corner.x, inner.width, size[0]),
-                centred(corner.y, inner.height, size[1]),
-            )
+        WindowPlace::Desktop([x, y]) => Some(PhysicalPosition::new(x, y).into()),
+        WindowPlace::OnDisplay { at_px: [x, y], .. } | WindowPlace::InParent([x, y]) => {
+            area.map(|area| {
+                let (left, top) = (area.corner.x, area.corner.y);
+                let at = PhysicalPosition::new(left.saturating_add(x), top.saturating_add(y));
+                from(area, at)
+            })
+        }
+        WindowPlace::CentredOnParent => area.map(|area| {
+            // Its size in the pixels of its parent.
+            let size = if in_points {
+                size.to_logical::<f64>(scale).to_physical(area.scale)
+            } else {
+                size
+            };
+            let at = PhysicalPosition::new(
+                centred(area.corner.x, area.size.width, size.width),
+                centred(area.corner.y, area.size.height, size.height),
+            );
+            from(area, at)
         }),
     }
 }
@@ -404,6 +488,25 @@ impl App<'_> {
         self.probe.waits_until.store(until, Ordering::Relaxed);
     }
 
+    /// Writes the level of the children again as the focus comes and goes (`ChildLevels`); nothing
+    /// without a child.
+    fn level_children(&mut self) {
+        let front = self.windows.values().any(|entry| entry.focused);
+        if self.windows.values().all(|entry| entry.parent.is_none()) {
+            self.levels = ChildLevels {
+                front,
+                ..ChildLevels::default()
+            };
+            return;
+        }
+        let Some(level) = self.levels.step(front, self.host.now()) else {
+            return;
+        };
+        for child in self.windows.values().filter(|entry| entry.parent.is_some()) {
+            write_level(&child.window, level);
+        }
+    }
+
     /// Hands `event` to the shared code, dated now.
     fn hand(&mut self, event: &PlatformEvent<'_>) {
         let now = self.host.now();
@@ -421,6 +524,7 @@ impl App<'_> {
             &mut Natives {
                 event_loop,
                 windows: &mut self.windows,
+                front: self.levels.front,
             },
             window,
             moment,
@@ -438,6 +542,7 @@ impl App<'_> {
             &mut Natives {
                 event_loop,
                 windows: &mut self.windows,
+                front: self.levels.front,
             },
             window,
             at.map(|at| [at.x, at.y]),
@@ -457,6 +562,7 @@ impl App<'_> {
                 &mut Natives {
                     event_loop,
                     windows: &mut self.windows,
+                    front: self.levels.front,
                 },
                 window,
             );
@@ -614,7 +720,7 @@ impl ApplicationHandler for App<'_> {
                 self.hand(&PlatformEvent::PointerLeft { window });
             }
             WindowEvent::Focused(focused) => {
-                self.focus_moved = true;
+                self.levels.moved = true;
                 if let Some(entry) = self.windows.get_mut(&id) {
                     entry.focused = focused;
                     // Back with the focus, a cursor the engine holds comes back inside.
@@ -702,23 +808,24 @@ impl ApplicationHandler for App<'_> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if core::mem::take(&mut self.focus_moved) && system::LEVEL_KEEPS_CHILDREN {
-            let level = child_level(self.windows.values().any(|entry| entry.focused));
-            for child in self.windows.values().filter(|entry| entry.parent.is_some()) {
-                child.window.set_window_level(level);
-            }
-        }
         // The requests first: (a) and (b) of the order of a passage.
         self.host.take_requests(&mut Natives {
             event_loop,
             windows: &mut self.windows,
+            front: self.levels.front,
         });
+        if system::LEVEL_KEEPS_CHILDREN {
+            self.level_children();
+        }
         if self.host.leave_asked() {
             event_loop.exit();
             return;
         }
         // (c): the time read again only now, the wait written only when it changed.
-        let due = self.host.next_turn_due();
+        let due = [self.host.next_turn_due(), self.levels.lower_at]
+            .into_iter()
+            .flatten()
+            .min();
         if due == self.posed {
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             self.note_passage(event_loop);
@@ -741,6 +848,7 @@ impl ApplicationHandler for App<'_> {
         self.host.exiting(&mut Natives {
             event_loop,
             windows: &mut self.windows,
+            front: self.levels.front,
         });
     }
 
@@ -846,17 +954,71 @@ fn button_of(button: MouseButton, numbers: ButtonNumbers) -> u8 {
 struct Natives<'a> {
     event_loop: &'a ActiveEventLoop,
     windows: &'a mut Windows,
+    /// Whether the children are over their parents (`ChildLevels::front`).
+    front: bool,
+}
+
+/// Writes the level `level` of the child `window`. A full screen is left alone where it has a level of
+/// its own; elsewhere it goes down to the ordinary level alone, for what is on its display is not over
+/// it.
+fn write_level(window: &Window, level: WindowLevel) {
+    let level = match (window.fullscreen(), level) {
+        (Some(_), _) if system::FULL_SCREEN_HAS_ITS_LEVEL => return,
+        (Some(_), WindowLevel::AlwaysOnBottom) => WindowLevel::Normal,
+        _ => level,
+    };
+    window.set_window_level(level);
 }
 
 impl Natives<'_> {
-    /// The inner area of the window `id` on the desktop: its corner and its size; `None` where the
-    /// system does not say it (Wayland) or for a window it no longer holds.
-    fn inner_area(
-        &self,
-        id: winit::window::WindowId,
-    ) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    /// Whether a window of the engine has the focus, or just lost it: a child shown between two of them
+    /// opens over its parent.
+    fn is_front(&self) -> bool {
+        self.front || self.windows.values().any(|entry| entry.focused)
+    }
+
+    /// The inner area of the window `id` on the desktop; `None` where the system does not say it
+    /// (Wayland) or for a window it no longer holds.
+    fn inner_area(&self, id: winit::window::WindowId) -> Option<Area> {
         let window = &self.windows.get(&id)?.window;
-        Some((window.inner_position().ok()?, window.inner_size()))
+        Some(Area {
+            corner: window.inner_position().ok()?,
+            size: window.inner_size(),
+            scale: window.scale_factor(),
+        })
+    }
+
+    /// What `place` is counted from, for a child of `parent`.
+    fn area_of(&self, place: WindowPlace, parent: Option<winit::window::WindowId>) -> Option<Area> {
+        match place {
+            WindowPlace::OnDisplay { display, .. } => {
+                self.monitor(Some(display)).map(|monitor| Area {
+                    corner: monitor.position(),
+                    size: monitor.size(),
+                    scale: monitor.scale_factor(),
+                })
+            }
+            WindowPlace::Desktop(_) => None,
+            WindowPlace::InParent(_) | WindowPlace::CentredOnParent => {
+                parent.and_then(|parent| self.inner_area(parent))
+            }
+        }
+    }
+
+    /// Where `place` puts `window`, a child of `parent`, as it is now.
+    fn place_of_window(
+        &self,
+        place: WindowPlace,
+        window: &Window,
+        parent: Option<winit::window::WindowId>,
+    ) -> Option<Position> {
+        place_on_desktop(
+            place,
+            window.outer_size(),
+            window.scale_factor(),
+            self.area_of(place, parent),
+            system::DESKTOP_IN_POINTS,
+        )
     }
 
     /// The attributes of a window asked by `spec`, a child of `parent`, `attributes` before.
@@ -879,11 +1041,12 @@ impl Natives<'_> {
             attributes = attributes.with_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
         }
         if let Some(at) = placement.place.and_then(|place| {
-            place_on_desktop(
-                place,
-                spec.size_px.unwrap_or_default(),
-                parent.and_then(|parent| self.inner_area(parent)),
-            )
+            let area = self.area_of(place, parent);
+            let [width, height] = spec.size_px.unwrap_or_default();
+            // Its display is not known yet: taken at the scale of what its place is counted from.
+            let scale = area.map_or(1.0, |area| area.scale);
+            let size = PhysicalSize::new(width, height);
+            place_on_desktop(place, size, scale, area, system::DESKTOP_IN_POINTS)
         }) {
             attributes = attributes.with_position(at);
         }
@@ -891,8 +1054,8 @@ impl Natives<'_> {
             return attributes;
         };
         if system::LEVEL_KEEPS_CHILDREN {
-            let front = self.windows.values().any(|entry| entry.focused);
-            attributes = attributes.with_window_level(child_level(front));
+            let level = opening_level(self.is_front(), child.role.floats());
+            attributes = attributes.with_window_level(level);
         }
         if child.role.floats() {
             attributes = attributes
@@ -986,6 +1149,15 @@ impl NativeWindows for Natives<'_> {
             .event_loop
             .create_window(attributes)
             .map_err(|error| system_refused(&error))?;
+        // macOS opens a window by the corner of its inner area: put by the one of its frame, which the
+        // place names, now that its bar and its scale are known.
+        if system::DESKTOP_IN_POINTS
+            && spec.mode == WindowMode::Windowed
+            && let Some(place) = spec.placement.place
+            && let Some(at) = self.place_of_window(place, &window, parent)
+        {
+            window.set_outer_position(at);
+        }
         window.set_ime_allowed(spec.ime);
         if let Some(child) = spec.placement.child
             && child.role == ChildRole::Tooltip
@@ -1017,6 +1189,10 @@ impl NativeWindows for Natives<'_> {
                 minimized,
                 press_taken: false,
                 parent,
+                floats: spec
+                    .placement
+                    .child
+                    .is_some_and(|child| child.role.floats()),
             },
         );
         Ok(created)
@@ -1032,17 +1208,19 @@ impl NativeWindows for Natives<'_> {
             _ => None,
         };
         let placed = match *change {
-            WindowChange::Place(place) => self.windows.get(&key).and_then(|entry| {
-                let size = entry.window.outer_size();
-                let parent = entry.parent.and_then(|parent| self.inner_area(parent));
-                place_on_desktop(place, [size.width, size.height], parent)
-            }),
+            WindowChange::Place(place) => self
+                .windows
+                .get(&key)
+                .and_then(|entry| self.place_of_window(place, &entry.window, entry.parent)),
             _ => None,
         };
+        let front = self.is_front();
         let Some(entry) = self.windows.get_mut(&key) else {
             // A window winit no longer holds: nothing applied, nothing written as applied.
             return Err(system_refused(&"the window is no longer open"));
         };
+        let level = (system::LEVEL_KEEPS_CHILDREN && entry.parent.is_some())
+            .then(|| opening_level(front, entry.floats));
         let window = &entry.window;
         match change {
             WindowChange::Title(title) => window.set_title(title),
@@ -1055,9 +1233,9 @@ impl NativeWindows for Natives<'_> {
             WindowChange::Position([x, y]) => {
                 window.set_outer_position(PhysicalPosition::new(*x, *y));
             }
-            WindowChange::Place(_) => window.set_outer_position(
-                placed.ok_or_else(|| system_refused(&"the system does not place its windows"))?,
-            ),
+            WindowChange::Place(_) => window.set_outer_position(placed.ok_or_else(|| {
+                system_refused(&"the system says neither where its windows are nor that display")
+            })?),
             WindowChange::LeastSize(least) => window
                 .set_min_inner_size(least.map(|[width, height]| PhysicalSize::new(width, height))),
             WindowChange::CompositionArea {
@@ -1076,7 +1254,13 @@ impl NativeWindows for Natives<'_> {
             WindowChange::CursorIcon(icon) => window.set_cursor(icon_of(*icon)),
             WindowChange::Ime(on) => window.set_ime_allowed(*on),
             WindowChange::Decorations(on) => window.set_decorations(*on),
-            WindowChange::Visible(on) => window.set_visible(*on),
+            WindowChange::Visible(on) => {
+                window.set_visible(*on);
+                // X11 may drop the level of a window it does not show.
+                if *on && let Some(level) = level {
+                    write_level(window, level);
+                }
+            }
             WindowChange::Minimized(on) => window.set_minimized(*on),
             WindowChange::Maximized(on) => window.set_maximized(*on),
             WindowChange::Focus => window.focus_window(),
@@ -1123,6 +1307,24 @@ impl NativeWindows for Natives<'_> {
             inner_px: [inner.x, inner.y],
             outer_px: [outer.x, outer.y],
             outer_size_px: [size.width, size.height],
+        })
+    }
+
+    fn place_of(&mut self, id: NativeWindowId) -> Option<WindowPlace> {
+        let entry = self.windows.get(&winit_id(id))?;
+        let window = &entry.window;
+        // Where the system puts it meanwhile is no place to open it at again.
+        if entry.minimized || window.is_maximized() || window.fullscreen().is_some() {
+            return None;
+        }
+        let (monitor, outer) = (window.current_monitor()?, window.outer_position().ok()?);
+        let from = monitor.position();
+        Some(WindowPlace::OnDisplay {
+            display: key_of(&monitor),
+            at_px: [
+                outer.x.saturating_sub(from.x),
+                outer.y.saturating_sub(from.y),
+            ],
         })
     }
 
@@ -1360,15 +1562,16 @@ fn modifiers_of(held: ModifiersState) -> KeyModifiers {
 
 #[cfg(test)]
 mod tests {
-    use winit::dpi::{PhysicalPosition, PhysicalSize};
+    use t3dd_base::Nanos;
+    use winit::dpi::{LogicalPosition, PhysicalPosition, PhysicalSize, Position};
     use winit::event::MouseButton;
     use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey as Named, NativeKey};
     use winit::window::WindowLevel;
 
     use super::{
-        ButtonNumbers, Held, PLACES, button_of, child_level, cursor_steps, held_of, held_target,
-        key_from, left_target, logical_of, minimized_after_resize, modifiers_of, place_of,
-        place_on_desktop,
+        Area, ButtonNumbers, ChildLevels, FOCUS_SETTLES, Held, PLACES, button_of, child_level,
+        cursor_steps, held_of, held_target, key_from, left_target, logical_of,
+        minimized_after_resize, modifiers_of, opening_level, place_of, place_on_desktop,
     };
     use crate::client::WindowPlace;
     use crate::cursor::{CursorGrab, CursorMode, cursor_plan};
@@ -1432,33 +1635,94 @@ mod tests {
 
     #[test]
     fn a_child_is_placed_from_the_inner_area_of_its_parent() {
-        let parent = Some((PhysicalPosition::new(-100, 50), PhysicalSize::new(800, 600)));
-        let at = |place, parent| place_on_desktop(place, [200, 100], parent);
+        let pixels = |x, y| Some(Position::Physical(PhysicalPosition::new(x, y)));
+        let parent = Some(Area {
+            corner: PhysicalPosition::new(-100, 50),
+            size: PhysicalSize::new(800, 600),
+            scale: 2.0,
+        });
+        let at = |place, width, parent| {
+            place_on_desktop(place, PhysicalSize::new(width, 100), 1.0, parent, false)
+        };
         assert_eq!(
-            at(WindowPlace::InParent([10, 20]), parent),
-            Some(PhysicalPosition::new(-90, 70))
+            at(WindowPlace::InParent([10, 20]), 200, parent),
+            pixels(-90, 70)
         );
         assert_eq!(
-            at(WindowPlace::CentredOnParent, parent),
-            Some(PhysicalPosition::new(200, 300))
+            at(WindowPlace::CentredOnParent, 200, parent),
+            pixels(200, 300)
         );
         // Larger than its parent, it goes past it on both sides.
         assert_eq!(
-            place_on_desktop(WindowPlace::CentredOnParent, [1000, 600], parent),
-            Some(PhysicalPosition::new(-200, 50))
+            at(WindowPlace::CentredOnParent, 1000, parent),
+            pixels(-200, 300)
         );
         // A system that does not say where the parent is places the child itself.
-        assert_eq!(at(WindowPlace::InParent([10, 20]), None), None);
-        assert_eq!(
-            at(WindowPlace::Desktop([1, 2]), None),
-            Some(PhysicalPosition::new(1, 2))
-        );
+        assert_eq!(at(WindowPlace::InParent([10, 20]), 200, None), None);
+        assert_eq!(at(WindowPlace::Desktop([1, 2]), 200, None), pixels(1, 2));
+    }
+
+    /// A desktop in points: a child of the scale 2 over a parent of the scale 1, on another display,
+    /// is placed where the parent is, not at half of it.
+    #[test]
+    fn a_child_of_another_scale_is_placed_in_the_points_of_the_desktop() {
+        let parent = Some(Area {
+            corner: PhysicalPosition::new(2000, 100),
+            size: PhysicalSize::new(800, 600),
+            scale: 1.0,
+        });
+        let at = |place| place_on_desktop(place, PhysicalSize::new(400, 200), 2.0, parent, true);
+        let points = |x, y| Some(Position::Logical(LogicalPosition::new(x, y)));
+        assert_eq!(at(WindowPlace::InParent([10, 20])), points(2010.0, 120.0));
+        // 200 points by 100 in the middle of 800 by 600.
+        assert_eq!(at(WindowPlace::CentredOnParent), points(2300.0, 350.0));
+        // Counted from a display, the same place again, whatever the scale the window opens at.
+        let on_display = WindowPlace::OnDisplay {
+            display: DisplayKey(1),
+            at_px: [10, 20],
+        };
+        assert_eq!(at(on_display), points(2010.0, 120.0));
     }
 
     #[test]
     fn a_child_never_stays_over_another_application() {
         assert_eq!(child_level(true), WindowLevel::AlwaysOnTop);
-        assert_eq!(child_level(false), WindowLevel::Normal);
+        // Under the ordinary windows, not among them: a window that enters their level may cover them.
+        assert_eq!(child_level(false), WindowLevel::AlwaysOnBottom);
+    }
+
+    #[test]
+    fn the_children_go_down_once_the_focus_stays_away() {
+        let top = Some(WindowLevel::AlwaysOnTop);
+        let start = Nanos(1);
+        let later = Nanos(start.0 + FOCUS_SETTLES.0);
+        let mut levels = ChildLevels::default();
+        assert_eq!(levels.step(false, start), None, "never in front: nothing");
+        assert_eq!(levels.step(true, start), top);
+        assert_eq!(levels.step(true, start), None, "nothing moved");
+        // From one window of the engine to another, a passage between the two: they stay.
+        assert_eq!(levels.step(false, start), None);
+        assert_eq!(levels.lower_at, Some(later), "the loop is woken for it");
+        levels.moved = true;
+        assert_eq!(
+            levels.step(true, start),
+            top,
+            "written again over the window that took it"
+        );
+        assert_eq!(levels.lower_at, None);
+        // To another application.
+        assert_eq!(levels.step(false, start), None);
+        assert_eq!(levels.step(false, later), Some(WindowLevel::AlwaysOnBottom));
+        assert_eq!(levels.step(false, later), None);
+        assert_eq!(levels.lower_at, None);
+    }
+
+    /// The person points at a window of the engine while another application has the focus.
+    #[test]
+    fn a_menu_opened_without_the_focus_is_not_under_its_parent() {
+        assert_eq!(opening_level(false, true), WindowLevel::Normal);
+        assert_eq!(opening_level(false, false), WindowLevel::AlwaysOnBottom);
+        assert_eq!(opening_level(true, true), WindowLevel::AlwaysOnTop);
     }
 
     #[test]
