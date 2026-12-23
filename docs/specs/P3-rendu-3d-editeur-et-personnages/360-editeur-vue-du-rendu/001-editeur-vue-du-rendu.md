@@ -18,10 +18,13 @@ La règle est au §3.10 de l'architecture de l'éditeur et au §3.20 du rendu de
    aucun.
    Une scène du rendu ne lit le monde que par un pas joué après l'inscription de son consommateur. Le rendu
    donne donc un numéro à chaque publication complète qu'il attend (`SceneReport::publication_asked`).
-   `editor_display` doit un seul pas à chaque numéro. La même liste d'objets donnée de nouveau n'en doit aucun :
-   la fenêtre la redonne quand la vue passe du processeur au moteur. La règle vaut pour une vue rouverte, une sortie refaite
+   `editor_display` doit un seul pas à chaque numéro. La règle vaut pour une vue rouverte, une sortie refaite
    et des enregistrements perdus. Un objet refusé ou une carte pleine ne donne aucun numéro à chaque image.
+   La même liste d'objets donnée de nouveau ne doit aucun pas : la fenêtre la redonne quand la vue passe du
+   processeur au moteur.
    Le rendu relit la fin de l'image qui porte la scène, car personne ne la lui dit.
+   En retard de plus de `render.scene.retry_least_ms`, il croit l'image perdue : il en demande une autre, puis relit
+   de plus en plus rarement.
 4. Le processeur dessine la vue jusqu'à l'image du moteur qui a tous les objets. Le passage ne montre donc
    aucune image vide.
 5. Pendant un changement de taille, la vue est dessinée à la taille de sa place, dans la même image.

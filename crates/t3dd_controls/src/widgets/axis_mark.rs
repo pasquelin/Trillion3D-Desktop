@@ -66,20 +66,12 @@ impl AxisMark {
         let reach = (mark.arm + mark.disc.max(mark.dot)).ceil() as i64 + 1;
         let middle = Self::middle(&mark, view);
         let (end, top, line) = Self::readout_line(text, &mark, view);
-        let inside = |left: i64, high: i64, right: i64, low: i64| {
-            let (left, high) = (left.max(view.x), high.max(view.y));
-            let (right, low) = (right.min(view.right()), low.min(view.bottom()));
-            Rect::new(left, high, (right - left).max(0), (low - high).max(0))
-        };
+        let wide = text.width(READOUT, readout);
         [
-            inside(
-                middle.0 - reach,
-                middle.1 - reach,
-                middle.0 + reach,
-                middle.1 + reach,
-            ),
-            inside(end - text.width(READOUT, readout), top, end, top + line),
+            Rect::new(middle.0 - reach, middle.1 - reach, 2 * reach, 2 * reach),
+            Rect::new(end - wide, top, wide, line),
         ]
+        .map(|area| area.cut_to(view).unwrap_or_default())
     }
 
     /// Draws the mark over `view`, `seen` the axes x, y and z in the view of the camera (right,
@@ -190,9 +182,7 @@ mod tests {
         let readout = "X 6,74 · Y 4,95 · Z 8,87 m";
         AxisMark::draw(&mut canvas, (&text, &look), view, seen, readout);
         let areas = AxisMark::areas((&text, &look), view, readout);
-        let holds = |area: &Rect, (x, y): (i64, i64)| {
-            (area.x..area.right()).contains(&x) && (area.y..area.bottom()).contains(&y)
-        };
+        let holds = |area: &Rect, (x, y): (i64, i64)| area.overlaps(&Rect::new(x, y, 1, 1));
         for at in (0..high).flat_map(|y| (0..wide).map(move |x| (x, y))) {
             let inside = areas.iter().any(|area| holds(area, at));
             assert!(inside || canvas.pixel(at.0, at.1) == Some(ground), "{at:?}");

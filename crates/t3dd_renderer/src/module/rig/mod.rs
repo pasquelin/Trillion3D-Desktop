@@ -271,6 +271,8 @@ pub(super) struct Rig {
     pub(super) republished: u32,
     /// Whether the last point of service asked another by itself.
     pub(super) comes_back: bool,
+    /// Whether a scene asked an image at the last point of service.
+    pub(super) wants_image: bool,
     /// The records of placement the last complete publication sent, and those it had no room for.
     pub(super) whole_sent: Option<(u32, u64)>,
     /// The last counts read of each view, by the number of their image.
@@ -283,7 +285,7 @@ pub(super) struct Rig {
     pub(super) probe: Arc<Probe>,
     republish: bool,
     step: u64,
-    now_ns: u64,
+    pub(super) now_ns: u64,
     pipelines: Pipelines,
     accounts: Accounts,
     names: [NameId; crate::scene::card::ArrayName::ALL.len()],
@@ -425,6 +427,7 @@ impl Rig {
             given: 0,
             republished: 0,
             comes_back: false,
+            wants_image: false,
             card_held: false,
             compilations_held: false,
             whole_sent: None,
@@ -661,6 +664,7 @@ impl Rig {
             &RenderMeshSettings::default(),
         );
         self.comes_back = false;
+        self.wants_image = false;
         for scene in &mut self.scenes {
             let images: Vec<&ImagesMade> = self
                 .outputs
@@ -687,7 +691,8 @@ impl Rig {
                     .scene
                     .with(|scene| scene.built(work, Ok(built)));
             }
-            self.comes_back |= did.again;
+            self.comes_back |= did.again || did.under_way;
+            self.wants_image |= did.wants_image;
             if did.republish {
                 self.republish = true;
                 self.republished += 1;

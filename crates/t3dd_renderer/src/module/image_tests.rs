@@ -4,6 +4,7 @@
 use core::ops::Range;
 use std::sync::Arc;
 
+use t3dd_base::NanoDuration;
 use t3dd_base::test_support::{allocations_of, name_key, within_limit};
 use t3dd_frame::publish::TransformRecord;
 use t3dd_gpu::reference::ReferenceDevice;
@@ -18,7 +19,7 @@ use super::output::BoundView;
 use super::rig::{LOST_IMAGES, Object, Rig, Rules, Step, unrun};
 use crate::component::{MeshShape, MeshSource, RenderedMesh};
 use crate::error::RenderError;
-use crate::scene::intake::ran;
+use crate::scene::intake::{SceneRules, ran};
 use crate::scene::model::SceneCounts;
 use crate::scene::table::Place;
 use crate::settings::RenderSceneSettings;
@@ -190,10 +191,46 @@ fn the_service_comes_back_until_the_image_that_carries_the_scene_ended() {
         rig.head(0, &[moved]);
         rig.serve();
         assert!(rig.comes_back, "under way");
+        assert!(!rig.wants_image, "a second image would bring nothing");
         assert!(rig.passes(0).is_some_and(ran));
         rig.serve();
         assert_eq!(carried(&rig), 0, "read at the point of service");
         assert!(!rig.comes_back, "at rest");
+    });
+}
+
+/// The image that carries the scene never ends, lost: past the first wait, another image is asked and
+/// the point of service comes back no more by itself. Faults to see failing: a service every
+/// millisecond for ever, in a window out of sight; no image asked, a change never seen.
+#[test]
+fn an_image_that_never_ends_is_carried_by_another() {
+    within_limit(|| {
+        let usual = RenderSceneSettings::default();
+        // The longest wait may be the first one.
+        for retry_most_ms in [usual.retry_most_ms, usual.retry_least_ms] {
+            let mut rig = Rig::reference(Rules::default());
+            fill(&mut rig, 8);
+            open(&mut rig, 0, ViewKind::Main);
+            rig.settle();
+            let rules = SceneRules::of(&RenderSceneSettings {
+                retry_most_ms,
+                ..RenderSceneSettings::default()
+            });
+            let _ = rig.shared().scene.with(|scene| scene.set_rules(&rules));
+            let moved = rig.move_to(5, [0.0, 3.0, -8.0]);
+            rig.head(0, &[moved]);
+            rig.serve();
+            assert!(rig.comes_back, "under way");
+            rig.now_ns += NanoDuration::from_millis(usual.retry_most_ms.into()).0;
+            rig.serve();
+            assert!(!rig.comes_back, "no more by itself");
+            assert!(rig.wants_image, "another carries it");
+            rig.serve();
+            assert!(!rig.comes_back && !rig.wants_image, "asked once a wait");
+            let _ = rig.image(0, &[]);
+            rig.settle();
+            assert_eq!(carried(&rig), 0, "carried by the next one");
+        }
     });
 }
 

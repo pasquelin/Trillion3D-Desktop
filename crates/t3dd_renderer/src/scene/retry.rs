@@ -62,6 +62,11 @@ impl Retry {
         self.due
     }
 
+    /// Whether the wait of something looked at ([`Self::look_again`]) went by at `now`; not before a first look.
+    pub fn is_late(&self, now: Nanos) -> bool {
+        *self != Self::default() && self.is_due(now)
+    }
+
     /// Whether it is asked again at `now`.
     pub fn is_due(&self, now: Nanos) -> bool {
         now >= self.due

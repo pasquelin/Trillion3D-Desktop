@@ -429,8 +429,8 @@ impl DrawnOutput {
     }
 
     /// Inscribes the consumers that miss, one per world, and says to its scene each one the conductor
-    /// took since, once it has slots: the complete publication asked then comes with a step. Whether to come back: the
-    /// queue of the conductor is full, or it has not answered, which wakes nobody.
+    /// took since, once it has slots: the complete publication asked then comes with a step. Whether
+    /// to come back: the queue of the conductor is full, or it has not answered, which wakes nobody.
     pub(super) fn inscribe(
         &mut self,
         board: &OutputBoard,

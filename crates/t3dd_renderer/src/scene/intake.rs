@@ -30,7 +30,7 @@ use crate::scene::lent::Lent;
 use crate::scene::lot::{ImageLot, SceneLink};
 use crate::scene::meshes::MeshWork;
 use crate::scene::model::{SceneModel, SceneSetup, Served};
-use crate::scene::retry::RetryWaits;
+use crate::scene::retry::{Retry, RetryWaits};
 use crate::scene::step_records::StepRoom;
 use crate::settings::RenderSceneSettings;
 use crate::shaders::generated::DrawDelta;
@@ -100,6 +100,10 @@ pub struct DeviceScene {
     region_bytes: u64,
     /// The first image whose content the card may not have; `None` when it has everything.
     carried_from: Option<u64>,
+    /// When the end of the image that carries it is read again once that image is late.
+    carrier_again: Retry,
+    /// Whether that image is late: a first wait went by.
+    carrier_late: bool,
     /// The records of the last complete publication that place no instance: a camera, a light.
     placed_apart: u64,
     /// Whether steps were left out, the card having no array yet: they are published again.
@@ -141,6 +145,9 @@ pub struct SceneServed {
     pub wants_image: bool,
     /// Whether something waits for a later point of service.
     pub again: bool,
+    /// Whether the image that carries the scene is under way: a later point of service reads its
+    /// end, and no other image is needed for it.
+    pub under_way: bool,
     /// When what the card refused is asked again.
     pub due: Option<Nanos>,
 }
@@ -173,6 +180,8 @@ impl DeviceScene {
             spare_ready: false,
             region_bytes: 0,
             carried_from: None,
+            carrier_again: Retry::default(),
+            carrier_late: false,
             placed_apart: 0,
             left_out: false,
             cameras: WatchedCameras::default(),
@@ -421,10 +430,19 @@ impl DeviceScene {
     ) -> SceneServed {
         let mut served = SceneServed::default();
         let whole = self.whole_bytes();
+        // Read before the scene is settled: one that ends in between is settled at the next service.
+        let left = self.last_image_left();
         served.again |= !self.settle_beside_the_images(link);
         // The image that carries the scene ends without a word to anybody: read again until then.
-        // What it brings opens the rest: the first arrays, the slots, the meshes to name.
-        served.again |= self.carried_from.is_some() && !self.last_image_left();
+        // What it brings opens the rest: the first arrays, the slots, the meshes to name. One that
+        // is late may be lost: read further and further apart, and another image carries the scene.
+        let carried = self.carried_from.is_some() && !left;
+        let late = carried && self.carrier_again.is_late(now);
+        let read_at = self
+            .carrier_again
+            .look_again(carried, now, &self.rules.waits);
+        self.carrier_late = carried && (late || self.carrier_late);
+        served.under_way = carried && !self.carrier_late;
         // What an image lost read is read again by the one that carries it: nothing it names is
         // given to another before.
         let image = self.model.image();
@@ -471,7 +489,9 @@ impl DeviceScene {
                 self.room
                     .is_ring_repaired(self.region_bytes, whole, (now, &self.rules.waits));
         }
-        served.due = card.due().into_iter().chain(self.room.ring_due()).min();
+        let read_at = read_at.filter(|_| !served.under_way);
+        let dues = card.due().into_iter().chain(self.room.ring_due());
+        served.due = dues.chain(read_at).min();
         let records = self.room.records();
         let units = records.div_ceil(self.rules.upload_unit) + PARTIAL_UNITS;
         let moves = at(model.room().slots).saturating_add(at(self.waiting_capacity));
@@ -494,7 +514,7 @@ impl DeviceScene {
             link.set_uploads(true);
             served.wants_image = true;
         }
-        served.wants_image |= model.has_changes();
+        served.wants_image |= late || model.has_changes();
         served
     }
 }
@@ -687,6 +707,8 @@ impl IntakeOutput {
                     images: Arc::clone(&self.images),
                     begun: self.outcome.last().begun,
                 });
+                scene.carrier_again = Retry::default();
+                scene.carrier_late = false;
                 self.images.followed.store(true, Ordering::Release);
                 steps(scene, lot, link);
             });
