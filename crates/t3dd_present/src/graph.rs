@@ -210,8 +210,9 @@ impl RootTask {
         let shared = &self.shared;
         let instant = node_caught(shared, &self.panics, self.form, ROOT_NODE, || {
             input.apply_settings();
-            shared.stage.store(self.stage, Ordering::Relaxed);
             shared.image.store(input.image.0, Ordering::Relaxed);
+            // After its image: who reads a new stage finds none of the numbers of the one before.
+            shared.stage.store(self.stage, Ordering::Release);
             shared.note_drawn(self.drawn);
             shared.painted.latch();
             input.place_image()
