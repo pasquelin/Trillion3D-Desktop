@@ -149,6 +149,14 @@ const BORN: u64 = 8;
 /// that end, 16 records at most, a room the ends of two steps more pass.
 const LIFE: u64 = 6;
 
+/// Fixed (test): the steps of a delay longer than the reserve holds.
+const LONGER: u64 = 12;
+
+/// Fixed (test): the most bytes the first such delay may make: what its steps say, 16 records of
+/// 64 bytes a step, in each of the three slots that say it again at once (`SLOTS` less the one the
+/// image reads). The reserve made again takes far more.
+const LONGER_BYTES: u64 = 3 * 64 * 2 * BORN * LONGER;
+
 /// The ends the images read.
 static ENDS_READ: AtomicU64 = AtomicU64::new(0);
 
@@ -690,7 +698,8 @@ fn two_views_late_at_once_allocate_nothing() {
 /// A step played for a late view says again what the steps the view missed said: each entity ended
 /// since, and each that moved, not the same ones from one step to the next. It publishes more than
 /// any step of a calm play, and allocates nothing, on any thread, nor at the images after: from the
-/// first delay, however many steps it lasts.
+/// first delay within the steps the reserve holds. A longer one makes the lanes of what it says
+/// once, never the reserve again; the next as long allocates nothing.
 fn what_a_delay_adds_to_a_step_allocates_nothing() {
     for ends in [true, false] {
         within_alone(move || {
@@ -709,14 +718,19 @@ fn what_a_delay_adds_to_a_step_allocates_nothing() {
             trial.play(64);
             let drawn = trial.images.load(Ordering::Acquire);
             ENDS_READ.store(0, Ordering::Release);
-            let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
-            for late in [3, 4, 6, 9, 12] {
-                trial.stall(true);
-                trial.play(late);
-                trial.stall(false);
-                trial.play(8);
-            }
-            let allocated = window.allocated_bytes();
+            let bytes_of = |trial: &mut Trial, delays: &[u64]| {
+                let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+                for &late in delays {
+                    trial.stall(true);
+                    trial.play(late);
+                    trial.stall(false);
+                    trial.play(8);
+                }
+                window.allocated_bytes()
+            };
+            let covered = bytes_of(&mut trial, &[3, 4, 6]);
+            let longer = bytes_of(&mut trial, &[LONGER]);
+            let again = bytes_of(&mut trial, &[LONGER, 3, LONGER]);
             assert!(
                 trial.images.load(Ordering::Acquire) > drawn,
                 "the stage drew again"
@@ -727,8 +741,14 @@ fn what_a_delay_adds_to_a_step_allocates_nothing() {
                 "the ends of every step reached the stage: {read}"
             );
             assert_eq!(
-                allocated, 0,
-                "bytes the steps of a late view allocated, entities that end: {ends}"
+                (covered, again),
+                (0, 0),
+                "bytes the delays the reserve covers, then those as long as one before, allocated, \
+                 entities that end: {ends}"
+            );
+            assert!(
+                u64::try_from(longer).is_ok_and(|longer| longer <= LONGER_BYTES),
+                "{longer} bytes made for the first longer delay, entities that end: {ends}"
             );
         });
     }

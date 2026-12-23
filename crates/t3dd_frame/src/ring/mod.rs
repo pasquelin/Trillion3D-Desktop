@@ -177,7 +177,7 @@ impl FrameSlot {
             track,
             first: TickIndex(0),
             end: TickIndex(0),
-            steps: Vec::with_capacity(capacity.saturating_mul(INDEX_ROOM)),
+            steps: Vec::with_capacity(capacity),
             capacity,
             room: capacity,
             counted: false,
@@ -535,17 +535,11 @@ impl FrameSlot {
         Ok(())
     }
 
-    /// The steps its own index has room for.
-    #[inline]
-    fn own_index(&self) -> usize {
-        self.capacity.saturating_mul(INDEX_ROOM)
-    }
-
     /// Whether a join or a consumer left it a vector with room past its own: its index past its
     /// steps, or a vector of its publication (`SlotPublication::roomy`). Three tests at most.
     #[inline]
     fn roomy(&self) -> bool {
-        self.steps.capacity() > self.own_index() || self.publication.roomy()
+        self.steps.capacity() > self.capacity || self.publication.roomy()
     }
 
     /// Gives back to `room` what its vectors hold past their own room, once it starts again
@@ -557,8 +551,7 @@ impl FrameSlot {
     #[cold]
     #[inline(never)]
     fn give_room_back(&mut self, room: &mut JoinRoom, make: bool) {
-        let kept = self.own_index();
-        let own = give_room_back(&mut self.steps, kept, &mut room.steps, make);
+        let own = give_room_back(&mut self.steps, self.capacity, &mut room.steps, make);
         let own = self.publication.give_room_back(&mut room.publication, make) || own;
         if self.roomy() {
             // Held back by its own lanes, it tries again at its next restart; by the room, once
@@ -719,11 +712,6 @@ impl FrameSlot {
 /// Fixed (structure): the steps a late view keeps the placements of: the two states an image slides
 /// between.
 pub(crate) const STATES_KEPT: usize = 2;
-
-/// Fixed (structure): the index of a slot has room for this many times the steps of a lot: its own,
-/// and those a delay as deep as the reserve of lanes covers joins to it, so that no such delay makes
-/// an index.
-const INDEX_ROOM: usize = 2;
 
 /// A step that a slot had no room for: refused rather than grown.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -3162,7 +3150,7 @@ mod tests {
             "the index of the join back in the room: {largest:?}"
         );
         assert!(
-            slot.steps.capacity() <= slot.own_index(),
+            slot.steps.capacity() <= slot.capacity,
             "the slot keeps its own index: {}",
             slot.steps.capacity()
         );
@@ -3569,15 +3557,14 @@ mod tests {
             slot
         };
         let mut slot = take(&mut ring);
-        let own = slot.own_index();
-        slot.steps.reserve_exact(4 * own);
-        let (large, slot_index) = (slot.steps.capacity(), slot.own_index());
+        slot.steps.reserve_exact(4 * ring.capacity);
+        let large = slot.steps.capacity();
         ring.free.push(slot);
         let slot = take(&mut ring);
         assert_eq!(slot.steps.capacity(), large, "nothing to trade with");
         ring.free.push(slot);
         // A vector comes in, the room not moved: no new try.
-        ring.room.steps.push(Vec::with_capacity(slot_index));
+        ring.room.steps.push(Vec::with_capacity(ring.capacity));
         let slot = take(&mut ring);
         assert_eq!(slot.steps.capacity(), large, "no new try");
         ring.free.push(slot);
@@ -3585,7 +3572,7 @@ mod tests {
         let slot = take(&mut ring);
         assert_eq!(
             slot.steps.capacity(),
-            slot_index,
+            ring.capacity,
             "a new try once the room moved"
         );
     }
