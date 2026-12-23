@@ -816,7 +816,7 @@ fn diffuse() -> f32 {
 
 /// Past this many entities, each is drawn as a dot rather than a cube: the cubes of millions of
 /// entities, filled by the processor, would take seconds an image.
-fn cubes_at_most() -> u64 {
+pub(crate) fn cubes_at_most() -> u64 {
     theme::chart().view_boxes_at_most
 }
 
@@ -2649,6 +2649,13 @@ impl Space {
     pub(crate) fn lay_kept(&self, canvas: &mut Canvas) {
         self.bands.lay(canvas);
     }
+}
+
+/// Fills `area` of `canvas` with the ground of the view, for what the interface draws over the view
+/// of the engine.
+pub(crate) fn lay_ground(canvas: &mut Canvas, area: Rect) {
+    let (x, y, w, h) = area.numbers();
+    canvas.fill(x, y, w, h, theme::chart().viewport);
 }
 
 /// A fingerprint of the pixels of `viewport` in `canvas`: one in [`FINGERPRINT_STRIDE`] across and

@@ -34,8 +34,9 @@ use t3dd_gpu::{
     TextureRegion,
 };
 use t3dd_render_graph::{
-    CurrentTexture, CurrentTextures, DeclaredResource, DeclaredTexture, ImageFacts,
-    ImportedTexture, PassContext, PassRecord, PassSetBuilder, RecordFault, Stamp, Use, UseToken,
+    ContributionId, CurrentTexture, CurrentTextures, DeclaredResource, DeclaredTexture, ImageFacts,
+    ImportedTexture, PassContext, PassRecord, PassSet, PassSetBuilder, RecordFault,
+    RenderGraphError, Stamp, Use, UseToken,
 };
 
 use crate::counters::OutputCounters;
@@ -759,6 +760,17 @@ impl PaintedWords {
         }
     }
 
+    /// Puts a view at `area` in the image being made, without a painter.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn place_view(&self, area: Area) {
+        let mut packet = Packet::new(TextureId::from_raw(t3dd_base::RawHandle::new(
+            0,
+            core::num::NonZeroU32::MIN,
+        )));
+        packet.view = Some(ViewPlace::new(area));
+        self.taken.store(Some(Arc::new(packet)));
+    }
+
     /// Wakes the painter, when there is one.
     pub(crate) fn wake(&self) {
         if let Some(waker) = self.waker.load().as_ref() {
@@ -1097,6 +1109,12 @@ impl Drop for PaintedLayer {
 }
 
 impl OutputShared {
+    /// Whether a painter holds the output: who draws a view under its interface declares the passes of
+    /// both ([`declare_painted`]), and takes the place of [`PAINTED_CONTRIBUTION`].
+    pub fn is_painted(&self) -> bool {
+        self.painted.opened.load(Ordering::Acquire)
+    }
+
     /// Where the view shows in the image being made, as its painter placed it; `None` without a
     /// view. Read by the passes that draw the view, at each image: the same answer until the next
     /// one begins. The view is drawn at this size, from the corner of its texture.
@@ -1115,6 +1133,25 @@ impl OutputShared {
 struct Side {
     import: DeclaredTexture,
     token: UseToken,
+}
+
+/// Fixed (format): the contribution of a painted interface without a view ([`painted_alone`]). Who
+/// declares a view under the interface withdraws it as it deposits its own, and deposits it again
+/// when the view leaves: one writer of the output at a time, and never none.
+pub const PAINTED_CONTRIBUTION: ContributionId = ContributionId(u32::from_be_bytes(*b"pntd"));
+
+/// Fixed (structure): the rank of the painted interface among the contributions of an output: last.
+const PAINTED_RANK: u16 = 1;
+
+/// The contribution of the painted interface of the output `shared`, without a view under it.
+///
+/// # Errors
+///
+/// What the graph refuses of its passes.
+pub fn painted_alone(shared: &Arc<OutputShared>) -> Result<PassSet, RenderGraphError> {
+    let mut set = PassSetBuilder::new(PAINTED_CONTRIBUTION, PAINTED_RANK);
+    declare_painted(&mut set, shared, None);
+    set.finish()
 }
 
 /// Declares in `set`, the contribution of the caller to the output `shared`, the passes that fill
@@ -1305,8 +1342,10 @@ impl PassRecord for ViewCopy {
             return Ok(());
         };
         let place = view.area;
-        // A view drawn smaller than its place, while it follows it, fills its corner.
-        let [w, h] = held.unwrap_or([place.w, place.h]);
+        // A view drawn smaller than its place, while it follows it, fills its corner. One of the graph
+        // is never drawn past the image: a window made much larger keeps the textures of its former
+        // size until its graph is made again.
+        let [w, h] = held.unwrap_or(ctx.facts().extent());
         let shown = Area {
             w: place.w.min(w),
             h: place.h.min(h),

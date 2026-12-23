@@ -6,7 +6,7 @@
 use super::marks::Words;
 use super::{Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::numbers::{AXES, AXIS_LETTERS, BACKWARD_F32, SPAN_ENDS, centred_in};
+use crate::numbers::{AXES, AXIS_LETTERS, BACKWARD_F32, SPAN_ENDS, TWICE, centred_in};
 use crate::text::{Style, Text};
 
 /// The sizes of the mark, in pixels, and its colors.
@@ -40,6 +40,43 @@ const READOUT: Style = Style::Label;
 pub struct AxisMark;
 
 impl AxisMark {
+    /// Fixed (structure): what it draws apart: the axes, then the readout.
+    pub const PARTS: usize = 2;
+
+    /// The middle of the mark over `view`.
+    fn middle(mark: &AxisMarkLook, view: Rect) -> (i64, i64) {
+        (
+            view.right() - mark.from_end.0,
+            view.bottom() - mark.from_end.1,
+        )
+    }
+
+    /// The line of the readout over `view`: its right, its top and its height.
+    fn readout_line(text: &Text, mark: &AxisMarkLook, view: Rect) -> (i64, i64, i64) {
+        let (end, middle) = mark.readout_from_end;
+        let line = text.line_height(READOUT);
+        (
+            view.right() - end,
+            centred_in(view.bottom() - middle, 0, line),
+            line,
+        )
+    }
+
+    /// The rectangles of `view` the mark and `readout` are drawn in, however the camera is turned: that
+    /// of the axes, then that of the readout. They may share pixels.
+    pub fn areas((text, look): (&Text, &Look), view: Rect, readout: &str) -> [Rect; Self::PARTS] {
+        let mark = look.axis_mark;
+        let reach = (mark.arm + mark.disc.max(mark.dot)).ceil() as i64 + 1;
+        let middle = Self::middle(&mark, view);
+        let (end, top, line) = Self::readout_line(text, &mark, view);
+        let (side, wide) = (TWICE * reach, text.width(READOUT, readout));
+        [
+            Rect::new(middle.0 - reach, middle.1 - reach, side, side),
+            Rect::new(end - wide, top, wide, line),
+        ]
+        .map(|area| area.cut_to(view).unwrap_or_default())
+    }
+
     /// Draws the mark over `view`, `seen` the axes x, y and z in the view of the camera (right,
     /// up, towards the eye), and `readout` under it.
     pub fn draw(
@@ -50,10 +87,8 @@ impl AxisMark {
         readout: &str,
     ) {
         let mark = look.axis_mark;
-        let middle = (
-            (view.right() - mark.from_end.0) as f32,
-            (view.bottom() - mark.from_end.1) as f32,
-        );
+        let (across, down) = Self::middle(&mark, view);
+        let middle = (across as f32, down as f32);
         // The six ends, the farthest first: a negative end is the positive one turned round.
         let mut ends = [(0.0_f32, 0_usize, true); AXES * SPAN_ENDS];
         for (axis, direction) in seen.iter().enumerate() {
@@ -91,16 +126,10 @@ impl AxisMark {
                 paint::disc(canvas, end, mark.dot, faint);
             }
         }
-        let (right, middle) = mark.readout_from_end;
-        let line = text.line_height(READOUT);
         Words::write_right(
             canvas,
             text,
-            (
-                view.right() - right,
-                centred_in(view.bottom() - middle, 0, line),
-                line,
-            ),
+            Self::readout_line(text, &mark, view),
             (READOUT, look.text),
             readout,
         );
@@ -140,5 +169,29 @@ mod tests {
             .pixel(middle.0 + mark.disc as i64 - 2, middle.1)
             .unwrap_or_default();
         assert_eq!(z, mark.colors[2], "the disc of z, in front of the arm of x");
+    }
+
+    /// Nothing of the mark nor of its readout is out of the rectangles they say, and what lies between
+    /// the two is in neither. Fault to see failing: one rectangle around both, which hides the view.
+    #[test]
+    fn the_mark_and_its_readout_say_a_rectangle_each() {
+        let (look, text) = crate::widgets::test_kit::look_and_text();
+        let (wide, high) = (600, 200);
+        let mut canvas = sized_canvas(600, 200);
+        let ground = rgb(80, 80, 80);
+        canvas.fill(0, 0, wide, high, ground);
+        let view = Rect::new(0, 0, wide, high);
+        let seen = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let readout = "X 6,74 · Y 4,95 · Z 8,87 m";
+        AxisMark::draw(&mut canvas, (&text, &look), view, seen, readout);
+        let areas = AxisMark::areas((&text, &look), view, readout);
+        let holds = |area: &Rect, (x, y): (i64, i64)| area.overlaps(&Rect::new(x, y, 1, 1));
+        for at in (0..high).flat_map(|y| (0..wide).map(move |x| (x, y))) {
+            let inside = areas.iter().any(|area| holds(area, at));
+            assert!(inside || canvas.pixel(at.0, at.1) == Some(ground), "{at:?}");
+        }
+        let [axes, words] = areas;
+        assert!(words.x < axes.x, "a readout longer than the mark is wide");
+        assert!(!areas.iter().any(|area| holds(area, (words.x, axes.y))));
     }
 }

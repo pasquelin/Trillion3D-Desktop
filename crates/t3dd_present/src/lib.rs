@@ -50,7 +50,8 @@ pub use module::{
     MODULE, MODULE_NAME, OutputRecord, PresentModule, PresentShared, present_outputs,
 };
 pub use painted::{
-    Area, ChangedAreas, Handed, PaintTarget, PaintedLayer, ViewPlace, declare_painted,
+    Area, ChangedAreas, Handed, PAINTED_CONTRIBUTION, PaintTarget, PaintedLayer, ViewPlace,
+    declare_painted, painted_alone,
 };
 pub use settings::ToneCurve;
 pub use stage::{DrawnOutput, ImageSubmitted, OutputShared, OutputState, PresentStage};

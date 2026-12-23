@@ -177,6 +177,9 @@ mod theme;
 mod token_wait;
 #[cfg(target_os = "macos")]
 mod ui;
+// The view in space drawn by the render of the engine, and the scene it reads.
+#[cfg(target_os = "macos")]
+mod view;
 // The bars of tools over the view.
 #[cfg(target_os = "macos")]
 mod view_tools;

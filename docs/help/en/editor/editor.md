@@ -2,8 +2,8 @@
 
 The editor of the engine, the program `t3dd-editor` (crate `t3dd_editor`): a real window laid out
 as the web editor of Trillion3D (its panels, its layout, its components and its words), that shows a scene of the engine's ECS
-in 3D, composed on the processor until the engine renders it, and presented through the engine's
-bridge to Metal (`t3dd_metal_bridge`). It runs on macOS; elsewhere the program says that it has
+in 3D, drawn by the engine on the graphics card, under an interface composed on the processor, and
+presented by the engine's module `present`. It runs on macOS; elsewhere the program says that it has
 no display yet, and stops.
 
 ```sh
@@ -140,6 +140,19 @@ off every line, which fades to nothing without a step. With `editor.chart.floor_
 by default), the lines of a size that fade leave their average tint on the floor, which then keeps
 its light as the camera comes closer or goes away, darker far away. All three are on the page
 "view" of the window Settings.
+
+**Who draws the view.** The engine draws the 3D view on the graphics card (its module `render`): each
+entity that has a shape is a box of its size and its colour, seen from the camera of the editor. The
+processor draws the view until the engine has an image of it with all the entities, on a machine
+without a graphics card, while the module `render` is off, and past `editor.chart.view_boxes_at_most` entities. The engine does not draw the
+grid of the floor, the outline of the entity chosen nor the handles that move it yet: put
+`editor.view.drawn_by_engine` off to have them, drawn by the processor. The change is taken at once.
+
+The engine draws with the packages of shaders of the project (`shader.package.dir`, in
+`settings/project.toml`), sealed by the key the editor was built with (`T3DD_GPU_SHADER_TRUST_KEY`,
+see [the shaders](../rendering/shaders.md)). Without them the processor keeps drawing the view. The
+log of the editor says it once, with the package refused, why, and what to do. `shader.status` lists
+every package refused.
 
 **What the engine has not yet** (the other things to place, the lights and the camera as objects
 of a renderer, the background and the sky, the rotation and the scale, the steps of the bar of the
@@ -370,8 +383,8 @@ the ECS of the scene (`t3dd_ecs`, with the reflection its components carry, `t3d
 registry of commands (`t3dd_command`), the host of the engine (`t3dd_engine`), which the editor
 starts on the project it opens and whose registry of settings the window of settings reads and
 writes, its conductor of images, whose module `window` runs the loop of the editor (`window.list`
-shows its main window), and the bridge to Metal. Not of the engine: the image itself,
-the 3D view included, drawn on the processor (the bridge has no shader nor render pipeline yet);
+shows its main window), and the bridge to Metal. Not of the engine: the image
+of the interface, drawn on the processor;
 the panels and their pieces, the text and the icons, the editor's own (the engine has no interface
 nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design
 Icons 7.4.47, filled by their coverage (`crates/t3dd_controls/src/icons.rs`): each icon is the glyph the web draws for

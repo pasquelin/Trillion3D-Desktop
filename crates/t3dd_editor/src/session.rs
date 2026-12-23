@@ -1701,7 +1701,7 @@ fn window_source(
 
 /// The registry the editor makes without a host (D11): the engine's own commands and the editor's,
 /// its codes, frozen; the window alone calls it.
-fn own_registry(rate_hz: u32) -> Result<Arc<Registry>, String> {
+pub(crate) fn own_registry(rate_hz: u32) -> Result<Arc<Registry>, String> {
     let settings = CommandSettingsValues::with_rules(None, SETTINGS_MEMORY_BYTES);
     let mut builder = RegistryBuilder::new(
         DIRECTORY,

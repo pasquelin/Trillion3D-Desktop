@@ -12,7 +12,7 @@ use t3dd_gpu::{
 };
 use t3dd_module::ServiceRequester;
 use t3dd_platform::WindowId;
-use t3dd_present::OutputShared;
+use t3dd_present::{OutputShared, PAINTED_CONTRIBUTION, painted_alone};
 use t3dd_render_graph::{ContributionSink, OutputExtent, OutputOutcome, RenderOutputId};
 use t3dd_screen_pass::ScreenPass;
 
@@ -24,7 +24,9 @@ use crate::scene::lent::Lent;
 use crate::scene::passes::SceneShape;
 use crate::shaders::generated::PlainLight;
 use crate::state::{OutputDrawing, OutputReport};
-use crate::view::contribution::{CONTRIBUTION, Contribution, LeftOut, ShownPart, ShownWorld};
+use crate::view::contribution::{
+    CONTRIBUTION, Contribution, LeftOut, ShownPart, ShownWorld, shown_in_window,
+};
 use crate::view::counts::{CountsRead, CountsReader};
 use crate::view::culling::CullShape;
 use crate::view::desc::{ViewDesc, ViewKind, ViewOutputId};
@@ -111,6 +113,8 @@ struct OutputWorld {
     images: Arc<ImagesMade>,
     /// The consumer of its images; none until the conductor has a place for it.
     lease: Option<ConsumerLease>,
+    /// Whether the answer to `lease` is still to be read, and said to the scene.
+    unanswered: bool,
     /// Why its consumer was refused: asked again with another stage only.
     refused: Option<ErrorCode>,
     /// The reader of the contribution to come, and those before it.
@@ -159,6 +163,7 @@ struct Given {
     pipelines: Pipelines,
     format: Option<TextureFormat>,
     screen: bool,
+    painted: bool,
 }
 
 /// What shows an output: how it is told from the others while it is made again.
@@ -180,6 +185,13 @@ pub(super) struct OutputPlace {
     pub(super) stage: Option<(OutputId, u32)>,
     pub(super) extent: OutputExtent,
     pub(super) outcome: OutputOutcome,
+}
+
+impl OutputPlace {
+    /// Its window, when the interface there is painted by the processor.
+    fn painted(&self) -> Option<&Arc<OutputShared>> {
+        self.shared.as_ref().filter(|shared| shared.is_painted())
+    }
 }
 
 /// What a contribution is made with, whatever the output.
@@ -284,6 +296,7 @@ impl DrawnOutput {
                     head: Arc::new(Lent::new(HeadViews::default())),
                     images: Arc::default(),
                     lease: None,
+                    unanswered: false,
                     refused: None,
                     reader: None,
                     readers: Vec::new(),
@@ -324,8 +337,22 @@ impl DrawnOutput {
         self.set_views(&[], leaving);
         if let Some(sink) = sink.filter(|_| self.deposited) {
             // A full queue at a stop: the graph drops the contribution with its output.
-            let _ = sink.withdraw(self.place.graph, CONTRIBUTION);
+            let _ = self.leave(sink);
         }
+    }
+
+    /// Takes its passes back, a painted interface left alone in their place. Whether it is done: the
+    /// queue of the graph may be full.
+    fn leave(&self, sink: &ContributionSink) -> bool {
+        let graph = self.place.graph;
+        if sink.withdraw(graph, CONTRIBUTION).is_err() {
+            return false;
+        }
+        // Two passes the graph took before: never refused.
+        self.place
+            .painted()
+            .and_then(|shared| painted_alone(shared).ok())
+            .is_none_or(|set| sink.deposit(graph, set).is_ok())
     }
 
     /// Writes what the head of the next images reads: `head_of` gives each view. Whether
@@ -336,6 +363,11 @@ impl DrawnOutput {
         light: &PlainLight,
     ) -> bool {
         let mut missed = false;
+        let every = self.worlds.iter().flat_map(|world| &world.views);
+        let in_window = shown_in_window(
+            every.map(|held| (held.view, held.kind)),
+            self.place.painted().is_some(),
+        );
         for world in &self.worlds {
             let views = world
                 .views
@@ -344,6 +376,11 @@ impl DrawnOutput {
                     let parts = HeadParts {
                         values: Arc::clone(&held.values),
                         extent: held.extent.clone(),
+                        window: self
+                            .place
+                            .shared
+                            .clone()
+                            .filter(|_| in_window == Some(held.view)),
                     };
                     head_of(held.view, parts)
                 })
@@ -391,28 +428,47 @@ impl DrawnOutput {
         }
     }
 
-    /// Inscribes the consumers that miss, one per world. Whether the queue of the conductor is full.
+    /// Inscribes the consumers that miss, one per world, and says to its scene each one the conductor
+    /// took since, once it has slots: the complete publication asked then comes with a step. Whether
+    /// to come back: the queue of the conductor is full, or it has not answered, which wakes nobody.
     pub(super) fn inscribe(
         &mut self,
         board: &OutputBoard,
         channels: SceneChannels,
-        scenes: &[WorldScene],
+        scenes: &mut [WorldScene],
         service: &ServiceRequester,
     ) -> bool {
         let Some((stage, generation)) = self.place.stage else {
             // Asked again as its owner says the stage added.
             return false;
         };
-        let mut full = false;
+        let mut again = false;
         for held in &mut self.worlds {
+            let scene = scenes.iter_mut().find(|scene| scene.world == held.world);
             if let Some(lease) = &mut held.lease {
-                if let ConsumerState::Refused(code) = lease.state() {
-                    held.lease = None;
-                    held.refused = Some(code);
+                if held.unanswered {
+                    match lease.state() {
+                        ConsumerState::Waiting => {
+                            again = true;
+                            continue;
+                        }
+                        ConsumerState::Added => {
+                            if let Some(scene) = scene
+                                && !scene.note_publication_asked()
+                            {
+                                // Said at the point of service that gives it its first slots.
+                                continue;
+                            }
+                        }
+                        ConsumerState::Refused(code) => {
+                            held.lease = None;
+                            held.refused = Some(code);
+                        }
+                    }
+                    held.unanswered = false;
                 }
                 continue;
             }
-            let scene = scenes.iter().find(|scene| scene.world == held.world);
             let Some(scene) = scene.filter(|_| held.refused.is_none()) else {
                 continue;
             };
@@ -425,13 +481,17 @@ impl DrawnOutput {
             let output = held.intake(&self.place, service);
             match SceneIntake::new(&setup, channels, Arc::clone(&scene.shared), output) {
                 Ok(intake) => match board.add_consumer(stage, generation, Box::new(intake)) {
-                    Ok(lease) => held.lease = Some(lease),
-                    Err(_) => full = true,
+                    Ok(lease) => {
+                        held.lease = Some(lease);
+                        held.unanswered = true;
+                        again = true;
+                    }
+                    Err(_) => again = true,
                 },
                 Err(error) => held.refused = Some(error.code),
             }
         }
-        full
+        again
     }
 
     /// Gives its graph the contribution it needs, when what it is made of changed. Off the image.
@@ -439,10 +499,7 @@ impl DrawnOutput {
         let mut made = Made::default();
         if self.worlds.is_empty() {
             if self.deposited {
-                made.again = making
-                    .sink
-                    .withdraw(self.place.graph, CONTRIBUTION)
-                    .is_err();
+                made.again = !self.leave(making.sink);
                 self.deposited = made.again;
             }
             self.given = None;
@@ -464,6 +521,7 @@ impl DrawnOutput {
             return made;
         };
         let shared = self.place.shared.as_ref();
+        let painted = self.place.painted();
         let mut plan = || making.screen?.plan(shared?).ok();
         let given = Given {
             worlds: shapes
@@ -482,6 +540,7 @@ impl DrawnOutput {
             pipelines,
             format: shared.and_then(|shared| shared.output_format()),
             screen: plan().is_some(),
+            painted: painted.is_some(),
         };
         if self.given.as_ref() == Some(&given) {
             return made;
@@ -504,6 +563,7 @@ impl DrawnOutput {
             worlds: &worlds,
             hooks: making.hooks,
             pipelines: &pipelines,
+            painted,
         };
         let (set, left_out) = match contribution.build(&mut plan) {
             Ok(built) => built,
@@ -517,7 +577,12 @@ impl DrawnOutput {
         for world in &self.worlds {
             world.images.begin_reading();
         }
-        if making.sink.deposit(self.place.graph, set).is_err() {
+        // The interface alone leaves as its view comes: applied at the same point of service.
+        let graph = self.place.graph;
+        let alone = painted.map_or(Ok(()), |_| {
+            making.sink.withdraw(graph, PAINTED_CONTRIBUTION)
+        });
+        if alone.is_err() || making.sink.deposit(graph, set).is_err() {
             made.again = true;
             return made;
         }
@@ -562,6 +627,8 @@ impl DrawnOutput {
 pub(super) struct HeadParts {
     pub(super) values: Arc<ViewValues>,
     pub(super) extent: OutputExtent,
+    /// The window that shows it.
+    pub(super) window: Option<Arc<OutputShared>>,
 }
 
 /// The worlds of an output as its contribution takes them, a reader of the counts made for those

@@ -13,37 +13,54 @@
 //! `present` switched off, no card), the own presenter comes back: the editor is never without a
 //! display.
 //!
+//! **The view in space.** The module also gives the window the views of the render and the output they
+//! show on; the window opens the view of its pane there ([`crate::view`]) and hands the entities it
+//! shows. The module brings them into the world of the engine, whose main track is paused, and has
+//! it play one step: the render reads the world at its steps alone. The window shows the view once
+//! those entities are on the card, not before; and when the render cannot draw, the module gives the
+//! window the reason, for its log.
+//!
 //! The windows that float (lists, bubbles, palettes) keep their own presenter: the module `window`
 //! holds the main window alone.
 
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arc_swap::ArcSwapOption;
 use objc2_quartz_core::CACurrentMediaTime;
-use t3dd_base::{EngineError, ModuleName};
+use t3dd_base::{EngineError, ErrorCode, ModuleName, MonotonicClock, NS_PER_MS, Nanos, TrackId};
+use t3dd_command::{
+    AuthorKind, CallOrigin, CallRequest, CallTicket, Envelope, Grants, LocalSource, Registry,
+    ServiceWaker, Status,
+};
 use t3dd_controls::canvas::Canvas;
 use t3dd_ecs::World;
+use t3dd_frame::commands::control_codes::NOT_PAUSED;
 use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule,
-    RunningModule, ServiceContext, StopContext,
+    RunningModule, ServiceContext, ServiceRequester, StopContext,
 };
 use t3dd_present::{
     ChangedAreas, Handed, OutputCounters, OutputFollow, OutputRecord, OutputShared, OutputState,
-    PaintedLayer, PresentShared, declare_painted,
+    PaintedLayer, PresentShared, ViewPlace, painted_alone,
 };
-use t3dd_render_graph::{ContributionId, PassSetBuilder, RenderGraphState, RenderOutputId};
+use t3dd_render_graph::{RenderGraphState, RenderOutputId};
+use t3dd_renderer::{RenderModule, RenderViews};
+use t3dd_settings::FactSet;
+use t3dd_shader::{ShaderError, ShaderState};
 
 use crate::app::Wake;
 use crate::desk::{SystemWindow, WakeSender};
 use crate::handoff::PresentTimes;
 use crate::presenter::{Changed, Gpu, KeptTimes, Presenter, Sent, layer};
+use crate::swarm::Swarm;
+use crate::ui::Rect;
+use crate::view::{EngineView, ObjectLists, SceneMirror, ShownObject};
 
 /// The module that gives the main window its output.
 pub(crate) const MODULE_NAME: ModuleName = ModuleName("editor_display");
-
-/// Fixed (format): the contribution of the interface to the graph of the main window.
-const CONTRIBUTION: ContributionId = ContributionId(1);
 
 /// The module, as the host of the editor lists it.
 pub(crate) static MODULE: DisplayModule = DisplayModule;
@@ -52,14 +69,71 @@ pub(crate) static MODULE: DisplayModule = DisplayModule;
 /// process is lent to the engine, so one output is here.
 static MAIN: MainOutput = MainOutput {
     output: ArcSwapOption::const_empty(),
+    view: ArcSwapOption::const_empty(),
+    objects: ArcSwapOption::const_empty(),
+    undrawn: ArcSwapOption::const_empty(),
     wake: ArcSwapOption::const_empty(),
+    view_came: AtomicBool::new(false),
 };
 
 /// What the module and the window share.
 struct MainOutput {
     output: ArcSwapOption<OutputShared>,
+    /// Where the window opens the view of its pane.
+    view: ArcSwapOption<ViewSource>,
+    /// The entities the window shows, until the module takes them.
+    objects: ArcSwapOption<Vec<ShownObject>>,
+    /// Why the render draws no view, until the window writes it in its log.
+    undrawn: ArcSwapOption<Undrawn>,
     /// What wakes the loop of the window.
     wake: ArcSwapOption<WakeSender>,
+    /// Raised when the window has an image to compose for the view; lowered by its loop.
+    view_came: AtomicBool,
+}
+
+/// Where the view of the window is opened, and who is asked once its entities changed.
+#[derive(Debug)]
+struct ViewSource {
+    views: RenderViews,
+    output: RenderOutputId,
+    service: ServiceRequester,
+    /// The window waits for an image of its view.
+    waits: AtomicBool,
+    /// The render holds the entities of the window on the card.
+    filled: AtomicBool,
+}
+
+/// Why the render draws no view, as the log of the editor says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Undrawn {
+    /// What misses, and why.
+    pub(crate) why: String,
+    /// What to do; empty when nothing says it.
+    pub(crate) remedy: &'static str,
+}
+
+impl Undrawn {
+    /// `what` the render misses, and the code it was refused by; without one no package gave it,
+    /// and the `package` of shaders refused last is why.
+    fn new(
+        (what, refused): (&str, Option<ErrorCode>),
+        package: Option<(&Path, ShaderError, &'static str)>,
+    ) -> Self {
+        let (why, remedy) = match (refused, package) {
+            (Some(code), _) => (format!("{what}: {code}"), ""),
+            (None, Some((path, error, remedy))) => (format!("{}: {error}", path.display()), remedy),
+            (None, None) => (format!("{what}: {}", ShaderError::UnknownRecipe), ""),
+        };
+        Self { why, remedy }
+    }
+
+    /// Why the render of `world` draws no view on `output`, when it is not a matter of time.
+    fn of(world: &World, output: RenderOutputId) -> Option<Self> {
+        let undrawn = world.resource::<RenderModule>().ok()?.undrawn(output)?;
+        let shader = world.resource::<ShaderState>().ok();
+        let package = shader.as_ref().and_then(|shader| shader.last_refusal());
+        Some(Self::new(undrawn, package))
+    }
 }
 
 impl MainOutput {
@@ -73,6 +147,77 @@ impl MainOutput {
             wake.send(Wake::Presentation);
         }
     }
+
+    /// Gives the window where to open its view, when it is elsewhere than before; then wakes it if
+    /// it waits for something of the view.
+    fn give_view(
+        &self,
+        source: Option<(RenderViews, RenderOutputId)>,
+        filled: bool,
+        service: &ServiceRequester,
+    ) {
+        let held = self.view.load_full();
+        let kept = match (&held, &source) {
+            (Some(held), Some((views, output))) => {
+                held.output == *output && held.views.is_same(views)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        // Shown no more, its view closed by another: the processor draws it again.
+        let left = held
+            .as_ref()
+            .is_some_and(|held| held.filled.swap(filled, Ordering::SeqCst) && !filled);
+        // SeqCst, as the window's: the wait it says before it looks for an image is seen here, or
+        // it sees the image this service follows. Nothing to show before the entities are there.
+        let waited = held
+            .filter(|_| filled)
+            .is_some_and(|held| held.waits.swap(false, Ordering::SeqCst));
+        if !kept {
+            self.view.store(source.map(|(views, output)| {
+                views.follow_images(service.clone());
+                Arc::new(ViewSource {
+                    views,
+                    output,
+                    service: service.clone(),
+                    waits: AtomicBool::new(false),
+                    filled: AtomicBool::new(filled),
+                })
+            }));
+        }
+        if waited || left || !kept {
+            self.wake_for_view();
+        }
+    }
+
+    /// Gives the window why its view is not drawn, for its log; `None` once it is again, and a
+    /// reason not written yet never is.
+    fn say_undrawn(&self, why: Option<Undrawn>) {
+        let said = why.is_some();
+        self.undrawn.store(why.map(Arc::new));
+        if said {
+            self.wake_for_view();
+        }
+    }
+
+    /// Has the window compose an image.
+    fn wake_for_view(&self) {
+        if let Some(wake) = self.wake.load().as_ref() {
+            self.view_came.store(true, Ordering::Release);
+            // A loop already ended wakes for nothing.
+            wake.send(Wake::Presentation);
+        }
+    }
+}
+
+/// Whether the window has an image to compose for its view, said once.
+pub(crate) fn view_came() -> bool {
+    MAIN.view_came.swap(false, Ordering::AcqRel)
+}
+
+/// Why the engine draws no view, said once each time the reason changes.
+pub(crate) fn undrawn_came() -> Option<Arc<Undrawn>> {
+    MAIN.undrawn.swap(None)
 }
 
 /// Whether `one` and `other` are the same output, or both none.
@@ -89,7 +234,11 @@ pub(crate) struct DisplayModule;
 
 impl ModuleDefinition for DisplayModule {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
+        let mut declared = ModuleDeclarations::new();
+        // The render gives it when it starts and takes it back when it stops: the view of the pane
+        // opens or goes then.
+        declared.reads_fact(t3dd_settings::fact_names::RENDER_WORKING_COLOR_SPACE);
+        Ok(declared)
     }
 
     fn prepare(
@@ -99,8 +248,19 @@ impl ModuleDefinition for DisplayModule {
         context.opener().request_service();
         Ok(Box::new(Display {
             opener: context.opener().clone(),
+            clock: context.clock(),
             following: None,
             deposited: None,
+            scene: None,
+            filled: false,
+            undrawn: None,
+            step: MainStep {
+                commands: context.shared_commands(),
+                source: None,
+                playing: false,
+                owed: false,
+                publication: 0,
+            },
         }))
     }
 }
@@ -108,10 +268,128 @@ impl ModuleDefinition for DisplayModule {
 /// The module running.
 struct Display {
     opener: ModuleOpener,
+    clock: MonotonicClock,
     /// The life of `present` it follows, and the lease of that follow.
     following: Option<(Arc<PresentShared>, OutputFollow)>,
     /// The output of the graph its passes were deposited on last.
     deposited: Option<RenderOutputId>,
+    /// The entities of the window in the world of the engine; none before the first ones.
+    scene: Option<SceneMirror>,
+    /// The render held them all on the card since the world of the engine shows in a view: those
+    /// that come later join an image already shown.
+    filled: bool,
+    /// Why the render draws no view, as last given to the window.
+    undrawn: Option<Undrawn>,
+    step: MainStep,
+}
+
+/// Asks the service of the module when an answer comes to its source.
+struct AnswerCame(ServiceRequester);
+
+impl ServiceWaker for AnswerCame {
+    fn wake(&self) {
+        self.0.request();
+    }
+}
+
+/// The steps the main track plays for the render, one at a time.
+struct MainStep {
+    commands: Arc<Registry>,
+    /// Where the answers come; opened at the first step.
+    source: Option<LocalSource>,
+    /// A step was asked, and is not over.
+    playing: bool,
+    /// The render has something to read since the last step asked: the world changed, or a complete
+    /// publication is asked.
+    owed: bool,
+    /// The complete publication of the render a step was owed for last, by its number.
+    publication: u64,
+}
+
+/// Fixed (structure): how soon the module looks again at a step under way, or asks again one refused
+/// for a cause that passes: about an image of a fast screen, and only while a step is
+/// under way or owed.
+const LOOK_AGAIN_AFTER_NS: u64 = 4 * NS_PER_MS;
+
+/// Fixed (format): the command that plays steps of a paused track, and its arguments: one step.
+const STEP: (&str, &str) = ("frame.step", "{\"steps\":1}");
+
+impl MainStep {
+    /// Reads what was answered, then asks the step owed once none plays.
+    fn serve(&mut self, service: &ServiceRequester) {
+        if let Some(source) = &mut self.source {
+            while let Some(answer) = source.next_answer(&self.commands) {
+                if answer.status != Status::Pending {
+                    self.playing = false;
+                    self.owed |= is_to_play_again(&answer);
+                }
+            }
+        }
+        if !self.owed || self.playing {
+            return;
+        }
+        let source = match &mut self.source {
+            Some(source) => source,
+            none => match self.commands.open_local_source(
+                CallOrigin::Local,
+                Grants::interface().grant_all(),
+                (AuthorKind::Person, 0),
+                Box::new(AnswerCame(service.clone())),
+            ) {
+                Ok(source) => none.insert(source),
+                Err(error) => {
+                    t3dd_base::say_error!("t3dd-editor: the view in space: {error}");
+                    // Tried again with the next change, not before.
+                    self.owed = false;
+                    return;
+                }
+            },
+        };
+        self.owed = false;
+        let (name, args) = STEP;
+        match source.call(&self.commands, CallRequest::json(name, args)) {
+            CallTicket::Ready(answer) if answer.status != Status::Pending => {
+                self.owed = is_to_play_again(&answer);
+            }
+            CallTicket::Ready(_) | CallTicket::Queued(_) => self.playing = true,
+        }
+    }
+
+    /// Owes one step to the complete publication `asked` by the render, once: its track is paused, and
+    /// nothing else brings it. Zero is none.
+    fn follow_publication(&mut self, asked: u64) {
+        if asked != 0 && asked != self.publication {
+            self.publication = asked;
+            self.owed = true;
+        }
+    }
+
+    /// Whether the render has not read the world as it is: a step plays, or is owed. The module looks
+    /// again until then: an answer sent on the thread that read the one before wakes nobody.
+    fn is_busy(&self) -> bool {
+        self.playing || self.owed
+    }
+
+    /// Lets its source go.
+    fn close(&mut self) {
+        if let Some(source) = self.source.take() {
+            // Its registry is the one it opened in: nothing is refused.
+            let _ = source.close(&self.commands);
+        }
+    }
+}
+
+/// Whether the step of `answer` is to be played again: refused for a cause that passes, another
+/// control holding the track. Says any other refusal; nothing for a track that plays already, whose
+/// next step shows what changed.
+fn is_to_play_again(answer: &Envelope) -> bool {
+    let Some(error) = &answer.error else {
+        return false;
+    };
+    if !error.0.retryable && error.code() != NOT_PAUSED {
+        t3dd_base::say_error!("t3dd-editor: the view in space: {error}");
+    }
+    error.0.retryable
 }
 
 impl PreparedModule for Display {
@@ -121,11 +399,23 @@ impl PreparedModule for Display {
 impl RunningModule for Display {
     t3dd_module::trims_nothing!();
 
-    /// Asked by `present` each time an output is added, made anew or let go: nothing at each lot.
+    fn facts_changed(
+        &mut self,
+        _changed: &[&'static str],
+        _facts: &FactSet,
+        _ctx: &mut ServiceContext<'_>,
+    ) {
+        self.opener.request_service();
+    }
+
+    /// Asked by `present` each time an output is added, made anew or let go, and by the render each
+    /// time what it holds or can draw changes: nothing at each lot.
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         let Some(present) = t3dd_present::present_outputs(ctx.world) else {
             self.following = None;
             self.deposited = None;
+            self.filled = false;
+            MAIN.give_view(None, false, &self.opener.service_requester());
             MAIN.give(None);
             return;
         };
@@ -143,15 +433,77 @@ impl RunningModule for Display {
         // what it is now.
         let main = main.filter(|record| record.shared.state() != OutputState::Failed);
         let filled = main.filter(|record| self.fills(record, ctx.world));
+        let service = self.opener.service_requester();
+        let views = t3dd_renderer::render_views(ctx.world)
+            .zip(filled.as_ref().and_then(|record| record.graph));
+        if let Some(objects) = MAIN.objects.swap(None) {
+            self.bring(ctx.world, &objects);
+        }
+        // First: the step it owes is asked at once.
+        self.follow_render(ctx.world, filled.as_ref().and_then(|record| record.graph));
+        self.step.serve(&service);
+        MAIN.give_view(views, self.filled, &service);
         MAIN.give(filled.map(|record| record.shared));
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
+    fn service_due(&self) -> Option<Nanos> {
+        self.step
+            .is_busy()
+            .then(|| Nanos(self.clock.now().0.saturating_add(LOOK_AGAIN_AFTER_NS)))
+    }
+
+    fn stop(mut self: Box<Self>, context: &mut StopContext<'_>) {
+        MAIN.give_view(None, false, &self.opener.service_requester());
         MAIN.give(None);
+        MAIN.objects.store(None);
+        MAIN.undrawn.store(None);
+        if self.scene.is_some() {
+            self.bring(context.world(), &[]);
+        }
+        self.step.close();
     }
 }
 
 impl Display {
+    /// Makes `world` hold `objects`, for the next step.
+    fn bring(&mut self, world: &mut World, objects: &[ShownObject]) {
+        let scene = match &mut self.scene {
+            Some(scene) => Ok(scene),
+            none => SceneMirror::new(world).map(|scene| none.insert(scene)),
+        };
+        let followed = scene.and_then(|scene| scene.follow(world, objects));
+        self.step.owed |= followed.unwrap_or_else(|error| {
+            t3dd_base::say_error!("t3dd-editor: the view in space: {error}");
+            // The other objects are there all the same.
+            true
+        });
+    }
+
+    /// Reads what the render of `world` holds of the entities, and why it draws no view.
+    fn follow_render(&mut self, world: &World, output: Option<RenderOutputId>) {
+        let render = world.resource::<RenderModule>().ok();
+        let shown = render.as_ref().and_then(|render| {
+            let mut scenes = render.scenes().iter();
+            scenes.find(|scene| scene.world == TrackId::MAIN)
+        });
+        // The scene of the render leaves with its last view: the next one fills again.
+        self.filled &= shown.is_some();
+        if let Some(scene) = shown {
+            self.step.follow_publication(scene.publication_asked);
+        }
+        // Not at rest first: a world that moves is never still.
+        if !self.filled
+            && let (Some(scene), Some(render)) = (&self.scene, &render)
+        {
+            self.filled = render.holds_scene(TrackId::MAIN, scene.objects());
+        }
+        let undrawn = output.and_then(|output| Undrawn::of(world, output));
+        if self.undrawn != undrawn {
+            self.undrawn.clone_from(&undrawn);
+            MAIN.say_undrawn(undrawn);
+        }
+    }
+
     /// Whether the graph of `record` carries the passes of the interface, deposited on it here when
     /// it is a new one; `false` until it is open, or when they are refused.
     fn fills(&mut self, record: &OutputRecord, world: &World) -> bool {
@@ -164,9 +516,7 @@ impl Display {
         let Ok(state) = world.resource::<RenderGraphState>() else {
             return false;
         };
-        let mut set = PassSetBuilder::new(CONTRIBUTION, 1);
-        declare_painted(&mut set, &record.shared, None);
-        let set = match set.finish() {
+        let set = match painted_alone(&record.shared) {
             Ok(set) => set,
             Err(error) => {
                 t3dd_base::say_error!("t3dd-editor: the passes of the main window: {error}");
@@ -200,6 +550,11 @@ pub(crate) struct MainPresenter {
     kept: KeptTimes,
     /// What the engine was sent, added to what the own presenters that ended sent.
     sent: Sent,
+    /// The view of the pane of the scene, drawn by the engine.
+    view: EngineView,
+    lists: ObjectLists,
+    /// Where the entities were given last, and the edits of the world then.
+    given: Option<(Arc<ViewSource>, u64)>,
 }
 
 /// The output of the engine a window hands its images to.
@@ -258,7 +613,12 @@ impl EngineScreen {
 
     /// Hands `image`, `changed` since the last one it took: what it sent, or `None` when it could
     /// not take it. No allocation, no wait.
-    fn hand(&mut self, image: &Canvas, changed: &Changed) -> Option<(usize, Option<usize>)> {
+    fn hand(
+        &mut self,
+        image: &Canvas,
+        changed: &Changed,
+        view: Option<&ViewPlace>,
+    ) -> Option<(usize, Option<usize>)> {
         let mut areas = ChangedAreas::none();
         if changed.is_whole() {
             areas.set_whole();
@@ -274,7 +634,7 @@ impl EngineScreen {
         let extent = [image.width(), image.height()];
         let handed = self
             .layer
-            .hand(extent, &areas, None, &mut |area, row_bytes, rows| {
+            .hand(extent, &areas, view, &mut |area, row_bytes, rows| {
                 count += 1;
                 let numbers = (
                     i64::from(area.x),
@@ -308,7 +668,7 @@ fn copy_rows(
 }
 
 /// `rect` in the pixels of an output, what lies before its first pixel cut.
-fn area_of(rect: crate::ui::Rect) -> t3dd_present::Area {
+pub(crate) fn area_of(rect: Rect) -> t3dd_present::Area {
     let side = |value: i64| u32::try_from(value.max(0)).unwrap_or(u32::MAX);
     let (left, top) = (rect.x.max(0), rect.y.max(0));
     t3dd_present::Area::new(
@@ -331,7 +691,59 @@ impl MainPresenter {
             presented_before: 0,
             kept: KeptTimes::default(),
             sent: Sent::default(),
+            view: EngineView::default(),
+            lists: ObjectLists::default(),
+            given: None,
         }
+    }
+
+    /// Follows the pane of the scene, `shown` in the pixels of the window, `None` while the engine
+    /// is not to draw it, seen from `camera`. Where the engine shows it under the interface; `None`
+    /// until it has an image of it, with the entities given: the loop is woken then.
+    pub(crate) fn follow_view(
+        &mut self,
+        shown: Option<Rect>,
+        camera: &crate::space::Camera,
+    ) -> Option<ViewPlace> {
+        let source = MAIN.view.load();
+        let source = source.as_ref()?;
+        // Its own presenter shows what the processor painted alone.
+        let shown = shown.filter(|_| self.own.is_none());
+        // SeqCst: said before the image is looked for ([`MainOutput::give_view`]).
+        source.waits.store(shown.is_some(), Ordering::SeqCst);
+        let pane = shown.map(|view| (source.output, area_of(view)));
+        let place = self
+            .view
+            .follow(&source.views, pane, &camera.into())
+            .filter(|_| source.filled.load(Ordering::SeqCst));
+        if place.is_some() {
+            source.waits.store(false, Ordering::SeqCst);
+        }
+        place
+    }
+
+    /// Gives the engine the entities `swarm` shows, when they changed since the last time: `again`
+    /// for another world. Allocates nothing once warm.
+    pub(crate) fn give_scene(&mut self, swarm: &mut Swarm, again: bool) -> Result<(), String> {
+        let source = MAIN.view.load();
+        let Some(source) = source.as_ref().filter(|_| self.own.is_none()) else {
+            return Ok(());
+        };
+        let edits = swarm.changes();
+        let known = self
+            .given
+            .as_ref()
+            .is_some_and(|(held, seen)| Arc::ptr_eq(held, source) && *seen == edits);
+        if known && !again && !swarm.moving() {
+            return Ok(());
+        }
+        let list = self.lists.filled(|objects| {
+            swarm.visit(|entity, seen| objects.extend(ShownObject::try_from((entity, &seen))))
+        })?;
+        MAIN.objects.store(Some(list));
+        source.service.request();
+        self.given = Some((Arc::clone(source), edits));
+        Ok(())
     }
 
     /// Follows the display of `window`, the main one, never waiting but to end an own presenter: the
@@ -458,27 +870,27 @@ impl MainPresenter {
         }
     }
 
-    /// Hands `image` over, `changed` since the one before: whether the one that shows the window
-    /// took it.
+    /// Hands `image` over, `changed` since the one before, the view of the engine in `view`: whether
+    /// the one that shows the window took it.
     pub(crate) fn present_changed(
         &mut self,
         gpu: &mut Gpu,
-        image: &Canvas,
-        changed: &Changed,
+        (image, changed): (&Canvas, &Changed),
+        view: Option<&ViewPlace>,
     ) -> Result<bool, String> {
         if let Some(own) = self.own.as_mut() {
             // Not shown yet, the engine takes each image whole; one it could not take is asked again
             // (`EngineScreen::asks`), so that the window never stays on an older image.
             if let Some(engine) = self.engine.as_mut() {
-                engine.behind =
-                    !engine.ready(self.extent) || engine.hand(image, &Changed::whole()).is_none();
+                engine.behind = !engine.ready(self.extent)
+                    || engine.hand(image, &Changed::whole(), None).is_none();
             }
             return own.present_changed(gpu, image, changed);
         }
         let Some((bytes, areas)) = self
             .engine
             .as_mut()
-            .and_then(|engine| engine.hand(image, changed))
+            .and_then(|engine| engine.hand(image, changed, view))
         else {
             return Ok(false);
         };
@@ -518,8 +930,12 @@ impl MainPresenter {
             own,
             engine,
             mut kept,
+            mut view,
             ..
         } = self;
+        if let Some(source) = MAIN.view.load().as_ref() {
+            view.close(&source.views);
+        }
         drop(engine);
         if let Some(own) = own {
             kept.add(own.close_keeping_times(gpu)?);
@@ -531,7 +947,42 @@ impl MainPresenter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::Rect;
+    use crate::session::own_registry;
+
+    /// The log names the package refused and what to do; without one, the pipeline that misses.
+    /// Fault to see failing: the code of the pipeline alone, the package never named.
+    #[test]
+    fn why_the_view_is_not_drawn_names_the_package() {
+        let missing = ("render.visibility", None);
+        let alone = Undrawn::new(missing, None);
+        let said = ShaderError::UnknownRecipe;
+        assert_eq!(alone.why, format!("render.visibility: {said}"));
+        assert!(alone.remedy.is_empty());
+        let (path, error) = (Path::new("shaders/render"), ShaderError::NoDevice);
+        let refused = Undrawn::new(missing, Some((path, error, "sign it again")));
+        assert_eq!(refused.why, format!("shaders/render: {error}"));
+        assert_eq!(refused.remedy, "sign it again");
+    }
+
+    /// Each complete publication the render asks is owed one step, and one only: neither the same read
+    /// again nor none owes another. Fault to see failing: a step owed as long as one is asked, played
+    /// every few milliseconds at rest.
+    #[test]
+    fn a_publication_asked_is_owed_one_step() {
+        let commands = own_registry(1).unwrap_or_else(|error| panic!("the registry: {error}"));
+        let mut step = MainStep {
+            commands,
+            source: None,
+            playing: false,
+            owed: false,
+            publication: 0,
+        };
+        let owed = [0, 1, 1, 0, 4, 4].map(|asked| {
+            step.follow_publication(asked);
+            core::mem::take(&mut step.owed)
+        });
+        assert_eq!(owed, [false, true, false, false, true, false]);
+    }
 
     /// A rectangle of the interface that begins before the window keeps its part inside. Fault seen
     /// failing: its size kept, its corner moved.

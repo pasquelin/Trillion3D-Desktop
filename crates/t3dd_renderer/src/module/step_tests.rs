@@ -22,7 +22,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, name_key, within_limit};
-use t3dd_base::{FrameIndex, MonotonicClock, Nanos, TickIndex, TrackId};
+use t3dd_base::{
+    FrameIndex, MonotonicClock, NS_PER_SECOND, NanoDuration, Nanos, RawHandle, TickIndex, TrackId,
+};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES};
 use t3dd_ecs::{
     Component as _, EcsError, EntityHandle, Query, ReflectedValues, TypeRegistry, World, system,
@@ -37,7 +39,7 @@ use t3dd_frame::publish::{
 use t3dd_frame::settings::{OutputBoardSettings, PUBLISH_SETS};
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::test_support::{arm, publishing_lot};
-use t3dd_math::WorldPosition;
+use t3dd_math::{Quat, WorldPosition};
 use t3dd_module::ModuleDefinition as _;
 use t3dd_settings::SettingSetDecl;
 use t3dd_tasks::test_support::{KeptRuns, played_lot, start_without_workers};
@@ -57,7 +59,9 @@ use crate::scene::extract::{AddedPlacements, DrawDeltas, EXTRACT_RENDERED_MESHES
 use crate::scene::intake::SceneChannels;
 use crate::shaders::generated::DrawDelta;
 use crate::view::camera::{CameraPlace, Projection};
-use crate::view::desc::ViewKind;
+use crate::view::desc::{ViewKind, ViewOutputId};
+use crate::view::held::HeldCamera;
+use crate::view::table::ViewBoard;
 
 /// Fixed (test): the images a second of the stage, one per step.
 const STAGE_HZ: u32 = 120;
@@ -461,6 +465,52 @@ fn packages_go_back_at_the_next_image() {
     });
 }
 
+/// A scene made after the last step of its world says the complete publication asked for it once the
+/// conductor took its consumer, comes back until then, and one step brings the whole world; the same
+/// when it is published again, and nothing more at rest. Fault to see failing: the answer of the
+/// conductor waited for by nobody, the scene empty until something else plays a step.
+#[test]
+fn a_scene_made_late_says_the_step_it_waits_for() {
+    within_limit(|| {
+        const DRAWN: u32 = 2;
+        let mut images = Images::reference(Rules::default());
+        let _ = images.open_view(
+            0,
+            ViewKind::Main,
+            Projection::default(),
+            CameraPlace::default(),
+        );
+        images.settle();
+        // The track the frame loop gives first.
+        let (mut drawn, scene, service) = images.output_and_scene(TrackId::MAIN);
+        l2_common::within(move || {
+            let (mut play, _) = play(DRAWN);
+            assert_eq!(play.track, scene.world);
+            let mut scenes = [scene];
+            drawn.place.stage = Some(play.stage);
+            let board = play.rig.conductor.output_board();
+            play.steps(4);
+            let mut said = 0;
+            for _ in 0..2 {
+                let again = drawn.inscribe(&board, play.channels, &mut scenes, &service);
+                assert!(again, "the conductor has not answered");
+                assert_eq!(scenes[0].publication_asked, said, "too early for a step");
+                play.rig.settle(play.start);
+                let again = drawn.inscribe(&board, play.channels, &mut scenes, &service);
+                assert!(!again, "answered");
+                assert_ne!(scenes[0].publication_asked, said, "a step brings the world");
+                said = scenes[0].publication_asked;
+                play.steps(2);
+                let held = scenes[0].shared.scene.with(|scene| scene.model.instances());
+                assert_eq!(held, Some(DRAWN));
+                assert!(!drawn.inscribe(&board, play.channels, &mut scenes, &service));
+                assert_eq!(scenes[0].publication_asked, said, "at rest");
+                drawn.publish_again(scenes[0].world);
+            }
+        });
+    });
+}
+
 /// Moves every drawn entity, at every step.
 #[system(module = "render", always)]
 fn move_all(mut rows: Query<'_, (&RenderedMesh, &mut Placement)>) -> Result<(), EcsError> {
@@ -598,5 +648,40 @@ fn extraction_allocates_nothing_once_warm() {
             assert_eq!(added, ADDED);
             assert!(moved >= MOVED, "{moved} moved");
         }
+    });
+}
+
+/// A camera put elsewhere by hand asks an image of a stage nothing else would draw again, and the
+/// same place again asks none. Fault to see failing: a camera that moves in a view at rest.
+#[test]
+fn a_camera_put_elsewhere_asks_an_image() {
+    l2_common::within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let (_, stage) = rig.add_image_stage(name_key("render_hand"), STAGE_HZ, start);
+        let board = Arc::new(ViewBoard::new());
+        board.ask_images_by(|| rig.conductor.image_requests());
+        let view = ViewOutputId::from_raw(RawHandle::new(0, NonZeroU32::MIN));
+        let mut hand = HeldCamera::new(view, board);
+        let mut period = 0;
+        let mut images_of = |rig: &mut Rig| {
+            let before = l2_common::images_made(rig, stage);
+            // Fixed (test): enough periods for an image asked to come.
+            for _ in 0..4 {
+                period += 1;
+                rig.settle(
+                    start
+                        .saturating_add(NanoDuration(period * NS_PER_SECOND / u64::from(STAGE_HZ))),
+                );
+            }
+            l2_common::images_made(rig, stage) - before
+        };
+        let _ = images_of(&mut rig);
+        assert_eq!(images_of(&mut rig), 0, "nothing new");
+        let place = CameraPlace::new(WorldPosition::from_array([1.0, 2.0, 3.0]), Quat::IDENTITY);
+        assert!(hand.place(place));
+        assert_eq!(images_of(&mut rig), 1, "one image");
+        assert!(!hand.place(place));
+        assert_eq!(images_of(&mut rig), 0, "the same place");
     });
 }

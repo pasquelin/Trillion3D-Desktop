@@ -6248,7 +6248,7 @@ mod tests {
         let fixed = Label::SetByPlatformOrScene.text(Language::French);
         let not_applied = Label::SetNotAppliedYet.text(Language::French);
         let mut said = 0;
-        for prefix in ["shader.", "input.", "mcp.", "ecs.", "frame.", "scene."] {
+        for prefix in ["input.", "mcp.", "ecs.", "frame.", "scene."] {
             for row in engine_rows(&config, prefix) {
                 assert!(!row.settable(), "{} greyed", row.name);
                 let whys: &[&str] = if row.fixed {

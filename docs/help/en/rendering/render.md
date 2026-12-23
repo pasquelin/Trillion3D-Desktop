@@ -55,6 +55,20 @@ The camera is an entity: it looks along its `-z`, `y` upwards. Move the entity a
 nothing is compiled again. A view may be smaller than its output, never larger
 (`render.view_over_capacity`).
 
+A camera can also be held by hand, without an entity: `hold_camera(view)` gives a `HeldCamera`, and
+`place` puts it somewhere. The next image is seen from there, without waiting for a step.
+
+`PaneView` shows a view in a pane of an interface. Call `follow` at each image of the interface with the
+output, the size in pixels and the camera of the pane, or with `None` while the pane is hidden. `image`
+gives what to lay in the pane: the image, and the part of it to lay. In a window whose interface is
+painted by the processor, each image draws the view at the size of the place given to `ViewPlace`: a pane
+being resized shows no old strip.
+
+`RenderViews::follow_images` asks a service when a view gets its first image, when the instances of a
+scene or their meshes change on the card, and when the render can no longer draw. Then read
+`RenderModule::holds_scene`, which says whether the entities are on the card, and
+`RenderModule::undrawn`, which says why nothing is drawn.
+
 | Command | What it does |
 |---------|--------------|
 | `render.view.open` | opens a view of the camera entity `camera`, on `output` or on the first output |
@@ -117,7 +131,7 @@ for one that failed, the cause.
 | `render.scene.headroom_permille` | 250 | the free slots kept over the instances alive, in thousandths |
 | `render.scene.upload_unit_slots` | 4096 | the records one unit of the upload copies at most |
 | `render.scene.waiting_capacity` | 4096 | the instances that may wait for a slot |
-| `render.scene.retry_least_ms` | 100 | the first wait before what the memory of the card or the upload ring refused is asked again; each one lasts twice the one before |
+| `render.scene.retry_least_ms` | 100 | the first wait before what the memory of the card or the upload ring refused is asked again, and before arrays the graph still holds are looked at again; each one lasts twice the one before |
 | `render.scene.retry_most_ms` | 4000 | the longest of these waits |
 | `render.cull.visible_capacity` | empty | the visible meshlets a view has room for; empty, those of every instance of the scene |
 | `render.stats.history_ms` | 2000 | how long the counts of the images of a view are kept |
