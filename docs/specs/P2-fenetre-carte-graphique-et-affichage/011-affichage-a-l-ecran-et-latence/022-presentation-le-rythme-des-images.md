@@ -104,7 +104,9 @@ cette valeur (`arm_wake`) ; **jamais d'attente**. Une synchronisation qui trouve
 n'est pas perdue : son image part dès la fin de la plus ancienne, une seule fois, sans attendre la
 synchronisation suivante (issue #179 : l'image partait une période trop tard, la cadence tombait de
 moitié). Quand l'image en vol n'a pas encore été présentée, c'est le fil de présentation qui
-réveille le conducteur, son avis traité. En `auto`, k vaut 1 quand le travail prévu du
+réveille le conducteur, son avis traité. Le fil de veille est armé une fois par image attendue,
+jamais à chaque regard du conducteur : sa boîte pleine réveillerait aussitôt, et le conducteur
+tournerait jusqu'à la fin de l'image. En `auto`, k vaut 1 quand le travail prévu du
 processeur et celui de la carte graphique **ensemble** tiennent dans
 `present.in_flight.auto_budget_permille` de la période (la règle de DXGI : une image quand les
 deux font moins d'une image à eux deux, M5/S4), 2 sinon, avec une hystérésis de
@@ -130,6 +132,12 @@ conducteur, sans horloge à elle.
 
 État de l'art lu le 2026-12-22 : la bibliothèque de cadence d'Android suit le même principe (une
 image en vol quand le processeur et la carte tiennent dans une période, deux sinon).
+
+**Les fenêtres d'un appareil partagent ses images en vol** (issue #195). Chaque fenêtre reçoit une
+part égale de `gpu.images_in_flight_capacity` − 1, et au moins une image. Avec trois régions, une
+fenêtre seule va jusqu'à deux images en vol, deux fenêtres en gardent une chacune. Au-delà de
+`gpu.images_in_flight_capacity` − 1 fenêtres, une image peut encore manquer de région : elle est
+perdue, comptée, et redemandée.
 
 **La borne compte aussi les avis non traités.** Une image soumise mais pas encore présentée par
 le fil de présentation (son avis « image soumise » est encore dans l'anneau du fil) compte parmi

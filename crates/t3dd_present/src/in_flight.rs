@@ -28,6 +28,8 @@ pub struct InFlight {
     last_completed: AtomicU64,
     /// Whether the stage waits for the next notice handled.
     held: AtomicBool,
+    /// The value the watcher of the device was last armed at; 0 before one.
+    armed: AtomicU64,
 }
 
 impl InFlight {
@@ -101,7 +103,7 @@ impl InFlight {
             .filter(|&value| value > completed)
             .min();
         match first {
-            Some(value) => device.arm_wake(
+            Some(value) if self.arms(value) => device.arm_wake(
                 TimelinePoint {
                     role: QueueRole::Main,
                     value,
@@ -109,8 +111,17 @@ impl InFlight {
                 conductor,
             ),
             None if waiting == 0 => conductor.wake(),
-            None => {}
+            // The watcher armed already, or the notice waiting that wakes at its end.
+            Some(_) | None => {}
         }
+    }
+
+    /// Whether the watcher is to be armed at `value`: once per value. The conductor looks again at
+    /// each of its wakes; armed at each look, the box of the watcher would fill while the card is
+    /// slow, and a full box wakes at once: the conductor would turn until the end of the image.
+    fn arms(&self, value: u64) -> bool {
+        // Relaxed: read and written by the thread of the conductor alone.
+        self.armed.swap(value, Ordering::Relaxed) != value
     }
 
     /// Whether the stage waits for a notice to be handled, taken: read by the thread of
@@ -148,5 +159,15 @@ mod tests {
         assert_eq!(in_flight.count(None), 2);
         in_flight.notice_handled(None);
         assert_eq!(in_flight.count(None), 1);
+    }
+
+    /// A stage held that is looked at again and again arms the watcher once per image awaited,
+    /// never once per look. Fault not posed yet: an arming at each look.
+    #[test]
+    fn the_watcher_is_armed_once_per_image_awaited() {
+        let in_flight = InFlight::default();
+        assert!(in_flight.arms(1));
+        assert!(!in_flight.arms(1), "looked at again");
+        assert!(in_flight.arms(2), "the next image");
     }
 }

@@ -2768,6 +2768,49 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
     }
 }
 
+/// The outputs of one device share the images in flight its rings hold: two windows that ask two
+/// images each keep one each, together under `gpu.images_in_flight_capacity` less the image
+/// recorded, so that no image finds the region of another taken (#195); one closed, the other keeps
+/// two again. Fault not posed yet: the capacity given whole to each window.
+#[test]
+fn the_windows_of_a_device_share_its_images_in_flight() {
+    let mut bench = Bench::new(true);
+    let kept = bench.window();
+    let closed = bench.window();
+    assert!(bench.presented(kept, 1), "an image presented");
+    assert!(bench.presented(closed, 1), "an image presented");
+    bench.change_setting(
+        PresentBaseSettings::IMAGES_IN_FLIGHT_NAME,
+        t3dd_settings::SettingType::to_value(&crate::settings::InFlightChoice::Two),
+    );
+    let shared = (
+        1,
+        Some("held_under_gpu.images_in_flight_capacity".to_owned()),
+    );
+    let in_flight = |bench: &Bench, window| {
+        bench
+            .status_of(window)
+            .map(|status| (status.in_flight_effective, Some(status.in_flight_reason)))
+    };
+    assert!(
+        bench.until(|bench| [kept, closed]
+            .iter()
+            .all(|window| in_flight(bench, *window).as_ref() == Some(&shared))),
+        "one each: {}",
+        bench.status()
+    );
+    bench
+        .client
+        .request_destroy(closed)
+        .unwrap_or_else(|error| panic!("the window closed: {error}"));
+    let whole = (2, Some("chosen".to_owned()));
+    assert!(
+        bench.until(|bench| in_flight(bench, kept).as_ref() == Some(&whole)),
+        "two again: {}",
+        bench.status()
+    );
+}
+
 /// An output whose surface the card refuses at each start fails at each start: after each failure
 /// the module poses `present.output.run` with `reason = failure`, applied at the next boundary of
 /// the commands, which counts the restart; `present.output.max_restarts` restarts and not one

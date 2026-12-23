@@ -1167,13 +1167,10 @@ impl Life {
         };
         // Taken out for the loop, which starts threads through `self`; put back after.
         let mut outputs = core::mem::take(&mut self.outputs);
+        let sharing = outputs.iter().filter(|output| output.presents()).count();
+        let sharing = t3dd_base::saturated_u32(sharing);
         for (index, output) in outputs.iter_mut().enumerate() {
-            // Failed, or its thread not seen ended yet, or its surface wanted back for good (the
-            // window closes, or the system took its surface): nothing posed, nothing started.
-            if output.shared.state() == OutputState::Failed
-                || output.stopping.is_some()
-                || output.entry.loan.wanted_back()
-            {
+            if !output.presents() {
                 continue;
             }
             // Its period not posed yet, its window busy for a moment (`follow_outputs` asked the
@@ -1181,10 +1178,11 @@ impl Life {
             if output.period_with.is_none() {
                 continue;
             }
-            // The images in flight held one under those the rings of the device hold.
+            // The images in flight of every output together held one under those the rings of the
+            // device hold (#195).
             output
                 .shared
-                .set_device_capacity(device.images_in_flight_capacity());
+                .set_device_capacity(device.images_in_flight_capacity(), sharing);
             if output.consumers_failed() {
                 // Its images lost in a row by a consumer: no form is at fault, another graph would
                 // be fed the same way.
@@ -1478,6 +1476,15 @@ impl Life {
 }
 
 impl Output {
+    /// Whether it presents, or is about to: not failed, its thread not seen ended yet, nor its
+    /// surface wanted back for good (the window closes, or the system took its surface). For
+    /// another, nothing is posed and nothing started.
+    fn presents(&self) -> bool {
+        self.shared.state() != OutputState::Failed
+            && self.stopping.is_none()
+            && !self.entry.loan.wanted_back()
+    }
+
     /// Whether what a follower holds on to is as `record` says it: its shared state, its graph and
     /// its stage.
     fn is_as_read(&self, record: &OutputRecord) -> bool {

@@ -165,8 +165,9 @@ pub struct OutputShared {
     auto_late_images: AtomicU32,
     /// What wakes the conductor when an image in flight is over, set as its stage is added.
     conductor: OnceLock<WakeHandle>,
-    /// The images in flight the rings of the device hold: `gpu.images_in_flight_capacity` less
-    /// one, the image recorded; 0 before a device is read. Read at each image due.
+    /// The share of the output in the images in flight the rings of the device hold:
+    /// `gpu.images_in_flight_capacity` less one, the image recorded, over its outputs; 0 before a
+    /// device is read. Read at each image due.
     device_cap: AtomicU32,
     /// `present.mode`, as the module last applied it (`ModeChoice` by its number): read at each
     /// turn of the thread of presentation.
@@ -653,11 +654,11 @@ impl OutputShared {
     }
 
     /// The images in flight the rings of its device were reserved for
-    /// (`gpu.images_in_flight_capacity`): the output keeps one fewer in flight, the image
-    /// recorded.
-    pub(crate) fn set_device_capacity(&self, capacity: u32) {
-        self.device_cap
-            .store(capacity.saturating_sub(1).max(1), Ordering::Relaxed);
+    /// (`gpu.images_in_flight_capacity`), which `outputs` outputs share: together they keep one
+    /// fewer in flight, the image recorded, and each at least one.
+    pub(crate) fn set_device_capacity(&self, capacity: u32, outputs: u32) {
+        let share = capacity.saturating_sub(1) / outputs.max(1);
+        self.device_cap.store(share.max(1), Ordering::Relaxed);
     }
 
     /// `present.mode`, as the module last applied it.
