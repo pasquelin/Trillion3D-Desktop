@@ -427,7 +427,7 @@ pub struct CommandLocalSettings {
     /// of a place is made at its opening only. At 0, no local source opens.
     #[reflect(range(b::LOCAL_SOURCES_MAX_LEAST..=b::LOCAL_SOURCES_MAX_MOST), unit = "count(sources)")]
     #[setting(default = d::LOCAL_SOURCES_MAX, machine = none,
-              origin = "reasoning: the editor opens three local sources (its window, the window of the settings, the reader of the schema), and one more for a tool in the same process",
+              origin = "reasoning: the editor holds six local sources (the link of its host, its session, the module of the window, the view in space, the debugging, the reader of the schema at the start), and sixteen leave room for its next readers and for the tools in the same process",
               sources = "project", writer = author,
               takes_effect = reload(resource("command_registry"), reason = "the index of the places is made when the registry freezes"))]
     pub sources_max: u32,

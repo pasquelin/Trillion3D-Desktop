@@ -123,10 +123,11 @@ pub mod defaults {
     /// gestures pass at once (the camera and a slider) without a miss.
     pub const LOCAL_ENVELOPE_RESERVE: u32 = 8;
     /// Setting default (command.local.sources_max): the editor holds six local sources (the
-    /// link of its window, the module of the window, the window of the settings, the view in
-    /// space, the debugging, the reader of the schema), the HTTP door two (`http.local_sources`);
-    /// twice that leaves room for the tools in the same process; the index costs a place each, a line of cache (`CacheAligned`, 128 bytes
-    /// on the machine of measure) holding its words, the queues are made at an opening only.
+    /// link of its host, its session, the module of the window, the view in space, the debugging,
+    /// the reader of the schema at the start); sixteen leave room for its next readers and for the
+    /// tools in the same process; the index costs a place each, a line of cache (`CacheAligned`,
+    /// 128 bytes on the machine of measure) holding its words, the queues are made at an opening
+    /// only.
     pub const LOCAL_SOURCES_MAX: u32 = 16;
     /// Setting default (command.local.answers_capacity): a call holds at most four places (its
     /// answer, a confirmation, a job, an end on an event); 64 leave sixteen calls in flight at

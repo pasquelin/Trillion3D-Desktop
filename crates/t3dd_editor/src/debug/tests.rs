@@ -619,15 +619,23 @@ fn nothing_counted_reads_zero_without_a_sign() {
     assert_eq!(debug.text(Row::Triangles), "0");
 }
 
-/// Beside the link of the window, a host in its defaults still gives a source to each reader of the
-/// editor (the module of the window, the settings, the view in space, the debugging, the schema),
-/// to the two of the HTTP door and to a tool. Fault to see failing: `command.local.sources_max` at
-/// 4, where the debugging took the place of the view, which then showed nothing.
+/// Beside the link of the editor, a host in its defaults gives a source to its session, to the
+/// module of the window, to the view in space, to the debugging and to the reader of the schema,
+/// held together. Fault to see failing: `command.local.sources_max` at 4, where the debugging took
+/// the place of the view, which then showed nothing.
 #[test]
 fn every_reader_of_the_editor_has_its_source() {
-    let (_turn, _host, _session, link) = crate::test_kit::opened_on_host(0);
-    let held: Result<Vec<_>, String> = (0..8).map(|_| link.source_beside()).collect();
-    assert_eq!(held.map(|held| held.len()), Ok(8));
+    let mut turn = crate::test_kit::host_turn();
+    // Never the host the tests share: its project gives the setting.
+    let folder = turn.alone();
+    let (link, _served) = match folder.start(&[]) {
+        Ok(joined) => joined,
+        Err(why) => panic!("the host starts: {why}"),
+    };
+    let held: Result<Vec<_>, String> = (0..5).map(|_| link.source_beside()).collect();
+    assert_eq!(held.as_ref().map(Vec::len), Ok(5));
+    drop(held);
+    link.stop();
 }
 
 /// A click on a line plays its command on the engine, whose answer comes back to be written in the
