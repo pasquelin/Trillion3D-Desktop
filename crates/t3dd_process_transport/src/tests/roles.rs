@@ -168,7 +168,7 @@ fn play(words: &[String]) -> i32 {
         }
         "measure" => {
             say(b"dev.trial.step_done step=1 steps=2\n");
-            wait_for(&dir.join("go"));
+            wait_for_word(&dir.join("go"));
             for _ in 0..MEASURED_LINES {
                 say(b"dev.trial.step_done step=1 steps=2\n");
             }
@@ -313,8 +313,20 @@ fn launch_grandchild(dir: &Path, role: &str, name: &str, escaped: bool) {
 
 /// Waits until `path` exists, at most the limit of the tests.
 fn wait_for(path: &Path) {
+    look_until(|| path.exists());
+}
+
+/// Waits until the file `path` holds something, at most the limit of the tests: a test that
+/// counts its allocations writes in a file it opened before, where making one writes its path on
+/// the heap under Windows.
+fn wait_for_word(path: &Path) {
+    look_until(|| path.metadata().is_ok_and(|file| file.len() > 0));
+}
+
+/// Looks until `done` holds, at most the limit of the tests.
+fn look_until(done: impl Fn() -> bool) {
     let since = Instant::now();
-    while !path.exists() && since.elapsed() < TEST_WAIT_LIMIT {
+    while !done() && since.elapsed() < TEST_WAIT_LIMIT {
         thread::sleep(FILE_LOOK);
     }
 }
