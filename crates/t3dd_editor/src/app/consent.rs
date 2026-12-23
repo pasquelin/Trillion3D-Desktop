@@ -29,10 +29,13 @@ use crate::swarm::EntityKind;
 /// marked.
 const ARGS_SHOWN: usize = 600;
 
-/// Fixed (structure): the characters shown of each text a program chose (its name, a text of its
-/// arguments): cut in its middle, so that a long one pushes nothing else out of the alert and its
-/// start and its end are both read.
-const TEXT_SHOWN: usize = 80;
+/// Fixed (structure): the characters shown of the start, and as many of the end, of a text a
+/// program chose (its name, a text of its arguments): cut in its middle, so that a long one pushes
+/// nothing else out of the alert and its start and its end are both read.
+const TEXT_END_SHOWN: usize = 40;
+
+/// The characters of a text shown whole.
+const TEXT_SHOWN: usize = TEXT_END_SHOWN + TEXT_END_SHOWN;
 
 /// Fixed (structure): the commands of a batch named in the alert, the count of the others said
 /// after them: past it, the alert would not fit a screen.
@@ -195,8 +198,8 @@ fn shortened(text: &str) -> String {
     if signs.len() <= TEXT_SHOWN {
         return signs.into_iter().collect();
     }
-    let kept = TEXT_SHOWN / 2;
-    let (start, end) = (&signs[..kept], &signs[signs.len() - kept..]);
+    let start = &signs[..TEXT_END_SHOWN];
+    let end = &signs[signs.len() - TEXT_END_SHOWN..];
     start.iter().chain([&CUT]).chain(end).collect()
 }
 
