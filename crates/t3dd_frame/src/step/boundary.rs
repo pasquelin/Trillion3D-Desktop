@@ -93,6 +93,13 @@ impl ExclusiveTask for BoundaryNode {
         }
         // The step of this boundary: the plan of the lot counts its steps down as they close.
         let tick = lot.plan.first;
+        // First of all, the inputs sampled into the game actions of the step, which step (b)
+        // plays: only in a lot that opens the step, never for a step whose actions a source of
+        // the variant gives.
+        if lot.plan.ticks > 0 && matches!(self.actions, ActionSource::Surfaces) {
+            let track = lot.track();
+            lot.boundary.sample_inputs(track, tick);
+        }
         // The buffers delivered while the track was home, at this step at the earliest: the
         // first step of the lot, since nothing fills the mailbox while the lot is out. As many
         // as the dated queue holds without growing; the rest wait in the mailbox for the next
