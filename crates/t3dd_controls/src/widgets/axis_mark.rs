@@ -6,7 +6,7 @@
 use super::marks::Words;
 use super::{Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::numbers::{AXES, AXIS_LETTERS, BACKWARD_F32, SPAN_ENDS, TWICE, centred_in};
+use crate::numbers::{AXES, AXIS_LETTERS, BACKWARD_F32, SPAN_ENDS, centred_in};
 use crate::text::{Style, Text};
 
 /// The sizes of the mark, in pixels, and its colors.
@@ -40,9 +40,6 @@ const READOUT: Style = Style::Label;
 pub struct AxisMark;
 
 impl AxisMark {
-    /// Fixed (structure): what it draws apart: the axes, then the readout.
-    pub const PARTS: usize = 2;
-
     /// The middle of the mark over `view`.
     fn middle(mark: &AxisMarkLook, view: Rect) -> (i64, i64) {
         (
@@ -64,14 +61,14 @@ impl AxisMark {
 
     /// The rectangles of `view` the mark and `readout` are drawn in, however the camera is turned: that
     /// of the axes, then that of the readout. They may share pixels.
-    pub fn areas((text, look): (&Text, &Look), view: Rect, readout: &str) -> [Rect; Self::PARTS] {
+    pub fn areas((text, look): (&Text, &Look), view: Rect, readout: &str) -> [Rect; 2] {
         let mark = look.axis_mark;
         let reach = (mark.arm + mark.disc.max(mark.dot)).ceil() as i64 + 1;
         let middle = Self::middle(&mark, view);
         let (end, top, line) = Self::readout_line(text, &mark, view);
-        let (side, wide) = (TWICE * reach, text.width(READOUT, readout));
+        let wide = text.width(READOUT, readout);
         [
-            Rect::new(middle.0 - reach, middle.1 - reach, side, side),
+            Rect::new(middle.0 - reach, middle.1 - reach, 2 * reach, 2 * reach),
             Rect::new(end - wide, top, wide, line),
         ]
         .map(|area| area.cut_to(view).unwrap_or_default())
