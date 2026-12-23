@@ -262,7 +262,8 @@ are forgotten, and the editor says how many.
 
 The editor has one registry of commands: the one of the host of the engine it carries. Its own
 commands (`editor.*`) are written in it beside those of the engine (`setting.*`, `command.*`…),
-and the entry point of the host, the module `link`, opens once the window holds the main track,
+and the entry point of the host, the module `link`, opens once the window holds the track of its
+commands,
 when that module is on: `module.link.initial_state` says it (on by default in development, off by
 default in a shipped profile); off, nothing opens and nothing runs for it. A terminal, an agent
 (MCP) or a tool (UTCP) reaches both by that one entry point, as it reaches any host:
@@ -368,7 +369,8 @@ Of the engine: the window library the design chose (`winit`), the maths of the v
 the ECS of the scene (`t3dd_ecs`, with the reflection its components carry, `t3dd_reflect`), the
 registry of commands (`t3dd_command`), the host of the engine (`t3dd_engine`), which the editor
 starts on the project it opens and whose registry of settings the window of settings reads and
-writes, and the bridge to Metal. Not of the engine: the image itself,
+writes, its conductor of images, whose module `window` runs the loop of the editor (`window.list`
+shows its main window), and the bridge to Metal. Not of the engine: the image itself,
 the 3D view included, drawn on the processor (the bridge has no shader nor render pipeline yet);
 the panels and their pieces, the text and the icons, the editor's own (the engine has no interface
 nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design
@@ -399,7 +401,11 @@ The host reads the machine, the files of settings of the project, the file of th
 project and the command line; it knows the settings of every module the editor links (the GPU, the
 input, the window, the presentation, the link), which it declares without running them. The editor
 waits for it before its first image, at most `editor.engine_host.start_wait_ms` (`--host-wait <ms>`,
-default 10 000). At its close, the editor waits for the stop of its host at most the budget the
+default 10 000). The same wait holds for the buttons of its window: past it, the window shows
+without them and the journal of the events says so. When the engine stops while the editor is open
+(`engine.stop` from a terminal, a fault), the editor goes on without it and its log says so: you can
+save your scene and close the window; the settings of the engine no longer change, and a terminal no
+longer reaches the editor. At its close, the editor waits for the stop of its host at most the budget the
 host keeps for the files of the person (`engine.stop.user_files_budget_ms`) and a margin
 (`editor.engine_host.stop_margin_ms`, `--host-stop-margin <ms>`, default 2 000), both as the host
 holds them when the editor waits: a value the person's file or the window gives counts, the command

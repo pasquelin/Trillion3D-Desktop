@@ -60,11 +60,10 @@ use t3dd_tasks::{
 
 pub use world::ServiceOnlyWorld;
 
-use crate::boot::MainTrackHolder;
 use crate::boot::limits::MemoryWatcher;
 use crate::engine_commands::StopAsk;
 use crate::events::{HostSorter, RestPass};
-use crate::host::{HostState, ProgramStep, rank_of};
+use crate::host::{HostState, ProgramStep};
 use crate::settings::apply::{ChangedParts, FoundationInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
@@ -536,14 +535,15 @@ const NO_CALL: u32 = 0;
 /// Fixed (structure): the reads of a boundary are played from the first.
 const FIRST_READ: u32 = 0;
 
-/// One boundary « commands only » of the main track and the reads of node 2, whoever holds the
-/// track: the facade at each lot, the program on its own thread (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
-/// 68). Each boundary opens a step of the commands of the main track: the ranks of its calls start
+/// One boundary « commands only » of `track` — the main track, or that a program holds beside
+/// it — and the reads of node 2, whoever holds the track: the facade at each lot, the program on its own thread (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
+/// 68). Each boundary opens a step of the commands of the track: the ranks of its calls start
 /// again at each. Every read that waits in the table is played — those a former boundary left at
 /// the end of its budget with those of this one — until `reads_deadline`, or, `None`, the end the
 /// boundary leaves them. Nothing allocates when nothing comes.
-pub(crate) fn play_main_boundary(
+pub(crate) fn play_commands_boundary(
     registry: &Registry,
+    track: TrackId,
     world: &mut dyn WorldAccess,
     commands: &mut TrackCommands,
     step: ProgramStep<'_>,
@@ -556,7 +556,7 @@ pub(crate) fn play_main_boundary(
             steps: step.steps,
             tick: step.tick,
             opens_step: true,
-            track: TrackId::MAIN,
+            track,
             budget: step.budget,
             play_limits: step.limits,
             commands,
@@ -602,8 +602,9 @@ impl ServiceOnlyLoop {
         // that holds it plays them on its own thread.
         let boundary_applied = match &mut self.facade_track {
             Some(track) => {
-                let (boundary, reads) = play_main_boundary(
+                let (boundary, reads) = play_commands_boundary(
                     &self.commands,
+                    TrackId::MAIN,
                     &mut track.world,
                     &mut track.commands,
                     ProgramStep {
@@ -681,11 +682,7 @@ impl ServiceOnlyLoop {
             parts.mark(set);
         }
         for (set, _fields, values) in registry.changed_sets() {
-            if let Some(rank) = rank_of(&self.host_sets, set)
-                && let Some(follower) = self.state.followers.get(rank).and_then(|slot| slot.get())
-            {
-                follower(values);
-            }
+            self.state.tell_follower(&self.host_sets, set, values);
         }
         let mut memory = None;
         // The configuration given now holds the topology read again once its facts are
@@ -896,12 +893,12 @@ impl ServiceOnlyLoop {
         .min()
     }
 
-    /// Who holds the main track (amendment 68 point 5): the facade when its loop plays it.
-    pub(crate) fn main_track_holder(&self) -> MainTrackHolder {
-        if self.facade_track.is_some() {
-            MainTrackHolder::Facade
-        } else {
-            MainTrackHolder::Program
+    /// The track the program holds, if any (amendment 68 point 5): the main one when the facade
+    /// does not play it, or the one beside it.
+    pub(crate) fn track_of_program(&self) -> Option<TrackId> {
+        match self.facade_track {
+            Some(_) => self.commands.program_track(),
+            None => Some(TrackId::MAIN),
         }
     }
 

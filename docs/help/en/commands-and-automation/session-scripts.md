@@ -28,6 +28,7 @@ t3dd call session.list_calls '{}'                       # the calls of the main 
 t3dd call session.list_calls '{"scope":"global"}'       # the global commands
 t3dd call session.list_calls '{"scope":"started"}'      # the jobs your own session started
 t3dd call session.list_calls '{"scope":"started","track":1}'
+t3dd call session.list_calls '{"track":1}'              # in the editor: its own commands, `editor.*`
 ```
 
 An entry of the `started` scope names its job (`job`), whose current state `job.status`

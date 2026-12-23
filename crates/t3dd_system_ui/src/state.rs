@@ -273,50 +273,11 @@ impl Shared {
     }
 }
 
-/// Where the windows are known from.
-#[derive(Clone, Debug)]
-pub(crate) enum Windows {
-    /// The module `window`, whose loop turns them.
-    Module(WindowClient),
-    /// The one window of a program that turns its loop itself, whose header is its interface's: it
-    /// serves the header at each turn, so nothing wakes it.
-    #[cfg(any(target_os = "macos", test))]
-    Sole(WindowId),
-}
-
-impl Windows {
-    /// Has the loop serve the headers at its next turn.
-    fn wake_loop(&self) {
-        match self {
-            Self::Module(client) => client.wake_loop(),
-            #[cfg(any(target_os = "macos", test))]
-            Self::Sole(_) => {}
-        }
-    }
-
-    /// Who draws the header of `window`; refused when it does not exist.
-    fn header(&self, window: WindowId) -> Result<WindowHeader, EngineError> {
-        match self {
-            Self::Module(client) => client
-                .window(window)
-                .map(|view| view.header)
-                .map_err(|error| error.0),
-            #[cfg(any(target_os = "macos", test))]
-            Self::Sole(sole) if *sole == window => Ok(WindowHeader::Own),
-            #[cfg(any(target_os = "macos", test))]
-            Self::Sole(_) => Err(EngineError::new(
-                t3dd_platform::codes::STALE_HANDLE,
-                t3dd_base::message!("this program has one window, and this is not it"),
-            )),
-        }
-    }
-}
-
 /// The headers of the windows, as the interface asks them from any thread.
 #[derive(Clone, Debug)]
 pub struct SystemUi {
     pub(crate) shared: Arc<Shared>,
-    pub(crate) windows: Windows,
+    pub(crate) windows: WindowClient,
     pub(crate) available: bool,
 }
 
@@ -324,6 +285,34 @@ impl SystemUi {
     /// Whether this system is served; the reason is always that its part is not written yet.
     pub fn available(&self) -> bool {
         self.available
+    }
+
+    /// Whether this service serves: no more once the module is switched off, whose next start gives
+    /// another.
+    pub fn serves(&self) -> bool {
+        !self.shared.stopping.load(Ordering::Acquire)
+    }
+
+    /// The windows whose headers it serves: what changes them, their full screen comprised.
+    pub fn windows(&self) -> &WindowClient {
+        &self.windows
+    }
+
+    /// The room a writer of parts is made with now (`system_ui.header.zones_max`, `.map_slots`):
+    /// another room, and [`Self::part_writer`] is asked again.
+    pub fn part_room(&self) -> [u32; t3dd_math::PAIR_PARTS] {
+        let values = self.shared.values.load();
+        [values.header.zones_max, values.header.map_slots]
+    }
+
+    /// Whether the buttons are put in the header (`system_ui.buttons.follow_header`).
+    pub fn follows_header(&self) -> bool {
+        self.shared.values.load().buttons.follow_header
+    }
+
+    /// How far a button may be from its place, in points (`system_ui.buttons.tolerance_pt`).
+    pub fn tolerance_pt(&self) -> f64 {
+        self.shared.values.load().buttons.tolerance_pt
     }
 
     /// The writer of the parts of the header of `window`: the one before it, if any, is read no
@@ -398,7 +387,10 @@ impl SystemUi {
 
     /// Whether `window` exists.
     pub(crate) fn known(&self, window: WindowId) -> Result<(), EngineError> {
-        self.windows.header(window).map(drop)
+        self.windows
+            .window(window)
+            .map(drop)
+            .map_err(|error| error.0)
     }
 
     /// Whether the header of `window` is ours, on a system served.
@@ -417,7 +409,8 @@ impl SystemUi {
                     hint = "switch it on, then ask for its service again"),
             ));
         }
-        if self.windows.header(window)? == WindowHeader::Own {
+        let view = self.windows.window(window).map_err(|error| error.0)?;
+        if view.header == WindowHeader::Own {
             return Ok(());
         }
         Err(EngineError::new(

@@ -231,7 +231,9 @@ lets its registry go.
   host (`ProgramCommands::NONE`), whereas a program that brings its own commands and holds that
   track on a thread of its own (`MainTrackHolder::Program`, as the editor will once it serves its
   own commands through the host) opens it before any server and has its calls applied there,
-  without waking this loop.
+  without waking this loop. In a host that runs a simulation, the main track belongs to its
+  conductor: the program asks for a track of its own beside it (`MainTrackHolder::Beside`), where
+  the calls of its commands go by default; no step and no image waits for it.
 - **The workers of the service** of this host take the class `economy` where the machine has
   slower cores: a host that draws no image has no image to keep fast. Under Windows they take
   `prompt`, where a thread below the normal priority waits while other programs fill the cores.
