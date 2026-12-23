@@ -64,7 +64,8 @@ fn a_move_reads_where_the_entity_starts_in_the_world() {
 
 /// `editor.position.set` alone, as an agent may call it, loses nothing: the scene shows a change,
 /// and one undo puts the entity back; ended by a move, the gesture is one step.
-/// Fault seen failing: the entity moved, the scene said saved, nothing to undo.
+/// Fault seen failing: the entity moved, the scene said saved, nothing to undo. Fault this
+/// test is made to see: the place read in the world refused as the start of the move.
 #[test]
 fn a_gesture_never_ended_is_undone_and_said_not_saved() {
     let (mut host, mut session, start) = with_a_box();
@@ -80,7 +81,11 @@ fn a_gesture_never_ended_is_undone_and_said_not_saved() {
     assert_eq!(place(&mut session), start, "the whole gesture at once");
     let json = on_chosen(&session, r#", "x": 1.0, "y": 2.0, "z": 0.0"#);
     assert_eq!(call(&mut session, "editor.position.set", &json), None);
-    let json = on_chosen(&session, r#", "to_x": 5.0, "to_y": 2.0, "to_z": 0.0"#);
+    // The start an agent reads is the place of the world, not where the gesture began.
+    let json = on_chosen(
+        &session,
+        r#", "from_x": 1.0, "to_x": 5.0, "to_y": 2.0, "to_z": 0.0"#,
+    );
     assert_eq!(call(&mut session, "editor.entity.move", &json), None);
     assert_eq!(session.editor.history.depths(), (steps + 1, 0), "one step");
     assert_eq!(call(&mut session, "editor.edit.undo", "{}"), None);
@@ -179,4 +184,27 @@ fn an_object_is_removed_by_its_name() {
     assert_eq!(gone, Err(super::codes::UNKNOWN_NAME));
     assert_eq!(called(&mut both, "editor.edit.undo", "{}"), None);
     assert!(read_object(&both.1, None, Some("Table")).is_ok());
+}
+
+/// What a person pastes to connect an AI: the entry a client of MCP takes, which starts the tool
+/// on the project of this editor and holds nothing else, so no secret.
+/// Faults this test is made to see: the project not named, a word more in the text copied.
+#[test]
+fn the_text_that_connects_an_ai_starts_the_tool_on_the_project() {
+    for (project, words) in [
+        ("My game", serde_json::json!(["mcp", "--attach", "My game"])),
+        ("", serde_json::json!(["mcp"])),
+    ] {
+        let text = super::mcp_config(project);
+        let config: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(config) => config,
+            Err(error) => panic!("{text}: {error}"),
+        };
+        let program = &config["mcpServers"][t3dd_mcp::SERVER_NAME]["command"];
+        let name = std::path::Path::new(program.as_str().unwrap_or_default()).file_stem();
+        assert_eq!(name, Some(std::ffi::OsStr::new("t3dd")), "{text}");
+        let entry = serde_json::json!({"type": "stdio", "command": program, "args": words});
+        let servers = serde_json::json!({ t3dd_mcp::SERVER_NAME: entry });
+        assert_eq!(config, serde_json::json!({ "mcpServers": servers }));
+    }
 }

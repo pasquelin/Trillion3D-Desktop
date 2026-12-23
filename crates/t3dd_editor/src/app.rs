@@ -1919,6 +1919,9 @@ impl Running {
             self.note_waiting(name, scrolled);
         }
         self.woken = true;
+        if action == Action::ConnectAi {
+            self.say_mcp_copied();
+        }
     }
 
     /// Calls the command of `action`, played by a key, if its key is heard now: one of the view
@@ -8963,8 +8966,9 @@ impl Running {
                 .map_or(Cursor::Default, widgets::Select::cursor),
             Hit::Inert(_) | Hit::Unbuilt(..) | Hit::Refused(..) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
-            Hit::Name(_) | Hit::Scene | Hit::Head(_) | Hit::Accord => Cursor::Default,
-            Hit::Act(_)
+            Hit::Name(_) | Hit::Scene | Hit::Head(_) => Cursor::Default,
+            Hit::Accord
+            | Hit::Act(_)
             | Hit::Readout
             | Hit::Rail(_)
             | Hit::Fold(_)
@@ -10377,6 +10381,7 @@ impl App {
         #[cfg(not(feature = "self-test"))]
         let testing = false;
         if !running.composes(testing) {
+            crate::display::say_nothing_shown();
             running.events.fact(format_args!(
                 "main: image by {cause} not composed: the window shows nothing"
             ));
@@ -10426,7 +10431,7 @@ impl App {
         };
         let scene = running.inputs.documents.scene_shown();
         let side_most = running.session.settings.editor().capture_side_most;
-        crate::display::say_capture(view, side_most);
+        crate::display::say_capture(scene.then_some(view), side_most);
         let moving = running.session.swarm.moving();
         // The engine draws the view once it has an image of it. The processor draws it before; past
         // the entities it draws as boxes, for the engine is given each of them; and in the
@@ -13329,6 +13334,7 @@ impl App {
                 && let Some(running) = self.running.as_mut()
             {
                 running.woken = false;
+                crate::display::say_nothing_shown();
                 closing::boundary(&mut running.closing_turn(turn));
                 running.events.fact(format_args!(
                     "main: commands applied without an image: the window shows nothing"

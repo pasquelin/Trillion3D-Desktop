@@ -146,6 +146,20 @@ pub(crate) fn answer_alert(question: &AnswerQuestion, parent: &SystemWindow) -> 
     }))
 }
 
+/// Shows a notice of `title` and `message` as an alert of the system attached to `parent`, its one
+/// button said `close`: read, it answers nothing.
+pub(crate) fn notice(
+    (title, message): (&str, &str),
+    close: &str,
+    parent: &SystemWindow,
+) -> Pending<()> {
+    let button = MessageButtons::OkCustom(close.to_owned());
+    let shown = warning((title, message), button, parent);
+    Pending(Box::pin(async move {
+        let _closed = shown.await;
+    }))
+}
+
 /// What `answer` gives, `accept` and `session` the words of the buttons that accept: any other
 /// answer refuses.
 fn answered_by(answer: &MessageDialogResult, (accept, session): (&str, Option<&str>)) -> Answer {

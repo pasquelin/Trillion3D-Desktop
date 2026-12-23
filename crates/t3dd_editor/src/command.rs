@@ -114,7 +114,8 @@ const MCP_TOOL: (&str, &str, &str) = ("t3dd", "mcp", "--attach");
 /// the program of the editor when it is there (read once), else the one of the search path.
 fn mcp_config(project: &str) -> String {
     static TOOL: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
-        let beside = std::env::current_exe().ok()?.with_file_name(MCP_TOOL.0);
+        let file = format!("{}{}", MCP_TOOL.0, std::env::consts::EXE_SUFFIX);
+        let beside = std::env::current_exe().ok()?.with_file_name(file);
         beside
             .is_file()
             .then(|| beside.to_string_lossy().into_owned())
@@ -2319,7 +2320,11 @@ pub mod commands {
     ///
     /// The view of the scene, or the whole main window. Its longest side holds at most
     /// `editor.capture_side_most` pixels. Taken from the last image the engine showed, read off
-    /// the images: it never slows the window.
+    /// the images: it never slows the window. It may be one image older than a change just made:
+    /// take it again when the change is not seen.
+    ///
+    /// Refused (`command.unavailable`) while the window is covered or put away, its last image older
+    /// than the scene, and for the view while another document is in front.
     #[command(
         name = "editor.capture",
         effect = observe,
@@ -2336,13 +2341,24 @@ pub mod commands {
         result: &mut ImageAnswer,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let shape = crate::display::capture_shape().ok_or_else(session_missing)?;
+        let shape = crate::display::capture_shape().ok_or_else(|| {
+            refuse(
+                &t3dd_command::codes::UNAVAILABLE,
+                t3dd_base::message!(
+                    "the window of the editor is covered or put away: a person brings it in front"
+                ),
+            )
+        })?;
         let area = match args.what {
-            CaptureWhat::View => Some(shape.view),
+            CaptureWhat::View => Some(shape.view.ok_or_else(|| {
+                refuse(
+                    &t3dd_command::codes::UNAVAILABLE,
+                    t3dd_base::message!("another document is in front of the scene"),
+                )
+            })?),
             CaptureWhat::Window => None,
         };
-        let taken = t3dd_gpu::last_image(ctx, area, shape.side_most)?;
-        *result = ImageAnswer::png(&taken.png, taken.width, taken.height);
+        *result = t3dd_gpu::last_image(ctx, area, shape.side_most)?;
         Ok(JobStep::Done)
     }
 
@@ -2356,7 +2372,7 @@ pub mod commands {
 
     /// The object `args` names: the entity given, the one object of that name, or the one chosen.
     /// Refused for both a handle and a name, for a name no object has, or that several have.
-    pub(super) fn object_named(
+    pub(crate) fn object_named(
         session: &Session,
         args: &ObjectArgs,
     ) -> Result<EntityHandle, CommandError> {
@@ -2395,7 +2411,7 @@ pub mod commands {
     }
 
     /// The object `entity` as it stands; refused for one gone.
-    pub(super) fn object_state(
+    pub(crate) fn object_state(
         session: &Session,
         entity: EntityHandle,
     ) -> Result<ObjectState, CommandError> {
@@ -2714,22 +2730,21 @@ pub mod commands {
         let (entity, session) = editable(&args.entity, ctx)?;
         let believed = [args.from_x, args.from_y, args.from_z];
         if believed.iter().any(Option::is_some) {
-            let at = match session.editor.history.taken_from(entity) {
-                Some(from) => from,
-                None => {
-                    let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
-                    values.position.at
-                }
+            let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
+            let at = values.position.at;
+            let stands = |at: Vec3| {
+                believed
+                    .into_iter()
+                    .zip([at.x, at.y, at.z])
+                    .all(|(believed, is)| believed.is_none_or(|believed| believed == is))
             };
-            let stands = believed
-                .into_iter()
-                .zip([at.x, at.y, at.z])
-                .all(|(believed, is)| believed.is_none_or(|believed| believed == is));
-            if !stands {
+            // The end of a gesture says where the gesture began, any other move where it is.
+            let began = session.editor.history.taken_from(entity);
+            if !stands(at) && !began.is_some_and(stands) {
                 return Err(refuse(
                     &t3dd_command::codes::CONFLICT,
                     t3dd_base::message!(
-                        "the entity starts at {x}, {y}, {z}, not where the call says: leave out \
+                        "the entity is at {x}, {y}, {z}, not where the call says: leave out \
                          from_x, from_y and from_z, or give these",
                         x = at.x,
                         y = at.y,

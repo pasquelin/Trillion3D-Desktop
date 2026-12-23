@@ -290,10 +290,15 @@ impl History {
     /// gesture makes none, and what was undone can be redone still.
     pub(crate) fn drag(&mut self, entity: EntityHandle, from: Vec3, to: Vec3) {
         let from = self.taken_from(entity).unwrap_or(from);
+        let edit = Edit::Moved(entity, from, to);
+        // Where it is already: the same state, which a file written since may hold.
+        if self.open.is_some_and(|(_, open)| open == edit) {
+            return;
+        }
         if self.dragged() != Some(entity) {
             self.settle();
         }
-        self.open = (from != to).then(|| (self.new_stamp(), Edit::Moved(entity, from, to)));
+        self.open = (from != to).then(|| (self.new_stamp(), edit));
     }
 
     /// `entity`, found at `from`, was moved to `to`: one step, from where a gesture under way on
@@ -658,8 +663,8 @@ mod tests {
     /// A gesture whose end is never told loses nothing: the scene shows a change, the gesture is
     /// one step to undo, whatever comes next comes after it; a file written on the way holds the
     /// scene until it moves again.
-    /// Fault seen failing: the points of a gesture kept nowhere, the scene said saved and nothing
-    /// to undo.
+    /// Faults this test is made to see: the points of a gesture kept nowhere, the scene said saved
+    /// and nothing to undo; a new stamp for the same place, a scene just written said changed.
     #[test]
     fn a_gesture_nobody_ends_is_a_change_and_a_step() {
         let (cube, start) = (EntityHandle::DANGLING, Vec3::ZERO);
@@ -673,6 +678,8 @@ mod tests {
         let written = history.point();
         history.mark_saved(written);
         assert!(!history.unsaved(), "written where it stands");
+        history.drag(cube, Vec3::ONE, Vec3::ONE);
+        assert!(!history.unsaved(), "put where it is already");
         history.record(edit(1));
         assert_eq!(history.depths(), (2, 0));
         undo_played(&mut history);

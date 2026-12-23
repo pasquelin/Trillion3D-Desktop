@@ -98,18 +98,21 @@ struct MainOutput {
 /// `editor.capture`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CaptureShape {
-    /// The pane of the scene, its corner then its width and height, in the pixels of the window.
-    pub(crate) view: ([u32; t3dd_gpu::EXTENT_AXES], [u32; t3dd_gpu::EXTENT_AXES]),
+    /// The pane of the scene, its corner then its width and height, in the pixels of the window;
+    /// `None` while another document is in front.
+    pub(crate) view: Option<([u32; t3dd_gpu::EXTENT_AXES], [u32; t3dd_gpu::EXTENT_AXES])>,
     /// The longest side of the image answered (`editor.capture_side_most`).
     pub(crate) side_most: u32,
 }
 
-/// Says where the pane of the scene is in the main window, and the longest side of a capture:
+/// Says where the pane of the scene is in the main window, if it is there, and the longest side of
+/// a capture:
 /// kept only when one of them changed.
-pub(crate) fn say_capture(view: Rect, side_most: u32) {
-    let area = area_of(view);
+pub(crate) fn say_capture(view: Option<Rect>, side_most: u32) {
     let shape = CaptureShape {
-        view: ([area.x, area.y], [area.w, area.h]),
+        view: view
+            .map(area_of)
+            .map(|area| ([area.x, area.y], [area.w, area.h])),
         side_most,
     };
     if MAIN.capture.load().as_deref() != Some(&shape) {
@@ -117,7 +120,15 @@ pub(crate) fn say_capture(view: Rect, side_most: u32) {
     }
 }
 
-/// What a capture of the main window takes; `None` before its first image.
+/// Says that the main window shows nothing (covered, put away): its last image is older than what
+/// the commands did since, and no capture takes it.
+pub(crate) fn say_nothing_shown() {
+    if MAIN.capture.load().is_some() {
+        MAIN.capture.store(None);
+    }
+}
+
+/// What a capture of the main window takes; `None` while it shows nothing.
 pub(crate) fn capture_shape() -> Option<CaptureShape> {
     MAIN.capture.load().as_deref().copied()
 }
@@ -337,7 +348,8 @@ struct MainStep {
     publication: u64,
 }
 
-/// Fixed (structure): how soon the module looks again at a step under way, or asks again one refused
+/// Fixed (structure): how soon the module looks again at a step under way, or asks again one
+/// refused
 /// for a cause that passes: about an image of a fast screen, and only while a step is
 /// under way or owed.
 const LOOK_AGAIN_AFTER_NS: u64 = 4 * NS_PER_MS;
@@ -386,7 +398,8 @@ impl MainStep {
         }
     }
 
-    /// Owes one step to the complete publication `asked` by the render, once: its track is paused, and
+    /// Owes one step to the complete publication `asked` by the render, once: its track is paused,
+    /// and
     /// nothing else brings it. Zero is none.
     fn follow_publication(&mut self, asked: u64) {
         if asked != 0 && asked != self.publication {
@@ -395,7 +408,8 @@ impl MainStep {
         }
     }
 
-    /// Whether the render has not read the world as it is: a step plays, or is owed. The module looks
+    /// Whether the render has not read the world as it is: a step plays, or is owed. The module
+    /// looks
     /// again until then: an answer sent on the thread that read the one before wakes nobody.
     fn is_busy(&self) -> bool {
         self.playing || self.owed
@@ -460,7 +474,8 @@ impl RunningModule for Display {
         }
         // The editor lends its main window alone: the one output there is.
         let main = present.outputs().first().cloned();
-        // The failure of a record is its last one, kept once the output started again: its state says
+        // The failure of a record is its last one, kept once the output started again: its state
+        // says
         // what it is now.
         let main = main.filter(|record| record.shared.state() != OutputState::Failed);
         let filled = main.filter(|record| self.fills(record, ctx.world));
@@ -595,7 +610,8 @@ struct EngineScreen {
     layer: PaintedLayer,
     /// The images it had presented when it took over.
     presented_at_first: u64,
-    /// Whether the last image composed did not reach it: it is asked again, and the engine shows the
+    /// Whether the last image composed did not reach it: it is asked again, and the engine shows
+    /// the
     /// window only once it took it.
     behind: bool,
 }
@@ -784,7 +800,8 @@ impl MainPresenter {
         Ok(())
     }
 
-    /// Follows the display of `window`, the main one, never waiting but to end an own presenter: the
+    /// Follows the display of `window`, the main one, never waiting but to end an own presenter:
+    /// the
     /// output of the engine taken once it is there, the own presenter ended once that output is
     /// shown, made again once it is gone.
     pub(crate) fn follow(
@@ -908,7 +925,8 @@ impl MainPresenter {
         }
     }
 
-    /// Hands `image` over, `changed` since the one before, the view of the engine in `view`: whether
+    /// Hands `image` over, `changed` since the one before, the view of the engine in `view`:
+    /// whether
     /// the one that shows the window took it.
     pub(crate) fn present_changed(
         &mut self,
@@ -917,7 +935,8 @@ impl MainPresenter {
         view: Option<&ViewPlace>,
     ) -> Result<bool, String> {
         if let Some(own) = self.own.as_mut() {
-            // Not shown yet, the engine takes each image whole; one it could not take is asked again
+            // Not shown yet, the engine takes each image whole; one it could not take is asked
+            // again
             // (`EngineScreen::asks`), so that the window never stays on an older image.
             if let Some(engine) = self.engine.as_mut() {
                 engine.behind = !engine.ready(self.extent)
@@ -1002,8 +1021,10 @@ mod tests {
         assert_eq!(refused.remedy, "sign it again");
     }
 
-    /// Each complete publication the render asks is owed one step, and one only: neither the same read
-    /// again nor none owes another. Fault to see failing: a step owed as long as one is asked, played
+    /// Each complete publication the render asks is owed one step, and one only: neither the same
+    /// read
+    /// again nor none owes another. Fault to see failing: a step owed as long as one is asked,
+    /// played
     /// every few milliseconds at rest.
     #[test]
     fn a_publication_asked_is_owed_one_step() {
@@ -1042,7 +1063,8 @@ mod tests {
         assert!(area_of(out).is_empty());
     }
 
-    /// The rows go one every step of the ring, the bytes between them untouched. Fault seen failing:
+    /// The rows go one every step of the ring, the bytes between them untouched. Fault seen
+    /// failing:
     /// the rows packed.
     #[test]
     fn the_rows_follow_the_step_of_the_ring() {
