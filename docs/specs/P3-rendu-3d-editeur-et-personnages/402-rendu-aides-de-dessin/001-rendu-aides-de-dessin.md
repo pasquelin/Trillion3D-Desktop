@@ -1,7 +1,7 @@
 # 402 — `rendu-aides`
 
 - **Famille** : P3
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-23)
 - **Ce que c'est** : les dessins d'aide et la grille analytique
 
 ## La ligne du plan, telle qu'écrite
@@ -39,4 +39,16 @@ Source :
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**2026-12-23.** Le moteur dessine la grille du sol, les axes, le contour de l'objet choisi et les poignées dans
+la vue 3D de l'éditeur.
+
+- **Relecture complète** : faite par un agent neuf. L'agent qui conduit a relu sa dernière correction, la marge
+  de profondeur en vue orthographique.
+- **GitHub** : macOS, Linux et Windows verts sur la tête relue.
+- **Carte graphique** : 134 essais de dessin réussis (`sealed-draw`), aucun échec.
+- **Réunion avec `develop`** : `clippy` vert ; 1 296 essais réussis dans `t3dd_editor`, `t3dd_renderer` et
+  `t3dd_present` ; format, conformité et valeurs en dur verts.
+- **Essai à l'œil** : l'éditeur ouvert montre la grille, les axes, le contour et les flèches.
+- **Pas essayé à la main** : tirer une poignée avec la souris. Seuls les essais automatiques le couvrent.
+- **Défauts connus, suivis** : #258 (la commande `render.helpers.add` accepte des valeurs trop grandes) ; #259
+  (si la carte refuse le shader des aides, les poignées sont invisibles mais encore prenables).
