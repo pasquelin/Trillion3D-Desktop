@@ -8,7 +8,10 @@ use std::sync::Arc;
 use t3dd_command::{
     CallRequest, CallTicket, Envelope, LocalSource, Registry, SubscriptionId, TopicId,
 };
-use t3dd_platform::WindowId;
+use t3dd_platform::{WindowId, WindowSpec};
+
+/// Fixed (format): the title the editor asks its main window with: no other request is lent it.
+const TITLE: &str = "editor";
 
 /// Fixed (format): the call that asks the window.
 const CREATE: &str = "window.create";
@@ -21,7 +24,7 @@ const HEADER_OF_THE_SYSTEM: &str = r#"{"title":"editor","decorations":true,"head
 
 /// Fixed (format): the event of an exit from the full screen the system did not take, and the word
 /// of its payload that counts how many times it was sent.
-const EXIT_GIVEN_UP: (&str, usize) = ("system_ui.full_screen.exit_given_up", 2);
+const EXIT_GIVEN_UP: (&str, usize) = (t3dd_system_ui::EXIT_GIVEN_UP_TOPIC, 2);
 
 /// Fixed (structure): the events read at once.
 const EVENTS_AT_ONCE: usize = 16;
@@ -95,9 +98,31 @@ impl EngineWindow {
         }
     }
 
-    /// The module let go of the window (switched off): asked again once a module starts.
+    /// Whether `spec` is the editor's own request of its main window.
+    pub(super) fn asks_it(spec: &WindowSpec) -> bool {
+        &*spec.title == TITLE
+    }
+
+    /// Whether the header of the window is the editor's, for `system_ui` to serve: chosen as the
+    /// window is asked, not when that module is switched on later.
+    pub(crate) fn header_is_own(&self) -> bool {
+        self.spec == HEADER_OWN
+    }
+
+    /// The module let go of the window (a program destroyed it, the module started again): to ask
+    /// again at the next look; refused then by a module switched off, once a module starts.
     pub(crate) fn let_go(&mut self) {
+        self.asking = Asking::Due;
+    }
+
+    /// The loop refused the window the module had answered for: asked again once a module starts.
+    pub(super) fn not_lent(&mut self) {
         self.asking = Asking::Refused;
+    }
+
+    /// Whether the window is to ask at the next look.
+    pub(super) fn is_due(&self) -> bool {
+        self.asking == Asking::Due
     }
 
     /// How many times the exit from the full screen just given up was sent, told once.

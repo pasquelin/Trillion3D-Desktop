@@ -847,7 +847,6 @@ fn bridge(
             });
         }
     }
-    drop(entry);
 }
 
 /// On the thread of the server: the followers of the sets the editor follows given, then the
@@ -923,7 +922,7 @@ fn serve_the_editor(
 /// A local source of calls of the person on `commands`, with `grants`, its answers waking the loop
 /// of the window by `wake` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): they come to it apart,
 /// never through the outbound queue the entry point of the host reads.
-fn local_source(
+pub(crate) fn local_source(
     commands: &Registry,
     grants: Grants,
     wake: &Arc<HostWake>,
@@ -1288,6 +1287,14 @@ impl EngineHostLink {
     #[cfg(test)]
     pub(crate) fn stop_bound(&self) -> Option<Duration> {
         self.ending.as_ref().map(|end| end.bound)
+    }
+
+    /// The engine stopped by itself: the bridge lets go of the entry point of the host, which refuses
+    /// every call from then on, and ends; nothing is waited for.
+    pub(crate) fn leave_engine(&mut self) {
+        if let Some(ending) = self.ending.as_mut() {
+            ending.tell();
+        }
     }
 
     /// [`Self::stop`], the end of the host this link owns waited for within `bound` (a multiple of
