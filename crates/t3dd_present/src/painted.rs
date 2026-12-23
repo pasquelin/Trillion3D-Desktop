@@ -1335,7 +1335,12 @@ pub fn painted_alone(shared: &Arc<OutputShared>) -> Result<PassSet, RenderGraphE
 /// format of the output (`OutputShared::output_format`), encoded for the screen, and holds at least
 /// [`OutputShared::view_area`], drawn from its corner, what the interface shows over it blended in
 /// ([`declare_covers`]). A current import, kept by its owner, lets the interface change without the
-/// view drawn again. No other pass may import [`DRAWN_OUTPUT`]: one writer per image.
+/// view drawn again. No other pass may import [`DRAWN_OUTPUT`]: one writer fills the image. A module
+/// that lays something over the view (the panel of measures) takes the output by
+/// `PassSetBuilder::overlay_texture`, in a contribution of a higher rank, and stays within
+/// [`OutputShared::view_area`]: the view is copied again when its place changes, and in the graph
+/// made again as that module goes away, so that nothing of it is left. What lies out of the view is
+/// sent once: it may not be written over.
 pub fn declare_painted(
     set: &mut PassSetBuilder,
     shared: &Arc<OutputShared>,

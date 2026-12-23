@@ -299,6 +299,11 @@ covers over it:
 Only what changed of a cover is sent. The packet keeps the covers whole, so that a graph made again shows
 them without your painter.
 
+Another module may lay something over the view, as the panel of measures does: it takes the output by
+`PassSetBuilder::overlay_texture`, in a contribution of a higher rank, and stays within
+`OutputShared::view_area()`. The view is copied again when its place changes and when that module
+withdraws its passes: nothing of it is left. Never write out of the view: what is there is sent once.
+
 A window without a view takes `painted_alone(&shared)`. The render withdraws it when it draws a view in
 that window, since its own contribution then fills the window whole. It puts it back when the view closes.
 

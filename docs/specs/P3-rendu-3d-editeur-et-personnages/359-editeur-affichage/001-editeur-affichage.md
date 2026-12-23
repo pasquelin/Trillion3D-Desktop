@@ -55,7 +55,11 @@ pixels ne passe par le processeur.
 
 1. Le lot de la vue dépose **une** contribution sur la sortie de la fenêtre (`OutputRecord::graph`). Ses
    passes dessinent la vue ; `declare_painted(set, shared, Some(vue))` vient en dernier.
-2. `declare_painted` importe seul la sortie sous `DRAWN_OUTPUT`. Aucune autre passe ne l'importe.
+2. `declare_painted` importe seul la sortie sous `DRAWN_OUTPUT` : une seule écriture remplit l'image.
+   **Un second écrivain est admis** : un module qui pose quelque chose sur la vue (`debug_panel`). Il prend la
+   sortie par `overlay_texture`, dans une contribution de rang plus haut, et reste dans la place de la vue. La
+   vue est recopiée quand sa place ou ses couvertures changent, et dans le graphe refait quand ce module se
+   retire. Il ne laisse donc aucun reste (essai `what_lies_over_the_view_leaves_no_trace`).
 3. La texture de la vue a le **format de la sortie** (`OutputShared::output_format`), déjà encodée pour
    l'écran. La passe finale du moteur écrit donc dans cette texture, et non dans la sortie.
 4. Elle est dessinée depuis son coin, à la taille que donne `OutputShared::view_area`. Cette réponse ne change
@@ -114,8 +118,13 @@ pixels ne passe par le processeur.
    redémarre sans eux.
 
 Une image peinte passe par le même graphe que les autres images de `present`. Elle remplit donc les mêmes
-notes (`ImageEvents`), et la première image partie finit le repos. Le panneau de mesures d'un jeu
-(`debug_panel`) est seulement déclaré dans l'éditeur : en marche, il se dessinerait sur la fenêtre principale.
+notes (`ImageEvents`), et la première image partie finit le repos.
+
+**Le panneau de mesures** (`debug_panel`, lot `editeur-vue-finitions`) tourne dans l'éditeur. Il se pose dans la
+vue 3D, en haut à droite, sous la barre d'outils qui s'y trouve, et par-dessus elle quand la place manque.
+Sa ligne `IMAGE` donne la taille de la vue. Fenêtre › Afficher › Statistiques du moteur le montre ou le cache :
+cette ligne écrit `debug_panel.visible` pour la personne, dans ce projet. Il ne demande pas d'image pour un
+chiffre qui change : une vue immobile reste au repos. Tant que le processeur dessine la vue, il n'a pas de panneau.
 
 **Ce qui retient `presenter.rs`** : les fenêtres flottantes. Le module `window` ne tient que la fenêtre
 principale, et une surface de `t3dd_gpu` ne laisse pas voir ce qui est sous ses pixels transparents. Le fichier

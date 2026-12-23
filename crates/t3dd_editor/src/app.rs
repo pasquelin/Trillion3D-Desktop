@@ -6911,6 +6911,7 @@ impl Running {
             shortcuts: &self.session.shortcuts,
             recent: self.inputs.documents.recent(),
             projects: self.session.recent_projects_shown(),
+            measures: self.session.settings.measures_shown(),
             scale: self.window.scale_factor(),
         }) {
             Ok(menu) => self.system_menu = menu,
@@ -6968,6 +6969,14 @@ impl Running {
         }
         if row == Some(shell::Row::SaveAs) {
             self.ask_save_box(None);
+            return;
+        }
+        // Window › Show › Engine statistics: by its setting; the tick the system put follows it.
+        if row == Some(shell::Row::Measures) {
+            let sent = self.session.settings.toggle_measures();
+            self.sent_settings(crate::engine_settings::MEASURES, sent);
+            let shown = self.session.settings.measures_shown();
+            self.system_menu.follow_measures(shown);
             return;
         }
         // A panel in a window of its own: its row brings that window to the front.
@@ -7412,6 +7421,10 @@ impl Running {
             return false;
         };
         let moved = self.session.serve_settings(link);
+        if moved {
+            let shown = self.session.settings.measures_shown();
+            self.system_menu.follow_measures(shown);
+        }
         self.log_refused_settings();
         moved
     }
@@ -9987,6 +10000,7 @@ impl App {
             shortcuts: &session.shortcuts,
             recent: inputs.documents.recent(),
             projects: session.recent_projects_shown(),
+            measures: session.settings.measures_shown(),
             scale: window.scale_factor(),
         })?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);

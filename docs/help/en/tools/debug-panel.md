@@ -7,6 +7,9 @@ A project takes it for its outputs for development only. It is not in a game shi
 "production". The examples `p2-fenetre` and `p3-premiere-scene` take it with the option
 `t3dd-development`: the panel shows as their window opens.
 
+In the editor it lies in the 3D view, at its top right, below the bar of tools there: over that bar when
+the view has no room below. It shows once the engine draws the view.
+
 ## Read the panel
 
 | Line | Meaning |
@@ -18,7 +21,7 @@ A project takes it for its outputs for development only. It is not in a game shi
 | `GPU` | the mean time the graphics card spent on an image |
 | `CPU RAM` | the memory of the program the system holds in place, without that of the graphics card. The activity monitor of the system may show one figure for both: near `CPU RAM` plus `GPU MEMORY` |
 | `GPU MEMORY` | the memory of the graphics card the program uses |
-| `IMAGE` | the size of the image, in pixels |
+| `IMAGE` | the size of the image, in pixels; in the editor, that of the 3D view |
 
 - `--` means that the figure is not measured. It never means zero.
 - The times and the images per second are those of the last second (`debug_panel.window_ms`).
@@ -37,6 +40,7 @@ A project takes it for its outputs for development only. It is not in a game shi
 | `t3dd debug_panel visibility set --args '{"visible":false}'` | hides it, until the setting changes or the program ends |
 | `t3dd debug_panel visibility set` | hides the panel shown, shows the panel hidden |
 | `--set debug_panel.visible=false` | starts the program with the panel hidden |
+| Window › Show › Engine statistics, in the editor | shows or hides it over the 3D view, kept for you in this project |
 
 Hidden, the panel costs nothing: it has no thread, no pass and no buffer, and it measures nothing.
 
@@ -51,7 +55,7 @@ Hidden, the panel costs nothing: it has no thread, no pass and no buffer, and it
 | `debug_panel.window_ms` | 1000 | 250 to 10000 | the time the images per second, the mean and the worst are taken over |
 | `debug_panel.rest_gap_ms` | 250 | 50 to 5000 | the time past which a window with nothing new to show was at rest |
 | `debug_panel.dot_px` | 2 | 1 to 8 | the size of the letters: the side of one of their dots, before the scale of the window |
-| `debug_panel.margin_dots` | 6 | 0 to 100 | the dots between the panel and the corner of its window |
+| `debug_panel.margin_dots` | 6 | 0 to 100 | the dots between the panel and the corner of its window, or the sides of the 3D view of the editor |
 | `debug_panel.ground_color` | `[0.055, 0.063, 0.078]` | 0 to 1 each | the red, the green and the blue of the ground, as the screen takes them |
 | `debug_panel.figure_color` | `[0.94, 0.957, 0.973]` | 0 to 1 each | those of the figures |
 | `debug_panel.name_color` | `[0.588, 0.659, 0.729]` | 0 to 1 each | those of the names of the lines and of the note |

@@ -3,7 +3,7 @@
 //! on the reference device: what the output holds, byte for byte.
 
 use t3dd_gpu::TextureId;
-use t3dd_render_graph::{DeclaredTexture, DeclaredTextureDesc, Extent};
+use t3dd_render_graph::{ContributionId, DeclaredTexture, DeclaredTextureDesc, Extent};
 
 use super::*;
 use crate::painted::outside;
@@ -382,6 +382,135 @@ fn a_form_made_again_takes_the_covers_from_the_packet() {
     );
     let (output, _) = shared.output().unwrap_or_else(|| panic!("an output"));
     assert!(bench.until(|bench| bench.texels_of(output) == expected.texels));
+    bench.assert_presents_without_loss(window, &shared);
+}
+
+/// Fixed (test): the contribution of a panel over the window.
+const PANEL: ContributionId = ContributionId(9);
+/// Fixed (test): the side of that panel.
+const PANEL_SIDE: u32 = 5;
+
+/// A panel another module lays over the window, in the corner of the view.
+struct PanelOver {
+    shared: Arc<OutputShared>,
+    from: UseToken,
+    to: UseToken,
+}
+
+impl PassRecord for PanelOver {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(self.shared.view_placed())
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let (Some(from), Some(to), Some(view)) = (
+            ctx.texture(self.from),
+            ctx.texture(self.to),
+            self.shared.view_area(),
+        ) else {
+            panic!("the panel, its window and the view");
+        };
+        ctx.recorder().copy_texture(&TextureCopy::TextureToTexture {
+            from: TextureRegion::corner(from),
+            to: TextureRegion {
+                x: view.x,
+                y: view.y,
+                ..TextureRegion::corner(to)
+            },
+            extent: [PANEL_SIDE; crate::PAIR],
+        });
+        Ok(())
+    }
+}
+
+/// `what_lies_over_the_view_leaves_no_trace`: another module lays a panel over the painted window, in
+/// the corner of the view, the second writer the output admits. The view moves, and the panel with
+/// it; then the panel goes away, the painter handing nothing. Each time the output holds what is
+/// there now, and nothing of the panel before. Fault to be seen: the copy of the view kept as unchanged
+/// when its place moves.
+#[test]
+fn what_lies_over_the_view_leaves_no_trace() {
+    const PANEL_BYTE: u8 = 33;
+    let mut bench = Bench::new(true);
+    let first = bench.window();
+    assert!(bench.presented(first, 1), "an image presented");
+    let (_, cell) = bench.view_texture(VIEW_BYTE);
+    let (_, panel) = bench.view_texture(PANEL_BYTE);
+    let (window, shared, mut layer) = bench.painted_window(SIZE, Some(&cell));
+    let id = bench
+        .graph_of(window)
+        .unwrap_or_else(|| panic!("an output of the graph"));
+    let mut set = PassSetBuilder::new(PANEL, u16::MAX);
+    let from = set.import_texture(
+        name_key("test_panel"),
+        ImportedTexture::Current(panel.clone()),
+        Use::CopySource,
+        Use::CopySource,
+    );
+    let to = set.overlay_texture(
+        name_key("test_window"),
+        shared.output_cell(),
+        Use::CopySource,
+    );
+    let canvas = Canvas::filled(SIZE, 10);
+    let place = Area::new(8, 8, 32, 24);
+    let (handed, _) = canvas.hand(
+        &mut layer,
+        &ChangedAreas::whole(),
+        Some(&ViewPlace::new(place)),
+    );
+    assert_eq!(handed, Handed::Taken);
+    bench.settles(&shared);
+    let mut pass = set.pass(name_key("test_panel_over"));
+    let over = PanelOver {
+        shared: Arc::clone(&shared),
+        from: pass.copy_from(DeclaredResource::Texture(from)).token(),
+        to: pass.copy_to(DeclaredResource::Texture(to)).token(),
+    };
+    pass.record(Box::new(over));
+    let set = set
+        .finish()
+        .unwrap_or_else(|error| panic!("the panel: {error}"));
+    assert!(bench.with_graphs(|graphs| graphs.sink().deposit(id, set).is_ok()));
+
+    let expected = |view: Area, panel: Option<u8>| {
+        let mut expected = Canvas::filled(SIZE, 10);
+        expected.fill(view, VIEW_BYTE);
+        if let Some(byte) = panel {
+            expected.fill(Area::new(view.x, view.y, PANEL_SIDE, PANEL_SIDE), byte);
+        }
+        expected.texels
+    };
+    let (output, _) = shared.output().unwrap_or_else(|| panic!("an output"));
+    let shown = expected(place, Some(PANEL_BYTE));
+    assert!(
+        bench.until(|bench| bench.texels_of(output) == shown),
+        "the panel in the corner of the view"
+    );
+
+    let moved = Area::new(12, 10, 32, 24);
+    let (handed, _) = canvas.hand(
+        &mut layer,
+        &ChangedAreas::none(),
+        Some(&ViewPlace::new(moved)),
+    );
+    assert_eq!(handed, Handed::Taken);
+    let shown = expected(moved, Some(PANEL_BYTE));
+    assert!(
+        bench.until(|bench| bench.texels_of(output) == shown),
+        "the panel with the view, nothing of it left behind"
+    );
+
+    assert!(bench.with_graphs(|graphs| graphs.sink().withdraw(id, PANEL).is_ok()));
+    let shown = expected(moved, None);
+    assert!(
+        bench.until(|bench| bench.texels_of(output) == shown),
+        "the view alone"
+    );
     bench.assert_presents_without_loss(window, &shared);
 }
 

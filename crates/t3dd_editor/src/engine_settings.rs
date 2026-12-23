@@ -145,12 +145,15 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
     Ok(sets)
 }
 
+/// Fixed (format): the setting that shows the panel of measures over the view.
+pub(crate) const MEASURES: &str = t3dd_debug_panel::DebugPanelSettings::VISIBLE_NAME;
+
 /// Fixed (structure): the modules whose settings the host of the editor puts in force: the
 /// registry's own, the scheduler's, the engine's (its foundation, its memory, its commands), the
 /// editor's and the controls', `system_ui`, which serves the header of the window of the editor, and
 /// `link`, whose entry point the editor opens itself: both on the values the host resolves and
-/// follows; and `gpu`, `render_graph`, `present`, `shader`, `screen_pass` and `render`, which draw
-/// and show the main window ([`crate::display`]). Each on its switch too (`module.<name>.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
+/// follows; and `gpu`, `render_graph`, `present`, `shader`, `screen_pass`, `render` and
+/// `debug_panel`, which draw and show the main window ([`crate::display`]). Each on its switch too (`module.<name>.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
 /// module are carried for their declarations alone (the world, the conductor, the scene, the
 /// modules declared and never run): a value written changes nothing yet, and their lines say so
 /// (the decision of the conductor of 2026-12-06, lot E2).
@@ -168,6 +171,7 @@ const APPLIED_MODULES: &[&str] = &[
     t3dd_shader::MODULE_NAME.0,
     t3dd_screen_pass::MODULE_NAME.0,
     t3dd_renderer::MODULE_NAME.0,
+    t3dd_debug_panel::MODULE_NAME.0,
 ];
 
 /// Whether the host of the editor puts the line `name` of the module `module` in force: a line of a
@@ -1545,17 +1549,42 @@ impl EngineSettings {
     pub(crate) fn apply(&mut self, values: &[(&str, &str)]) -> Vec<Result<Level, Refusal>> {
         let mut done = Vec::with_capacity(values.len());
         for (name, words) in values {
-            done.push(self.apply_one(name, words));
+            done.push(self.apply_one(name, words, None));
         }
         self.keep_ready();
         done
     }
 
-    /// [`Self::apply`] of one line, its keeping left to the save of its level.
-    fn apply_one(&mut self, name: &str, words: &str) -> Result<Level, Refusal> {
+    /// Whether the panel of measures is shown over the view: `debug_panel.visible`, as the host holds
+    /// it.
+    pub(crate) fn measures_shown(&self) -> bool {
+        self.key(MEASURES)
+            .and_then(|key| self.value(key))
+            .is_some_and(|value| *value == SettingValue::Bool(true))
+    }
+
+    /// Shows or hides that panel: in force at once, kept for the person in this project, whatever the
+    /// target of the window of settings.
+    pub(crate) fn toggle_measures(&mut self) -> Result<(), Refusal> {
+        let words = if self.measures_shown() {
+            "false"
+        } else {
+            "true"
+        };
+        self.apply_one(MEASURES, words, Some(Level::Player))?;
+        self.keep_ready();
+        Ok(())
+    }
+
+    /// [`Self::apply`] of one line, its keeping left to the save of its level: `at`, else the one the
+    /// target chosen places it at.
+    fn apply_one(&mut self, name: &str, words: &str, at: Option<Level>) -> Result<Level, Refusal> {
         let (key, value) = self.written_line(name, words)?;
-        let placed = self.placed(key).ok_or(Refusal::Fixed)?;
-        let level = placed.level;
+        let level = match at {
+            Some(level) if self.line(key).is_some_and(|line| line.admits.level(level)) => level,
+            Some(_) => return Err(Refusal::Fixed),
+            None => self.placed(key).ok_or(Refusal::Fixed)?.level,
+        };
         let session = self
             .line(key)
             .is_some_and(|line| line.admits.level(Level::Trial));
@@ -4304,6 +4333,29 @@ mod tests {
             &name,
             &SettingValue::Bool(now)
         ));
+    }
+
+    /// Window › Show › Engine statistics: the panel of measures is shown at the opening, each click
+    /// shows the other state, over a value of the session too, and its line is not greyed. Fault to be
+    /// seen: the value written under the one of the session, which masks it.
+    #[test]
+    fn the_row_of_the_measures_shows_and_hides_their_panel() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
+        assert!(settings.measures_shown(), "shown at the opening");
+        let key = settings.key(MEASURES);
+        assert_eq!(key.and_then(|key| settings.greyed(key)), None);
+        assert_eq!(settings.set(MEASURES, "true"), Ok(()));
+        assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
+        for shown in [false, true] {
+            assert_eq!(settings.toggle_measures(), Ok(()));
+            assert!(
+                settings.serve_until(&mut link, |settings| settings.measures_shown() == shown),
+                "the panel shown: {shown}"
+            );
+            assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
+        }
     }
 
     /// The value the file of the project gives is the one the window shows: the host read the

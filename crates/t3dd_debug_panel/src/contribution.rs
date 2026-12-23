@@ -2,6 +2,11 @@
 //! image of the window, after everything the other modules draw there (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/005-api-publique.md`,
 //! the import laid over). No shader, no blend: a copy of small opaque texels.
 //!
+//! It lies in the top left corner of the window. In a window whose interface the processor paints, it
+//! lies in the view under that interface, at its top right, below what the interface shows there: never
+//! on the interface around the view. The place it leaves is drawn again by what fills the window: the
+//! copy of the view runs again once the view or what lies over it moved, and in a graph made again.
+//!
 //! The passes are deposited while the panel is shown and withdrawn when it is hidden: hidden, the graph
 //! of the window has nothing of it.
 
@@ -12,7 +17,7 @@ use t3dd_gpu::{
     BufferCopy, BufferId, BufferRange, BufferRef, BufferTexels, EXTENT_AXES, GpuError,
     PassRecorder, TextureCopy, TextureRegion,
 };
-use t3dd_present::{OutputCounters, OutputShared};
+use t3dd_present::{Area, OutputCounters, OutputShared, ViewPlace};
 use t3dd_render_graph::{
     ContributionId, CurrentTexture, CurrentTextures, DeclaredResource, DeclaredTexture, ImageFacts,
     ImportedBuffer, PassContext, PassRecord, PassSet, PassSetBuilder, RecordFault,
@@ -41,10 +46,6 @@ const SEND_PASS: NameKey = key("debug_panel_send");
 const PASS: NameKey = key("debug_panel");
 const PICTURE_IMPORT: NameKey = key("debug_panel_picture");
 const WINDOW_IMPORT: NameKey = key("debug_panel_window");
-
-/// Fixed (format): the stamp of the copy: it depends on the texture of the window alone, which
-/// the graph follows.
-const COPY_STAMP: Stamp = Stamp(0);
 
 /// Looks whether an image of the window `shared` that sent a picture of `slot` left. A slot is of one
 /// graph, thus of one stage: the numbers of its images never start again.
@@ -141,21 +142,78 @@ struct PanelCopy {
     sheet: Arc<Sheet>,
     layout: Layout,
     window: (DeclaredTexture, UseToken),
-    /// The pixels between the panel and the two sides of the window, from the top left corner.
+    /// The pixels between the panel and the sides of what it lies in.
     margin: u32,
 }
 
-/// The part of the panel `panel` the window `window` has room for, `margin` pixels from its corner;
-/// `None` without room, or when the two are not of one format, the rule of a copy.
-fn shared_part(panel: &Layout, window: CurrentTexture, margin: u32) -> Option<[u32; EXTENT_AXES]> {
-    let part = [0, 1]
-        .map(|axis: usize| panel.extent[axis].min(window.extent[axis].saturating_sub(margin)));
-    (panel.format == window.format && part.iter().all(|side| *side > 0)).then_some(part)
+/// The part of a panel of `size` a room of `room` has place for, `margin` pixels from its corner;
+/// `None` without place.
+fn part_in(
+    size: [u32; EXTENT_AXES],
+    room: [u32; EXTENT_AXES],
+    margin: u32,
+) -> Option<[u32; EXTENT_AXES]> {
+    let part = [0, 1].map(|axis: usize| size[axis].min(room[axis].saturating_sub(margin)));
+    part.iter().all(|side| *side > 0).then_some(part)
+}
+
+/// Where a panel of `size` lies in the view of `place`: at its top right, `margin` pixels from its
+/// sides, below what the interface shows there; over it in a view with no room below. `None` when the
+/// view has no room.
+fn place_in_view(size: [u32; EXTENT_AXES], place: &ViewPlace, margin: u32) -> Option<Area> {
+    let view = place.area();
+    let [w, h] = part_in(size, [view.w, view.h], margin)?;
+    let x = view.x + view.w - w - margin;
+    let top = view.y + margin;
+    let mut panel = Area::new(x, top, w, h);
+    // Each turn goes below one cover at least, never met again: as many turns as covers.
+    while let Some(cover) = place
+        .covers()
+        .iter()
+        .find(|cover| cover.cut_to(panel).is_some())
+    {
+        panel.y = (cover.y + cover.h).saturating_add(margin);
+        if panel.y.saturating_add(h) > view.y + view.h {
+            panel.y = top;
+            break;
+        }
+    }
+    Some(panel)
+}
+
+/// Where the panel `panel` lies in the texture `window` of the window `shared`; `None` without room,
+/// without a view under a painted interface, or when the two are not of one format, the rule of a copy.
+fn place_on(
+    panel: &Layout,
+    (shared, window): (&OutputShared, CurrentTexture),
+    margin: u32,
+) -> Option<Area> {
+    if panel.format != window.format {
+        return None;
+    }
+    if let Some(view) = shared.view_place() {
+        let whole = Area::of(window.extent);
+        return place_in_view(panel.extent, &view, margin)
+            .filter(|place| place.cut_to(whole) == Some(*place));
+    }
+    if shared.is_painted() {
+        return None;
+    }
+    let [w, h] = part_in(panel.extent, window.extent, margin)?;
+    Some(Area::new(margin, margin, w, h))
+}
+
+impl PanelCopy {
+    /// Where the panel lies in `window` ([`place_on`]).
+    fn place(&self, window: CurrentTexture) -> Option<Area> {
+        place_on(&self.layout, (&self.shared, window), self.margin)
+    }
 }
 
 impl PassRecord for PanelCopy {
+    /// Its place: the graph follows the texture of the window and the picture.
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        COPY_STAMP
+        Stamp(self.shared.view_placed())
     }
 
     fn due(&self, image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
@@ -164,7 +222,7 @@ impl PassRecord for PanelCopy {
         self.slot.written_for(image.image())
             && current
                 .get(self.window.0)
-                .is_some_and(|window| shared_part(&self.layout, window, self.margin).is_some())
+                .is_some_and(|window| self.place(window).is_some())
     }
 
     fn record(
@@ -175,7 +233,7 @@ impl PassRecord for PanelCopy {
         // Never recorded without its window: not due then. A window made smaller since the look of
         // `due` may leave no room: nothing is copied.
         if let Some(window) = ctx.current(self.window.1)
-            && let Some(extent) = shared_part(&self.layout, window, self.margin)
+            && let Some(place) = self.place(window)
         {
             ctx.recorder().copy_texture(&TextureCopy::BufferToTexture {
                 from: BufferTexels {
@@ -187,11 +245,11 @@ impl PassRecord for PanelCopy {
                     row_bytes: self.layout.row_bytes,
                 },
                 to: TextureRegion {
-                    x: self.margin,
-                    y: self.margin,
+                    x: place.x,
+                    y: place.y,
                     ..TextureRegion::corner(window.texture)
                 },
-                extent,
+                extent: [place.w, place.h],
             });
         }
         Ok(())
@@ -199,7 +257,7 @@ impl PassRecord for PanelCopy {
 }
 
 /// The contribution of the panel to the window `shared`: the pictures of `slot`, laid as `layout`,
-/// sent into `sheet` and copied `margin` pixels from the corner.
+/// sent into `sheet` and copied `margin` pixels from the corner of the window or of its view.
 ///
 /// # Errors
 ///
@@ -282,18 +340,58 @@ pub(crate) mod tests {
             format: FORMAT,
             row_bytes: 400,
         };
-        let part = |extent, format| {
+        let shared = OutputShared::new(WindowId::from_raw(handle_at(0)));
+        let place = |extent, format| {
             let window = CurrentTexture {
                 texture: TextureId::from_raw(handle_at(1)),
                 extent,
                 format,
             };
-            shared_part(&panel, window, 10)
+            place_on(&panel, (&shared, window), 10)
         };
-        assert_eq!(part([500, 500], FORMAT), Some([100, 50]));
-        assert_eq!(part([80, 500], FORMAT), Some([70, 50]));
-        assert_eq!(part([10, 500], FORMAT), None, "no room");
-        assert_eq!(part([500, 500], TextureFormat::Rgba8Unorm), None);
+        assert_eq!(place([500, 500], FORMAT), Some(Area::new(10, 10, 100, 50)));
+        assert_eq!(place([80, 500], FORMAT), Some(Area::new(10, 10, 70, 50)));
+        assert_eq!(place([10, 500], FORMAT), None, "no room");
+        assert_eq!(place([500, 500], TextureFormat::Rgba8Unorm), None);
+        // The view of an editor, under its interface.
+        t3dd_present::test_support::place_view(&shared, Area::new(200, 100, 250, 300));
+        assert_eq!(
+            place([500, 500], FORMAT),
+            Some(Area::new(340, 110, 100, 50))
+        );
+        assert_eq!(place([300, 500], FORMAT), None, "a window made smaller");
+    }
+
+    /// In a view the panel lies at the top right, inside, below what the interface shows there; over
+    /// it when nothing is left below; and nowhere in a view without room. Faults to be seen: placed
+    /// from the corner of the window; laid over a bar with room below; written past the view.
+    #[test]
+    fn the_panel_lies_in_the_view_below_what_covers_it() {
+        const SIZE: [u32; EXTENT_AXES] = [100, 50];
+        const MARGIN: u32 = 10;
+        let view = Area::new(200, 100, 600, 400);
+        let placed = |view: Area, covers: &[Area]| {
+            let mut place = ViewPlace::new(view);
+            for cover in covers {
+                assert!(place.cover(*cover), "{cover:?}");
+            }
+            place_in_view(SIZE, &place, MARGIN)
+        };
+        let corner = Area::new(690, 110, 100, 50);
+        assert_eq!(placed(view, &[]), Some(corner));
+        let left = Area::new(210, 110, 60, 380);
+        assert_eq!(placed(view, &[left]), Some(corner), "a bar elsewhere");
+        let bar = Area::new(280, 110, 500, 40);
+        assert_eq!(
+            placed(view, &[left, bar]),
+            Some(Area::new(690, 160, 100, 50)),
+            "below the bar"
+        );
+        let full = Area::new(280, 110, 500, 370);
+        assert_eq!(placed(view, &[left, full]), Some(corner), "no room below");
+        let small = Area::new(200, 100, 60, 30);
+        assert_eq!(placed(small, &[]), Some(Area::new(200, 110, 50, 20)));
+        assert_eq!(placed(Area::new(200, 100, 10, 400), &[]), None);
     }
 
     /// What draws the window under the panel: a pass that writes it whole, its commands of no matter

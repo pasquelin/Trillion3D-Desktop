@@ -148,7 +148,8 @@ without a graphics card, while the module `render` is off, and past `editor.char
 grid of the floor, the outline of the entity chosen nor the handles that move it yet: put
 `editor.view.drawn_by_engine` off to have them, drawn by the processor. The change is taken at once.
 The bars of tools and the mark of the axes lie over the view: it shows through their shadows, their round
-corners and between the axes.
+corners and between the axes. [The panel of measures](../tools/debug-panel.md) (images per second,
+memory) lies at the top right of the view: Window › Show › Engine statistics shows or hides it.
 
 The engine draws with the packages of shaders of the project (`shader.package.dir`, in
 `settings/project.toml`), sealed by the key the editor was built with (`T3DD_GPU_SHADER_TRUST_KEY`,
