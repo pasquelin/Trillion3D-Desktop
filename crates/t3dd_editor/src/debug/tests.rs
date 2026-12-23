@@ -1042,7 +1042,7 @@ fn window_answers() -> [serde_json::Value; 10] {
             {"label": "image", "depth": 0, "begin_ns": 0, "end_ns": 900_000, "gpu_ns": 900_000},
             range("render_view_setup", 0, 58_584), range("render_cull_instances", 60_000, 400_000)]}]}),
         json!({"outputs": [{"in_flight": 2, "mode": "fifo",
-            "lost": [{"cause": "skipped", "count": 0}, {"cause": "refused", "count": 0}]}]}),
+            "lost": [{"reason": "skipped", "count": 0}, {"reason": "refused", "count": 0}]}]}),
         json!({"budget_bytes": 28_991_029_248_u64, "textures": 214, "buffers": 387,
             "pressure": "none"}),
         json!({"instances": 12, "mesh_pending": 0, "meshes_building": 0}),
@@ -1170,23 +1170,42 @@ fn asked_of_an_engine() -> ([serde_json::Value; 10], [Option<String>; 10]) {
         };
         let mut reader = Reader::new((std::sync::Arc::clone(&commands), source));
         let mut debug = debug();
-        let answers = ASKED.map(|(command, args)| {
+        let mut ask = |command: &'static str, args: &str| {
             let mut told: Vec<Said> = reader.ask(command, args).into_iter().collect();
             assert!(crate::test_kit::until(|| {
                 reader.answers(&mut debug, |said| told.push(said));
                 !told.is_empty()
             }));
-            eprintln!("{command}: {}", told[0].answer);
-            if told[0].refused {
-                // Not there on a machine without a card; there, never refused for its arguments.
+            told.remove(0)
+        };
+        let starting = |said: &Said| said.refused && said.answer.starts_with("module.starting");
+        // The card first: without one, the modules that draw never start.
+        let mut card = ask(rows::CARD_MEMORY, "{}");
+        assert!(crate::test_kit::until(|| {
+            if starting(&card) {
+                card = ask(rows::CARD_MEMORY, "{}");
+            }
+            !starting(&card)
+        }));
+        let answers = ASKED.map(|(command, args)| {
+            let mut said = ask(command, args);
+            assert!(crate::test_kit::until(|| {
+                if starting(&said) && !card.refused {
+                    said = ask(command, args);
+                }
+                card.refused || !starting(&said)
+            }));
+            eprintln!("{command}: {}", said.answer);
+            if said.refused {
+                // A module that does not run, an output not there yet: never what the panel gives.
                 assert!(
-                    commands.describe(command).is_err(),
+                    !said.answer.starts_with("command.invalid_arguments"),
                     "{command} {args}: {}",
-                    told[0].answer
+                    said.answer
                 );
                 return serde_json::Value::Null;
             }
-            match serde_json::from_str(&told[0].answer) {
+            match serde_json::from_str(&said.answer) {
                 Ok(answer) => answer,
                 Err(why) => panic!("{command}: {why}"),
             }
