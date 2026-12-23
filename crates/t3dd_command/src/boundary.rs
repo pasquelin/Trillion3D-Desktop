@@ -352,6 +352,9 @@ pub struct TrackCommands {
     /// The spare envelopes its boundary hands the calls it holds over to (`SpareEnvelopes`): its
     /// own, which no other table takes from; none for a table without a place for an answer held.
     pub(crate) spares: Option<std::sync::Arc<SpareEnvelopes>>,
+    /// The reserve of the actions sampled from the inputs (`TrackCommands::reserve_actions`);
+    /// none for a track no input is sampled on.
+    pub(crate) sampled: Option<Box<crate::play_sink::ActionReserve>>,
 }
 
 /// The calls that wait, in the boundary under way, for an undo or a redo cut between two
@@ -1456,9 +1459,15 @@ impl TrackCommands {
 
     /// Puts `envelope` out at the boundary of its track, the one way an envelope leaves it: the
     /// place of answer held its handler took and did not hand over is given back first
-    /// (`release_place`).
+    /// (`release_place`). That of an action sampled goes back to its reserve.
     fn out(&mut self, registry: &Registry, mut envelope: Box<Envelope>, woke: &mut bool) {
         self.release_place(&mut envelope);
+        if envelope.kind == CallKind::Sampled {
+            if let Some(reserve) = self.sampled.as_deref_mut() {
+                reserve.give_back(envelope);
+            }
+            return;
+        }
         put_out(registry, &mut self.waiting, envelope, woke);
     }
 
@@ -1507,8 +1516,23 @@ impl TrackCommands {
         envelope.applied_at_tick = None;
     }
 
+    /// The track it was opened for.
+    pub(crate) fn track(&self) -> TrackId {
+        self.track
+    }
+
+    /// The game actions one step may play: the places of the table of their order.
+    pub(crate) fn actions_of_a_step(&self) -> usize {
+        self.order.capacity()
+    }
+
+    /// Whether the table of dated actions has a place left.
+    pub(crate) fn has_place_for_an_action(&self) -> bool {
+        self.dated.len() < self.dated.capacity()
+    }
+
     /// Puts a game action in the table of dated actions, its date noted.
-    fn date(&mut self, envelope: Box<Envelope>) {
+    pub(crate) fn date(&mut self, envelope: Box<Envelope>) {
         note_date(
             &mut self.dated_steps,
             &mut self.dated_by_instant,
@@ -1801,6 +1825,7 @@ impl Registry {
             },
             held_answers: HeldAnswers::new(held_places),
             spares,
+            sampled: None,
         })
     }
 
@@ -1935,7 +1960,9 @@ impl Registry {
             .into_iter()
             .chain(again)
             .chain(dated)
-            .chain(order.into_iter().map(|(_, envelope)| envelope));
+            .chain(order.into_iter().map(|(_, envelope)| envelope))
+            // An action sampled answers nobody.
+            .filter(|envelope| envelope.kind != CallKind::Sampled);
         for envelope in held {
             self.answer_gone(envelope, &gone);
         }

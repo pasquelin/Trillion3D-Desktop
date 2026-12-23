@@ -26,6 +26,7 @@ mod foundation;
 mod global;
 mod history_reload;
 mod home_settings;
+mod inputs;
 mod passes;
 mod phase_master;
 mod propagation_passes;
