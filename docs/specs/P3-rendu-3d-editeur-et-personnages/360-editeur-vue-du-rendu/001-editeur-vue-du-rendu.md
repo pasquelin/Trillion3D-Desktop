@@ -62,3 +62,5 @@ Ces promesses restent dues. Aucune n'est retirée.
 - **Sur une vraie carte (Metal)** : `sealed-draw`, 129 essais réussis, aucun échec. L'éditeur, ouvert six fois, a dessiné
   la scène six fois. Au repos, il ne présente aucune image.
 - **Défauts connus** : issue #251 (trois cas rares, lus dans le code), #242 et #250.
+
+**L'interface mélangée sur la vue, 2026-12-23.** Le rapport est dans la spec 359 : même lot, mêmes contrôles.

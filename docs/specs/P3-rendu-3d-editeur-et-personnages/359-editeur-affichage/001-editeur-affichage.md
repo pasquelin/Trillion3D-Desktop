@@ -1,7 +1,7 @@
 # 359 — `editeur-affichage`
 
 - **Famille** : P3b
-- **État** : PAS FAIT
+- **État** : EN PARTIE FAIT (deuxième partie fusionnée le 2026-12-23) ; le reste est sous « Ce qui n'est pas encore fait »
 - **Ce que c'est** : pas 9
 
 
@@ -150,4 +150,11 @@ remplacent ; `editor-cadence` doit les lire avant sa prochaine mesure.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Transparence et panneau des mesures, 2026-12-23.** La carte mélange l'interface avec la vue du moteur : les ombres,
+les coins ronds et le texte lissé laissent voir la scène. Le panneau des mesures se montre dans la vue de l'éditeur.
+
+- **Relecture complète** : faite par un agent neuf, avec corrections. Le même agent a relu la réunion avec `develop`.
+- **Contrôle du lot** : vert sous Linux, macOS et Windows, conformité et valeurs en dur comprises.
+- **Sur une vraie carte (Metal)** : `sealed-draw`, 135 essais réussis, aucun échec, dont
+  `the_covers_are_blended_over_the_view_on_the_card`.
+- **Pas encore vu à l'écran** : l'éditeur n'a pas encore été ouvert avec cette version.
