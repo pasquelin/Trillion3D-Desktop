@@ -1,0 +1,137 @@
+# The rendering of the scene
+
+The module `render` draws the entities of a world in 3D on the graphics card. The card keeps the
+scene: an object that does not change costs the processor nothing at each image, and an object that
+moves costs the sending of one record of 64 bytes. The card itself finds what a view sees and
+writes how much there is to draw: the processor records the same few commands whatever the scene.
+
+The module needs the modules `present`, `render_graph`, `screen_pass` and `shader`. Without a view
+open, it holds nothing: no scene on the card, no pass, no mesh.
+
+## Drawing an entity
+
+Give the entity the component `render.rendered_mesh`. It needs a world transform, which the
+position, the rotation and the scale of the entity give.
+
+| Field | What it says |
+|-------|--------------|
+| `mesh` | what is drawn: a basic shape (`box`, `sphere`, `plane`, `cylinder`, `cone`, `capsule`, `torus`) with its sizes in metres, a mesh given by a name, or an asset |
+| `materials` | the set of materials; none, the tint alone is seen |
+| `tint` | a linear colour, from 0 to 1, multiplied with the surface |
+| `layers` | the layers the entity is in; a view draws it when they have one in common |
+| `flags` | visible, casts a shadow, drawn from both sides (drawn with one for now, and counted in `double_sided_as_one`), hides what is behind, may be hidden |
+| `motion` | what you know of its motion: `observe` (the default, the engine watches it), `still` or `moving` |
+| `lod` | the level of detail: chosen by the engine, biased, or fixed |
+| `draw_distance` | the nearest and the farthest distance it is drawn at |
+
+```rust
+let ball = RenderedMesh {
+    mesh: MeshSource::Shape(MeshShape::sphere(0.5)),
+    tint: [0.9, 0.2, 0.1],
+    ..RenderedMesh::default()
+};
+```
+
+Two entities with the same shape share one mesh on the card. A mesh is built in the background: an
+entity whose mesh is not there yet is not drawn, and is counted (`mesh_pending`). A basic shape
+stands around its own centre, its height along `y`.
+
+A name is matched by a fingerprint of 64 bits. The placement of an entity is kept to a millimetre
+at ten thousand kilometres from the origin of the world.
+
+## Seeing the world: a view
+
+A view is a camera on an output, the image of a window. The final pass shows the `main` view of the
+output, or its first `editor` view when it has no main one. Views of one output share one elimination
+and one scene.
+
+```rust
+if let Some(views) = t3dd_renderer::render_views(world) {
+    let view = views.open_view(ViewDesc { camera: CameraSource::Entity(eye), ..desc })?;
+}
+```
+
+The camera is an entity: it looks along its `-z`, `y` upwards. Move the entity and the image follows;
+nothing is compiled again. A view may be smaller than its output, never larger
+(`render.view_over_capacity`).
+
+| Command | What it does |
+|---------|--------------|
+| `render.view.open` | opens a view of the camera entity `camera`, on `output` or on the first output |
+| `render.view.set` | changes its camera, its projection, its size, its layers or its rules |
+| `render.view.close` | closes it |
+| `render.view.get`, `render.view.list` | what a view is, its sections and their hooks, what it draws in (`resources`), its last image |
+
+The answer gives `image_texture`, which `gpu.texture.export` writes to a file, and `image_index`, where
+a shader reads it. The texture may be larger than the view: `drawn_px` is the part that shows it, the
+`region` to export. A world other than the main one is refused for now (`render.capability_missing`).
+
+Another module adds its passes to a section of every view with a `SectionHook`. A hook that fails is
+left out and said (`render.view_section_failed`): the view is still drawn. A hook in the section
+`lighting` takes the place of the plain light.
+
+The program `examples/p3-premiere-scene` opens a window with a first scene. Started with
+`--set module.window.initial_state=off`, it draws the same scene without a window, for a capture.
+
+An output without a window belongs to the module that opened it. It says so with
+`RenderViews::set_offscreen`, once the output is open, then again once its stage is added. Its views are
+drawn as any other; no final pass is declared for it.
+
+## The plain light
+
+A scene without lights of its own is lit by a sun and a sky: the colour of a surface is its tint
+under the sun, plus the sky on what faces up and the ground on what faces down. An empty pixel
+shows the sky, or the ground, of its direction.
+
+## Reading what the card holds
+
+`render.scene.get` gives, for each graphics card, the scene it holds: instances, instances waiting
+for a slot, meshes, meshlets and triangles, the visible meshlets a view has room for, the bytes the last
+image that left sent (`sent_bytes`), the version of the scene, the last step in which something
+moved, and the memory on the card and on the processor.
+
+`render.cull.read` gives, for each view, what the card kept and left out of the last image it is
+done with: instances and meshlets tested, kept, left out by their distance or by the field of view,
+triangles drawn. `overflow` is not zero when the list of the visible meshlets was too small: some
+were not drawn. With `images`, it gives the last images of each view, the newest first, as many as
+`render.stats.history_ms` keeps.
+
+```
+render.scene.get {"device": 0}
+render.cull.read {}
+render.cull.read {"view": "0v1", "images": 8}
+```
+
+A view that never drew gives the error `render.unknown_view`.
+
+`render.status` says the state of each pipeline, what each output draws or why it does not, and the
+passes recorded at every image. Each path says how it was decided (`policy`): `unmeasured` for now.
+`render.mesh.list` gives the meshes by pages, each with its state and,
+for one that failed, the cause.
+
+## Settings
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `render.scene.block_slots` | 4096 | the slots of a block; the scene grows by whole blocks |
+| `render.scene.headroom_permille` | 250 | the free slots kept over the instances alive, in thousandths |
+| `render.scene.upload_unit_slots` | 4096 | the records one unit of the upload copies at most |
+| `render.scene.waiting_capacity` | 4096 | the instances that may wait for a slot |
+| `render.scene.retry_least_ms` | 100 | the first wait before what the memory of the card or the upload ring refused is asked again; each one lasts twice the one before |
+| `render.scene.retry_most_ms` | 4000 | the longest of these waits |
+| `render.cull.visible_capacity` | empty | the visible meshlets a view has room for; empty, those of every instance of the scene |
+| `render.stats.history_ms` | 2000 | how long the counts of the images of a view are kept |
+| `render.meshlet.max_triangles` | 124 | the most triangles of a meshlet |
+| `render.meshlet.max_vertices` | 64 | the most vertices of a meshlet |
+| `render.meshlet.cone_weight` | 0.5 | how much a meshlet prefers triangles that face the same way |
+| `render.mesh.max_shape_triangles` | 16777216 | the most triangles of a basic shape |
+| `render.mesh.position_precision_m` | 0.0001 | the largest step of the grid of the positions of a mesh |
+| `render.views.max_per_image` | empty | the most views open at once; empty, as many as their state holds under a hundredth of the memory of the card |
+| `render.view.near_m` | 0.05 | the near plane of a view that does not say its own |
+| `render.plain_light.sun_direction` | 0.35, 1, 0.55 | towards the sun; its length does not count |
+| `render.plain_light.sun_color` | 3, 3, 3 | the linear colour of the sun, its intensity in it |
+| `render.plain_light.sky_color` | 0.22, 0.3, 0.5 | the linear colour of the sky |
+| `render.plain_light.ground_color` | 0.14, 0.09, 0.06 | the linear colour of the ground |
+| `render.plain_light.exposure_ev` | 0 | the exposure, in stops |
+
+The settings of the blocks and of the meshlets take effect when the module is loaded again.

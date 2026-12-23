@@ -3114,9 +3114,9 @@ fn an_image_of_another_format_is_not_copied() {
     assert!(bench.presents_more(window, &shared, 1), "in its format");
 }
 
-/// `a_case_refused_is_an_image_without_reserve` (P1.8): no region of the upload ring open, an image
-/// that needs one is lost and counted `NoReserve`, without a blame on its form; once the regions
-/// open again, the next images leave. Fault: the loss not written by the plan (the image counted
+/// `a_case_refused_is_an_image_without_reserve` (P1.8): the card still reading every region of the
+/// upload ring, an image is lost and counted `NoReserve`, without a blame on its form; once the card
+/// is done with them, the next images leave. Fault: the loss not written by the plan (the image counted
 /// nowhere, the answer of an older one read).
 #[test]
 fn a_case_refused_is_an_image_without_reserve() {
@@ -3135,8 +3135,30 @@ fn a_case_refused_is_an_image_without_reserve() {
             && bench.graph_facts(window).trial == TrialState::Proved),
         "the form with a block in force"
     );
+    // Two in flight: an image that runs now, held with the card, leaves room for the next ones.
+    bench.change_setting(
+        PresentBaseSettings::IMAGES_IN_FLIGHT_NAME,
+        t3dd_settings::SettingType::to_value(&crate::settings::InFlightChoice::Two),
+    );
+    assert!(
+        bench.until(|bench| bench.status_now(window).in_flight_effective == 2),
+        "two in flight: {}",
+        bench.status()
+    );
     let refused = shared.counters.lost(LostReason::NoReserve);
-    // No point of service: the regions the images seal never open again.
+    // Every region sealed at a value the card does not reach.
+    bench.hold_the_card(true);
+    let device = bench.strong_device();
+    let main = device.queues().native(QueueRole::Main);
+    let point = t3dd_gpu::TimelinePoint {
+        role: QueueRole::Main,
+        value: Bench::reference(&device).simulate_submission(main),
+    };
+    for region in 0..device.upload_ring().regions() {
+        assert!(device.hold_image_region(region), "the region {region}");
+        assert_eq!(device.upload_ring().seal(region, point), Ok(()));
+    }
+    drop(device);
     assert!(
         until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             bench.show_everywhere();
@@ -3148,6 +3170,7 @@ fn a_case_refused_is_an_image_without_reserve() {
         bench.status()
     );
     assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
+    bench.hold_the_card(false);
     assert!(
         bench.presents_more(window, &shared, IMAGES),
         "the next images leave"
@@ -3477,11 +3500,8 @@ fn a_panic_of_the_card_loses_one_image_and_fails_at_the_bound() {
         assert_eq!(bench.listed(window).restarts, 0);
         drop(device);
         drop(bench);
-        // Not at each image: every submission that panics, the empty ones that prove the end of a
-        // region included, opens no region again. The images are then skipped, never failed.
-        if step == CardStep::Submitted {
-            continue;
-        }
+        // Every submission that panics, the empty ones that prove the end of a region included, opens
+        // no region again: the images that find theirs in doubt count against the bound too.
         let mut bench = Bench::new(true);
         let (listed, presented) = bench.fails_from_its_first_form(|bench, _| {
             bench.strong_device().panic_for_tests(step, ALL_FAIL);

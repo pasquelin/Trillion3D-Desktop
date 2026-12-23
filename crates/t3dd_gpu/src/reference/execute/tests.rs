@@ -2794,6 +2794,74 @@ fn a_command_at_fault_is_refused_by_its_own_fault_first() {
     assert_eq!(report.first_skip, Some(crate::COPY_OVERLAPPING));
 }
 
+/// A pass that declares its target alone copies what it uploaded there: the upload ring is never
+/// declared (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md`
+/// §3.9). Fault to see failing: the ring tested as the other resources, the copy skipped.
+#[test]
+fn a_pass_reads_its_own_uploads_undeclared() {
+    let device = device(&DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    let target = buffer(&device, 16);
+    let accesses = [DeclaredAccess {
+        resource: DeviceObject::Buffer(target),
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+        writes: true,
+    }];
+    let header = PassHeader {
+        accesses: &accesses,
+        ..HEADER
+    };
+    let copy = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        let from = pass
+            .upload(16, &mut |bytes| assert!(bytes.write(0, &[7; 16]).is_ok()))
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        pass.copy_buffer(&BufferCopy {
+            from,
+            to: target,
+            to_offset: 0,
+        });
+    });
+    let report = run(&device, &[&copy]);
+    assert_eq!((report.commands, report.first_skip), (1, None));
+    assert_eq!(content(&device, target), [7; 16]);
+}
+
+/// The upload ring alone is read without being declared: the same copy, from a buffer the pass
+/// does not declare, is refused and names that buffer
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md`
+/// §3.9). Fault to see failing: every read let through as those of the ring, the copy runs.
+#[test]
+fn only_the_upload_ring_is_read_undeclared() {
+    let device = device(&DeviceOptions::default());
+    let (source, target) = (buffer(&device, 16), buffer(&device, 16));
+    let accesses = [DeclaredAccess {
+        resource: DeviceObject::Buffer(target),
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+        writes: true,
+    }];
+    let header = PassHeader {
+        accesses: &accesses,
+        ..HEADER
+    };
+    let copy = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(source, 16),
+            to: target,
+            to_offset: 0,
+        });
+    });
+    let report = run(&device, &[&copy]);
+    assert_eq!(report.commands, 0);
+    assert_eq!(
+        report.first_skip,
+        Some(GpuError::AccessUndeclared {
+            resource: Some(DeviceObject::Buffer(source))
+        })
+    );
+}
+
 /// `undeclared_direct_access_is_skipped` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9, "Ce que l'encodage vérifie
 /// en plus", and §12; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 222 (9) (b)), on the reference first: a pass that declares
 /// a source read and a target written encodes its copy between them; a copy into a buffer it did

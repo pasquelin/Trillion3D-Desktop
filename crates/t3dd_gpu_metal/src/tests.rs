@@ -1059,9 +1059,9 @@ fn a_read_of_a_buffer_without_copy_source_is_skipped_as_on_the_reference() {
 /// `331-carte-graphique-metal-dessin-et-calcul` point 10), as the reference marks it: a ring of one
 /// case; a read encoded into a batch not yet thrown away, then given up, its case back to the layer
 /// while its writer still holds it at the boundary; the next read of that case, skipped by its own
-/// checks, encoded meanwhile. Once the old writer lets the case go, its ticket is refused as never
-/// asked (`gpu.readback_not_requested`), as on the reference, never read `Unwritten`. Fault seen
-/// failing: the mark set whatever holds the case, the ticket read `Unwritten`.
+/// checks, encoded meanwhile. Once the old writer lets the case go, its ticket waits for the end of
+/// its tape, as on the reference, and reads `Unwritten` only then. Fault seen failing: the mark set
+/// whatever holds the case, the ticket read `Unwritten` at once.
 #[test]
 fn a_skipped_read_leaves_a_case_its_old_writer_holds_unmarked() {
     // One batch of the background more, open with the first, and its places on each queue.
@@ -1128,11 +1128,15 @@ fn a_skipped_read_leaves_a_case_its_old_writer_holds_unmarked() {
         Some(COPY_WITHOUT_SOURCE_USE),
         "{report:?}"
     );
-    let answer = ring
-        .try_take(&card.device, ticket, &mut |_| {})
-        .map_err(|refused| refused.error);
-    assert_eq!(answer, Err(GpuError::ReadbackNotRequested));
+    // Not marked: the ticket waits for the end of its tape, then reads as never written.
+    let Ok(ReadOutcome::NotYet(ticket)) = ring.try_take(&card.device, ticket, &mut |_| {}) else {
+        panic!("a case without a mark waits for the end of its tape");
+    };
     drop(second);
+    assert_eq!(
+        ring.try_take(&card.device, ticket, &mut |_| {}),
+        Ok(ReadOutcome::Unwritten)
+    );
 }
 
 /// A copy between buffers is checked before the boundary, by the checks of the reference and in
@@ -3044,7 +3048,8 @@ fn submitted_on_main(device: &GpuDevice) -> u64 {
 /// `default_metal_device_refuses_a_missing_cut` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (a),
 /// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7): a device opened with the defaults, Metal 4 and Metal 3, refuses an image
 /// whose second pass reads on the main queue a buffer the first wrote without the cut of the
-/// copies at its border: nothing submitted. The same image with the cut is submitted. The refusal
+/// copies at its border: nothing submitted. The same image with the cut is submitted, as with the
+/// cut of a range of a heap that changes of resource, which waits for everything before. The refusal
 /// comes from the boundary, through `submit_declared` and the translation of the entry. Fault
 /// seen failing: the entry not translated, the image without its cut is submitted.
 #[test]
@@ -3089,33 +3094,34 @@ fn default_metal_device_refuses_a_missing_cut() {
             },
             writes,
         };
-        let pass = |rank: u32, accesses: &[t3dd_gpu::DeclaredAccess], cut: bool, copy: bool| {
-            let header = PassHeader {
-                accesses,
-                ..PassHeader::main(rank, PassRegion::without())
+        let pass =
+            |rank: u32, accesses: &[t3dd_gpu::DeclaredAccess], cut: Option<SyncCut>, copy: bool| {
+                let header = PassHeader {
+                    accesses,
+                    ..PassHeader::main(rank, PassRegion::without())
+                };
+                let mut recorder = device
+                    .begin_copy(&header)
+                    .unwrap_or_else(|error| panic!("a pass: {error:?}"));
+                if let Some(cut) = cut {
+                    recorder.cuts(&[cut]);
+                }
+                if copy {
+                    recorder.copy_buffer(&BufferCopy {
+                        from: whole(written),
+                        to: copied,
+                        to_offset: 0,
+                    });
+                } else {
+                    recorder.fill_buffer(whole(written), rank);
+                }
+                recorder
+                    .finish()
+                    .unwrap_or_else(|error| panic!("a tape: {error:?}"))
             };
-            let mut recorder = device
-                .begin_copy(&header)
-                .unwrap_or_else(|error| panic!("a pass: {error:?}"));
-            if cut {
-                recorder.cuts(&[AFTER_COPY]);
-            }
-            if copy {
-                recorder.copy_buffer(&BufferCopy {
-                    from: whole(written),
-                    to: copied,
-                    to_offset: 0,
-                });
-            } else {
-                recorder.fill_buffer(whole(written), rank);
-            }
-            recorder
-                .finish()
-                .unwrap_or_else(|error| panic!("a tape: {error:?}"))
-        };
         let mut images = images(&device);
-        let mut run = |cut: bool| {
-            let fill = pass(1, &[access(written, true)], false, false);
+        let mut run = |cut: Option<SyncCut>| {
+            let fill = pass(1, &[access(written, true)], cut, false);
             let read = pass(
                 2,
                 &[access(written, false), access(copied, true)],
@@ -3133,8 +3139,17 @@ fn default_metal_device_refuses_a_missing_cut() {
             let _ = device.serve_objects();
             submitted_on_main(&device) > before
         };
-        assert!(!run(false), "{api:?}: the image without its cut is refused");
-        assert!(run(true), "{api:?}: the image with its cut is submitted");
+        assert!(!run(None), "{api:?}: the image without its cut is refused");
+        let taken = SyncCut::Alias {
+            before: None,
+            after: DeviceObject::Buffer(written),
+        };
+        for cut in [AFTER_COPY, taken, taken] {
+            assert!(
+                run(Some(cut)),
+                "{api:?}: the image with {cut:?} is submitted"
+            );
+        }
     }
 }
 

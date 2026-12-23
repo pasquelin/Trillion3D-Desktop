@@ -177,6 +177,17 @@ static SCREEN_PASS: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &Declared(&t3dd_screen_pass::MODULE),
 );
+static RENDER: PresentModule = PresentModule::new(
+    t3dd_renderer::MODULE_NAME,
+    &[
+        t3dd_present::MODULE_NAME.0,
+        t3dd_render_graph::MODULE_NAME.0,
+        t3dd_screen_pass::MODULE_NAME.0,
+        t3dd_shader::MODULE_NAME.0,
+    ],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_renderer::MODULE,
+);
 static LINK: PresentModule = PresentModule {
     switch_needs_admin: true,
     initial_state: InitialState {
@@ -204,7 +215,7 @@ pub(crate) static SYSTEM_UI: PresentModule = PresentModule::new(
 /// ([`crate::link`]) and serves the header of its window by `system_ui` ([`crate::own_header`]),
 /// on the values of their sets and their switches as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
-pub(crate) static MODULES: [&PresentModule; 9] = [
+pub(crate) static MODULES: [&PresentModule; 10] = [
     &GPU,
     &INPUT,
     &WINDOW,
@@ -212,6 +223,7 @@ pub(crate) static MODULES: [&PresentModule; 9] = [
     &PRESENT,
     &SHADER,
     &SCREEN_PASS,
+    &RENDER,
     &LINK,
     &SYSTEM_UI,
 ];
@@ -242,7 +254,7 @@ const fn running(declared: &PresentModule, module: &'static dyn ModuleDefinition
 
 /// Fixed (structure): the modules of the host beside the conductor: those of [`MODULES`], the ones
 /// that present the main window running (docs/specs/P3-rendu-3d-editeur-et-personnages/359-editeur-affichage/001-editeur-affichage.md).
-static RUNNING: [&PresentModule; 10] = [
+static RUNNING: [&PresentModule; 11] = [
     &GPU_RUNNING,
     &INPUT,
     &WINDOW,
@@ -251,6 +263,7 @@ static RUNNING: [&PresentModule; 10] = [
     &DISPLAY,
     &SHADER,
     &SCREEN_PASS,
+    &RENDER,
     &LINK,
     &SYSTEM_UI,
 ];

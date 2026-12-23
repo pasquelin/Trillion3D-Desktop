@@ -637,7 +637,7 @@ pub(crate) struct UploadResult {
     pub(crate) region_bytes: u64,
     /// The slices refused for want of room since the opening.
     pub(crate) refused: u32,
-    /// The most bytes a region took in one turn since the opening, read at the service point.
+    /// The most bytes a region took in one turn since the opening.
     pub(crate) high_bytes: u64,
     /// The service points where a change of the ring waited for a background region leased.
     pub(crate) switch_waiting: u64,

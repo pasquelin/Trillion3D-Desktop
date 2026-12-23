@@ -100,7 +100,9 @@ le nombre d'unités d'une passe suit la cible d'un bloc (le nombre de mots de l'
 participants, la règle de `gpu.md` §3.10), mesurée au dernier enregistrement de la passe ; aucun
 nombre n'est écrit par l'auteur ; sur une carte à tuiles, le nombre d'unités d'une passe de rendu est
 borné par ce que B-GPU-4 montre sans perte (§3.11). Une unité inchangée garde sa bande comme une
-passe.
+passe. Les coupures d'entrée de la passe sont dans la bande de sa première unité ; les autres unités
+disent qu'elles la continuent, et la carte juge la passe une fois *(précision du 2026-12-22)*. Les unités
+d'une passe écrivent donc des parties séparées.
 
 **Ce que coûte une image immobile mais demandée** (un panneau de l'éditeur a changé, la vue non) :
 `PlanImageTask` (P empreintes, A versions, le passage en arrière), aucun enregistrement, le
@@ -257,6 +259,17 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     tranche de blocs est refusée, ou qu'une passe en faute perd avant sa soumission, rend sa région
     (`GpuDevice::abandon_upload_region`) et demande le service : l'anneau grandit pour ce qu'elle a
     demandé, et une image suivante passe.
+    **L'image ouvre aussi sa région elle-même** (précision du 2026-12-22, issue 162). Le point de service
+    ouvre d'avance ; il ne suffit pas. S'il passe avant que la carte ait fini l'image d'avant, la région
+    reste fermée, puis l'image suivante s'enregistre. Le plan de chaque image tient donc sa région après
+    `claim_image_cases` (`GpuDevice::hold_image_region`, `gpu.md` G-R3.20), que sa forme porte des blocs
+    ou non. La carte lit encore la région : l'image est perdue avant tout enregistrement, sans attente.
+    Elle est comptée (`images_lost`, `ImageLoss::NoReserve`), sa prise est rendue, et la fenêtre garde la
+    dernière bonne image. Si la fin de l'image d'avant n'est pas prouvée (la soumission a paniqué), la
+    perte est `ImageLoss::Interrupted` : elle compte contre la borne. Une carte qui échoue à chaque
+    soumission fait donc échouer la sortie, et le dit. Le rythme des images en vol attend déjà la fin de l'image d'avant : cette perte
+    n'arrive pas en régime établi avec une fenêtre. Ce rythme est par fenêtre et les régions sont à l'appareil : des
+    fenêtres qui ont ensemble plus d'images en vol que de régions perdent des images, comptées de même.
 
 **R1.17** **Le nombre d'unités au plus d'une passe longue** est le plus petit de ses éléments et des
     participants de la machine, lus à l'ouverture des sorties (`available_parallelism`) : il fixe
@@ -278,9 +291,9 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     `gpu.md` (G8, faible) : une texture et un tampon neutres publics de la couche rendraient ceux-ci
     inutiles.
 
-**R1.31** **Les régions de l'anneau d'envoi des images** ne s'ouvrent qu'au point de service (`gpu.md`
-    §3.8) ; chaque image d'une forme qui porte des blocs demande donc le service du module, qui les
-    rouvre. **Demande à `gpu.md` (G9)** : que la couche rouvre elle-même la région d'une image une fois
+**R1.31** **Les régions de l'anneau d'envoi des images** s'ouvrent d'avance au point de service (`gpu.md`
+    §3.8), et par l'image qui s'enregistre quand ce point est passé trop tôt (R1.12) ; chaque image
+    d'une forme qui porte des blocs demande encore le service du module, qui les rouvre. **Demande à `gpu.md` (G9)** : que la couche rouvre elle-même la région d'une image une fois
     la carte passée (à la reprise des bandes, ou au service de `gpu`), ce qui retirerait cette demande
     par image. Une image perdue après la prise de ses cases rend sa prise (`claims`) : l'image suivante
     reprend la même région, dans l'ordre ; les réserves prises restent à la région, libres pour son

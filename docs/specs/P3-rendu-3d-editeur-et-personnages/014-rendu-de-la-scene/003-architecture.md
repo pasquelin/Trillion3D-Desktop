@@ -45,8 +45,8 @@ d'occlusion matérielle, pas de second chemin pour la géométrie faite à chaqu
 
 ### 3.2 Module au choix ou socle (DEC-101)
 
-`render` est un **module au choix**, dans la crate `t3dd_renderer` (couche 3). Il requiert `gpu`,
-`render_graph`, `shader` et `frame` (`requires = ["gpu", "render_graph", "shader", "frame"]`).
+`render` est un **module au choix**, dans la crate `t3dd_renderer` (couche 3). Il requiert `present`,
+`render_graph`, `screen_pass` et `shader`, comme son manifeste l'écrit. `gpu` et `frame` viennent avec eux.
 
 - **Pris par défaut** dans un nouveau projet des hôtes « jeu » et « éditeur » ; jamais par l'hôte
   « serveur » (aucune carte), ni par un outil sans sortie.
@@ -54,10 +54,11 @@ d'occlusion matérielle, pas de second chemin pour la géométrie faite à chaqu
   et ses nœuds n'existent pas ; une scène qui nomme `render.rendered_mesh` le garde dans son réceptacle,
   au sens de `scene.md` (composant d'un module absent : gardé, listé, jamais perdu), et rien ne se
   dessine ; l'éditeur dit « module de rendu non choisi » dans la vue 3D.
-- **Pris mais sans vue** (aucune sortie ne montre de vue 3D) : son extraction publie les changements
-  (la scène de la carte reste à jour pour la vue suivante) ; aucune passe n'est déclarée ; aucune
-  image n'est demandée ; coût par image : un nœud qui lit un mot de résumé et rend la main. Essai
-  `render_without_views_costs_one_word_per_image`.
+- **Pris mais sans vue** (aucune sortie ne montre de vue 3D) : la scène ne prend ni temps ni mémoire sur
+  la carte (« Tout libérer », choix du mainteneur du 2026-12-22). Aucun consommateur, aucune passe, aucun
+  tableau, aucun maillage n'est gardé ; aucune image n'est demandée. Coût par image : un nœud qui lit un
+  mot de résumé et rend la main. Rouvrir une vue demande un envoi complet, donc une courte attente
+  (précision 16). Essai `render_without_views_costs_one_word_per_image`.
 - **Éteint en marche** (`module.disable render`) : ses vues ferment leurs contributions, la scène de
   la carte est rendue par `gpu.md` après les images en vol ; ses composants restent dans le monde.
 
@@ -696,3 +697,83 @@ une carte séparée
 chemin. Une mémoire de la carte écrite directement par le processeur existe quand le système la donne
 (https://microsoft.github.io/DirectX-Specs/d3d/D3D12GPUUploadHeaps.html) ; elle retirerait cette copie. À mesurer avec
 `bench/rendu-1m-instances`, au lot Direct3D 12.
+
+#### Précisions de réalisation de la scène de la carte (`rendu-L1`)
+
+1. **Un nom de maillage voyage en empreinte.** `DrawDelta` fait 64 octets ; un `NameKey` en fait 32. Le
+   message porte l'empreinte FNV-1a de 64 bits du nom. Le registre des maillages refuse un second nom de
+   même empreinte. Un asset voyage par son `AssetId`.
+2. **La teinte** est `[f32; 3]` en `linear_srgb`, bornée de 0 à 1 par ses 10 bits par canal.
+   `MaterialSetRef` contient un `Option<AssetRef>`. `MeshShape` est la forme réfléchie de `ShapeDesc`.
+3. **Ajout ou changement** : la ressource `PublishedRows` tient une génération de 4 octets par entité.
+   L'extraction y lit si la carte connaît déjà l'entité.
+4. **Une instance retirée puis rajoutée dans le même pas** prend une place neuve. La carte recopie son
+   placement (`PlacementMove { from, to }`) avant d'appliquer les pas. `from = NONE` : pas de placement.
+5. **Une place d'attente** est marquée par le bit 31 du mot entité → place. Le nombre de places reste donc
+   sous 2³¹. Une case d'attente garde un `TransformRecord` entier de 64 octets.
+6. **Un tampon par bloc de places** tient les quatre tableaux du bloc. Une table de tête de 32 octets, puis
+   un mot par bloc, donne ces tampons aux shaders.
+7. **Le propriétaire de chaque place** coûte 16 octets par place sur le processeur. Un maillage en
+   construction a une fiche de zéro paquet. Un placement non reçu a une rotation nulle.
+8. **La position relative à la caméra** se calcule en deux différences, puis une somme. Le compilateur de
+   Metal change cet ordre par défaut et `precise` n'a pas d'effet sur cette cible. `cull_instances` se
+   compile donc avec `-fp-mode precise`, sinon le millimètre à 10⁷ m est perdu.
+9. **Une scène de la carte par monde affiché.** Une vue nomme son monde (`TrackId`), `MAIN` par défaut.
+   La scène du §3.5 est celle d'un appareil **et** d'un monde. Deux mondes ne se mélangent jamais, même si
+   leurs entités ont les mêmes numéros. Chaque scène a sa clé de consommateur, ses tableaux et ses maillages.
+   L'hôte sert aujourd'hui les modules pour la piste principale seulement. Une vue d'un autre monde est donc
+   refusée par `render.capability_missing`.
+10. **Une image perdue ne perd rien.** La tête de l'image copie chaque fiche dans le lot de l'image. Le lot,
+    le modèle et les tableaux gardent leur contenu jusqu'à l'image qui part. Un emplacement prêté peut donc
+    partir avec son image : ses fiches sont déjà copiées. Seul un pas trop grand pour le lot perd des fiches.
+    Une publication complète le répare.
+11. **Les images d'une scène ont leur propre numéro**, celui de leur lot. Ce numéro monte toujours, même quand
+    la scène est refaite. Le `FrameIndex` compte les images d'une sortie : il ne sert pas ici.
+12. **La carte a fini une image** quand la relecture de ses comptes arrive. Une place rendue est reprise quand
+    toutes les sorties qui montrent la scène ont fini l'image. Une sortie sans passe ne retient rien.
+13. **La scène grandit par génération.** Les nouveaux tableaux se préparent hors image. La déclaration des
+    passes nomme une génération ; une passe d'une ancienne génération n'écrit rien. Les paquets de tous les
+    maillages d'une page de géométrie partagent un seul tampon.
+14. **La caméra et la lumière passent par l'anneau d'envoi.** Aucun écrivain ne remplit encore les blocs
+    d'image que le graphe promet (§3.16 de sa spec), et `rewrite_before_submit` n'existe pas. Chaque passe
+    écrit donc son bloc par `recorder().upload` et le lit par son adresse. Raccord : le jour où ces blocs
+    s'écrivent, `view_setup` et `shade_plain` changent chacune d'une ligne.
+15. **Les régions de l'anneau d'envoi s'ouvrent à deux endroits.** Le point de service les ouvre d'avance
+    (`open_upload_regions`), dès qu'une sortie a ses passes. L'image qui s'enregistre ouvre la sienne quand ce
+    point est passé trop tôt (graphe de rendu, R1.12 et R1.31). Si la carte lit encore cette région, l'image se
+    perd et l'image d'avant reste à l'écran.
+16. **Sans vue, un monde ne garde rien** : ni consommateur, ni passe, ni tableau, ni maillage. Une vue qui
+    revient refait la scène depuis une publication complète.
+17. **Les liaisons des shaders** viennent de `t3dd_binding.slang` (spec des shaders, §3.7). `words.slang` ajoute
+    seulement la lecture par mots.
+18. **Une croissance refusée se redemande de plus en plus tard.** L'attente double à chaque refus, avec un
+    plafond (`render.scene.retry_least_ms`, `render.scene.retry_most_ms`). Elle se compte en temps : une scène
+    immobile redemande aussi. La scène prend entre-temps la place
+    que la carte tient déjà, et la place des placements suit celle de la scène.
+19. **Un lot d'image plus grand se prépare au point de service**, jamais pendant l'image. Une image dont le
+    lot dépasse le tampon déclaré garde l'image d'avant ; sa contribution se redonne.
+20. **Une image qui n'a pas pu lire la scène** (tenue par un autre travail) le note. La scène demande alors
+    une publication complète. Un pas refusé par l'anneau d'envoi fait la même demande : dès que
+    l'anneau a grandi. Si une publication complète tient déjà dans l'anneau, elle se redemande de plus en plus
+    tard. Sinon, rien ne se redemande (R2.14 (e)). Elle compte deux fiches
+    par instance du moment, et une par autre objet placé (une caméra, une lumière) de la dernière publication
+    complète.
+21. **La numérotation des changements vient du modèle.** Un maillage construit pendant une image change cette
+    numérotation : l'image suivante le porte.
+22. **Le point de service ne prend le lot pour lui seul qu'après la fin de son image.** Avant, il le lit
+    seulement. Une passe qui trouve le lot pris perd son image (`render.scene_not_there`).
+    Une image qui commence à cet instant peut donc se perdre une fois. L'image d'avant reste alors à l'écran.
+    Quand la tête d'une image a manqué la scène, la tête suivante règle le lot, pas le point de service.
+23. **Une image dont la tête a manqué la scène n'envoie aucun tableau.** La scène ne la suit pas : elle ne saurait
+    pas ce qui se perd avec elle. La sortie garde la fin de la dernière image qui a atteint la scène.
+    Tant que la scène ne sait pas que la carte a eu les tableaux entiers, cette image se perd
+    (`render.scene_not_arrived`) et l'image d'avant reste. Cette perte ne compte pas contre le graphe : plusieurs
+    de suite ne le font pas abandonner. Une image sans tête suit la même règle : une sortie sans fenêtre joue
+    ses premières images avant que son consommateur soit inscrit.
+24. **Une forme plus ancienne que la scène n'est pas en faute tant que sa suite arrive.** Deux croissances de
+    suite et une compilation longue lui font perdre plus d'images que `render_graph.trial.lost_images`.
+    `render.scene_replaced` ne l'accuse donc pas tant que la contribution suivante, déposée, compile ou attend.
+    Sans suite déposée, ou dès que le graphe refuse cette suite (mémoire pleine), cette faute l'accuse.
+    La sortie abandonne alors la forme après `render_graph.trial.lost_images` images : elle repart, ou échoue
+    en le disant. Le graphe ne retente pas de lui-même une suite refusée. `present.output.max_restarts` borne
+    les départs.

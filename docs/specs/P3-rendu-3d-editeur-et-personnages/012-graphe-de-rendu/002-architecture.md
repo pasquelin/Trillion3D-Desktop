@@ -146,6 +146,13 @@ l'image suivante ; si la fermeture atteint l'image de sortie, l'image est perdue
 (`ExclusiveOutcome::EndRun` au nœud 4, `present` garde l'image d'avant à l'écran) et comptée ;
 jamais un plantage, jamais une image à moitié faite présentée.
 
+**Une faute passagère** (2026-12-22). Une passe peut dire qu'une de ses fautes n'accuse pas la forme
+(`PassRecord::blames`), dans deux cas. Dans le premier, ce qu'elle lit n'est pas encore là : une image suivante
+le trouvera. Dans le second, la forme est plus ancienne que ce qu'elle lit, et sa suite, déjà déposée,
+compile ou attend (spec `014-rendu-de-la-scene`, partie 003, précision 24). Le graphe dit une suite refusée
+par `OutputOutcome::next_form_refused`. L'image se perd seule, comme pour une texture
+remplacée. Sans mot de la passe, toute faute accuse la forme.
+
 **Ce que la passe en faute dit** (2026-12-20). L'enregistrement rend le code de ce qui l'arrête : la
 faute du code de la passe, le refus de la carte à l'ouverture ou à la fin de la bande, ou
 `render_graph.pass_unbound` pour une passe que la forme ne tient pas. Une liste de bandes pleine est
@@ -291,7 +298,13 @@ déclaré est refusé par `PassContext` et compté (`undeclared_pipeline`).
 
 **Les importations et les vies hors graphe** (Q-7). L'usage d'entrée d'une importation est l'usage
 de son dernier utilisateur hors du graphe ; l'usage de sortie, celui de son prochain. Le graphe émet
-les coupures entre eux et ses passes comme entre deux passes. **Le mode d'accès externe n'existe
+les coupures entre eux et ses passes comme entre deux passes. **La première écriture d'une image attend
+aussi les dernières lectures de l'image d'avant** (précision du 2026-12-22, trouvée par la première
+image) : les passes qui ont lu la ressource après sa dernière écriture entière, en plus de l'usage de
+sortie. Les deux couches d'un historique échangent leur place : chacune attend les lectures des deux.
+Elle attend toujours aussi cette dernière écriture, avec ses accès : la passe qui lit peut être sautée à
+une image, ou lire un autre niveau de la texture que le niveau écrit.
+**Le mode d'accès externe n'existe
 pas** : un travail qui touche une ressource hors du graphe est une soumission de fond de `gpu.md`
 (`submit_background`), avec son en-tête d'accès, vérifiée par le même contrôle.
 

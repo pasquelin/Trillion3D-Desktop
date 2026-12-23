@@ -80,6 +80,15 @@ pub struct RenderOutputId {
 }
 
 impl RenderOutputId {
+    /// The first output of the place `slot`, that no graph opened, for the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) const fn unopened(slot: u32) -> Self {
+        Self {
+            slot,
+            generation: 1,
+        }
+    }
+
     /// Whether `text` is its text, `<slot>v<generation>`, as the commands write it: read
     /// without making a text.
     pub(crate) fn is_text(self, text: &str) -> bool {
@@ -967,6 +976,11 @@ impl Output {
         self.forms.latest().is_some_and(HeldForm::on_device_arena)
     }
 
+    /// Whether a form of it compiles, or waits to.
+    fn compiles(&self) -> bool {
+        self.in_flight.is_some() || self.waiting.is_some()
+    }
+
     /// Whether its newest form is the form of the words `words`.
     fn holds_form_for(&self, words: [u64; SHAPE_WORDS]) -> bool {
         self.forms.latest().is_some_and(|held| held.words == words)
@@ -1705,8 +1719,7 @@ impl RenderGraphs {
     /// Whether a form of the output `id` compiles, or waits to: a refusal that stands is then that
     /// of a form before it.
     pub fn compiles(&self, id: RenderOutputId) -> bool {
-        self.output(id)
-            .is_ok_and(|output| output.in_flight.is_some() || output.waiting.is_some())
+        self.output(id).is_ok_and(Output::compiles)
     }
 
     /// The table of policy of the device of `group`.
@@ -1756,7 +1769,7 @@ impl RenderGraphs {
             .outputs
             .iter()
             .flatten()
-            .filter(|output| output.in_flight.is_some() || output.waiting.is_some())
+            .filter(|output| output.compiles())
             .count();
         t3dd_base::saturated_u32(compiling)
     }
@@ -1825,6 +1838,10 @@ impl RenderGraphs {
             self.serve_output(slot, compiler, poster, &mut report);
         }
         self.post_waiting(poster, &mut report);
+        for output in self.outputs.iter().flatten() {
+            let refused = output.failed.is_some() && !output.compiles();
+            output.outcome.set_next_refused(refused);
+        }
         self.open_regions();
         for arena in &mut self.arenas {
             arena.fill_neutral();
@@ -2013,15 +2030,17 @@ impl RenderGraphs {
         Ok(changed)
     }
 
-    /// Opens the regions of the upload ring of the images of every device of an output that has a
-    /// form, for the images to come: a region already open stays, one whose image has not ended
-    /// waits (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.8: at the point of service only). Every form: a pass takes
-    /// from the ring by itself too, which the form does not say, and an image seals its region even
-    /// when it took nothing. Each image that holds image blocks asks the point of service, and each
-    /// pass that uploads (`PassContext::ask_service`), so that the region it sealed opens again.
+    /// Opens the regions of the upload ring of the images of every device of an output whose
+    /// form holds image blocks, for the images to come: a region already open stays, one whose
+    /// image has not ended waits (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.8: at the point of service only). Each image of
+    /// such a form asks the point of service, so that the region it sealed opens again.
     fn open_regions(&self) {
         for output in self.outputs.iter().flatten() {
-            if output.forms.iter().next().is_none() {
+            let blocks = output
+                .forms
+                .iter()
+                .any(|held| held.image.form().block_bytes() > 0);
+            if !blocks {
                 continue;
             }
             if let Some(device) = output.desc.access.enter() {
@@ -2497,6 +2516,11 @@ impl RenderGraphs {
             self.ended_without_form(slot, flight, false);
             return report;
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        let made = self
+            .faults
+            .refused
+            .map_or(made, |code| Err(RenderGraphError::Refused { code }));
         // The shape went back to the form in place during the flight: what arrives — a form or
         // its refusal — answers words no one asks any more; let go, counted, its words not noted.
         let stale = self
@@ -3376,8 +3400,10 @@ fn shape_key(words: &[u64; SHAPE_WORDS]) -> u64 {
 }
 
 /// Opens every region of the upload ring of `device` whose image ended: a region already open
-/// stays, one whose image has not ended waits.
-pub(crate) fn open_upload_regions(device: &GpuDevice) {
+/// stays, one whose image has not ended waits. At a point of service. The module does it for the
+/// forms that hold image blocks; the owner of passes that write in the ring themselves
+/// (`PassRecorder::upload`) does it at a point of service after each of its images.
+pub fn open_upload_regions(device: &GpuDevice) {
     for region in 0..device.upload_ring().regions() {
         let _ = device.begin_upload_region(region);
     }

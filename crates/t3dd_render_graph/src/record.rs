@@ -33,6 +33,7 @@ impl Stamp {
 pub struct ImageFacts {
     pub(crate) image: u64,
     pub(crate) extent: [u32; t3dd_gpu::EXTENT_AXES],
+    pub(crate) capacity: [u32; t3dd_gpu::EXTENT_AXES],
     pub(crate) region: u32,
     pub(crate) case: u32,
     pub(crate) layer: u32,
@@ -47,6 +48,12 @@ impl ImageFacts {
     /// The real extent of the output for this image, under the capacity of the form.
     pub const fn extent(&self) -> [u32; t3dd_gpu::EXTENT_AXES] {
         self.extent
+    }
+
+    /// The extent the form was compiled for: that of the textures that follow the whole output, which
+    /// a draw covers, at least [`Self::extent`].
+    pub const fn capacity(&self) -> [u32; t3dd_gpu::EXTENT_AXES] {
+        self.capacity
     }
 
     /// The region of the upload ring the image writes.
@@ -89,6 +96,15 @@ pub trait PassRecord: Send + Sync + 'static {
     /// never a wait. Not written by its author: always due.
     fn due(&self, image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
         let _ = (image, current);
+        true
+    }
+
+    /// Whether a fault `code` of its recording counts against the form. Not for what an image finds
+    /// not there yet and a later one finds, nor for what is newer than the form while the passes that
+    /// follow, deposited, are on their way: it loses its image alone. Asked of a fault only. Not
+    /// written by its author: every fault counts.
+    fn blames(&self, code: ErrorCode) -> bool {
+        let _ = code;
         true
     }
 
@@ -237,10 +253,9 @@ impl<'r> PassContext<'r> {
         &mut self.recorder
     }
 
-    /// Asks a point of service after this image. A pass that takes from the upload ring
-    /// (`PassRecorder::upload`) asks it, whether the ring took its bytes or not: the region an image
-    /// sealed opens again there, and the ring grows there. The graph asks it by itself for the forms
-    /// that hold image blocks alone. One atomic word when one is asked already; never a wait.
+    /// Asks a point of service after this image. A pass whose bytes the upload ring had no room for
+    /// (`PassRecorder::upload`, `gpu.upload_full`) asks it: the ring grows there. One atomic word when
+    /// one is asked already; never a wait.
     pub fn ask_service(&self) {
         if let Some(service) = self.service {
             service.request();
@@ -463,6 +478,7 @@ mod tests {
         let facts = ImageFacts {
             image: 9,
             extent: [4, 2],
+            capacity: [5, 3],
             region: 1,
             case: 0,
             layer: 3,
@@ -471,6 +487,7 @@ mod tests {
         assert_eq!(facts.case(), 0);
         assert_eq!(facts.region(), 1);
         assert_eq!(facts.extent(), [4, 2]);
+        assert_eq!(facts.capacity(), [5, 3]);
         assert_eq!(facts.image(), 9);
     }
 }

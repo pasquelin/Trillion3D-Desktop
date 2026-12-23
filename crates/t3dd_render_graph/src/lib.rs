@@ -60,7 +60,7 @@ pub use declare::{
 pub use error::RenderGraphError;
 pub use graphs::{
     ContributionSink, FootprintsOf, GraphBefore, GraphSettings, PolicyLine, RenderGraphs,
-    RenderOutputId, ServeReport,
+    RenderOutputId, ServeReport, open_upload_regions,
 };
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
 pub use module::{MODULE, MODULE_NAME, RenderGraphModule, RenderGraphState};

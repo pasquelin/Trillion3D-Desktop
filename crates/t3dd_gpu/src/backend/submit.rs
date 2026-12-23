@@ -213,6 +213,8 @@ pub(crate) struct DeclaredEntry {
     uses: Vec<DeclaredUse>,
     cuts: Vec<SyncCut>,
     waits: Vec<DeclaredWait>,
+    /// Whether it is that of a kept tape that goes on with the pass of the tape before it.
+    part: bool,
 }
 
 /// The places of a declared entry, reserved once.
@@ -290,7 +292,15 @@ impl DeclaredEntry {
             uses: Vec::with_capacity(places.uses),
             cuts: Vec::with_capacity(places.cuts),
             waits: Vec::with_capacity(DECLARED_WAITS),
+            part: false,
         }
+    }
+
+    /// The entry of a kept tape, said to go on with the pass of the tape before it when `part`:
+    /// `append` then joins it to that pass.
+    pub(crate) fn with_part(mut self, part: bool) -> Self {
+        self.part = part;
+        self
     }
 
     /// Empties it, its places kept.
@@ -323,6 +333,23 @@ impl DeclaredEntry {
             changes: 0,
         });
         Ok(())
+    }
+
+    /// Whether a tape of `pass` on `queue` can go on with the pass opened last: the same one.
+    pub(crate) fn goes_on(&self, pass: u32, queue: QueueRole) -> bool {
+        self.passes
+            .last()
+            .is_some_and(|open| open.pass == pass && open.queue == queue)
+    }
+
+    /// Whether the pass opened last declares `used` at the rank `rank` of its accesses: what each
+    /// tape of one pass declares again.
+    pub(crate) fn declares(&self, rank: usize, used: &DeclaredUse) -> bool {
+        self.passes.last().is_some_and(|open| {
+            let own = widen(open.accesses).min(self.uses.len());
+            let own = self.uses.len() - own..;
+            self.uses.get(own).and_then(|uses| uses.get(rank)) == Some(used)
+        })
     }
 
     /// Adds `used` to the pass opened last.
@@ -386,12 +413,30 @@ impl DeclaredEntry {
         }
     }
 
-    /// Adds the passes of `other`, their accesses and their cuts, after its own.
+    /// Adds the passes of `other`, their accesses and their cuts, after its own. The entry of a
+    /// tape that goes on with the pass opened last joins that pass, as the tape itself does: only
+    /// the accesses that pass does not declare yet and its changes of textures are added.
     ///
     /// # Errors
     ///
-    /// `EntryFull` when they do not hold whole: nothing added.
+    /// `EntryFull` when they do not hold whole: nothing added, but for an entry that joins a pass,
+    /// whose first accesses may be in: its caller refuses the image.
     pub(crate) fn append(&mut self, other: &Self) -> Result<(), EntryFull> {
+        if other.part
+            && let [joined] = other.passes.as_slice()
+            && self.goes_on(joined.pass, joined.queue)
+        {
+            for (rank, used) in other.uses.iter().enumerate() {
+                if !self.declares(rank, used) {
+                    self.add_use(*used)?;
+                }
+            }
+            // It has no border of its own: those of its cuts that change a texture are changes.
+            for cut in other.cuts.iter().filter(|cut| cut.changes_texture()) {
+                self.add_change(*cut)?;
+            }
+            return Ok(());
+        }
         if self.passes.len() + other.passes.len() > self.passes.capacity() {
             return Err(EntryFull::Passes);
         }
@@ -1167,7 +1212,8 @@ pub trait SubmitBackend: Send + Sync {
     ///
     /// `gpu.pool_exhausted` when the kept reservoir is empty (the tape is then encoded at each
     /// image); `gpu.path_blocked` where the realization does not carry kept forms; the refusal
-    /// of the first command its encoding would skip, for any reason, its case given back.
+    /// of the first command its encoding would skip, for any reason, its case given back; so the layer
+    /// refuses each `PushData` of it (`HandleTable::take_pushed_slice`).
     fn encode_kept(
         &self,
         tape: &CommandTape,

@@ -8,7 +8,13 @@ création, par usage (horodatages, identifiant d'objet au pixel de l'éditeur, t
 d'une structure d'accélération, statistiques, captures). `request` enregistre une copie dans
 une bande et rend un ticket ; `try_take(ticket)` rend `Ready(&[u8])`, `NotYet` ou `Lost`,
 **sans jamais attendre**. Une case n'est reprise qu'une fois lue ou abandonnée. Toutes les
-cases prises : `request` rend `gpu.readback_full`, compté. **Les cases qu'un lot écrit**
+cases prises : `request` rend `gpu.readback_full`, compté. **Un ticket se présente dès qu'il est
+rendu**, même avant l'encodage de sa bande. `try_take` rend `NotYet` tant que la bande vit et que la
+réalisation ignore la demande, puis « jamais écrite ». Un refus ferait perdre la case : l'anneau
+serait plein pour toujours après quelques images. Il en est de même quand la case porte encore
+l'abandon du ticket d'avant. `abandon` avant l'encodage reste refusé, le ticket
+rendu. Essais `a_ring_read_before_the_encoding_of_each_image_never_runs_out` et
+`a_ticket_never_pays_for_the_abandon_of_the_one_before`. **Les cases qu'un lot écrit**
 (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 16) : la frontière doit, à la soumission, noter sur chacune la file et la
 valeur de son écrivain. Elle ne les range pas dans une liste du lot, dont la capacité refuserait
 un jour un lot légitime (un lot peut écrire dans plusieurs anneaux, et un anneau peut être plus

@@ -197,7 +197,7 @@ unsealed_steps="fmt conformity deny advisories release shipped-build"
 # `t3dd_gpu_kernels` (docs/specs/P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri); `shader-build-L1` adds
 # `t3dd_shader_build` (docs/specs/P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal); `present-passe-finale` adds
 # `t3dd_screen_pass` (docs/specs/P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr).
-sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader t3dd_gpu_kernels t3dd_shader_build t3dd_screen_pass"
+sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader t3dd_gpu_kernels t3dd_shader_build t3dd_screen_pass t3dd_renderer"
 
 # What a test of the card says, after `skipped: `, on a machine where no adapter meets the floor:
 # read once from its one writing, `NO_ADAPTER_AT_THE_FLOOR`, so that the step `bridge-alloc` lets

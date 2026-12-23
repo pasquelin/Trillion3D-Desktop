@@ -3278,7 +3278,7 @@ fn a_rejected_form_is_not_compiled_again_by_itself() {
 }
 
 /// `a_passing_loss_never_rejects_a_form`: images refused by the card while a form is tried — the
-/// slice of its block not free, its region never opened — leave it in place, whatever their
+/// region of its blocks still read by the card — leave it in place, whatever their
 /// number, and prove nothing; the next image that leaves proves it. Fault seen failing: every
 /// loss counted.
 #[test]
@@ -3294,7 +3294,8 @@ fn a_passing_loss_never_rejects_a_form() {
     let (mut me, slot) = attached_with_slot(&opened.scheduler);
     let form = opened.tried_at(slot);
     let outcome = opened.outcome();
-    // Every region sealed by an image, none opened again: the next ones find no reserve.
+    // Every region sealed by an image the card does not end: the next ones find no reserve.
+    crate::nodes_tests::hold_the_card(&opened.device, true);
     let mut lost = 0;
     while lost < 3 {
         run_once(&mut me, slot);
@@ -3309,7 +3310,7 @@ fn a_passing_loss_never_rejects_a_form() {
     assert_eq!((outcome.lost_images(), outcome.gives_up()), (0, false));
     assert_eq!(opened.image().number(), form, "the form stays");
     assert_eq!(opened.facts().forms_rejected, 0);
-    crate::graphs::open_upload_regions(&opened.device);
+    crate::nodes_tests::hold_the_card(&opened.device, false);
     run_once(&mut me, slot);
     assert_eq!(outcome.last().lost, None);
 }
@@ -3501,6 +3502,8 @@ fn a_compilation_without_a_form_is_said_to_the_owner() {
     opened.interrupt(&mut poster, ticket, 0);
     assert!(owner.asked(), "its owner asked");
     assert_eq!(opened.graphs.failure(opened.id), Some(error));
+    assert_eq!(opened.post(1, &mut poster).posted, 0, "not tried again");
+    assert!(opened.outcome().next_form_refused());
     let said: Vec<_> = opened.graphs.take_said().collect();
     assert_eq!(
         said,
@@ -3509,8 +3512,12 @@ fn a_compilation_without_a_form_is_said_to_the_owner() {
             error
         }]
     );
+    // On its way again: no longer refused, whatever stands of the one before.
     opened.deposit(500);
-    assert_eq!(opened.serve(1).compiled, 1);
+    assert_eq!(opened.post(2, &mut poster).posted, 1);
+    assert_eq!(opened.graphs.failure(opened.id), Some(error));
+    assert!(!opened.outcome().next_form_refused());
+    assert_eq!(opened.end_last(&mut poster, 3).compiled, 1);
     assert_eq!(opened.graphs.failure(opened.id), None);
 }
 
