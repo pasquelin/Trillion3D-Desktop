@@ -1371,6 +1371,8 @@ struct Running {
     space: Space,
     /// What the last image of the view in space shows.
     view_kept: ViewKept,
+    /// Whether the engine showed the view in the last image, under the interface.
+    view_by_engine: bool,
     zones: Zones,
     /// The handles between the zones, by the rank of their edge.
     sashes: [widgets::Sash; Edge::ALL.len()],
@@ -4716,6 +4718,19 @@ impl Running {
         self.woken = true;
     }
 
+    /// Writes in the log that the engine does not draw the view, why, and what to do.
+    fn engine_view_undrawn(&mut self, undrawn: &crate::display::Undrawn) {
+        self.log.noted(
+            [
+                Label::EngineViewUndrawn.text(self.language),
+                &undrawn.why,
+                undrawn.remedy,
+            ],
+            (LogLevel::Error, LogTopic::Document),
+        );
+        self.woken = true;
+    }
+
     /// What came of the step of the world and of the drawing of the view: a failure is said in the
     /// log, once until an image succeeds, and the editor goes on, so that the changes not saved can
     /// be; a world whose step failed stands paused ([`Swarm::step_and_draw`]).
@@ -7600,6 +7615,10 @@ impl Running {
     /// With the tool that moves, the handle of the entity chosen under the pointer at `at`: the
     /// entity, the axis and where the entity stands; else none (the tool that chooses arms none).
     fn axis_at(&mut self, at: (f64, f64)) -> Option<(EntityHandle, usize, Vec3)> {
+        if self.view_by_engine {
+            // The engine draws no handle yet: none that is not seen is taken.
+            return None;
+        }
         let entity = armed(&self.session.editor)?;
         let values = self.session.swarm.read(entity)?;
         if !EntityKind::of(values.kind).has_shape() {
@@ -10075,6 +10094,7 @@ impl App {
             session,
             space,
             view_kept: ViewKept::new(),
+            view_by_engine: false,
             zones: Zones::default(),
             sashes: [widgets::Sash::default(); Edge::ALL.len()],
             ui: Ui::new(),
@@ -10278,6 +10298,30 @@ impl App {
         };
         let scene = running.inputs.documents.scene_shown();
         let moving = running.session.swarm.moving();
+        // The engine draws the view once it has an image of it. The processor draws it before; past
+        // the entities it draws as boxes, for the engine is given each of them; and in the
+        // self-test and for a snapshot, which read the image composed.
+        let by_engine = scene
+            && !testing
+            && self.options.snapshot.is_none()
+            && running
+                .session
+                .settings
+                .followed()
+                .view
+                .now()
+                .drawn_by_engine
+            && running.session.swarm.entities() <= space::cubes_at_most();
+        let mut placed = running
+            .presenter
+            .follow_view(by_engine.then_some(view), &camera);
+        if running.view_by_engine != placed.is_some() {
+            // From the one that draws the view to the other: nothing of what is kept holds.
+            running.view_by_engine = placed.is_some();
+            running.view_kept.forget();
+            running.overlays_stale = true;
+        }
+        let forgotten = running.view_kept.key.is_none();
         // The view is drawn again only when what it shows changed or the world moves: only such an
         // image has a rate; one for the interface alone lays the view kept and shows the memory.
         let draws_view = running.view_kept.draws(key, (scene, moving));
@@ -10327,15 +10371,27 @@ impl App {
         let frame = &mut running.frame;
         let space = &mut running.space;
         // The world steps whatever the document shown; the view draws it only under the scene.
+        let mut shown = Ok(());
         if moving || draws_view {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.view");
-            let shown = running.session.swarm.step_and_draw(|swarm| {
-                if draws_view {
+            shown = running.session.swarm.step_and_draw(|swarm| {
+                if draws_view && placed.is_none() {
                     space.draw(frame, view, scale, swarm, &shot)
                 } else {
                     Ok(())
                 }
             });
+        }
+        if by_engine {
+            if let Some(undrawn) = crate::display::undrawn_came() {
+                running.engine_view_undrawn(&undrawn);
+            }
+            let given = running
+                .presenter
+                .give_scene(&mut running.session.swarm, forgotten);
+            shown = shown.and(given);
+        }
+        if moving || draws_view || shown.is_err() {
             running.view_refused(shown);
         }
         // The bars over the view and the mark of the axes: drawn again with the view, or when
@@ -10345,18 +10401,44 @@ impl App {
             running.language,
             scale,
         );
-        let overlays = scene
-            && (draws_view
-                || !view_held
-                || running.overlays_stale
-                || running.overlays_key != Some(overlay_key));
+        let bars = scene
+            && (!view_held || running.overlays_stale || running.overlays_key != Some(overlay_key));
+        let overlays = scene && (draws_view || bars);
+        // Over the view of the engine, the mark of the axes and its readout show on a ground each.
+        let marks = placed.as_ref().map(|_| {
+            widgets::AxisMark::areas(
+                (&running.text, &running.inputs.look),
+                view,
+                &running.texts.camera,
+            )
+        });
+        // Their grounds would wipe the bar they lie over: the bars are drawn again with them.
+        let bars = bars
+            || draws_view
+                && marks.is_some_and(|marks| {
+                    let mut kinds = view_tools::Bar::ALL.into_iter();
+                    kinds.any(|bar| {
+                        let frame = running.tools.frame(bar);
+                        frame.is_some_and(|frame| marks.iter().any(|mark| frame.overlaps(mark)))
+                    })
+                });
         // The view drawn laid itself into the image; else the last one drawn is laid again under
         // the bars drawn again.
-        if overlays && !draws_view {
+        if overlays && let Some(marks) = &marks {
+            let grounds = if bars {
+                core::slice::from_ref(&view)
+            } else {
+                marks.as_slice()
+            };
+            for ground in grounds {
+                space::lay_ground(&mut running.frame, *ground);
+                running.changed.add(*ground);
+            }
+        } else if overlays && !draws_view {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.view_laid");
             running.space.lay_kept(&mut running.frame);
         }
-        if scene && (draws_view || overlays) {
+        if overlays && placed.is_none() {
             running.changed.add(view);
         }
         let viewed = Instant::now();
@@ -10382,21 +10464,34 @@ impl App {
                 crate::space::axes_seen(&camera),
                 &running.texts.camera,
             );
-            let inset = crate::theme::px(crate::theme::chart().inset, scale);
-            let state = (
-                view_tools::Held::of(&running.session.editor),
-                running.language,
-            );
-            running.tools.draw(
-                &mut running.frame,
-                (&running.text, &running.inputs.look),
-                (running.zones.view, inset),
-                state,
-            );
+            // Over the view of the engine, the image keeps the bars while the camera alone moves.
+            if bars || placed.is_none() {
+                let inset = crate::theme::px(crate::theme::chart().inset, scale);
+                let state = (
+                    view_tools::Held::of(&running.session.editor),
+                    running.language,
+                );
+                running.tools.draw(
+                    &mut running.frame,
+                    (&running.text, &running.inputs.look),
+                    (running.zones.view, inset),
+                    state,
+                );
+            }
+        }
+        let mut cover = |area: Rect| {
+            if let Some(place) = &mut placed {
+                // Room for more rectangles than there are bars.
+                let _ = place.cover(crate::display::area_of(area));
+            }
+        };
+        for mark in marks.into_iter().flatten() {
+            cover(mark);
         }
         if scene {
             for bar in view_tools::Bar::ALL {
                 if let Some(frame) = running.tools.frame(bar) {
+                    cover(frame);
                     running.ui.note_over(frame, Hit::Tools(bar));
                 }
             }
@@ -10411,8 +10506,8 @@ impl App {
         let shown = if on_screen {
             Some(running.presenter.present_changed(
                 &mut running.gpu,
-                &running.frame,
-                &running.changed,
+                (&running.frame, &running.changed),
+                placed.as_ref(),
             )?)
         } else {
             None
@@ -13008,7 +13103,7 @@ impl ApplicationHandler<Wake> for App {
             }
             // The turn of the loop that follows reads what the thread of presentation did, or
             // serves what the module `window` asked.
-            Wake::Presentation | Wake::Pump => {}
+            Wake::Presentation | Wake::Pump => running.woken |= crate::display::view_came(),
             Wake::TestImage => running.take_test_images(),
             // Read at the next image, after its boundary, as a world made is.
             Wake::SceneFile => running.woken = true,

@@ -27,11 +27,13 @@ pub mod view;
 pub use error::RenderError;
 pub use module::{MODULE, MODULE_NAME};
 pub use state::{RenderModule, render_views};
-pub use view::camera::Projection;
+pub use view::camera::{CameraPlace, Projection};
 pub use view::desc::{
     ALL_LAYERS, CameraSource, ViewChange, ViewDesc, ViewExtent, ViewKind, ViewOutputId, ViewRules,
 };
+pub use view::held::HeldCamera;
 pub use view::hooks::{HookId, SectionHook, ViewFacts, ViewSection};
+pub use view::pane::{Pane, PaneImage, PaneView};
 pub use view::resources::ViewResources;
 pub use view::table::{OffscreenOutput, RenderViews, ViewImage};
 
