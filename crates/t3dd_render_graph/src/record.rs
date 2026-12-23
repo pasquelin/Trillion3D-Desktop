@@ -253,10 +253,9 @@ impl<'r> PassContext<'r> {
         &mut self.recorder
     }
 
-    /// Asks a point of service after this image. A pass that takes from the upload ring
-    /// (`PassRecorder::upload`) asks it, whether the ring took its bytes or not: the region an image
-    /// sealed opens again there, and the ring grows there. The graph asks it by itself for the forms
-    /// that hold image blocks alone. One atomic word when one is asked already; never a wait.
+    /// Asks a point of service after this image. A pass whose bytes the upload ring had no room for
+    /// (`PassRecorder::upload`, `gpu.upload_full`) asks it: the ring grows there. One atomic word when
+    /// one is asked already; never a wait.
     pub fn ask_service(&self) {
         if let Some(service) = self.service {
             service.request();
