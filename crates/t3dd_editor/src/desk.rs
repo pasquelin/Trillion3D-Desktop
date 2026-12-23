@@ -24,8 +24,8 @@ use raw_window_handle::{
 use t3dd_controls::widgets::{Event, Mods};
 use t3dd_platform::{
     CursorIcon, DisplayInfo, DisplayKey, DisplayTable, HeaderWindow, KeyModifiers, LogicalKey,
-    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, WheelUnit,
-    WindowChange, WindowFrame, WindowKeepAlive, WindowMode, WindowPlace, WindowSpec,
+    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, WindowChange,
+    WindowFrame, WindowKeepAlive, WindowMode, WindowPlace, WindowSpec,
 };
 
 use crate::app::Wake;
@@ -732,6 +732,17 @@ impl<'a> LoopTurn<'a> {
     }
 }
 
+/// What a line of the wheel is to a window: how far the wheel scrolls it ([`input::wheel_down`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WheelLine {
+    /// The pixels to the point of the window.
+    pub(crate) scale: f64,
+    /// The points of a smooth scroll that make a line (`editor.wheel.points_per_step`).
+    pub(crate) points: f64,
+    /// The height of a line, in pixels: a control.
+    pub(crate) control: i64,
+}
+
 /// What a window other than the main one gives the distributor of its events ([`hear`]): what it
 /// keeps of the pointer and of the keys held, and what its controls do of an event.
 pub(crate) trait Listener {
@@ -757,8 +768,8 @@ pub(crate) trait Listener {
     fn lingers(&mut self) -> bool;
     /// Its bars are due to hide a moment from now.
     fn scrolled(&mut self);
-    /// The pixels `delta` of the wheel scrolls it down; none when the wheel plays nothing there.
-    fn wheel_down(&mut self, delta: (f64, WheelUnit)) -> Option<f32>;
+    /// What a line of the wheel is to it; none when the wheel plays nothing there.
+    fn wheel_line(&mut self) -> Option<WheelLine>;
     /// It is no longer the active window.
     fn focus_lost(&mut self);
     /// It is the active window again.
@@ -857,8 +868,14 @@ pub(crate) fn hear(to: &mut impl Listener, event: &PlatformEvent<'_>) {
             ..
         } => {
             if let Some(point) = at
-                && let Some(down) = to.wheel_down((*down, *unit))
+                && let Some(line) = to.wheel_line()
             {
+                let WheelLine {
+                    scale,
+                    points,
+                    control,
+                } = line;
+                let down = input::wheel_down((*down, *unit), (scale, points), control);
                 // The clock first: the bar shows from now, and hides a moment after.
                 let clock = to.clock();
                 if let Some(clock) = clock {
@@ -889,7 +906,7 @@ pub(crate) fn hear(to: &mut impl Listener, event: &PlatformEvent<'_>) {
 mod tests {
     use super::*;
     use t3dd_platform::conformance::{NativeLog, NativeOp, ReferenceNatives, one_display};
-    use t3dd_platform::{WindowHeader, WindowPlacement};
+    use t3dd_platform::{WheelUnit, WindowHeader, WindowPlacement};
 
     /// A window `size_px` large, at the size the system gives when none.
     fn spec(size_px: [u32; t3dd_math::PAIR_PARTS]) -> WindowSpec {
@@ -1116,8 +1133,12 @@ mod tests {
             self.tell("hides later");
         }
 
-        fn wheel_down(&mut self, (down, _): (f64, WheelUnit)) -> Option<f32> {
-            Some(-down as f32)
+        fn wheel_line(&mut self) -> Option<WheelLine> {
+            Some(WheelLine {
+                scale: 2.0,
+                points: 10.0,
+                control: 24,
+            })
         }
 
         fn key(&mut self, logical: &LogicalKey<'_>, _: Option<u16>) {
@@ -1197,16 +1218,40 @@ mod tests {
                 "up",
                 "hides later",
                 "clock",
-                "wheel 3",
+                "wheel 72",
                 "hides later",
                 "second"
             ]
         );
         assert_eq!(
             Told::new(false, true).hears(&events),
-            ["move", "double", "up", "wheel 3", "second"],
+            ["move", "double", "up", "wheel 72", "second"],
             "no bar, no clock"
         );
+    }
+
+    /// The wheel scrolls every window alike, a list or a menu that floats among them: a notch a line,
+    /// two fingers a line each so many points of its screen, their move being in real pixels. Fault
+    /// posed: a list given the pixels themselves → it scrolls otherwise than the panel it opened from.
+    #[test]
+    fn two_fingers_scroll_every_window_by_their_points() {
+        let wheel = |down, unit| PlatformEvent::Wheel {
+            window: WINDOW,
+            delta: [0.0, down],
+            unit,
+        };
+        let events = [
+            MOVE,
+            wheel(-1.0, WheelUnit::Lines),
+            wheel(-20.0, WheelUnit::Pixels),
+            wheel(-5.0, WheelUnit::Pixels),
+        ];
+        for follows in [true, false] {
+            assert_eq!(
+                Told::new(false, follows).hears(&events),
+                ["move", "wheel 24", "wheel 24", "wheel 6"]
+            );
+        }
     }
 
     /// A drag held goes on out of a window that follows it: the pointer is said gone at the release,

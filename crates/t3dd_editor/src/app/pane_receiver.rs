@@ -4,12 +4,12 @@
 //! here.
 
 use t3dd_controls::widgets;
-use t3dd_platform::{KeyModifiers, KeyPlace, LogicalKey, WheelUnit};
+use t3dd_platform::{KeyModifiers, KeyPlace, LogicalKey};
 
-use super::{Running, host_of, main_marker, wheel_down, window_drawn};
+use super::{Running, host_of, main_marker, window_drawn};
 use crate::command::mods_of;
 use crate::config::Config;
-use crate::desk::{Listener, give_key};
+use crate::desk::{Listener, WheelLine, give_key};
 use crate::editor_windows::EditorWindow;
 use crate::input;
 use crate::panes::{Grip, Pane};
@@ -157,29 +157,21 @@ impl Listener for PaneReceiver<'_> {
         self.running.scrolled();
     }
 
-    fn wheel_down(&mut self, delta: (f64, WheelUnit)) -> Option<f32> {
-        let control = match self.heard {
-            Heard::Settings | Heard::Window(_) => self.running.inputs.look.control,
-            Heard::Surface(level) => {
-                // A line is a control of the window it opened from, at its density.
-                let control = match self.running.opener_rank(level) {
-                    Some(index) => self.running.detached[index].look.control,
-                    None => self.running.inputs.look.control,
-                };
-                let (down, unit) = delta;
-                return Some(match unit {
-                    WheelUnit::Lines => -down as f32 * control as f32,
-                    WheelUnit::Pixels => -down as f32,
-                });
-            }
+    fn wheel_line(&mut self) -> Option<WheelLine> {
+        // A line of a surface is a control of the window it opened from, at its density.
+        let from = match self.heard {
+            Heard::Surface(level) => self.running.opener_rank(level),
+            Heard::Settings | Heard::Window(_) => None,
             Heard::Picker => return None,
         };
-        let scale = self.pane().map_or(1.0, |pane| pane.window.scale_factor());
-        Some(wheel_down(
-            delta,
-            (scale, self.running.wheel_points()),
+        let running = &*self.running;
+        let look = from.map_or(&running.inputs.look, |index| &running.detached[index].look);
+        let (control, points) = (look.control, running.wheel_points());
+        Some(WheelLine {
+            scale: self.pane().map_or(1.0, |pane| pane.window.scale_factor()),
+            points,
             control,
-        ))
+        })
     }
 
     fn focus_lost(&mut self) {

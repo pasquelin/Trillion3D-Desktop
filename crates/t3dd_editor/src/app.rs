@@ -36,7 +36,7 @@ use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
 use crate::hand::{Hand, Pressed};
-use crate::input::{self, point_of};
+use crate::input::{self, lines_moved, point_of};
 use crate::kept_files::{KeptEnd, KeptFiles, Locking, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
@@ -13187,24 +13187,6 @@ fn settings_closing(intent: &ConfigIntent, source: Source) -> Option<Source> {
     matches!(intent, ConfigIntent::Close | ConfigIntent::Calls(_, true)).then_some(source)
 }
 
-/// The lines `delta` moves the wheel by, upward positive: its notches, or the move of two fingers
-/// on a trackpad, a line each `points` points (`editor.wheel.points_per_step`) of a screen of
-/// `scale` pixels a point.
-fn lines_moved((down, unit): (f64, WheelUnit), (scale, points): (f64, f64)) -> f32 {
-    match unit {
-        WheelUnit::Lines => down as f32,
-        WheelUnit::Pixels => (down / (points * scale)) as f32,
-    }
-}
-
-/// The distance `delta` scrolls a window down by, a line `control` high: its lines
-/// ([`lines_moved`], with the pixels a point of the window and the points of a line,
-/// `scale_points`: the system gives the move of two fingers in real pixels already, never to be
-/// multiplied by the scale again).
-fn wheel_down(delta: (f64, WheelUnit), scale_points: (f64, f64), control: i64) -> f32 {
-    -lines_moved(delta, scale_points) * control as f32
-}
-
 /// The rows `delta`, `lines` lines, scrolls the tree of the scene down by: a notch of a wheel the
 /// rows its setting says (`rows_per_line`, `editor.wheel_rows`), as the command that scrolls it;
 /// two fingers on a trackpad follow the fingers, a line a row, as every other list.
@@ -15971,22 +15953,6 @@ mod tests {
         let lines = lines_moved(fingers, (scale, points));
         assert_eq!(lines, 1.0, "its points, a line");
         assert_eq!(tree_rows(fingers, lines, rows_per_line), -1.0);
-    }
-
-    /// The window of settings and the windows of the editor: a notch scrolls a line, `control`
-    /// high; two fingers scroll a line each `editor.wheel.points_per_step` points, the same on a
-    /// screen of one or two pixels a point (the system gives their move in real pixels).
-    #[test]
-    fn two_fingers_scroll_a_window_by_their_points_whatever_the_scale() {
-        let control = 24;
-        let points = crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT;
-        let notch = (1.0, WheelUnit::Lines);
-        assert_eq!(wheel_down(notch, (2.0, points), control), -24.0);
-        for scale in [1.0, 2.0] {
-            let fingers = (points * scale, WheelUnit::Pixels);
-            let down = wheel_down(fingers, (scale, points), control);
-            assert_eq!(down, -24.0, "scale {scale}");
-        }
     }
 
     #[test]
