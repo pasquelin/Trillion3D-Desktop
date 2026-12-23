@@ -499,7 +499,9 @@ pub(crate) fn content_rect(window: &SystemWindow) -> Rect {
 mod tests {
     use std::cell::Cell;
 
-    use super::{Focus, Followed, Frame, Owner, Shown, SurfaceHost, move_to, show_over};
+    use super::{
+        Focus, Followed, Frame, NativeWindowId, Owner, Shown, SurfaceHost, move_to, show_over,
+    };
 
     use crate::ui::Rect;
 

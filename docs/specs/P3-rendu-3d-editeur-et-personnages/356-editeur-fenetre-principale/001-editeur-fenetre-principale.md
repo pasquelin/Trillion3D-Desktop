@@ -21,7 +21,7 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 | Une boucle sur le fil principal, à côté du conducteur | Le module `window` et sa réalisation, à choisir (`WindowModule::new`) | Rien : l'éditeur donne sa boucle |
 | Sa fenêtre principale connue des modules | `window.create`, l'identité de la fenêtre, sa tenue partagée | Rien : l'éditeur prête sa fenêtre |
 | L'en-tête et ses boutons | `system_ui` sur la boucle du module | Rien : la boucle dit à l'en-tête les moments, le pointeur et les pressions |
-| Le signe d'une touche, la place du pointeur, les fenêtres filles | La ligne des événements (`EventLine`) et les fenêtres filles | Écrire l'éditeur sur cette ligne ; il lit encore les événements de `winit` |
+| Le signe d'une touche, la place du pointeur, les fenêtres filles | Les événements de la boucle (`PlatformEvent`), les fenêtres du système (`NativeWindows`) et leurs filles | Rien : l'éditeur se tient entre la boucle et le module |
 
 - L'hôte démarre sur son fil. Le fil principal reçoit ensuite le moteur (`Engine::given_to_main`) et fait tourner la boucle.
 - Les commandes de l'éditeur ont leur piste, à côté de celle du conducteur (spec des commandes, §3.5.1).
@@ -33,6 +33,15 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - Le module `system_ui` donne son service à l'éditeur (`SystemUiModule::new`). Raison : l'éditeur dessine hors du monde du moteur.
 - Sans le module `window` ou sans `system_ui`, les boutons restent là où le système les met.
 - Le travail qui fait un monde, celui qui lâche l'ancien, la lecture d'un projet et la lecture d'un dossier sont des tâches de l'ordonnanceur de l'hôte. Sans hôte, ou si l'ordonnanceur refuse, un fil nommé fait le travail.
+- L'éditeur entend chaque événement de sa boucle avant le module `window`. Il ne donne au module que l'état de la fenêtre prêtée : taille, échelle, place, focus, visibilité.
+- L'éditeur ne lit pas ses événements par la ligne du module (`EventLine`). Raison : cette ligne se ferme avec le moteur, et l'éditeur reste ouvert sans lui.
+- Une fenêtre se fait ou se ferme à la fin d'un tour de la boucle, jamais pendant un événement.
+- Ses listes et ses menus sont des filles « menu ». Ses bulles sont des filles « bulle ». Le choix d'une couleur et un panneau sorti de sa zone sont des filles « palette ».
+- Les réglages et les autres fenêtres de l'éditeur restent des fenêtres ordinaires : la fenêtre principale peut passer devant.
+- Une fille se ferme avant la fenêtre d'où elle s'ouvre.
+- Un champ lit le signe d'une touche avec la touche. Avec Commande ou Contrôle, une touche n'écrit rien. La saisie composée du système reste au pas 5.
+- Une palette se cache avec la fenêtre d'où elle s'ouvre, quand la personne la réduit. Elle revient avec elle.
+- Une palette qui ne change pas de taille n'a que le bouton qui ferme.
 - Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
 
 ## Rapport

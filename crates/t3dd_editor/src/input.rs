@@ -4,9 +4,11 @@
 
 use t3dd_platform::{KeyModifiers, LogicalKey, NamedKey};
 
-/// Fixed (format): the buttons of the mouse, by their positions, as `t3dd_platform` numbers them.
+/// Fixed (format): the main button of the mouse, as `t3dd_platform` numbers it.
 pub(crate) const LEFT_BUTTON: u8 = 0;
+/// Fixed (format): the second button.
 pub(crate) const RIGHT_BUTTON: u8 = 1;
+/// Fixed (format): the button of the wheel.
 pub(crate) const MIDDLE_BUTTON: u8 = 2;
 
 /// The place in the image of a position of the mouse in the window: both in pixels, from the top

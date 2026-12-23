@@ -205,6 +205,8 @@ pub(crate) struct Pane {
     pub(crate) window: SystemWindow,
     /// The window it is a child of, before which it closes.
     parent: Option<NativeWindowId>,
+    /// Whether it is hidden because its parent is put away.
+    put_away: bool,
     /// What it shows, composed on the processor at the size of its surface.
     pub(crate) canvas: Canvas,
     /// What it shows changed: it is drawn again at the next image it is asked.
@@ -365,6 +367,7 @@ impl Pane {
             screen: ScreenOf::of(&window, gpu.assumed_period_ms),
             window,
             parent: parent.map(SystemWindow::id),
+            put_away: false,
             presenter,
             canvas: Canvas::with_capacity(pixels),
             stale: true,
@@ -404,6 +407,17 @@ impl Pane {
     /// Whether it is a child of the window `id`, before which it closes.
     pub(crate) fn hangs_from(&self, id: NativeWindowId) -> bool {
         self.parent == Some(id)
+    }
+
+    /// Hides it with its parent, put away (`away`), and shows it again with it: the window to give
+    /// the focus back to then, which showing it takes. The system keeps a palette on the screen.
+    pub(crate) fn follow_parent(&mut self, away: bool) -> Option<NativeWindowId> {
+        if away == self.put_away {
+            return None;
+        }
+        self.put_away = away;
+        self.window.set_visible(!away);
+        self.parent.filter(|_| !away)
     }
 
     /// The whole of its content, in pixels.

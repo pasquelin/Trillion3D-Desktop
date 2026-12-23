@@ -39,7 +39,7 @@ use crate::kept_files::{KeptEnd, KeptFiles, Locking, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::opening::{self, Opening};
-use crate::own_header::OwnHeader;
+use crate::own_header::{self, OwnHeader};
 use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
@@ -2162,10 +2162,10 @@ impl Running {
                 .is_some_and(|at| bounds.contains_exact(at))
         {
             let mut frame = self.detach_frame(panel);
-            if let (Some(at), Ok(inner)) = (self.pointer.at(), self.window.inner_position()) {
+            if let (Some(at), Some(inner)) = (self.pointer.at(), self.window.inner_position()) {
                 let scale = self.window.scale_factor();
-                let inner = inner.to_logical::<f64>(scale);
-                (frame.left, frame.top) = (inner.x + at.0 / scale, inner.y + at.1 / scale);
+                let (left, top) = inner.points(scale);
+                (frame.left, frame.top) = (left + at.0 / scale, top + at.1 / scale);
             }
             self.call(Action::PanelDetach(panel, frame), Source::Mouse);
             self.layer_stale = true;
@@ -2831,6 +2831,26 @@ impl Running {
             self.follow_settings(turn);
             self.follow_windows(turn);
             self.follow_detached(turn);
+        }
+    }
+
+    /// Hides the palettes (the picker of a colour, the panels detached) with the window they open
+    /// from while it is put away, and shows them again with it.
+    fn follow_put_away(&mut self) {
+        let settings = self.settings_pane.as_ref().map(|pane| &pane.window);
+        let away = [Some(&self.window), settings].map(|window| {
+            window
+                .filter(|window| window.is_minimized())
+                .map(SystemWindow::id)
+        });
+        let picker = self.picker.iter_mut().map(|picker| &mut picker.pane);
+        let mut back = None;
+        for pane in picker.chain(self.detached.iter_mut().map(|one| &mut one.pane)) {
+            let hidden = away.iter().flatten().any(|id| pane.hangs_from(*id));
+            back = pane.follow_parent(hidden).or(back);
+        }
+        if let Some(window) = back.and_then(|id| self.window_of(id)) {
+            bring_front(window, self.quiet);
         }
     }
 
@@ -13405,6 +13425,7 @@ impl App {
             return;
         }
         if let Some(running) = self.running.as_mut() {
+            running.follow_put_away();
             running.follow_capture();
             running.tell_floating();
             // A pause after the last image the readout says it rests: one image asked for that
@@ -15886,6 +15907,7 @@ mod tests {
                 title: "settings",
                 least,
                 under: true,
+                over: least.is_none(),
             };
             assert!(crate::presenter::layer(kind.opaque()).opaque, "{kind:?}");
         }
