@@ -85,10 +85,6 @@ impl Double {
             calls: Vec::new(),
         })))
     }
-
-    fn taken(&self) -> Vec<Call> {
-        self.0.borrow_mut().taken()
-    }
 }
 
 impl HeaderWindow for Double {
