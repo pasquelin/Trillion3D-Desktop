@@ -86,7 +86,8 @@ struct Asks {
 /// What the host may wait for before it answers a relayed call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Waits {
-    /// A person: the host shows her the confirmation of the call.
+    /// A person: the call changes something, and the host, when it shows her its requests, may ask
+    /// her for reasons of its own (its classes under confirmation, a setting marked `admin`).
     person: bool,
     /// The end of the job of a call that reads (an image of the view, for one): its caller asks
     /// once and gets it.
@@ -210,7 +211,8 @@ static SCRIPT_NOT_READ: MessageTemplate = MessageTemplate::checked(
 
 /// The refusal of a call with no answer in time.
 static NO_ANSWER: MessageTemplate = MessageTemplate::checked(
-    "the host gave no answer to {command} within cli.call_timeout_ms; it may still apply it",
+    "the host gave no answer to {command} within cli.call_timeout_ms, nor within the time a person \
+     has to accept it when it waits for one; it may still apply it",
     &["command"],
     Some("read the state before calling again, or raise cli.call_timeout_ms"),
     Some("job.list"),
@@ -529,10 +531,10 @@ impl ToolHost {
         let Some(grants) = self.surface_grants.as_ref().map(|grants| grants()) else {
             return Ok(Waits::default());
         };
-        let asks_person = self
-            .remote
-            .as_ref()
-            .is_some_and(|remote| remote.person_wait().is_some());
+        let asks_person = || {
+            let wait = self.remote.as_ref().map(RemoteHost::person_wait_now);
+            wait.flatten().is_some()
+        };
         let mut waits = Waits {
             person: false,
             read: true,
@@ -550,9 +552,10 @@ impl ToolHost {
             };
             let effect = asks.effect.as_str().to_owned();
             waits.read &= asks.effect == Effect::Observe;
+            waits.person |= asks.effect != Effect::Observe;
             match grants.admits(asks.effect) {
                 Some(false) => {}
-                Some(true) if asks_person => waits.person = true,
+                Some(true) if asks_person() => waits.person = true,
                 Some(true) => {
                     return Err(refusal_of(
                         codes::NEEDS_CONFIRMATION,
@@ -581,7 +584,8 @@ impl ToolHost {
 
     /// Relays `call` to `remote`, judged first by the scopes of the surface through the command
     /// `called` it reaches, with `called_args`. A call its client cancelled before it is sent is
-    /// never sent, and answers nothing; once sent, its job is cancelled by `job.cancel`, which the
+    /// never sent, and answers nothing. Once sent, one that may wait for a person is cut
+    /// ([`RemoteHost::cancel`]); the job of any other is cancelled by `job.cancel`, which the
     /// server of MCP calls and which is relayed as any call.
     fn relay(
         &self,
@@ -605,16 +609,14 @@ impl ToolHost {
         } else {
             std::time::Duration::ZERO
         };
-        let person = remote
-            .person_wait()
-            .filter(|_| waits.person)
-            .unwrap_or_default();
         let sent = ClientCall {
             wait_ms: u32::try_from(read.as_millis()).unwrap_or(u32::MAX),
             client: call.client,
             ..ClientCall::new(call.name, call.args)
         };
-        match remote.call_waiting(&sent, read.saturating_add(person)) {
+        // A call that reads is not cut: its answer names its job, which the cancellation needs.
+        let person = waits.person.then_some(call.cancelled);
+        match remote.call_waiting(&sent, read, person) {
             Ok(envelope) => envelope,
             Err(error) => self.link_failed(called, error),
         }
@@ -789,6 +791,9 @@ impl McpHost for ToolHost {
 
     fn call_cancelled(&self, cancelled: &AtomicBool) {
         self.local.call_cancelled(cancelled);
+        if let Some(remote) = &self.remote {
+            remote.cancel(cancelled);
+        }
     }
 }
 
