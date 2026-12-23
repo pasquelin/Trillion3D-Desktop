@@ -65,4 +65,4 @@ The panel is drawn over the output of a window. The texture of a view, and the f
 
 The panel is drawn in an output of 8 bits per channel (`Bgra8Unorm`, `Rgba8Unorm`), the only ones the engine
 makes for a window so far. A window whose output is in another format has no panel: the journal says it once
-for each format, on the channel `debug_panel`.
+for each window and each format, on the channel `debug_panel`.
