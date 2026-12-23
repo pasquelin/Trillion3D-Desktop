@@ -199,7 +199,7 @@ a code of another domain; `present.status` names it.
 | `present.final.tone_curve` | `neutral` or `none`: how the highlights of a drawn image reach the screen; the next image shows it |
 | `present.final.dither` | whether a drawn image is dithered, so that a slow gradient shows no band; the next image shows it |
 | `present.painted.changed_rects_most` | the rectangles a window painted by the processor sends at most per image; past them, the nearest are joined |
-| `present.painted.retries_most` | the images asked again in a row for a painted image that did not reach the output |
+| `present.painted.retries_most` | the images asked again in a row for a painted image that did not reach the output; as many in a row that lack what lies over their view are not shown |
 | `present.output.failure_policy` | `restart` or `stay_failed` |
 | `present.output.max_restarts` | restarts allowed before an output stays failed |
 | `present.output.healthy_run_ms` | the run after which the count of restarts starts afresh |

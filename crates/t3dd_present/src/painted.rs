@@ -961,11 +961,16 @@ impl PaintedWords {
     /// Always for a window nobody paints.
     pub(crate) fn shows(&self, texture: TextureId) -> bool {
         !self.opened.load(Ordering::Acquire)
-            || (!self.covers_refused.load(Ordering::Acquire)
-                || self.covers_missed.load(Ordering::Relaxed)
-                    >= self.retries_most.load(Ordering::Relaxed))
+            || (!self.covers_refused.load(Ordering::Acquire) || self.covers_missed_enough())
                 && (self.written.load(Ordering::Acquire) != NO_IMAGE
                     || self.holds.load(Ordering::Acquire) == texture.raw().to_word())
+    }
+
+    /// Whether images enough lacked the covers of their view in a row, or none is asked after this one.
+    fn covers_missed_enough(&self) -> bool {
+        let most = self.retries_most.load(Ordering::Relaxed);
+        self.covers_missed.load(Ordering::Relaxed) >= most
+            || self.retried.load(Ordering::Relaxed) >= most
     }
 
     /// The output `texture` was presented for the image `image`, the last one begun being `begun`,
@@ -1015,13 +1020,14 @@ impl PaintedWords {
         }
         let written = self.written.swap(NO_IMAGE, Ordering::AcqRel);
         let refused = self.refused.swap(false, Ordering::AcqRel);
+        let covers = self.covers_written.swap(NO_FORM, Ordering::AcqRel);
+        // Two images in flight share the word: one that says nothing never starts the count again.
         if self.covers_refused.swap(false, Ordering::AcqRel) {
             // A few images: it never comes round.
             self.covers_missed.fetch_add(1, Ordering::Relaxed);
-        } else {
+        } else if covers != NO_FORM {
             self.covers_missed.store(0, Ordering::Relaxed);
         }
-        let covers = self.covers_written.swap(NO_FORM, Ordering::AcqRel);
         let taken = self.taken.load();
         if whole {
             if covers != NO_FORM {
@@ -1907,6 +1913,8 @@ mod tests {
         for _ in 1..most {
             shared.painted.covers_refused.store(true, Ordering::Release);
             assert!(!shared.painted.shows(output));
+            let _ = image(&shared, true);
+            // The other image in flight, whose refusal the first one took.
             let _ = image(&shared, true);
         }
         shared.painted.covers_refused.store(true, Ordering::Release);
