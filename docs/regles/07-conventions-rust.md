@@ -16,7 +16,8 @@
   (règle n°1, DEC-018). Un nom dit ce que la chose fait. Seule exception : l'outil de
   conformité, qui doit nommer ce qu'il cherche — ses motifs de recherche et les commentaires
   qui les expliquent, dans le seul fichier `tools/conformity/src/vocabulary_patterns.rs`
-  (confirmé par le mainteneur, DEC-119) ; et ses gabarits (`tools/conformity/templates/`),
+  (confirmé par le mainteneur, DEC-119), dont un seul nom affiché de l'éditeur, accordé le
+  2026-12-23 (`SHOWN_NAME_LINE`) ; et ses gabarits (`tools/conformity/templates/`),
   qui sont le texte des documents de développement qu'ils produisent
   (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, §15.7 et amendement 15, point 10).
 - Les termes génériques du métier sont permis : ils n'appartiennent à personne.
