@@ -539,12 +539,12 @@ fn a_read_waits_for_its_fresh_ring() {
 #[test]
 fn an_image_made_smaller_is_the_mean_of_its_squares() {
     let texel = |value: u8| [value, value, value, 255];
-    let rows: Vec<u8> = [0, 10, 20, 20, 30, 40, 40, 50, 100]
+    let rows: Vec<u8> = [0, 10, 20, 30, 40, 40, 40, 50, 100]
         .into_iter()
         .flat_map(texel)
         .collect();
     let (small, extent) = reduced(rows.clone(), [3, 3], 2);
     assert_eq!(extent, [2, 2]);
-    assert_eq!(small, [15, 30, 45, 100].map(texel).concat());
+    assert_eq!(small, [20, 30, 45, 100].map(texel).concat());
     assert_eq!(reduced(rows.clone(), [3, 3], 3), (rows, [3, 3]));
 }
