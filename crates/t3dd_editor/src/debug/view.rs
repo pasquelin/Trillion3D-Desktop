@@ -156,10 +156,9 @@ fn panel(
     let look = paint.inputs.look;
     let inks = Inks::of(settings, &look);
     let shown = folds.shown(panel, crate::panels::sections_of(panel, false));
-    let body = paint.panel(rect, (panel, Label::PanelDebug), Some(shown), None);
+    let (body, _) = paint.panel(rect, (panel, Label::PanelDebug), Some(shown), None);
     let body = head(paint, body, debug);
     let area = lines_area(paint, body);
-    debug.scroll.end_seen = false;
     let mut lines = Lines::new(paint, (panel, area), debug.scroll.offset, "");
     // What limits the image first: a press shows where.
     let top = lines.y;
@@ -213,9 +212,7 @@ fn panel(
             Label::DebugNothingToWatch
         },
     );
-    let mut scroll = debug.scroll;
-    lines.finish(&mut scroll, &mut paint.inputs.scroll_ends);
-    debug.scroll = scroll;
+    lines.finish(&mut paint.inputs.scroll_ends);
 }
 
 /// The search of the panel with, at its end, the button that keeps the lines to watch alone and the

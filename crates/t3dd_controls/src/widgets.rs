@@ -182,7 +182,7 @@ pub use capture::{
 pub use category::{Catalog, ShelfIntent, Shelves};
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use category::{ShelfPart, WALKS};
-pub use chip::Chip;
+pub use chip::{Chip, ChipRow};
 pub use choice::{Answer, RadioList, Round};
 pub use clipboard::{SystemClipboard, kept_units, use_system_clipboard};
 pub use color::{ColorField, ColorIntent};
@@ -219,13 +219,16 @@ pub use property::{
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};
 pub use sash::{Sash, SashAxis, SashSpec};
-pub use scroll::{ScrollBar, ScrollShown, bounded as scroll_bounded, most as scroll_most};
+pub use scroll::{
+    Rows, ScrollBar, ScrollShown, Scroller, bounded as scroll_bounded, most as scroll_most,
+    revealed,
+};
 pub use section::{FoldShown, SectionHead, SectionSpec};
 pub use segmented::{Segment, SegmentPlaces, Segmented};
 pub use select::Select;
 pub use setting::{SettingLine, SettingWords};
 pub use slider::{Slider, SliderField, SliderSpec};
-pub use status::{StatusFlyout, StatusLine};
+pub use status::{StatusFlyout, StatusItem, StatusLine};
 pub use surface::Surface;
 pub use tab_walk::{TabPlace, tab_target, tab_way};
 pub use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};

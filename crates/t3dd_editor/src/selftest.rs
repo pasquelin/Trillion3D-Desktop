@@ -64,12 +64,9 @@ use t3dd_controls::widgets::{Cursor, Key, Mods};
 /// finds (the two lights of the scene).
 const LIGHT_ROWS: usize = 2;
 
-/// Fixed (structure): the script of the self-test: the module of example another needs, and the
-/// one that needs it (their places in the window of the modules).
-const MODULE_NEEDED: usize = 4;
-/// Fixed (structure): the script of the self-test: the module of example that needs
-/// [`MODULE_NEEDED`].
-const MODULE_NEEDING: usize = 5;
+/// Fixed (structure): the script of the self-test: a module of example off at the opening (its
+/// place in the window of the modules).
+const MODULE_OFF: usize = 4;
 
 /// Fixed (structure): the script of the self-test: the third line of a list, a kind, a model or a
 /// tile it chooses.
@@ -1126,40 +1123,14 @@ impl SelfTest {
                 Gesture::SystemMenu(Row::Act(Action::Window(WindowKind::Modules, true))),
                 Expect::Window(WindowKind::Modules, true),
             ),
-            step(
-                Gesture::InWindow(WindowKind::Modules, Part::Switch(0)),
-                Expect::Module(0, false),
-            ),
+            // The engine has not these modules yet: their switches are greyed and turn nothing.
             step(
                 Gesture::InWindow(WindowKind::Modules, Part::Switch(0)),
                 Expect::Module(0, true),
             ),
-            // Off, a module the modules on need asks first, by an alert of the system: its
-            // button that keeps keeps it, the one that acts switches it off with them.
             step(
-                Gesture::InWindow(WindowKind::Modules, Part::Switch(MODULE_NEEDED)),
-                Expect::Module(MODULE_NEEDED, true),
-            ),
-            step(
-                Gesture::InWindow(WindowKind::Modules, Part::Switch(MODULE_NEEDING)),
-                Expect::Module(MODULE_NEEDING, true),
-            ),
-            step(
-                Gesture::InWindow(WindowKind::Modules, Part::Switch(MODULE_NEEDED)),
-                Expect::Dialog(true),
-            ),
-            step(Gesture::DialogButton(1), Expect::Dialog(false)),
-            step(
-                Gesture::InWindow(WindowKind::Modules, Part::Switch(MODULE_NEEDED)),
-                Expect::Dialog(true),
-            ),
-            step(
-                Gesture::DialogButton(0),
-                Expect::Module(MODULE_NEEDING, false),
-            ),
-            step(
-                Gesture::Point(Target::Away),
-                Expect::Module(MODULE_NEEDED, false),
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(MODULE_OFF)),
+                Expect::Module(MODULE_OFF, false),
             ),
             step(
                 Gesture::CloseWindowBySystem(WindowKind::Modules),

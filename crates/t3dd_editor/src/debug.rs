@@ -265,7 +265,7 @@ pub(crate) struct Debug {
     /// What a command pointed out, and whether only the lines to watch show.
     pub(crate) focus: Option<Focus>,
     pub(crate) only_problems: bool,
-    pub(crate) scroll: crate::panels::Scroll,
+    pub(crate) scroll: widgets::Scroller,
     /// The sample of a chart under the pointer, and the words that say it.
     pub(crate) pointed: Option<(Chart, usize)>,
     captions: [String; CAPTIONS],
@@ -315,7 +315,7 @@ impl Debug {
             last_sentence: String::new(),
             focus: None,
             only_problems: false,
-            scroll: crate::panels::Scroll::default(),
+            scroll: widgets::Scroller::default(),
             pointed: None,
             captions: std::array::from_fn(|_| String::new()),
             drawing: std::time::Duration::ZERO,
