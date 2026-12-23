@@ -440,6 +440,7 @@ impl SystemWindow {
         self.ask(WindowChange::Visible(visible));
     }
 
+    #[cfg(feature = "self-test")]
     pub(crate) fn set_minimized(&self, minimized: bool) {
         self.ask(WindowChange::Minimized(minimized));
     }

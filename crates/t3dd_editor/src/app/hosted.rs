@@ -31,6 +31,7 @@ use t3dd_platform::{
 use super::{App, EngineWindow, JoinedHost, Wake, Woke};
 use crate::desk::{Desk, LoopTurn, Pace};
 use crate::input;
+use crate::labels::{Label, Language};
 
 /// The module `window` of the host of the editor: its realisation is the loop of the editor.
 pub(crate) static WINDOW: WindowModule = WindowModule::new(editor_loop);
@@ -112,9 +113,11 @@ pub(super) fn run(
         Some(mut editor) => {
             editor.app.lends_its_window = false;
             // Its registry and its track ended with it: opened as without a host.
-            let why = ran
-                .err()
-                .unwrap_or_else(|| "the engine stopped before the editor opened".to_owned());
+            let why = ran.err().unwrap_or_else(|| {
+                let language = editor.app.options.language;
+                let language = language.unwrap_or_else(Language::of_system);
+                Label::EngineStopped.text(language).to_owned()
+            });
             editor.app.joined = Some(JoinedHost::without_host(why, &editor.app.options));
             alone(editor)
         }
