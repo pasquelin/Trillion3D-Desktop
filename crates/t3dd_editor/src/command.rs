@@ -1001,6 +1001,7 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::OUTSIDE_PROJECT, Label::RefusedOutsideProject),
     (&codes::NOT_WRITTEN, Label::RefusedNotWritten),
     (&codes::NO_RESCUE, Label::RefusedNoRescue),
+    (&t3dd_command::codes::CONFLICT, Label::RefusedConflict),
 ];
 
 /// The commands of the editor.
@@ -2324,7 +2325,7 @@ pub mod commands {
     #[command(name = "editor.entity.remove", effect = control,
               errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE, codes::UNKNOWN_NAME,
                      t3dd_command::codes::CONFLICT),
-              example(args = r#"{"name": "Table"}"#))]
+              example(args = r#"{"name": "Box"}"#))]
     pub(crate) fn entity_remove(
         args: &ObjectArgs,
         ctx: &mut ControlCtx<'_>,
@@ -8949,7 +8950,10 @@ mod tests {
                         }
                     }
                 };
-                if (planned, answered) != (None, None) {
+                // What needs the card is refused by the gate in a host of test, which has none.
+                let expected = (decl.requires != t3dd_command::Capabilities::NONE)
+                    .then_some(t3dd_command::codes::UNSUPPORTED_IN_MODE);
+                if (planned, answered) != (expected, expected) {
                     refused.push((decl.name, example.args, planned, answered));
                 }
             }
