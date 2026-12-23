@@ -16,6 +16,7 @@ const CREATE: &str = "window.create";
 /// Fixed (format): its arguments, the header drawn by the editor and served by `system_ui`; then the
 /// header left to the system, when that module is off.
 const HEADER_OWN: &str = r#"{"title":"editor","decorations":true,"header":"own"}"#;
+/// Fixed (format): as `HEADER_OWN`, for a header of the system.
 const HEADER_OF_THE_SYSTEM: &str = r#"{"title":"editor","decorations":true,"header":"system"}"#;
 
 /// Fixed (format): the event of an exit from the full screen the system did not take, and the word

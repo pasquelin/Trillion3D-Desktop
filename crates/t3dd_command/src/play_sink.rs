@@ -176,6 +176,11 @@ enum ActionValue {
 /// Fixed (structure): how many kinds of value there are, one per variant of `ActionValue`.
 const KINDS: usize = 4;
 
+/// Fixed (structure): the ranks of the last two kinds, in the order of `ActionValue`.
+const PLANAR_RANK: usize = 2;
+/// Fixed (structure): as `PLANAR_RANK`.
+const MOTION_RANK: usize = 3;
+
 impl ActionValue {
     /// The value of the arguments `args`, when they are of one of the four kinds.
     fn of(args: &dyn core::any::Any) -> Option<Self> {
@@ -208,8 +213,8 @@ impl ActionValue {
         match self {
             Self::Press(_) => 0,
             Self::Scalar(_) => 1,
-            Self::Planar(_) => 2,
-            Self::Motion(_) => 3,
+            Self::Planar(_) => PLANAR_RANK,
+            Self::Motion(_) => MOTION_RANK,
         }
     }
 

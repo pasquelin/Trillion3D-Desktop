@@ -349,6 +349,9 @@ const PROJECT_READER: &str = "project-reader";
 /// Fixed (structure): the name of the thread that makes a world.
 const WORLD_MAKER: &str = "world-maker";
 
+/// Fixed (format): the name of the work that lets a world go.
+const WORLD_ENDER: &str = "world-ender";
+
 /// Fixed (structure): the setting of the folder of the project the host of the engine starts on.
 const PROJECT_SETTING: &str = "editor.project.path";
 
@@ -960,7 +963,7 @@ fn shown_of(session: &mut Session) -> PanelsShown {
     }
 }
 
-/// A world being made on a thread of its own: where it comes, and the handles of the entities it
+/// A world being made off the loop: where it comes, and the handles of the entities it
 /// carries over.
 type Making = (Receiver<crate::world_swap::WorldMade>, Vec<EntityHandle>);
 
@@ -1467,7 +1470,7 @@ struct Running {
     /// The entity whose name the field of the properties is typed for: the one chosen when its edit
     /// began, which the name kept names again.
     naming: Option<EntityHandle>,
-    /// The world being made on a thread of its own, if one is: its boxes, the handles of the
+    /// The world being made off the loop, if one is: its boxes, the handles of the
     /// entities it carries over, and where it comes.
     making: Option<Making>,
     period_ms: f32,
@@ -3678,7 +3681,7 @@ impl Running {
         self.read_project(folder, false);
     }
 
-    /// Reads the folder `folder` of a project, its folders and its scenes, on a thread of its own,
+    /// Reads the folder `folder` of a project, its folders and its scenes, off the loop,
     /// which wakes the loop when it answers; `launch`, the project of the launch, shown once read
     /// and nothing more.
     fn read_project(&mut self, folder: String, launch: bool) {
@@ -4500,7 +4503,7 @@ impl Running {
     }
 
     /// The scene of `path` (none: the example) read: its world takes the place of the one shown,
-    /// which ends on a thread of its own; its history empty, nothing chosen, the boxes made by a
+    /// which ends off the loop; its history empty, nothing chosen, the boxes made by a
     /// command numbered past those it holds. Not read, or its world refused: the log says why, and
     /// the world shown stays; but when the opening was to forget the changes of the scene
     /// (`forgetting`), the scene of example takes its place, without a file, so that no change
@@ -14073,13 +14076,10 @@ impl App {
     }
 }
 
-/// Lets `world` go on a thread of its own: a large world takes a while to end, never during an
+/// Lets `world` go off the loop: a large world takes a while to end, never during an
 /// image.
 fn end_world(world: Swarm) {
-    let ended = std::thread::Builder::new()
-        .name("world-ender".to_owned())
-        .spawn(move || drop(world));
-    if let Err(error) = ended {
+    if let Err(error) = crate::answering::start(WORLD_ENDER, || (), move || drop(world)) {
         t3dd_base::say_error!("t3dd-editor: the end of a world: {error}");
     }
 }
