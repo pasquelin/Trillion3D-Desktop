@@ -4,6 +4,7 @@
 use core::time::Duration;
 use std::time::Instant;
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{MonotonicClock, NS_PER_MS, NanoDuration, Nanos};
 use t3dd_frame::conductor::{
     ConductorWaiter, FrameSettings, HelperSleep, HelperSleepWaiter, ParkWaiter, WaitMethod,
@@ -26,11 +27,15 @@ fn helpers(scheduler: &Scheduler, helpers: u32, window: usize) -> HelperSleepWai
 /// A waiter of one helper on `scheduler`, which sleeps in slices of `slice`, once that helper
 /// is free.
 fn sliced_helper(scheduler: &Scheduler, slice: NanoDuration) -> HelperSleepWaiter {
-    let waiter =
-        match HelperSleepWaiter::with_sleep(scheduler, 1, HelperSleep::Slices, slice, wakes(16)) {
-            Ok(waiter) => waiter,
-            Err(error) => panic!("{error}"),
-        };
+    one_helper(scheduler, HelperSleep::Slices, slice)
+}
+
+/// A waiter of one helper on `scheduler`, which sleeps by `sleep`, once that helper is free.
+fn one_helper(scheduler: &Scheduler, sleep: HelperSleep, slice: NanoDuration) -> HelperSleepWaiter {
+    let waiter = match HelperSleepWaiter::with_sleep(scheduler, 1, sleep, slice, wakes(16)) {
+        Ok(waiter) => waiter,
+        Err(error) => panic!("{error}"),
+    };
     wait_for("the helper free", || waiter.helpers_idle() == 1);
     waiter
 }
@@ -297,12 +302,19 @@ fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
 
 /// Waits toward a far deadline, woken after ten milliseconds: how long the wait lasted.
 fn woken_early(waiter: &mut HelperSleepWaiter, clock: MonotonicClock) -> Duration {
+    woken_after(waiter, clock, Duration::from_millis(10))
+}
+
+/// Waits toward a deadline past the limit of the tests, woken once `after` passed: how long the wait lasted.
+fn woken_after(waiter: &mut HelperSleepWaiter, clock: MonotonicClock, after: Duration) -> Duration {
     let handle = waiter.wake_handle();
     let waker = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(after);
         handle.wake();
     });
-    let far = clock.now().saturating_add(NanoDuration(30_000 * MS));
+    let far = clock
+        .now()
+        .saturating_add(NanoDuration::from_duration(2 * TEST_WAIT_LIMIT));
     let started = Instant::now();
     assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
     let waited = started.elapsed();
@@ -336,6 +348,36 @@ fn a_wake_without_a_free_helper_ends_the_wait_before_a_slice() {
             lasted.push(waited);
         }
         panic!("each wake waited for a slice of {slice:?}: {lasted:?}");
+    });
+}
+
+/// The waits of the test below: a helper takes by itself only a wait that begins while it ends
+/// the one before, which one wait in several does.
+const WAITS_IN_A_ROW: usize = 100;
+
+/// A helper that parks leaves a wait ended early at once, even one it was not handed and took by
+/// itself: it does not sleep on to the deadline of a wait that is over. Fault seen failing: only
+/// the helper handed the wait woken, the other parked to the far deadline.
+#[test]
+fn a_parked_helper_leaves_a_wait_it_took_by_itself() {
+    within(|| {
+        let scheduler = one_worker();
+        let clock = scheduler.clock();
+        let mut waiter = one_helper(
+            &scheduler,
+            HelperSleep::Park,
+            FrameSettings::default().helper_slice(),
+        );
+        for _ in 0..WAITS_IN_A_ROW {
+            // The helper ends this wait, and is not idle yet when the next one begins.
+            wait_to(
+                &mut waiter,
+                clock,
+                clock.now().saturating_add(NanoDuration(MS / 10)),
+            );
+            woken_after(&mut waiter, clock, Duration::from_millis(1));
+            wait_for("the helper free", || waiter.helpers_idle() == 1);
+        }
     });
 }
 

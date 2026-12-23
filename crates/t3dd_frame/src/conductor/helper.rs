@@ -3,8 +3,8 @@
 //! and wake the conductor, which parks without a deadline and may be woken by anyone; when no
 //! helper is free, the conductor parks to the deadline itself, never deaf to a wake, and the
 //! first helper that ends its slice takes the wait. Under Windows and Xbox, where a park waits
-//! in whole milliseconds, the sleep is `std::thread::sleep` (a timer of high resolution) in slices of at most `frame.wait.helper_slice_ms`, the stop and
-//! the end of the wait read between two slices; elsewhere it is a park
+//! in whole milliseconds, the sleep is `std::thread::sleep` (a timer of high resolution) in
+//! slices of at most `frame.wait.helper_slice_ms`, the stop and the end of the wait read between two slices; elsewhere it is a park
 //! (`std::thread::park_timeout`), which the stop and an early end interrupt. Each wait ends
 //! once, by a compare-exchange: by the helper at its deadline, or by the conductor; the
 //! conductor loops on its own flag and on the clock, so that no token left by a helper ever
@@ -150,12 +150,13 @@ impl Shared {
             }
             // To the deadline, the stop and the end of the wait read at each return: a park is
             // interrupted by the stop and by an early end, a slice ends within
-            // `frame.wait.helper_slice_ms`.
+            // `frame.wait.helper_slice_ms`. No longer idle before it reads the end, and the
+            // conductor ends the wait before it reads idle (`release_busy`): one sees the other.
             loop {
                 let now = self.clock.now().0;
                 if now >= deadline
                     || self.stopping.load(Ordering::Acquire)
-                    || self.ended.load(Ordering::Acquire) >= generation
+                    || self.ended.load(Ordering::SeqCst) >= generation
                 {
                     break;
                 }
@@ -414,8 +415,9 @@ impl ConductorWaiter for HelperSleepWaiter {
             }
         };
         shared.deadline.store(NO_DEADLINE, Ordering::Release);
-        // Ended by the conductor, early: the helper that served it leaves it at once.
-        if shared.end(generation) && cause == WakeCause::Woken && handed {
+        // Ended by the conductor, early: the helper that serves it leaves it at once, handed the
+        // wait or not, for one that was busy takes the wait by itself once free.
+        if shared.end(generation) && cause == WakeCause::Woken && deadline.is_some() {
             self.release_busy();
         }
         match cause {
