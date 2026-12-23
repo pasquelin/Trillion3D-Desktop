@@ -521,7 +521,7 @@ impl Debug {
                         .filter_map(|mesh| {
                             Some(number_in(mesh, "triangles")? * number_in(mesh, "users")?)
                         })
-                        .sum()
+                        .fold(0.0, |sum, one| sum + one)
                 });
                 self.set(Row::Triangles, triangles);
                 self.triangles_due = false;
@@ -874,7 +874,10 @@ impl Debug {
             return;
         };
         let lost: f64 = output["lost"].as_array().map_or(0.0, |lost| {
-            lost.iter().filter_map(|one| number_in(one, "count")).sum()
+            // From zero: the sum of no number is minus zero, which would be written so.
+            lost.iter()
+                .filter_map(|one| number_in(one, "count"))
+                .fold(0.0, |sum, one| sum + one)
         });
         // Images lost since the last reading are to watch; those lost long ago are not.
         self.states[Row::Lost.rank()] = Some(match self.lost_before {

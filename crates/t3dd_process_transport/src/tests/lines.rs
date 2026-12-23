@@ -5,6 +5,7 @@
 
 use core::num::NonZeroU32;
 use std::fs::File;
+use std::io::Write;
 use std::time::Instant;
 
 use t3dd_command::{Status, codes};
@@ -110,16 +111,17 @@ fn reading_a_line_allocates_nothing() -> Outcome {
     let pending = trial.call("measure", "child")?;
     // Its first line read, the reading thread is warm.
     wait_until("the first line", || Probe::count(&trial.probe.lines) >= 1)?;
-    let go = trial.dir().join("go");
+    // Made before the window: the path of a file made is written on the heap under Windows.
+    let mut go = File::create(trial.dir().join("go"))?;
     let wanted = 1 + super::roles::MEASURED_LINES;
     let since = Instant::now();
     let window = t3dd_alloc::counting::AllocationWindow::open(&super::COUNTING_ALLOCATOR);
-    let started = File::create(&go);
+    let told = go.write_all(b"go");
     while Probe::count(&trial.probe.lines) < wanted && since.elapsed() < TEST_WAIT_LIMIT {
         std::thread::yield_now();
     }
     let allocated = window.allocated_bytes();
-    started?;
+    told?;
     assert_eq!(Probe::count(&trial.probe.lines), wanted);
     assert_eq!(allocated, 0, "the reading of {wanted} lines allocated");
     File::create(trial.dir().join("end"))?;
@@ -171,7 +173,6 @@ fn the_drain_reads_what_the_pipe_held_at_the_word_and_no_more() -> Outcome {
 #[test]
 #[cfg(unix)]
 fn a_finished_stream_leaves_the_poll_set() -> Outcome {
-    use std::io::Write;
     use std::os::fd::OwnedFd;
     use std::process::ChildStderr;
     use std::sync::mpsc;

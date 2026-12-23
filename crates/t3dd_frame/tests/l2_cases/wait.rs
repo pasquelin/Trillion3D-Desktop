@@ -4,6 +4,7 @@
 use core::time::Duration;
 use std::time::Instant;
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{MonotonicClock, NS_PER_MS, NanoDuration, Nanos};
 use t3dd_frame::conductor::{
     ConductorWaiter, FrameSettings, HelperSleep, HelperSleepWaiter, ParkWaiter, WaitMethod,
@@ -26,11 +27,15 @@ fn helpers(scheduler: &Scheduler, helpers: u32, window: usize) -> HelperSleepWai
 /// A waiter of one helper on `scheduler`, which sleeps in slices of `slice`, once that helper
 /// is free.
 fn sliced_helper(scheduler: &Scheduler, slice: NanoDuration) -> HelperSleepWaiter {
-    let waiter =
-        match HelperSleepWaiter::with_sleep(scheduler, 1, HelperSleep::Slices, slice, wakes(16)) {
-            Ok(waiter) => waiter,
-            Err(error) => panic!("{error}"),
-        };
+    one_helper(scheduler, HelperSleep::Slices, slice)
+}
+
+/// A waiter of one helper on `scheduler`, which sleeps by `sleep`, once that helper is free.
+fn one_helper(scheduler: &Scheduler, sleep: HelperSleep, slice: NanoDuration) -> HelperSleepWaiter {
+    let waiter = match HelperSleepWaiter::with_sleep(scheduler, 1, sleep, slice, wakes(16)) {
+        Ok(waiter) => waiter,
+        Err(error) => panic!("{error}"),
+    };
     wait_for("the helper free", || waiter.helpers_idle() == 1);
     waiter
 }
@@ -279,16 +284,9 @@ fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
         assert_eq!(waiter.helper_wakes(), 1, "the helper served it");
         // It sleeps toward a far deadline; the wait is ended early by the handle.
         wait_for("the helper free", || waiter.helpers_idle() == 1);
-        let handle = waiter.wake_handle();
-        let waker = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(10));
-            handle.wake();
-        });
-        let far = clock.now().saturating_add(NanoDuration(30_000 * MS));
-        assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
-        assert!(waker.join().is_ok());
-        // A near deadline, the helper still in its slice: the conductor keeps it alone, by
-        // the helpers' rule (amendment 9, point 25).
+        woken_early(&mut waiter, clock);
+        // A near deadline, the helper still in its slice: the conductor keeps it alone
+        // (amendment 9, point 25).
         assert_eq!(waiter.helpers_idle(), 0, "no helper free");
         let near = clock.now().saturating_add(NanoDuration(20 * MS));
         let started = Instant::now();
@@ -299,6 +297,88 @@ fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
             started.elapsed()
         );
         assert_eq!(waiter.helper_wakes(), 1, "kept by the conductor itself");
+    });
+}
+
+/// Waits toward a far deadline, woken after ten milliseconds: how long the wait lasted.
+fn woken_early(waiter: &mut HelperSleepWaiter, clock: MonotonicClock) -> Duration {
+    woken_after(waiter, clock, Duration::from_millis(10))
+}
+
+/// Waits toward a deadline past the limit of the tests, woken once `after` passed: how long the
+/// wait lasted.
+fn woken_after(waiter: &mut HelperSleepWaiter, clock: MonotonicClock, after: Duration) -> Duration {
+    let handle = waiter.wake_handle();
+    let waker = std::thread::spawn(move || {
+        std::thread::sleep(after);
+        handle.wake();
+    });
+    let far = clock
+        .now()
+        .saturating_add(NanoDuration::from_duration(2 * TEST_WAIT_LIMIT));
+    let started = Instant::now();
+    assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
+    let waited = started.elapsed();
+    assert!(waker.join().is_ok());
+    waited
+}
+
+/// Fixed (test): the tries of the test below: a machine that pauses for a whole slice costs one.
+const TRIES: usize = 5;
+
+/// Without a free helper, a wake ends the wait of the conductor at once, never at the end of a
+/// slice: the lots that end wake it several times an image, and each early end leaves a helper in
+/// its slice. A conductor that slept in slices itself returned a whole slice after the wake at
+/// best, in every try.
+#[test]
+fn a_wake_without_a_free_helper_ends_the_wait_before_a_slice() {
+    within(|| {
+        let scheduler = one_worker();
+        let clock = scheduler.clock();
+        let slice = Duration::from_millis(250);
+        let mut waiter = sliced_helper(&scheduler, NanoDuration::from_duration(slice));
+        let mut lasted = Vec::with_capacity(TRIES);
+        for _ in 0..TRIES {
+            wait_for("the helper free", || waiter.helpers_idle() == 1);
+            // The helper takes this wait, whose early end leaves it in its slice.
+            woken_early(&mut waiter, clock);
+            let waited = woken_early(&mut waiter, clock);
+            if waited < slice {
+                return;
+            }
+            lasted.push(waited);
+        }
+        panic!("each wake waited for a slice of {slice:?}: {lasted:?}");
+    });
+}
+
+/// The waits of the test below: a helper takes by itself only a wait that begins while it ends
+/// the one before, which one wait in several does.
+const WAITS_IN_A_ROW: usize = 100;
+
+/// A helper that parks leaves a wait ended early at once, even one it was not handed and took by
+/// itself: it does not sleep on to the deadline of a wait that is over. Fault seen failing: only
+/// the helper handed the wait woken, the other parked to the far deadline.
+#[test]
+fn a_parked_helper_leaves_a_wait_it_took_by_itself() {
+    within(|| {
+        let scheduler = one_worker();
+        let clock = scheduler.clock();
+        let mut waiter = one_helper(
+            &scheduler,
+            HelperSleep::Park,
+            FrameSettings::default().helper_slice(),
+        );
+        for _ in 0..WAITS_IN_A_ROW {
+            // The helper ends this wait, and is not idle yet when the next one begins.
+            wait_to(
+                &mut waiter,
+                clock,
+                clock.now().saturating_add(NanoDuration(MS / 10)),
+            );
+            woken_after(&mut waiter, clock, Duration::from_millis(1));
+            wait_for("the helper free", || waiter.helpers_idle() == 1);
+        }
     });
 }
 

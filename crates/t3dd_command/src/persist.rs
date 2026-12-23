@@ -3277,7 +3277,7 @@ mod native {
     /// The start of a path of Windows in the form the system gives a final path, so that two
     /// paths of one volume begin the same: `C:` is `\\?\C:`, `\\server\share` is
     /// `\\?\UNC\server\share`; any other as it is.
-    fn root_as_resolved(prefix: PrefixComponent<'_>) -> PathBuf {
+    pub fn root_as_resolved(prefix: PrefixComponent<'_>) -> PathBuf {
         match prefix.kind() {
             Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
                 PathBuf::from(format!(r"\\?\{}:", char::from(letter)))
@@ -3911,7 +3911,7 @@ mod native {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use native::{NativeFiles, landing_out_of};
+pub use native::{NativeFiles, landing_out_of, root_as_resolved};
 
 #[cfg(test)]
 mod tests {

@@ -492,7 +492,7 @@ refusé (valeur déplacée). `std::thread::sleep_until` est instable sur 1.99.1 
 
 - (A9.24) une piste principale retenue garde son échéance de nouvel essai ; en `lockstep`, une piste principale retenue dont la boîte est vide compte comme ayant fini ses pas pour l'image du maître : la boîte pleine de l'étage maître ne bloque jamais tout ; un lot sans pas ne marque ni `lockstep_done` ni l'image d'un pas variable
 
-- (A9.25) quand aucune aide n'est libre, le conducteur attend par la même règle que les aides (tranches sous Windows et Xbox) ; une aide dont l'attente finit tôt est réveillée ; une aide prend une attente par comparaison-échange sur la génération (aucun jeton laissé)
+- (A9.25) quand aucune aide n'est libre, le conducteur attend par un `park_timeout` jusqu'à l'échéance, jamais par une tranche : un réveil n'interrompt pas une tranche, et le conducteur resterait sourd jusqu'à 50 ms à la fin d'un lot. Sous Windows et Xbox, l'aide qui finit la tranche d'une attente finie prend l'attente en cours et la termine à l'heure ; si aucune tranche ne finit avant l'échéance, la précision est celle du `park_timeout` ; une aide dont l'attente finit tôt est réveillée ; une aide prend une attente par comparaison-échange sur la génération (aucun jeton laissé)
 
 - (A9.26) le drapeau d'arrêt est remis à faux à la fin de `run`, ce qui garde un arrêt demandé avant `run` ; `ExternalClockFeed::start` reçoit l'instant du conducteur (son horloge, ou celle de l'hôte qui le mène), recalé au premier `run_one_image` ; un lot de service ou une image refusés se retentent comme un lot de pas, par un seul mécanisme, au plus tard au plus court du pas et de la période ; `SimStart` est noté après le départ des images du cycle
 
