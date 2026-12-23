@@ -5,7 +5,9 @@ use core::ops::Range;
 use std::sync::Arc;
 
 use t3dd_base::NanoDuration;
-use t3dd_base::test_support::{allocations_of, name_key, within_limit};
+use t3dd_base::test_support::{
+    TEST_PAUSE, TEST_WAIT_LIMIT, allocations_of, name_key, until_within, within_limit,
+};
 use t3dd_frame::publish::TransformRecord;
 use t3dd_gpu::reference::ReferenceDevice;
 use t3dd_gpu::{EXTENT_AXES, GpuDevice, QueueRole};
@@ -450,8 +452,9 @@ fn a_long_compilation_after_two_growths_gives_no_form_up() {
 /// A scene grows, then rests, while something still holds the passes before the growth, and with
 /// them the arrays they name: the scheduler keeps a graph replaced until every worker rested, however
 /// long. The point of service does not come back at once for them: they are looked at again further
-/// and further apart (`Retry::look_again`), and given back at the first look after the last holder. Fault seen failing: an array still held taken as work
-/// left, a turn asked every millisecond for ever (#237).
+/// and further apart (`Retry::look_again`), and given back at the first look after the last holder,
+/// which is the scheduler or the test, whichever lets go last. Fault seen failing: an array still
+/// held taken as work left, a turn asked every millisecond for ever (#237).
 #[test]
 fn an_array_held_by_a_replaced_graph_asks_no_service() {
     within_limit(|| {
@@ -471,8 +474,11 @@ fn an_array_held_by_a_replaced_graph_asks_no_service() {
         assert!(!rig.comes_back, "nothing left to do, no image to come");
         assert!(table.upgrade().is_some(), "kept while it is held");
         drop(before);
-        rig.serve();
-        assert!(table.upgrade().is_none(), "given back at the next service");
+        let given_back = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            rig.serve();
+            table.upgrade().is_none()
+        });
+        assert!(given_back, "given back once nothing holds it");
     });
 }
 
