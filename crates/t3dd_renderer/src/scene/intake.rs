@@ -153,7 +153,7 @@ pub(crate) fn ran(end: ImageEnd) -> bool {
 
 /// The number of the image that ended so, among those of its output, if the card ran it; else zero,
 /// which numbers none.
-fn left(end: ImageEnd) -> u64 {
+pub(crate) fn left(end: ImageEnd) -> u64 {
     if ran(end) { end.begun } else { 0 }
 }
 
@@ -668,8 +668,10 @@ impl IntakeOutput {
         let link = &*shared.link;
         let write = |cameras: Option<&WatchedCameras>| {
             // Changed at this instant by the point of service: the values of the image before stay.
-            self.views
-                .with(|views| views.write(cameras, late, self.extent.read()));
+            self.views.with(|views| {
+                views.write(cameras, late, self.extent.read());
+                views.write_helpers(self.outcome.last());
+            });
         };
         // Begun whether it reaches the scene or not: its passes read it.
         let image = link.next_image();

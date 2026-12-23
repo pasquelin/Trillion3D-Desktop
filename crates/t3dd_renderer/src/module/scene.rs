@@ -36,6 +36,8 @@ pub(super) struct Accounts {
     pub(super) card: MemoryAccount,
     /// `render.scene.geometry`.
     pub(super) geometry: MemoryAccount,
+    /// `render.helpers.card`.
+    pub(super) helpers: MemoryAccount,
 }
 
 /// What the arrays of the card are named.

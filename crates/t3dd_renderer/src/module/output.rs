@@ -16,6 +16,8 @@ use t3dd_present::{OutputShared, PAINTED_CONTRIBUTION, painted_alone};
 use t3dd_render_graph::{ContributionSink, OutputExtent, OutputOutcome, RenderOutputId};
 use t3dd_screen_pass::ScreenPass;
 
+use crate::helpers::card::{CardMaking, CardServed, CardSlot, HelperCard, give_back_unused};
+use crate::helpers::feed::HelperFeed;
 use crate::module::scene::WorldScene;
 use crate::pipelines::Pipelines;
 use crate::scene::card::Generation;
@@ -43,6 +45,7 @@ struct HeldView {
     kind: ViewKind,
     values: Arc<ViewValues>,
     extent: OutputExtent,
+    helpers: CardSlot,
 }
 
 /// The passes of a world given to a graph until its last image is done.
@@ -50,6 +53,8 @@ pub(super) struct LeavingWorld {
     world: TrackId,
     images: Arc<ImagesMade>,
     readers: Vec<Arc<CountsReader>>,
+    /// The records of the aids of its views.
+    helpers: Vec<Arc<HelperCard>>,
 }
 
 impl LeavingWorld {
@@ -63,6 +68,9 @@ impl LeavingWorld {
         for reader in self.readers.drain(..) {
             reader.give_back(device);
         }
+        for card in self.helpers.drain(..) {
+            let _ = card.give_back(device);
+        }
     }
 
     /// Reads what the images still under way counted, then gives the rings back. Whether something
@@ -73,7 +81,7 @@ impl LeavingWorld {
         read: &mut dyn FnMut(&CountsRead<'_>),
     ) -> bool {
         read_counts(&mut self.readers, None, &self.images, device, read);
-        !self.readers.is_empty()
+        give_back_unused(&mut self.helpers, device) || !self.readers.is_empty()
     }
 }
 
@@ -116,6 +124,8 @@ struct OutputWorld {
     /// The reader of the contribution to come, and those before it.
     reader: Option<Arc<CountsReader>>,
     readers: Vec<Arc<CountsReader>>,
+    /// The records of the aids of its views, and those a pass may still read.
+    helpers: Vec<Arc<HelperCard>>,
 }
 
 impl OutputWorld {
@@ -132,19 +142,29 @@ impl OutputWorld {
 
     /// Takes out the images and the readers of the passes given: they end on their own.
     fn leave(&mut self) -> LeavingWorld {
+        for held in &mut self.views {
+            held.helpers = CardSlot::default();
+        }
         LeavingWorld {
             world: self.world,
             images: core::mem::take(&mut self.images),
             readers: core::mem::take(&mut self.readers),
+            helpers: core::mem::take(&mut self.helpers),
         }
     }
 }
 
-/// The arrays a contribution names, compared by what they are: two scenes number theirs alike. Held
-/// weakly: the arrays leave with the contribution.
-struct SameArrays(Weak<Generation>);
+/// What a contribution names, compared by what it is: two scenes number their arrays alike. Held
+/// weakly: it leaves with the contribution.
+struct Same<T>(Weak<T>);
 
-impl PartialEq for SameArrays {
+impl<T> Same<T> {
+    fn of(held: &Arc<T>) -> Self {
+        Self(Arc::downgrade(held))
+    }
+}
+
+impl<T> PartialEq for Same<T> {
     fn eq(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.0, &other.0)
     }
@@ -153,8 +173,8 @@ impl PartialEq for SameArrays {
 /// What the contribution given was made of: another one is given when this changes.
 #[derive(PartialEq)]
 struct Given {
-    worlds: Vec<(SameArrays, SceneShape, CullShape)>,
-    views: Vec<(ViewOutputId, ViewKind)>,
+    worlds: Vec<(Same<Generation>, SceneShape, CullShape)>,
+    views: Vec<(ViewOutputId, ViewKind, Option<Same<HelperCard>>)>,
     hooks: u64,
     pipelines: Pipelines,
     format: Option<TextureFormat>,
@@ -288,6 +308,7 @@ impl DrawnOutput {
                     refused: None,
                     reader: None,
                     readers: Vec::new(),
+                    helpers: Vec::new(),
                 },
             };
             let mut held = core::mem::take(&mut world.views);
@@ -305,6 +326,7 @@ impl DrawnOutput {
                         kind: desc.kind,
                         values: Arc::default(),
                         extent: OutputExtent::new(self.place.extent.read(), Arc::default()),
+                        helpers: CardSlot::default(),
                     },
                 });
             }
@@ -363,6 +385,7 @@ impl DrawnOutput {
                     let parts = HeadParts {
                         values: Arc::clone(&held.values),
                         extent: held.extent.clone(),
+                        helpers: held.helpers.card().map(Arc::clone),
                     };
                     head_of(held.view, parts)
                 })
@@ -485,15 +508,13 @@ impl DrawnOutput {
         let given = Given {
             worlds: shapes
                 .iter()
-                .map(|(generation, scene, cull)| {
-                    (SameArrays(Arc::downgrade(generation)), *scene, *cull)
-                })
+                .map(|(generation, scene, cull)| (Same::of(generation), *scene, *cull))
                 .collect(),
             views: self
                 .worlds
                 .iter()
                 .flat_map(|world| &world.views)
-                .map(|held| (held.view, held.kind))
+                .map(|held| (held.view, held.kind, held.helpers.card().map(Same::of)))
                 .collect(),
             hooks: making.hooks.version(),
             pipelines,
@@ -556,6 +577,27 @@ impl DrawnOutput {
         made
     }
 
+    /// Makes the records of the aids its views have, by `feed_of`, and lets go those of the others.
+    pub(super) fn serve_helpers(
+        &mut self,
+        feed_of: &dyn Fn(ViewOutputId) -> Option<Arc<HelperFeed>>,
+        making: &CardMaking<'_>,
+    ) -> CardServed {
+        let mut served = CardServed::default();
+        for world in &mut self.worlds {
+            for held in &mut world.views {
+                let feed = feed_of(held.view);
+                served.add(
+                    held.helpers
+                        .serve(feed.as_ref(), &mut world.helpers, making),
+                );
+            }
+            // Nobody waits for one given back late: the next points of service do.
+            let _ = give_back_unused(&mut world.helpers, making.device);
+        }
+        served
+    }
+
     /// Reads what its images counted. Whether a reading is under way.
     pub(super) fn read_counts(
         &mut self,
@@ -586,6 +628,7 @@ impl DrawnOutput {
 pub(super) struct HeadParts {
     pub(super) values: Arc<ViewValues>,
     pub(super) extent: OutputExtent,
+    pub(super) helpers: Option<Arc<HelperCard>>,
 }
 
 /// The worlds of an output as its contribution takes them, a reader of the counts made for those
@@ -615,6 +658,7 @@ fn shown_worlds(
                 values: Arc::clone(&held.values),
                 extent: held.extent.clone(),
                 shown: Arc::clone(making.board.shown(held.view)?),
+                helpers: held.helpers.card().map(Arc::clone),
             })
         });
         let link = scenes

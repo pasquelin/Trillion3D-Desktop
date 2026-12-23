@@ -6,11 +6,12 @@ use t3dd_base::{ErrorCode, HasErrorCode as _};
 use t3dd_gpu::{GpuDevice, OwnerHead, OwnerKey, PipelineId, PipelineState};
 use t3dd_shader::{AxisValues, Need, PipelineQuality, RecipeDecl, ShaderError, ShaderSystem};
 
+use crate::helpers::passes::HelperPipelines;
 use crate::scene::passes::ScenePipelines;
 use crate::shaders::generated::{
     RENDER_APPLY_MOVES, RENDER_APPLY_STEPS, RENDER_CULL_INSTANCES, RENDER_CULL_MESHLETS,
-    RENDER_RASTER_INSTANCES, RENDER_SHADE_PLAIN, RENDER_VIEW_SETUP, RENDER_WRITE_DRAW,
-    RENDER_WRITE_MESHLET_DISPATCH,
+    RENDER_GRID, RENDER_HELPERS, RENDER_RASTER_INSTANCES, RENDER_SHADE_PLAIN, RENDER_VIEW_SETUP,
+    RENDER_WRITE_DRAW, RENDER_WRITE_MESHLET_DISPATCH,
 };
 use crate::view::passes::ViewPipelines;
 
@@ -18,7 +19,7 @@ use crate::view::passes::ViewPipelines;
 pub(crate) const OWNER: OwnerKey = OwnerKey::new(OwnerHead::Render, 0);
 
 /// Fixed (structure): every recipe of the render.
-pub(crate) const RECIPES: [&RecipeDecl; 9] = [
+pub(crate) const RECIPES: [&RecipeDecl; 11] = [
     &RENDER_APPLY_MOVES,
     &RENDER_APPLY_STEPS,
     &RENDER_VIEW_SETUP,
@@ -28,6 +29,8 @@ pub(crate) const RECIPES: [&RecipeDecl; 9] = [
     &RENDER_WRITE_DRAW,
     &RENDER_RASTER_INSTANCES,
     &RENDER_SHADE_PLAIN,
+    &RENDER_HELPERS,
+    &RENDER_GRID,
 ];
 
 /// Where the pipelines come from: the module `shader` and its device, or what a test gives.
@@ -134,6 +137,8 @@ pub struct Pipelines {
     pub scene: ScenePipelines,
     /// Those of the views.
     pub views: ViewPipelines,
+    /// Those of the aids.
+    pub helpers: HelperPipelines,
 }
 
 /// The pipelines of the render on one device, in the order of `RECIPES`.
@@ -180,6 +185,8 @@ impl PipelineTable {
             write_draw,
             raster_instances,
             shade_plain,
+            items,
+            grid,
         ] = made;
         Some(Pipelines {
             scene: ScenePipelines {
@@ -194,6 +201,10 @@ impl PipelineTable {
                 write_draw: write_draw?,
                 raster_instances: raster_instances?,
                 shade_plain: shade_plain?,
+            },
+            helpers: HelperPipelines {
+                items: items?,
+                grid: grid?,
             },
         })
     }

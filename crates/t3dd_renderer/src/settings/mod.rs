@@ -7,6 +7,8 @@ use t3dd_geometry::{BuildParams, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Me
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingList, SettingSetDecl, Settings};
 
+use crate::helpers::given::HelperRules;
+
 /// The settings `render.scene.*`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "render.scene_settings", version = 1, default)]
@@ -204,6 +206,37 @@ pub struct RenderPlainLightSettings {
     pub exposure_ev: f32,
 }
 
+/// The settings `render.helpers.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render.helper_settings", version = 1, default)]
+#[settings(domain = "render.helpers", group = none)]
+pub struct RenderHelperSettings {
+    /// The thickness of a line of an aid that does not say its own.
+    #[reflect(range(0.5..=16.0), unit = "px")]
+    #[setting(default = 1.5, machine = none,
+              origin = "reasoning: a little more than a pixel, seen without hiding what is behind; to measure, how well it reads at a scale of 100 and of 200 %",
+              scope = user, sources = "user, session", writer = player)]
+    pub line_width_px: f32,
+
+    /// The room a view has for its aids, in records of 32 bytes: one per aid and one per batch, four
+    /// for a grid. Batches past it are refused.
+    #[reflect(range(64..=16_384), unit = "count(records)")]
+    #[setting(default = 4_096, machine = none,
+              origin = "reasoning: 128 kibibytes on the card for a view that has aids, far past what an editor shows; to measure",
+              sources = "project, platform, user, session", writer = author)]
+    pub capacity: u32,
+}
+
+impl RenderHelperSettings {
+    /// What the aids of every view follow.
+    pub(crate) fn rules(&self) -> HelperRules {
+        HelperRules {
+            capacity: self.capacity,
+            line_width_px: self.line_width_px,
+        }
+    }
+}
+
 /// The sets of settings of the module.
 pub static SETTING_SETS: &[&SettingSetDecl] = &[
     RenderSceneSettings::DECL,
@@ -214,6 +247,7 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     RenderViewSettings::DECL,
     RenderViewsSettings::DECL,
     RenderPlainLightSettings::DECL,
+    RenderHelperSettings::DECL,
 ];
 
 /// What a mesh is built with, under these settings.

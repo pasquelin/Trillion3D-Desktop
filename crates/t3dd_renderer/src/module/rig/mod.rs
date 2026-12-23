@@ -49,6 +49,8 @@ use super::output::{
 };
 use super::scene::{Accounts, SceneMaking, WorldScene, array_names};
 use crate::component::RenderedMesh;
+use crate::helpers::card::{CardMaking, HelperCard};
+use crate::helpers::passes::HelperPipelines;
 use crate::pipelines::Pipelines;
 use crate::scene::delta::DeltaKind;
 use crate::scene::intake::{
@@ -56,6 +58,7 @@ use crate::scene::intake::{
 };
 use crate::scene::model::SceneCounts;
 use crate::scene::passes::ScenePipelines;
+use crate::scene::retry::RetryWaits;
 use crate::scene::table::Place;
 use crate::settings::{
     RenderMeshSettings, RenderMeshletSettings, RenderPlainLightSettings, RenderSceneSettings,
@@ -346,6 +349,13 @@ pub(super) fn unrun(device: &GpuDevice) -> Pipelines {
         named("render.tests.unrun"),
         counted,
     );
+    let overlays = unrun_pipeline(
+        device,
+        TextureFormat::Rgba16Float,
+        push,
+        named("render.tests.unrun_overlay"),
+        counted,
+    );
     Pipelines {
         scene: ScenePipelines {
             apply_moves: pipeline,
@@ -359,6 +369,10 @@ pub(super) fn unrun(device: &GpuDevice) -> Pipelines {
             write_draw: pipeline,
             raster_instances: draws,
             shade_plain: pipeline,
+        },
+        helpers: HelperPipelines {
+            items: overlays,
+            grid: overlays,
         },
     }
 }
@@ -385,6 +399,7 @@ impl Rig {
             sources: account(super::accounts::SOURCES),
             card: account(super::accounts::CARD),
             geometry: account(super::accounts::GEOMETRY),
+            helpers: account(super::accounts::HELPERS),
         };
         let owner = Owner::on(&scheduler);
         let mut graphs = RenderGraphs::new(
@@ -574,6 +589,9 @@ impl Rig {
             .map(|output| (output.drawn.place.graph, output.drawn.place.extent.clone()))
             .collect();
         self.board.with(|table| table.set_outputs(sizes));
+        let _ = self
+            .board
+            .with(|table| table.serve_helpers(Nanos(self.now_ns)));
         let open: Vec<(ViewOutputId, ViewDesc)> = self
             .board
             .with(|table| table.iter().map(|(view, desc)| (view, *desc)).collect());
@@ -581,6 +599,7 @@ impl Rig {
             output.drawn.set_views(&open, &mut self.leaving);
         }
         self.follow_worlds();
+        self.serve_helpers();
         self.read_counts();
         self.write_heads(&open);
         self.serve_scenes();
@@ -605,6 +624,23 @@ impl Rig {
             self.scenes.push(WorldScene::new(TrackId::MAIN, &making));
             // A consumer inscribed receives a complete publication first.
             self.republish = true;
+        }
+    }
+
+    fn serve_helpers(&mut self) {
+        let tag = HelperCard::tag(self.accounts.helpers)
+            .unwrap_or_else(|error| panic!("the name of the aids: {error:?}"));
+        let making = CardMaking {
+            device: &self.device,
+            tag: &tag,
+            capacity: self.board.with(|table| table.helper_capacity()),
+            now: Nanos(self.now_ns),
+            waits: &RetryWaits::new(1, 1),
+        };
+        let board = &self.board;
+        let feed_of = |view| board.with(|table| table.helper_feed(view).cloned());
+        for output in &mut self.outputs {
+            let _ = output.drawn.serve_helpers(&feed_of, &making);
         }
     }
 
@@ -650,6 +686,7 @@ impl Rig {
                         size: desc.extent,
                         values: parts.values,
                         extent: parts.extent,
+                        helpers: parts.helpers,
                     })
                 },
                 &self.light,
