@@ -12,6 +12,8 @@ use t3dd_render_graph::{ContributionId, OutputExtent, OutputOutcome, PassSet, Pa
 use t3dd_screen_pass::{ScreenPassPlan, ScreenSource, SourceExtent};
 
 use crate::error::RenderError;
+use crate::helpers::card::HelperCard;
+use crate::helpers::passes::declare_helpers;
 use crate::pipelines::Pipelines;
 use crate::scene::card::Generation;
 use crate::scene::intake::ImagesMade;
@@ -43,6 +45,8 @@ pub(crate) struct ShownPart {
     pub(crate) values: Arc<ViewValues>,
     pub(crate) extent: OutputExtent,
     pub(crate) shown: Arc<ShownView>,
+    /// Its aids; none while there is none to draw.
+    pub(crate) helpers: Option<Arc<HelperCard>>,
 }
 
 /// One world an output shows, and its views.
@@ -265,6 +269,12 @@ impl Contribution<'_> {
                 ViewSection::Lighting if hooks(section).next().is_none() => {
                     let views = &self.pipelines.views;
                     declare_lighting(set, shape, resources, views, &part.values);
+                }
+                ViewSection::Helpers => {
+                    if let (Some(card), Some(pipelines)) = (&part.helpers, &self.pipelines.helpers)
+                    {
+                        declare_helpers(set, shape, resources, pipelines, card);
+                    }
                 }
                 // The scene is declared once: its hooks too, with its first view.
                 ViewSection::Scene if shape.part != 0 => continue,

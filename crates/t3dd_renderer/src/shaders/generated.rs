@@ -5,8 +5,8 @@ use bytemuck::{Pod, Zeroable};
 
 // The hash of the manifest and of the sources of the structures, then that of this text,
 // its line left out.
-// SOURCE_HASH: 04caa250e0abf80d95804cd26d91d6e571ea53fc13560b10bb6b896a1c403bad
-// GENERATED_HASH: 63cba6b9e60ee476da3b0c2029cb36e7e3be3fea8c79b62177180bd750d1c8ae
+// SOURCE_HASH: 255cd9466f49120dd9b4d2bb81a8297e60cffa41ff77c21600dfa5941478ea92
+// GENERATED_HASH: a48e24b83680bd616dc39264bccd11e2353691df38001af40a1f3b30653261d7
 
 /// Fixed (format): a length the shaders give a field.
 const LENGTH_2: usize = 2;
@@ -723,6 +723,181 @@ impl ShadePush {
 /// Fixed (format): the bytes of `ShadePush` in the shaders.
 const _: () = assert!(size_of::<ShadePush>() == 64);
 
+/// `HelperPush` of `shaders/helpers.slang`: 48 bytes, in scalar alignment.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct HelperPush {
+    /// At the byte 0, the index of a resource.
+    pub items: u32,
+    /// At the byte 4, the index of a resource.
+    pub views: u32,
+    /// At the byte 8, the index of a resource.
+    pub depth: u32,
+    /// At the byte 12.
+    pub view: u32,
+    /// At the byte 16.
+    pub first: u32,
+    /// At the byte 20.
+    pub kind: u32,
+    /// At the byte 24.
+    pub on_top: u32,
+    /// At the byte 28.
+    pub reserved: u32,
+    /// At the byte 32.
+    pub extent: [u32; LENGTH_2],
+    /// At the byte 40.
+    pub capacity: [u32; LENGTH_2],
+}
+
+impl HelperPush {
+    /// Fixed (format): the hash of its fields, their types and their offsets, which a package
+    /// of shaders holds too.
+    pub const LAYOUT_HASH: [u8; 32] = [
+        0x63, 0xc1, 0xf2, 0x4d, 0x15, 0x73, 0x96, 0x31, 0xf4, 0xdd, 0x9c, 0xd7, 0x76, 0x9c, 0x04,
+        0x9e, 0x86, 0xc7, 0x45, 0xfd, 0x3a, 0xe9, 0xc5, 0x2d, 0x5c, 0x1d, 0x54, 0x5a, 0x5a, 0x39,
+        0x3e, 0xdf,
+    ];
+
+    /// Writes the index of the resource `items`.
+    pub fn set_items(&mut self, index: t3dd_gpu::BindIndex) {
+        self.items = index.0;
+    }
+
+    /// Writes the index of the resource `views`.
+    pub fn set_views(&mut self, index: t3dd_gpu::BindIndex) {
+        self.views = index.0;
+    }
+
+    /// Writes the index of the resource `depth`.
+    pub fn set_depth(&mut self, index: t3dd_gpu::BindIndex) {
+        self.depth = index.0;
+    }
+}
+
+/// Fixed (format): the bytes of `HelperPush` in the shaders.
+const _: () = assert!(size_of::<HelperPush>() == 48);
+
+/// `HelperOrigin` of `shaders/helpers.slang`: 32 bytes, in scalar alignment.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct HelperOrigin {
+    /// At the byte 0.
+    pub high: [f32; LENGTH_3],
+    /// At the byte 12.
+    pub low: [f32; LENGTH_3],
+    /// At the byte 24.
+    pub reserved0: u32,
+    /// At the byte 28.
+    pub reserved1: u32,
+}
+
+impl HelperOrigin {
+    /// Fixed (format): the hash of its fields, their types and their offsets, which a package
+    /// of shaders holds too.
+    pub const LAYOUT_HASH: [u8; 32] = [
+        0xf4, 0x48, 0x8a, 0xbd, 0xd4, 0x83, 0x0d, 0x76, 0x20, 0x8e, 0x0d, 0xcb, 0x56, 0x9e, 0xe8,
+        0xae, 0x1c, 0x25, 0xb6, 0x90, 0xdf, 0xae, 0x2c, 0x5b, 0x4f, 0x98, 0x21, 0x48, 0x72, 0xa7,
+        0x55, 0xad,
+    ];
+}
+
+/// Fixed (format): the bytes of `HelperOrigin` in the shaders.
+const _: () = assert!(size_of::<HelperOrigin>() == 32);
+
+/// `HelperRecord` of `shaders/helpers.slang`: 32 bytes, in scalar alignment.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct HelperRecord {
+    /// At the byte 0.
+    pub from: [f32; LENGTH_3],
+    /// At the byte 12.
+    pub to: [f32; LENGTH_3],
+    /// At the byte 24.
+    pub color: u32,
+    /// At the byte 28.
+    pub widths: u32,
+}
+
+impl HelperRecord {
+    /// Fixed (format): the hash of its fields, their types and their offsets, which a package
+    /// of shaders holds too.
+    pub const LAYOUT_HASH: [u8; 32] = [
+        0x62, 0x0a, 0x9b, 0x8e, 0xc8, 0xb2, 0xdf, 0xe9, 0x73, 0xba, 0x12, 0xe2, 0x7f, 0x65, 0x5e,
+        0xf4, 0xd4, 0xa7, 0x3b, 0x0f, 0xa6, 0x92, 0x8a, 0x7a, 0x3e, 0xa3, 0xf1, 0xfd, 0x60, 0xdf,
+        0x82, 0xc0,
+    ];
+}
+
+/// Fixed (format): the bytes of `HelperRecord` in the shaders.
+const _: () = assert!(size_of::<HelperRecord>() == 32);
+
+/// `GridRecord` of `shaders/grid.slang`: 96 bytes, in scalar alignment.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct GridRecord {
+    /// At the byte 0.
+    pub step: f32,
+    /// At the byte 4.
+    pub sizes: u32,
+    /// At the byte 8.
+    pub major: f32,
+    /// At the byte 12.
+    pub ink_share: f32,
+    /// At the byte 16.
+    pub axis_share: f32,
+    /// At the byte 20.
+    pub line_px: f32,
+    /// At the byte 24.
+    pub axis_px: f32,
+    /// At the byte 28.
+    pub softness: f32,
+    /// At the byte 32.
+    pub fade_whole: f32,
+    /// At the byte 36.
+    pub fade_gone: f32,
+    /// At the byte 40.
+    pub faintest: f32,
+    /// At the byte 44.
+    pub haze_start: f32,
+    /// At the byte 48.
+    pub haze_end: f32,
+    /// At the byte 52.
+    pub haze_least: f32,
+    /// At the byte 56.
+    pub ink_line: u32,
+    /// At the byte 60.
+    pub ink_major: u32,
+    /// At the byte 64.
+    pub ink_axis_x: u32,
+    /// At the byte 68.
+    pub ink_axis_z: u32,
+    /// At the byte 72.
+    pub tinted: u32,
+    /// At the byte 76.
+    pub reserved0: u32,
+    /// At the byte 80.
+    pub reserved1: u32,
+    /// At the byte 84.
+    pub reserved2: u32,
+    /// At the byte 88.
+    pub reserved3: u32,
+    /// At the byte 92.
+    pub reserved4: u32,
+}
+
+impl GridRecord {
+    /// Fixed (format): the hash of its fields, their types and their offsets, which a package
+    /// of shaders holds too.
+    pub const LAYOUT_HASH: [u8; 32] = [
+        0x28, 0xd7, 0x01, 0x0a, 0x94, 0xcf, 0x1a, 0x75, 0xd6, 0x5a, 0x37, 0xde, 0x80, 0xe9, 0x46,
+        0xd6, 0x9d, 0xaf, 0x59, 0xfd, 0x8c, 0xd4, 0x51, 0x07, 0x2e, 0xb8, 0x8b, 0x06, 0xdd, 0xa7,
+        0xad, 0xb2,
+    ];
+}
+
+/// Fixed (format): the bytes of `GridRecord` in the shaders.
+const _: () = assert!(size_of::<GridRecord>() == 96);
+
 /// Fixed (format): the recipe `render.apply_moves`, as its manifest declares it.
 #[rustfmt::skip]
 pub const RENDER_APPLY_MOVES: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
@@ -1090,5 +1265,89 @@ pub const RENDER_SHADE_PLAIN: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl 
     },
     structures: &[
         ("ShadePush", t3dd_collections::ContentHash(ShadePush::LAYOUT_HASH)),
+    ],
+};
+
+/// Fixed (format): the recipe `render.helpers`, as its manifest declares it.
+#[rustfmt::skip]
+pub const RENDER_HELPERS: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
+    name: "render.helpers",
+    entries: &[
+        (t3dd_shader_package::format::Stage::Vertex, "helper_vertex"),
+        (t3dd_shader_package::format::Stage::Fragment, "helper_fragment"),
+    ],
+    axes: &[],
+    fixed: t3dd_gpu::FixedState {
+        raster: t3dd_gpu::RasterState {
+            cull: t3dd_gpu::CullMode::None,
+            front: t3dd_gpu::FrontFace::CounterClockwise,
+            fill: t3dd_gpu::FillMode::Solid,
+            bias: t3dd_gpu::DepthBias { constant: 0, slope: 0.0, clamp: 0.0 },
+            depth_clamp: false,
+        },
+        depth: None,
+        stencil: None,
+        blend: [
+            t3dd_gpu::TargetBlend { blend: Some(t3dd_gpu::BlendState { color: t3dd_gpu::BlendTerm { source: t3dd_gpu::BlendFactor::One, destination: t3dd_gpu::BlendFactor::OneMinusSourceAlpha, op: t3dd_gpu::BlendOp::Add }, alpha: t3dd_gpu::BlendTerm { source: t3dd_gpu::BlendFactor::One, destination: t3dd_gpu::BlendFactor::OneMinusSourceAlpha, op: t3dd_gpu::BlendOp::Add } }), write_mask: 15 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+        ],
+        topology: t3dd_gpu::PrimitiveKind::Triangles,
+        samples: 1,
+        alpha_to_coverage: false,
+    },
+    targets: t3dd_gpu::TargetShape::Fixed {
+        colors: [Some(t3dd_gpu::TextureFormat::Rgba16Float), None, None, None, None, None, None, None],
+        depth: None,
+    },
+    structures: &[
+        ("HelperPush", t3dd_collections::ContentHash(HelperPush::LAYOUT_HASH)),
+    ],
+};
+
+/// Fixed (format): the recipe `render.grid`, as its manifest declares it.
+#[rustfmt::skip]
+pub const RENDER_GRID: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
+    name: "render.grid",
+    entries: &[
+        (t3dd_shader_package::format::Stage::Vertex, "grid_vertex"),
+        (t3dd_shader_package::format::Stage::Fragment, "grid_fragment"),
+    ],
+    axes: &[],
+    fixed: t3dd_gpu::FixedState {
+        raster: t3dd_gpu::RasterState {
+            cull: t3dd_gpu::CullMode::None,
+            front: t3dd_gpu::FrontFace::CounterClockwise,
+            fill: t3dd_gpu::FillMode::Solid,
+            bias: t3dd_gpu::DepthBias { constant: 0, slope: 0.0, clamp: 0.0 },
+            depth_clamp: false,
+        },
+        depth: None,
+        stencil: None,
+        blend: [
+            t3dd_gpu::TargetBlend { blend: Some(t3dd_gpu::BlendState { color: t3dd_gpu::BlendTerm { source: t3dd_gpu::BlendFactor::One, destination: t3dd_gpu::BlendFactor::OneMinusSourceAlpha, op: t3dd_gpu::BlendOp::Add }, alpha: t3dd_gpu::BlendTerm { source: t3dd_gpu::BlendFactor::One, destination: t3dd_gpu::BlendFactor::OneMinusSourceAlpha, op: t3dd_gpu::BlendOp::Add } }), write_mask: 15 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+        ],
+        topology: t3dd_gpu::PrimitiveKind::Triangles,
+        samples: 1,
+        alpha_to_coverage: false,
+    },
+    targets: t3dd_gpu::TargetShape::Fixed {
+        colors: [Some(t3dd_gpu::TextureFormat::Rgba16Float), None, None, None, None, None, None, None],
+        depth: None,
+    },
+    structures: &[
+        ("HelperPush", t3dd_collections::ContentHash(HelperPush::LAYOUT_HASH)),
     ],
 };

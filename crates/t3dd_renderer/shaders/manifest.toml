@@ -71,6 +71,24 @@ source = "shade_plain.slang"
 push = true
 indices = ["light", "scene", "views", "instances", "list", "visibility", "depth", "color"]
 
+[[structure]]
+name = "HelperPush"
+source = "helpers.slang"
+push = true
+indices = ["items", "views", "depth"]
+
+[[structure]]
+name = "HelperOrigin"
+source = "helpers.slang"
+
+[[structure]]
+name = "HelperRecord"
+source = "helpers.slang"
+
+[[structure]]
+name = "GridRecord"
+source = "grid.slang"
+
 # The placements of the steps, written over the last state of the instances.
 [[recipe]]
 name = "render.apply_moves"
@@ -143,3 +161,31 @@ sort = "compute"
 group = [8, 8, 1]
 push = "ShadePush"
 entries = [{ stage = "compute", source = "shade_plain.slang", name = "shade_plain" }]
+
+# The aids of a view, over its colour: their inks are multiplied by their opacity. Precise: the origin
+# of a batch is subtracted from the camera in two parts.
+[[recipe]]
+name = "render.helpers"
+sort = "render"
+push = "HelperPush"
+entries = [
+    { stage = "vertex", source = "helpers.slang", name = "helper_vertex", math = "precise" },
+    { stage = "fragment", source = "helpers.slang", name = "helper_fragment" },
+]
+targets = { colors = ["rgba16_float"] }
+fixed = { blend = [
+    { color = { source = "one", destination = "one_minus_source_alpha" }, alpha = { source = "one", destination = "one_minus_source_alpha" } },
+] }
+
+[[recipe]]
+name = "render.grid"
+sort = "render"
+push = "HelperPush"
+entries = [
+    { stage = "vertex", source = "grid.slang", name = "grid_vertex", math = "precise" },
+    { stage = "fragment", source = "grid.slang", name = "grid_fragment" },
+]
+targets = { colors = ["rgba16_float"] }
+fixed = { blend = [
+    { color = { source = "one", destination = "one_minus_source_alpha" }, alpha = { source = "one", destination = "one_minus_source_alpha" } },
+] }

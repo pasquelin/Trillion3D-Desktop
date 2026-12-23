@@ -310,8 +310,12 @@ ces cas : le rendu n'a pas encore d'image avec tous les objets, le rendu ne peut
 `render` est éteint, la machine n'a pas de carte, la scène dépasse `editor.chart.view_boxes_at_most` objets,
 ou la personne éteint `editor.view.drawn_by_engine`. Quand un paquet de shaders manque ou qu'une étape est
 refusée, le journal de l'éditeur le dit une fois : le paquet ou l'étape, la cause, et quoi faire.
-`editor_display` lit le fait `render.working_color_space` : il suit ainsi l'arrêt et le départ du rendu. Elle seule dessine la grille, le contour et les poignées, jusqu'au lot
-`rendu-aides` ; sous la vue du rendu, aucune poignée invisible ne se prend.
+`editor_display` lit le fait `render.working_color_space` : il suit ainsi l'arrêt et le départ du rendu.
+
+**Précision de réalisation (`rendu-aides`).** Le rendu dessine aussi la grille et les axes du sol, le contour
+de l'objet choisi et les poignées. `space.rs` écrit la géométrie des poignées et des arêtes une seule fois :
+les deux vues la dessinent, et la souris prend les poignées par elle. L'éditeur donne au rendu trois lots
+d'aide à chaque image composée ; le rendu ne refait rien quand ils n'ont pas changé.
 
 ### 3.11 Le rapport entre ses composants et `t3dd_ui` : tranché
 

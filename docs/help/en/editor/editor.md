@@ -144,9 +144,13 @@ its light as the camera comes closer or goes away, darker far away. All three ar
 **Who draws the view.** The engine draws the 3D view on the graphics card (its module `render`): each
 entity that has a shape is a box of its size and its colour, seen from the camera of the editor. The
 processor draws the view until the engine has an image of it with all the entities, on a machine
-without a graphics card, while the module `render` is off, and past `editor.chart.view_boxes_at_most` entities. The engine does not draw the
-grid of the floor, the outline of the entity chosen nor the handles that move it yet: put
-`editor.view.drawn_by_engine` off to have them, drawn by the processor. The change is taken at once.
+without a graphics card, while the module `render` is off, and past
+`editor.chart.view_boxes_at_most` entities. The engine draws the grid and the
+axes of the floor too, which the objects hide, then the outline of the entity chosen and the handles
+that move it, seen through the objects. Drag a handle to move the entity along its axis: both views
+take the pointer at the same places. Their inks are mixed as light is, so that a faint line may look a
+little lighter than the processor draws it. Put `editor.view.drawn_by_engine` off to have the view
+drawn by the processor; the change is taken at once.
 The bars of tools and the mark of the axes lie over the view: it shows through their shadows, their round
 corners and between the axes. [The panel of measures](../tools/debug-panel.md) (images per second,
 memory) lies at the top right of the view: Window › Show › Engine statistics shows or hides it.
