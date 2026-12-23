@@ -595,18 +595,14 @@ fn item_of(
             });
             return Ok(Box::new(hung));
         }
-        Row::Measures => {
-            let check = CheckMenuItem::with_id(id, words, true, state.measures, fixed);
-            let shown = Shown {
-                tick: Some(state.measures),
-                apart: false,
-            };
-            kept.ticks.push((line, check.clone(), shown));
-            (Box::new(check.clone()), RowItem::Check(check))
-        }
         _ => {
             let enabled = has_work(line, editor);
-            let (item, keyed): (Box<dyn IsMenuItem>, RowItem) = match line.row.ticked(editor) {
+            // The settings say the tick of the panel of measures, the editor every other.
+            let ticked = match line.row {
+                Row::Measures => Some(state.measures),
+                row => row.ticked(editor),
+            };
+            let (item, keyed): (Box<dyn IsMenuItem>, RowItem) = match ticked {
                 Some(on) => {
                     let check = CheckMenuItem::with_id(id, words, enabled, on, fixed);
                     let shown = Shown {

@@ -1530,13 +1530,8 @@ struct ViewCopy {
 impl PassRecord for ViewCopy {
     /// Its place, and the images lost: the graph follows the content of its textures.
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        let words = &self.shared.painted;
-        let placed = words
-            .taken
-            .load()
-            .as_ref()
-            .map_or(NO_IMAGE, |packet| packet.placed);
-        Stamp(mix_into(placed, words.lost.load(Ordering::Relaxed)))
+        let lost = self.shared.painted.lost.load(Ordering::Relaxed);
+        Stamp(mix_into(self.shared.view_placed(), lost))
     }
 
     /// Due when a view is placed in this output, its texture of the format of a copy.

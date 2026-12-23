@@ -10430,25 +10430,27 @@ impl App {
         let bars = bars
             || draws_view
                 && marks.is_some_and(|marks| {
-                    let mut kinds = view_tools::Bar::ALL.into_iter();
-                    kinds.any(|bar| {
-                        running.tools.frame(bar).is_some_and(|frame| {
-                            let reach = widgets::Toolbar::reach(&running.inputs.look, frame);
-                            marks.iter().any(|mark| reach.overlaps(mark))
-                        })
-                    })
+                    let mut reaches = running.tools.reaches(&running.inputs.look);
+                    reaches.any(|reach| marks.iter().any(|mark| reach.overlaps(mark)))
                 });
+        let inset = crate::theme::px(crate::theme::chart().inset, scale);
+        let held = (overlay_key.0, overlay_key.1);
         // The view drawn laid itself into the image; else the last one drawn is laid again under
-        // the bars drawn again. That of the engine shows through what nothing paints.
+        // the bars drawn again. That of the engine shows through what nothing paints: only what is
+        // drawn over it is cleared, the rest of the view is never sent.
         if overlays && let Some(marks) = &marks {
-            let cleared = if bars {
-                core::slice::from_ref(&view)
-            } else {
-                marks.as_slice()
-            };
-            for area in cleared {
-                space::clear(&mut running.frame, *area);
-                running.changed.add(*area);
+            let look = &running.inputs.look;
+            if bars {
+                running
+                    .tools
+                    .place((&running.text, look), (view, inset), held);
+            }
+            let reaches = running.tools.reaches(look).filter(|_| bars);
+            for area in marks.iter().copied().chain(reaches) {
+                if let Some(area) = area.cut_to(view) {
+                    space::clear(&mut running.frame, area);
+                    running.changed.add(area);
+                }
             }
         } else if overlays && !draws_view {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.view_laid");
@@ -10482,16 +10484,11 @@ impl App {
             );
             // Over the view of the engine, the image keeps the bars while the camera alone moves.
             if bars || placed.is_none() {
-                let inset = crate::theme::px(crate::theme::chart().inset, scale);
-                let state = (
-                    view_tools::Held::of(&running.session.editor),
-                    running.language,
-                );
                 running.tools.draw(
                     &mut running.frame,
                     (&running.text, &running.inputs.look),
-                    (running.zones.view, inset),
-                    state,
+                    (view, inset),
+                    held,
                 );
             }
         }

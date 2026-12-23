@@ -111,10 +111,8 @@ fn the_covers_are_blended_over_the_view_on_the_card() {
         .unwrap_or_else(|error| panic!("the view is read back: {error}"));
     let wanted = image(|[x, y]| {
         let window = [x + corner.x, y + corner.y];
-        let covered = place.covers().iter().any(|cover| {
-            (cover.x..cover.x + cover.w).contains(&window[0])
-                && (cover.y..cover.y + cover.h).contains(&window[1])
-        });
+        let pixel = Area::new(window[0], window[1], 1, 1);
+        let covered = place.covers().iter().any(|cover| pixel.within(cover));
         let view = view_at([x, y]);
         if !covered {
             return view;

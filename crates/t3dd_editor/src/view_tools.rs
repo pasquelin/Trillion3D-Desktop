@@ -1100,11 +1100,17 @@ impl ViewTools {
         }
     }
 
-    /// Draws the bars over `view` (§4.11): the column at its top left, the bar beside it, each
-    /// within the view (the lists of the bar give way first, the last first, when it is narrow).
-    pub(crate) fn draw(
+    /// What each bar draws where it lies, its shadow with it.
+    pub(crate) fn reaches(&self, look: &Look) -> impl Iterator<Item = Rect> {
+        let frames = self.frames.iter().flatten();
+        frames.map(|frame| Toolbar::reach(look, *frame))
+    }
+
+    /// Lays the bars over `view` (§4.11) without drawing them: the column at its top left, the bar
+    /// beside it, each within the view (the lists of the bar give way first, the last first, when it
+    /// is narrow).
+    pub(crate) fn place(
         &mut self,
-        canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         (view, inset): (Rect, i64),
         state: (Held, Language),
@@ -1121,6 +1127,17 @@ impl ViewTools {
             self.lay((text, look), (view, inset), state);
             self.laid_for = Some(key);
         }
+    }
+
+    /// Draws the bars over `view`, where [`Self::place`] lays them.
+    pub(crate) fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (view, inset): (Rect, i64),
+        state: (Held, Language),
+    ) {
+        self.place((text, look), (view, inset), state);
         let (held, language) = state;
         self.words.write(language);
         let Self {
@@ -1873,6 +1890,30 @@ mod tests {
         tools.relay();
         draw(&mut tools, narrower, (CHOSEN, Language::English));
         assert_eq!(tools.layings, 5, "laid again for another look");
+    }
+
+    /// Laid before they are drawn, the bars say where they will draw: what is under them is cleared
+    /// there, and nowhere else. A view narrowed gives their new places. Fault to be seen: the places
+    /// of the last drawing.
+    #[test]
+    fn the_bars_placed_say_where_they_will_draw() {
+        let (text, look) = text_and_look();
+        let mut tools = bars();
+        let state = (BARE, Language::French);
+        let mut canvas = sized_canvas(1, 1);
+        tools.draw(
+            &mut canvas,
+            (&text, &look),
+            (Rect::new(0, 0, 1600, 900), 8),
+            state,
+        );
+        let view = (Rect::new(300, 40, 900, 900), 8);
+        tools.place((&text, &look), view, state);
+        let placed: Vec<Rect> = tools.reaches(&look).collect();
+        assert_eq!(placed.len(), Bar::ALL.len());
+        assert!(placed.iter().all(|reach| reach.x >= view.0.x));
+        tools.draw(&mut canvas, (&text, &look), view, state);
+        assert!(tools.reaches(&look).eq(placed), "drawn where it said");
     }
 
     /// In a bar narrowed so that its lists give way, the items that end it (Play, Stop) say their
