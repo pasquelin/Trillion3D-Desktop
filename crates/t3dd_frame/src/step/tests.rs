@@ -628,6 +628,58 @@ fn boundary_steps_allocate_nothing() -> Outcome {
     Ok(())
 }
 
+/// A sampler that presses once a step.
+struct Pressing(t3dd_command::CommandId);
+
+impl crate::input::BoundarySampler for Pressing {
+    fn sample(
+        &mut self,
+        _: crate::input::BoundaryAt,
+        sink: &mut dyn t3dd_command::PlayActionSink,
+    ) -> crate::input::SampleReport {
+        let written = tally::push_press(self.0, sink);
+        crate::input::SampleReport {
+            written: u32::from(written),
+            refused: u32::from(!written),
+        }
+    }
+}
+
+#[test]
+fn sampled_steps_allocate_nothing() -> Outcome {
+    let registry = Arc::new(tally::tally_commands());
+    let command = registry.find("tally.press.run").ok_or("the press")?;
+    let reader = BoundarySettingsReader {
+        read: unlimited_boundary,
+        ..tally::TALLY_READER
+    };
+    let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
+    let mut world = tally_world()?;
+    let (_, limits) = (tally::TALLY_READER.read)(&world, Rate::whole(120));
+    let mut players = t3dd_command::PlayerTable::new(&limits).map_err(|error| error.0)?;
+    players.add(true).ok_or("player 0")?;
+    world.insert_resource(players)?;
+    let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
+        if round == 0 {
+            let (track, rate) = (lot.track(), lot.plan.anchor.rate);
+            // Placed before the table opens: the opening makes its reserve.
+            lot.boundary.set_sampler(Some(Box::new(Pressing(command))));
+            lot.boundary.open(track, &mut lot.world, rate)?;
+        }
+        Ok(())
+    };
+    let mut after = |lot: &mut TrackLot, _: u32| -> Outcome {
+        let last = lot.boundary.last_sample().ok_or("a sampling")?;
+        assert_eq!((last.written, last.refused), (1, 0));
+        assert!(registry.take_outbound().is_none(), "nobody waits");
+        Ok(())
+    };
+    let mut input = counted_lots(world, template, &[], &mut before, &mut after)?;
+    let lot = lot_in(&mut *input)?;
+    assert!(lot.world.resource::<tally::Tally>()?.digits > 0);
+    Ok(())
+}
+
 /// Fixed (test): more reads a lot than the steps of a lot of `counted_lots`, each step
 /// beginning one read past its deadline: some are left in the table.
 const READS_PAST_A_LOT: usize = STEPS_OF_A_LOT as usize + 1;

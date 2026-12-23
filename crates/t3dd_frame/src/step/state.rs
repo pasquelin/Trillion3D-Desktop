@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{
-    BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, BoundaryReport, HeldCall, HeldEnd,
-    NoDocuments, PlayLimits, PlayerTable, Registry, StepSink, TrackCommands, apply_surface_writes,
-    play_boundary_reads,
+    ActionSources, BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, BoundaryReport,
+    HeldCall, HeldEnd, NoDocuments, PlayLimits, PlayerTable, Registry, StepSink, TrackCommands,
+    apply_surface_writes, play_boundary_reads,
 };
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{EcsError, World};
@@ -22,6 +22,7 @@ use super::errors;
 use super::reads::{BoundaryDeadline, ReadsKeys};
 use crate::commands::{LOOP_HELD_PLACES, TrackControl};
 use crate::conductor::{FrameConductor, TrackClockSettings};
+use crate::input::{BoundaryAt, BoundarySampler, SampleReport, Sampling};
 use crate::track::FrameError;
 
 /// How node 1 reads the budget of the boundary and the bounds of the game actions in the copies
@@ -101,6 +102,8 @@ pub struct TrackBoundary {
     /// The hook called around each game action and before each change of the players of the
     /// world; none for a track alone.
     pub hook: Option<Box<dyn BoundaryHook>>,
+    /// The sampler of the inputs, on the track of the inputs only; none without their module.
+    sampling: Option<Box<Sampling>>,
 }
 
 /// An open table and what node 1 read for it.
@@ -122,6 +125,13 @@ struct OpenBoundary {
 }
 
 impl OpenBoundary {
+    /// Makes what the sampler of the inputs writes in: the places of its sources and the reserve
+    /// of its actions. Off the frame.
+    fn ready_sampling(&mut self, sampling: &mut Sampling) {
+        sampling.sources.follow(&self.play_limits);
+        self.commands.reserve_actions(&self.registry);
+    }
+
     /// Whether a copy changed at `version` changed after the last comparison: past its version,
     /// or at it by step 1c.
     #[inline]
@@ -157,7 +167,66 @@ impl TrackBoundary {
             played: false,
             steps: Box::new(NoDocuments),
             hook: None,
+            sampling: None,
         }
+    }
+
+    /// Places the sampler of the inputs on this track, the track of the inputs, or takes it
+    /// away; gives back the one placed before. Its sources start anew: each is bound to its
+    /// player again (`action_sources`). Off the frame, the lot at home: it makes the reserve of
+    /// the actions sampled, here or when the table of the commands opens.
+    pub fn set_sampler(
+        &mut self,
+        sampler: Option<Box<dyn BoundarySampler>>,
+    ) -> Option<Box<dyn BoundarySampler>> {
+        let mut sampling = sampler.map(|sampler| {
+            Box::new(Sampling {
+                sampler,
+                sources: ActionSources::new(),
+                last: SampleReport::default(),
+            })
+        });
+        if let (Some(sampling), Some(open)) = (sampling.as_deref_mut(), self.open.as_mut()) {
+            open.ready_sampling(sampling);
+        }
+        core::mem::replace(&mut self.sampling, sampling).map(|before| before.sampler)
+    }
+
+    /// The sources of the actions sampled, to bind each to its player; none without a sampler.
+    pub fn action_sources(&mut self) -> Option<&mut ActionSources> {
+        self.sampling
+            .as_deref_mut()
+            .map(|sampling| &mut sampling.sources)
+    }
+
+    /// What the last sampling of the inputs did; none without a sampler.
+    pub fn last_sample(&self) -> Option<SampleReport> {
+        self.sampling.as_deref().map(|sampling| sampling.last)
+    }
+
+    /// Whether the boundaries of the steps of this track sample the inputs.
+    #[inline]
+    pub(crate) fn samples(&self) -> bool {
+        self.sampling.is_some() && self.open.is_some()
+    }
+
+    /// Node 1, first of all, in a lot that opens the step `tick`: the inputs sampled into the
+    /// game actions of the step. One test without a sampler. The instant is read on the clock of
+    /// the registry, the clock of the host.
+    #[inline]
+    pub(super) fn sample_inputs(&mut self, track: TrackId, tick: TickIndex) {
+        let Some(sampling) = self.sampling.as_deref_mut() else {
+            return;
+        };
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let now = open.registry.clock().now();
+        let Some(mut sink) = open.commands.action_sink(tick, &mut sampling.sources) else {
+            return;
+        };
+        let at = BoundaryAt { track, tick, now };
+        sampling.last = sampling.sampler.sample(at, &mut sink);
     }
 
     /// Node 1, once step 1c applied a version that changed a set of the clock: the nine
@@ -258,7 +327,7 @@ impl TrackBoundary {
             ));
         }
         self.reads_left = None;
-        self.open = Some(OpenBoundary {
+        let mut open = OpenBoundary {
             commands,
             registry,
             budget,
@@ -268,7 +337,11 @@ impl TrackBoundary {
             // home after the opening are past it.
             applied: true,
             rate,
-        });
+        };
+        if let Some(sampling) = self.sampling.as_deref_mut() {
+            open.ready_sampling(sampling);
+        }
+        self.open = Some(open);
         Ok(())
     }
 

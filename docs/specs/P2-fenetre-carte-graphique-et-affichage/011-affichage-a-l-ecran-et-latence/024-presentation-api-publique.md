@@ -81,6 +81,7 @@ pub struct InputRecord { pub at_ns: u64, pub seq: u32, pub device: u32, pub wind
 pub enum InputKind { Key, Button, Axis, Relative, Wheel, Touch, Text, Attach, Detach }   // repr(u8)
 pub struct ProducerRing { /* SpscRing<InputRecord> of core.md + text bytes; exactly one writer */ }
 pub struct InputStateBoard { /* per device slot: monotonic sums (AtomicI64, MOTION_SUM_SCALE), sequenced axis values (one writer) or packed injected values, held-button bit words */ }
+// Defined in t3dd_command, whose sink copies their value; t3dd_input takes them from there.
 // The four value kinds an input command takes (a command declared `play = input` by a game module; no other catalogue)
 pub enum InputValueKind { Press, Scalar, Planar, Motion }
 pub struct InputPress { pub down: bool }  pub struct InputScalar { pub value: f32 }
