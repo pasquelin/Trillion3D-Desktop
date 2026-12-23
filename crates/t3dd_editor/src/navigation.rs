@@ -148,6 +148,13 @@ impl Flight {
         *self = Self::default();
     }
 
+    /// The flight ends if no button holds it: the window that hears the keys let go lost them.
+    pub(crate) fn end_free(&mut self) {
+        if !self.held() {
+            self.end();
+        }
+    }
+
     /// Whether a button holds the flight: the keys of its shortcuts are the camera's.
     pub(crate) fn held(&self) -> bool {
         self.holder.is_some()
@@ -186,9 +193,9 @@ impl Flight {
     }
 
     /// The key at `code`, whose shortcut flies `way`, pressed at `now`: whether the flight takes
-    /// it (while a button holds the flight, or the keys fly free). The way goes on until every key held for it is let
-    /// go; a key that repeats is held once. A flight that starts to go somewhere starts its
-    /// clock.
+    /// it (while a button holds the flight, or the keys fly free). The way goes on until every key
+    /// held for it is let go; a key that repeats is held once. A flight that starts to go
+    /// somewhere starts its clock.
     pub(crate) fn key_down(&mut self, way: Way, code: KeyPlace, now: Instant) -> bool {
         if !self.held() && !self.free {
             return false;
@@ -454,8 +461,12 @@ mod tests {
         flight.key_up(KeyPlace::KeyW, later(60));
         assert!(!flight.flies());
         assert!(flight.key_down(Way::Back, KeyPlace::KeyS, later(70)));
-        flight.end();
-        assert!(!flight.flies());
+        flight.hold(ViewButton::Right);
+        flight.end_free();
+        assert!(flight.flies(), "a button holds it");
+        flight.let_go(ViewButton::Right, true);
+        flight.end_free();
+        assert!(!flight.flies(), "S comes up in another window");
     }
 
     /// The left button alone waits for a drag whatever it does; with Option, its orbit starts at

@@ -5560,9 +5560,7 @@ impl Shortcuts {
             profile: &[],
             version: 0,
         };
-        for rank in 0..BOUND_COUNT {
-            shortcuts.write_words(rank);
-        }
+        shortcuts.write_words();
         shortcuts
     }
 
@@ -5573,15 +5571,8 @@ impl Shortcuts {
             return;
         }
         self.profile = keys;
-        for rank in 0..BOUND_COUNT {
-            self.write_words(rank);
-        }
+        self.write_words();
         self.version += 1;
-    }
-
-    /// The keys of the profile followed ([`Self::follow_profile`]).
-    pub(crate) fn profile(&self) -> &'static [ProfileKey] {
-        self.profile
     }
 
     /// Every place back to its keys by default, those of the profile: whether one changed.
@@ -5589,9 +5580,7 @@ impl Shortcuts {
         let changed = self.held != [[Held::Default; SLOTS]; BOUND_COUNT];
         if changed {
             self.held = [[Held::Default; SLOTS]; BOUND_COUNT];
-            for rank in 0..BOUND_COUNT {
-                self.write_words(rank);
-            }
+            self.write_words();
             self.version += 1;
         }
         changed
@@ -5629,9 +5618,19 @@ impl Shortcuts {
         bound_rank(action).map_or([Held::Default; SLOTS], |rank| self.held[rank])
     }
 
-    /// The combination each place of the shortcut of `action` holds.
+    /// The combination each place of the shortcut of `action` holds: none for keys by default a
+    /// person gave another action heard with it, which plays them first.
     pub(crate) fn combinations(&self, action: Action) -> [Option<Combination>; SLOTS] {
-        held_combinations(self.places(action), self.defaults(action))
+        let context = action.context();
+        let given = |keys: &Combination| {
+            BOUND.iter().zip(&self.held).any(|(other, places)| {
+                *other != action
+                    && other.context().meets(context)
+                    && places.contains(&Held::Given(Some(*keys)))
+            })
+        };
+        let left = |keys: Option<Combination>| keys.filter(|keys| !given(keys));
+        held_combinations(self.places(action), self.defaults(action).map(left))
     }
 
     /// Gives the place `slot` of the shortcut of `action` what `held` says: its keys by default,
@@ -5640,15 +5639,16 @@ impl Shortcuts {
     /// place is left empty, its other place stays. Its keys by default given back take nothing.
     /// Whether a place changed.
     pub(crate) fn set(&mut self, action: Action, slot: usize, held: Held) -> bool {
-        self.give(action, slot, held, |_| {})
+        self.give((action, slot), held, true, |_| {})
     }
 
-    /// [`Self::set`], each other action the combination given is taken from told to `lost`.
+    /// [`Self::set`], each other action the combination given is taken from told to `lost`; the
+    /// places at their keys by default emptied too only when `from_defaults`.
     fn give(
         &mut self,
-        action: Action,
-        slot: usize,
+        (action, slot): (Action, usize),
         held: Held,
+        from_defaults: bool,
         mut lost: impl FnMut(Action),
     ) -> bool {
         let Some(rank) = bound_rank(action) else {
@@ -5666,9 +5666,12 @@ impl Shortcuts {
                     continue;
                 }
                 let keep = (other == rank).then_some(slot);
-                let defaults = self.defaults(holder);
+                let defaults = if from_defaults {
+                    self.defaults(holder)
+                } else {
+                    [None; SLOTS]
+                };
                 if drop_combination(&mut self.held[other], defaults, combination, keep) {
-                    self.write_words(other);
                     changed = true;
                     if other != rank {
                         lost(holder);
@@ -5677,7 +5680,7 @@ impl Shortcuts {
             }
         }
         if changed {
-            self.write_words(rank);
+            self.write_words();
             self.version += 1;
         }
         changed
@@ -5708,7 +5711,9 @@ impl Shortcuts {
     /// The shortcuts the file of the shortcuts `text` says ([`Self::written`]): every place it
     /// writes is put first, then each combination given is taken from another place that still
     /// holds it, as a capture takes it ([`Self::set`]), so that the order of the lines tells
-    /// nothing. A combination a row of the menus keeps ([`crate::sysmenu::kept_by_bar`]: its own
+    /// nothing. A file of this version writes every place a capture emptied: keys by default that
+    /// a combination given holds too come from another profile of the navigation, and stay for
+    /// the return to the first (the combination given plays before them). A combination a row of the menus keeps ([`crate::sysmenu::kept_by_bar`]: its own
     /// keys, those a row the engine cannot play yet keeps), or one its action may not hold
     /// ([`may_hold`]: the flight holds a key alone), is left out, the place keeping its keys by
     /// default. With what was left out, each combination, the action that loses it and why
@@ -5719,7 +5724,7 @@ impl Shortcuts {
     /// version, an action or a place unknown, keys no press makes. Nothing is half read.
     pub(crate) fn read(
         text: &str,
-        (boost, profile): (crate::settings::BoostKey, &'static [ProfileKey]),
+        boost: crate::settings::BoostKey,
     ) -> Result<(Self, Vec<LeftOut>, bool), String> {
         let mut lines = text.lines();
         // The version before named an action by its number, which never changed.
@@ -5729,7 +5734,6 @@ impl Shortcuts {
             _ => return Err(format!("its first line is not « {SHORTCUTS_HEAD} »")),
         };
         let mut shortcuts = Self::new();
-        shortcuts.follow_profile(profile);
         let mut left_out = Vec::new();
         let mut signs_read = false;
         for line in lines {
@@ -5783,13 +5787,13 @@ impl Shortcuts {
         for rank in 0..BOUND_COUNT {
             for slot in 0..SLOTS {
                 if let given @ Held::Given(Some(combination)) = shortcuts.held[rank][slot] {
-                    shortcuts.give(BOUND[rank], slot, given, |holder| {
+                    shortcuts.give((BOUND[rank], slot), given, numbered, |holder| {
                         left_out.push((combination, holder, Label::ShortcutLeftOut));
                     });
                 }
             }
-            shortcuts.write_words(rank);
         }
+        shortcuts.write_words();
         Ok((shortcuts, left_out, signs_read))
     }
 
@@ -5815,13 +5819,16 @@ impl Shortcuts {
         (!words.is_empty()).then_some(words)
     }
 
-    /// Writes again the words of the action of place `rank`.
-    fn write_words(&mut self, rank: usize) {
-        let mut words = t3dd_controls::widgets::Small::new();
-        if let Some(combination) = self.combinations(BOUND[rank]).into_iter().flatten().next() {
-            t3dd_controls::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
-        }
-        self.words[rank] = words;
+    /// Writes again the words of every action: a combination given to one hides the same keys by
+    /// default of another.
+    fn write_words(&mut self) {
+        self.words = BOUND.map(|action| {
+            let mut words = t3dd_controls::widgets::Small::new();
+            if let Some(combination) = self.combinations(action).into_iter().flatten().next() {
+                t3dd_controls::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
+            }
+            words
+        });
     }
 
     /// The action of the key `logical` (its meaning under the layout of the keyboard),
@@ -10145,7 +10152,7 @@ mod capture_tests {
         ));
         assert!(shortcuts.set(Action::TogglePause, 0, Held::Given(None)));
         let words = shortcuts.written();
-        let (read, _, _) = match Shortcuts::read(&words, (crate::settings::BoostKey::Shift, &[])) {
+        let (read, _, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
@@ -10167,7 +10174,7 @@ mod capture_tests {
             format!("{words}nothing\n"),
         ] {
             assert!(
-                Shortcuts::read(&wrong, (crate::settings::BoostKey::Shift, &[])).is_err(),
+                Shortcuts::read(&wrong, crate::settings::BoostKey::Shift).is_err(),
                 "{wrong}"
             );
         }
@@ -10185,7 +10192,7 @@ mod capture_tests {
         let head = super::SHORTCUTS_HEAD_NUMBERED;
         let words = format!("{head}\nplace {pause} 0 R\nplace {undo} 1 G\n");
         let (read, left_out, signs_read) =
-            match Shortcuts::read(&words, (crate::settings::BoostKey::Shift, &[])) {
+            match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
                 Ok(read) => read,
                 Err(why) => panic!("{why}: {words}"),
             };
@@ -10196,7 +10203,7 @@ mod capture_tests {
         // A way of the flight given a letter by that version: said, its key read by its place.
         let back = bound_rank(super::FLY_WAYS[1].1).unwrap_or(usize::MAX);
         let flight = format!("{words}place {back} 1 J\n");
-        let signs = Shortcuts::read(&flight, (crate::settings::BoostKey::Shift, &[]))
+        let signs = Shortcuts::read(&flight, crate::settings::BoostKey::Shift)
             .map(|(_, _, signs_read)| signs_read);
         assert_eq!(signs, Ok(true), "{flight}");
         let letter = |sign| (Key::Letter(sign), Mods::NONE);
@@ -10238,11 +10245,10 @@ mod capture_tests {
             "taken from it"
         );
         let words = shortcuts.written();
-        let (read, left_out, _) =
-            match Shortcuts::read(&words, (crate::settings::BoostKey::Shift, &[])) {
-                Ok(read) => read,
-                Err(why) => panic!("{why}: {words}"),
-            };
+        let (read, left_out, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
         assert_eq!(left_out, [], "nothing to tell: {words}");
         for action in BOUND {
             assert_eq!(read.places(action), shortcuts.places(action), "{action:?}");
@@ -10265,11 +10271,10 @@ mod capture_tests {
             name(rank),
             name(left_rank)
         );
-        let (read, left_out, _) =
-            match Shortcuts::read(&words, (crate::settings::BoostKey::Shift, &[])) {
-                Ok(read) => read,
-                Err(why) => panic!("{why}: {words}"),
-            };
+        let (read, left_out, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
         let shift_up = (Key::Up, Mods::NONE.with_shift(true));
         assert_eq!(left_out, [(shift_up, back, Label::ShortcutKeyAlone)]);
         assert_eq!(read.places(back), [Held::Default; SLOTS]);

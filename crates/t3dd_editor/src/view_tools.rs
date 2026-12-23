@@ -1314,8 +1314,8 @@ impl ViewTools {
         }
     }
 
-    /// The item of a bar named `name` (`--open view.<name>`): add, light, navigation, views, mode, speed,
-    /// field, surface, grid, angle or scale; an entity `chosen` or not.
+    /// The item of a bar named `name` (`--open view.<name>`): add, light, navigation, views, mode,
+    /// speed, field, surface, grid, angle or scale; an entity `chosen` or not.
     pub(crate) fn item_named(name: &str, chosen: bool) -> Option<(Bar, usize)> {
         Some(match name {
             "add" => (Bar::Column, ADD_SHAPE),
@@ -1778,10 +1778,6 @@ mod tests {
         }
     }
 
-    /// The list of the speeds plays the command of the speed of the camera, and shows the speed of
-    /// the camera, ticked on its line, or written when no line has it; the lists whose choice
-    /// nothing uses yet (how what is moved lies on a surface, the steps of an angle and of a
-    /// scale) are greyed and say so.
     /// The list of the navigation in the column gives the profile of its line; the presses the
     /// profile reads, listed under it, are shown only: chosen, they do nothing.
     #[test]
@@ -1813,6 +1809,10 @@ mod tests {
         }
     }
 
+    /// The list of the speeds plays the command of the speed of the camera, and shows the speed of
+    /// the camera, ticked on its line, or written when no line has it; the lists whose choice
+    /// nothing uses yet (how what is moved lies on a surface, the steps of an angle and of a
+    /// scale) are greyed and say so.
     #[test]
     fn the_speed_plays_its_command_and_the_lists_nothing_uses_are_greyed_and_say_why() {
         let mut tools = bars();

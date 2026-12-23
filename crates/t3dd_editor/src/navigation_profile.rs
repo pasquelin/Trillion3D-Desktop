@@ -211,12 +211,17 @@ const UNITY_PAN: &[Chord] = if cfg!(target_os = "macos") {
 
 /// Fixed (structure): **the one table** of the profiles, in the order they are offered. The
 /// gestures of each application are those its own documentation or its default controls give (read
-/// on 2026-12-23); the spec of the editor says where each differs from the web editor's table.
+/// on 2026-12-23); the spec of the editor says where each differs from the web editor's table. A
+/// letter of a tool is read by the sign its key types first, so that the key that writes `W` plays
+/// it on every Latin layout (AZERTY types it at another place), then by its place, for the layouts
+/// that type no Latin letter.
 static PROFILES: [Profile; NavigationProfile::ALL.len()] = [
     as_studio(NavigationProfile::Studio),
     Profile {
         pan: Some(&[MIDDLE_ALONE]),
         keys: &[
+            (KeyMatch::Sign("q"), Action::ToolSelect, 0),
+            (KeyMatch::Sign("w"), Action::ToolMove, 0),
             (KeyMatch::Place(KeyPlace::KeyQ), Action::ToolSelect, 0),
             (KeyMatch::Place(KeyPlace::KeyW), Action::ToolMove, 0),
         ],
@@ -228,7 +233,10 @@ static PROFILES: [Profile; NavigationProfile::ALL.len()] = [
         pan: Some(UNITY_PAN),
         walk: Some(&[]),
         fly: Some(FlyMode::RightButton),
-        keys: &[(KeyMatch::Place(KeyPlace::KeyW), Action::ToolMove, 0)],
+        keys: &[
+            (KeyMatch::Sign("w"), Action::ToolMove, 0),
+            (KeyMatch::Place(KeyPlace::KeyW), Action::ToolMove, 0),
+        ],
         ..as_studio(NavigationProfile::Unity)
     },
     Profile {
@@ -237,6 +245,8 @@ static PROFILES: [Profile; NavigationProfile::ALL.len()] = [
         pan: Some(&[MIDDLE_SHIFT]),
         orbit: Some(&[MIDDLE_ALONE]),
         walk: Some(&[]),
+        // The left button starts no gesture of the camera: no flight can start under it.
+        fly: Some(FlyMode::RightButton),
         // The point of the keypad frames: by the sign it types, and by its place.
         keys: &[
             (KeyMatch::Sign("."), Action::FrameChosen, 1),
@@ -576,20 +586,29 @@ pub(crate) fn listed(rules: &NavigationSettings) -> crate::command::NavigationLi
                 does: what.label().text(english).to_owned(),
             }
         });
-        let keys = scheme.keys().iter().filter_map(|(key, action, slot)| {
-            Some(NavigationKey {
-                action: crate::command::binding_of(*action)?.to_owned(),
-                slot: t3dd_base::saturated_u32(*slot),
-                keys: crate::command::combination_words(key.combination()?),
-            })
-        });
+        let keys = scheme.keys();
+        let named = keys
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, (key, action, slot))| {
+                // The first form of the key of a place names it.
+                let again = |(_, other, place): &ProfileKey| (other, place) == (action, slot);
+                if keys[..rank].iter().any(again) {
+                    return None;
+                }
+                Some(NavigationKey {
+                    action: crate::command::binding_of(*action)?.to_owned(),
+                    slot: t3dd_base::saturated_u32(*slot),
+                    keys: crate::command::combination_words(key.combination()?),
+                })
+            });
         NavigationRow {
             name: profile.name().to_owned(),
             shown: profile.shown(english).to_owned(),
             active: profile == rules.profile,
             fly: scheme.fly.name().to_owned(),
             gestures: gestures.collect(),
-            keys: keys.collect(),
+            keys: named.collect(),
         }
     });
     NavigationList {
@@ -776,7 +795,7 @@ mod tests {
         }
         assert!(!words.starts_with("before"));
         assert!(
-            words.contains(Label::FlyAnyButton.text(language)),
+            words.contains(Label::FlyRightButton.text(language)),
             "{words}"
         );
     }
@@ -833,6 +852,9 @@ mod tests {
         let after = [
             ("w", KeyPlace::KeyW, Some(Action::ToolMove)),
             ("q", KeyPlace::KeyQ, Some(Action::ToolSelect)),
+            // A French keyboard: W is typed where Z lies, Q where A lies.
+            ("w", KeyPlace::KeyZ, Some(Action::ToolMove)),
+            ("q", KeyPlace::KeyA, Some(Action::ToolSelect)),
             ("g", KeyPlace::KeyG, None),
             ("f", KeyPlace::KeyF, Some(Action::FrameChosen)),
         ];
@@ -883,6 +905,8 @@ mod tests {
                 "{profile:?}"
             );
             assert_eq!(shortcuts.written(), written, "{profile:?}");
+            // A menu never writes beside the tool the key that makes a box.
+            assert_ne!(shortcuts.words(Action::ToolMove), Some("W"), "{profile:?}");
         }
         shortcuts.follow_profile(scheme(NavigationProfile::Unity).keys());
         assert!(shortcuts.restore() && !shortcuts.restore());
@@ -892,20 +916,32 @@ mod tests {
         );
     }
 
-    /// The file of the shortcuts is read under the profile chosen: a key the studio alone gives
-    /// another action takes nothing from that action.
+    /// The file of the shortcuts empties no key of a profile: a combination a person gave plays
+    /// first where a profile gives it to another action, whose own key is back with another
+    /// profile, the editor closed and opened between the two or not.
     #[test]
-    fn the_file_of_the_shortcuts_is_read_under_the_profile() {
-        let keys = scheme(NavigationProfile::Unity).keys();
+    fn the_file_of_the_shortcuts_takes_no_key_from_another_profile() {
         let mut shortcuts = Shortcuts::new();
-        shortcuts.follow_profile(keys);
-        assert!(shortcuts.set(Action::CreateBox, 0, letter('g')));
-        let read = Shortcuts::read(&shortcuts.written(), (BoostKey::Shift, keys));
-        let Ok((read, left_out, _)) = read else {
-            panic!("the file just written is read");
-        };
-        assert!(left_out.is_empty(), "{left_out:?}");
-        assert_eq!(plays(&read, "w", KeyPlace::KeyW), Some(Action::ToolMove));
-        assert_eq!(plays(&read, "g", KeyPlace::KeyG), Some(Action::CreateBox));
+        assert!(shortcuts.set(Action::CreateBox, 0, letter('w')));
+        for profile in NavigationProfile::ALL {
+            let read = Shortcuts::read(&shortcuts.written(), BoostKey::Shift);
+            let Ok((read, left_out, _)) = read else {
+                panic!("the file just written is read");
+            };
+            assert!(left_out.is_empty(), "{left_out:?}");
+            shortcuts = read;
+            shortcuts.follow_profile(scheme(profile).keys());
+            assert_eq!(
+                plays(&shortcuts, "w", KeyPlace::KeyW),
+                Some(Action::CreateBox),
+                "{profile:?}"
+            );
+        }
+        shortcuts.follow_profile(scheme(NavigationProfile::Studio).keys());
+        assert_eq!(
+            plays(&shortcuts, "g", KeyPlace::KeyG),
+            Some(Action::ToolMove)
+        );
+        assert_eq!(shortcuts.words(Action::ToolMove), Some("G"));
     }
 }

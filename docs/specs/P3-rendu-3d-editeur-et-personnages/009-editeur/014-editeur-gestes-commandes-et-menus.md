@@ -542,14 +542,16 @@ Un profil est une donnée : ses gestes, son mode de vol et ses touches. Ce qu'il
 | `studio` | Alt + gauche | milieu ; Maj + Alt + gauche | Alt + droit | marche | gauche ou droit tenu | — |
 | `walk_and_fly` | Alt + gauche | milieu | Alt + droit | marche | gauche ou droit tenu | Q choisir, W déplacer |
 | `unity` | Alt + gauche | milieu ; Alt + Ctrl + gauche (macOS : Option + ⌘ + gauche) | Alt + droit (macOS : aussi Option + Ctrl + gauche) | rectangle | droit tenu | W déplacer |
-| `blender` | milieu | Maj + milieu | Ctrl + milieu | rectangle | comme le studio | `.` et `.` du pavé : cadrer |
+| `blender` | milieu | Maj + milieu | Ctrl + milieu | rectangle | droit tenu | `.` et `.` du pavé : cadrer |
 | `roblox` | Alt + gauche (du studio) | milieu | Alt + droit (du studio) | rectangle | toujours | — |
 | `custom` | au choix | au choix | au choix | au choix | au choix | — |
 
 - Le bouton droit seul regarde autour de soi, dans chaque profil.
 - La règle qui départage deux gestes : celui qui nomme le plus de touches tenues gagne.
 - Le rectangle de sélection n'existe pas encore. Le geste est reconnu, ne déplace rien, et l'éditeur le dit. Un clic choisit toujours.
-- **Ordre des touches** : défaut du studio, puis profil, puis choix de la personne. Changer de profil n'efface aucun choix. Un bouton de la page Raccourcis remet les touches du profil.
+- **Ordre des touches** : défaut du studio, puis profil, puis choix de la personne. Changer de profil n'efface aucun choix, éditeur fermé puis rouvert ou non. Un menu n'écrit pas la touche d'un profil que la personne a donnée à une autre action. Un bouton de la page Raccourcis remet les touches du profil.
 - **Écarts voulus avec le web** : dans le profil `walk_and_fly`, les touches volent sous le bouton gauche ou droit, pas sous le droit seul ; Q choisit. Dans `unity`, Alt + Ctrl + gauche fait glisser.
+- **Clavier français** : une touche d'outil d'un profil se lit d'abord par la lettre tapée, puis par sa place. Le W du clavier AZERTY déplace. Les touches du vol se lisent par leur place : Z, Q, S et D volent sur AZERTY.
+- **Vol sans bouton** (`roblox`) : un clic choisit pendant le vol. Le vol s'arrête quand une autre fenêtre prend le clavier.
 - **Commandes** : `editor.navigation.list`, `editor.shortcut.list` (lecture) ; `editor.shortcut.restore`, `editor.shortcut.set`, `setting.set` sur `editor.navigation.*` (changement).
 - **Pas encore fait** : tourner et mettre à l'échelle (E, R), rectangle de sélection, vues numérotées et pas du pavé numérique, marche au pointeur capturé, pivot sous le pointeur ou sur la sélection.

@@ -1974,7 +1974,8 @@ impl Running {
         let most = self.travel_most();
         if let Some(step) = self.flight.step(Instant::now(), (speed, faster), rules) {
             let step = step.within_travel(most);
-            self.camera_moved = true;
+            // With no button held, a click made while the keys fly still chooses.
+            self.camera_moved |= self.flight.held();
             self.call_step(step, Source::Key);
         }
     }
@@ -10060,10 +10061,7 @@ impl App {
         // The shortcuts the person gave, beside it.
         if let Some(path) = self.preferences_file(command::SHORTCUTS_FILE) {
             let log = (&mut log, language);
-            let rules = session.settings.followed().navigation.now();
-            let boost = rules.boost_key;
-            let scheme = crate::navigation_profile::Scheme::of(rules);
-            session.shortcuts.follow_profile(scheme.keys());
+            let boost = session.settings.followed().navigation.now().boost_key;
             restore_shortcuts(
                 (&path, boost),
                 &mut session.shortcuts,
@@ -10071,6 +10069,10 @@ impl App {
                 &mut self.events,
             );
         }
+        // Those of the profile of the navigation under them, a file kept or not.
+        let rules = session.settings.followed().navigation.now();
+        let scheme = crate::navigation_profile::Scheme::of(rules);
+        session.shortcuts.follow_profile(scheme.keys());
         // The projects opened, beside them: File › Recent projects lists them.
         if let Some(path) = self.preferences_file(crate::session::RECENT_PROJECTS_FILE) {
             let most = session.recent_projects_most();
@@ -13510,6 +13512,13 @@ impl App {
             PlatformEvent::Key {
                 code, down: false, ..
             } => self.key_up(code.and_then(KeyPlace::of_usage)),
+            // Another window has the keys now, one of the editor's too: the keys held come up
+            // there, and a flight no button holds would never end.
+            PlatformEvent::Focus { focused: false, .. } => {
+                if let Some(running) = self.running.as_mut() {
+                    running.flight.end_free();
+                }
+            }
             PlatformEvent::PointerMoved { position_px, .. } => {
                 let at = input::cursor_in_image(*position_px);
                 // Over a window not in front, the pointer only goes: its controls are told once
@@ -14564,11 +14573,10 @@ fn restore_shortcuts(
     events: &mut EventsLog,
 ) {
     let named = ("the shortcuts", Label::ShortcutsUnread);
-    let profile = shortcuts.profile();
     let (log, language) = log;
     let Some((kept, left_out, signs_read)) = read_kept(
         path,
-        |text| command::Shortcuts::read(text, (boost, profile)),
+        |text| command::Shortcuts::read(text, boost),
         named,
         (&mut *log, language),
         events,
@@ -15412,6 +15420,65 @@ mod tests {
             &mut events,
         );
         assert_eq!(log.version, quiet + 1);
+    }
+
+    /// A profile of the navigation chosen as the list of the view chooses it, and a shortcut given,
+    /// are kept by the files of the person: the editor closed and opened again, both are in force,
+    /// the keys of the profile with them.
+    #[test]
+    fn the_navigation_profile_and_the_shortcuts_are_in_force_at_the_next_opening() {
+        use crate::navigation_profile::{NavigationProfile, Scheme};
+        use crate::settings::NavigationSettings;
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let open = || match folder.start(&[]) {
+            Ok((link, served)) => (
+                link,
+                crate::engine_settings::EngineSettings::of_host(served.follows),
+            ),
+            Err(why) => panic!("the host starts: {why}"),
+        };
+        let path = folder.user().join(command::SHORTCUTS_FILE);
+        let chosen = NavigationProfile::WalkAndFly;
+        let pause_j = (widgets::Key::Letter('j'), widgets::Mods::NONE);
+
+        let (mut link, mut settings) = open();
+        let opened = settings.followed().navigation.now().profile;
+        assert_eq!(opened, NavigationProfile::Studio);
+        assert!(settings.serve_until(&mut link, |settings| {
+            !settings.schema_pending() && !settings.waits()
+        }));
+        let rank = chosen.rank().to_string();
+        let sent = settings.apply(&[(NavigationSettings::PROFILE_NAME, &rank)]);
+        assert!(sent.iter().all(Result::is_ok), "{sent:?}");
+        assert!(settings.serve_until(&mut link, |settings| {
+            !settings.waits() && settings.followed().navigation.now().profile == chosen
+        }));
+        let mut shortcuts = command::Shortcuts::new();
+        shortcuts.follow_profile(Scheme::of(settings.followed().navigation.now()).keys());
+        let given = command::Held::Given(Some(pause_j));
+        assert!(shortcuts.set(Action::TogglePause, 0, given));
+        assert!(crate::kept_files::write_whole(&path, &shortcuts.written(), true).is_ok());
+        link.stop();
+
+        let (link, settings) = open();
+        let rules = settings.followed().navigation.now();
+        assert_eq!(rules.profile, chosen, "kept in the file of the person");
+        let mut shortcuts = command::Shortcuts::new();
+        let mut log = Log::new(command::LOG_ROOM);
+        restore_shortcuts(
+            (&path, rules.boost_key),
+            &mut shortcuts,
+            (&mut log, Language::French),
+            &mut EventsLog::default(),
+        );
+        shortcuts.follow_profile(Scheme::of(rules).keys());
+        assert_eq!(
+            shortcuts.combinations(Action::TogglePause)[0],
+            Some(pause_j)
+        );
+        assert_eq!(shortcuts.words(Action::ToolMove), Some("W"));
+        link.stop();
     }
 
     /// A world begun lets go of the focus of the controls whose edit it gives up (the name, the
