@@ -1520,7 +1520,7 @@ impl McpServer {
 
     /// The result of `call` from `envelope`.
     fn answer_of(&self, call: &PreparedCall, mut envelope: Value) -> ToolAnswer {
-        let image = take_image(&mut envelope);
+        let image = take_image(&mut envelope).map(Box::new);
         let result_schema = self
             .catalogue
             .as_ref()

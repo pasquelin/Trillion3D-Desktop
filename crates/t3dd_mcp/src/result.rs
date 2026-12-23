@@ -70,7 +70,7 @@ pub(crate) struct ToolAnswer {
     /// The text block, when `mcp.text_mirror` asks for one.
     pub(crate) text: Option<String>,
     /// The image the command answered, as the block `image` of MCP, moved out of the envelope.
-    pub(crate) image: Option<Value>,
+    pub(crate) image: Option<Box<Value>>,
     /// Whether the command failed.
     pub(crate) is_error: bool,
     /// The progress to tell, when the client gave a token: the token, how far, out of what.
@@ -90,7 +90,7 @@ impl ToolAnswer {
                 block.insert("text".to_owned(), Value::String(text));
                 Value::Object(block)
             })
-            .chain(self.image)
+            .chain(self.image.map(|image| *image))
             .collect();
         let mut result = Map::new();
         result.insert("content".to_owned(), Value::Array(content));

@@ -259,7 +259,8 @@ fn a_call_waits_for_the_person_in_front_of_the_host() -> Outcome {
         scopes: Some(Grants::NONE.grant(Effect::Destroy)),
         ..ClientIdentity::default()
     };
-    let answered = said(&hosted.attach(&greedy)?.call(&remove)?)?;
+    let mut greedy = hosted.attach(&greedy)?;
+    let answered = said(&greedy.call(&remove)?)?;
     assert_eq!(code(&answered), "command.needs_confirmation");
     let mut person = attach(&hosted, true)?;
     let refuse_all = |person: &mut LinkClient| -> Outcome<u32> {
