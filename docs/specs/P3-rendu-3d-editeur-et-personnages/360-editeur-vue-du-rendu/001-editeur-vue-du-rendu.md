@@ -1,7 +1,7 @@
 # 360 — `editeur-vue-rendu`
 
 - **Famille** : P3b
-- **État** : PAS FAIT
+- **État** : PREMIÈRE PARTIE FAITE (fusionnée le 2026-12-23) ; le reste est sous « Pas encore fait »
 - **Ce que c'est** : pas 10
 
 ## Ce que le pas apporte
@@ -54,4 +54,12 @@ Ces promesses restent dues. Aucune n'est retirée.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Première partie, 2026-12-23.** Le moteur dessine la scène dans la vue de l'éditeur, sous l'interface.
+
+- **Relecture complète** : faite deux fois par un agent neuf, sur le lot puis sur sa correction.
+- **Défaut trouvé à l'essai** : la vue restait vide. Le rendu s'inscrivait après le dernier pas joué de la piste en
+  pause. Le numéro de publication demandée (point 3) le corrige.
+- **Contrôle du lot** : vert sous Linux, macOS et Windows. Conformité, verrous des bancs et valeurs en dur : verts.
+- **Sur une vraie carte (Metal)** : `sealed-draw`, 129 essais réussis, aucun échec. L'éditeur, ouvert six fois, a dessiné
+  la scène six fois. Au repos, il ne présente aucune image.
+- **Défauts connus** : issue #251 (trois cas rares, lus dans le code), #242 et #250.
