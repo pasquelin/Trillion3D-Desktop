@@ -51,7 +51,7 @@ pub use module::{
 };
 pub use painted::{
     Area, ChangedAreas, Handed, PAINTED_CONTRIBUTION, PaintTarget, PaintedLayer, ViewPlace,
-    declare_painted, painted_alone,
+    declare_covers, declare_painted, painted_alone,
 };
 pub use settings::ToneCurve;
 pub use stage::{DrawnOutput, ImageSubmitted, OutputShared, OutputState, PresentStage};

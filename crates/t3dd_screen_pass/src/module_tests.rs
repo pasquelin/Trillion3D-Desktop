@@ -304,9 +304,9 @@ fn the_numbers_of_the_codes_do_not_move() {
 }
 
 /// Without a package: one line per format of the standard range, refused once the loading ended,
-/// and one per closed profile, each with its reason; the event says each format once, by the
-/// numbers its manual gives. Fault to be seen: the reason of a line left out of its row; the words of
-/// the event exchanged.
+/// one per closed profile, then one per format of the covers, each with its reason; the event says
+/// each format once, by the numbers its manual gives. Fault to be seen: the reason of a line left
+/// out of its row; the words of the event exchanged.
 #[test]
 fn the_status_says_each_line_and_why() {
     let mut hosted = Hosted::new(&[&GPU, &SHADER, &SCREEN_PASS]);
@@ -328,6 +328,9 @@ fn the_status_says_each_line_and_why() {
         (row("extended_linear", half, "blocked"), closed),
         (row("hdr10_pq", half, "blocked"), closed),
         (row("hlg", half, "blocked"), closed),
+        // The covers of a view, whose absence the event leaves to the plan of a painted window.
+        (row("sdr", SDR_FORMATS[0], "refused"), absent),
+        (row("sdr", SDR_FORMATS[1], "refused"), absent),
     ];
     let rows = hosted.rows();
     assert_eq!(rows.len(), wanted.len(), "{rows:?}");

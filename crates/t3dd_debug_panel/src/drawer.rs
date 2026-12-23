@@ -46,7 +46,7 @@ pub(crate) struct Target {
 pub(crate) struct Place {
     /// The side of a dot.
     pub(crate) dot: u32,
-    /// Between the panel and the top left corner.
+    /// Between the panel and the sides of what it lies in.
     pub(crate) margin: u32,
 }
 
@@ -301,7 +301,11 @@ fn figures_of(window: &Followed, device: &GpuDevice) -> Figures {
         ram_bytes: t3dd_alloc::resident_bytes(),
         // What the system says the program uses; where it says nothing, what the engine took.
         gpu_bytes: Some(memory.used_bytes.unwrap_or(memory.taken_bytes)),
-        image: shared.output().map(|(_, extent)| extent),
+        // Under a painted interface, the image is that of the view.
+        image: shared
+            .view_area()
+            .map(|view| [view.w, view.h])
+            .or_else(|| shared.output().map(|(_, extent)| extent)),
     }
 }
 

@@ -474,6 +474,8 @@ pub(crate) struct MenuState<'a> {
     /// The projects opened, as File › Recent projects lists them
     /// ([`crate::session::Session::recent_projects_shown`]).
     pub(crate) projects: &'a [String],
+    /// Whether the panel of measures is shown over the view.
+    pub(crate) measures: bool,
     pub(crate) scale: f64,
 }
 
@@ -595,7 +597,12 @@ fn item_of(
         }
         _ => {
             let enabled = has_work(line, editor);
-            let (item, keyed): (Box<dyn IsMenuItem>, RowItem) = match line.row.ticked(editor) {
+            // The settings say the tick of the panel of measures, the editor every other.
+            let ticked = match line.row {
+                Row::Measures => Some(state.measures),
+                row => row.ticked(editor),
+            };
+            let (item, keyed): (Box<dyn IsMenuItem>, RowItem) = match ticked {
                 Some(on) => {
                     let check = CheckMenuItem::with_id(id, words, enabled, on, fixed);
                     let shown = Shown {
@@ -649,6 +656,18 @@ impl SystemMenu {
             projects: kept.projects,
             debug: kept.debug,
         })
+    }
+
+    /// Ticks the row of the panel of measures as it is `shown`, which the settings say and not the
+    /// editor ([`Self::follow`]): written only when it shows otherwise.
+    pub(crate) fn follow_measures(&mut self, shown: bool) {
+        for (line, check, ticked) in &mut self.ticks {
+            if line.row == Row::Measures
+                && let Some(on) = ticked.tick_to_write(shown)
+            {
+                check.set_checked(on);
+            }
+        }
     }
 
     /// The folder a row of File › Recent projects clicked names, as the menu lists it, if
@@ -939,7 +958,7 @@ mod tests {
             "  ○ Vue immersive (grey) [Ctrl+F11]",
             "  ☐ Agrandir la vue [Shift+Space]",
             "  ✓ Grille (grey)",
-            "  ○ Statistiques du moteur (grey)",
+            "  ☐ Statistiques du moteur",
             "  ✓ Icônes (grey)",
             "  ✓ Volumes (grey)",
             "  ○ Boîtes englobantes (grey)",
@@ -1064,6 +1083,7 @@ mod tests {
             Row::Switch(true) => format!("{indent}✓ {words} (grey)"),
             Row::Switch(false) => format!("{indent}○ {words} (grey)"),
             Row::Debug => format!("{indent}{words} (wanted gap)"),
+            Row::Measures => format!("{indent}☐ {words}"),
             _ if line
                 .row
                 .ticked(&Editor::new(crate::history::DEPTH))

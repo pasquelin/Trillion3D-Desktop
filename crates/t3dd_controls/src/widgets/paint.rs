@@ -399,6 +399,15 @@ pub struct Shadow {
 }
 
 impl Shadow {
+    /// The rectangle of the shadow of `rect`, dropped by `drop` and blurred over `blur` pixels.
+    pub fn area(rect: Rect, (blur, drop): (i64, i64)) -> Rect {
+        let spread = rect.inset(-blur.max(1));
+        Rect {
+            y: spread.y + drop,
+            ..spread
+        }
+    }
+
     /// Lays the soft shadow of `rect` (corners of `radius`), dropped by `drop` and blurred over
     /// `blur` pixels, in `color` (its alpha the darkest it gets), within the clip of `canvas`.
     ///
@@ -423,8 +432,9 @@ impl Shadow {
         if self.making != Some(making) {
             self.make(making);
         }
-        let blur = making.blur;
-        let (left, top) = (rect.x - blur, rect.y + drop - blur);
+        let Rect {
+            x: left, y: top, ..
+        } = Self::area(rect, (blur, drop));
         let width = self.width as usize;
         for (row, spans) in self.spans.iter().enumerate() {
             let y = top + row as i64;

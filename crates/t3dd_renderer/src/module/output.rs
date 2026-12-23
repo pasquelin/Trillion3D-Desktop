@@ -14,7 +14,7 @@ use t3dd_module::ServiceRequester;
 use t3dd_platform::WindowId;
 use t3dd_present::{OutputShared, PAINTED_CONTRIBUTION, painted_alone};
 use t3dd_render_graph::{ContributionSink, OutputExtent, OutputOutcome, RenderOutputId};
-use t3dd_screen_pass::ScreenPass;
+use t3dd_screen_pass::{ScreenPass, ScreenPassError};
 
 use crate::helpers::card::{CardMaking, CardServed, CardSlot, HelperCard, give_back_unused};
 use crate::helpers::feed::HelperFeed;
@@ -363,6 +363,13 @@ impl DrawnOutput {
         }
     }
 
+    /// Takes back what was given, if anything: whether it is to be asked again.
+    fn withdraw(&mut self, sink: &ContributionSink) -> bool {
+        self.given = None;
+        self.deposited = self.deposited && !self.leave(sink);
+        self.deposited
+    }
+
     /// Takes its passes back, a painted interface left alone in their place. Whether it is done: the
     /// queue of the graph may be full.
     fn leave(&self, sink: &ContributionSink) -> bool {
@@ -521,11 +528,7 @@ impl DrawnOutput {
     pub(super) fn give(&mut self, making: &Making<'_>, scenes: &[WorldScene]) -> Made {
         let mut made = Made::default();
         if self.worlds.is_empty() {
-            if self.deposited {
-                made.again = !self.leave(making.sink);
-                self.deposited = made.again;
-            }
-            self.given = None;
+            made.again = self.withdraw(making.sink);
             self.drawing = OutputDrawing::WithoutView;
             return made;
         }
@@ -563,6 +566,15 @@ impl DrawnOutput {
             screen: plan().is_some(),
             painted: painted.is_some(),
         };
+        // Its place left to a view no pass lays there would show nothing: the painter keeps it.
+        let planned = making.screen.zip(shared);
+        if painted.is_some()
+            && let Some(Err(error)) = planned.map(|(screen, shared)| screen.plan(shared))
+        {
+            made.again = self.withdraw(making.sink);
+            self.drawing = kept_by_the_painter(error);
+            return made;
+        }
         if self.given.as_ref() == Some(&given) {
             return made;
         }
@@ -662,6 +674,15 @@ impl DrawnOutput {
             views: t3dd_base::saturated_u32(views),
             drawing: refused.map_or(self.drawing, OutputDrawing::Refused),
         }
+    }
+}
+
+/// Where a view stands in a painted window whose final pass is not planned, by `error`: a matter of
+/// time, or refused for the reason said to the one who paints.
+fn kept_by_the_painter(error: ScreenPassError) -> OutputDrawing {
+    match error {
+        ScreenPassError::NotReady => OutputDrawing::Waiting,
+        error => OutputDrawing::Refused(error.code()),
     }
 }
 
@@ -771,4 +792,25 @@ impl BoundView {
 /// The key every consumer of the scene of `world` shares.
 pub(super) fn scene_key(world: TrackId) -> NameKey {
     of_rank(names::SCENE_KEY, world.to_raw().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A final pass being made is waited for; one refused is said to the one who paints the window,
+    /// by its code. Fault to be seen: the refusal taken for a matter of time, the view never drawn and
+    /// nothing said.
+    #[test]
+    fn a_painted_window_says_why_its_view_is_not_laid() {
+        assert_eq!(
+            kept_by_the_painter(ScreenPassError::NotReady),
+            OutputDrawing::Waiting
+        );
+        let absent = ScreenPassError::ShaderAbsent;
+        assert_eq!(
+            kept_by_the_painter(absent),
+            OutputDrawing::Refused(absent.code())
+        );
+    }
 }
