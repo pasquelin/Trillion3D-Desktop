@@ -48,6 +48,7 @@ module	t3dd_tasks/built	the probe of allocation per task, built only with the op
 module	t3dd_alloc/counting	the allocator that counts every allocation, built only with the option `counting`
 module	t3dd_editor/selftest	the script of the self-test of the editor and what it reads, built only with the option `self-test`
 module	t3dd_editor/self_test_loop	the part of the loop of the editor the self-test plays, built only with the option `self-test`
+module	t3dd_renderer/grid	the reckoning of the grid of the floor on the processor, which the tests compare with the grid drawn on a card
 allowed	p2-image-d-essai>t3dd_gpu/reference-backend	the test pattern, shipped on purpose, is drawn on the reference backend on a machine without a graphics card
 allowed	p2-image-d-essai>t3dd_gpu_module/reference-backend	the same, through the module of the card the test pattern starts
 tool	xtask	the tooling of the workspace, run by its developers
