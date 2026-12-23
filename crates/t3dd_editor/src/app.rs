@@ -2408,7 +2408,7 @@ impl Running {
         let look = self.inputs.look;
         let (anchor, opener) = match owner {
             PickerOwner::Properties(place, _) => {
-                (self.ui.rect_of(Hit::Colour(place)), &self.window)
+                (self.ui.rect_of(Hit::Colour(place)), &*self.window)
             }
             PickerOwner::Settings(index) => (
                 self.config
@@ -2416,7 +2416,7 @@ impl Running {
                     .and_then(|config| config.control_of(index)),
                 self.settings_pane
                     .as_ref()
-                    .map_or(&self.window, |pane| &pane.window),
+                    .map_or(&*self.window, |pane| &pane.window),
             ),
         };
         // Its field out of view: beside the pointer.
@@ -5288,7 +5288,7 @@ impl Running {
     /// settings, the picker of a colour, another window of the editor.
     fn window_of(&self, id: WindowId) -> Option<&Window> {
         match self.route(id) {
-            Route::Main => Some(&self.window),
+            Route::Main => Some(&*self.window),
             Route::Settings => self.settings_pane.as_ref().map(|pane| &pane.window),
             Route::Picker => self.picker.as_ref().map(|picker| &picker.pane.window),
             Route::Window(index) => self.windows.get(index).map(|window| &window.pane.window),
@@ -6454,7 +6454,7 @@ impl Running {
                     let opened = main_marker().and_then(|main| {
                         EditorWindow::open(
                             (event_loop, &mut self.gpu),
-                            (&self.window, main),
+                            (&*self.window, main),
                             (kind, self.language, self.zoom),
                             (
                                 &self.project,

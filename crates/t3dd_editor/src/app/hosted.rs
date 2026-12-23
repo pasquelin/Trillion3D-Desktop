@@ -20,7 +20,8 @@ use t3dd_platform::winit_backend::{key_of, read_displays};
 use t3dd_platform::{
     DisplayKey, DisplayReadOutcome, DisplayReads, DisplaySource, DisplayTable, HeaderWindow,
     LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost,
-    WindowBackend, WindowChange, WindowError, WindowKeepAlive, WindowModule, WindowSpec,
+    WindowBackend, WindowChange, WindowError, WindowFrame, WindowKeepAlive, WindowModule,
+    WindowSpec,
 };
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
@@ -121,6 +122,11 @@ struct EditorLoop {
 impl WindowBackend for EditorLoop {
     fn waker(&self) -> Arc<dyn LoopWaker> {
         Arc::clone(&self.waker) as Arc<dyn LoopWaker>
+    }
+
+    /// Not through the module: the editor opens its palettes, its menus and its bubbles itself.
+    fn floats_children(&self) -> bool {
+        false
     }
 
     fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
@@ -291,7 +297,11 @@ impl Natives<'_> {
 impl NativeWindows for Natives<'_> {
     /// The main window of the editor, which it asks once open ([`super::engine_window`]); it holds
     /// it at one place at a time.
-    fn create(&mut self, _: &WindowSpec) -> Result<NativeCreated, WindowError> {
+    fn create(
+        &mut self,
+        _: &WindowSpec,
+        _: Option<NativeWindowId>,
+    ) -> Result<NativeCreated, WindowError> {
         if self.lent.is_some() {
             return Err(refused("it lends its main window alone"));
         }
@@ -348,6 +358,17 @@ impl NativeWindows for Natives<'_> {
     /// None: the editor serves the header of its window itself ([`crate::own_header`]).
     fn header_window(&mut self, _: NativeWindowId) -> Option<&dyn HeaderWindow> {
         None
+    }
+
+    fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
+        let window = self.lent(id)?;
+        let (inner, outer) = (window.inner_position().ok()?, window.outer_position().ok()?);
+        let size = window.outer_size();
+        Some(WindowFrame {
+            inner_px: [inner.x, inner.y],
+            outer_px: [outer.x, outer.y],
+            outer_size_px: [size.width, size.height],
+        })
     }
 
     fn drag(&mut self, _: NativeWindowId) -> Result<(), WindowError> {
