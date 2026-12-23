@@ -110,6 +110,7 @@ pub(crate) fn window_spec() -> WindowSpec {
         decorations: true,
         header: t3dd_platform::WindowHeader::System,
         ime: false,
+        placement: t3dd_platform::WindowPlacement::default(),
     }
 }
 
