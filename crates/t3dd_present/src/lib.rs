@@ -14,6 +14,7 @@
 // amendment 10 line 28): linked, its code reached through `t3dd_gpu`.
 use t3dd_gpu_module as _;
 
+mod auto_in_flight;
 pub(crate) mod commands;
 pub mod counters;
 pub mod final_pass;

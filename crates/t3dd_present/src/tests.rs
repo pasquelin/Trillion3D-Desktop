@@ -1864,6 +1864,126 @@ fn the_images_in_flight_are_taken_while_the_output_runs() {
     );
 }
 
+/// A refresh that finds an image in flight waits for its end, not for the next refresh: the image
+/// leaves as soon as the conductor looks again, once, and the conductor is woken by the notice
+/// handled. Fault seen failing: the refresh dropped (the image leaves a whole period later: half
+/// the rate). Faults not posed yet: the conductor not woken; the same refresh served twice.
+#[test]
+fn a_refresh_held_by_an_image_in_flight_leaves_at_its_end() {
+    use t3dd_frame::conductor::{OutputStage, WakeHandle};
+
+    let rig = Rig::new();
+    let (entry, shared) = rig.output();
+    let (_, mut stage) = rig.stage(&entry, &shared);
+    // This thread plays the conductor: a wake lets its next park return at once.
+    shared.set_conductor(
+        WakeHandle::of_current_thread(),
+        t3dd_base::MonotonicClock::start(),
+    );
+    shared.push_notice_for_tests(ImageSubmitted {
+        image: FrameIndex(1),
+        shown: None,
+    });
+    let quarter = NanoDuration(period().0 / 4);
+    let first = t3dd_base::Nanos(period().0);
+    assert!(stage.image_due(first).is_none(), "one in flight");
+    // Its notice handled, the thread of presentation wakes the conductor.
+    thread::park_timeout(core::time::Duration::ZERO);
+    shared.in_flight.notice_handled(None);
+    shared.wake_held_stage();
+    let parked = std::time::Instant::now();
+    thread::park_timeout(ASLEEP_WAIT);
+    assert!(parked.elapsed() < ASLEEP_WAIT, "the conductor woken");
+    let at_end = first.saturating_add(quarter);
+    assert!(stage.image_due(at_end).is_some(), "the refresh held leaves");
+    assert!(
+        stage.image_due(at_end.saturating_add(quarter)).is_none(),
+        "one image per refresh"
+    );
+}
+
+/// The work of an image ends at its notice, not at its return, which the conductor reads late when
+/// nothing wakes it: a light image read back a whole period later is not a long one. An image whose
+/// notice never left says no work. Fault not posed yet: the return taken for the end.
+#[test]
+fn the_work_of_an_image_ends_at_its_notice() {
+    use t3dd_frame::conductor::{ImageReport, WakeHandle};
+
+    let rig = Rig::new();
+    let (_, shared) = rig.output();
+    let clock = t3dd_base::MonotonicClock::start();
+    shared.set_conductor(WakeHandle::of_current_thread(), clock);
+    let launched = clock.now();
+    shared.push_notice_for_tests(ImageSubmitted {
+        image: FrameIndex(1),
+        shown: None,
+    });
+    let submitted = clock.now();
+    let report = |launched: t3dd_base::Nanos, returned: t3dd_base::Nanos| ImageReport {
+        image: 1,
+        launched,
+        returned,
+        gpu_ns: None,
+        settings_applied: 0,
+        failed: false,
+        consumer_fault: false,
+    };
+    let returned = submitted.saturating_add(period());
+    let work = shared
+        .processor_work(&report(launched, returned))
+        .unwrap_or_else(|| panic!("the work of an image whose notice left"));
+    assert!(work <= submitted.0 - launched.0, "{work}");
+    let after = t3dd_base::Nanos(submitted.0 + 1);
+    assert_eq!(shared.processor_work(&report(after, returned)), None);
+}
+
+/// A stage made again starts the rule of `auto` from one image, and says so. Fault not posed yet:
+/// what the stage before it said, kept.
+#[test]
+fn a_stage_made_again_starts_auto_from_one() {
+    let rig = Rig::new();
+    let (entry, shared) = rig.output();
+    shared.say_auto_for_tests(crate::settings::InFlightReason::AutoTwoLate);
+    assert_eq!(shared.in_flight_effective().0, 2);
+    let (_, _stage) = rig.stage(&entry, &shared);
+    assert_eq!(
+        shared.in_flight_effective(),
+        (1, crate::settings::InFlightReason::AutoOne)
+    );
+}
+
+/// `auto` goes to two images in flight once images are late again and again, on the stage: the
+/// image that waited leaves beside the one in flight. Fault seen failing: a switch at the first
+/// image late. Fault not posed yet: the images in flight not given to the rule.
+#[test]
+fn images_late_again_and_again_take_two_images() {
+    use t3dd_frame::conductor::OutputStage;
+
+    let rig = Rig::new();
+    let (entry, shared) = rig.output();
+    let (_, mut stage) = rig.stage(&entry, &shared);
+    shared.push_notice_for_tests(ImageSubmitted {
+        image: FrameIndex(1),
+        shown: None,
+    });
+    let rules = crate::settings::PresentInFlightSettings::default();
+    let start = NanoDuration::from_millis(u64::from(rules.hysteresis_ms)).0 + period().0;
+    let mut refreshes = (0..).map(|turn: u64| t3dd_base::Nanos(start + turn * period().0));
+    let held = refreshes
+        .by_ref()
+        .take_while(|now| stage.image_due(*now).is_none())
+        .count();
+    // Each refresh finds the image late; the one that completes the count is served.
+    assert_eq!(
+        held + 1,
+        usize::try_from(rules.auto_late_images).unwrap_or(0)
+    );
+    assert_eq!(
+        shared.in_flight_effective(),
+        (2, crate::settings::InFlightReason::AutoTwoLate)
+    );
+}
+
 /// The images in flight are held one under the images of the layer of the surface, and a surface
 /// made with fewer images than `present.images_in_flight` now asks is made again by its thread at
 /// a turn without an image waiting; then the images in flight it asks are taken. Fault seen
@@ -1874,6 +1994,22 @@ fn more_images_in_flight_make_the_surface_again() {
     let rig = Rig::new();
     let (_, entry, presenting) = rig.presenting_asleep();
     let shared = &presenting.shared;
+    // One image in flight first, on a layer of two: `auto` asks a layer for its most.
+    let one = PresentBaseSettings {
+        images_in_flight: InFlightChoice::One,
+        rest_wake_ms: LONG_REST_MS,
+        ..PresentBaseSettings::default()
+    };
+    let made = entry.made.load(Ordering::Relaxed);
+    shared.apply(&one);
+    rig.handoff
+        .set_layer_images(one.layer_images.images(one.images_in_flight.most_images()));
+    shared.wake();
+    assert!(
+        rig.until(|| entry.made.load(Ordering::Relaxed) == made + 1
+            && shared.state() == OutputState::Running),
+        "a surface of two images"
+    );
     let before = entry.made.load(Ordering::Relaxed);
     let two = PresentBaseSettings {
         images_in_flight: InFlightChoice::Two,
@@ -1882,7 +2018,7 @@ fn more_images_in_flight_make_the_surface_again() {
     };
     shared.apply(&two);
     rig.handoff
-        .set_layer_images(two.layer_images.images(two.images_in_flight.images()));
+        .set_layer_images(two.layer_images.images(two.images_in_flight.most_images()));
     assert_eq!(
         shared.in_flight_limit(),
         1,

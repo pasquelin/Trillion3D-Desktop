@@ -3,12 +3,14 @@
 
 mod base;
 mod final_pass;
+mod in_flight;
 
 pub use base::{
     FailurePolicy, InFlightChoice, LayerImagesChoice, MOST_IN_FLIGHT, ModeChoice, OccludedPolicy,
     PresentBaseSettings, PresentOutputSettings,
 };
 pub use final_pass::{PresentFinalSettings, ToneCurve};
+pub use in_flight::PresentInFlightSettings;
 
 use t3dd_gpu::PresentMode;
 use t3dd_settings::{SettingType, SettingValue};
@@ -40,11 +42,12 @@ pub(crate) fn class_of_rank(rank: u16) -> DedicatedClass {
 }
 
 impl InFlightChoice {
-    /// The images in flight it gives: `auto` one, until the rule that switches lands.
-    pub fn images(self) -> u32 {
+    /// The most images in flight it gives: `auto` goes up to the most. What the layer of a surface
+    /// is made for, so that a switch of `auto` never makes it again.
+    pub fn most_images(self) -> u32 {
         match self {
-            Self::Auto | Self::One => 1,
-            Self::Two => MOST_IN_FLIGHT,
+            Self::One => 1,
+            Self::Auto | Self::Two => MOST_IN_FLIGHT,
         }
     }
 
@@ -58,15 +61,19 @@ impl InFlightChoice {
     }
 }
 
-/// Why the images in flight of an output are as many as they are (`present.status`).
+/// Why the images in flight of an output are as many as they are (`present.status`,
+/// `present.in_flight_changed`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
 pub enum InFlightReason {
     /// As `present.images_in_flight` names them.
     Chosen,
-    /// `auto`: one, until the rule that switches by the work of the processor and of the card
-    /// (`presentation-L2`).
+    /// `auto`: one, the work of an image holds in a refresh.
     AutoOne,
+    /// `auto`: two, images were still in flight at the refresh after theirs.
+    AutoTwoLate,
+    /// `auto`: two, the known work of an image passes its share of a refresh.
+    AutoTwoLong,
     /// Held one under the images of the layer its surface was made with, until it is made again.
     LayerImages,
     /// Held one under the images in flight the rings of the device were reserved for
@@ -74,32 +81,52 @@ pub enum InFlightReason {
     DeviceCapacity,
 }
 
+t3dd_base::define_choice_table!(pub(crate) InFlightReason {
+    Chosen,
+    AutoOne,
+    AutoTwoLate,
+    AutoTwoLong,
+    LayerImages,
+    DeviceCapacity
+} read byte);
+
 impl InFlightReason {
+    /// The images in flight `auto` gives for this reason of its own.
+    fn auto_images(self) -> u32 {
+        match self {
+            Self::AutoTwoLate | Self::AutoTwoLong => MOST_IN_FLIGHT,
+            Self::Chosen | Self::AutoOne | Self::LayerImages | Self::DeviceCapacity => 1,
+        }
+    }
+
     /// Its name, as `present.status` says it.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Chosen => "chosen",
-            Self::AutoOne => "auto_one_until_the_rule",
+            Self::AutoOne => "auto_one_the_work_holds",
+            Self::AutoTwoLate => "auto_two_images_late",
+            Self::AutoTwoLong => "auto_two_the_work_is_long",
             Self::LayerImages => "held_under_the_images_of_the_layer",
             Self::DeviceCapacity => "held_under_gpu.images_in_flight_capacity",
         }
     }
 }
 
-/// The images in flight an output keeps: `asked` (`present.images_in_flight`), held under
-/// `layer_cap` (the images of the layer of its surface less one; 0 before a surface) and under
-/// `device_cap` (`gpu.images_in_flight_capacity` less one; 0 before a device is read), and why.
+/// The images in flight an output keeps: `asked` (`present.images_in_flight`), `auto` as its rule
+/// last said (`auto`, one of its reasons), held under `layer_cap` (the images of the layer of its
+/// surface less one; 0 before a surface) and under `device_cap` (its share of
+/// `gpu.images_in_flight_capacity` less one; 0 before a device is read), and why.
 /// At least one: an output with none in flight would never present.
 pub fn images_in_flight(
     asked: InFlightChoice,
+    auto: InFlightReason,
     layer_cap: u32,
     device_cap: u32,
 ) -> (u32, InFlightReason) {
-    let mut images = asked.images();
-    let mut reason = if asked == InFlightChoice::Auto {
-        InFlightReason::AutoOne
+    let (mut images, mut reason) = if asked == InFlightChoice::Auto {
+        (auto.auto_images(), auto)
     } else {
-        InFlightReason::Chosen
+        (asked.most_images(), InFlightReason::Chosen)
     };
     for (cap, held) in [
         (layer_cap, InFlightReason::LayerImages),
@@ -313,23 +340,27 @@ mod tests {
     #[test]
     fn the_images_in_flight_are_held_under_the_device_and_the_layer() {
         assert_eq!(
-            images_in_flight(InFlightChoice::Two, 0, 0),
+            images_in_flight(InFlightChoice::Two, InFlightReason::AutoOne, 0, 0),
             (2, InFlightReason::Chosen)
         );
         assert_eq!(
-            images_in_flight(InFlightChoice::Auto, 0, 0),
+            images_in_flight(InFlightChoice::Auto, InFlightReason::AutoOne, 0, 0),
             (1, InFlightReason::AutoOne)
         );
         assert_eq!(
-            images_in_flight(InFlightChoice::Two, 1, 0),
+            images_in_flight(InFlightChoice::Auto, InFlightReason::AutoTwoLate, 2, 2),
+            (2, InFlightReason::AutoTwoLate)
+        );
+        assert_eq!(
+            images_in_flight(InFlightChoice::Two, InFlightReason::AutoOne, 1, 0),
             (1, InFlightReason::LayerImages)
         );
         assert_eq!(
-            images_in_flight(InFlightChoice::Two, 2, 1),
+            images_in_flight(InFlightChoice::Two, InFlightReason::AutoOne, 2, 1),
             (1, InFlightReason::DeviceCapacity)
         );
         assert_eq!(
-            images_in_flight(InFlightChoice::Two, 0, 2),
+            images_in_flight(InFlightChoice::Two, InFlightReason::AutoOne, 0, 2),
             (2, InFlightReason::Chosen)
         );
     }
