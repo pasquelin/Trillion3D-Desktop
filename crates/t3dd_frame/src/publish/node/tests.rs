@@ -678,7 +678,7 @@ fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
     for (part, room) in [(0, 16), (1, 4_096), (2, 4_096), (3, 0)] {
         feed.output
             .write(part, |case| {
-                case.transforms = t3dd_alloc::FrameBuffer::new(account, room)
+                case.transforms.open = t3dd_alloc::FrameBuffer::new(account, room)
             })
             .map_err(|_| "a case")?;
     }
@@ -691,7 +691,7 @@ fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
     let mut rooms = Vec::new();
     for part in 0..4 {
         feed.output
-            .write(part, |case| rooms.push(case.transforms.capacity()))
+            .write(part, |case| rooms.push(case.transforms.open.capacity()))
             .map_err(|_| "a case")?;
     }
     feed.close_round();
@@ -926,7 +926,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     feed.output.begin(capacity)?;
     for case in feed.output.read_in_order() {
         let case = case.value().ok_or("a case read")?;
-        assert!(case.transforms.is_empty() && case.sets.is_empty());
+        assert!(case.transforms.open.is_empty() && case.sets.open.is_empty());
     }
     feed.close_round();
     // The next publication gives those rows again, in its own step, still complete: the run
@@ -1817,7 +1817,7 @@ fn the_cases_past_the_parts_of_a_rise_hold_the_room() -> Outcome {
     feed.output.begin(3)?;
     for part in 0..3 {
         feed.output.write(part, |case| {
-            case.transforms = t3dd_alloc::FrameBuffer::new(account, 4);
+            case.transforms.open = t3dd_alloc::FrameBuffer::new(account, 4);
         })?;
     }
     let mut reserves = PublishReserves::default();
@@ -1828,7 +1828,7 @@ fn the_cases_past_the_parts_of_a_rise_hold_the_room() -> Outcome {
     let mut rooms = Vec::new();
     for part in 0..4 {
         feed.output
-            .write(part, |case| rooms.push(case.transforms.capacity()))?;
+            .write(part, |case| rooms.push(case.transforms.open.capacity()))?;
     }
     assert_eq!(rooms, [64, 64, 64, 0]);
     Ok(())
