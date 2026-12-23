@@ -9,8 +9,13 @@
 //!
 //! **The view.** A texture of the graph shows through a rectangle of the interface
 //! (`ViewPlace`), copied on the card into the output: no pixel of it passes by the processor. The
-//! rectangles of the interface over it (a bar of tools, a gizmo) are its covers, opaque. The two
-//! passes write disjoint pixels: what the interface paints under the view is never sent.
+//! two passes write disjoint pixels: what the interface paints under the view is never sent.
+//!
+//! **Over the view.** The rectangles of the interface over it (a bar of tools and its shadow, a
+//! gizmo) are its covers, their colours multiplied by their opacity. A pass sends what changed of
+//! them to a texture of the graph kept from one image to the next (`declare_covers`); who draws the
+//! view blends them there, in the pass that draws it, and the copy of the view then carries both. A
+//! view that moves under a still bar sends nothing.
 //!
 //! **What an image sends.** Every rectangle changed since the last image known in the output, the
 //! age of a buffer (Khronos, `EGL_EXT_buffer_age`): an image replaced before it was drawn, or lost,
@@ -28,15 +33,15 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use t3dd_base::mix::mix_into;
-use t3dd_base::{HasErrorCode, NameKey};
+use t3dd_base::{HasErrorCode, NameKey, PERMILLE_U32};
 use t3dd_gpu::{
     BufferRange, BufferTexels, GpuDevice, GpuError, TextureCopy, TextureFormat, TextureId,
     TextureRegion,
 };
 use t3dd_render_graph::{
-    ContributionId, CurrentTexture, CurrentTextures, DeclaredResource, DeclaredTexture, ImageFacts,
-    ImportedTexture, PassContext, PassRecord, PassSet, PassSetBuilder, RecordFault,
-    RenderGraphError, Stamp, Use, UseToken,
+    ContributionId, CurrentTexture, CurrentTextures, DeclaredResource, DeclaredTexture,
+    DeclaredTextureDesc, Extent, ImageFacts, ImportedTexture, PassContext, PassRecord, PassSet,
+    PassSetBuilder, ReadStage, RecordFault, RenderGraphError, Stamp, Use, UseToken,
 };
 
 use crate::counters::OutputCounters;
@@ -54,6 +59,17 @@ pub(crate) const PAINTED_PASS: NameKey = match NameKey::new("present_painted") {
 pub(crate) const VIEW_PASS: NameKey = match NameKey::new("present_view") {
     Ok(key) => key,
     Err(_) => panic!("`present_view` is a name key"),
+};
+
+/// Fixed (format): the name of the pass that sends what the interface shows over the view.
+pub(crate) const COVERS_PASS: NameKey = match NameKey::new("present_covers") {
+    Ok(key) => key,
+    Err(_) => panic!("`present_covers` is a name key"),
+};
+/// Fixed (format): the texture of the graph that holds what the interface shows over the view.
+const COVERS_HELD: NameKey = match NameKey::new("present_covers_held") {
+    Ok(key) => key,
+    Err(_) => panic!("`present_covers_held` is a name key"),
 };
 
 /// Fixed (structure): the room for rectangles of a set of changes, the highest value of
@@ -80,6 +96,9 @@ const TWO_ROWS: u32 = 2;
 
 /// Fixed (format): the number of no image: the painted images are numbered from one.
 const NO_IMAGE: u64 = 0;
+
+/// Fixed (format): the number of no form of a graph: they are numbered from one.
+const NO_FORM: u64 = 0;
 
 /// Fixed (format): the word of no texture.
 const NO_TEXTURE: u64 = 0;
@@ -166,7 +185,7 @@ impl Area {
 
 /// Gives `each` the parts of `area` in none of `holes`: rectangles that share no pixel. No
 /// allocation: as deep as the holes, a few at most.
-fn outside(area: Area, holes: &[Area], each: &mut dyn FnMut(Area)) {
+pub(crate) fn outside(area: Area, holes: &[Area], each: &mut dyn FnMut(Area)) {
     if area.is_empty() {
         return;
     }
@@ -370,7 +389,7 @@ impl ChangedAreas {
 }
 
 /// Where a view shows through the painted image: its rectangle, and the rectangles of the interface
-/// over it, opaque.
+/// over it, blended with it by the opacity of each pixel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ViewPlace {
     area: Area,
@@ -422,9 +441,14 @@ impl ViewPlace {
         Some(cut)
     }
 
-    /// Gives `each` the parts of `area` the interface shows: out of the view, and its covers.
-    fn interface_in(&self, area: Area, each: &mut dyn FnMut(Area)) {
-        outside(area, &[self.area], each);
+    /// Gives `each` the rectangles the interface shows over the view, none sharing a pixel with
+    /// another: a pixel is blended once.
+    pub fn over(&self, each: &mut dyn FnMut(Area)) {
+        self.over_in(self.area, each);
+    }
+
+    /// Gives `each` the parts of `area` the interface shows over the view.
+    fn over_in(&self, area: Area, each: &mut dyn FnMut(Area)) {
         for (at, cover) in self.covers().iter().enumerate() {
             if let Some(part) = area.cut_to(*cover) {
                 // Those before it gave the pixels they share.
@@ -522,6 +546,115 @@ struct Piece {
     bytes: usize,
 }
 
+/// Rectangles of a packet sent together, and their bytes, side by side in those of the packet.
+#[derive(Debug, Default)]
+struct Section {
+    /// Its rectangles, which share no pixel; the offset of each is from the start of the section.
+    pieces: Vec<Piece>,
+    /// Its first byte among those of the packet.
+    start: usize,
+    /// Its bytes.
+    held: usize,
+}
+
+impl Section {
+    /// Empty, its bytes from `start`. Its room is kept from one image to the next.
+    fn begin(&mut self, start: usize) {
+        self.pieces.clear();
+        self.start = start;
+        self.held = 0;
+    }
+
+    /// Adds `area`, in texels of `texel` bytes.
+    fn push(&mut self, area: Area, texel: u32, steps: Steps) {
+        let packed = area.w.saturating_mul(texel);
+        let row_bytes = packed.next_multiple_of(steps.row);
+        let offset = self.held.next_multiple_of(length(steps.slice));
+        let bytes = length(row_bytes) * length(area.h - 1) + length(packed);
+        self.pieces.push(Piece {
+            area,
+            offset,
+            row_bytes,
+            bytes,
+        });
+        self.held = offset + bytes;
+    }
+
+    /// The byte after its last one.
+    const fn end(&self) -> usize {
+        self.start + self.held
+    }
+
+    /// Its bytes in those of its packet, `bytes`.
+    fn texels<'p>(&self, bytes: &'p [u8]) -> &'p [u8] {
+        bytes.get(self.start..self.end()).unwrap_or(&[])
+    }
+
+    /// Has `paint` write each of its rectangles in `bytes`, those of its packet.
+    fn paint(&self, bytes: &mut [u8], paint: &mut dyn FnMut(Area, usize, &mut [u8])) {
+        for piece in &self.pieces {
+            let first = self.start + piece.offset;
+            if let Some(rows) = bytes.get_mut(first..first + piece.bytes) {
+                paint(piece.area, length(piece.row_bytes), rows);
+            }
+        }
+    }
+
+    /// Sends it by the upload ring and copies its rectangles into `to`, which holds `extent`
+    /// texels: whether it is recorded. `false` when the ring has no room: too small, it grows at the
+    /// next points of service, and the next images send it again. No fault: the form would be given
+    /// up for it.
+    fn send(
+        &self,
+        ctx: &mut PassContext<'_>,
+        shared: &OutputShared,
+        bytes: &[u8],
+        (to, extent): (TextureId, [u32; crate::PAIR]),
+    ) -> Result<bool, RecordFault> {
+        if self.pieces.is_empty() {
+            return Ok(true);
+        }
+        let texels = self.texels(bytes);
+        let mut written = Ok(());
+        let sent = ctx.recorder().upload(texels.len(), &mut |into| {
+            written = into.write(0, texels);
+        });
+        let range = match sent {
+            Ok(range) => range,
+            Err(GpuError::UploadFull { .. }) => {
+                ctx.ask_service();
+                shared.painted.refused.store(true, Ordering::Release);
+                OutputCounters::count(&shared.counters.painted_refused);
+                return Ok(false);
+            }
+            Err(error) => return Err(RecordFault { code: error.code() }),
+        };
+        written.map_err(|error| RecordFault { code: error.code() })?;
+        for piece in &self.pieces {
+            let Some(area) = piece.area.cut_to(Area::of(extent)) else {
+                continue;
+            };
+            ctx.recorder().copy_texture(&TextureCopy::BufferToTexture {
+                from: BufferTexels {
+                    range: BufferRange {
+                        buffer: range.buffer,
+                        offset: range.offset + t3dd_base::saturated_u64(piece.offset),
+                        bytes: t3dd_base::saturated_u64(piece.bytes),
+                    },
+                    row_bytes: piece.row_bytes,
+                },
+                to: at_corner(to, area.x, area.y),
+                extent: [area.w, area.h],
+            });
+        }
+        shared
+            .counters
+            .painted_bytes
+            .fetch_add(t3dd_base::saturated_u64(self.held), Ordering::Relaxed);
+        Ok(true)
+    }
+}
+
 /// What a painted image sends to one output.
 #[derive(Debug)]
 struct Packet {
@@ -533,11 +666,18 @@ struct Packet {
     view: Option<ViewPlace>,
     /// The number of the image that placed that view there.
     placed: u64,
-    /// Its rectangles, which share no pixel.
-    pieces: Vec<Piece>,
-    /// Its texels: the first `held` bytes; the rest is the room of a larger one.
+    /// What it changes around the view.
+    around: Section,
+    /// What it changes over the view, for a texture that holds the covers of the image before;
+    /// empty when `renewed`.
+    changed: Section,
+    /// The covers whole, for a texture that holds nothing: that of a form just made, without the
+    /// painter asked anything.
+    covers: Section,
+    /// Whether every cover changed.
+    renewed: bool,
+    /// Its texels, those of its sections; past them, the room of a larger one.
     bytes: Vec<u8>,
-    held: usize,
 }
 
 impl Packet {
@@ -548,9 +688,11 @@ impl Packet {
             output,
             view: None,
             placed: NO_IMAGE,
-            pieces: Vec::new(),
+            around: Section::default(),
+            changed: Section::default(),
+            covers: Section::default(),
+            renewed: false,
             bytes: Vec::new(),
-            held: 0,
         }
     }
 
@@ -563,42 +705,49 @@ impl Packet {
         texel: u32,
         steps: Steps,
     ) {
-        self.pieces.clear();
-        let (pieces, view) = (&mut self.pieces, &self.view);
-        let mut held = 0_usize;
-        let mut push = |area: Area| {
-            let packed = area.w.saturating_mul(texel);
-            let row_bytes = packed.next_multiple_of(steps.row);
-            let offset = held.next_multiple_of(length(steps.slice));
-            let bytes = length(row_bytes) * length(area.h - 1) + length(packed);
-            pieces.push(Piece {
-                area,
-                offset,
-                row_bytes,
-                bytes,
-            });
-            held = offset + bytes;
-        };
-        let mut part = |area: Area| match view {
-            Some(view) => view.interface_in(area, &mut push),
-            None => push(area),
-        };
-        if sent.is_whole() {
-            part(Area::of(extent));
+        let whole = [Area::of(extent)];
+        self.renewed = sent.is_whole();
+        let areas = if self.renewed {
+            &whole[..]
         } else {
-            for area in sent.areas() {
-                part(*area);
+            sent.areas()
+        };
+        let under = self.view.map(|view| [view.area]);
+        let holes = under.as_ref().map_or(&[][..], |area| &area[..]);
+        self.around.begin(0);
+        for area in areas {
+            outside(*area, holes, &mut |part| {
+                self.around.push(part, texel, steps);
+            });
+        }
+        self.changed.begin(self.around.end());
+        if let Some(view) = &self.view
+            && !self.renewed
+        {
+            for area in areas {
+                view.over_in(*area, &mut |part| self.changed.push(part, texel, steps));
             }
         }
-        self.held = held;
+        self.covers.begin(self.changed.end());
+        if let Some(view) = &self.view {
+            view.over(&mut |part| self.covers.push(part, texel, steps));
+        }
+        let held = self.covers.end();
         if self.bytes.len() < held {
             self.bytes.resize(held, 0);
         }
     }
 
-    /// Its texels.
-    fn texels(&self) -> &[u8] {
-        self.bytes.get(..self.held).unwrap_or(&[])
+    /// Whether it changes nothing the interface shows over its view.
+    fn keeps_covers(&self) -> bool {
+        self.view.is_some() && !self.renewed && self.changed.pieces.is_empty()
+    }
+
+    /// Has `paint` write its rectangles.
+    fn paint(&mut self, paint: &mut dyn FnMut(Area, usize, &mut [u8])) {
+        for section in [&self.around, &self.changed, &self.covers] {
+            section.paint(&mut self.bytes, paint);
+        }
     }
 }
 
@@ -634,6 +783,12 @@ pub(crate) struct PaintedWords {
     written: AtomicU64,
     /// Whether the upload ring could not take it: no room.
     refused: AtomicBool,
+    /// The form of the graph whose texture the image being made filled with the covers of its
+    /// packet; `NO_FORM` when it did not.
+    covers_written: AtomicU64,
+    /// The form whose texture holds the covers of the last number known in the output, or of a later
+    /// one; `NO_FORM` when none does.
+    covers_held: AtomicU64,
     /// The last number known in the output.
     applied: AtomicU64,
     /// The output that holds it, by its word.
@@ -685,6 +840,8 @@ impl PaintedWords {
             taken: ArcSwapOption::empty(),
             written: AtomicU64::new(NO_IMAGE),
             refused: AtomicBool::new(false),
+            covers_written: AtomicU64::new(NO_FORM),
+            covers_held: AtomicU64::new(NO_FORM),
             applied: AtomicU64::new(NO_IMAGE),
             holds: AtomicU64::new(NO_TEXTURE),
             presented: AtomicU64::new(NO_TEXTURE),
@@ -867,17 +1024,29 @@ impl PaintedWords {
         }
         let written = self.written.swap(NO_IMAGE, Ordering::AcqRel);
         let refused = self.refused.swap(false, Ordering::AcqRel);
+        let covers = self.covers_written.swap(NO_FORM, Ordering::AcqRel);
         let taken = self.taken.load();
         if whole {
+            if covers != NO_FORM {
+                self.covers_held.store(covers, Ordering::Release);
+            }
             if written != NO_IMAGE
                 && let Some(packet) = taken.as_ref()
             {
                 self.holds
                     .store(packet.output.raw().to_word(), Ordering::Release);
-                self.applied.store(written, Ordering::Release);
+                // Around the view and over it, or neither: the next packet leaves from one image.
+                if !refused {
+                    self.applied.store(written, Ordering::Release);
+                }
+                if covers == NO_FORM && !packet.keeps_covers() {
+                    // An image without a view, or refused: the texture is left behind.
+                    self.covers_held.store(NO_FORM, Ordering::Release);
+                }
             }
         } else {
             self.lost.fetch_add(1, Ordering::Relaxed);
+            self.covers_held.store(NO_FORM, Ordering::Release);
         }
         if whole && !refused {
             self.retried.store(0, Ordering::Relaxed);
@@ -1006,7 +1175,9 @@ impl PaintedLayer {
     /// Hands an image of `extent`, `changed` since the one before, over `view`. `paint` writes each
     /// rectangle sent: given the rectangle, the bytes from a row to the next and its rows, in the
     /// format of the output. It is called at once, for a few rectangles, in no order; never for a
-    /// pixel the view hides.
+    /// pixel the view hides. Over the view, a colour is multiplied by its opacity, and a pixel where
+    /// nothing is painted is zero; the covers are written whole each time, beside what changed of
+    /// them: they stay in the packet, and leave it for a texture made again.
     ///
     /// A view is placed once its texture is in its cell: before, the interface paints its place. The
     /// place it leaves, and the covers it receives, are sent without being said changed.
@@ -1079,14 +1250,7 @@ impl PaintedLayer {
             packet.placed = self.placed;
             let texel = t3dd_base::saturated_u32_of(output.format.texel_bytes());
             packet.lay_out(&self.sent, extent, texel, steps);
-            for piece in &packet.pieces {
-                if let Some(rows) = packet
-                    .bytes
-                    .get_mut(piece.offset..piece.offset + piece.bytes)
-                {
-                    paint(piece.area, length(piece.row_bytes), rows);
-                }
-            }
+            packet.paint(paint);
         }
         words.newest.store(Some(Arc::clone(shared_packet)));
         self.owed = false;
@@ -1119,12 +1283,21 @@ impl OutputShared {
     /// view. Read by the passes that draw the view, at each image: the same answer until the next
     /// one begins. The view is drawn at this size, from the corner of its texture.
     pub fn view_area(&self) -> Option<Area> {
-        self.painted
-            .taken
-            .load()
-            .as_ref()
-            .and_then(|packet| packet.view)
-            .map(|view| view.area)
+        self.view_place().map(|view| view.area)
+    }
+
+    /// The same with the rectangles of the interface over it, which the pass that draws the view
+    /// blends from the texture of [`declare_covers`].
+    pub fn view_place(&self) -> Option<ViewPlace> {
+        let taken = self.painted.taken.load();
+        taken.as_ref().and_then(|packet| packet.view)
+    }
+
+    /// The number of the painted image that gave [`Self::view_place`] what it answers: for the stamp
+    /// of a pass that reads it.
+    pub fn view_placed(&self) -> u64 {
+        let taken = self.painted.taken.load();
+        taken.as_ref().map_or(NO_IMAGE, |packet| packet.placed)
     }
 }
 
@@ -1160,9 +1333,9 @@ pub fn painted_alone(shared: &Arc<OutputShared>) -> Result<PassSet, RenderGraphE
 ///
 /// Declared last: the passes that draw `view` come before in the same contribution. `view` has the
 /// format of the output (`OutputShared::output_format`), encoded for the screen, and holds at least
-/// [`OutputShared::view_area`], drawn from its corner. A current import, kept by its owner, lets the
-/// interface change without the view drawn again. No other pass may import
-/// [`DRAWN_OUTPUT`]: one writer per image.
+/// [`OutputShared::view_area`], drawn from its corner, what the interface shows over it blended in
+/// ([`declare_covers`]). A current import, kept by its owner, lets the interface change without the
+/// view drawn again. No other pass may import [`DRAWN_OUTPUT`]: one writer per image.
 pub fn declare_painted(
     set: &mut PassSetBuilder,
     shared: &Arc<OutputShared>,
@@ -1204,6 +1377,101 @@ pub fn declare_painted(
     }));
 }
 
+/// Declares in `set`, the contribution that draws the view of the output `shared`, the pass
+/// `present_covers`, which sends what the interface shows over that view, and gives the texture it
+/// keeps: of the format `format` of the output, a pixel of it for a pixel of the window, its colours
+/// multiplied by their opacity. Only the rectangles of [`ViewPlace::over`] hold something.
+///
+/// Declared before the pass that draws the view as the screen takes it, which reads the texture in
+/// its fragments and lays each rectangle over the view: `source + (1 - opacity) * view`.
+///
+/// # Errors
+///
+/// What the graph refuses of the texture.
+pub fn declare_covers(
+    set: &mut PassSetBuilder,
+    shared: &Arc<OutputShared>,
+    format: TextureFormat,
+) -> Result<DeclaredTexture, RenderGraphError> {
+    let held = set.texture(
+        COVERS_HELD,
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled {
+                permille: PERMILLE_U32,
+            },
+            format,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    set.export_texture(held, Use::Sampled(ReadStage::Fragment))?;
+    let mut pass = set.pass(COVERS_PASS);
+    let to = pass.copy_to(DeclaredResource::Texture(held)).token();
+    pass.optional().keeps_output();
+    pass.record(Box::new(CoversSend {
+        shared: Arc::clone(shared),
+        to,
+    }));
+    Ok(held)
+}
+
+/// The code of the pass `present_covers`.
+struct CoversSend {
+    shared: Arc<OutputShared>,
+    to: UseToken,
+}
+
+impl CoversSend {
+    /// Whether the texture of the image of `facts`, made with the form of the graph, holds the covers
+    /// known in the output.
+    fn held(&self, facts: &ImageFacts) -> bool {
+        self.shared.painted.covers_held.load(Ordering::Acquire) == facts.form()
+    }
+}
+
+impl PassRecord for CoversSend {
+    /// New at each image it is due: its tape names the upload ring.
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp::ALWAYS
+    }
+
+    /// Due when it has something to send: else its texture keeps its content, and the view is not
+    /// drawn again for it.
+    fn due(&self, image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
+        let words = &self.shared.painted;
+        let taken = words.taken.load();
+        taken.as_ref().is_some_and(|packet| {
+            packet.view.is_some()
+                && (!self.held(image) || (words.pending() && !packet.keeps_covers()))
+        })
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let texture = ctx.texture(self.to).ok_or(NO_SIDE)?;
+        let facts = *ctx.facts();
+        let words = &self.shared.painted;
+        let taken = words.taken.load();
+        let Some(packet) = taken.as_ref() else {
+            return Ok(());
+        };
+        let section = if packet.renewed || !self.held(&facts) {
+            &packet.covers
+        } else {
+            &packet.changed
+        };
+        let into = (texture, facts.capacity());
+        if section.send(ctx, &self.shared, &packet.bytes, into)? {
+            words.covers_written.store(facts.form(), Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
 /// The fault of a pass whose texture is not there: never recorded without it, not due then.
 const NO_SIDE: RecordFault = RecordFault {
     code: t3dd_render_graph::codes::UNKNOWN_RESOURCE,
@@ -1241,46 +1509,11 @@ impl PassRecord for PaintedSend {
         let Some(packet) = taken.as_ref().filter(|_| words.pending()) else {
             return Ok(());
         };
-        if !packet.pieces.is_empty() {
-            let texels = packet.texels();
-            let mut written = Ok(());
-            let sent = ctx.recorder().upload(texels.len(), &mut |into| {
-                written = into.write(0, texels);
-            });
-            let range = match sent {
-                Ok(range) => range,
-                // Too small, the ring grows at the next points of service: sent again by the next
-                // images. No fault: the form would be given up for it.
-                Err(GpuError::UploadFull { .. }) => {
-                    ctx.ask_service();
-                    words.refused.store(true, Ordering::Release);
-                    OutputCounters::count(&self.shared.counters.painted_refused);
-                    return Ok(());
-                }
-                Err(error) => return Err(RecordFault { code: error.code() }),
-            };
-            written.map_err(|error| RecordFault { code: error.code() })?;
-            for piece in &packet.pieces {
-                ctx.recorder().copy_texture(&TextureCopy::BufferToTexture {
-                    from: BufferTexels {
-                        range: BufferRange {
-                            buffer: range.buffer,
-                            offset: range.offset + t3dd_base::saturated_u64(piece.offset),
-                            bytes: t3dd_base::saturated_u64(piece.bytes),
-                        },
-                        row_bytes: piece.row_bytes,
-                    },
-                    to: at_corner(output.texture, piece.area.x, piece.area.y),
-                    extent: [piece.area.w, piece.area.h],
-                });
-            }
+        let into = (output.texture, output.extent);
+        if packet.around.send(ctx, &self.shared, &packet.bytes, into)? {
+            OutputCounters::count(&self.shared.counters.painted_sent);
+            words.written.store(packet.number, Ordering::Release);
         }
-        let counters = &self.shared.counters;
-        OutputCounters::count(&counters.painted_sent);
-        counters
-            .painted_bytes
-            .fetch_add(t3dd_base::saturated_u64(packet.held), Ordering::Relaxed);
-        words.written.store(packet.number, Ordering::Release);
         Ok(())
     }
 }
@@ -1337,27 +1570,17 @@ impl PassRecord for ViewCopy {
         let output = ctx.current(self.to.token).ok_or(NO_SIDE)?;
         let texture = ctx.texture(self.from.token).ok_or(NO_SIDE)?;
         let held = ctx.current(self.from.token).map(|view| view.extent);
-        let taken = self.shared.painted.taken.load();
-        let Some(view) = taken.as_ref().and_then(|packet| packet.view) else {
+        let Some(place) = self.shared.view_area() else {
             return Ok(());
         };
-        let place = view.area;
         // A view drawn smaller than its place, while it follows it, fills its corner. One of the graph
         // is never drawn past the image: a window made much larger keeps the textures of its former
         // size until its graph is made again.
         let [w, h] = held.unwrap_or(ctx.facts().extent());
-        let shown = Area {
-            w: place.w.min(w),
-            h: place.h.min(h),
-            ..place
-        };
-        let recorder = ctx.recorder();
-        outside(shown, view.covers(), &mut |part| {
-            recorder.copy_texture(&TextureCopy::TextureToTexture {
-                from: at_corner(texture, part.x - place.x, part.y - place.y),
-                to: at_corner(output.texture, part.x, part.y),
-                extent: [part.w, part.h],
-            });
+        ctx.recorder().copy_texture(&TextureCopy::TextureToTexture {
+            from: TextureRegion::corner(texture),
+            to: at_corner(output.texture, place.x, place.y),
+            extent: [place.w.min(w), place.h.min(h)],
         });
         Ok(())
     }
@@ -1543,6 +1766,57 @@ mod tests {
         }
     }
 
+    /// A change over the view is painted for the texture that holds its covers, which are painted
+    /// whole beside it, for one made again; a change around it leaves that texture as it is, known
+    /// until an image is lost or shows no view. Faults to be seen: a cover not painted whole; the
+    /// texture taken for right after an image lost.
+    #[test]
+    fn a_texture_of_the_covers_is_known_until_it_is_left_behind() {
+        let (shared, mut layer) = painter();
+        let words = &shared.painted;
+        let mut view = ViewPlace::new(Area::new(10, 10, 50, 40));
+        let cover = Area::new(20, 20, 10, 10);
+        assert!(view.cover(cover));
+        let _ = painted(&mut layer, &ChangedAreas::whole(), Some(&view));
+        words.covers_written.store(4, Ordering::Release);
+        assert!(!image(&shared, true));
+        let held = || words.covers_held.load(Ordering::Acquire);
+        assert_eq!(held(), 4, "written");
+        let part = Area::new(22, 22, 2, 2);
+        let given = painted(&mut layer, &changes(&[part]), Some(&view));
+        assert_eq!(given, [part, cover]);
+        words.covers_written.store(4, Ordering::Release);
+        assert!(!image(&shared, true));
+        let around = Area::new(0, 0, 4, 4);
+        let given = painted(&mut layer, &changes(&[around]), Some(&view));
+        assert_eq!(given, [around, cover]);
+        assert!(!image(&shared, true));
+        assert_eq!(held(), 4, "nothing to send over the view");
+        let _ = painted(&mut layer, &changes(&[around]), Some(&view));
+        assert!(image(&shared, false));
+        assert_eq!(held(), NO_FORM, "an image lost");
+        words.covers_written.store(4, Ordering::Release);
+        assert!(!image(&shared, true));
+        assert_eq!(held(), 4, "sent again");
+        let _ = painted(&mut layer, &ChangedAreas::none(), None);
+        assert!(!image(&shared, true));
+        assert_eq!(held(), NO_FORM, "no view");
+    }
+
+    /// A packet whose covers found no room is not in the output, though the rest of it is: it is sent
+    /// again. Fault to be seen: the image taken for applied, the bar never drawn.
+    #[test]
+    fn a_packet_without_its_covers_is_sent_again() {
+        let (shared, mut layer) = painter();
+        let view = ViewPlace::new(Area::new(10, 10, 50, 40));
+        let _ = painted(&mut layer, &ChangedAreas::whole(), Some(&view));
+        shared.painted.refused.store(true, Ordering::Release);
+        assert!(image(&shared, true), "another image is asked");
+        assert!(shared.painted.pending());
+        assert!(!image(&shared, true));
+        assert!(!shared.painted.pending());
+    }
+
     /// A view that moves leaves its place to the interface, sent without being said changed; its new
     /// place is not. Fault seen failing: the place left kept on the screen.
     #[test]
@@ -1655,9 +1929,11 @@ mod tests {
             assert_eq!(handed, Handed::Taken);
             let _ = image(&shared, true);
         };
-        // Each packet holds a whole image once.
-        for _ in 0..PACKETS {
-            turn(&ChangedAreas::whole());
+        // Each packet holds a whole image once, then the rectangles of a part of it.
+        for changed in [&ChangedAreas::whole(), &changed] {
+            for _ in 0..PACKETS {
+                turn(changed);
+            }
         }
         let counted = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..REMEMBERED {

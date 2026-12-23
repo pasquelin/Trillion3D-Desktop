@@ -10404,7 +10404,7 @@ impl App {
         let bars = scene
             && (!view_held || running.overlays_stale || running.overlays_key != Some(overlay_key));
         let overlays = scene && (draws_view || bars);
-        // Over the view of the engine, the mark of the axes and its readout show on a ground each.
+        // Over the view of the engine, the mark of the axes and its readout show in a place each.
         let marks = placed.as_ref().map(|_| {
             widgets::AxisMark::areas(
                 (&running.text, &running.inputs.look),
@@ -10412,27 +10412,29 @@ impl App {
                 &running.texts.camera,
             )
         });
-        // Their grounds would wipe the bar they lie over: the bars are drawn again with them.
+        // Cleared, they would wipe the bar they lie over: the bars are drawn again with them.
         let bars = bars
             || draws_view
                 && marks.is_some_and(|marks| {
                     let mut kinds = view_tools::Bar::ALL.into_iter();
                     kinds.any(|bar| {
-                        let frame = running.tools.frame(bar);
-                        frame.is_some_and(|frame| marks.iter().any(|mark| frame.overlaps(mark)))
+                        running.tools.frame(bar).is_some_and(|frame| {
+                            let reach = widgets::Toolbar::reach(&running.inputs.look, frame);
+                            marks.iter().any(|mark| reach.overlaps(mark))
+                        })
                     })
                 });
         // The view drawn laid itself into the image; else the last one drawn is laid again under
-        // the bars drawn again.
+        // the bars drawn again. That of the engine shows through what nothing paints.
         if overlays && let Some(marks) = &marks {
-            let grounds = if bars {
+            let cleared = if bars {
                 core::slice::from_ref(&view)
             } else {
                 marks.as_slice()
             };
-            for ground in grounds {
-                space::lay_ground(&mut running.frame, *ground);
-                running.changed.add(*ground);
+            for area in cleared {
+                space::clear(&mut running.frame, *area);
+                running.changed.add(*area);
             }
         } else if overlays && !draws_view {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.view_laid");
@@ -10491,7 +10493,8 @@ impl App {
         if scene {
             for bar in view_tools::Bar::ALL {
                 if let Some(frame) = running.tools.frame(bar) {
-                    cover(frame);
+                    // With its shadow: the view shows through it and through its corners.
+                    cover(widgets::Toolbar::reach(&running.inputs.look, frame));
                     running.ui.note_over(frame, Hit::Tools(bar));
                 }
             }

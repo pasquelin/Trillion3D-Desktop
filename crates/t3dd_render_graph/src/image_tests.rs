@@ -138,6 +138,7 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
 fn facts(image: u64) -> ImageFacts {
     ImageFacts {
         image,
+        form: 1,
         extent: [8, 8],
         capacity: [8, 8],
         region: 0,

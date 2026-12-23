@@ -43,3 +43,39 @@ entries = [
 development_only = true
 axes = [{ name = "profile", values = 4, changes_interface = true }]
 targets = { colors = ["rgba16_float"] }
+
+# What the interface shows over a view, laid over it in the pass that draws the view: no shipped game
+# paints a window by the processor.
+[[structure]]
+name = "CoverPush"
+source = "covers.slang"
+push = true
+indices = ["painted"]
+
+[[recipe]]
+name = "screen_pass.cover_bgra8"
+sort = "render"
+push = "CoverPush"
+entries = [
+    { stage = "vertex", source = "covers.slang", name = "cover_vertex" },
+    { stage = "fragment", source = "covers.slang", name = "cover_fragment" },
+]
+development_only = true
+targets = { colors = ["bgra8_unorm"] }
+fixed = { blend = [
+    { color = { source = "one", destination = "one_minus_source_alpha" }, alpha = { source = "one", destination = "one_minus_source_alpha" } },
+] }
+
+[[recipe]]
+name = "screen_pass.cover_rgba8"
+sort = "render"
+push = "CoverPush"
+entries = [
+    { stage = "vertex", source = "covers.slang", name = "cover_vertex" },
+    { stage = "fragment", source = "covers.slang", name = "cover_fragment" },
+]
+development_only = true
+targets = { colors = ["rgba8_unorm"] }
+fixed = { blend = [
+    { color = { source = "one", destination = "one_minus_source_alpha" }, alpha = { source = "one", destination = "one_minus_source_alpha" } },
+] }

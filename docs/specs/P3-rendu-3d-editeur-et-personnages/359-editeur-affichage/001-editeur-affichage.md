@@ -70,15 +70,30 @@ pixels ne passe par le processeur.
 6. L'éditeur place la vue par `ViewPlace` à chaque `hand`. Il la place **une fois sa texture publiée** ; avant,
    l'interface peint ce rectangle.
 7. Les barres d'outils et le repère des axes, posés sur la vue, sont ses **couvertures** (`ViewPlace::cover`) :
-   seize rectangles opaques au plus. L'interface en peint chaque pixel.
-8. Le graphe copie la vue moins ses couvertures (`present_view`), puis l'interface autour
+   seize rectangles au plus. L'interface y peint sur du vide. Chaque pixel porte son opacité, et sa couleur
+   est multipliée par elle.
+8. Le graphe copie la vue avec ses couvertures (`present_view`), puis l'interface autour
    (`present_painted`). Les deux passes n'écrivent jamais le même pixel.
 9. Le rectangle qu'une vue quitte et celui qu'une couverture prend sont envoyés sans que l'éditeur les dise
    changés.
 
-**Ce que la couture ne fait pas encore** : une couverture translucide (elle demande un mélange par un shader)
-et les rectangles changés donnés au système (`Present1`, `VK_KHR_incremental_present`), que `t3dd_gpu` n'offre
-pas encore. Aucun des deux ne change la couture.
+**Le mélange de l'interface et de la vue** (lot `editeur-vue-finitions`) :
+
+1. **Où.** La passe finale (`present_final`) mélange, juste après la vue, dans la même cible. Il n'y a ni
+   passe de dessin, ni copie de la vue, ni sortie de plus. Un pixel hors des couvertures ne coûte rien.
+2. **Ce qui part.** La passe `present_covers` envoie les morceaux changés des couvertures dans une texture du
+   graphe, gardée d'une image à l'autre. Une caméra qui tourne sous une barre immobile n'envoie rien de la barre.
+3. **Le calcul.** `couleur peinte + (1 - opacité) × vue`, sur les couleurs encodées pour l'écran. Le bord d'un
+   coin, une ombre et le texte lissé sortent donc comme si le processeur les avait posés sur la vue.
+4. **Une texture refaite.** Le graphe la refait avec sa forme (`ImageFacts::form`). Chaque paquet garde les
+   couvertures entières : elles repartent sans rien demander au peintre. Aucune image ne montre une barre absente.
+5. **Un envoi refusé.** Sans place dans l'anneau pour les couvertures, le paquet entier compte comme non reçu :
+   il repart.
+6. **Les pipelines du mélange** ne sont dans aucun jeu livré : seule une fenêtre peinte par le processeur les
+   demande. S'ils manquent, le processeur dessine la vue, et le journal de l'éditeur le dit.
+
+**Ce que la couture ne fait pas encore** : les rectangles changés donnés au système (`Present1`,
+`VK_KHR_incremental_present`), que `t3dd_gpu` n'offre pas encore. Ils ne changent pas la couture.
 
 ## Le passage de la fenêtre principale au moteur (`t3dd_editor`)
 
@@ -111,7 +126,6 @@ disparaît quand ces deux manques sont comblés ; le repli sans carte demande al
 - les fenêtres flottantes, les réglages, les fenêtres de l'éditeur et les panneaux détachés présentés par
   `present`, par leurs seuls rectangles changés ;
 - le repli sans carte sans `presenter.rs`, puis le retrait de ce fichier et de l'appel direct au pont ;
-- les couvertures translucides posées sur la vue ;
 - les rectangles changés donnés au système (`Present1`, `VK_KHR_incremental_present`) ;
 - Windows et Linux ouverts ;
 - le retrait des réglages `editor.present.*` que `present.*` remplace ;

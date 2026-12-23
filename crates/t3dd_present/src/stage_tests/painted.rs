@@ -3,9 +3,14 @@
 //! on the reference device: what the output holds, byte for byte.
 
 use t3dd_gpu::TextureId;
+use t3dd_render_graph::{DeclaredTexture, DeclaredTextureDesc, Extent};
 
 use super::*;
-use crate::{Area, ChangedAreas, Handed, ImageEvent, PaintedLayer, ViewPlace, declare_painted};
+use crate::painted::outside;
+use crate::{
+    Area, ChangedAreas, Handed, ImageEvent, PaintedLayer, ViewPlace, declare_covers,
+    declare_painted,
+};
 
 /// Fixed (format): the bytes of a texel of the outputs of the tests.
 const TEXEL_BYTES: usize = 4;
@@ -82,19 +87,103 @@ fn changes(areas: &[Area]) -> ChangedAreas {
     changed
 }
 
+/// What the pass that draws a view does, by copies: the view, then the rectangles of the interface over
+/// it, taken as they are. The device of the tests runs no program: what a blending gives is held by the
+/// tests on the card of the final pass.
+struct LaidOver {
+    shared: Arc<OutputShared>,
+    view: UseToken,
+    covers: UseToken,
+    drawn: UseToken,
+}
+
+impl LaidOver {
+    /// Declares it in `set`, over the texture `view`: the texture it draws.
+    fn declare(
+        set: &mut PassSetBuilder,
+        shared: &Arc<OutputShared>,
+        view: DeclaredTexture,
+    ) -> DeclaredTexture {
+        let format = crate::test_support::SDR_FORMAT;
+        let covers = declare_covers(set, shared, format)
+            .unwrap_or_else(|error| panic!("the covers: {error}"));
+        let drawn = set.texture(
+            name_key("test_drawn"),
+            &DeclaredTextureDesc {
+                extent: Extent::OutputScaled {
+                    permille: t3dd_base::PERMILLE_U32,
+                },
+                format,
+                mips: 1,
+                layers: 1,
+                samples: 1,
+            },
+        );
+        let mut pass = set.pass(name_key("test_laid_over"));
+        let laid = Self {
+            shared: Arc::clone(shared),
+            view: pass.copy_from(DeclaredResource::Texture(view)).token(),
+            covers: pass.copy_from(DeclaredResource::Texture(covers)).token(),
+            drawn: pass.copy_to(DeclaredResource::Texture(drawn)).token(),
+        };
+        pass.record(Box::new(laid));
+        drawn
+    }
+}
+
+impl PassRecord for LaidOver {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(self.shared.view_placed())
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let [view, covers, drawn] = [self.view, self.covers, self.drawn].map(|token| {
+            ctx.texture(token)
+                .unwrap_or_else(|| panic!("a texture of the pass"))
+        });
+        let Some(place) = self.shared.view_place() else {
+            return Ok(());
+        };
+        let corner = place.area();
+        let at_corner = |texture, x, y| TextureRegion {
+            x,
+            y,
+            ..TextureRegion::corner(texture)
+        };
+        let recorder = ctx.recorder();
+        let mut copied = |part: Area, from: TextureRegion| {
+            recorder.copy_texture(&TextureCopy::TextureToTexture {
+                from,
+                to: at_corner(drawn, part.x - corner.x, part.y - corner.y),
+                extent: [part.w, part.h],
+            });
+        };
+        outside(corner, place.covers(), &mut |part| {
+            copied(part, at_corner(view, part.x - corner.x, part.y - corner.y));
+        });
+        place.over(&mut |part| copied(part, at_corner(covers, part.x, part.y)));
+        Ok(())
+    }
+}
+
 impl Bench {
     /// Deposits the passes of a painted window on the output of `window`, `view` under them when
-    /// given: a texture its owner keeps.
+    /// given: a texture its owner keeps, what the interface shows over it laid there.
     fn deposit_painted(&mut self, window: WindowId, view: Option<&TextureCell>) {
         let shared = self.shared_of(window);
         let mut set = PassSetBuilder::new(OTHER_CONTRIBUTION, 1);
         let view = view.map(|cell| {
-            set.import_texture(
+            let view = set.import_texture(
                 name_key(VIEW),
                 ImportedTexture::Current(cell.clone()),
                 Use::CopySource,
                 Use::CopySource,
-            )
+            );
+            LaidOver::declare(&mut set, &shared, view)
         });
         declare_painted(&mut set, &shared, view);
         let set = set
@@ -247,6 +336,53 @@ fn the_view_shows_under_the_interface() {
         sent,
         "no byte of the interface sent for it"
     );
+}
+
+/// `a_form_made_again_takes_the_covers_from_the_packet`: a part of a cover changes: its rectangle alone
+/// is sent, and shows over the view. The graph of the window is then made again, its textures with it:
+/// the covers show again, whole, and the painter is asked nothing. Faults to be seen: the covers sent
+/// whole at each change; the texture of the new form taken for the one before, the bar gone.
+#[test]
+fn a_form_made_again_takes_the_covers_from_the_packet() {
+    let mut bench = Bench::new(true);
+    let first = bench.window();
+    assert!(bench.presented(first, 1), "an image presented");
+    let (_, cell) = bench.view_texture(VIEW_BYTE);
+    let (window, shared, mut layer) = bench.painted_window(SIZE, Some(&cell));
+    let place = Area::new(8, 8, 32, 24);
+    let cover = Area::new(12, 10, 16, 12);
+    let mut view = ViewPlace::new(place);
+    assert!(view.cover(cover));
+    let mut canvas = Canvas::filled(SIZE, 10);
+    let (handed, _) = canvas.hand(&mut layer, &ChangedAreas::whole(), Some(&view));
+    assert_eq!(handed, Handed::Taken);
+    bench.settles(&shared);
+
+    let part = Area::new(14, 12, 2, 2);
+    canvas.fill(part, 90);
+    let sent = || OutputCounters::read(&shared.counters.painted_bytes);
+    let before = sent();
+    let (handed, _) = canvas.hand(&mut layer, &changes(&[part]), Some(&view));
+    assert_eq!(handed, Handed::Taken);
+    bench.settles(&shared);
+    let of_the_part = sent() - before;
+    let mut expected = Canvas::filled(SIZE, 10);
+    expected.fill(place, VIEW_BYTE);
+    expected.fill(cover, 10);
+    expected.fill(part, 90);
+    bench.assert_painted(&shared, &expected.texels);
+
+    let before = sent();
+    bench.deposit_painted(window, Some(&cell));
+    assert!(bench.until(|_| sent() > before), "{}", bench.status());
+    let of_the_covers = sent() - before;
+    assert!(
+        of_the_part < of_the_covers,
+        "{of_the_part} bytes for a part, {of_the_covers} for the whole"
+    );
+    let (output, _) = shared.output().unwrap_or_else(|| panic!("an output"));
+    assert!(bench.until(|bench| bench.texels_of(output) == expected.texels));
+    bench.assert_presents_without_loss(window, &shared);
 }
 
 /// `a_resized_window_is_painted_whole`: the painter learns the new size, an image of the old one is

@@ -282,10 +282,22 @@ graph show through a rectangle:
 4. `hand(size, &changed, view_place, paint)` hands an image: `paint` is called for each rectangle to
    send. `Nothing` means that nothing changed: no image is made.
 
-`ViewPlace` gives the rectangle of the view, and up to sixteen opaque rectangles of the interface over
-it. Place a view only once its texture is published. `present.status` counts the images and the bytes
+`ViewPlace` gives the rectangle of the view, and up to sixteen rectangles of the interface over it: its
+covers. Place a view only once its texture is published. `present.status` counts the images and the bytes
 sent (`painted_sent`, `painted_bytes`), and the times the upload ring could not take one
 (`painted_refused`): no room, or its region not open yet. It is sent again by the next image.
+
+Paint a cover over clear pixels, `[0, 0, 0, 0]`, with each colour multiplied by its opacity: the view shows
+through a shadow, a round corner and the smoothed edge of a letter. The pass that draws the view blends the
+covers over it:
+
+1. `declare_covers(&mut set, &shared, format)` gives the texture that holds them, one pixel for a pixel of
+   the window. `ScreenPassPlan::declare_under_interface` calls it for you.
+2. After the view, draw each rectangle of `OutputShared::view_place()` that `ViewPlace::over` gives, with the
+   blending `source + (1 - opacity) * view`.
+
+Only what changed of a cover is sent. The packet keeps the covers whole, so that a graph made again shows
+them without your painter.
 
 A window without a view takes `painted_alone(&shared)`. The render withdraws it when it draws a view in
 that window, since its own contribution then fills the window whole. It puts it back when the view closes.

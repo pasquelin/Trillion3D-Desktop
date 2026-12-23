@@ -294,7 +294,8 @@ composition se fait **sur la carte** :
 4. les barres d'outils et le repère des axes, posés par-dessus la vue, sont des rectangles de l'interface.
 
 **Précision** (`editeur-affichage`) : la composition se fait dans le graphe de la fenêtre, avant la
-présentation, par deux passes de copie ; la sortie de la fenêtre est l'image gardée de l'interface. La couture
+présentation. Deux passes de copie posent la vue et l'interface autour. La passe finale du rendu mélange à la
+vue ce que l'interface peint par-dessus, avec l'opacité de chaque pixel : ombres, coins ronds et texte lissé. La sortie de la fenêtre est l'image gardée de l'interface. La couture
 est dans `docs/specs/P3-rendu-3d-editeur-et-personnages/359-editeur-affichage/001-editeur-affichage.md`.
 
 Le trou de la vue, que la couche respecte déjà (`take_layer`), est la forme exacte de cette composition :

@@ -28,7 +28,8 @@ La règle est au §3.10 de l'architecture de l'éditeur et au §3.20 du rendu de
 4. Le processeur dessine la vue jusqu'à l'image du moteur qui a tous les objets. Le passage ne montre donc
    aucune image vide.
 5. Pendant un changement de taille, la vue est dessinée à la taille de sa place, dans la même image.
-   Le repère des axes et la ligne de la caméra ont chacun leur fond serré : la vue se voit entre les deux.
+   Le repère des axes et la ligne de la caméra n'ont pas de fond : la vue se voit derrière eux. Les barres
+   d'outils ont leur ombre et leurs coins ronds sur la vue.
 6. `render` éteint ou rallumé change le dessinateur tout de suite.
 7. Quand le moteur ne peut pas dessiner, le journal de l'éditeur dit la cause et quoi faire.
 
@@ -40,8 +41,6 @@ Ces promesses restent dues. Aucune n'est retirée.
   `rendu-aides` (402). D'ici là, la personne éteint `editor.view.drawn_by_engine` pour les avoir.
 - **Les lumières de la scène** : la vue prend la lumière simple des réglages du rendu.
 - **`--self-test` et `--snapshot`** : ils lisent l'image de l'interface, donc encore la vue du processeur.
-- **L'ombre et les coins arrondis des barres posées sur la vue** : une couverture est opaque (lot 359). L'ombre
-  se perd sous la vue.
 - **La mémoire rendue à la fermeture** : une image compilée remplacée reste tenue par la boucle d'image, donc ses
   tableaux aussi. Le rendu les redemande de plus en plus rarement (`render.scene.retry_least_ms` à
   `retry_most_ms`). C'est l'issue #242.

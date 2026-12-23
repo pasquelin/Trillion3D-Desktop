@@ -852,6 +852,7 @@ impl OutputImage {
         let image = self.image.load(Ordering::Acquire);
         ImageFacts {
             image,
+            form: self.number,
             extent: t3dd_base::pair_of_word(self.real_extent.load(Ordering::Acquire)),
             capacity: self.form.capacity(),
             region: self.region.load(Ordering::Acquire),
