@@ -1100,51 +1100,61 @@ fn hold_lines(debug: &Debug, answers: &[serde_json::Value; 10]) {
     }
 }
 
-/// Each line says what its command answers, on a host started as a person starts it, then for a window
+/// What an engine that runs beside the editor, as a person starts it, answers to each command of
+/// [`ASKED`], nothing for one refused; and what it declares of each, nothing for one it has not.
+fn asked_of_an_engine() -> ([serde_json::Value; 10], [Option<String>; 10]) {
+    crate::app::hosted::tests::beside_the_conductor(&[], |link, _window| {
+        let Ok((commands, source)) = link.source_beside() else {
+            panic!("the host gives a source");
+        };
+        let mut reader = Reader::new((std::sync::Arc::clone(&commands), source));
+        let mut debug = debug();
+        let answers = ASKED.map(|(command, args)| {
+            let mut told: Vec<Said> = reader.ask(command, args).into_iter().collect();
+            assert!(crate::test_kit::until(|| {
+                reader.answers(&mut debug, |said| told.push(said));
+                !told.is_empty()
+            }));
+            eprintln!("{command}: {}", told[0].answer);
+            if told[0].refused {
+                return serde_json::Value::Null;
+            }
+            match serde_json::from_str(&told[0].answer) {
+                Ok(answer) => answer,
+                Err(why) => panic!("{command}: {why}"),
+            }
+        });
+        let declared = ASKED.map(|(command, _)| {
+            let described = commands.describe(command).ok()?;
+            Some(String::from_utf8_lossy(&described).into_owned())
+        });
+        (answers, declared)
+    })
+}
+
+/// Each line says what its command answers, on an engine started as a person starts it, then for a window
 /// that draws, whose fields are those the engine declares: the value, the unit, the sign, the state,
 /// and nothing where the engine says nothing. Fault to see failing: « -0 », a zero for an absent
 /// measure, or « -- » under a value the engine gives, its field read by another name.
 #[test]
 fn every_line_says_what_its_source_answers() {
-    let mut turn = crate::test_kit::host_turn();
-    // Never the host the tests share: its project gives settings of its own.
-    let folder = turn.alone();
-    let (link, _served) = match folder.start(&[]) {
-        Ok(joined) => joined,
-        Err(why) => panic!("the host starts: {why}"),
-    };
-    let Ok((commands, source)) = link.source_beside() else {
-        panic!("the host gives a source");
-    };
-    let mut reader = Reader::new((std::sync::Arc::clone(&commands), source));
+    let (answers, declared) = asked_of_an_engine();
     let mut debug = debug();
-    let answers = ASKED.map(|(command, args)| {
-        let mut told: Vec<Said> = reader.ask(command, args).into_iter().collect();
-        assert!(crate::test_kit::until(|| {
-            reader.answers(&mut debug, |said| told.push(said));
-            !told.is_empty()
-        }));
-        eprintln!("{command}: {}", told[0].answer);
-        if told[0].refused {
+    for ((command, _), answer) in ASKED.iter().zip(&answers) {
+        if answer.is_null() {
             debug.refused(command);
-            return serde_json::Value::Null;
+        } else {
+            debug.take(command, answer);
         }
-        match serde_json::from_str(&told[0].answer) {
-            Ok(answer) => {
-                debug.take(command, &answer);
-                answer
-            }
-            Err(why) => panic!("{command}: {why}"),
-        }
-    });
+    }
     debug.end();
     hold_lines(&debug, &answers);
 
     let window = window_answers();
-    for ((command, _), answer) in ASKED.iter().zip(&window) {
-        let declared = match commands.describe(command) {
-            Ok(described) => String::from_utf8_lossy(&described).into_owned(),
-            Err(why) => panic!("{command} is declared: {why}"),
+    for (((command, _), answer), declared) in ASKED.iter().zip(&window).zip(&declared) {
+        // A machine without a card: its host has none of the commands that draw.
+        let Some(declared) = declared else {
+            continue;
         };
         let mut names = Vec::new();
         names_in(answer, &mut names);
@@ -1186,8 +1196,6 @@ fn every_line_says_what_its_source_answers() {
     assert_eq!(debug.text(Row::Triangles), "0");
     let why = debug.why(Row::Delay as u8);
     assert_eq!(why, Some(Label::DebugNoDelay.text(Language::French)));
-    drop(reader);
-    link.stop();
 }
 
 /// The names of the fields of `answer`, its lists and its objects within.
