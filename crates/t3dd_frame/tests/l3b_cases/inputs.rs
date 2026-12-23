@@ -5,31 +5,18 @@
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex};
-use t3dd_command::{CommandId, InputPress, PlayActionSink, PlayArgs, SourceId};
+use t3dd_command::{CommandId, PlayActionSink};
 use t3dd_frame::input::{BoundaryAt, BoundarySampler, SampleReport};
 use t3dd_frame::pacing::{PacingMarker, PacingMarkers};
 
 use super::boundary::{played_world, tally_of};
 use super::global::served_tally_rig;
-use super::tally::PRESS_DIGIT;
 use super::tally::calls::PressDigitCommand;
+use super::tally::{PRESS_DIGIT, push_press};
 use crate::l2_common::{STEP_120, within};
 
 /// The steps each test plays: as many digits as a tally holds with room to spare.
 const STEPS: u64 = 8;
-
-/// A press, as a sampler hands it.
-struct Press(CommandId, InputPress);
-
-impl PlayArgs for Press {
-    fn command(&self) -> CommandId {
-        self.0
-    }
-
-    fn as_any(&self) -> &dyn core::any::Any {
-        &self.1
-    }
-}
 
 /// A sampler that presses once a step and notes where it was called.
 struct Pressing {
@@ -42,16 +29,10 @@ impl BoundarySampler for Pressing {
         if let Ok(mut seen) = self.seen.lock() {
             seen.push(at);
         }
-        let press = Press(self.command, InputPress { down: true });
-        match sink.push(self.command, SourceId::live(1), &press) {
-            Ok(()) => SampleReport {
-                written: 1,
-                refused: 0,
-            },
-            Err(_) => SampleReport {
-                written: 0,
-                refused: 1,
-            },
+        let written = push_press(self.command, sink);
+        SampleReport {
+            written: u32::from(written),
+            refused: u32::from(!written),
         }
     }
 }
@@ -104,14 +85,17 @@ fn run(sampled: bool) -> Run {
         })
         .collect();
     let last = rig.home_lot(main).boundary.last_sample();
-    let copied = |list: &Mutex<Vec<_>>| list.lock().map(|it| it.clone()).unwrap_or_default();
-    let marks = marks.lock().map(|it| it.clone()).unwrap_or_default();
     Run {
         tallies,
         seen: copied(&seen),
-        marks,
+        marks: copied(&marks),
         last,
     }
+}
+
+/// What `list` holds.
+fn copied<T: Clone>(list: &Mutex<Vec<T>>) -> Vec<T> {
+    list.lock().map(|it| it.clone()).unwrap_or_default()
 }
 
 /// The count of `marker` in `marks`.

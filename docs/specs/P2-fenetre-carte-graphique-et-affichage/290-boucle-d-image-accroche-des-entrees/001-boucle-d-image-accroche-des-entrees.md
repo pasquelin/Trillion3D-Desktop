@@ -1,7 +1,7 @@
 # 290 — `frame-accroche-entrees`
 
 - **Famille** : P2
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-23)
 - **Ce que c'est** : dans crates/t3dd_frame : le point d'accroche au début du nœud 1 (BoundarySampler::sample, 
 
 ## La ligne du plan, telle qu'écrite
@@ -15,4 +15,10 @@ Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `frame-accroche-entrees`, fusionné le 2026-12-23.
+
+- **Fait** : le nœud 1 appelle l'échantillonneur des entrées avant tout autre travail, dans un lot qui ouvre un pas. Le conducteur pose le marqueur `InputSample`. Les entrées tardives se prêtent à un worker.
+- **Contrôle** : Linux et macOS verts sur `3b94eb9dd` ; ensuite, seuls des textes ont changé. Windows n'est pas essayé.
+- **Relecture complète** : deux tours, par un relecteur neuf. Elle a corrigé trois essais qui ne passaient pas la création du registre, trois valeurs en dur et des doublons.
+- **Conformité** : un écart dit. Le conducteur pose le marqueur, et non l'échantillonneur. La spec le précise.
+- **Reste** : aucun vrai appareil n'est branché. L'échantillonneur réel vient avec `entrees-L2`.
