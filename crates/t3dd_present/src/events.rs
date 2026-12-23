@@ -220,8 +220,8 @@ impl ImageEvents {
         }
     }
 
-    /// Notes, as an image is asked, what came before it when the one asked before it was refused for
-    /// want of news: `Unsaid`, that alone; else what its painter says of that time.
+    /// Notes, as an image is asked, what came before it, when the one asked before it was refused for
+    /// want of news or its painter says a rest: `Unsaid`, the refusal alone; else what it says.
     pub(crate) fn note_lead(&self, lead: Lead) {
         let noted = match lead {
             Lead::Unsaid => SEEN,

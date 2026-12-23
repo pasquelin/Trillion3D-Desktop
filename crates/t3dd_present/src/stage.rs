@@ -1253,9 +1253,11 @@ impl OutputStage for PresentStage {
         } else {
             crate::Lead::Unsaid
         };
-        self.after_rest = core::mem::replace(&mut self.offered, true);
-        if self.after_rest {
-            self.after_rest = lead != crate::Lead::Work;
+        let refused = core::mem::replace(&mut self.offered, true);
+        // A rest its painter says is one, even when no refresh came between the two images.
+        let said = lead == crate::Lead::Rest;
+        self.after_rest = said || (refused && lead != crate::Lead::Work);
+        if refused || said {
             self.shared.events.note_lead(lead);
         }
         Some(ImageRequest {
