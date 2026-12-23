@@ -2021,7 +2021,7 @@ impl RenderGraphs {
     /// pass that uploads (`PassContext::ask_service`), so that the region it sealed opens again.
     fn open_regions(&self) {
         for output in self.outputs.iter().flatten() {
-            if output.forms.is_empty() {
+            if output.forms.iter().next().is_none() {
                 continue;
             }
             if let Some(device) = output.desc.access.enter() {
