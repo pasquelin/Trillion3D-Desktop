@@ -64,6 +64,9 @@ const AREAS_ROOM: usize = *PresentPaintedSettings::CHANGED_RECTS_MOST_RANGE.end(
 /// and cuts those of the view.
 const COVERS_MOST: usize = 16;
 
+/// Fixed (format): the words that name an image: its stage, then its number there.
+const IMAGE_WORDS: usize = 2;
+
 /// Fixed (structure): the packets of a painter: the one the image reads, the one handed.
 const PACKETS: usize = 2;
 
@@ -642,7 +645,7 @@ pub(crate) struct PaintedWords {
     presented: AtomicU64,
     /// The last image begun then: its stage, whose images are numbered from the start again, then
     /// its number.
-    begun: [AtomicU64; 2],
+    begun: [AtomicU64; IMAGE_WORDS],
     /// The output whose painted image was presented again by an image begun after, by its word: the
     /// first is on the screen.
     shown: AtomicU64,
@@ -687,7 +690,7 @@ impl PaintedWords {
             applied: AtomicU64::new(NO_IMAGE),
             holds: AtomicU64::new(NO_TEXTURE),
             presented: AtomicU64::new(NO_TEXTURE),
-            begun: [const { AtomicU64::new(0) }; 2],
+            begun: [const { AtomicU64::new(0) }; IMAGE_WORDS],
             shown: AtomicU64::new(NO_TEXTURE),
             lost: AtomicU64::new(0),
             retried: AtomicU32::new(0),
@@ -812,7 +815,12 @@ impl PaintedWords {
     /// that of an image begun after it, at a later refresh, says the first is on the screen, and
     /// wakes the painter ([`PaintedLayer::shown`]); two images presented in one turn say nothing. By
     /// the thread of presentation; two atomic reads the other times.
-    pub(crate) fn presented(&self, texture: TextureId, image: [u64; 2], begun: [u64; 2]) -> bool {
+    pub(crate) fn presented(
+        &self,
+        texture: TextureId,
+        image: [u64; IMAGE_WORDS],
+        begun: [u64; IMAGE_WORDS],
+    ) -> bool {
         let word = texture.raw().to_word();
         if !self.opened.load(Ordering::Acquire) || self.shown.load(Ordering::Relaxed) == word {
             return false;
