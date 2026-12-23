@@ -485,7 +485,9 @@ fn a_trim_asked_answers_by_its_scope() -> Outcome {
             assert!(!trim.served() && !trim.finished(), "no node of the modules");
             let mut slot = lot.service.trim_slots.pop().ok_or("the slot came back")?;
             let kept = if scope.covers_buffers() { NEED } else { PEAK };
-            assert_eq!(first_lane_room(&mut slot)?, kept, "{scope:?}");
+            // All the room it still held, given back now.
+            let held = slot.release_capacity_keeping(0) / size_of::<TransformRecord>();
+            assert_eq!(held, kept, "{scope:?}");
             Ok(())
         };
         let mut input = counted_service_in(
