@@ -84,6 +84,41 @@ An output without a window belongs to the module that opened it. It says so with
 `RenderViews::set_offscreen`, once the output is open, then again once its stage is added. Its views are
 drawn as any other; no final pass is declared for it.
 
+## Aids drawn over a view
+
+An aid is a drawing over the image of a view that is not in the scene: a line, a box, a sphere of three
+circles, an arrow, a handle, or the grid of the floor. Aids come in batches of one kind; a batch is one
+draw. A view without aids has no pass for them. A batch that does not change costs an image nothing.
+
+| Kind | Its two points |
+|------|----------------|
+| `lines` | the two ends |
+| `boxes` | two opposite corners of a box along the axes of the world |
+| `spheres` | the centre, and a point of the surface |
+| `arrows` | the start, and the tip |
+| `handles` | the two ends of a shaft or of a tip; its widths are in metres |
+| `grid` | a point of the floor, and a point as far as the cells are wide |
+
+The objects of the scene hide a batch of depth `tested`. A batch of depth `on_top` is seen through them.
+The batches are laid in the order they were given.
+
+| Command | What it does |
+|---------|--------------|
+| `render.helpers.draw` | draws a batch over `view`, for `duration_ms` or until it is cleared; gives its number |
+| `render.helpers.clear` | takes away the batch `batch`, or every batch a command drew; gives what it took, which `render.helpers.draw` draws again |
+
+```
+render.helpers.draw {"view": "0v1", "kind": "boxes", "items": [{"from": [-1, 0, -1], "to": [1, 2, 1]}], "duration_ms": 2000}
+render.helpers.clear {"view": "0v1"}
+```
+
+A module gives its own batches with `RenderViews::set_helpers`, which takes the place of those it gave
+before. The commands never change them. The inks are mixed in linear light and go through the tone of
+the final pass, as the scene does.
+
+A view has room for `render.helpers.capacity` records: one per aid and one per batch, four for a grid.
+A batch past them is refused (`render.helpers_full`), and those there stay.
+
 ## The plain light
 
 A scene without lights of its own is lit by a sun and a sky: the colour of a surface is its tint
@@ -133,6 +168,8 @@ for one that failed, the cause.
 | `render.meshlet.cone_weight` | 0.5 | how much a meshlet prefers triangles that face the same way |
 | `render.mesh.max_shape_triangles` | 16777216 | the most triangles of a basic shape |
 | `render.mesh.position_precision_m` | 0.0001 | the largest step of the grid of the positions of a mesh |
+| `render.helpers.line_width_px` | 1.5 | the thickness of the line of an aid that does not say its own, in pixels |
+| `render.helpers.capacity` | 4096 | the records of aids a view has room for, 32 bytes each |
 | `render.views.max_per_image` | empty | the most views open at once; empty, as many as their state holds under a hundredth of the memory of the card |
 | `render.view.near_m` | 0.05 | the near plane of a view that does not say its own |
 | `render.plain_light.sun_direction` | 0.35, 1, 0.55 | towards the sun; its length does not count |

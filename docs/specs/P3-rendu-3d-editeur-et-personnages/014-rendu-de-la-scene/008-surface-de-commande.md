@@ -28,7 +28,7 @@ commandes sous le même domaine, et elles n'existent que s'ils sont pris.
 | `render.cull.freeze` (`render_diag`) | `view`, `on` | état | garde les listes et les bits de la vue | non | — |
 | `render.debug.view` (`render_diag`) | `view`, `mode` (`none`, `visibility`, `meshlets`, `instances`, `blocks`, `pyramid {level}`, `velocity`, `lod`, `movers`, `triangles`, `plain_light`) | état | une passe de diagnostic remplace la section `Lighting` de la vue (`plain_light` : la lumière simple, §3.16) | non | — |
 | `render.helpers.draw` | `view`, `kind`, `items`, `depth`, `duration_ms?` | identifiant du lot | dépose un lot d'aide (pour un agent ou un script qui veut montrer quelque chose dans la vue) | non | — |
-| `render.helpers.clear` | `view`, `batch?` | — | retire des lots d'aide | oui (les lots retirés) | — |
+| `render.helpers.clear` | `view`, `batch?` | les lots retirés, que `render.helpers.draw` reprend | retire des lots d'aide | oui (les lots retirés) | — |
 | `render.policy.list` | `device?` | la table : chemin de tramage, stockage de la visibilité, forme de l'occlusion ; mesurée, forcée ou non mesurée, et la date | lecture | non | — |
 | `render.policy.set` | `device`, `key`, `value` | état | force une ligne (`auto` la rend à la mesure) | non | — |
 | `render.policy.measure` | `device`, `key?` | numéro de la mesure | joue les options sur la scène en place, en travail de fond, écrit la table, recompile | non | `render.policy_measured` |
@@ -133,6 +133,7 @@ valeur écrite est le point de départ, le banc nommé la fixe.
 | `render.plain_light.sky_color`, `render.plain_light.ground_color` | couleur linéaire | bleu clair 0,3 et brun 0,1 ; provenance : une ombre propre (face opposée au soleil) à environ un dixième de la face éclairée, un rapport ordinaire de lumière d'ambiance à soleil direct, choisi comme point de départ ; à revoir sur les captures côte à côte | 0 à 10⁴ | relative | scène | immédiat | — |
 | `render.plain_light.exposure_ev` | flottant | 0 ; provenance : les valeurs de la lumière simple sont déjà choisies pour qu'une face blanche vaille environ 0,95 sans exposition (§3.16) | −20 à 20 | EV | scène | immédiat | — |
 | `render.helpers.line_width_px` | flottant | 1,5 ; à mesurer (lisibilité à 100 et 200 % d'échelle) | 0,5 à 16 | pixels | utilisateur | immédiat | — |
+| `render.helpers.capacity` | entier | 4 096 ; à mesurer (128 Kio sur la carte par vue qui a des aides) | 64 à 16 384 | enregistrements | projet | immédiat | — |
 | `render.meshlet.max_triangles` | entier | 124 ; à mesurer parmi 64, 96, 124, 128 (`bench/rendu-chemins`, `bench/geometrie-paquets`) | 32 à 128 | triangles | projet | rechargement (les maillages se reconstruisent en fond) | — |
 | `render.meshlet.max_vertices` | entier | 64 ; à mesurer (64 ou 128) | 32 à 256 | sommets | projet | rechargement | — |
 | `render.meshlet.cone_weight` | flottant | 0,5 ; point de départ (R1.14), à mesurer par `bench/geometrie-paquets` | 0 à 1 | — | projet | rechargement (les maillages se reconstruisent en fond) | — |

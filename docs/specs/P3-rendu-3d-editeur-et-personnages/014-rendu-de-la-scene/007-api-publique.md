@@ -97,7 +97,8 @@ impl RenderModule { pub fn add_section_hook(&mut self, hook: Box<dyn SectionHook
 // helper draws (§3.18)
 pub enum HelperKind { Lines, Boxes, Spheres, Arrows, Handles, Grid }
 pub enum HelperDepth { Tested, OnTop }
-pub struct HelperBatch { pub kind: HelperKind, pub depth: HelperDepth, pub instances: RangeId, pub count: u32, pub version: u64 }
+pub struct HelperItem { pub from: Vec3, pub to: Vec3, pub color: [u8; 4], pub widths: [f32; 2] }   // relative to the origin of the batch
+pub struct HelperBatch { pub kind: HelperKind, pub depth: HelperDepth, pub origin: WorldPosition, pub items: Vec<HelperItem>, pub grid: GridLines }   // the render keeps the range, the count and the version
 // a camera held by hand, and a view shown in a pane of an interface (§3.20)
 impl RenderViews {
     pub fn hold_camera(&self, view: ViewOutputId) -> Result<HeldCamera, RenderError>;

@@ -985,6 +985,8 @@ setting project.vcs.program
 setting reflect.descriptions
 setting reflect.pattern.program_capacity
 setting render.cull.visible_capacity
+setting render.helpers.capacity
+setting render.helpers.line_width_px
 setting render.mesh.max_shape_triangles
 setting render.mesh.position_precision_m
 setting render.meshlet.cone_weight
