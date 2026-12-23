@@ -650,6 +650,7 @@ impl Rig {
                         size: desc.extent,
                         values: parts.values,
                         extent: parts.extent,
+                        window: parts.window,
                     })
                 },
                 &self.light,

@@ -53,8 +53,8 @@ pub(crate) struct CadenceRules {
 /// (`001-socle-du-moteur-et-reglages/236-reglages-decision-058-le-nom-de-chaque-reglage-une-constante-une-le.md`, point 11 (d)). The share of `--least-presented` alone is
 /// written: a fraction has no writing at compile time; a test holds it to its default (point 5 (k)).
 const USAGE: &str = t3dd_base::joined_text!(
-    "t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine
-has no renderer yet) and presented through Metal.
+    "t3dd-editor: a window that shows the world of the engine in 3D, drawn by the engine under an
+interface drawn on the processor.
 
 Usage: t3dd-editor [options]
 

@@ -60,7 +60,14 @@ A camera can also be held by hand, without an entity: `hold_camera(view)` gives 
 
 `PaneView` shows a view in a pane of an interface. Call `follow` at each image of the interface with the
 output, the size in pixels and the camera of the pane, or with `None` while the pane is hidden. `image`
-gives what to lay in the pane: the image, and the part of it to lay.
+gives what to lay in the pane: the image, and the part of it to lay. In a window whose interface is
+painted by the processor, each image draws the view at the size of the place given to `ViewPlace`: a pane
+being resized shows no old strip.
+
+`RenderViews::follow_images` asks a service when a view gets its first image, when the instances of a
+scene or their meshes change on the card, and when the render can no longer draw. Then read
+`RenderModule::holds_scene`, which says whether the entities are on the card, and
+`RenderModule::undrawn`, which says why nothing is drawn.
 
 | Command | What it does |
 |---------|--------------|

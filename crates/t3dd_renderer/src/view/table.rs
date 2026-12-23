@@ -284,7 +284,6 @@ impl ViewTable {
         });
         let place = &mut self.places[index];
         place.desc = Some(desc);
-        place.held = None;
         self.version += 1;
         Ok(ViewOutputId::from_raw(RawHandle::new(
             t3dd_base::saturated_u32(index),
@@ -334,11 +333,10 @@ impl ViewTable {
     /// The hand the camera of `view` is in; `None` for a view seen from elsewhere.
     pub(crate) fn held(&self, view: ViewOutputId) -> Option<RingReader<CameraPlace>> {
         let desc = self.get(view).ok()?;
-        let place = &self.places[at(view.raw().index())];
-        place
-            .held
-            .clone()
-            .filter(|_| desc.camera == CameraSource::Held)
+        if desc.camera != CameraSource::Held {
+            return None;
+        }
+        self.places[at(view.raw().index())].held.clone()
     }
 }
 
@@ -381,8 +379,9 @@ impl ViewBoard {
         }
     }
 
-    /// Says a view has an image where a shader reads none before. Off the image.
-    pub(crate) fn say_shown(&self) {
+    /// Asks who shows the views to look at them again: one has its first image, the scene has a mesh
+    /// more on the card, or the render can draw more or less than before. Off the image.
+    pub(crate) fn ask_shower(&self) {
         if let Some(shower) = &*self.shower.locked() {
             shower.request();
         }
@@ -482,8 +481,10 @@ impl RenderViews {
         Arc::ptr_eq(&self.board, &other.board)
     }
 
-    /// Asks `service` each time a view has its first image, or another texture: what shows it in an
-    /// interface then lays it. The last one given alone is asked. Off the image.
+    /// Asks `service` each time a view has its first image, or another texture; and each time what
+    /// `RenderModule::holds_scene` and `RenderModule::undrawn` say may have changed, the render
+    /// stopped included. What shows a view in an interface then lays it, or takes it away. The last
+    /// one given alone is asked. Off the image.
     pub fn follow_images(&self, service: ServiceRequester) {
         *self.board.shower.locked() = Some(service);
     }

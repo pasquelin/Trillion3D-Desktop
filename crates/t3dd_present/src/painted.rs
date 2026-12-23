@@ -744,6 +744,17 @@ impl PaintedWords {
         }
     }
 
+    /// Puts a view at `area` in the image being made, without a painter.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn place_view(&self, area: Area) {
+        let mut packet = Packet::new(TextureId::from_raw(t3dd_base::RawHandle::new(
+            0,
+            core::num::NonZeroU32::MIN,
+        )));
+        packet.view = Some(ViewPlace::new(area));
+        self.taken.store(Some(Arc::new(packet)));
+    }
+
     /// Wakes the painter, when there is one.
     pub(crate) fn wake(&self) {
         if let Some(waker) = self.waker.load().as_ref() {
@@ -1279,8 +1290,10 @@ impl PassRecord for ViewCopy {
             return Ok(());
         };
         let place = view.area;
-        // A view drawn smaller than its place, while it follows it, fills its corner.
-        let [w, h] = held.unwrap_or([place.w, place.h]);
+        // A view drawn smaller than its place, while it follows it, fills its corner. One of the graph
+        // is never drawn past the image: a window made much larger keeps the textures of its former
+        // size until its graph is made again.
+        let [w, h] = held.unwrap_or(ctx.facts().extent());
         let shown = Area {
             w: place.w.min(w),
             h: place.h.min(h),

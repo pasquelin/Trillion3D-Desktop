@@ -37,9 +37,9 @@ use t3dd_ecs::{EntityHandle, Resource, World};
 use t3dd_frame::conductor::OutputBoard;
 use t3dd_gpu::{DeviceId, GpuDevice, PipelineEnds, PipelineId};
 use t3dd_module::{
-    BackgroundDone, FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener,
-    PrepareContext, PreparedModule, RunningModule, ServiceContext, ServiceRequester, StartOutput,
-    StopContext, TopicEmitter,
+    BackgroundDone, FactOutbox, HeldResource, LoadingWatch, ModuleDeclarations, ModuleDefinition,
+    ModuleOpener, PrepareContext, PreparedModule, RunningModule, ServiceContext, ServiceRequester,
+    StartOutput, StopContext, TopicEmitter,
 };
 use t3dd_present::{OutputFollow, PresentShared};
 use t3dd_reflect::value_as;
@@ -187,6 +187,7 @@ impl ModuleDefinition for RenderModuleDefinition {
                 emitters,
                 facts: context.facts_out().clone(),
                 service: opener.service_requester(),
+                _loading: opener.loading_watch(),
                 opener,
                 views,
                 known: Vec::new(),
@@ -275,6 +276,11 @@ impl PreparedModule for Prepared {
             .insert_resource(RenderModule::new(running.views.clone()))
             .map_err(|error| refused(error.code()))?;
         output.resource(HeldResource::of::<RenderModule>(STATE_RESOURCE));
+        // `shader`, which this module requires, is installed: a package that loads after the views
+        // opened wakes the module.
+        if let Ok(mut shader) = ctx.world.resource_mut::<ShaderState>() {
+            shader.follow_packages(OWNER, running.service.clone());
+        }
         let space = WORKING_COLOR_SPACE.known_text().unwrap_or_default();
         running.facts.publish(
             t3dd_settings::fact_names::RENDER_WORKING_COLOR_SPACE,
@@ -367,6 +373,8 @@ struct Running {
     facts: FactOutbox,
     service: ServiceRequester,
     opener: ModuleOpener,
+    /// The closing of the window of loading wakes the module: what no package gave becomes absent.
+    _loading: LoadingWatch,
     views: RenderViews,
     /// The views open at the last point of service, those the events said.
     known: Vec<ViewOutputId>,
@@ -878,6 +886,7 @@ impl Running {
                         size: desc.extent,
                         values: parts.values,
                         extent: parts.extent,
+                        window: parts.window,
                     })
                 },
                 &self.rules.light,
@@ -945,7 +954,7 @@ impl Running {
             shown |= bound.serve(device, board);
         }
         if shown {
-            board.say_shown();
+            board.ask_shower();
         }
         served
             .scenes_leaving
@@ -989,27 +998,29 @@ impl Running {
         given
     }
 
-    /// Notes what the commands read.
-    fn note(&self, state: &mut RenderModule) {
+    /// Notes what the commands read. Whether what a view shows, or why it shows nothing, may have
+    /// changed.
+    fn note(&self, state: &mut RenderModule) -> bool {
         let Some(served) = &self.device else {
-            state.note_scenes(core::iter::empty());
-            state.note_meshes(core::iter::empty());
-            state.note_report(ModuleReport {
+            let mut moved = state.note_scenes(core::iter::empty());
+            moved |= state.note_meshes(core::iter::empty());
+            moved |= state.note_report(ModuleReport {
                 sections_failed: self.sections_failed,
                 ..ModuleReport::default()
             });
-            return;
+            return moved;
         };
         state.keep_views(|view| self.known.contains(&view));
-        state.note_scenes(served.scenes.iter().filter_map(WorldScene::report));
-        state.note_meshes(served.scenes.iter().flat_map(WorldScene::meshes));
-        state.note_report(ModuleReport {
+        let mut moved = state.note_scenes(served.scenes.iter().filter_map(WorldScene::report));
+        moved |= state.note_meshes(served.scenes.iter().flat_map(WorldScene::meshes));
+        moved |= state.note_report(ModuleReport {
             device: Some(served.id),
             pipelines: served.pipelines.lines().collect(),
             outputs: served.outputs.iter().map(DrawnOutput::report).collect(),
             meshes_building: t3dd_base::saturated_u32(self.builds.len()),
             sections_failed: self.sections_failed,
         });
+        moved
     }
 
     /// The most views there may be, by the setting or by its rule.
@@ -1200,8 +1211,10 @@ impl RunningModule for Running {
             }
         }
         board.set_most(self.most_views());
-        if let Ok(mut state) = ctx.world.resource_mut::<RenderModule>() {
-            self.note(&mut state);
+        if let Ok(mut state) = ctx.world.resource_mut::<RenderModule>()
+            && self.note(&mut state)
+        {
+            board.ask_shower();
         }
         if let Some(output) = ctx.output {
             board.ask_images_by(|| output.image_requests());
@@ -1234,6 +1247,9 @@ impl RunningModule for Running {
         }
         context.remove_resource(STATE_RESOURCE);
         context.remove_resource(PUBLISHED_ROWS);
+        // Nothing draws the views any more: who lays their images takes them away.
+        self.views.board().forget_images();
+        self.views.board().ask_shower();
         let absent = t3dd_settings::fact_names::RENDER_WORKING_COLOR_SPACE;
         let _ = self.facts.publish(absent, FactValue::Absent);
     }

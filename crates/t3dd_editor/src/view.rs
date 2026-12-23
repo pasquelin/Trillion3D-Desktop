@@ -38,6 +38,11 @@ const VIEW: NameKey = match NameKey::new("editor_scene") {
 /// size of the entity is its scale, so that all share one mesh.
 const UNIT_BOX: MeshShape = MeshShape::Box { half: [1.0; AXES] };
 
+/// `at`, in metres, in the world the render reads.
+fn in_world(at: Vec3) -> WorldPosition {
+    WorldPosition::from_array(at.to_array().map(f64::from))
+}
+
 /// Where the camera of the editor is, and what it sees.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneCamera {
@@ -96,8 +101,7 @@ impl EngineView {
                 near_m: 0.0,
             },
         });
-        let eye = WorldPosition::from_array(camera.eye.to_array().map(f64::from));
-        let place = CameraPlace::new(eye, camera.rotation);
+        let place = CameraPlace::new(in_world(camera.eye), camera.rotation);
         let refused = self.pane.follow(views, pane.as_ref(), place).err();
         if self.said != refused {
             match &refused {
@@ -162,7 +166,7 @@ impl ShownObject {
     /// Where the render draws it.
     fn placement(&self) -> Placement {
         Placement {
-            position: WorldPosition::from_array(self.at.to_array().map(f64::from)),
+            position: in_world(self.at),
             scale: self.half,
             ..Placement::default()
         }
@@ -252,6 +256,11 @@ impl SceneMirror {
             next: Vec::new(),
             writing: QueryState::new(world.types())?,
         })
+    }
+
+    /// How many objects `world` holds of them.
+    pub fn objects(&self) -> usize {
+        self.kept.len()
     }
 
     /// Makes `world` hold `objects`, in the order [`ObjectLists`] gives them, and nothing else of

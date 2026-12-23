@@ -24,7 +24,9 @@ use crate::scene::lent::Lent;
 use crate::scene::passes::SceneShape;
 use crate::shaders::generated::PlainLight;
 use crate::state::{OutputDrawing, OutputReport};
-use crate::view::contribution::{CONTRIBUTION, Contribution, LeftOut, ShownPart, ShownWorld};
+use crate::view::contribution::{
+    CONTRIBUTION, Contribution, LeftOut, ShownPart, ShownWorld, shown_in_window,
+};
 use crate::view::counts::{CountsRead, CountsReader};
 use crate::view::culling::CullShape;
 use crate::view::desc::{ViewDesc, ViewKind, ViewOutputId};
@@ -183,6 +185,13 @@ pub(super) struct OutputPlace {
     pub(super) outcome: OutputOutcome,
 }
 
+impl OutputPlace {
+    /// Its window, when the interface there is painted by the processor.
+    fn painted(&self) -> Option<&Arc<OutputShared>> {
+        self.shared.as_ref().filter(|shared| shared.is_painted())
+    }
+}
+
 /// What a contribution is made with, whatever the output.
 pub(super) struct Making<'m> {
     pub(super) device: &'m GpuDevice,
@@ -336,13 +345,9 @@ impl DrawnOutput {
         if sink.withdraw(graph, CONTRIBUTION).is_err() {
             return false;
         }
-        let painted = self
-            .place
-            .shared
-            .as_ref()
-            .filter(|shared| shared.is_painted());
         // Two passes the graph took before: never refused.
-        painted
+        self.place
+            .painted()
             .and_then(|shared| painted_alone(shared).ok())
             .is_none_or(|set| sink.deposit(graph, set).is_ok())
     }
@@ -355,6 +360,11 @@ impl DrawnOutput {
         light: &PlainLight,
     ) -> bool {
         let mut missed = false;
+        let every = self.worlds.iter().flat_map(|world| &world.views);
+        let in_window = shown_in_window(
+            every.map(|held| (held.view, held.kind)),
+            self.place.painted().is_some(),
+        );
         for world in &self.worlds {
             let views = world
                 .views
@@ -363,6 +373,11 @@ impl DrawnOutput {
                     let parts = HeadParts {
                         values: Arc::clone(&held.values),
                         extent: held.extent.clone(),
+                        window: self
+                            .place
+                            .shared
+                            .clone()
+                            .filter(|_| in_window == Some(held.view)),
                     };
                     head_of(held.view, parts)
                 })
@@ -480,7 +495,7 @@ impl DrawnOutput {
             return made;
         };
         let shared = self.place.shared.as_ref();
-        let painted = shared.filter(|shared| shared.is_painted());
+        let painted = self.place.painted();
         let mut plan = || making.screen?.plan(shared?).ok();
         let given = Given {
             worlds: shapes
@@ -586,6 +601,8 @@ impl DrawnOutput {
 pub(super) struct HeadParts {
     pub(super) values: Arc<ViewValues>,
     pub(super) extent: OutputExtent,
+    /// The window that shows it.
+    pub(super) window: Option<Arc<OutputShared>>,
 }
 
 /// The worlds of an output as its contribution takes them, a reader of the counts made for those

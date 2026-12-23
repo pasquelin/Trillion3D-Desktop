@@ -436,6 +436,18 @@ cache. Elle suit sa taille sans rien recompiler. L'image se lit depuis le premie
 la taille donnée par `PaneImage`. La vue est refusée tant que la sortie est plus petite que le panneau :
 l'appel suivant redemande.
 
+Sous une interface peinte, la tête de chaque image dessine la vue de la fenêtre à la taille que donne
+`OutputShared::view_area`. La vue et sa place ont donc la même taille dans la même image, même pendant un
+changement de taille. Sans place, la vue garde la taille demandée. Sous une interface peinte, la fenêtre
+montre la vue de genre `Editor`, avant une vue `Main` ouverte par une commande. La copie ne dépasse jamais
+l'image dessinée : une fenêtre très agrandie garde ses textures jusqu'à son nouveau graphe.
+
+`RenderViews::follow_images` réveille celui qui montre les vues dans quatre cas : une vue a sa première image,
+les objets ou les maillages d'une scène changent sur la carte, le rendu ne peut plus dessiner, le rendu
+s'arrête. `RenderModule::holds_scene` dit si la scène a tous ses objets sur la carte. `RenderModule::undrawn`
+dit quelle étape manque ou est refusée. Le rendu suit les paquets de `shader` et la fin du chargement : un
+paquet chargé plus tard est pris, et une étape que rien ne donne devient absente.
+
 Dans une fenêtre dont l'interface est peinte par le processeur (`OutputShared::is_painted`), la passe
 finale n'écrit pas la sortie. Elle écrit une texture du graphe, au format de la sortie
 (`ScreenPassPlan::declare_under_interface`). `declare_painted` la copie sous l'interface. Le rendu retire

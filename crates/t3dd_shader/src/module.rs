@@ -160,6 +160,13 @@ impl ShaderState {
         self.package_followers.push((owner, follower));
     }
 
+    /// The package refused last that did not load since: its path, why, and what to do. For who
+    /// waits for a pipeline no package gave.
+    pub fn last_refusal(&self) -> Option<(&Path, ShaderError, &'static str)> {
+        let refusal = self.refusals.last()?;
+        Some((&refusal.path, refusal.error, refusal.remedy()))
+    }
+
     /// Asks every module that follows the packages: one was loaded.
     fn ask_package_followers(&self) {
         for (_, follower) in &self.package_followers {
