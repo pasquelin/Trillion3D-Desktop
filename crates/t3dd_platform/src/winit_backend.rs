@@ -20,8 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use t3dd_base::Fnv;
-use t3dd_base::Nanos;
+use t3dd_base::{Fnv, NanoDuration, Nanos};
 use t3dd_collections::intern;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize, Position};
@@ -370,7 +369,7 @@ fn opening_level(front: bool, floats: bool) -> WindowLevel {
 /// Fixed (structure): how long the engine stays without the focus before its children go down: the
 /// system takes the focus from a window, or closes it, some time before it gives it to the next one
 /// (X11), and the children would go under their parent and come back.
-const FOCUS_SETTLES: Nanos = Nanos(100_000_000);
+const FOCUS_SETTLES: NanoDuration = NanoDuration::from_millis(100);
 
 /// What the level of the children follows.
 #[derive(Default)]
@@ -400,7 +399,7 @@ impl ChildLevels {
         }
         let at = *self
             .lower_at
-            .get_or_insert(Nanos(now.0.saturating_add(FOCUS_SETTLES.0)));
+            .get_or_insert(now.saturating_add(FOCUS_SETTLES));
         if now < at {
             return None;
         }
@@ -1149,6 +1148,19 @@ impl NativeWindows for Natives<'_> {
             .event_loop
             .create_window(attributes)
             .map_err(|error| system_refused(&error))?;
+        // Asked again where it is, or it would open at half or at twice its size. Both sides differ
+        // then: one alone is the limit of the display, kept. winit tells the change of scale of Windows
+        // after this, and leaves the size then.
+        if system::SIZED_BEFORE_PLACED
+            && spec.mode == WindowMode::Windowed
+            && let Some([width, height]) = spec.size_px
+        {
+            let made = window.inner_size();
+            if made.width != width && made.height != height {
+                // The size the system gives is read below.
+                let _given = window.request_inner_size(PhysicalSize::new(width, height));
+            }
+        }
         // macOS opens a window by the corner of its inner area: put by the one of its frame, which the
         // place names, now that its bar and its scale are known.
         if system::DESKTOP_IN_POINTS
@@ -1189,10 +1201,7 @@ impl NativeWindows for Natives<'_> {
                 minimized,
                 press_taken: false,
                 parent,
-                floats: spec
-                    .placement
-                    .child
-                    .is_some_and(|child| child.role.floats()),
+                floats: spec.placement.floats(),
             },
         );
         Ok(created)
@@ -1214,13 +1223,18 @@ impl NativeWindows for Natives<'_> {
                 .and_then(|entry| self.place_of_window(place, &entry.window, entry.parent)),
             _ => None,
         };
-        let front = self.is_front();
+        let level = match *change {
+            WindowChange::Visible(true) if system::LEVEL_KEEPS_CHILDREN => self
+                .windows
+                .get(&key)
+                .filter(|entry| entry.parent.is_some())
+                .map(|entry| opening_level(self.is_front(), entry.floats)),
+            _ => None,
+        };
         let Some(entry) = self.windows.get_mut(&key) else {
             // A window winit no longer holds: nothing applied, nothing written as applied.
             return Err(system_refused(&"the window is no longer open"));
         };
-        let level = (system::LEVEL_KEEPS_CHILDREN && entry.parent.is_some())
-            .then(|| opening_level(front, entry.floats));
         let window = &entry.window;
         match change {
             WindowChange::Title(title) => window.set_title(title),
@@ -1257,7 +1271,7 @@ impl NativeWindows for Natives<'_> {
             WindowChange::Visible(on) => {
                 window.set_visible(*on);
                 // X11 may drop the level of a window it does not show.
-                if *on && let Some(level) = level {
+                if let Some(level) = level {
                     write_level(window, level);
                 }
             }
@@ -1314,7 +1328,7 @@ impl NativeWindows for Natives<'_> {
         let entry = self.windows.get(&winit_id(id))?;
         let window = &entry.window;
         // Where the system puts it meanwhile is no place to open it at again.
-        if entry.minimized || window.is_maximized() || window.fullscreen().is_some() {
+        if entry.minimized || window.fullscreen().is_some() || system::maximized(window) {
             return None;
         }
         let (monitor, outer) = (window.current_monitor()?, window.outer_position().ok()?);
@@ -1695,7 +1709,7 @@ mod tests {
     fn the_children_go_down_once_the_focus_stays_away() {
         let top = Some(WindowLevel::AlwaysOnTop);
         let start = Nanos(1);
-        let later = Nanos(start.0 + FOCUS_SETTLES.0);
+        let later = start.saturating_add(FOCUS_SETTLES);
         let mut levels = ChildLevels::default();
         assert_eq!(levels.step(false, start), None, "never in front: nothing");
         assert_eq!(levels.step(true, start), top);

@@ -134,6 +134,13 @@ pub struct WindowPlacement {
     pub dark: Option<bool>,
 }
 
+impl WindowPlacement {
+    /// Whether it is the one of a menu or a tooltip.
+    pub(crate) fn floats(&self) -> bool {
+        self.child.is_some_and(|child| child.role.floats())
+    }
+}
+
 impl Default for WindowPlacement {
     fn default() -> Self {
         Self {
