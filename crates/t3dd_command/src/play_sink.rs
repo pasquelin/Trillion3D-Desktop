@@ -12,7 +12,7 @@
 use core::any::TypeId;
 
 use t3dd_base::{PlayerId, TickIndex, TrackId};
-use t3dd_reflect::{Reflect, copy_value, value_as, value_as_mut};
+use t3dd_reflect::{Reflect, copy_value, value_as_mut};
 
 use crate::boundary::TrackCommands;
 use crate::decl::{CommandId, PlayArgs, PlayKind};
@@ -173,13 +173,17 @@ enum ActionValue {
     Motion(InputMotion),
 }
 
-/// Fixed (structure): how many kinds of value there are, one per variant of `ActionValue`.
-const KINDS: usize = 4;
+/// The kinds of value, in the order of their ranks.
+#[derive(Clone, Copy)]
+enum ActionKind {
+    Press,
+    Scalar,
+    Planar,
+    Motion,
+}
 
-/// Fixed (structure): the ranks of the last two kinds, in the order of `ActionValue`.
-const PLANAR_RANK: usize = 2;
-/// Fixed (structure): as `PLANAR_RANK`.
-const MOTION_RANK: usize = 3;
+/// Fixed (structure): how many kinds of value there are, one per variant of `ActionKind`.
+const KINDS: usize = ActionKind::Motion as usize + 1;
 
 impl ActionValue {
     /// The value of the arguments `args`, when they are of one of the four kinds.
@@ -199,23 +203,18 @@ impl ActionValue {
 
     /// The rank of the kind of the box `args`.
     fn kind_of(args: &dyn Reflect) -> Option<usize> {
-        let ranks = [
-            value_as::<InputPress>(args).is_some(),
-            value_as::<InputScalar>(args).is_some(),
-            value_as::<InputPlanar>(args).is_some(),
-            value_as::<InputMotion>(args).is_some(),
-        ];
-        ranks.iter().position(|&held| held)
+        Self::of(args).map(Self::kind)
     }
 
-    /// The rank of its kind, as `kind_of` gives it.
+    /// The rank of its kind.
     fn kind(self) -> usize {
-        match self {
-            Self::Press(_) => 0,
-            Self::Scalar(_) => 1,
-            Self::Planar(_) => PLANAR_RANK,
-            Self::Motion(_) => MOTION_RANK,
-        }
+        let kind = match self {
+            Self::Press(_) => ActionKind::Press,
+            Self::Scalar(_) => ActionKind::Scalar,
+            Self::Planar(_) => ActionKind::Planar,
+            Self::Motion(_) => ActionKind::Motion,
+        };
+        kind as usize
     }
 
     /// Writes the value in `args`, a box of its kind; false for a box of another.

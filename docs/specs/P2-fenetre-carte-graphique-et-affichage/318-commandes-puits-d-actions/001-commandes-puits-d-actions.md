@@ -1,7 +1,7 @@
 # 318 — `commandes-puits-actions`
 
 - **Famille** : P2
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-23)
 - **Ce que c'est** : dans crates/t3dd_command : le trait, sa réalisation tendue par le nœud 1, son test ; fichi
 
 ## La ligne du plan, telle qu'écrite
@@ -15,4 +15,10 @@ Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `commandes-puits-actions`, fusionné le 2026-12-23 avec le lot 290.
+
+- **Fait** : `PlayActionSink`, ses quatre refus, les quatre genres de valeur et la réserve d'enveloppes. Les essais comptent zéro allocation dans l'image.
+- **Contrôle** : Linux et macOS verts sur `3b94eb9dd` ; ensuite, seuls des textes ont changé. Windows n'est pas essayé.
+- **Relecture complète** : deux tours, par un relecteur neuf. Elle a corrigé trois essais qui ne passaient pas la création du registre, trois valeurs en dur et des doublons.
+- **Conformité** : deux promesses ne sont pas encore tenues. Le quota par défaut peut refuser une relâche (#224). Le relevé ne garde pas les arguments d'une action échantillonnée (#225). Les deux sont à tenir avant ou avec `entrees-L2`.
+- **Défaut ancien trouvé** : une table pleine peut changer l'ordre des actions (#226).
