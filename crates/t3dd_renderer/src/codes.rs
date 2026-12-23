@@ -39,6 +39,15 @@ t3dd_base::error_codes! {
     /// The head of an image missed the scene while the card is not known to have its arrays yet: the
     /// output shows the image before, and the next head that reaches the scene sends them.
     pub SCENE_NOT_ARRIVED = "render.scene_not_arrived";
+    /// The aids of a view take more room than `render.helpers.capacity`.
+    pub HELPERS_FULL = "render.helpers_full";
+    /// No command showed a batch of aids of this number in the view, or it left.
+    pub UNKNOWN_HELPERS = "render.unknown_helpers";
+    /// Aids no image can be drawn with.
+    pub HELPERS_INVALID = "render.helpers_invalid";
+    /// An image had no room for the aids that changed: its output shows the image before, and the
+    /// next one sends them.
+    pub HELPERS_NOT_ARRIVED = "render.helpers_not_arrived";
 }
 
 /// The number of `code` in the events of the module: its place in the list plus one, 0 for a code of

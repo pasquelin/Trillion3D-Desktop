@@ -9,16 +9,20 @@ use t3dd_geometry::MeshletHeader;
 
 use crate::scene::at;
 use crate::shaders::generated::{
-    CameraBlock, CullCounts, CullInstancesPush, CullMeshletsPush, DrawDelta, InstanceRecord,
-    MeshRecord, PlacementMove, PlainLight, RasterPush, SceneApplyPush, SceneTable, ShadePush,
-    ViewSetupPush,
+    CameraBlock, CullCounts, CullInstancesPush, CullMeshletsPush, DrawDelta, GridRecord,
+    HelperOrigin, HelperPush, HelperRecord, InstanceRecord, MeshRecord, PlacementMove, PlainLight,
+    RasterPush, SceneApplyPush, SceneTable, ShadePush, ViewSetupPush,
 };
 use crate::view::passes::AXIS_GROUPS;
 
 const SOURCE: &str = include_str!("../shaders/scene.slang");
 
+/// The source of the aids, and that of the grid.
+const HELPERS: &str = include_str!("../shaders/helpers.slang");
+const GRID: &str = include_str!("../shaders/grid.slang");
+
 /// The other sources, which read the structures word by word.
-const READERS: [&str; 7] = [
+const READERS: [&str; 9] = [
     include_str!("../shaders/placement.slang"),
     include_str!("../shaders/view.slang"),
     include_str!("../shaders/mesh.slang"),
@@ -26,6 +30,8 @@ const READERS: [&str; 7] = [
     include_str!("../shaders/cull_instances.slang"),
     include_str!("../shaders/scene_apply.slang"),
     include_str!("../shaders/shade_plain.slang"),
+    HELPERS,
+    GRID,
 ];
 
 /// The bytes of a type of the shared structures, all of 32-bit words.
@@ -177,6 +183,53 @@ fn shared_structs_match_their_slang_source() {
         ground_color,
         reserved2,
     });
+    follows!(
+        HELPERS,
+        HelperOrigin {
+            high,
+            low,
+            reserved0,
+            reserved1,
+        }
+    );
+    follows!(
+        HELPERS,
+        HelperRecord {
+            from,
+            to,
+            color,
+            widths,
+        }
+    );
+    follows!(
+        GRID,
+        GridRecord {
+            step,
+            sizes,
+            major,
+            ink_share,
+            axis_share,
+            line_px,
+            axis_px,
+            softness,
+            fade_whole,
+            fade_gone,
+            faintest,
+            haze_start,
+            haze_end,
+            haze_least,
+            ink_line,
+            ink_major,
+            ink_axis_x,
+            ink_axis_z,
+            tinted,
+            reserved0,
+            reserved1,
+            reserved2,
+            reserved3,
+            reserved4,
+        }
+    );
 }
 
 macro_rules! pushes {
@@ -279,6 +332,21 @@ fn the_pushed_blocks_match_their_shaders() {
             color,
             reserved0,
             reserved1,
+        }
+    );
+    pushes!(
+        "../shaders/helpers.slang",
+        HelperPush {
+            items,
+            views,
+            depth,
+            view,
+            first,
+            kind,
+            on_top,
+            reserved,
+            extent,
+            capacity,
         }
     );
 }
@@ -401,6 +469,28 @@ fn the_words_of_the_shaders_follow_the_structures() {
     }
 }
 
+/// The words the shaders of the aids read are those of their structures. Fault to see failing: the
+/// ink of the axis x read for that of the axis z.
+#[test]
+fn the_words_of_the_aids_follow_their_structures() {
+    let words = |source, structure, prefix: &str| {
+        let (fields, size) = fields_in(source, structure);
+        for (field, offset) in fields {
+            if field.starts_with("reserved") {
+                continue;
+            }
+            let constant = format!("{prefix}_{}", field.to_uppercase());
+            assert_eq!(offset, word_of(&constant) * size_of::<u32>(), "{constant}");
+        }
+        size
+    };
+    let origin = words(HELPERS, "HelperOrigin", "ORIGIN");
+    assert_eq!(origin, word_of("ORIGIN_WORDS") * size_of::<u32>());
+    let record = words(HELPERS, "HelperRecord", "HELPER");
+    assert_eq!(record, word_of("HELPER_WORDS") * size_of::<u32>());
+    let _ = words(GRID, "GridRecord", "GRID");
+}
+
 /// The words read from the header of a meshlet are those of the structure of the geometry. Fault to
 /// see failing: the first triangle read in the place of the first vertex.
 #[test]
@@ -463,7 +553,7 @@ fn transform_record_layout_matches_its_shader_mirror() {
 }
 
 /// The recipes the module asks are those of the manifest, by their names and their entry points, and
-/// the one that subtracts two positions keeps the order of its operations. Fault to see failing: a
+/// those that subtract two positions keep the order of their operations. Fault to see failing: a
 /// recipe renamed on one side; the mode `precise` taken away.
 #[test]
 fn the_recipes_are_those_of_the_manifest() {
@@ -478,7 +568,8 @@ fn the_recipes_are_those_of_the_manifest() {
         for (_, entry) in recipe.entries {
             assert!(text.contains(&format!("name = \"{entry}\"")), "{entry}");
         }
-        let precise = recipe.name == "render.cull_instances";
+        let subtracts = ["render.cull_instances", "render.helpers", "render.grid"];
+        let precise = subtracts.contains(&recipe.name);
         assert_eq!(
             text.contains("math = \"precise\""),
             precise,

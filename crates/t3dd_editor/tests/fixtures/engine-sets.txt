@@ -157,6 +157,7 @@ carried profiling.settings
 carried reflect.pattern_settings
 carried reflect.settings
 carried render.cull_settings
+carried render.helper_settings
 carried render.mesh_settings
 carried render.meshlet_settings
 carried render.plain_light_settings

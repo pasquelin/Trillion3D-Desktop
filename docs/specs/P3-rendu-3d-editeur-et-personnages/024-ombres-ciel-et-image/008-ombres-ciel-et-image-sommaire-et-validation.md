@@ -306,7 +306,7 @@ aucun champ à la main (DEC-265).
 | état de gel : ce qui tourne et ce qui dort dans la vue | indicateur de la vue 3D | idem | L20 | `shadows.status`, `sky.status`, `fog.status`, `image.status` |
 | caméra : focale, ouverture, mise au point, obturateur | lignes d'inspecteur de la caméra | `t3dd_editor` (`src/inspector_shadow.rs` pour l'entité, lignes du schéma de `CameraLens`) | L20 | `camera_effects.lens.set` |
 | volume de brouillard local | lignes d'inspecteur de l'entité, boîte dans la vue | lignes du schéma de `FogVolume` | L20 | écriture du composant |
-| zone de réglages d'image : forme, priorité, poids, fondu, valeurs posées ; forme et bande de fondu dans la vue ; « pourquoi cette valeur » | lignes d'inspecteur de l'entité (schéma de `ImageZone`), aides de la vue | `t3dd_editor` (lignes du schéma) | L20 | écriture du composant, `image.zone.explain`, `render.helpers.draw` |
+| zone de réglages d'image : forme, priorité, poids, fondu, valeurs posées ; forme et bande de fondu dans la vue ; « pourquoi cette valeur » | lignes d'inspecteur de l'entité (schéma de `ImageZone`), aides de la vue | `t3dd_editor` (lignes du schéma) | L20 | écriture du composant, `image.zone.explain`, `render.helpers.add` |
 | pile d'effets d'image : ordre, ancre, poids, état, temps | section « Image » des propriétés | `t3dd_editor` (`src/quality_image.rs`) | L20 | `image.effects.list`, `image.effects.set` |
 
 Rien n'est accessible uniquement par ce panneau : il n'appelle que des commandes de la table ci-dessus.

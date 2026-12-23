@@ -7,8 +7,7 @@
 //! the window and that of the engine share nothing else.
 //!
 //! It is shown once it has an image. The view drawn by the processor (`space.rs`) shows before it,
-//! on a machine without a card, and when `editor.view.drawn_by_engine` is off: it alone draws the
-//! grid of the floor and the handles, until the render does.
+//! on a machine without a card, and when `editor.view.drawn_by_engine` is off.
 
 use std::sync::Arc;
 
@@ -22,7 +21,9 @@ use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_present::{Area, ViewPlace};
 use t3dd_render_graph::RenderOutputId;
 use t3dd_renderer::component::{DrawFlags, MeshShape, MeshSource, RenderedMesh};
-use t3dd_renderer::{CameraPlace, Pane, PaneView, Projection, RenderError, RenderViews};
+use t3dd_renderer::{
+    CameraPlace, HelperBatch, Pane, PaneView, Projection, RenderError, RenderViews,
+};
 
 use crate::numbers::AXES;
 use crate::space::Camera;
@@ -39,7 +40,7 @@ const VIEW: NameKey = match NameKey::new("editor_scene") {
 const UNIT_BOX: MeshShape = MeshShape::Box { half: [1.0; AXES] };
 
 /// `at`, in metres, in the world the render reads.
-fn in_world(at: Vec3) -> WorldPosition {
+pub(crate) fn in_world(at: Vec3) -> WorldPosition {
     WorldPosition::from_array(at.to_array().map(f64::from))
 }
 
@@ -70,6 +71,8 @@ pub struct EngineView {
     pane: PaneView,
     /// The refusal said last: the same one again is not said at each image.
     said: Option<RenderError>,
+    /// The refusal of the aids said last.
+    aids_said: Option<RenderError>,
 }
 
 impl Default for EngineView {
@@ -77,6 +80,7 @@ impl Default for EngineView {
         Self {
             pane: PaneView::new(VIEW),
             said: None,
+            aids_said: None,
         }
     }
 }
@@ -115,6 +119,21 @@ impl EngineView {
         // The part of its texture the render draws is as large as the pane, from its first corner.
         self.pane.image(views)?;
         shown.map(|(_, area)| ViewPlace::new(area))
+    }
+
+    /// Lays `aids` over the image of the view: the grid of the floor, the outline and the handles of
+    /// the entity chosen. Asks nothing of the render while they stay the same.
+    pub fn lay(&mut self, views: &RenderViews, aids: &[HelperBatch]) {
+        let Some(view) = self.pane.view() else {
+            return;
+        };
+        let refused = views.set_helpers(view, aids).err();
+        if self.aids_said != refused {
+            if let Some(error) = &refused {
+                t3dd_base::say_error!("t3dd-editor: the grid and the handles: {error}");
+            }
+            self.aids_said = refused;
+        }
     }
 
     /// Closes the view, with its window.

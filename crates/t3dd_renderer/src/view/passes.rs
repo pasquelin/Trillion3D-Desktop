@@ -54,6 +54,9 @@ pub(crate) mod names {
         DRAWS_PASS = "render_write_draws";
         RASTER_PASS = "render_raster_instances";
         SHADE_PASS = "render_shade_plain";
+        HELPER_ITEMS = "render_helper_items";
+        HELPERS_SEND_PASS = "render_helpers_send";
+        HELPERS_PASS = "render_helpers_draw";
         COUNTS_KEPT = "render_cull_counts_kept";
         READ_PASS = "render_read_counts";
     }

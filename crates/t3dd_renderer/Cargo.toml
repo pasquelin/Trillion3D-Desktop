@@ -34,6 +34,12 @@ requires = ["present", "render_graph", "screen_pass", "shader"]
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
+[features]
+# For the tests of the crates above only: the reckoning of the grid of the floor on the processor
+# (`helpers::grid`), under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so that
+# no shipped build holds it.
+test-support = []
+
 [dependencies]
 bytemuck = { workspace = true }
 t3dd_alloc = { path = "../t3dd_alloc" }

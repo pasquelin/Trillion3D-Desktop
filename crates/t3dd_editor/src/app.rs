@@ -1365,6 +1365,8 @@ struct Running {
     view_kept: ViewKept,
     /// Whether the engine showed the view in the last image, under the interface.
     view_by_engine: bool,
+    /// What the engine draws over the entities of the view: the grid, the outline, the handles.
+    view_aids: space::ViewAids,
     zones: Zones,
     /// The handles between the zones, by the rank of their edge.
     sashes: [widgets::Sash; Edge::ALL.len()],
@@ -7634,10 +7636,6 @@ impl Running {
     /// With the tool that moves, the handle of the entity chosen under the pointer at `at`: the
     /// entity, the axis and where the entity stands; else none (the tool that chooses arms none).
     fn axis_at(&mut self, at: (f64, f64)) -> Option<(EntityHandle, usize, Vec3)> {
-        if self.view_by_engine {
-            // The engine draws no handle yet: none that is not seen is taken.
-            return None;
-        }
         let entity = armed(&self.session.editor)?;
         let values = self.session.swarm.read(entity)?;
         if !EntityKind::of(values.kind).has_shape() {
@@ -10101,6 +10099,7 @@ impl App {
             space,
             view_kept: ViewKept::new(),
             view_by_engine: false,
+            view_aids: space::ViewAids::default(),
             zones: Zones::default(),
             sashes: [widgets::Sash::default(); Edge::ALL.len()],
             ui: Ui::new(),
@@ -10319,9 +10318,21 @@ impl App {
                 .now()
                 .drawn_by_engine
             && running.session.swarm.entities() <= space::cubes_at_most();
+        let shot = Shot {
+            camera: &camera,
+            grid_step,
+            chosen,
+            towards_light,
+            handles,
+            lit,
+        };
         let mut placed = running
             .presenter
             .follow_view(by_engine.then_some(view), &camera);
+        if by_engine {
+            let aids = running.view_aids.of(view, scale, &shot);
+            running.presenter.lay_aids(aids);
+        }
         if running.view_by_engine != placed.is_some() {
             // From the one that draws the view to the other: nothing of what is kept holds.
             running.view_by_engine = placed.is_some();
@@ -10367,14 +10378,6 @@ impl App {
             );
         }
         let copied = Instant::now();
-        let shot = Shot {
-            camera: &camera,
-            grid_step,
-            chosen,
-            towards_light,
-            handles,
-            lit,
-        };
         let frame = &mut running.frame;
         let space = &mut running.space;
         // The world steps whatever the document shown; the view draws it only under the scene.

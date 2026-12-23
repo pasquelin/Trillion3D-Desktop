@@ -4,6 +4,7 @@
 //! `sealed-draw` of `tools/check.sh`; without the package or without an adapter at the floor it says
 //! it is skipped, never fails.
 
+mod helpers;
 mod ray_casting;
 
 use std::path::PathBuf;
@@ -29,8 +30,8 @@ use crate::component::{DrawFlags, MeshShape, MeshSource, RenderedMesh};
 use crate::pipelines::{PipelineTable, Pipelines, Supply};
 use crate::settings::RenderSceneSettings;
 use crate::shaders::generated::{
-    CullInstancesPush, CullMeshletsPush, RENDER_SHADE_PLAIN, RasterPush, SceneApplyPush, ShadePush,
-    ViewSetupPush,
+    CullInstancesPush, CullMeshletsPush, HelperPush, RENDER_SHADE_PLAIN, RasterPush,
+    SceneApplyPush, ShadePush, ViewSetupPush,
 };
 use crate::view::camera::{CameraPlace, Projection};
 use crate::view::desc::{ViewKind, ViewOutputId};
@@ -79,6 +80,8 @@ fn source_of(recipe: &RecipeDecl) -> (&'static str, [u32; 3], usize) {
         }
         "render.raster_instances" => ("render_raster_instances", ONE, size_of::<RasterPush>()),
         "render.shade_plain" => ("render_shade_plain", [8, 8, 1], size_of::<ShadePush>()),
+        "render.helpers" => ("render_helpers", ONE, size_of::<HelperPush>()),
+        "render.grid" => ("render_grid", ONE, size_of::<HelperPush>()),
         "render.tests.copy_depth" => {
             let group = [DEPTH_GROUP_SIDE, DEPTH_GROUP_SIDE, 1];
             ("test_depth_copy", group, size_of::<DepthCopyPush>())

@@ -47,7 +47,7 @@ use t3dd_present::{
     PaintedLayer, PresentShared, ViewPlace, painted_alone,
 };
 use t3dd_render_graph::{RenderGraphState, RenderOutputId};
-use t3dd_renderer::{RenderModule, RenderViews};
+use t3dd_renderer::{HelperBatch, RenderModule, RenderViews};
 use t3dd_settings::FactSet;
 use t3dd_shader::{ShaderError, ShaderState};
 
@@ -720,6 +720,13 @@ impl MainPresenter {
             source.waits.store(false, Ordering::SeqCst);
         }
         place
+    }
+
+    /// Lays `aids` over the view the engine draws, once [`Self::follow_view`] opened it.
+    pub(crate) fn lay_aids(&mut self, aids: &[HelperBatch]) {
+        if let Some(source) = MAIN.view.load().as_ref() {
+            self.view.lay(&source.views, aids);
+        }
     }
 
     /// Gives the engine the entities `swarm` shows, when they changed since the last time: `again`
