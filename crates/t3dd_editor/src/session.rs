@@ -1597,7 +1597,8 @@ impl Host {
     /// Whether calls wait on the main track: deposited by the window without an image, or come
     /// from a terminal, an agent or the service, which woke the loop. One atomic read.
     pub(crate) fn calls_waiting(&self) -> bool {
-        self.registry.calls_waiting(TrackId::MAIN)
+        self.registry
+            .calls_waiting(self.registry.program_track().unwrap_or(TrackId::MAIN))
     }
 
     /// The next answer of a command the window called, if any: given back once read

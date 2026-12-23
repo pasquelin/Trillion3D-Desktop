@@ -62,7 +62,7 @@ pub use host::{
     HostState, HostStatus, LaunchGrants, ProgramBoundaryReport, ProgramStep, ProgramTrack,
     ProgramTrackOpener, ProgramTrackRefused, Serve, ServedBy, ServerCounters, SetFollower,
 };
-pub use run::{Engine, EngineBuilder, ExitCause, ExitReport};
+pub use run::{Engine, EngineBuilder, ExitCause, ExitReport, MainThreadEngine};
 pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_its_way};
 #[cfg(unix)]
 pub use signals::stop_signals_listened;

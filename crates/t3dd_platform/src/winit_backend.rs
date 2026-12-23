@@ -1017,21 +1017,7 @@ fn held_of(plan: &CursorPlan, grabbed: bool) -> Held {
 
 impl DisplaySource for Natives<'_> {
     fn read(&mut self, out: &mut DisplayTable) -> DisplayReadOutcome {
-        out.clear();
-        let primary = self.event_loop.primary_monitor();
-        if let Some(monitor) = &primary {
-            out.push(info_of(monitor));
-        }
-        for monitor in self.event_loop.available_monitors() {
-            if primary.as_ref() != Some(&monitor) {
-                out.push(info_of(&monitor));
-            }
-        }
-        if out.displays().is_empty() {
-            DisplayReadOutcome::NoDisplay
-        } else {
-            DisplayReadOutcome::Read
-        }
+        read_displays(self.event_loop, out)
     }
 
     fn notifies_changes(&self) -> bool {
@@ -1045,10 +1031,29 @@ impl DisplaySource for Natives<'_> {
     }
 }
 
+/// Writes in `out`, emptied first, the displays `event_loop` gives, the first of the system first.
+pub fn read_displays(event_loop: &ActiveEventLoop, out: &mut DisplayTable) -> DisplayReadOutcome {
+    out.clear();
+    let primary = event_loop.primary_monitor();
+    if let Some(monitor) = &primary {
+        out.push(info_of(monitor));
+    }
+    for monitor in event_loop.available_monitors() {
+        if primary.as_ref() != Some(&monitor) {
+            out.push(info_of(&monitor));
+        }
+    }
+    if out.displays().is_empty() {
+        DisplayReadOutcome::NoDisplay
+    } else {
+        DisplayReadOutcome::Read
+    }
+}
+
 /// The identity of a display: the system's, where winit gives a number (macOS, X11, Wayland),
 /// so that two displays of one model stay two; its name elsewhere, which stays the same when the
 /// display moves on the desktop.
-fn key_of(monitor: &MonitorHandle) -> DisplayKey {
+pub fn key_of(monitor: &MonitorHandle) -> DisplayKey {
     key_from(system::identity(monitor), || monitor.name())
 }
 
