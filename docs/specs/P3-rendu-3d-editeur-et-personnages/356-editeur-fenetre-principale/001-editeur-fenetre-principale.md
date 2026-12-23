@@ -1,7 +1,7 @@
 # 356 — `editeur-fenetre`
 
 - **Famille** : P3b
-- **État** : PAS FAIT
+- **État** : EN PARTIE FAIT (fusionné le 2026-12-23) ; le reste est sous « Pas encore fait »
 - **Ce que c'est** : pas 8
 
 ## Ce que la spec 357 laisse à celle-ci
@@ -58,4 +58,13 @@ Le pas 8 n'est pas fini. Il reste, chacun sur sa branche :
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Événements et fenêtres filles, 2026-12-23.** L'éditeur lit ses événements par la boucle de `t3dd_platform`. Ses
+menus, ses bulles, le choix d'une couleur et ses panneaux sortis sont des fenêtres filles.
+
+- **Relecture complète** : faite par un agent neuf, sur le lot et sur ses réunions avec la vue 3D et le repos.
+- **Défauts trouvés et corrigés** : la fenêtre principale figée après une réduction ; une fille cachée qui
+  dessinait encore ; le journal sorti et réduit qui faisait dessiner la fenêtre principale sans fin.
+- **GitHub** : macOS, Linux et Windows verts sur la tête relue ; macOS et Linux verts sur la réunion avec
+  `develop`.
+- **Pas essayé** : aucune fenêtre n'a été ouverte. Les trois défauts corrigés sont établis par lecture.
+- **Défauts connus, suivis** : #256 (une fenêtre couverte puis réduite) et #261 (quatre défauts mineurs).
