@@ -195,8 +195,12 @@ If it refuses the declaration, the command that opens the pass and every command
 the tape are skipped.
 
 A read back skipped in any way reads as never written, when its case was free. If an earlier
-read of the same case was given up while its copy still ran, the case is not free. Its ticket is
-then refused with `gpu.readback_not_requested`, on Metal as on the reference.
+read of the same case was given up while its copy still ran, the case is not free. The ticket
+then waits for the end of its tape.
+
+You can present a ticket as soon as you have it. While its tape lives and the card does not know
+of the read, the ticket says "not yet" and comes back to you: present it again later. Once the
+tape ended, it reads as never written. Metal and the reference do the same.
 
 The realization checks the copies, the fills and the readings back itself, after their checks
 of use. A resource used and not declared for that use skips the command with
