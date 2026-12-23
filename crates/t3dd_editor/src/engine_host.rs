@@ -254,8 +254,9 @@ static SCREEN_PASS_RUNNING: PresentModule = running(&SCREEN_PASS, &t3dd_screen_p
 /// The module `render` running: what draws the view in space ([`crate::view`]).
 static RENDER_RUNNING: PresentModule = running(&RENDER, &t3dd_renderer::MODULE);
 
-/// The module `debug_panel` running: the images per second and the memory, over the view in space.
-static DEBUG_PANEL_RUNNING: PresentModule = running(&DEBUG_PANEL, &t3dd_debug_panel::MODULE);
+/// The module `debug_panel` running: it measures the images and the memory and draws nothing over
+/// the view: the editor shows its figures in its own interface ([`crate::debug`]).
+static DEBUG_PANEL_RUNNING: PresentModule = running(&DEBUG_PANEL, &t3dd_debug_panel::MEASURING);
 
 /// What gives the main window its output ([`crate::display`]).
 static DISPLAY: PresentModule = PresentModule::new(

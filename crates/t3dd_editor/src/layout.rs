@@ -79,12 +79,17 @@ const OPENING_ORDER: [PanelId; PANEL_COUNT] = [
     PanelId::Properties,
     PanelId::Quality,
     PanelId::GameSetup,
+    PanelId::Debug,
     PanelId::Files,
     PanelId::Library,
     PanelId::Log,
     PanelId::Problems,
     PanelId::History,
 ];
+
+/// Fixed (format): the panels made after the files of the same version were first written: a file
+/// without one is read, the panel taking its place of the opening, closed.
+const MADE_LATER: [PanelId; 1] = [PanelId::Debug];
 
 impl Layout {
     /// The layout at the opening: each panel in its home zone, on its rail.
@@ -363,6 +368,12 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
             None => {}
         }
     }
+    for panel in MADE_LATER {
+        if !std::mem::replace(&mut seen[panel.rank()], true) && placed < PANEL_COUNT {
+            layout.order[placed] = panel;
+            placed += 1;
+        }
+    }
     if placed != PANEL_COUNT {
         return Err(format!("{placed} panels of {PANEL_COUNT}"));
     }
@@ -408,7 +419,12 @@ mod tests {
         let mut layout = Layout::opening();
         assert_eq!(
             railed(&layout, PanelZone::RightBottom),
-            [PanelId::Properties, PanelId::Quality, PanelId::GameSetup]
+            [
+                PanelId::Properties,
+                PanelId::Quality,
+                PanelId::GameSetup,
+                PanelId::Debug
+            ]
         );
         layout.place(PanelId::Palette, PanelZone::RightBottom, 1);
         assert_eq!(layout.zone(PanelId::Palette), PanelZone::RightBottom);
@@ -418,7 +434,8 @@ mod tests {
                 PanelId::Properties,
                 PanelId::Palette,
                 PanelId::Quality,
-                PanelId::GameSetup
+                PanelId::GameSetup,
+                PanelId::Debug
             ]
         );
         assert_eq!(railed(&layout, PanelZone::Left), [PanelId::Generation]);
@@ -438,7 +455,7 @@ mod tests {
             railed(&layout, PanelZone::RightBottom)[0],
             PanelId::GameSetup
         );
-        assert_eq!(railed(&layout, PanelZone::RightBottom).len(), 5);
+        assert_eq!(railed(&layout, PanelZone::RightBottom).len(), 6);
     }
 
     #[test]
@@ -448,7 +465,7 @@ mod tests {
         assert!(!layout.railed(PanelId::Quality));
         assert_eq!(
             railed(&layout, PanelZone::RightBottom),
-            [PanelId::Properties, PanelId::GameSetup]
+            [PanelId::Properties, PanelId::GameSetup, PanelId::Debug]
         );
         assert_eq!(layout.zone(PanelId::Quality), PanelZone::RightBottom);
         layout.set_railed(PanelId::Quality, true);
@@ -668,7 +685,12 @@ mod tests {
         assert_eq!(layout.window(PanelId::Quality), Some(frame));
         assert_eq!(
             railed(&layout, PanelZone::RightBottom),
-            [PanelId::Properties, PanelId::Quality, PanelId::GameSetup],
+            [
+                PanelId::Properties,
+                PanelId::Quality,
+                PanelId::GameSetup,
+                PanelId::Debug
+            ],
             "its icon stays where it comes back"
         );
         layout.attach(PanelId::Quality);

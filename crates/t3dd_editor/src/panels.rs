@@ -402,6 +402,13 @@ const GAME_SETUP_FOLDED: u32 = {
     folded
 };
 
+/// The sections of the debugging folded at the opening: the scene, the threads, the device, read
+/// less often than what moves.
+const DEBUG_FOLDED: u32 = {
+    use crate::debug::rows::Section;
+    1 << Section::Scene as u32 | 1 << Section::Threads as u32 | 1 << Section::Device as u32
+};
+
 impl Folds {
     pub(crate) const OPENING: Self = Self {
         folded: {
@@ -409,6 +416,7 @@ impl Folds {
             folded[PanelId::Properties.rank()] = PROPERTIES_FOLDED;
             folded[PanelId::GameSetup.rank()] = GAME_SETUP_FOLDED;
             folded[PanelId::Quality.rank()] = 1 << QUALITY_DIAGNOSTIC;
+            folded[PanelId::Debug.rank()] = DEBUG_FOLDED;
             folded
         },
     };
@@ -453,7 +461,7 @@ impl Folds {
 
     /// What the sections `shown` (a bit each) of `panel` show as a whole: folded when none is
     /// open, none shown included (the button of a panel of sections is never greyed).
-    fn shown(&self, panel: PanelId, shown: u32) -> FoldShown {
+    pub(crate) fn shown(&self, panel: PanelId, shown: u32) -> FoldShown {
         if self.folded[panel.rank()] & shown == shown {
             FoldShown::Folded
         } else {
@@ -485,10 +493,11 @@ const fn sections(first: u8, count: usize) -> u32 {
 
 /// The sections `panel` shows, a bit each, `chosen` when an entity is chosen: those the button of
 /// its head folds and opens; none for a panel with no sections.
-fn sections_of(panel: PanelId, chosen: bool) -> u32 {
+pub(crate) fn sections_of(panel: PanelId, chosen: bool) -> u32 {
     match panel {
         PanelId::Quality => sections(0, QUALITY_SECTIONS.len()),
         PanelId::Generation => sections(0, GENERATION_SECTIONS.len()),
+        PanelId::Debug => sections(0, crate::debug::rows::Section::ALL.len()),
         // The project, this scene, the groups of the character, the sequence the game starts with
         // and its groups.
         PanelId::GameSetup => sections(
@@ -820,21 +829,31 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
     ),
 ];
 
-/// The search of the properties (§3.1): a line under the title, the search across it; a rule under
-/// it. The body under it.
-fn properties_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
+/// The search of the panel `panel` (§3.1): a line under the title, the search across it, the places
+/// of its `N` buttons after it; a rule under it. The body under it, then those places.
+pub(crate) fn search_band<const N: usize>(
+    paint: &mut Paint<'_>,
+    panel: PanelId,
+    body: Rect,
+) -> (Rect, [Rect; N]) {
     let chart = theme::chart();
     let (inset, control) = (paint.p(chart.inset), paint.p(chart.control));
     let (bar, rest) = body.split_top(control + crate::numbers::TWICE * inset);
-    if let Some(index) = crate::ui::search_of(PanelId::Properties) {
-        let search = Rect {
-            h: control,
-            ..bar.inset(inset)
-        };
+    let mut search = Rect {
+        h: control,
+        ..bar.inset(inset)
+    };
+    let gap = paint.inputs.look.gap;
+    let mut buttons = [Rect::default(); N];
+    for button in buttons.iter_mut().rev() {
+        *button = search.square_at_end(control);
+        search.w -= control + gap;
+    }
+    if let Some(index) = crate::ui::search_of(panel) {
         paint.search(search, index);
     }
     paint.rule(body.x, bar.bottom() - paint.edge(), body.w);
-    rest
+    (rest, buttons)
 }
 
 /// Paints the panel `panel` at `rect` titled `title`, holding only its empty state: `icon` and
@@ -3580,7 +3599,7 @@ pub(crate) fn properties(
         Some(shown),
         None,
     );
-    let body = properties_search(paint, body);
+    let (body, []) = search_band(paint, PanelId::Properties, body);
     let area = lines_area(paint, body);
     let mut lines = Lines::new(
         paint,
@@ -3885,14 +3904,14 @@ fn hold_axes_of(paint: &mut Paint<'_>, entity: Option<EntityHandle>, live: bool)
 
 /// The lines of the properties, laid one under the other; with words searched, a line whose
 /// name does not hold them is not drawn, unless the title of its section does (§3.4).
-struct Lines<'f> {
+pub(crate) struct Lines<'f> {
     /// The panel whose sections fold.
     panel: PanelId,
     area: Rect,
     /// The pixels the panel is scrolled down.
     offset: i64,
-    y: i64,
-    control: i64,
+    pub(crate) y: i64,
+    pub(crate) control: i64,
     inset: i64,
     gap: i64,
     filter: &'f str,
@@ -3922,7 +3941,7 @@ const GLYPH_SECTIONS: [Label; 4] = [
 
 /// The room of the lines of a panel in its body `body`: all of it but the round of its bottom
 /// corners.
-fn lines_area(paint: &Paint<'_>, body: Rect) -> Rect {
+pub(crate) fn lines_area(paint: &Paint<'_>, body: Rect) -> Rect {
     Rect::new(
         body.x,
         body.y,
@@ -3937,7 +3956,7 @@ impl<'f> Lines<'f> {
     /// the title and the columns of its section. The end of the panel is not known until the lines
     /// are laid whole ([`Self::finish`]): a panel whose lines stop at one that does not fit keeps
     /// none.
-    fn new(
+    pub(crate) fn new(
         paint: &mut Paint<'_>,
         (panel, area): (PanelId, Rect),
         offset: i64,
@@ -3977,7 +3996,7 @@ impl Lines<'_> {
     /// The end is where the last line stands at the foot of the area, above the offset when the
     /// lines laid end higher than that foot (a section folded): the window then shows the panel at
     /// its end ([`crate::session::scroll_shown`]).
-    fn finish(&self, ends: &mut [f32; crate::session::SCROLL_PLACES]) {
+    pub(crate) fn finish(&self, ends: &mut [f32; crate::session::SCROLL_PLACES]) {
         ends[self.panel.rank()] = if self.cut {
             f32::INFINITY
         } else {
@@ -3992,7 +4011,7 @@ impl Lines<'_> {
 
     /// The room of a line of property at `y`, `height` pixels high: across the section, inside
     /// its insets.
-    fn row_at(&self, y: i64, height: i64) -> Rect {
+    pub(crate) fn row_at(&self, y: i64, height: i64) -> Rect {
         Rect {
             y,
             h: height,
@@ -4002,7 +4021,7 @@ impl Lines<'_> {
 
     /// The head of a section, `aside` its short value at its end, its switch on or off and what
     /// it plays if it has one, a rule above it but for the first; whether there was room.
-    fn head(
+    pub(crate) fn head(
         &mut self,
         paint: &mut Paint<'_>,
         (section, title, aside): (u8, Label, &str),
@@ -4061,13 +4080,29 @@ impl Lines<'_> {
 
     /// The room of a block `height` pixels high, as wide as the lines, if it fits whole; passed
     /// when scrolled above the top of the panel.
-    fn block(&mut self, height: i64) -> Option<Rect> {
+    pub(crate) fn block(&mut self, height: i64) -> Option<Rect> {
         if !self.fits(height) {
             return None;
         }
         let block = self.row_at(self.y, height);
         self.y += height;
         (block.y >= self.area.y).then_some(block)
+    }
+
+    /// The room of a piece `height` pixels high laid next, and the part of it in view: a tall one
+    /// passes under the edges of the panel instead of coming and going whole. What follows is laid
+    /// under it.
+    pub(crate) fn part(&mut self, height: i64) -> Option<(Rect, Rect)> {
+        self.fits(height);
+        let whole = self.row_at(self.y, height);
+        self.y += height;
+        let top = whole.y.max(self.area.y);
+        let seen = Rect {
+            y: top,
+            h: whole.bottom().min(self.area.bottom()) - top,
+            ..whole
+        };
+        (seen.h > 0).then_some((whole, seen))
     }
 
     /// The form of place `place`, a line per field: the part of it within the panel is drawn,
@@ -4265,13 +4300,13 @@ impl Lines<'_> {
     /// A quiet note across the panel, muted, wrapped on as many lines as it needs: what a section
     /// says of itself, the gap of a line under it wherever it lies. Scrolled partly above the top
     /// of the panel, what is left of it is drawn. Whether it ended within the panel.
-    fn note(&mut self, paint: &mut Paint<'_>, words: Label) -> bool {
+    pub(crate) fn note(&mut self, paint: &mut Paint<'_>, words: Label) -> bool {
         let words = paint.word(words);
         self.sentence(paint, words)
     }
 
     /// A text of a few lines, wrapped, under the lines: `words`. Whether the next line fits.
-    fn sentence(&mut self, paint: &mut Paint<'_>, words: &str) -> bool {
+    pub(crate) fn sentence(&mut self, paint: &mut Paint<'_>, words: &str) -> bool {
         let height = t3dd_controls::widgets::about_height(paint.text, self.row_width(), words);
         if !self.fits(height) {
             return false;
@@ -6469,6 +6504,9 @@ mod tests {
                     game_setup(&mut paint, rect, (&self.folds, SCENE_NAME), &self.scroll)
                 }
                 PanelId::History => history(&mut paint, rect, &self.session.editor),
+                PanelId::Debug => {
+                    crate::debug::view::paint(&mut paint, rect, &mut self.session, &self.folds);
+                }
                 _ => properties(
                     &mut paint,
                     rect,

@@ -33,6 +33,7 @@ carried editor.chart_compact_values
 carried editor.chart_light_values
 carried editor.chart_values
 carried editor.click_settings
+carried editor.debug_settings
 carried editor.engine_host_settings
 carried editor.font_settings
 carried editor.history_settings

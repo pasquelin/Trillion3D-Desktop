@@ -631,7 +631,7 @@ macro_rules! followed {
 
 /// Fixed (structure): the count of the sets the editor follows, the editor's own, the controls' and
 /// those of the header of its window.
-const FOLLOWED_SETS: usize = 30;
+const FOLLOWED_SETS: usize = 31;
 
 /// Fixed (structure): every set the editor follows, the editor's own, the controls' and those of the
 /// header of its window, in the order of [`FollowedSets`]: what it passes to the host and what the
@@ -652,6 +652,7 @@ pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS
         followed!(own::PresentSettings),
         followed!(own::ViewSettings),
         followed!(own::MeasureSettings),
+        followed!(crate::debug::settings::DebugSettings),
         followed!(own::NavigationSettings),
         followed!(own::CameraSettings),
         followed!(t3dd_system_ui::ButtonsSettings),
@@ -1563,6 +1564,11 @@ impl EngineSettings {
             .is_some_and(|value| *value == SettingValue::Bool(true))
     }
 
+    /// The whole number the setting `name` holds.
+    pub(crate) fn whole(&self, name: &str) -> Option<u64> {
+        self.value(self.key(name)?)?.as_unsigned()
+    }
+
     /// Shows or hides that panel: in force at once, kept for the person in this project, whatever the
     /// target of the window of settings.
     pub(crate) fn toggle_measures(&mut self) -> Result<(), Refusal> {
@@ -1571,7 +1577,13 @@ impl EngineSettings {
         } else {
             "true"
         };
-        self.apply_one(MEASURES, words, Some(Level::Player))?;
+        self.keep_now(MEASURES, words)
+    }
+
+    /// Gives the setting `name` the value `words`, kept for the person at once, whatever the target
+    /// of the window of settings: the place a gesture left something at.
+    pub(crate) fn keep_now(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
+        self.apply_one(name, words, Some(Level::Player))?;
         self.keep_ready();
         Ok(())
     }
@@ -3527,6 +3539,7 @@ pub(crate) struct FollowedSets {
     pub(crate) present: Followed<PresentSettings>,
     pub(crate) view: Followed<ViewSettings>,
     pub(crate) measure: Followed<MeasureSettings>,
+    pub(crate) debug: Followed<crate::debug::settings::DebugSettings>,
     pub(crate) navigation: Followed<NavigationSettings>,
     pub(crate) camera: Followed<CameraSettings>,
     pub(crate) header_buttons: Followed<t3dd_system_ui::ButtonsSettings>,
@@ -3570,6 +3583,7 @@ impl FollowedSets {
             &mut self.present,
             &mut self.view,
             &mut self.measure,
+            &mut self.debug,
             &mut self.navigation,
             &mut self.camera,
             &mut self.header_buttons,
