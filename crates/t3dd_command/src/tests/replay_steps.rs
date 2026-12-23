@@ -260,6 +260,37 @@ fn a_global_line_naming_another_track_is_paced_by_the_main_track() -> Outcome {
     Ok(())
 }
 
+/// A line of a command of the program dated on the main track, as a script exported before the
+/// program held a track of its own, is paced by the track the gate gives it to, alone or in a batch:
+/// the main track plays no step here. Fault posed: the line paced by the main track → it is never
+/// given.
+#[test]
+fn a_main_line_of_the_program_is_paced_by_its_track() -> Outcome {
+    static PROGRAM_SETS: [&CommandSet; 1] = [&DEMO_SET_OF];
+    let batch = format!(
+        r#"{{"call":"command.run_batch","args":{{"steps":[{{"name":"demo.set","args":{{"value":3}}}}]}},"track":0,"tick":{SET_AT}}}"#
+    );
+    for line in [set_line(TrackId::MAIN, 2, SET_AT), batch] {
+        let registry = registry_with(&settings(), host(true), |builder| {
+            builder.program_track(OTHER, &PROGRAM_SETS);
+            Ok(())
+        })?;
+        let main = Track::open(&registry, TrackId::MAIN)?;
+        let mut program = Track::open(&registry, OTHER)?;
+        let mut run = replay_of(REPLAY_RUN, &[&line], Grants::interface())?;
+        let given = |run: &ScriptRun| run.answers_awaited() || !run.results().is_empty();
+        for _ in 0..SET_AT {
+            let _ = run.submit_due(&registry, TickIndex(main.tick));
+            assert!(!given(&run), "given before its step: {line}");
+            program.step(&registry);
+        }
+        let _ = run.submit_due(&registry, TickIndex(main.tick));
+        assert!(given(&run), "given at its step of the program: {line}");
+        run.end(&registry);
+    }
+    Ok(())
+}
+
 /// Fixed (test): the steps of the other track a person takes to approve the first line.
 const HELD: u64 = 5;
 

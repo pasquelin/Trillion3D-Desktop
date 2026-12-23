@@ -1602,15 +1602,14 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     // whether each module starts on: what its server reads and follows (amendment 110).
     let SetsOfProgram {
         sets: host_sets,
-        resolved,
+        resolved: resolved_sets,
         modules_on,
     } = SetsOfProgram::read(launch.sets, &declared, service.registry());
     // The one sorter of the events of the host, taken by its loop at its birth.
     let sorter = HostSorter::taken(&commands)?;
     forget_posted_drain();
     let post_retry_us =
-        crate::settings::resolved::<EngineSettings>(service.registry(), EngineSettings::DECL)
-            .post_retry_us;
+        resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
     let waker = Arc::new(LoopWaker::new(&state));
     commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
     // A stop asked from another thread than the loop's — a stop signal of the system — wakes it.
@@ -1671,7 +1670,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         grants,
         agent,
         sets: host_sets,
-        resolved,
+        resolved: resolved_sets,
         modules_on,
         steps,
         reads,
