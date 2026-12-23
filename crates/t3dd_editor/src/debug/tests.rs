@@ -1006,7 +1006,7 @@ fn the_numbers_the_engine_writes_in_words_are_read() {
         "delay_ns": "18570000", "after_rest": false}], "last": "977"});
     take(&mut debug, rows::HISTORY, &history);
     assert_eq!(debug.history_at(), Some(977));
-    assert_eq!(debug.image_numbers.last(), Some(&4_073));
+    assert_eq!(debug.image_numbers.back(), Some(&4_073));
     assert!(debug.text(Row::Delay).contains("18,57"));
 }
 
