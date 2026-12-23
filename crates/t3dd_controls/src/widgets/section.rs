@@ -68,6 +68,12 @@ impl SectionHead {
         }
     }
 
+    /// The same head, its switch greyed when `waits`: it turns nothing, and its tooltip says why.
+    pub fn with_switch(mut self, waits: bool) -> Self {
+        self.toggle.set_disabled(waits);
+        self
+    }
+
     /// The rectangle of the switch of the head at `row`: the only part of the head that does not
     /// fold it.
     pub fn switch(look: &Look, row: Rect) -> Rect {

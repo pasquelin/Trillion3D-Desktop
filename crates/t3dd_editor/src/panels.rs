@@ -3611,29 +3611,32 @@ pub(crate) fn properties(
         }
         for (section, (title, switch, form, about)) in (0..).zip(SCENE_SECTIONS) {
             let open = folds.open(PanelId::Properties, section);
-            // A part of the scene is on or off as its command left it; its switch plays it.
+            // A part of the scene the engine does not draw yet: its switch is greyed, saying why, as
+            // its command refuses (`editor.scene_part.set`).
             let switch = switch.map(|_| {
                 let on = session.editor.kept().parts & (1 << section) != 0;
-                (on, Hit::Act(Action::Part(u32::from(section), !on)))
+                (on, Hit::Refused(Label::RefusedPartAbsent))
             });
             if !lines.head(paint, (section, title, ""), open, switch) {
                 return;
             }
-            let switch = switch.map(|(on, _)| on);
             if !open {
                 continue;
             }
-            // Open while off, a part says what to turn on; what it does, when it says so.
-            let ended = match (switch, about) {
-                (Some(false), _) => lines.note(paint, Label::SectionOffHelp),
-                (_, Some(about)) => lines.note(paint, about),
-                _ => true,
+            // Open while off, a part says why it cannot be turned on; what it does, when it says so.
+            let off = switch.is_some_and(|(on, _)| !on);
+            let said = if off {
+                Some(Label::RefusedPartAbsent)
+            } else {
+                about
             };
-            if !ended {
+            if let Some(said) = said
+                && !lines.note(paint, said)
+            {
                 return;
             }
-            // A part switched off shows no line: the sentence says how to see them.
-            if switch == Some(false) {
+            // A part switched off shows no line.
+            if off {
                 continue;
             }
             if let Some(form) = form {
@@ -7080,11 +7083,11 @@ mod tests {
         assert_eq!(counted.count_total, 0, "{counted:?}");
     }
 
-    /// A click on the switch of a part of the scene (its sun, its light of the sky, its fog…)
-    /// plays the command that switches it, never the fold of its section; the rest of its head
-    /// folds or unfolds it.
+    /// The switch of a part of the scene (its sun, its light of the sky, its fog…) says why it
+    /// turns nothing yet, never folding its section; the rest of its head folds or unfolds it.
+    /// Fault posed: the switch noted as its action → it seems to play.
     #[test]
-    fn the_switch_of_a_part_plays_its_command_and_the_rest_of_its_head_folds_it() {
+    fn the_switch_of_a_part_says_why_it_waits_and_the_rest_of_its_head_folds_it() {
         let mut bench = FoldBench::new();
         let mut parts = 0;
         for sun_on in [false, true] {
@@ -7111,10 +7114,9 @@ mod tests {
                     continue;
                 }
                 parts += 1;
-                let on = bench.session.editor.kept().parts & (1 << section) != 0;
                 let at = t3dd_controls::widgets::SectionHead::switch(&bench.inputs.look, head);
-                let plays = Hit::Act(Action::Part(u32::from(section), !on));
-                assert_eq!(bench.ui.at(at.centre()), Some(plays), "{title:?}");
+                let why = Hit::Refused(Label::RefusedPartAbsent);
+                assert_eq!(bench.ui.at(at.centre()), Some(why), "{title:?}");
             }
         }
         assert_eq!(parts, 2 * 5, "the five parts of the sky, twice");

@@ -794,6 +794,14 @@ fn foot_states() -> [ButtonState; FOOT_BUTTONS] {
     [waiting(), ButtonState::default(), waiting()]
 }
 
+/// The switches of the modules, all greyed: the engine has not the modules listed yet, and the
+/// command that switches one refuses (`editor.module.set`).
+fn waiting_switches() -> Vec<Toggle> {
+    let mut switch = Toggle::default();
+    switch.set_disabled(true);
+    vec![switch; MODULES.len()]
+}
+
 /// The greyed button of the foot of a new document on the page `kind` at `point`, among those
 /// at `rects` in `states`: the one whose bubble says why it waits. A project has no folder to
 /// make: its button is not drawn then.
@@ -911,7 +919,7 @@ impl EditorWindow {
             WindowKind::Modules => Content::Modules {
                 search: TextField::new(FieldKind::Search, "", FIELD_BYTES),
                 shown: (0..MODULES.len()).collect(),
-                switches: vec![Toggle::default(); MODULES.len()],
+                switches: waiting_switches(),
                 captions: captions(language),
                 scroll: Scroller::default(),
             },
@@ -955,20 +963,30 @@ impl EditorWindow {
     }
 
     /// The bubble of what the pointer is over in it that waits for the engine, and where that
-    /// lies: a greyed button of the foot of a new document says the engine has it not yet.
+    /// lies: a greyed button of the foot of a new document says the engine has it not yet, a
+    /// greyed switch of a module that the engine has not the module.
     pub(crate) fn tip(
         &self,
         (text, look): (&Text, &Look),
     ) -> Option<(Rect, widgets::Tip<'static>)> {
-        let Content::NewDocument { kind, buttons, .. } = &self.content else {
-            return None;
-        };
         let (x, y) = self.pane.cursor?;
         let point = (x as f32, y as f32);
-        let (layout, _) = self.laid(text, look);
-        let rect = waiting_at(*kind, (&layout.buttons, buttons), point)?;
+        let (layout, heights) = self.laid(text, look);
+        let (rect, why) = match &self.content {
+            Content::NewDocument { kind, buttons, .. } => (
+                waiting_at(*kind, (&layout.buttons, buttons), point)?,
+                Label::NotYet,
+            ),
+            Content::Modules { shown, scroll, .. } if layout.list.contains(point) => {
+                let switch = module_rows(layout.list, scroll.offset, shown, &heights)
+                    .map(|(_, row)| Toggle::at_end(look, row, look.scroll_room))
+                    .find(|switch| switch.contains(point))?;
+                (switch, Label::RefusedModuleAbsent)
+            }
+            _ => return None,
+        };
         let tip = widgets::Tip {
-            name: Label::NotYet.text(self.language),
+            name: why.text(self.language),
             shortcut: "",
             explains: "",
         };
@@ -2520,6 +2538,22 @@ mod tests {
                 let grown = (plain.0 * zoom, plain.1 * zoom);
                 assert_eq!(least, grown, "{kind:?} at {zoom}");
             }
+        }
+    }
+
+    /// The switches of the modules take no press while the engine has not the modules: nothing seems
+    /// done. Fault posed: the switches made playable → a click turns one.
+    #[test]
+    fn the_switches_of_the_modules_take_no_press_while_the_engine_has_none_of_them() {
+        use super::{Rect, waiting_switches};
+        let at = Rect::new(10, 10, 30, 18);
+        let mut switches = waiting_switches();
+        assert_eq!(switches.len(), super::MODULE_COUNT);
+        for switch in &mut switches {
+            for event in t3dd_controls::widgets::test_kit::click(at.middle()) {
+                assert_eq!(switch.event(event, at, true), super::Intent::None);
+            }
+            assert_eq!(switch.cursor(), super::Cursor::NotAllowed);
         }
     }
 

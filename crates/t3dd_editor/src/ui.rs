@@ -1111,7 +1111,8 @@ impl Paint<'_> {
 
     /// The head of a section (§4.4) at `rect`, open or folded, with its switch when it has one,
     /// on or off: the component of a head, `aside` its short value at its end. The head plays
-    /// `hit` (it folds or unfolds); its switch plays its own, never the head's.
+    /// `hit` (it folds or unfolds); its switch plays its own, never the head's, greyed when that
+    /// waits ([`Hit::waits`]).
     pub(crate) fn section(
         &mut self,
         rect: Rect,
@@ -1132,7 +1133,8 @@ impl Paint<'_> {
             aside,
             enable: switch.map(|(on, _)| on),
         };
-        widgets::SectionHead::new(open).draw(
+        let waits = switch.is_some_and(|(_, plays)| plays.waits());
+        widgets::SectionHead::new(open).with_switch(waits).draw(
             self.canvas,
             self.text,
             &self.inputs.look,
