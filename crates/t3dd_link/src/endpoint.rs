@@ -542,14 +542,6 @@ struct Connection {
     gone: bool,
 }
 
-/// Whether `envelope` says that its call waits for a person.
-fn waits_for_person(envelope: &Envelope) -> bool {
-    envelope
-        .error
-        .as_ref()
-        .is_some_and(|error| error.code() == command_codes::NEEDS_CONFIRMATION)
-}
-
 /// A call waiting for its envelope.
 struct Awaited {
     /// The invocation whose envelope answers it: its own, or the first call of its key of
@@ -1857,7 +1849,7 @@ impl Endpoint {
             CallTicket::Ready(envelope)
                 if connection.held_for_person
                     && header.request_key.is_none()
-                    && waits_for_person(&envelope) =>
+                    && envelope.error_code() == Some(command_codes::NEEDS_CONFIRMATION) =>
             {
                 connection.wait_for(
                     Awaited {
