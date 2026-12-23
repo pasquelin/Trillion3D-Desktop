@@ -29,6 +29,7 @@ use crate::asks::{self, Pending, Question};
 use crate::closing::{self, CallAnswer, CloseNext, CloseStep, Leaves, Leaving, Sent, of_saving};
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source, control_key, mods_of};
 use crate::config::{Config, ConfigIntent};
+use crate::debug::view::DebugHit;
 use crate::densities::Densities;
 use crate::desk::{LoopTurn, Pace, PixelPoint, PixelSize, SystemWindow, WakeSender};
 use crate::display::MainPresenter;
@@ -843,6 +844,8 @@ enum Drag {
     Edge(Edge),
     /// The icon of a panel on its rail is held.
     Rail(PanelId, crate::carry::Held),
+    /// The pill of the debugging is held: where in its card, and where it was pressed.
+    Pill { grab: (i64, i64), from: (f64, f64) },
 }
 
 /// What the properties show of the entity chosen: its position, its colour, whether it shows.
@@ -1467,6 +1470,8 @@ struct Running {
     generation_scroll: panels::Scroll,
     /// How far the panel of the quality of the rendering is scrolled, and the room of its words.
     quality: panels::QualityTexts,
+    /// The reading of the engine by its debugging, and its pill.
+    debugging: debugging::Debugging,
     texts: Texts,
     project: Project,
     log: Log,
@@ -3762,6 +3767,7 @@ impl Running {
             PanelId::GameSetup => Some(&mut self.game_scroll),
             PanelId::Quality => Some(&mut self.quality.scroll),
             PanelId::Generation => Some(&mut self.generation_scroll),
+            PanelId::Debug => Some(&mut self.session.debug.scroll),
             _ => None,
         }
     }
@@ -6457,6 +6463,10 @@ impl Running {
             Some(Drag::Axis { entity, from, .. }) => {
                 self.call(Action::Place(entity, from), Source::Mouse);
             }
+            // The pill of the debugging stays where it was carried.
+            Some(Drag::Pill { .. }) => {
+                self.drop_pill();
+            }
             // An icon of a rail carried goes back where it was.
             Some(Drag::Camera(..) | Drag::Rail(..)) | None => {}
         }
@@ -7369,6 +7379,7 @@ impl Running {
             self.follow_language();
             self.woken = true;
         }
+        self.debug_answers();
         self.follow_engine_window();
     }
 
@@ -8883,6 +8894,8 @@ impl Running {
             | Hit::LogShowAll
             | Hit::RecentFold
             | Hit::RecentOpen => Cursor::hand(false),
+            Hit::Debug(DebugHit::Chart(_)) => Cursor::Default,
+            Hit::Debug(_) => Cursor::hand(false),
         }
     }
 
@@ -9519,6 +9532,7 @@ fn paint_panel(
             (t3dd_controls::icons::Icon::Alert, Label::ProblemsEmpty),
         ),
         PanelId::History => panels::history(paint, rect, &from.session.editor),
+        PanelId::Debug => crate::debug::view::paint(paint, rect, from.session, from.folds),
         PanelId::Log => panels::log(paint, rect, from.log, &from.session.editor),
         PanelId::SceneTree => return panels::tree(paint, rect, from.session, from.tree_rows),
         PanelId::Quality => {
@@ -10160,6 +10174,7 @@ impl App {
             game_scroll: panels::Scroll::default(),
             generation_scroll: panels::Scroll::default(),
             quality: panels::QualityTexts::default(),
+            debugging: debugging::Debugging::default(),
             texts: Texts {
                 readout: readout::Words::with_room(READOUT_BYTES),
                 counts: text_bytes(),
@@ -10261,6 +10276,7 @@ impl App {
         }
         // An image asked only to write the readout again is not one the readout counts.
         let counted = !std::mem::take(&mut running.readout.refresh);
+        running.debugging.image(running.debug_period());
         let began = Instant::now();
         // The moves of a gesture since the last image, played as one call (§6).
         running.play_gesture_moves();
@@ -10458,7 +10474,17 @@ impl App {
                     .tools
                     .place((&running.text, look), (view, inset), held);
             }
-            let reaches = running.tools.reaches(look).filter(|_| bars);
+            let was = running.debugging.reach(look);
+            if bars {
+                running.lay_debug_pill(marks, inset);
+            }
+            let look = &running.inputs.look;
+            let pill = [was, running.debugging.reach(look)];
+            let reaches = running
+                .tools
+                .reaches(look)
+                .chain(pill.into_iter().flatten());
+            let reaches = reaches.filter(|_| bars);
             for area in marks.iter().copied().chain(reaches) {
                 if let Some(area) = area.cut_to(view) {
                     space::clear(&mut running.frame, area);
@@ -10503,6 +10529,15 @@ impl App {
                     (view, inset),
                     held,
                 );
+                if placed.is_none() {
+                    let marks = widgets::AxisMark::areas(
+                        (&running.text, &running.inputs.look),
+                        view,
+                        &running.texts.camera,
+                    );
+                    running.lay_debug_pill(&marks, inset);
+                }
+                running.draw_debug_pill();
             }
             running.marks_met_bars =
                 marks.is_some_and(|marks| running.tools.meets(&running.inputs.look, &marks));
@@ -10523,6 +10558,13 @@ impl App {
                     cover(widgets::Toolbar::reach(&running.inputs.look, frame));
                     running.ui.note_over(frame, Hit::Tools(bar));
                 }
+            }
+            if let Some(parts) = running.debugging.pill.parts {
+                cover(parts.reach(&running.inputs.look));
+                running.ui.note_over(parts.card, Hit::Debug(DebugHit::Pill));
+                running
+                    .ui
+                    .note_over(parts.close, Hit::Debug(DebugHit::PillClose));
             }
         }
         running.composed += 1;
@@ -10786,6 +10828,7 @@ impl App {
                 running.woken = true;
             }
             (Some(Drag::Rail { .. }), Some(at)) => running.carry_rail(at),
+            (Some(Drag::Pill { grab, from }), Some(at)) => running.carry_pill(grab, from, at),
             (Some(Drag::Edge(edge)), Some(at)) => {
                 let mods = mods_of(running.modifiers);
                 running.give_sash(edge, widgets::Event::Move(point_of(at), mods));
@@ -10803,6 +10846,7 @@ impl App {
                 // (none of them changes what lies where).
                 let under = running.ui.at(at);
                 let event = widgets::Event::Move(point_of(at), mods_of(running.modifiers));
+                running.point_chart(under, at);
                 // The panel of things to place lights the line under the pointer, and lets it
                 // go when the pointer leaves.
                 if hovered(under == Some(Hit::Shelves), &mut running.over_shelves) {
@@ -11090,6 +11134,12 @@ impl App {
                     running.drag = Some(Drag::Edge(edge));
                     return;
                 }
+                // The pill of the debugging held, the same.
+                if under == Some(Hit::Debug(DebugHit::Pill)) {
+                    running.ui.press(at);
+                    running.drag = running.take_pill(at);
+                    return;
+                }
                 // The icon of a rail held: a click, unless the pointer carries it away.
                 if let Some(Hit::Rail(panel)) = under {
                     running.ui.press(at);
@@ -11147,6 +11197,10 @@ impl App {
                     running.drop_rail(panel, held);
                     // No piece was lit while it was carried: the one under the pointer now is.
                     running.hover();
+                    return;
+                }
+                if matches!(drag, Some(Drag::Pill { .. })) && running.drop_pill() {
+                    let _ = running.ui.release();
                     return;
                 }
                 if let Some(Drag::Edge(edge)) = drag {
@@ -13014,6 +13068,7 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
         ),
         Hit::Colour(_) => (Label::FieldColour, None, None),
         Hit::EntityName => (Label::FieldName, None, None),
+        Hit::Debug(hit) => return hit.tip(),
         _ => return None,
     })
 }
@@ -13076,6 +13131,7 @@ fn play(running: &mut Running, hit: Hit) {
             );
         }
         Hit::LogShowAll => running.show_all_log(),
+        Hit::Debug(hit) => running.play_debug(hit),
         // The head of the recent documents of the welcome folds their tiles, or shows them.
         Hit::RecentFold => {
             let folded = running.inputs.documents.start.recent_folded;
@@ -13516,6 +13572,8 @@ impl App {
             && running.boundary(turn) > 0
         {
             closing::settle(&mut running.closing_turn(turn));
+            // The calls of a reading of the debugging wake no other reading.
+            running.debugging.asks_image();
             running.woken = true;
         }
 
@@ -13670,7 +13728,9 @@ impl App {
             .readout
             .wake_at()
             .filter(|_| running.composes(testing));
-        let wake = [wake, running.tip_due(), readout_due, closing]
+        // The next reading of the engine by its debugging, while the window shows.
+        let debug_due = running.debug_turn(running.composes(testing));
+        let wake = [wake, running.tip_due(), readout_due, closing, debug_due]
             .into_iter()
             .flatten()
             .min();
@@ -14640,6 +14700,8 @@ mod self_test_loop;
 
 // What a turn of the loop plays of a close on the window.
 mod closing_turn;
+/// The debugging of the engine in the window.
+mod debugging;
 mod engine_window;
 pub(crate) mod hosted;
 

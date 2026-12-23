@@ -112,7 +112,7 @@ const UNITS: [Label; 4] = [
 
 /// A size as written: its unit (a place of [`UNITS`]) and its value in tenths of that unit, one
 /// decimal below ten, none above (then a whole number of tenths).
-fn size_shown(bytes: u64) -> (usize, u64) {
+pub(crate) fn size_shown(bytes: u64) -> (usize, u64) {
     let mut value = bytes as f64;
     let mut unit = 0;
     // The next unit from a thousand as written (rounded): never four digits in a room of three.
@@ -132,7 +132,11 @@ fn size_shown(bytes: u64) -> (usize, u64) {
 /// `language`: in the next unit, up to the gibibyte, once it reads a thousand (rounded) in the one
 /// before, one decimal below ten, none above, the unit after a space that does not break. Where
 /// its number lies.
-fn write_size(out: &mut String, (unit, tenths): (usize, u64), language: Language) -> Number {
+pub(crate) fn write_size(
+    out: &mut String,
+    (unit, tenths): (usize, u64),
+    language: Language,
+) -> Number {
     let digits = usize::from(tenths < PERCENT as u64 && unit > 0);
     let start = out.len();
     let _ = widgets::write_number(out, tenths as f64 / TENTHS, digits, labels::decimal_sign());

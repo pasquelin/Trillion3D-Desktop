@@ -27,6 +27,10 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (PresentSettings::DECL, PresentSettings::TYPE_DESC),
     (ViewSettings::DECL, ViewSettings::TYPE_DESC),
     (MeasureSettings::DECL, MeasureSettings::TYPE_DESC),
+    (
+        crate::debug::settings::DebugSettings::DECL,
+        crate::debug::settings::DebugSettings::TYPE_DESC,
+    ),
     (NavigationSettings::DECL, NavigationSettings::TYPE_DESC),
     (CameraSettings::DECL, CameraSettings::TYPE_DESC),
     (LookSettings::DECL, LookSettings::TYPE_DESC),

@@ -118,6 +118,8 @@ pub(crate) enum Hit {
     /// The readout of the engine in the header: it does nothing; its tooltip says where the time
     /// of an image goes.
     Readout,
+    /// A piece of the debugging of the engine: its pill over the view, a line of its panel.
+    Debug(crate::debug::view::DebugHit),
     /// A control that cannot be played now, though the engine has it (nothing to clear): it does
     /// nothing; its tooltip says why.
     Refused(Label),
@@ -147,6 +149,7 @@ pub(crate) const SEARCHES: [PanelId; crate::session::SEARCH_COUNT] = [
     PanelId::Files,
     PanelId::Library,
     PanelId::Log,
+    PanelId::Debug,
 ];
 
 /// The place of the search of `panel`, if it has one.
@@ -434,6 +437,8 @@ pub(crate) struct Inputs {
     pub(crate) colours: [widgets::ColorField; crate::panels::COLOUR_LABELS.len()],
     /// The shadow of the icon of a rail carried, kept while it keeps its size.
     pub(crate) carried_shadow: widgets::Shadow,
+    /// The words of the time of a step of the debugging, written again at each painting.
+    pub(crate) debug_time: String,
     /// The vectors of the entity chosen, by their places (`crate::panels::VECTOR_POSITION`…): its
     /// position, its rotation, its scale, its velocity. Only the position of an entity with a
     /// shape is moved by the engine; the others wait for it.
@@ -621,6 +626,7 @@ impl Inputs {
         Self {
             look,
             carried_shadow: widgets::Shadow::default(),
+            debug_time: String::new(),
             searches: std::array::from_fn(|_| {
                 widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
             }),
