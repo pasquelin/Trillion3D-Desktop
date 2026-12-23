@@ -8572,7 +8572,8 @@ mod tests {
     /// Every example of every command of the editor is accepted, planned then applied: an example
     /// a terminal copies does what it says. Each is played on a session just opened where what an
     /// example acts on is there: a swarm of the first size, an entity made and chosen (an edit
-    /// to undo), that edit undone before a redo, the project the examples name opened.
+    /// to undo), that edit undone before a redo, the project the examples name opened. Two switches
+    /// turn what the engine has not yet (#265): theirs are refused, by that very code.
     #[test]
     fn every_example_of_the_commands_of_the_editor_is_accepted() {
         let mut refused = Vec::new();
@@ -8638,7 +8639,12 @@ mod tests {
                         }
                     }
                 };
-                if (planned, answered) != (None, None) {
+                let expected = match decl.name {
+                    "editor.module.set" => Some(codes::MODULE_ABSENT),
+                    "editor.scene_part.set" => Some(codes::PART_ABSENT),
+                    _ => None,
+                };
+                if (planned, answered) != (expected, expected) {
                     refused.push((decl.name, example.args, planned, answered));
                 }
             }
