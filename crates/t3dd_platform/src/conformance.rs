@@ -1459,7 +1459,10 @@ mod tests {
             assert!(client.request_create(&spec()).is_ok());
         }));
         driven.turn();
-        assert_eq!(said(&received), ["closed 0", "opened 1"]);
+        // Each life numbers its handles from the start: the window opened has the handle of the one
+        // closed, and the board of the next life holds it.
+        assert_eq!(said(&received), ["closed 0", "opened 0"]);
+        assert!(next.window(driven.ids[0]).is_ok_and(|view| view.created));
     }
 
     /// A menu asked before the loop runs, on a system that floats none: refused as the loop takes it.
