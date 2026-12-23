@@ -25,6 +25,31 @@ moyen, repos par repos.
 - **Choix du mainteneur (2026-12-21) : l'énergie par image se mesure sans droits d'administrateur.** Le banc lit l'énergie de son propre processus. Il passe par une crate déjà sûre, de licence admise. Sans telle crate, il passe par la crate-frontière de la plateforme, avec le dossier de l'`unsafe`. La promesse B8 reste.
   - *Précision (lot `frame-attente-mesure`)* : aucune crate sûre ne convient (recherche du 2026-12-21 : `libproc`, `darwin-libproc`, `macpow`, `mxmon`, `tricord`, `prock`). La crate-frontière `t3dd_apple_process_energy` lit `ri_energy_nj` par `proc_pid_rusage` en version 6 ; son dossier de l'`unsafe` est dans sa documentation. Le banc lit l'énergie avant et après chaque passage d'une série et la divise par ses attentes (une attente, une image). C'est l'énergie du processus entier : sous charge, elle comprend les threads de charge. Hors de macOS, la série dit « not measured here » (DEC-148) : `libc` déclare `proc_pid_rusage` pour macOS seulement. Un système qui ne compte pas l'énergie (le champ vaut 0) donne aussi « not measured », jamais un zéro. Les fichiers de la crate : `crates/t3dd_apple_process_energy/**`, sa ligne de `tools/crates.tsv` et la carte des crates (`docs/regles/16-decoupage-en-crates.md`).
 
+## Où en est la mesure
+
+**Rien n'est mesuré à ce jour (2026-12-23).** Le banc est écrit. Il attend un Mac au calme.
+
+| Ce que la spec demande | État |
+|------------------------|------|
+| la partie A avec la classe du conducteur posée (A1, #143) | écrit : W1 en `critical`, face à `unset` ; pas mesuré |
+| les voies A2, A2' et A4' de A22.7 | écrit : W3 en `critical`, W5, puis W1, W3 et W5 en `fifo` ; pas mesuré |
+| au repos, cœurs saturés, charge de même classe, charge mêlée | écrit : trois charges, trois commandes ; pas mesuré |
+| la deuxième passe à 10⁵ attentes, sur la voie choisie | écrit ; pas mesuré |
+| l'énergie par image (B8) | écrit ; pas mesuré |
+| la partie A sur une machine macOS virtuelle (#143) | écrit : contrôle `wake delay` de GitHub, sur demande ; pas lancé |
+
+- *Précision (lot `frame-attente-mesure`, 2026-12-23)* : la mesure se coupe en morceaux, de 2 à 70 min
+  environ (estimés). Chaque morceau fini est gardé, et la même commande reprend les autres. Le résultat
+  s'écrit quand tous les morceaux d'un même commit sont là. Il nomme chaque morceau autour duquel le Mac
+  n'était pas au calme. Les commandes, l'état du Mac et la lecture du résultat sont dans la fiche du banc,
+  « La lancer en morceaux ».
+- *Précision (même lot)* : sur la machine virtuelle, le banc rejoue W1 et W2, avec et sans la classe du
+  conducteur, sous les trois sortes de charge. Il ajoute l'échéance de 20 ms de la trace de #143. Ces
+  chiffres disent d'où vient le retard ; ils ne choisissent aucune voie.
+- **Pour finir la spec** : lancer les trois commandes, lancer la machine virtuelle, verser les résultats,
+  puis donner la voie au lot `frame-attente-precise` (spec 381). Aucune voie ne tient le budget : la
+  question va au mainteneur, chiffres à l'appui.
+
 ## Rapport
 
 (à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)

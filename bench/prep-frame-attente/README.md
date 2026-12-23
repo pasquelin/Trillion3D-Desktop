@@ -13,7 +13,7 @@ comparées vivent dans le banc, comme prototypes de mesure.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; les remesures de la troisième passe : « Remesures » ; la mesure du lot `frame-attente-mesure` : « Mesure du retard du réveil » |
 | **Sortie** | `bench/resultats/P1/prep-frame-attente.json` avec les réglages par défaut ; une variante prend un autre nom (« Remesures ») ; sorties brutes (log du build, un JSON par lancement et ses échantillons, le relevé de `top` de chaque période de la partie C) dans `bench/resultats/brut/prep-frame-attente/<date>/`, ignoré par git |
-| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 3 h 40 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») ; mesure du retard du réveil, environ 4 h 25 par commande, plus 12 h 30 de deuxième passe dans la commande 2, soit environ 25 h 45 pour les trois commandes (estimée) |
+| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 3 h 40 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») ; mesure du retard du réveil, environ 4 h 25 par commande, plus 12 h 30 de deuxième passe dans la commande 2, soit environ 25 h 45 pour les trois commandes (estimée), en morceaux de 2 à 70 min qui se reprennent (« La lancer en morceaux ») |
 
 **Résultats publiés** : `bench/resultats/P1/prep-frame-attente.json`, versé par le commit
 `838186d` (mesure du commit `51bdf39`), dépouillé dans
@@ -515,7 +515,8 @@ ramène le temps à 152 octets.
   thread neuf. `critical` pose la classe la plus haute de la plateforme : `gdt-cpus`,
   `set_thread_priority(Highest)` (sous macOS, la classe « interactive pour l'utilisateur »), le
   chemin de la classe `critical` d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md` §3.4 et de `bench/prep-ecs/loops/`, puis la
-  relit. Les threads de charge gardent la classe qu'ils ont en naissant. Chaque lancement de A
+  relit. Les threads de charge prennent la classe de `T3DD_PREP_FRAME_A_LOAD_CLASSES`, par le même
+  chemin (`unset` par défaut : celle qu'ils ont en naissant). Chaque lancement de A
   écrit, par classe, la classe lue à la naissance, ce que `gdt-cpus` dit avoir appliqué, s'il
   l'a dégradée (`degraded`), et la classe relue (`result.a[].result.conductor_classes`, repris
   dans `result.conductor_class.born`) ; une classe refusée par le système arrête le lancement,
@@ -682,6 +683,8 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_A_WAITS` | `1000` | attentes par forme et échéance relative ; au moins 1 000 hors essai ; une série qui en a moins publie son p99,9 à `null` | le plancher du p99,9 (une attente sur mille) ; la demande ne fixe pas de nombre |
 | `T3DD_PREP_FRAME_A_SERIES_LIMIT_S` | `40` | durée au plus des attentes d'une forme à une échéance relative | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` | `100000` | attentes de chaque série de la deuxième passe de A, échéance relative et grille, pour la seule voie choisie (le moindre coût parmi celles qui tiennent le budget de Q-W1 à la première passe), sous la seule charge de même classe ; au moins 1 000 hors essai | les 10⁵ attentes par voie de `002-boucle-d-image` A22.7 ; la passe en deux temps, puis sa limite à la voie choisie, sont les choix du mainteneur du 2026-12-21 (spec 380) |
+| `T3DD_PREP_FRAME_A_RESUME` | non posé | nom de la reprise (lettres, chiffres, tirets) : la partie A tourne en morceaux, gardés dans `bench/resultats/brut/prep-frame-attente/resume-<nom>/` et repris par la même commande ; demandé avec une autre partie que A, il est refusé | en un seul passage, comme la mesure publiée |
+| `T3DD_PREP_FRAME_A_MINUTES` | `0` | temps, en minutes, après lequel une commande ne lance plus de morceau et s'arrête (sortie 3) ; `0` : aucune limite ; refusé sans `T3DD_PREP_FRAME_A_RESUME` | aucune limite : la commande va au bout |
 | `T3DD_PREP_FRAME_A_ROUND_WAITS` | `20` | attentes d'une forme par tour | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_A_GRID_HZ` | `30,60,120,144,240` | cadences des grilles | la demande (60 à 240 Hz), et 30 Hz : l'attente la plus longue de la fenêtre de Q-W1, avec 60 Hz le pire cas (`002-boucle-d-image` A22.6) ; la règle de Q-W1 demande chacune |
 | `T3DD_PREP_FRAME_A_GRID_SECONDS` | `60` | durée d'une grille | la demande (60 s) |
@@ -857,34 +860,8 @@ autre politique. La commande 3 donne la charge mêlée de A22.7 : le thread k pr
 est pair, `critical` sinon. Les trois commandes rejouent A-repos : la règle de Q-W1 le lit dans
 chaque résultat.
 
-**Commandes.** Trois, l'une après l'autre, depuis la racine du dépôt, sur un commit, l'arbre
-propre, depuis un terminal au premier plan, la machine au calme, sans commit pendant qu'elles
-tournent (DEC-124). `bench/shared/` attend le calme, et le résultat dit si la machine l'était.
-
-```
-T3DD_PREP_FRAME_PARTS=A \
-T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical,fifo \
-T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
-T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
-T3DD_PREP_FRAME_A_GRID_HZ=30,60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=34 \
-  cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
-
-T3DD_PREP_FRAME_PARTS=A \
-T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical,fifo \
-T3DD_PREP_FRAME_A_LOAD_CLASSES=critical \
-T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
-T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
-T3DD_PREP_FRAME_A_GRID_HZ=30,60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=34 \
-  cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
-
-T3DD_PREP_FRAME_PARTS=A \
-T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical,fifo \
-T3DD_PREP_FRAME_A_LOAD_CLASSES=unset,critical \
-T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
-T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
-T3DD_PREP_FRAME_A_GRID_HZ=30,60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=34 \
-  cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
-```
+**Commandes.** Trois, l'une après l'autre : « La lancer en morceaux », plus bas. Elles tournent sur le
+même commit, l'arbre propre, sans commit tant que les trois ne sont pas finies (DEC-124).
 
 **Résultats.** `bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo.json` (commande 1) et
 `bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo-charge-critical.json` (commande 2) et
@@ -917,7 +894,7 @@ seule charge de même classe : sur toutes les voies qui tiennent le budget, elle
    `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` attentes (10⁵ par défaut), échéance relative et grille.
    Seules tournent les échéances et les cadences que lit Q-W1 : échéance ou pas de grille entre
    1 et 33 ms (`rules::reads_the_deadline`). La limite d'une série est levée : aucune série n'est
-   coupée. Chaque grille tourne seule, le
+   coupée. Chaque échéance et chaque grille tourne dans son propre lancement ; une grille dure le
    nombre entier de secondes le plus petit qui tient 10⁵ pas à sa cadence.
 6. Le résultat publie les deux passes : la première dans `result.a` et `result.questions`, la
    deuxième dans `result.a_second_pass`, avec Q-W1 relu sur elle seule (« Format du résultat »).
@@ -986,6 +963,117 @@ en une fois.
   juste, mais la valeur par image n'a pas été comparée à la résolution du compteur.
 - L'énergie est celle du processus entier : le thread qui attend, le thread principal, et sous
   charge les threads de charge. A-repos donne donc l'énergie de l'attente presque seule.
+
+### La lancer en morceaux
+
+La mesure dure plus d'une nuit. Elle se coupe donc en morceaux, gardés d'une commande à la suivante
+(`src/pieces.rs`). Un arrêt ne perd que le morceau en cours.
+
+**L'état du Mac.** Vérifie chaque point avant chaque commande :
+
+- secteur branché, batterie chargée, mode d'énergie « haute performance », capot ouvert ;
+- aucune autre application au premier plan, aucune compilation, aucun autre banc, aucun agent qui
+  travaille ; la charge des autres programmes sous la limite de `bench/shared/` ;
+- un arbre de travail git à part, propre, sur le commit à mesurer ; ne change ni son commit ni ses
+  fichiers avant la fin des trois commandes ;
+- un terminal au premier plan ; la commande `caffeinate -i` empêche la veille du système.
+
+**Les lignes à lancer**, depuis la racine de cet arbre :
+
+```
+reveil() { # $1 : le nom de la reprise ; $2 : les classes des threads de charge
+  T3DD_PREP_FRAME_PARTS=A \
+  T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical,fifo \
+  T3DD_PREP_FRAME_A_LOAD_CLASSES="$2" \
+  T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
+  T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
+  T3DD_PREP_FRAME_A_GRID_HZ=30,60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=34 \
+  T3DD_PREP_FRAME_A_RESUME="$1" T3DD_PREP_FRAME_A_MINUTES="${MINUTES:-60}" \
+    caffeinate -i cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml \
+    --target-dir target/bench/prep-frame-attente -- \
+    --output "bench/resultats/brut/prep-frame-attente-$1.json"
+}
+reveil commande-1 unset
+reveil commande-2 critical
+reveil commande-3 unset,critical
+```
+
+1. Lance la première ligne `reveil commande-1 unset`.
+2. Elle finit par « paused before the piece … » (sortie 3) : relance la même ligne, tout de suite ou
+   un autre jour. Les morceaux faits ne se refont pas.
+3. Elle finit par `result …` (sortie 0) : passe à la ligne suivante.
+4. Un autre message est un refus ou une faute : lis-le et corrige sa cause, puis relance.
+5. Les trois résultats écrits : déplace-les sous leurs noms de « Résultats », puis committe-les.
+6. Efface alors les dossiers `resume-commande-1` à `resume-commande-3` et les dossiers bruts (DEC-131).
+
+Le résultat s'écrit d'abord sous `bench/resultats/brut/`, que git ignore. Sous `P1/`, il rendrait
+l'arbre sale, et la commande suivante serait refusée.
+
+**Les morceaux et leur durée, estimée, pas mesurée.** `T3DD_PREP_FRAME_A_MINUTES` (60 ici) arrête une
+commande avant le premier morceau qui partirait après ce temps. `MINUTES=1` fait un morceau par
+commande. Chaque commande ajoute le build, la pause de 60 s et l'attente du calme (10 min au plus).
+
+| Passe | Morceau, sous chaque charge | Durée d'un morceau |
+|-------|------------------------------|--------------------|
+| première (18 morceaux par commande) | les cinq échéances relatives, 21 séries | environ 28 min |
+| première | une cadence de grille, 21 séries ; cinq morceaux | environ 12 min |
+| deuxième (30 morceaux, commande 2 seulement) | une échéance relative : 1 ; 4 ; 8,3 ; 16,7 ; 33,3 ms | environ 2, 8, 17, 35 et 70 min |
+| deuxième | une grille : 240, 144, 120, 60, 30 Hz | environ 7, 12, 14, 28 et 56 min |
+
+Le morceau le plus long dure environ 28 min à la première passe et 1 h 10 à la deuxième. Une série de
+10⁵ attentes à 33,3 ms ne se coupe pas : son p99,9 et sa dérive se lisent sur la série entière.
+
+**Ce qu'un morceau garde.** Chaque morceau fini est écrit dans
+`bench/resultats/brut/prep-frame-attente/resume-<nom>/`, avec l'état de la machine avant et après lui.
+Il porte le commit, les réglages et le build qui l'ont fait. Un morceau d'une autre mesure arrête la
+commande : deux mesures ne se mêlent jamais. Une grille seule garde l'ordre des formes et la première
+classe qu'elle aurait dans un lancement entier (`grid_rates_before`).
+
+**Lire le résultat.** Lis ces champs dans cet ordre :
+
+1. `result.a_pieces.every_piece_at_rest`. Il doit valoir `true`. Sinon `pieces_not_at_rest` nomme
+   chaque morceau et sa raison : efface son fichier et le fichier de résultat, puis relance la même
+   ligne. Le `machine_at_rest` de l'enveloppe ne parle que de la dernière commande.
+2. `result.conductor_class.born` et `result.a[].result.load_classes`. Aucune pose ne doit dire
+   `degraded: true`.
+3. `result.questions.Q-W1`, pour chaque classe : `budget_by_form[]`. `holds: true` dit que la voie tient
+   le budget ; `false`, qu'elle le manque ; `null`, qu'il n'est pas mesuré. Les pires p99 et p99,9, avec
+   leur charge et leur échéance, disent où.
+4. Commande 2 : `result.a_second_pass`. `way` est la voie choisie ; `questions.Q-W1` relit son budget sur
+   10⁵ attentes. C'est cette lecture qui décide du défaut (lot `frame-attente-precise`).
+5. Commandes 1 et 3 : la voie choisie doit y tenir aussi son budget. Sinon, écris-le dans le rapport.
+6. `result.conductor_class`, « Lecture des classes » : ce que la classe `critical` change.
+7. `energy_nj_per_frame` : lis-le sur A-repos.
+
+Aucune voie ne tient le budget : la question va au mainteneur, avec les chiffres de chaque voie.
+
+### Sur une machine macOS virtuelle
+
+La spec 380 la demande aussi (#143). Le contrôle `wake delay` de GitHub
+(`.github/workflows/wake-delay.yml`) la joue sur `macos-latest`, une machine virtuelle. Elle ne part que
+sur demande :
+
+```
+git push origin <commit>:refs/heads/lot/frame-attente-mesure-virtuelle
+gh run list --branch lot/frame-attente-mesure-virtuelle --workflow "wake delay"
+gh run download <numéro>
+git push origin --delete lot/frame-attente-mesure-virtuelle
+```
+
+- Trois travaux tournent à la fois, un par charge : sans classe, en `critical`, mêlée. Durée estimée,
+  pas mesurée : 1 h à 2 h chacun.
+- Formes : W1 (`park_timeout`, l'attente du moteur) et W2 (`sleep`), les deux appels de la trace de
+  #143, dans les classes `unset` et `critical`. Échéances : celles de Q-W1, et 20 ms, celle de la trace.
+- Les autres voies et les 10⁵ attentes restent à la machine de mesure. `budget_by_form` y
+  lit donc W1 et W2 seulement.
+- Lis la même suite de champs. La machine est partagée : elle peut ne pas être au repos, et le résultat
+  le dit. L'énergie peut y manquer.
+- Ses chiffres disent si le retard vient aussi de la machine virtuelle. Ils ne valent pas mesure de
+  performance (`docs/regles/08-machine-de-reference.md`) et ne choisissent aucune voie.
+
+À chaque envoi d'une branche `lot/frame-attente-…`, le même contrôle vérifie le format, les lints et les
+essais du banc sur les trois systèmes. Sous macOS, il joue aussi un essai à blanc en morceaux. Un essai à
+blanc n'est pas une mesure.
 
 **Ce que la mesure ne mesure pas, et pourquoi.**
 
@@ -1113,10 +1201,15 @@ après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
   lesquelles elle tourne (`runs_under_load_classes` : `critical`, la commande 2), les voies qui
   tiennent le budget de Q-W1 à la première passe (`ways_holding_the_budget` : classe, forme, coût
   au pas, pires p99,9 et p99), la voie choisie (`way`, `null` sans voie ou hors de la commande 2),
-  sa lecture (`reading`), ses lancements (`launches[]`, un par charge et par genre :
-  `a2-<charge>-<classe>-<forme>-relative`, `a2-<charge>-<classe>-<forme>-grid-<Hz>`) et Q-W1 relu
+  sa lecture (`reading`), ses lancements (`launches[]`, un par charge et par échéance ou cadence :
+  `a2-<charge>-<classe>-<forme>-deadline-<ns>`, `a2-<charge>-<classe>-<forme>-grid-<Hz>`) et Q-W1 relu
   sur elle seule (`questions.Q-W1`, pour sa classe). Les deux passes sont publiées dans le même
-  résultat : la première dans `result.a` et `result.questions`, la deuxième ici.
+  résultat : la première dans `result.a` et `result.questions`, la deuxième ici ;
+- `result.a_pieces` (`null` sans `T3DD_PREP_FRAME_A_RESUME`) : le nom de la reprise, le nombre de
+  lancements, `every_piece_at_rest` et `pieces_not_at_rest` (chaque morceau autour duquel la machine
+  n'était pas au repos, et pourquoi). `result.a[]` a alors un lancement par morceau
+  (`a-<charge>-relative`, `a-<charge>-grid-<Hz>`), avec en plus `conditions_before`, `not_at_rest` et
+  `raw_folder`, le dossier brut de ses échantillons.
 
 Les chemins sous le dossier personnel y sont écrits `<home>`, le nom d'utilisateur `<user>`.
 
