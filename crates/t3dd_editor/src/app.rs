@@ -7770,11 +7770,7 @@ impl Running {
             open: panels::scene_open(&self.session.editor),
         };
         let intent = self.inputs.tree.event(event, &look, rect, &branches);
-        let source = if event.is_pointer() {
-            Source::Mouse
-        } else {
-            Source::Key
-        };
+        let source = source_of(event);
         // The row it scrolled to is the session's, by the command that scrolls it.
         let first = self.inputs.tree.offset() / look.control.max(1);
         let moved = first - i64::try_from(self.inputs.tree_first).unwrap_or(i64::MAX);
@@ -7941,25 +7937,17 @@ impl Running {
         let Some(rect) = self.ui.rect_of(Hit::Folders) else {
             return false;
         };
-        let before = self.inputs.folders;
-        let branches = panels::FolderBranches {
-            language: self.language,
-            project: &self.project,
-            collections: &self.inputs.collections,
-            open: self.session.editor.kept().folders_open,
-        };
-        let offset = self.inputs.folders.offset();
-        let intent = self
-            .inputs
-            .folders
-            .event(event, &self.inputs.look, rect, &branches);
-        let moved = (offset, self.inputs.folders.offset());
+        let mut tree = self.inputs.folders;
+        let branches = self.folder_branches();
+        let given = give_rows(&mut tree, (event, &self.inputs.look, rect), &branches);
+        let intent = given.intent;
         let folded = match intent {
             widgets::TreeIntent::Row(index, widgets::RowIntent::Fold(open)) => branches
                 .branch_of(index)
                 .map(|branch| Action::FolderBranch(branch, open)),
             _ => None,
         };
+        self.inputs.folders = tree;
         if intent
             == widgets::TreeIntent::Row(panels::FOLDER_COLLECTIONS, widgets::RowIntent::Action)
         {
@@ -7972,19 +7960,20 @@ impl Running {
             );
         }
         if let Some(action) = folded {
-            let source = if event.is_pointer() {
-                Source::Mouse
-            } else {
-                Source::Key
-            };
-            self.call(action, source);
+            self.call(action, source_of(event));
         }
-        let used = panels::browser_took(self.inputs.folders != before, intent);
-        if used {
+        self.browser_given(&given, crate::session::FOLDERS_SCROLL)
+    }
+
+    /// What follows an event given to a list of the file browser, whose place among the places that
+    /// scroll is `place`: the browser drawn again when what it shows changed, its scroll kept.
+    /// Whether the event was the list's.
+    fn browser_given(&mut self, given: &GivenRows, place: usize) -> bool {
+        if given.used {
             self.stale_panel(PanelId::Files);
         }
-        self.scrolled_by(crate::session::FOLDERS_SCROLL, moved);
-        used
+        self.scrolled_by(place, given.moved);
+        given.used
     }
 
     /// Gives `event` to the list of the file browser shown as a list: a row chosen chooses its
@@ -7994,25 +7983,16 @@ impl Running {
         let Some(rect) = self.ui.rect_of(Hit::FileList) else {
             return false;
         };
-        let before = self.inputs.files_list;
         let branches = panels::FileBranches {
             project: &self.project,
             rows: &self.file_rows,
             kind: ("", ""),
             chosen: self.session.editor.kept().folder,
         };
-        let offset = self.inputs.files_list.offset();
-        let intent = self
-            .inputs
-            .files_list
-            .event(event, &self.inputs.look, rect, &branches);
-        let moved = (offset, self.inputs.files_list.offset());
-        let source = if event.is_pointer() {
-            Source::Mouse
-        } else {
-            Source::Key
-        };
-        match intent {
+        let tree = &mut self.inputs.files_list;
+        let given = give_rows(tree, (event, &self.inputs.look, rect), &branches);
+        let source = source_of(event);
+        match given.intent {
             widgets::TreeIntent::Row(index, widgets::RowIntent::Choose { .. }) => {
                 if let Some(place) = self.file_rows.place(index)
                     && matches!(
@@ -8030,12 +8010,7 @@ impl Running {
             }
             _ => {}
         }
-        let used = panels::browser_took(self.inputs.files_list != before, intent);
-        if used {
-            self.stale_panel(PanelId::Files);
-        }
-        self.scrolled_by(PanelId::Files.rank(), moved);
-        used
+        self.browser_given(&given, PanelId::Files.rank())
     }
 
     /// Gives `event` to the trail of folders at the foot of the file browser: the folder shown
@@ -13187,6 +13162,40 @@ fn remade_settings(
 /// (Escape, a key; its button or OK, a button), as the log tells it.
 fn settings_closing(intent: &ConfigIntent, source: Source) -> Option<Source> {
     matches!(intent, ConfigIntent::Close | ConfigIntent::Calls(_, true)).then_some(source)
+}
+
+/// Where a call made by `event` comes from: the mouse, or a key.
+fn source_of(event: widgets::Event<'_>) -> Source {
+    if event.is_pointer() {
+        Source::Mouse
+    } else {
+        Source::Key
+    }
+}
+
+/// What an event given to a list that scrolls did ([`give_rows`]).
+struct GivenRows {
+    /// What it means.
+    intent: widgets::TreeIntent,
+    /// Whether the event was the list's ([`panels::browser_took`]).
+    used: bool,
+    /// How far the list was scrolled down before it and is after it, in pixels.
+    moved: (i64, i64),
+}
+
+/// Gives `event` to `tree`, a list of the file browser at `rect` whose rows are `branches`.
+fn give_rows(
+    tree: &mut widgets::ScrolledTree,
+    (event, look, rect): (widgets::Event<'_>, &widgets::Look, Rect),
+    branches: &impl widgets::Branches,
+) -> GivenRows {
+    let before = *tree;
+    let intent = tree.event(event, look, rect, branches);
+    GivenRows {
+        intent,
+        used: panels::browser_took(*tree != before, intent),
+        moved: (before.offset(), tree.offset()),
+    }
 }
 
 /// The rows `delta`, `lines` lines, scrolls the tree of the scene down by: a notch of a wheel the

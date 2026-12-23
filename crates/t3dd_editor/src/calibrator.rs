@@ -1094,15 +1094,8 @@ pub(crate) fn paint(paint: &mut Paint<'_>, rect: Rect, kept: &CalibratorKept) {
                 paint_list(paint, *pane);
             }
             None => {
-                let words = paint.word(Label::PaneFree);
                 t3dd_controls::widgets::Ground::flat(paint.canvas, *pane, look.panel);
-                t3dd_controls::widgets::EmptyState::draw(
-                    paint.canvas,
-                    paint.text,
-                    &look,
-                    *pane,
-                    (Icon::Square, words, None),
-                );
+                paint.empty(*pane, (Icon::Square, Label::PaneFree), None);
             }
         }
     }

@@ -890,6 +890,37 @@ impl Paint<'_> {
         );
     }
 
+    /// What an empty panel shows in `area` (§3.1 rule 6): its icon of 32 points in `muted` at 40 %,
+    /// its phrase under it, then the button of `action`, what gets out of it, if there is one.
+    pub(crate) fn empty(
+        &mut self,
+        area: Rect,
+        (icon, phrase): (Icon, Label),
+        action: Option<(Label, Hit)>,
+    ) {
+        let words = self.word(phrase);
+        let Some((label, hit)) = action else {
+            widgets::EmptyState::draw(
+                self.canvas,
+                self.text,
+                &self.inputs.look,
+                area,
+                (icon, words, None),
+            );
+            return;
+        };
+        let label = self.word(label);
+        let state = self.button_state(hit);
+        let button = widgets::EmptyState::draw_with(
+            self.canvas,
+            (self.text, &self.inputs.look),
+            area,
+            (icon, words),
+            (label, &state),
+        );
+        self.note_button(button, hit);
+    }
+
     /// A square button with an icon (§4.1) in the middle of `rect`, at `host`, playing `hit`
     /// unless inert: the component of a button with a glyph, lit under the mouse, in the accent
     /// when accented or held.

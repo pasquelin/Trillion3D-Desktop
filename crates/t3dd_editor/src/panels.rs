@@ -846,7 +846,7 @@ pub(crate) fn empty_panel(
     (icon, sentence): (Icon, Label),
 ) {
     let (body, _) = paint.panel(rect, (panel, title), None, None);
-    empty(paint, body, icon, sentence);
+    paint.empty(body, (icon, sentence), None);
 }
 
 /// Fixed (structure): the sections of the quality of the rendering, in the order of the editor of
@@ -1040,7 +1040,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     if done + undone == 0 {
         // Nothing to scroll: its end is its top.
         paint.inputs.scroll_ends[PanelId::History.rank()] = 0.0;
-        empty(paint, body, Icon::History, Label::HistoryEmpty);
+        paint.empty(body, (Icon::History, Label::HistoryEmpty), None);
         return;
     }
     let row = paint.p(theme::chart().control);
@@ -2917,7 +2917,7 @@ pub(crate) fn library_browser(
             library_tiles(paint, place, (tiles, side), &specs[..shown]);
         }
     } else if count == 0 {
-        empty(paint, tiles, Icon::Search, Label::LibraryNoMatch);
+        paint.empty(tiles, (Icon::Search, Label::LibraryNoMatch), None);
     } else {
         paint.note(tiles, Hit::LibraryTiles(place));
         let view = paint.inputs.library_at_mut(place);
@@ -2937,14 +2937,14 @@ pub(crate) fn library_browser(
             .filter(|document| recent[..recent_count].contains(document));
         match picked {
             Some(document) => recent_card(paint, inner, document),
-            None => empty(paint, inner, Icon::History, Label::RecentPick),
+            None => paint.empty(inner, (Icon::History, Label::RecentPick), None),
         }
         return;
     }
     let chosen = library_tile(paint.inputs.library_at(place), searched, language)
         .and_then(|index| specs[..count].get(index));
     let Some(chosen) = chosen else {
-        empty(paint, inner, Icon::Library, Label::LibraryPick);
+        paint.empty(inner, (Icon::Library, Label::LibraryPick), None);
         return;
     };
     // Its card: its picture, its name, its kind; the button that creates it, greyed.
@@ -5518,24 +5518,14 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     // Empty, or nothing kept by its filter: nothing to scroll, its end is its top.
     paint.inputs.scroll_ends[PanelId::Log.rank()] = 0.0;
     if log.last().is_none() {
-        empty(paint, area, Icon::History, Label::LogEmpty);
+        paint.empty(area, (Icon::History, Label::LogEmpty), None);
         return;
     }
     // The lines kept, counted again only once the log, its filter or its search changed.
     let kept = log.kept_count(filter, search);
     if kept == 0 {
-        let words = paint.word(Label::LogNoMatch);
-        let under = t3dd_controls::widgets::EmptyState::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            area,
-            (Icon::History, words, None),
-        );
-        let words = paint.word(Label::LogShowAll);
-        let width = Button::width(paint.text, &look, words);
-        let button = Rect::new(area.centred_x(width), under, width, row);
-        paint.button(button, Hit::LogShowAll, (words, ButtonKind::Neutral));
+        let all = (Label::LogShowAll, Hit::LogShowAll);
+        paint.empty(area, (Icon::History, Label::LogNoMatch), Some(all));
         return;
     }
     // The newest first, as many as the panel holds.
@@ -5558,19 +5548,6 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         };
         paint.tagged(&tagged, (x, y, row), area.right() - inset - x);
     }
-}
-
-/// An empty panel (§3.1 rule 6): its icon of 32 points in `muted` at 40 %, its phrase under it.
-fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
-    let look = paint.inputs.look;
-    let words = paint.word(phrase);
-    t3dd_controls::widgets::EmptyState::draw(
-        paint.canvas,
-        paint.text,
-        &look,
-        area,
-        (icon, words, None),
-    );
 }
 
 #[cfg(test)]

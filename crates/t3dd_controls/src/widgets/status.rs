@@ -2,19 +2,91 @@
 //! over the bar, in a surface of its own as wide as the look says and at most as tall as a list
 //! that floats, scrolling beyond; a line of a task shows its bar and its share, a line of activity
 //! its words. A press on its face opens it, a press on its face again closes it; Escape, a press
-//! away or the focus lost close it; a press on a line gives it.
+//! away or the focus lost close it; a press on a line gives it. And an item of that bar, its glyph
+//! and its words ([`StatusItem`]).
 
 use super::progress::draw_flyout_task;
 use super::scroll::{Rows, Scroller};
 use super::surface::{Closes, Side, Surface};
-use super::{Event, Intent, Key, Look, Rect, paint};
-use crate::canvas::Canvas;
+use super::{Event, Glyph, Intent, Key, Look, Rect, Tagged, paint};
+use crate::canvas::{Canvas, Pixel};
+use crate::icons::Icon;
 use crate::numbers::TWICE;
 use crate::text::{Cut, Style, Text};
 
 /// A line of a flyout of the status bar: its words, and the share done of a task (none for a line
 /// of activity).
 pub type StatusLine<'a> = (&'a str, Option<f32>);
+
+/// An item of the status bar: its glyph, and its words in the small text of the bar, both in one
+/// ink. Its button is a control high, centred on the line of the bar, over the gutters above and
+/// under it, so that the bar does not grow for it.
+#[derive(Clone, Copy, Debug)]
+pub struct StatusItem<'a> {
+    /// Its glyph.
+    pub icon: Icon,
+    /// Its words; none, the glyph alone in the middle of a button a control wide.
+    pub words: Option<&'a str>,
+    /// The ink of both.
+    pub ink: Pixel,
+    /// The side of the glyph and the space between it and the words, in pixels.
+    pub sizes: (i64, i64),
+}
+
+impl StatusItem<'_> {
+    /// The button of what lies on `line` from `x`, `width` wide.
+    pub fn button(look: &Look, line: Rect, (x, width): (i64, i64)) -> Rect {
+        Rect {
+            x,
+            ..line.centred(width, look.control)
+        }
+    }
+
+    /// Its width.
+    fn width(&self, text: &Text, look: &Look) -> i64 {
+        let (side, gap) = self.sizes;
+        self.words.map_or(look.control, |words| {
+            side + gap + text.width(Style::Label, words)
+        })
+    }
+
+    /// Draws it from `x` on `line`; its button.
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        line: Rect,
+        x: i64,
+    ) -> Rect {
+        let width = self.width(text, look);
+        let button = Self::button(look, line, (x, width));
+        if let Some(words) = self.words {
+            let tagged = Tagged {
+                glyph: (self.icon, self.ink),
+                words: (words, Style::Label, self.ink),
+                sizes: self.sizes,
+            };
+            tagged.write(canvas, text, (x, line.y, line.h), width);
+        } else {
+            let (side, _) = self.sizes;
+            let at = (button.centred_x(side), line.centred_y(side));
+            Glyph::put(canvas, text, self.icon, (at, side), self.ink);
+        }
+        button
+    }
+
+    /// Draws it ending at `right` on `line`; its button.
+    pub fn draw_right(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        line: Rect,
+        right: i64,
+    ) -> Rect {
+        let x = right - self.width(text, look);
+        self.draw(canvas, (text, look), line, x)
+    }
+}
 
 /// The state of a flyout of the status bar, kept by the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

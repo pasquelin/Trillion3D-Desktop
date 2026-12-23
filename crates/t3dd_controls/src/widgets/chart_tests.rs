@@ -2954,3 +2954,70 @@ fn the_sheet_of_the_second_group() {
     draw_second(&mut canvas, &text, &look, &mut state);
     keep_sheet(&canvas, "T3DD_CONTROLS_SECOND_SHEET");
 }
+
+/// The chips of a row end at the end of their line, one not shown taking no room and no press; a
+/// click gives the one it is on. Fault posed: the gap taken for one not shown → the last shown is
+/// off the end.
+#[test]
+fn the_chips_of_a_row_share_its_end_and_give_the_one_pressed() {
+    use crate::widgets::ChipRow;
+    let (text, look) = (test_kit::text(1.0), test_kit::look(1.0));
+    let line = Rect::new(10, 20, 400, 40);
+    let places = ChipRow::places(&text, &look, line, [Some("One"), Some("Two"), None]);
+    assert_eq!(places[2].w, 0, "not shown");
+    assert_eq!(places[1].right(), line.right(), "the last shown at the end");
+    let gap = look.gap / crate::numbers::HALVES;
+    assert_eq!(places[0].right() + gap, places[1].x);
+    assert_eq!(places[0].centre().1, line.centre().1);
+    let mut row = ChipRow::<3>::default();
+    let mut pressed = Vec::new();
+    for event in test_kit::click(places[0].middle()) {
+        pressed.extend(row.event(event, &places));
+    }
+    assert_eq!(pressed, [0]);
+    assert!(row.cursor(&places, places[1].middle()).is_some());
+    assert_eq!(row.cursor(&places, (11.0, 21.0)), None);
+}
+
+/// An item of the status bar lies the same drawn from its start or to its end, its button a control
+/// high over its line; without words, its button is a control wide. Fault posed: the width without
+/// the space between the glyph and the words → its end is not where its words end.
+#[test]
+fn an_item_of_the_status_bar_lies_the_same_from_both_ends() {
+    use crate::widgets::StatusItem;
+    let (text, look) = (test_kit::text(1.0), test_kit::look(1.0));
+    let line = Rect::new(0, 20, 400, 16);
+    let mut item = StatusItem {
+        icon: Icon::Log,
+        words: Some("Journal"),
+        ink: look.text,
+        sizes: (12, 6),
+    };
+    let mut canvas = test_kit::canvas(400, 60);
+    let from = item.draw(&mut canvas, (&text, &look), line, 30);
+    let words = text.width(Style::Label, "Journal");
+    assert_eq!((from.x, from.w, from.h), (30, 12 + 6 + words, look.control));
+    let mut other = test_kit::canvas(400, 60);
+    let to = item.draw_right(&mut other, (&text, &look), line, from.right());
+    assert_eq!(from, to);
+    assert!(canvas.bytes() == other.bytes(), "the same image");
+    item.words = None;
+    let bare = item.draw_right(&mut canvas, (&text, &look), line, 300);
+    assert_eq!((bare.right(), bare.w), (300, look.control));
+}
+
+/// An empty panel with a way out shows its button under its sentence, centred, a control high.
+/// Fault posed: the button laid from the top of the panel → over the glyph.
+#[test]
+fn an_empty_panel_shows_the_button_of_its_action_under_its_sentence() {
+    use crate::widgets::{ButtonState, EmptyState};
+    let (text, look) = (test_kit::text(1.0), test_kit::look(1.0));
+    let mut canvas = test_kit::canvas(400, 300);
+    let rect = Rect::new(0, 0, 400, 300);
+    let said = (Icon::History, "Nothing");
+    let under = EmptyState::draw(&mut canvas, &text, &look, rect, (said.0, said.1, None));
+    let action = ("Show all", &ButtonState::AT_REST);
+    let button = EmptyState::draw_with(&mut canvas, (&text, &look), rect, said, action);
+    assert_eq!((button.y, button.h), (under, look.control));
+    assert_eq!(button.x, rect.centred_x(button.w));
+}
