@@ -80,7 +80,8 @@ const PRIMITIVES: [&str; 16] = [
 
 /// The primitives `source` calls, outside its comments and its tests.
 fn found(source: &str) -> Vec<&'static str> {
-    let read = read(source);
+    // The borrow of a cell of the standard library draws nothing: `row_mut(` ends its name.
+    let read = read(source).replace("borrow_mut(", "");
     PRIMITIVES
         .iter()
         .copied()
@@ -346,6 +347,11 @@ fn the_guard_sees_a_drawing_cut_over_lines_and_not_a_comment_nor_a_test() {
         found("paint.text.icon(canvas, icon, x, y, side, ink);"),
         ["text.icon("]
     );
+    assert_eq!(
+        found("cell.borrow_mut().push(1); canvas.row_mut(2);"),
+        ["row_mut("]
+    );
+    assert_eq!(found("cell.borrow_mut().push(1);"), Vec::<&str>::new());
     assert_eq!(
         found("// canvas.fill(0, 0, 1, 1, ink);"),
         Vec::<&str>::new()

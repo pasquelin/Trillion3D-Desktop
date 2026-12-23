@@ -2342,6 +2342,31 @@ mod tests {
         assert!(!minimized(&driven));
     }
 
+    /// Fault seen by reading, not run: the flag kept, the output of the window waits for ever.
+    #[test]
+    fn a_window_in_sight_is_not_minimised_though_the_system_still_says_it() {
+        let mut driven = Driven::new(1);
+        let window = Driven::native(0);
+        let mut told = |occluded, minimized| {
+            driven.event(&PlatformEvent::Occluded {
+                window,
+                occluded,
+                minimized,
+            });
+            driven
+                .client
+                .window(driven.ids[0])
+                .is_ok_and(|view| view.minimized)
+        };
+        assert!(told(true, Some(true)));
+        // A system that says nothing changes nothing.
+        assert!(told(false, None));
+        // As it opens again.
+        assert!(!told(false, Some(true)));
+        // Covered by another window, never minimised.
+        assert!(!told(true, Some(false)));
+    }
+
     #[test]
     fn a_window_that_goes_on_moving_off_every_display_reads_them_once() {
         let mut driven = Driven::on(1, vec![display()], 1.0);

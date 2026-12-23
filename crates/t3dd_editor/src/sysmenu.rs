@@ -8,7 +8,7 @@
 //! the same table goes to the native bar of the window: on Windows `muda` attaches it to the
 //! handle of the window, a call its authors mark as unsafe, so it belongs to the boundary crate of
 //! the Win32 window and not to this file; on Linux `muda` takes a GTK window, which the windows of
-//! `winit` are not, so the bar goes to the desktop through that same boundary. The editor runs on
+//! the engine are not, so the bar goes to the desktop through that same boundary. The editor runs on
 //! macOS alone: only the first is compiled here.
 
 use muda::accelerator::{Accelerator, KeyAccelerator, Modifiers};
@@ -1122,84 +1122,85 @@ mod tests {
     fn press_of(
         signature: &str,
     ) -> (
-        winit::keyboard::Key,
-        winit::keyboard::PhysicalKey,
-        winit::keyboard::ModifiersState,
+        t3dd_platform::LogicalKey<'static>,
+        Option<t3dd_platform::KeyPlace>,
+        t3dd_platform::KeyModifiers,
     ) {
-        use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
-        const LETTERS: [KeyCode; 26] = [
-            KeyCode::KeyA,
-            KeyCode::KeyB,
-            KeyCode::KeyC,
-            KeyCode::KeyD,
-            KeyCode::KeyE,
-            KeyCode::KeyF,
-            KeyCode::KeyG,
-            KeyCode::KeyH,
-            KeyCode::KeyI,
-            KeyCode::KeyJ,
-            KeyCode::KeyK,
-            KeyCode::KeyL,
-            KeyCode::KeyM,
-            KeyCode::KeyN,
-            KeyCode::KeyO,
-            KeyCode::KeyP,
-            KeyCode::KeyQ,
-            KeyCode::KeyR,
-            KeyCode::KeyS,
-            KeyCode::KeyT,
-            KeyCode::KeyU,
-            KeyCode::KeyV,
-            KeyCode::KeyW,
-            KeyCode::KeyX,
-            KeyCode::KeyY,
-            KeyCode::KeyZ,
+        use t3dd_platform::{KeyModifiers, KeyPlace, LogicalKey, NamedKey};
+        const LETTERS: [KeyPlace; 26] = [
+            KeyPlace::KeyA,
+            KeyPlace::KeyB,
+            KeyPlace::KeyC,
+            KeyPlace::KeyD,
+            KeyPlace::KeyE,
+            KeyPlace::KeyF,
+            KeyPlace::KeyG,
+            KeyPlace::KeyH,
+            KeyPlace::KeyI,
+            KeyPlace::KeyJ,
+            KeyPlace::KeyK,
+            KeyPlace::KeyL,
+            KeyPlace::KeyM,
+            KeyPlace::KeyN,
+            KeyPlace::KeyO,
+            KeyPlace::KeyP,
+            KeyPlace::KeyQ,
+            KeyPlace::KeyR,
+            KeyPlace::KeyS,
+            KeyPlace::KeyT,
+            KeyPlace::KeyU,
+            KeyPlace::KeyV,
+            KeyPlace::KeyW,
+            KeyPlace::KeyX,
+            KeyPlace::KeyY,
+            KeyPlace::KeyZ,
         ];
-        const DIGITS: [KeyCode; 10] = [
-            KeyCode::Digit0,
-            KeyCode::Digit1,
-            KeyCode::Digit2,
-            KeyCode::Digit3,
-            KeyCode::Digit4,
-            KeyCode::Digit5,
-            KeyCode::Digit6,
-            KeyCode::Digit7,
-            KeyCode::Digit8,
-            KeyCode::Digit9,
+        const DIGITS: [KeyPlace; 10] = [
+            KeyPlace::Digit0,
+            KeyPlace::Digit1,
+            KeyPlace::Digit2,
+            KeyPlace::Digit3,
+            KeyPlace::Digit4,
+            KeyPlace::Digit5,
+            KeyPlace::Digit6,
+            KeyPlace::Digit7,
+            KeyPlace::Digit8,
+            KeyPlace::Digit9,
         ];
         let mut parts = signature.split('+');
         let Some(key) = parts.next_back() else {
             panic!("no key in {signature}");
         };
-        let mut held = ModifiersState::empty();
+        let mut held = KeyModifiers::NONE;
         for part in parts {
-            held |= match part {
-                "Shift" => ModifiersState::SHIFT,
-                "Meta" => ModifiersState::SUPER,
-                "Alt" => ModifiersState::ALT,
-                "Ctrl" => ModifiersState::CONTROL,
+            let one = match part {
+                "Shift" => KeyModifiers::SHIFT,
+                "Meta" => KeyModifiers::SUPER,
+                "Alt" => KeyModifiers::ALT,
+                "Ctrl" => KeyModifiers::CONTROL,
                 other => panic!("{other} held in {signature}"),
             };
+            held = held.with(one, true);
         }
         let typed = |sign: char| {
-            let sign = if held.shift_key() {
+            let sign = if held.holds(KeyModifiers::SHIFT) {
                 sign.to_ascii_uppercase()
             } else {
                 sign
             };
-            Key::Character(sign.to_string().as_str().into())
+            LogicalKey::Sign(String::leak(sign.to_string()))
         };
-        let named = |name, code| (Key::Named(name), PhysicalKey::Code(code), held);
+        let named = |name, code| (LogicalKey::Named(name), Some(code), held);
         match key {
-            "Escape" => named(NamedKey::Escape, KeyCode::Escape),
-            "Delete" => named(NamedKey::Delete, KeyCode::Delete),
-            "Backspace" => named(NamedKey::Backspace, KeyCode::Backspace),
-            "End" => named(NamedKey::End, KeyCode::End),
-            "Enter" => named(NamedKey::Enter, KeyCode::Enter),
-            "F11" => named(NamedKey::F11, KeyCode::F11),
-            "Space" => named(NamedKey::Space, KeyCode::Space),
-            "Comma" => (typed(','), PhysicalKey::Code(KeyCode::Comma), held),
-            "Slash" => (typed('/'), PhysicalKey::Code(KeyCode::Slash), held),
+            "Escape" => named(NamedKey::Escape, KeyPlace::Escape),
+            "Delete" => named(NamedKey::Delete, KeyPlace::Delete),
+            "Backspace" => named(NamedKey::Backspace, KeyPlace::Backspace),
+            "End" => named(NamedKey::End, KeyPlace::End),
+            "Enter" => named(NamedKey::Enter, KeyPlace::Enter),
+            "F11" => named(NamedKey::F11, KeyPlace::F11),
+            "Space" => named(NamedKey::Space, KeyPlace::Space),
+            "Comma" => (typed(','), Some(KeyPlace::Comma), held),
+            "Slash" => (typed('/'), Some(KeyPlace::Slash), held),
             _ => {
                 let (codes, sign, base) = match (key.strip_prefix("Key"), key.strip_prefix("Digit"))
                 {
@@ -1213,7 +1214,7 @@ mod tests {
                 let code = codes[usize::from(sign - base)];
                 (
                     typed(char::from(sign).to_ascii_lowercase()),
-                    PhysicalKey::Code(code),
+                    Some(code),
                     held,
                 )
             }

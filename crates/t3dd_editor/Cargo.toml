@@ -50,8 +50,7 @@ t3dd_base = { path = "../t3dd_base" }
 # another system the program says so and stops, and takes no other dependency.
 [target.'cfg(target_os = "macos")'.dependencies]
 arc-swap = { workspace = true }
-# The window library the design chose, and the handle of the window the bridge borrows.
-winit = { workspace = true }
+# The handle of the window the bridge borrows.
 raw-window-handle = { workspace = true }
 # The module `window`: its sets of settings, which the window of settings shows
 # (engine_settings.rs), and the contract of a header drawn by the interface.
@@ -61,20 +60,20 @@ t3dd_platform = { path = "../t3dd_platform" }
 t3dd_system_ui = { path = "../t3dd_system_ui" }
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
 # The menus in the bar of menus of the system (Apache-2.0 or MIT; on macOS through `objc2`, which
-# `winit` already takes).
+# the loop of `t3dd_platform` already takes).
 muda = { workspace = true }
 # The alerts and the boxes to open and save a file of the system (MIT; on macOS through `objc2`,
-# which `winit` already takes): a question that loses work, a file to choose, are the system's.
+# which the loop of `t3dd_platform` already takes): a question that loses work, a file to choose, are the system's.
 rfd = { workspace = true }
 # The regional formats of the system (the sign of the decimals of a number) and when the bars of
 # scrolling show, read once at the opening, and the part of a text of the clipboard kept, copied
-# alone (`NSRange`) (MIT; already taken by `winit` and `rfd`).
+# alone (`NSRange`) (MIT; already taken by the loop of `t3dd_platform` and `rfd`).
 objc2-foundation = { workspace = true, features = ["NSLocale", "NSRange", "NSString", "NSUserDefaults"] }
 # The clock of Core Animation, the clock of the times a display link gives (MIT, Zlib or
 # Apache-2.0; already taken by the bridge): an image of an update is presented only before its time.
 objc2-quartz-core = { workspace = true }
 # The clipboard of the system, which every field of text copies to and pastes from (MIT,
-# Zlib or Apache-2.0; already taken by `winit`): its general pasteboard, and one of their own for
+# Zlib or Apache-2.0; already taken by the loop of `t3dd_platform`): its general pasteboard, and one of their own for
 # the tests.
 objc2-app-kit = { workspace = true, features = ["NSPasteboard"] }
 # The world of the swarm: the engine's ECS, the reflection its components carry, the rate and the

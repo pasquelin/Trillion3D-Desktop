@@ -902,8 +902,9 @@ impl PumpCore {
                 if let Some((_, id)) = self.describe(window, |described| {
                     set_flag(&mut described.flags, flag::OCCLUDED, occluded);
                     // Kept where the system does not say it: an occlusion alone says nothing of it.
+                    // One in sight is not minimised, though the system may say so as it opens.
                     if let Some(minimized) = minimized {
-                        set_flag(&mut described.flags, flag::MINIMIZED, minimized);
+                        set_flag(&mut described.flags, flag::MINIMIZED, minimized && occluded);
                     }
                     hidden = flag::hidden(described.flags);
                 }) {

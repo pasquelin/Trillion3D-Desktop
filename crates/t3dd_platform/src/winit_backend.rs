@@ -33,7 +33,8 @@ use winit::event_loop::{
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{
-    CursorGrabMode, Fullscreen, Theme, UserAttentionType, Window, WindowAttributes, WindowLevel,
+    CursorGrabMode, Fullscreen, Theme, UserAttentionType, Window, WindowAttributes, WindowButtons,
+    WindowLevel,
 };
 
 use crate::backend::{
@@ -788,7 +789,9 @@ impl ApplicationHandler for App<'_> {
             }),
             WindowEvent::Occluded(occluded) => {
                 let minimized = self.windows.get_mut(&id).and_then(|entry| {
-                    let minimized = entry.window.is_minimized();
+                    // One in sight is not, though the system may say so as it opens again: kept, the
+                    // next change of size would say it.
+                    let minimized = entry.window.is_minimized().map(|on| on && occluded);
                     if let Some(on) = minimized {
                         entry.minimized = on;
                     }
@@ -1073,6 +1076,9 @@ impl Natives<'_> {
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_active(false);
+        }
+        if child.role == ChildRole::Palette && !placement.resizable {
+            attributes = attributes.with_enabled_buttons(WindowButtons::CLOSE);
         }
         let parent = parent.and_then(|parent| self.windows.get(&parent));
         system::under_parent(attributes, parent.map(|entry| &*entry.window), child.role)
@@ -1478,7 +1484,7 @@ impl DisplaySource for Natives<'_> {
 }
 
 /// Writes in `out`, emptied first, the displays `event_loop` gives, the first of the system first.
-pub fn read_displays(event_loop: &ActiveEventLoop, out: &mut DisplayTable) -> DisplayReadOutcome {
+fn read_displays(event_loop: &ActiveEventLoop, out: &mut DisplayTable) -> DisplayReadOutcome {
     out.clear();
     let primary = event_loop.primary_monitor();
     if let Some(monitor) = &primary {
@@ -1499,7 +1505,7 @@ pub fn read_displays(event_loop: &ActiveEventLoop, out: &mut DisplayTable) -> Di
 /// The identity of a display: the system's, where winit gives a number (macOS, X11, Wayland),
 /// so that two displays of one model stay two; its name elsewhere, which stays the same when the
 /// display moves on the desktop.
-pub fn key_of(monitor: &MonitorHandle) -> DisplayKey {
+fn key_of(monitor: &MonitorHandle) -> DisplayKey {
     key_from(system::identity(monitor), || monitor.name())
 }
 

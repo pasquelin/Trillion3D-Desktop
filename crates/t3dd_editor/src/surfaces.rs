@@ -11,10 +11,9 @@
 //! level (`widgets::Level::Sub`), hung at the right of the list where the first one placed it.
 
 use t3dd_metal_bridge::MainThreadMarker;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event_loop::ActiveEventLoop;
-use winit::window::{Window, WindowId};
+use t3dd_platform::NativeWindowId;
 
+use crate::desk::{LoopTurn, PixelPoint, PixelSize, SystemWindow};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
 use crate::ui::Rect;
@@ -95,7 +94,7 @@ impl Owner {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
     owner: Owner,
-    opener: WindowId,
+    opener: NativeWindowId,
     placed: Rect,
     /// The content of the window that opened it, in its pixels.
     within: Rect,
@@ -109,7 +108,7 @@ struct Shown {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Followed {
     owner: Owner,
-    opener: WindowId,
+    opener: NativeWindowId,
     origin: (i32, i32),
     size: (u32, u32),
     surface: widgets::Surface,
@@ -151,13 +150,13 @@ trait Focus {
     fn take_focus(&self);
 }
 
-impl Frame for Window {
+impl Frame for SystemWindow {
     fn size_to(&self, width: u32, height: u32) {
-        let _ = self.request_inner_size(PhysicalSize::new(width, height));
+        self.resize(PixelSize::new(width, height));
     }
 
     fn top_left_at(&self, x: i32, y: i32) {
-        self.set_outer_position(PhysicalPosition::new(x, y));
+        self.set_outer_position(PixelPoint::new(x, y));
     }
 
     fn show(&self) {
@@ -165,7 +164,7 @@ impl Frame for Window {
     }
 }
 
-impl Focus for Window {
+impl Focus for SystemWindow {
     fn focused(&self) -> bool {
         self.has_focus()
     }
@@ -210,17 +209,15 @@ impl SurfaceHost {
     /// it when nothing is asked. Off the images: the window is made at the first opening.
     pub(crate) fn follow(
         &mut self,
-        (event_loop, gpu, main): (&ActiveEventLoop, &mut Gpu, MainThreadMarker),
-        (opener, floating): (&Window, &widgets::Floating),
+        (event_loop, gpu, main): (&LoopTurn<'_>, &mut Gpu, MainThreadMarker),
+        (opener, floating): (&SystemWindow, &widgets::Floating),
         asked: Option<(Owner, widgets::Surface)>,
     ) -> Result<(), String> {
         let Some((owner, surface)) = asked else {
             self.hide();
             return Ok(());
         };
-        let origin = opener
-            .inner_position()
-            .unwrap_or_else(|_| PhysicalPosition::new(0, 0));
+        let origin = opener.inner_position().unwrap_or_default();
         let size = opener.inner_size();
         let followed = Followed {
             owner,
@@ -233,6 +230,7 @@ impl SurfaceHost {
         if !self.follows_again(&followed) {
             return Ok(());
         }
+        event_loop.read_screens();
         let placed = surface.place(work_area(opener, origin));
         // Its window holds the surface and the margins of its shadow around it.
         self.margins = followed.margins;
@@ -257,9 +255,12 @@ impl SurfaceHost {
         let kind = PaneKind::Surface {
             takes_pointer: !surface.pointer_through,
         };
-        // Another sort of window (one the pointer goes through, or not) is made again; the same
-        // is moved and sized.
-        if self.pane.as_ref().is_some_and(|(_, made)| *made != kind)
+        // Another sort of window (one the pointer goes through, or not), or a child of another
+        // window, is made again; the same is moved and sized.
+        if self
+            .pane
+            .as_ref()
+            .is_some_and(|(pane, made)| *made != kind || !pane.hangs_from(opener.id()))
             && let Some((pane, _)) = self.pane.take()
         {
             pane.close(gpu)?;
@@ -317,13 +318,13 @@ impl SurfaceHost {
     }
 
     /// The window the surface shown was opened from, if one is shown.
-    pub(crate) fn opener(&self) -> Option<WindowId> {
+    pub(crate) fn opener(&self) -> Option<NativeWindowId> {
         self.shown.map(|shown| shown.opener)
     }
 
     /// The control the surface shown hangs from, in the pixels of the window `opener`, if it was
     /// opened from that window.
-    pub(crate) fn anchor_in(&self, opener: WindowId) -> Option<Rect> {
+    pub(crate) fn anchor_in(&self, opener: NativeWindowId) -> Option<Rect> {
         self.shown
             .filter(|shown| shown.opener == opener)
             .map(|shown| shown.anchor)
@@ -336,7 +337,7 @@ impl SurfaceHost {
     }
 
     /// The window of the surface shown, if one is.
-    pub(crate) fn id(&self) -> Option<WindowId> {
+    pub(crate) fn id(&self) -> Option<NativeWindowId> {
         self.shown
             .and_then(|_| self.pane.as_ref().map(|(pane, _)| pane.id()))
     }
@@ -449,6 +450,18 @@ impl SurfaceHost {
         self.pane.as_ref().map(|(pane, _)| &pane.canvas)
     }
 
+    /// Ends its window before `opener`, the window that closes, when it is a child of it.
+    pub(crate) fn close_before(
+        &mut self,
+        opener: NativeWindowId,
+        gpu: &mut Gpu,
+    ) -> Result<(), String> {
+        match &self.pane {
+            Some((pane, _)) if pane.hangs_from(opener) => self.close(gpu),
+            _ => Ok(()),
+        }
+    }
+
     /// Ends its window; what its presenter holds on the device is let go.
     pub(crate) fn close(&mut self, gpu: &mut Gpu) -> Result<(), String> {
         self.shown = None;
@@ -461,11 +474,10 @@ impl SurfaceHost {
 
 /// The screen `window` is on, in the pixels of its content (whose top left is `origin` on the
 /// screens): where a surface it opens may lie. Its whole window when the system names no screen.
-pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> Rect {
-    match window.current_monitor() {
-        Some(monitor) => {
-            let at = monitor.position();
-            let size = monitor.size();
+pub(crate) fn work_area(window: &SystemWindow, origin: PixelPoint) -> Rect {
+    match window.screen() {
+        Some(screen) => {
+            let (at, size) = (screen.position, screen.size);
             Rect::new(
                 i64::from(at.x) - i64::from(origin.x),
                 i64::from(at.y) - i64::from(origin.y),
@@ -479,7 +491,7 @@ pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> Rect 
 
 /// The whole content of `window`, in its pixels: the rectangle a canvas the size of the window
 /// covers.
-pub(crate) fn content_rect(window: &Window) -> Rect {
+pub(crate) fn content_rect(window: &SystemWindow) -> Rect {
     let size = window.inner_size();
     Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
 }
@@ -488,7 +500,9 @@ pub(crate) fn content_rect(window: &Window) -> Rect {
 mod tests {
     use std::cell::Cell;
 
-    use super::{Focus, Followed, Frame, Owner, Shown, SurfaceHost, move_to, show_over};
+    use super::{
+        Focus, Followed, Frame, NativeWindowId, Owner, Shown, SurfaceHost, move_to, show_over,
+    };
 
     use crate::ui::Rect;
 
@@ -523,7 +537,7 @@ mod tests {
         let mut host = SurfaceHost::default();
         let shown = |placed: Rect| Shown {
             owner: Owner::List(0),
-            opener: winit::window::WindowId::from(1),
+            opener: NativeWindowId(1),
             placed,
             within: Rect::new(0, 0, 800, 600),
             anchor: Rect::new(0, 0, 10, 10),
@@ -554,7 +568,7 @@ mod tests {
         };
         let followed = Followed {
             owner: Owner::List(0),
-            opener: winit::window::WindowId::from(1),
+            opener: NativeWindowId(1),
             origin: (100, 200),
             size: (800, 600),
             surface,

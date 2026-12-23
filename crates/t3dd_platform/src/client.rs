@@ -192,7 +192,8 @@ pub struct ChildWindow {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ChildRole {
     /// A panel of tools, or one taken out of its window: a window with its frame, which takes the
-    /// focus and the keys.
+    /// focus and the keys. One that is not resizable has a single button, the one that
+    /// closes it.
     Palette,
     /// A menu or a list: no frame, no focus asked as it opens. A press in it may give it the focus
     /// (macOS, Windows): its interface gives it back by `WindowChange::Focus`.

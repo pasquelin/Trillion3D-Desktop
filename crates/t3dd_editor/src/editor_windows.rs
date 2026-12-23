@@ -12,12 +12,11 @@
 use std::sync::mpsc::Receiver;
 
 use t3dd_metal_bridge::MainThreadMarker;
-use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
-use winit::window::Window;
 
 use crate::app::Wake;
 use crate::asks::Question;
 use crate::command::Action;
+use crate::desk::{LoopTurn, SystemWindow, WakeSender};
 use crate::labels::{self, Label, Language};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
@@ -57,7 +56,7 @@ struct Reader {
     /// What reads the folders in a folder: the disk's.
     read: fn(&std::path::Path) -> Vec<String>,
     /// What wakes the loop once a folder is read (none where no loop runs).
-    wake: Option<EventLoopProxy<Wake>>,
+    wake: Option<WakeSender>,
 }
 
 /// Fixed (format): the name of the work that reads the folders in a folder.
@@ -99,7 +98,7 @@ struct Places {
 impl Places {
     /// The folders of `project`, read from the disk, the loop woken through `wake` once a folder
     /// is read; the folder named `home` chosen if it has one.
-    fn new(project: &crate::panels::Project, home: &str, wake: &EventLoopProxy<Wake>) -> Self {
+    fn new(project: &crate::panels::Project, home: &str, wake: &WakeSender) -> Self {
         let reader = Reader {
             read: crate::panels::folders_in,
             wake: Some(wake.clone()),
@@ -143,7 +142,7 @@ impl Places {
         let Reader { read, wake } = self.reader.clone();
         let wake = move || {
             if let Some(wake) = &wake {
-                let _ = wake.send_event(Wake::FoldersRead);
+                wake.send(Wake::FoldersRead);
             }
         };
         match crate::answering::start(FOLDER_READER, wake, move || read(&path)) {
@@ -892,16 +891,17 @@ impl EditorWindow {
     /// wakes once a folder is read. Its content goes under the bar of the system when `under`
     /// (what the editor read of the system).
     pub(crate) fn open(
-        (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
-        (over, main): (&Window, MainThreadMarker),
+        (event_loop, gpu): (&LoopTurn<'_>, &mut Gpu),
+        (over, main): (&SystemWindow, MainThreadMarker),
         (kind, language, zoom): (WindowKind, Language, f64),
-        (project, scene, wake, under): (&crate::panels::Project, &str, &EventLoopProxy<Wake>, bool),
+        (project, scene, wake, under): (&crate::panels::Project, &str, &WakeSender, bool),
     ) -> Result<Self, String> {
         let (size, least) = sizes(kind, zoom);
         let pane_kind = PaneKind::Window {
             title: title(kind).text(language),
             least: Some(least),
             under,
+            over: false,
         };
         let pane = Pane::open(
             (event_loop, gpu),

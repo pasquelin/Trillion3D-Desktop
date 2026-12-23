@@ -1,11 +1,13 @@
-//! The loop of the editor run by the module `window`, on the main thread, in the host of the engine
+//! The loop of the editor, on the main thread, in the host of the engine
 //! (docs/specs/P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale/001-editeur-fenetre-principale.md).
 //!
 //! The conductor of the engine runs on a thread of its own; the main thread goes to the loop the
-//! module `window` asks of its realisation ([`WINDOW`]), which is the loop of the editor: its events
-//! go to the editor as before, those of its main window to the module too, whose requests are
-//! served at the end of each passage. The main window is the editor's, lent to the module, so that
-//! the modules that present make their surface on it, on this thread.
+//! module `window` asks of its realisation ([`WINDOW`]): that of `t3dd_platform`, between which and
+//! the module the editor stands ([`Hosted`]). It hears the events of its windows, makes its windows
+//! and serves its turn after the requests of the module, to which it tells the state of its main
+//! window. That one is the editor's, lent to the module, so that the modules that present make their
+//! surface on it, on this thread; its palettes, its menus and its bubbles are children the editor
+//! asks of the same loop.
 //!
 //! The editor outlives its engine: the module asks its loop to leave once the engine stopped, and
 //! the editor goes on without it, as when its host does not start, on its own registry of commands
@@ -16,29 +18,27 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_engine::MainThreadEngine;
-use t3dd_platform::winit_backend::{key_of, read_displays};
+use t3dd_math::PAIR_PARTS;
+use t3dd_platform::winit_backend::WinitBackend;
 use t3dd_platform::{
-    DisplayKey, DisplayReadOutcome, DisplayReads, DisplaySource, DisplayTable, HeaderWindow,
-    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost,
-    WindowBackend, WindowChange, WindowError, WindowFrame, WindowKeepAlive, WindowMode,
-    WindowModule, WindowPlace, WindowSpec,
+    DisplayKey, DisplaySource, HeaderMoment, HeaderWindow, LoopWaker, NativeCreated,
+    NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WindowBackend, WindowChange,
+    WindowError, WindowFrame, WindowKeepAlive, WindowMode, WindowModule, WindowPlace, WindowSpec,
 };
-use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{Fullscreen, Window, WindowId};
 
-use super::{App, EngineWindow, JoinedHost, Wake};
+use super::{App, EngineWindow, JoinedHost, Wake, Woke};
+use crate::desk::{Desk, LoopTurn, Pace};
+use crate::input;
 use crate::labels::{Label, Language};
-use crate::own_header::{self, MainWindow};
 
 /// The module `window` of the host of the editor: its realisation is the loop of the editor.
 pub(crate) static WINDOW: WindowModule = WindowModule::new(editor_loop);
 
 thread_local! {
     /// The loop and the editor the module takes to run them: given before the engine runs.
-    static GIVEN: RefCell<Option<(EventLoop<Wake>, App)>> = const { RefCell::new(None) };
+    static GIVEN: RefCell<Option<EditorLoop>> = const { RefCell::new(None) };
     /// The editor, once its loop left.
     static RAN: RefCell<Option<App>> = const { RefCell::new(None) };
     /// Held from the end of the loop of the editor to the end of its engine: what bounds it.
@@ -77,25 +77,31 @@ fn runs_past(ended: &Receiver<()>, bound: Duration) -> bool {
     ended.recv_timeout(bound) == Err(RecvTimeoutError::Timeout)
 }
 
-/// Runs `app` on `event_loop` until it closes: by the module `window` of `engine`, which is stopped
-/// after it; alone without an engine, or when the engine ended before its loop ran. The editor, to
-/// read how it ended, and what made the loop or the engine fail.
+/// Runs `app` on the loop `backend`, `wakes` giving what other threads wake it for, until it closes:
+/// by the module `window` of `engine`, which is stopped after it; alone without an engine, or when
+/// the engine ended before its loop ran. The editor, to read how it ended, and what made the loop or
+/// the engine fail.
 pub(super) fn run(
+    (backend, wakes): (WinitBackend, Receiver<Wake>),
     mut app: App,
-    event_loop: EventLoop<Wake>,
     engine: Option<MainThreadEngine>,
 ) -> (Option<App>, Result<(), String>) {
-    let alone = |mut app: App, event_loop: EventLoop<Wake>| {
-        let ran = event_loop
-            .run_app(&mut app)
+    let alone = |editor: EditorLoop| {
+        let ran = Box::new(editor)
+            .run(&mut Alone(MonotonicClock::start()))
             .map_err(|error| format!("the loop of events: {error}"));
-        (Some(app), ran)
+        (RAN.take(), ran)
+    };
+    app.lends_its_window = engine.is_some();
+    let editor = EditorLoop {
+        backend,
+        app,
+        wakes,
     };
     let Some(mut engine) = engine else {
-        return alone(app, event_loop);
+        return alone(editor);
     };
-    app.lends_its_window = true;
-    GIVEN.set(Some((event_loop, app)));
+    GIVEN.set(Some(editor));
     let ran = engine.run();
     let _report = engine.stop();
     LAST_WAIT.set(None);
@@ -104,15 +110,16 @@ pub(super) fn run(
         .map_err(|error| t3dd_engine::error_text(&error));
     match GIVEN.take() {
         // Never taken: the engine ended before its loop ran.
-        Some((event_loop, mut app)) => {
-            app.lends_its_window = false;
+        Some(mut editor) => {
+            editor.app.lends_its_window = false;
             // Its registry and its track ended with it: opened as without a host.
-            let language = app.options.language.unwrap_or_else(Language::of_system);
-            let why = ran
-                .err()
-                .unwrap_or_else(|| Label::EngineStopped.text(language).to_owned());
-            app.joined = Some(JoinedHost::without_host(why, &app.options));
-            alone(app, event_loop)
+            let why = ran.err().unwrap_or_else(|| {
+                let language = editor.app.options.language;
+                let language = language.unwrap_or_else(Language::of_system);
+                Label::EngineStopped.text(language).to_owned()
+            });
+            editor.app.joined = Some(JoinedHost::without_host(why, &editor.app.options));
+            alone(editor)
         }
         None => (RAN.take(), ran),
     }
@@ -124,15 +131,10 @@ fn editor_loop() -> Result<Box<dyn WindowBackend>, WindowError> {
     if let Some(given) = tests::GIVEN_LOOP.take() {
         return Ok(given);
     }
-    let (event_loop, app) = GIVEN
+    let editor = GIVEN
         .take()
         .ok_or_else(|| refused("the loop of the editor runs once"))?;
-    let waker = Arc::new(LoopWake(event_loop.create_proxy()));
-    Ok(Box::new(EditorLoop {
-        event_loop,
-        app,
-        waker,
-    }))
+    Ok(Box::new(editor))
 }
 
 /// The refusal of the editor of what is asked of its windows.
@@ -143,153 +145,201 @@ fn refused(why: &str) -> WindowError {
     )
 }
 
-/// What wakes the loop of the editor for the module.
-struct LoopWake(EventLoopProxy<Wake>);
-
-impl LoopWaker for LoopWake {
-    fn wake(&self) {
-        // Refused once the loop left: nothing is left to serve.
-        let _ = self.0.send_event(Wake::Pump);
-    }
-}
-
 /// The loop of the editor, as the module `window` runs it.
 struct EditorLoop {
-    event_loop: EventLoop<Wake>,
+    backend: WinitBackend,
     app: App,
-    waker: Arc<LoopWake>,
+    wakes: Receiver<Wake>,
 }
 
 impl WindowBackend for EditorLoop {
     fn waker(&self) -> Arc<dyn LoopWaker> {
-        Arc::clone(&self.waker) as Arc<dyn LoopWaker>
+        self.backend.waker()
     }
 
-    /// Not through the module: the editor opens its palettes, its menus and its bubbles itself.
+    /// Not through the module, to which the editor lends its main window alone: it asks its
+    /// palettes, its menus and its bubbles of the loop itself.
     fn floats_children(&self) -> bool {
         false
     }
 
     fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
         let Self {
-            event_loop,
+            backend,
             mut app,
-            waker: _,
+            wakes,
         } = *self;
-        let ran = event_loop.run_app(&mut Hosted {
+        let ran = Box::new(backend).run(&mut Hosted {
             app: &mut app,
             host,
+            desk: Desk::default(),
+            wakes,
             lent: None,
             engine_gone: false,
+            opens: false,
+            leaves: false,
+            pace: Pace::Rest,
+            wait: Wait::Opening,
+            begun: false,
+            drawn: Vec::new(),
         });
         RAN.set(Some(app));
-        ran.map_err(|error| {
-            WindowError::new(
-                t3dd_platform::codes::LOOP_FAILED,
-                t3dd_base::message!(
-                    "the loop of the editor left on a fault: {error}",
-                    error = error.to_string()
-                ),
-            )
-        })
+        ran
     }
 }
 
-/// The editor and the module `window`, served by one loop.
+/// The loop of the editor without an engine: no module is served.
+struct Alone(MonotonicClock);
+
+impl PumpHost for Alone {
+    fn on_event(&mut self, _: &PlatformEvent<'_>, _: Nanos) {}
+
+    fn take_requests(&mut self, _: &mut dyn NativeWindows) {}
+
+    fn header_moment(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId, _: HeaderMoment) {}
+
+    fn header_pointer(
+        &mut self,
+        _: &mut dyn NativeWindows,
+        _: NativeWindowId,
+        _: Option<[f64; PAIR_PARTS]>,
+    ) {
+    }
+
+    fn header_pressed(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId) -> bool {
+        false
+    }
+
+    fn displays_notified(&mut self) {}
+
+    fn next_turn_due(&self) -> Option<Nanos> {
+        None
+    }
+
+    fn now(&self) -> Nanos {
+        self.0.now()
+    }
+
+    fn leave_asked(&self) -> bool {
+        false
+    }
+
+    fn exiting(&mut self, _: &mut dyn NativeWindows) {}
+}
+
+/// How the loop waits since the turn before.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Wait {
+    /// There was none.
+    Opening,
+    /// It does not: images are asked one after another.
+    Again,
+    /// Until then, or an event.
+    Until(Nanos),
+    /// Until an event, a wake or an image asked of a window.
+    Event,
+}
+
+/// The editor between its loop and the module `window`.
 struct Hosted<'a> {
     app: &'a mut App,
     host: &'a mut dyn PumpHost,
+    /// The windows of the system the editor holds.
+    desk: Desk,
+    wakes: Receiver<Wake>,
     /// The main window of the editor, once the module holds it.
-    lent: Option<Lent>,
+    lent: Option<NativeWindowId>,
     /// Whether the engine was seen stopped.
     engine_gone: bool,
+    /// Whether the system said the windows can be made: the editor opens at the end of the turn.
+    opens: bool,
+    /// Whether the editor leaves.
+    leaves: bool,
+    /// How the editor waits, as it last said.
+    pace: Pace,
+    wait: Wait,
+    /// Whether the turn under way was told to the editor.
+    begun: bool,
+    /// The windows an image is asked of, the room kept from a turn to the next.
+    drawn: Vec<NativeWindowId>,
 }
 
 impl Hosted<'_> {
-    /// Tells the module what `event` changes of the window it holds, and its header the moment, the
-    /// pointer or the press it is; the editor is told whether the header took the press.
-    fn tell(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: &WindowEvent) {
-        let Some(lent) = self.lent.as_ref().filter(|lent| lent.0.id() == id) else {
-            return;
-        };
-        let window = native(id);
-        if let Some(event) = state_of(window, event, || lent.0.is_minimized()) {
-            let now = self.host.now();
-            self.host.on_event(&event, now);
-        }
-        if !self.app.header_hears(event) {
+    /// Tells the editor once that a turn begins, and what woke it.
+    fn begin(&mut self) {
+        if std::mem::replace(&mut self.begun, true) {
             return;
         }
-        let moment = own_header::moment_of(event);
-        if moment.is_some() {
-            // The row of its new scale first.
-            self.app.ask_header_row();
-        }
-        let natives = &mut Natives {
-            event_loop,
-            app: &mut *self.app,
-            lent: &mut self.lent,
+        let woke = woke_by(self.wait, self.host.now());
+        self.app.turn_begins(woke);
+    }
+
+    /// Plays `act` on the editor in a turn that lends it `natives`; at an event, none.
+    fn turn(
+        &mut self,
+        natives: Option<&mut dyn NativeWindows>,
+        act: impl FnOnce(&mut App, &LoopTurn<'_>),
+    ) {
+        let turn = match natives {
+            Some(natives) => LoopTurn::lending(&self.desk, natives),
+            None => LoopTurn::at_event(&self.desk),
         };
-        match event {
-            WindowEvent::CursorMoved { position, .. } => {
-                self.host
-                    .header_pointer(natives, window, Some([position.x, position.y]));
-            }
-            WindowEvent::CursorLeft { .. } => self.host.header_pointer(natives, window, None),
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => {
-                let taken = self.host.header_pressed(natives, window);
-                if let Some(running) = self.app.running.as_mut() {
-                    running.own_header.press(taken);
-                }
-            }
-            _ => {
-                if let Some(moment) = moment {
-                    self.host.header_moment(natives, window, moment);
-                }
-            }
+        act(&mut *self.app, &turn);
+        let (leaves, pace) = turn.end();
+        self.leaves |= leaves;
+        if let Some(pace) = pace {
+            self.pace = pace;
         }
     }
 }
 
-impl ApplicationHandler<Wake> for Hosted<'_> {
-    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
-        self.app.new_events(event_loop, cause);
+impl PumpHost for Hosted<'_> {
+    /// The editor hears every event; the module the state of the window it holds.
+    fn on_event(&mut self, event: &PlatformEvent<'_>, received: Nanos) {
+        self.begin();
+        self.desk.note(event);
+        let Some(window) = event.window() else {
+            // Never the raw motion of the mouse: the module is told the state of the window alone.
+            if matches!(event, PlatformEvent::Resumed | PlatformEvent::Suspended) {
+                self.opens |= *event == PlatformEvent::Resumed;
+                self.host.on_event(event, received);
+            }
+            return;
+        };
+        if self.lent == Some(window) && says_the_state(event) {
+            self.host.on_event(event, received);
+        }
+        self.turn(None, |app, turn| app.window_event(turn, window, event));
     }
 
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let now = self.host.now();
-        self.host.on_event(&PlatformEvent::Resumed, now);
-        self.app.resumed(event_loop);
-    }
-
-    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
-        let now = self.host.now();
-        self.host.on_event(&PlatformEvent::Suspended, now);
-        self.app.suspended(event_loop);
-    }
-
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
-        self.app.user_event(event_loop, wake);
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        self.tell(event_loop, id, &event);
-        self.app.window_event(event_loop, id, event);
-    }
-
-    /// The requests of the module first, then the turn of the editor, which says how the loop
-    /// waits; the next turn of the module read last, and only sooner than the editor's.
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let window = self.app.running.as_ref();
-        let held = window
+    /// What came since the turn before first, then the images asked, the requests of the module and
+    /// the turn of the editor, which says how the loop waits; what the editor asked of its windows
+    /// done last, and the next turn of the module read then.
+    fn take_requests(&mut self, out: &mut dyn NativeWindows) {
+        self.begin();
+        for id in self.desk.refresh(out) {
+            self.turn(Some(&mut *out), |app, turn| app.window_moved(turn, id));
+        }
+        while let Ok(wake) = self.wakes.try_recv() {
+            self.app.take_wake(wake);
+        }
+        let mut drawn = std::mem::take(&mut self.drawn);
+        self.desk.take_redraws(&mut drawn);
+        for window in drawn.drain(..) {
+            let asked = PlatformEvent::RedrawRequested { window };
+            self.turn(Some(&mut *out), |app, turn| {
+                app.window_event(turn, window, &asked);
+            });
+        }
+        self.drawn = drawn;
+        let held = self
+            .app
+            .running
+            .as_ref()
             .and_then(|running| running.engine_window.as_ref())
             .is_some_and(|window| window.id().is_some());
-        self.host.take_requests(&mut Natives {
-            event_loop,
+        self.host.take_requests(&mut Lending {
+            natives: &mut *out,
             app: &mut *self.app,
             lent: &mut self.lent,
         });
@@ -306,98 +356,194 @@ impl ApplicationHandler<Wake> for Hosted<'_> {
             self.engine_gone = true;
             self.app.go_on_alone();
         }
-        self.app.about_to_wait(event_loop);
-        if let Some(due) = self.host.next_turn_due() {
-            let ahead = Duration::from_nanos(due.0.saturating_sub(self.host.now().0));
-            let flow = sooner(event_loop.control_flow(), Instant::now() + ahead);
-            event_loop.set_control_flow(flow);
+        if std::mem::take(&mut self.opens) {
+            self.turn(Some(&mut *out), App::resumed);
         }
+        if !self.leaves {
+            self.turn(Some(&mut *out), App::about_to_wait);
+        }
+        self.desk.apply(out);
+        self.wait = wait_of(
+            self.pace,
+            self.desk.redraws(),
+            (self.host.now(), Instant::now()),
+            self.host.next_turn_due(),
+        );
+        self.begun = false;
+    }
+
+    /// The row of the buttons at its new scale first, then the module.
+    fn header_moment(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        moment: HeaderMoment,
+    ) {
+        if self.lent == Some(window) {
+            self.app.ask_header_row();
+            self.host.header_moment(
+                &mut Lending {
+                    natives: out,
+                    app: &mut *self.app,
+                    lent: &mut self.lent,
+                },
+                window,
+                moment,
+            );
+        }
+    }
+
+    fn header_pointer(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        at_px: Option<[f64; PAIR_PARTS]>,
+    ) {
+        if self.lent == Some(window) && self.app.header_hears_pointer() {
+            self.host.header_pointer(
+                &mut Lending {
+                    natives: out,
+                    app: &mut *self.app,
+                    lent: &mut self.lent,
+                },
+                window,
+                at_px,
+            );
+        }
+    }
+
+    /// A press the header takes is a whole click on its ground for the editor (it closes a menu,
+    /// ends an edit): the system keeps the release of the button that drags a window.
+    fn header_pressed(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) -> bool {
+        self.begin();
+        let hears = self.app.header_hears_press();
+        let served = hears
+            && self.lent == Some(window)
+            && self.host.header_pressed(
+                &mut Lending {
+                    natives: &mut *out,
+                    app: &mut *self.app,
+                    lent: &mut self.lent,
+                },
+                window,
+            );
+        let taken = served || (hears && self.app.drag_by_header(out, window));
+        if taken {
+            for event in click_on(window) {
+                self.turn(None, |app, turn| app.window_event(turn, window, &event));
+            }
+        }
+        taken
+    }
+
+    fn displays_notified(&mut self) {
+        self.host.displays_notified();
+    }
+
+    fn next_turn_due(&self) -> Option<Nanos> {
+        match self.wait {
+            Wait::Until(due) => Some(due),
+            Wait::Again => Some(self.now()),
+            Wait::Event if self.desk.redraws() => Some(self.now()),
+            Wait::Opening | Wait::Event => None,
+        }
+    }
+
+    fn now(&self) -> Nanos {
+        self.host.now()
+    }
+
+    /// The editor alone leaves: the module that asks it stopped, and the editor goes on.
+    fn leave_asked(&self) -> bool {
+        self.leaves
     }
 
     /// The editor closes first, its files written while the engine still serves; then the module
     /// lets go of the window, which the surfaces made on it kept open until here.
-    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
-        self.app.exiting(event_loop);
-        let bound = self.app.end_bound.unwrap_or_else(|| {
-            crate::engine_host::stop_bound((None, Some(self.app.options.host_stop_margin_ms())))
-        });
-        LAST_WAIT.set(end_within(bound));
-        self.host.exiting(&mut Natives {
-            event_loop,
+    fn exiting(&mut self, out: &mut dyn NativeWindows) {
+        self.turn(Some(&mut *out), App::exiting);
+        if self.app.lends_its_window {
+            let bound = self.app.end_bound.unwrap_or_else(|| {
+                crate::engine_host::stop_bound((None, Some(self.app.options.host_stop_margin_ms())))
+            });
+            LAST_WAIT.set(end_within(bound));
+        }
+        self.host.exiting(&mut Lending {
+            natives: &mut *out,
             app: &mut *self.app,
             lent: &mut self.lent,
         });
+        self.desk.apply(out);
     }
 }
 
-/// How a loop that waits as `flow` says waits when it must turn at `due` too.
-fn sooner(flow: ControlFlow, due: Instant) -> ControlFlow {
-    match flow {
-        ControlFlow::Poll => ControlFlow::Poll,
-        ControlFlow::Wait => ControlFlow::WaitUntil(due),
-        ControlFlow::WaitUntil(at) => ControlFlow::WaitUntil(at.min(due)),
+/// What woke the loop at `now`, that waited as `wait`.
+fn woke_by(wait: Wait, now: Nanos) -> Woke {
+    match wait {
+        Wait::Opening => Woke::Opening,
+        Wait::Again => Woke::Again,
+        Wait::Until(due) if now >= due => Woke::Time,
+        Wait::Until(_) | Wait::Event => Woke::Event,
     }
 }
 
-/// The number the module knows the window `id` by.
-fn native(id: WindowId) -> NativeWindowId {
-    NativeWindowId(u64::from(id))
+/// How the loop waits for an editor that waits as `pace`, an image of one of its windows asked
+/// (`drawn`), and a module whose next turn is `module`: the sooner of the two, `clock` reading the
+/// same moment on the clock of the engine and on the system's.
+fn wait_of(pace: Pace, drawn: bool, (now, clock): (Nanos, Instant), module: Option<Nanos>) -> Wait {
+    let own = match pace {
+        Pace::Again => return Wait::Again,
+        _ if drawn => return Wait::Event,
+        Pace::Rest => None,
+        Pace::Until(at) => {
+            let ahead = NanoDuration::from_duration(at.saturating_duration_since(clock));
+            Some(now.saturating_add(ahead))
+        }
+    };
+    own.into_iter()
+        .chain(module)
+        .min()
+        .map_or(Wait::Event, Wait::Until)
 }
 
-/// What `event` changes of the state of `window`, as the module reads it: its size, its scale, its
-/// place, its focus, whether it is seen, minimised as `minimized` reads it of the system. Its keys,
-/// its pointer and its closing stay the editor's.
-fn state_of(
-    window: NativeWindowId,
-    event: &WindowEvent,
-    minimized: impl FnOnce() -> Option<bool>,
-) -> Option<PlatformEvent<'static>> {
-    Some(match event {
-        WindowEvent::Resized(size) => PlatformEvent::Resized {
-            window,
-            size_px: [size.width, size.height],
-            minimized: Some(size.width == 0 && size.height == 0),
-        },
-        WindowEvent::ScaleFactorChanged { scale_factor, .. } => PlatformEvent::ScaleChanged {
-            window,
-            scale: *scale_factor,
-        },
-        WindowEvent::Moved(at) => PlatformEvent::Moved {
-            window,
-            position_px: [at.x, at.y],
-        },
-        WindowEvent::Focused(focused) => PlatformEvent::Focus {
-            window,
-            focused: *focused,
-            minimized: minimized(),
-        },
-        WindowEvent::Occluded(occluded) => PlatformEvent::Occluded {
-            window,
-            occluded: *occluded,
-            minimized: minimized(),
-        },
-        _ => return None,
+/// Whether the module reads `event` of the window it holds: its size, its scale, its place, its
+/// focus, whether it is seen. Its keys, its pointer and its closing stay the editor's.
+fn says_the_state(event: &PlatformEvent<'_>) -> bool {
+    matches!(
+        event,
+        PlatformEvent::Resized { .. }
+            | PlatformEvent::ScaleChanged { .. }
+            | PlatformEvent::Moved { .. }
+            | PlatformEvent::Focus { .. }
+            | PlatformEvent::Occluded { .. }
+    )
+}
+
+/// The press and the release of the main button on `window`.
+fn click_on(window: NativeWindowId) -> [PlatformEvent<'static>; PAIR_PARTS] {
+    [true, false].map(|down| PlatformEvent::MouseButton {
+        window,
+        button: input::LEFT_BUTTON,
+        down,
     })
 }
 
-/// The main window of the editor, as the module holds it.
-type Lent = MainWindow<Arc<Window>>;
-
-/// The windows of the editor, lent to the module for the length of a call: its main window alone.
-struct Natives<'a> {
-    event_loop: &'a ActiveEventLoop,
+/// The windows of the system lent to the module for the length of a call: the main window of the
+/// editor alone.
+struct Lending<'a> {
+    natives: &'a mut dyn NativeWindows,
     app: &'a mut App,
-    lent: &'a mut Option<Lent>,
+    lent: &'a mut Option<NativeWindowId>,
 }
 
-impl Natives<'_> {
+impl Lending<'_> {
     /// The main window, when it is the one the module knows by `id`.
-    fn lent(&self, id: NativeWindowId) -> Option<&Lent> {
-        self.lent.as_ref().filter(|lent| native(lent.0.id()) == id)
+    fn lent(&self, id: NativeWindowId) -> Option<NativeWindowId> {
+        self.lent.filter(|lent| *lent == id)
     }
 }
 
-impl NativeWindows for Natives<'_> {
+impl NativeWindows for Lending<'_> {
     /// The main window of the editor, which it asks once open ([`super::engine_window`]); it holds
     /// it at one place at a time.
     fn create(
@@ -408,39 +554,26 @@ impl NativeWindows for Natives<'_> {
         if self.lent.is_some() || !EngineWindow::asks_it(spec) {
             return Err(refused("it lends its main window alone"));
         }
-        let window = self
+        let created = self
             .app
             .running
             .as_ref()
-            .map(|running| Arc::clone(&running.window))
+            .map(|running| running.window.created())
             .ok_or_else(|| refused("its main window is not open"))?;
-        let size = window.inner_size();
-        let position = window.outer_position().unwrap_or_default();
-        let created = NativeCreated {
-            id: native(window.id()),
-            size_px: [size.width, size.height],
-            position_px: [position.x, position.y],
-            scale: window.scale_factor(),
-            minimized: window.is_minimized(),
-        };
-        *self.lent = Some(MainWindow(window));
+        *self.lent = Some(created.id);
         Ok(created)
     }
 
     /// What its header asks: the full screen, the size of the screen, the window put away. The rest
     /// (its title, its size, its place) is the editor's own.
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
-        let window = &self.lent(id).ok_or_else(|| refused("this is not one"))?.0;
+        let id = self.lent(id).ok_or_else(|| refused("this is not one"))?;
         match change {
-            WindowChange::Mode(WindowMode::Windowed) => window.set_fullscreen(None),
-            WindowChange::Mode(WindowMode::Borderless { display: None }) => {
-                window.set_fullscreen(Some(Fullscreen::Borderless(None)));
-            }
-            WindowChange::Maximized(on) => window.set_maximized(*on),
-            WindowChange::Minimized(on) => window.set_minimized(*on),
-            _ => return Err(refused("its own commands change them")),
+            WindowChange::Mode(WindowMode::Windowed | WindowMode::Borderless { display: None })
+            | WindowChange::Maximized(_)
+            | WindowChange::Minimized(_) => self.natives.change(id, change),
+            _ => Err(refused("its own commands change them")),
         }
-        Ok(())
     }
 
     /// The module lets go of the window, which stays open: the editor alone closes it.
@@ -460,72 +593,37 @@ impl NativeWindows for Natives<'_> {
     }
 
     fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive> {
-        let window = Arc::clone(&self.lent(id)?.0);
-        Some(WindowKeepAlive::new(window))
+        let id = self.lent(id)?;
+        self.natives.keep_alive(id)
     }
 
     fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {
-        self.lent(id)?.display()
+        let id = self.lent(id)?;
+        self.natives.display_of(id)
     }
 
     fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow> {
-        self.lent(id).map(|lent| lent as &dyn HeaderWindow)
+        let id = self.lent(id)?;
+        self.natives.header_window(id)
     }
 
     fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
-        let window = &self.lent(id)?.0;
-        let (inner, outer) = (window.inner_position().ok()?, window.outer_position().ok()?);
-        let size = window.outer_size();
-        Some(WindowFrame {
-            inner_px: [inner.x, inner.y],
-            outer_px: [outer.x, outer.y],
-            outer_size_px: [size.width, size.height],
-        })
+        let id = self.lent(id)?;
+        self.natives.frame_of(id)
     }
 
     fn place_of(&mut self, id: NativeWindowId) -> Option<WindowPlace> {
-        let window = &self.lent(id)?.0;
-        // Where the system puts it meanwhile is no place to open it at again.
-        if window.is_minimized() == Some(true)
-            || window.is_maximized()
-            || window.fullscreen().is_some()
-        {
-            return None;
-        }
-        let (monitor, outer) = (window.current_monitor()?, window.outer_position().ok()?);
-        let from = monitor.position();
-        Some(WindowPlace::OnDisplay {
-            display: key_of(&monitor),
-            at_px: [
-                outer.x.saturating_sub(from.x),
-                outer.y.saturating_sub(from.y),
-            ],
-        })
+        let id = self.lent(id)?;
+        self.natives.place_of(id)
     }
 
     fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
-        let lent = self.lent(id).ok_or_else(|| refused("this is not one"))?;
-        lent.0
-            .drag_window()
-            .map_err(|why| refused(&format!("the window is not dragged: {why}")))
+        let id = self.lent(id).ok_or_else(|| refused("this is not one"))?;
+        self.natives.drag(id)
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {
-        self
-    }
-}
-
-impl DisplaySource for Natives<'_> {
-    fn read(&mut self, out: &mut DisplayTable) -> DisplayReadOutcome {
-        read_displays(self.event_loop, out)
-    }
-
-    fn notifies_changes(&self) -> bool {
-        false
-    }
-
-    fn reads(&self) -> DisplayReads {
-        DisplayReads::default()
+        self.natives.displays()
     }
 }
 
@@ -543,7 +641,6 @@ pub(crate) mod tests {
     use crate::test_kit::{box_made, chosen, host_turn, played, until};
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
     use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
-    use winit::dpi::{PhysicalPosition, PhysicalSize};
 
     thread_local! {
         /// The loop a test gives the module in place of the one of the editor, on its thread.
@@ -813,57 +910,81 @@ pub(crate) mod tests {
     const WINDOW_ID: NativeWindowId = NativeWindowId(7);
 
     /// The loop wakes at the sooner of the turn of the module and of the editor's, and never waits
-    /// while the editor asks for images. Fault posed: the turn of the module put in place of the
-    /// editor's → a due of the editor missed.
+    /// while the editor asks for images; it says what woke it. Fault posed: the turn of the module
+    /// put in place of the editor's → a due of the editor missed.
     #[test]
     fn the_loop_waits_for_the_sooner_turn() {
-        let now = Instant::now();
-        let (soon, late) = (now + Duration::from_millis(1), now + Duration::from_secs(1));
-        assert_eq!(sooner(ControlFlow::Poll, soon), ControlFlow::Poll);
-        assert_eq!(
-            sooner(ControlFlow::Wait, late),
-            ControlFlow::WaitUntil(late)
-        );
+        let (now, clock) = (Nanos(1_000), Instant::now());
+        let (soon, late) = (Duration::from_nanos(1), Duration::from_nanos(5));
+        let at = |ahead: Duration| now.saturating_add(NanoDuration::from_duration(ahead));
+        let wait = |pace, module| wait_of(pace, false, (now, clock), module);
+        assert_eq!(wait(Pace::Again, Some(at(soon))), Wait::Again);
+        assert_eq!(wait(Pace::Rest, None), Wait::Event);
+        assert_eq!(wait(Pace::Rest, Some(at(late))), Wait::Until(at(late)));
         for (editor, module) in [(soon, late), (late, soon)] {
             assert_eq!(
-                sooner(ControlFlow::WaitUntil(editor), module),
-                ControlFlow::WaitUntil(soon)
+                wait(Pace::Until(clock + editor), Some(at(module))),
+                Wait::Until(at(soon))
             );
         }
+        let drawn = wait_of(Pace::Rest, true, (now, clock), Some(at(late)));
+        assert_eq!(drawn, Wait::Event);
+        assert_eq!(woke_by(Wait::Until(at(soon)), now), Woke::Event);
+        assert_eq!(woke_by(Wait::Until(at(soon)), at(soon)), Woke::Time);
+        assert_eq!(woke_by(Wait::Again, now), Woke::Again);
     }
 
     /// The module is told the state of the window, never the closing of it, which the editor may
-    /// refuse. Faults posed: `CloseRequested` told → the module closes a window that asks to save;
-    /// the minimising not read as it comes back in sight → it stays hidden, and draws nothing.
+    /// refuse, nor its keys. Faults posed: `CloseRequested` told → the module closes a window that
+    /// asks to save; `Occluded` kept → a window given back stays hidden, and draws nothing.
     #[test]
     fn the_module_reads_the_state_of_the_window_alone() {
-        let state_of = |event: WindowEvent| super::state_of(WINDOW_ID, &event, || Some(false));
-        let resized = state_of(WindowEvent::Resized(PhysicalSize::new(640, 480)));
-        assert_eq!(
-            resized,
-            Some(PlatformEvent::Resized {
-                window: WINDOW_ID,
+        let window = WINDOW_ID;
+        for told in [
+            PlatformEvent::Resized {
+                window,
                 size_px: [640, 480],
                 minimized: Some(false),
-            })
-        );
-        let moved = state_of(WindowEvent::Moved(PhysicalPosition::new(-3, 5)));
-        assert_eq!(
-            moved,
-            Some(PlatformEvent::Moved {
-                window: WINDOW_ID,
+            },
+            PlatformEvent::Moved {
+                window,
                 position_px: [-3, 5],
-            })
-        );
-        assert_eq!(
-            state_of(WindowEvent::Occluded(false)),
-            Some(PlatformEvent::Occluded {
-                window: WINDOW_ID,
+            },
+            PlatformEvent::Focus {
+                window,
+                focused: true,
+                minimized: Some(false),
+            },
+            PlatformEvent::Occluded {
+                window,
                 occluded: false,
                 minimized: Some(false),
-            })
+            },
+        ] {
+            assert!(says_the_state(&told), "{told:?}");
+        }
+        let [press, release] = click_on(window);
+        for kept in [
+            PlatformEvent::CloseRequested { window },
+            PlatformEvent::RedrawRequested { window },
+            press,
+            release,
+        ] {
+            assert!(!says_the_state(&kept), "{kept:?}");
+        }
+    }
+
+    /// A press the header keeps is a press then a release for the editor: nothing stays held. Fault
+    /// posed: the press alone → the button held once the window was dragged.
+    #[test]
+    fn a_press_the_header_keeps_is_a_whole_click_for_the_editor() {
+        let held = click_on(WINDOW_ID).map(|event| match event {
+            PlatformEvent::MouseButton { button, down, .. } => (button, down),
+            _ => panic!("a button: {event:?}"),
+        });
+        assert_eq!(
+            held,
+            [(input::LEFT_BUTTON, true), (input::LEFT_BUTTON, false)]
         );
-        assert_eq!(state_of(WindowEvent::CloseRequested), None);
-        assert_eq!(state_of(WindowEvent::RedrawRequested), None);
     }
 }
