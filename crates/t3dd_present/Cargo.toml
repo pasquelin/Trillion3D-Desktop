@@ -43,7 +43,8 @@ initial-state = { development = "on", shipped = "on" }
 # (t3dd_platform); the graph of the image of each window (t3dd_render_graph); the settings `present.*` (t3dd_settings, t3dd_reflect); the nodes and the
 # threads (t3dd_tasks).
 [dependencies]
-# The thread of who follows the images, swapped without a lock.
+# The thread of who follows the images and the painted image handed to a window (`src/painted.rs`),
+# swapped without a lock.
 arc-swap = { workspace = true }
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
@@ -61,8 +62,6 @@ t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_render_graph = { path = "../t3dd_render_graph" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
-# The painted image handed to the image of a window, without a lock (`src/painted.rs`).
-arc-swap = { workspace = true }
 # The handles of a window a surface owns, read through the hold of the module `window`.
 raw-window-handle = { workspace = true }
 
