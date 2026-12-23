@@ -6,15 +6,20 @@
 //! without a value leaves a gap: never a zero.
 //!
 //! Where several samples fall in one column of pixels, the column draws the greatest, or the least
-//! where that is the worst ([`ChartSpec::least_worst`]): a peak never falls between two columns. The sample under the pointer is given back ([`LiveChart::at`]) and
-//! marked, for its caller to say its values in words. Nothing is allocated once it is made.
+//! where that is the worst ([`ChartSpec::least_worst`]): a peak never falls between two columns. The
+//! sample under the pointer is given back ([`LiveChart::at`]) and marked, for its caller to say its
+//! values in words. Nothing is allocated once it is made.
+//!
+//! Its scale is read without pointing: a few round values ([`LiveChart::graduations`]) are drawn
+//! across it, their words beside it ([`ChartScale`]).
 //!
 //! [`super::CountCurve`] keeps the whole life of one count and joins its values as it grows: no
 //! sample of its own is left to point at.
 
-use super::{Look, Rect, paint};
+use super::{Look, Rect, Words, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::numbers::HALVES;
+use crate::text::{Style, Text};
 
 /// Fixed (structure): the fewest samples a chart keeps, a line needing two.
 const FEWEST_SAMPLES: usize = 2;
@@ -22,6 +27,27 @@ const FEWEST_SAMPLES: usize = 2;
 /// Fixed (format): the share of the height kept free over the greatest value or the limit, so that
 /// the limit is seen as a line and not as the edge of the box.
 const HEADROOM: f32 = 0.12;
+
+/// Fixed (structure): the graduations of a chart at most: two at least hold in its height, and the
+/// steps between two round numbers leave no more than twice as many.
+pub const GRADUATIONS: usize = 4;
+
+/// Fixed (math): the leading figures of a round number, the greatest first.
+const ROUND: [f64; 3] = [5.0, 2.0, 1.0];
+
+/// Fixed (math): the base numbers are written in.
+const TEN: f64 = 10.0;
+
+/// Fixed (structure): how far over its limit a rate is drawn, as a share of it: two images that left
+/// together make a rate of a thousand a second, which would flatten all the others.
+const RATE_OVER_LIMIT: f32 = 2.0;
+
+/// Fixed (math): the parts of its greatest value a chart has graduations at, at least.
+const LEAST_PARTS: f64 = 2.0;
+
+/// Fixed (format): the words the scale of a chart keeps room for, so that its chart keeps its width
+/// as its values change.
+const USUAL_GRADUATION: &str = "0,00\u{a0}ms";
 
 /// How the series of a chart are laid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,6 +70,8 @@ pub struct ChartSpec<'a> {
     pub limit: Option<(f32, Pixel)>,
     /// Whether the least value is the worst (a rate), which stands for the samples of a column.
     pub least_worst: bool,
+    /// The round values drawn across it, as [`LiveChart::graduations`] gives them.
+    pub graduations: [Option<f32>; GRADUATIONS],
     /// The sample marked: the one under the pointer.
     pub marked: Option<usize>,
     /// The ground under it.
@@ -123,13 +151,53 @@ impl LiveChart {
         }
     }
 
-    /// The value at the top of the box.
-    fn top(&self, spec: &ChartSpec<'_>) -> f32 {
+    /// The greatest value its samples reach, or its limit over them; of a rate, never past
+    /// [`RATE_OVER_LIMIT`] of its limit.
+    fn greatest(&self, spec: &ChartSpec<'_>) -> f32 {
         let limit = spec.limit.map_or(0.0, |(limit, _)| limit);
         let greatest = (0..self.held)
             .filter_map(|sample| self.reach(sample, spec.lay))
             .fold(limit, f32::max);
-        (greatest * (1.0 + HEADROOM)).max(f32::MIN_POSITIVE)
+        if spec.least_worst && limit > 0.0 {
+            greatest.min(limit * RATE_OVER_LIMIT)
+        } else {
+            greatest
+        }
+    }
+
+    /// How its values lie in a box at `rect`, drawn as `spec` says.
+    fn scale(&self, rect: Rect, spec: &ChartSpec<'_>) -> Scale {
+        Scale {
+            rect,
+            top: (self.greatest(spec) * (1.0 + HEADROOM)).max(f32::MIN_POSITIVE),
+        }
+    }
+
+    /// The round values along its scale, drawn as `spec` says, the least first: two at least, none of
+    /// a chart that shows nothing. They are round in the unit they are written in, the next one being
+    /// `thousand` times greater (1000, or 1024 for a size).
+    pub fn graduations(&self, spec: &ChartSpec<'_>, thousand: f64) -> [Option<f32>; GRADUATIONS] {
+        let greatest = f64::from(self.greatest(spec));
+        if greatest <= 0.0 {
+            return [None; GRADUATIONS];
+        }
+        // The greatest power of `base` within `value`: its exponent is far within an i32.
+        let power = |value: f64, base: f64| base.powi(value.log(base).floor() as i32);
+        let most = greatest / LEAST_PARTS;
+        let unit = power(most, thousand);
+        let share = most / unit;
+        let ten = power(share, TEN);
+        let step = ROUND
+            .into_iter()
+            .map(|figure| figure * ten)
+            .find(|round| *round <= share)
+            .unwrap_or(ten)
+            * unit;
+        std::array::from_fn(|at| {
+            // A rank of a few units, and a value within the scale: its f32 is far below a pixel off.
+            let value = step * (at + 1) as f64;
+            (value <= greatest).then_some(value as f32)
+        })
     }
 
     /// The columns of the sample `sample` in a box at `rect`: its first and the one past its last,
@@ -168,10 +236,11 @@ impl LiveChart {
             let (from, to) = self.columns(rect, sample);
             canvas.fill(from, rect.y, to - from, rect.h, look.elevated);
         }
-        let scale = Scale {
-            rect,
-            top: self.top(spec),
-        };
+        let scale = self.scale(rect, spec);
+        for value in spec.graduations.into_iter().flatten() {
+            let row = scale.row(value);
+            canvas.fill(rect.x, row, rect.w, look.edge.max(1), look.border);
+        }
         match spec.lay {
             ChartLay::Lines => {
                 for series in 0..self.series {
@@ -206,7 +275,7 @@ impl LiveChart {
             let (from, mut to) = self.columns(scale.rect, sample);
             let mut value = self.value(sample, series);
             sample += 1;
-            // The samples of the same column: the greatest stands for them.
+            // The samples of the same column: the worst stands for them.
             while sample < self.held && self.columns(scale.rect, sample).0 == from {
                 value = match (value, self.value(sample, series)) {
                     (Some(one), Some(other)) if spec.least_worst => Some(one.min(other)),
@@ -282,12 +351,51 @@ impl Scale {
     }
 }
 
+/// The scale of a chart in words, before it: each round value drawn across it, on its line.
+pub struct ChartScale;
+
+impl ChartScale {
+    /// Parts `rect` between the words of a scale, `words`, and its chart.
+    pub fn parts((text, look): (&Text, &Look), rect: Rect, words: &[String]) -> (Rect, Rect) {
+        let wide = |words: &str| text.width(Style::Mini, words);
+        let widest = words
+            .iter()
+            .map(|words| wide(words))
+            .fold(wide(USUAL_GRADUATION), i64::max);
+        let band = (widest + look.gap).min(rect.w);
+        let chart = Rect::new(rect.x + band, rect.y, rect.w - band, rect.h);
+        (Rect { w: band, ..rect }, chart)
+    }
+
+    /// Writes `words`, those of the graduations of `spec` in their order, in `band`, beside `chart`
+    /// drawn as `spec` says over the same height.
+    pub fn draw(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        band: Rect,
+        (chart, spec): (&LiveChart, &ChartSpec<'_>),
+        words: &[String],
+    ) {
+        let scale = chart.scale(band, spec);
+        let height = text.line_height(Style::Mini);
+        let lowest = (band.bottom() - height).max(band.y);
+        for (value, words) in spec.graduations.iter().zip(words) {
+            if let Some(value) = value {
+                // In the middle of its line, within the height of the chart.
+                let y = (scale.row(*value) - height / HALVES).clamp(band.y, lowest);
+                let at = (band.right() - look.gap, y, height);
+                Words::write_right(canvas, text, at, (Style::Mini, look.muted), words);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ChartLay, ChartSpec, LiveChart};
+    use super::{ChartLay, ChartScale, ChartSpec, GRADUATIONS, LiveChart};
     use crate::canvas::{Canvas, Pixel, rgb};
     use crate::widgets::Rect;
-    use crate::widgets::test_kit::{filled_canvas, look};
+    use crate::widgets::test_kit::{filled_canvas, look, text_with};
 
     const GROUND: Pixel = rgb(0, 0, 0);
     const ONE: Pixel = rgb(0xff, 0, 0);
@@ -306,6 +414,7 @@ mod tests {
             inks,
             limit: None,
             least_worst: false,
+            graduations: [None; GRADUATIONS],
             marked: None,
             ground: GROUND,
         }
@@ -392,6 +501,13 @@ mod tests {
         };
         assert!(bottom(&rate) > BOX.bottom() - 15, "{}", bottom(&rate));
         assert!(bottom(&spec(ChartLay::Lines, &inks)) < BOX.y + 30);
+        // Two images that left together: a rate far over the screen flattens no other.
+        chart.push(&[Some(1000.0)]);
+        let bound = ChartSpec {
+            limit: Some((100.0, LIMIT)),
+            ..rate
+        };
+        assert_eq!(Some(chart.greatest(&bound)), Some(200.0));
     }
 
     /// The series are stacked from the bottom, and the limit is drawn over them. Fault to see
@@ -418,6 +534,61 @@ mod tests {
         assert!(one.len().abs_diff(other.len()) <= 3, "the same height");
         let limit = rows_of(&canvas, BOX.x + 5, LIMIT);
         assert!(limit.first() > other.first() && limit.last() < one.first());
+    }
+
+    /// The scale is read in round values, two at least, never past the greatest value, round in the
+    /// unit of a size too; each is drawn across the chart and written on its line. Fault to see
+    /// failing: a curve whose height says nothing until it is pointed.
+    #[test]
+    fn a_scale_is_read_in_round_values() {
+        let of = |greatest: f32, limit: Option<f32>, thousand: f64| {
+            let mut chart = LiveChart::new(4, 1);
+            chart.push(&[Some(greatest)]);
+            let spec = ChartSpec {
+                limit: limit.map(|limit| (limit, LIMIT)),
+                ..spec(ChartLay::Lines, &[ONE])
+            };
+            let values = chart.graduations(&spec, thousand);
+            values.into_iter().flatten().collect::<Vec<f32>>()
+        };
+        assert_eq!(of(41.0, Some(60.0), 1000.0), [20.0, 40.0, 60.0]);
+        assert_eq!(of(120.0, None, 1000.0), [50.0, 100.0]);
+        assert_eq!(of(45.0, Some(8.3), 1000.0), [20.0, 40.0]);
+        let mib = 1024.0 * 1024.0;
+        assert_eq!(
+            of(734.0 * mib, None, 1024.0),
+            [200.0 * mib, 400.0 * mib, 600.0 * mib]
+        );
+        let none = LiveChart::new(4, 1).graduations(&spec(ChartLay::Lines, &[ONE]), 1000.0);
+        assert_eq!(none, [None; GRADUATIONS]);
+
+        let mut chart = LiveChart::new(4, 1);
+        chart.push(&[Some(60.0)]);
+        let mut spec = spec(ChartLay::Lines, &[ONE]);
+        spec.graduations[0] = Some(40.0);
+        let look = look(1.0);
+        let line = rows_of(&drawn(&chart, &spec), BOX.x + 5, look.border);
+        assert_eq!(
+            line.len(),
+            1,
+            "drawn across, where nothing was measured too"
+        );
+        let text = text_with(1.0, &crate::settings::TextValues::default());
+        let words = [String::from("40")];
+        let (band, plot) = ChartScale::parts((&text, &look), Rect { w: 200, ..BOX }, &words);
+        assert_eq!((band.right(), plot.right()), (plot.x, BOX.x + 200));
+        let mut canvas = filled_canvas(220, 120, GROUND);
+        ChartScale::draw(&mut canvas, (&text, &look), band, (&chart, &spec), &words);
+        let written: Vec<i64> = (0..120)
+            .filter(|y| (band.x..band.right()).any(|x| canvas.pixel(x, *y) != Some(GROUND)))
+            .collect();
+        let (Some(first), Some(last)) = (written.first(), written.last()) else {
+            panic!("its words are written");
+        };
+        assert!(
+            (*first..=*last).contains(&line[0]),
+            "{first} {last} {line:?}"
+        );
     }
 
     /// Nothing is drawn out of its box, and drawing and adding allocate nothing.

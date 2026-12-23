@@ -1049,6 +1049,9 @@ pub struct PresentStage {
     /// Whether an image was asked and none came back since: asked again so, the one before was
     /// refused for want of news.
     offered: bool,
+    /// What came before the next image that leaves, as its painter said it, or a rest once its window
+    /// was hidden: kept until an image leaves, one refused at its launch being asked again.
+    lead: crate::Lead,
     /// Whether the image asked last ends a rest.
     after_rest: bool,
 }
@@ -1096,6 +1099,7 @@ impl PresentStage {
             asked,
             retired: false,
             offered: false,
+            lead: crate::Lead::Unsaid,
             after_rest: false,
         }
     }
@@ -1217,8 +1221,10 @@ impl PresentStage {
 impl OutputStage for PresentStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
         if self.idle() {
-            // A window hidden rests: the image after it is no late image.
+            // A window hidden rests: the image after it is no late image, whatever its painter said
+            // of the one it handed before.
             self.offered = true;
+            self.lead = crate::Lead::Rest;
             return None;
         }
         // The refresh first: a request of the system waits for its refresh, never more. One that
@@ -1247,12 +1253,15 @@ impl OutputStage for PresentStage {
         let shown_new = self.shared.shown_new.load(Ordering::Acquire)
             && self.shared.shown_new.swap(false, Ordering::AcqRel);
         let redraw = core::mem::take(&mut self.asked) | shown_new;
-        // Said before the image is given: read with it.
-        let lead = if shown_new {
-            self.shared.take_lead()
-        } else {
-            crate::Lead::Unsaid
-        };
+        // Said before the image is given, or before what it shows is changed under its painter (the
+        // camera of a view), which asks it as the system does: read with it.
+        if redraw {
+            let said = self.shared.take_lead();
+            if self.lead == crate::Lead::Unsaid {
+                self.lead = said;
+            }
+        }
+        let lead = self.lead;
         let refused = core::mem::replace(&mut self.offered, true);
         // A rest its painter says is one, even when no refresh came between the two images.
         let said = lead == crate::Lead::Rest;
@@ -1286,6 +1295,7 @@ impl OutputStage for PresentStage {
     fn image_done(&mut self, report: &ImageReport, _copies: &PublishedCopies) {
         OutputCounters::count(&self.shared.counters.rendered);
         self.offered = false;
+        self.lead = crate::Lead::Unsaid;
         self.shared.events.note_worked(
             report.returned,
             report.returned.0.saturating_sub(report.launched.0),

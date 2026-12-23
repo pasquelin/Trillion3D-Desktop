@@ -28,13 +28,13 @@ fn take(debug: &mut Debug, command: &str, result: &serde_json::Value) {
 /// The answers of the engine for an image of `cpu` and `gpu` milliseconds every `period`, on a
 /// screen of 60 images a second.
 fn read(debug: &mut Debug, (period, cpu, gpu): (u64, u64, u64)) {
-    let fps = 1000 / period;
+    let fps = 1000.0 / period as f64;
     take(
         debug,
         rows::MEASURES,
         &json!({"visible": true, "windows": [{
-            "fps": fps, "screen_hz": 60.0, "at_screen_rate": fps >= 60,
-            "mean_ns": period * MILLI, "worst_ns": (period + 9) * MILLI,
+            "fps": fps, "screen_hz": 60.0, "at_screen_rate": fps >= 60.0,
+            "mean_ns": period * MILLI, "worst_ns": (period + 21) * MILLI,
             "cpu_ns": cpu * MILLI, "gpu_ns": gpu * MILLI,
             "ram_bytes": 734_003_200_u64, "gpu_bytes": 1_503_238_553_u64,
             "width_px": 2560, "height_px": 1440,
@@ -323,17 +323,63 @@ fn the_window_measured_is_the_one_captured() {
     );
 }
 
-/// Images lost before the opening of the panel are not to watch, those lost since are.
+/// Images lost before the opening of the panel are not to watch, those lost since are; none lost at all
+/// is well. Fault to see failing: « 2 » images lost beside a green check.
 #[test]
 fn only_images_lost_since_the_last_reading_are_to_watch() {
     let mut debug = debug();
     let lost = |count: u64| json!({"outputs": [{"lost": [{"count": count}]}]});
+    take(&mut debug, rows::PRESENT, &lost(0));
+    assert_eq!(debug.state(Row::Lost), Some(MeasureState::Good));
+    debug.lost_before = None;
     take(&mut debug, rows::PRESENT, &lost(40));
-    assert!(!debug.in_trouble(Row::Lost));
+    assert_eq!(debug.state(Row::Lost), None);
     take(&mut debug, rows::PRESENT, &lost(41));
     assert!(debug.in_trouble(Row::Lost));
     take(&mut debug, rows::PRESENT, &lost(41));
-    assert!(!debug.in_trouble(Row::Lost));
+    assert_eq!(debug.state(Row::Lost), None);
+}
+
+/// The scale of each chart is said in words, in round values and in its unit, a short time with its
+/// decimals. Fault to see failing: a curve read only by pointing it.
+#[test]
+fn the_scale_of_each_chart_is_said() {
+    let mut debug = debug();
+    let scale = |debug: &mut Debug, chart: Chart| {
+        let spec = t3dd_controls::widgets::ChartSpec {
+            lay: t3dd_controls::widgets::ChartLay::Lines,
+            inks: &[],
+            limit: debug.limit(chart).map(|limit| (limit, rgb(0, 0, 0))),
+            least_worst: debug.is_rate(chart),
+            graduations: [None; t3dd_controls::widgets::GRADUATIONS],
+            marked: None,
+            ground: rgb(0, 0, 0),
+        };
+        debug.graduate(chart, &spec);
+        let words = debug.scale().iter().filter(|words| !words.is_empty());
+        words.cloned().collect::<Vec<String>>()
+    };
+    assert!(scale(&mut debug, Chart::Images).is_empty(), "nothing read");
+    read(&mut debug, (24, 5, 22));
+    assert_eq!(
+        scale(&mut debug, Chart::Images),
+        ["20\u{a0}FPS", "40\u{a0}FPS", "60\u{a0}FPS"]
+    );
+    let sizes = scale(&mut debug, Chart::Memory);
+    assert!(sizes.len() >= 2 && sizes[0].ends_with('o'), "{sizes:?}");
+    debug.show_images_in(super::settings::ImageUnit::Milliseconds);
+    assert_eq!(
+        scale(&mut debug, Chart::Images),
+        ["20\u{a0}ms", "40\u{a0}ms"]
+    );
+    let mut short = self::debug();
+    let image = json!({"images": [{"image": 1, "period_ns": MILLI}], "last": 1});
+    take(&mut short, rows::HISTORY, &image);
+    short.show_images_in(super::settings::ImageUnit::Milliseconds);
+    assert_eq!(
+        scale(&mut short, Chart::Images),
+        ["0,50\u{a0}ms", "1,00\u{a0}ms"]
+    );
 }
 
 /// A step keeps its ink while others come, those past the inks go together, and an image read
@@ -888,6 +934,23 @@ fn a_view_at_rest_says_so_and_a_slow_movement_stays_bad() {
         assert!(why.contains("immobile"), "{row:?}: {why}");
     }
     assert_eq!(debug.cause, Cause::Still);
+    // Its bubble still says what the line is, by its name.
+    let Some((name, explains)) = debug.explained(Row::WorstTime as u8) else {
+        panic!("a view at rest says why");
+    };
+    assert_eq!(name, Label::DebugWorstTime.text(Language::French));
+    assert!(explains.ends_with(Label::DebugWorstTimeHelp.text(Language::French)));
+    // A reading asked by a command brings no image: at rest all the same.
+    debug.begin(false);
+    take(
+        &mut debug,
+        rows::HISTORY,
+        &json!({"images": [], "last": 94}),
+    );
+    assert_eq!(
+        (debug.text(Row::Rate), debug.cause),
+        ("au repos", Cause::Still)
+    );
     let chart = debug.chart(Chart::Images);
     assert_eq!(chart.value(chart.len() - 1, 0), None, "a gap, no point");
     read(&mut debug, (40, 5, 38));
@@ -967,12 +1030,18 @@ fn an_engine_stopped_is_said_and_read_again_when_it_answers() {
     let version = debug.version;
     debug.stop();
     assert_eq!(debug.version, version, "said once");
+    // Asked again, it refuses every call: still stopped.
+    for (command, _) in ASKED {
+        debug.refused(command);
+    }
+    debug.end();
+    assert_eq!((debug.sentence(), debug.cause), (said, Cause::Stopped));
     // Its images and its records are numbered from the start.
     assert_eq!(debug.history_at(), None);
     read(&mut debug, (24, 5, 22));
     assert_eq!(
         (debug.cause, debug.text(Row::Rate)),
-        (Cause::Card, "41\u{a0}FPS")
+        (Cause::Card, "42\u{a0}FPS")
     );
     assert!(debug.known(Row::SlowestStep));
 }

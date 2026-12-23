@@ -317,7 +317,7 @@ mod tests {
     use crate::canvas::rgb;
     use crate::icons::Icon;
     use crate::widgets::test_kit::{count_of, filled_canvas, look, text_with};
-    use crate::widgets::{ButtonState, ChartLay, ChartSpec, LiveChart, Rect};
+    use crate::widgets::{ButtonState, ChartLay, ChartSpec, GRADUATIONS, LiveChart, Rect};
 
     const VIEW: Rect = Rect {
         x: 100,
@@ -377,6 +377,7 @@ mod tests {
             inks: &inks,
             limit: None,
             least_worst: false,
+            graduations: [None; GRADUATIONS],
             marked: None,
             ground: look.surface,
         };

@@ -333,6 +333,11 @@ impl Reader {
         }
     }
 
+    /// The calls sent and not answered yet.
+    pub(crate) fn calls_awaited(&self) -> u32 {
+        u32::try_from(self.awaited.len()).unwrap_or(u32::MAX)
+    }
+
     /// Whether every answer of the last reading came.
     pub(crate) fn settled(&self) -> bool {
         !self.awaited.iter().any(|one| one.what == For::Reading)

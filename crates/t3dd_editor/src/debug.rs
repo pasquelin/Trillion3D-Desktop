@@ -13,10 +13,10 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use serde_json::Value;
-use t3dd_controls::widgets::{self, LiveChart, MeasureState};
+use t3dd_controls::widgets::{self, ChartSpec, GRADUATIONS, LiveChart, MeasureState};
 
 use crate::labels::{self, Label, Language};
-use crate::readout::{Budget, MILLI, size_shown, write_size};
+use crate::readout::{Budget, KIBI, MILLI, size_shown, write_size};
 use crate::theme;
 
 pub(crate) mod reader;
@@ -229,6 +229,8 @@ pub(crate) struct Debug {
     states: [Option<MeasureState>; ROW_COUNT],
     /// Why each line stands so, or has no value, in a sentence; empty: nothing more than what it is.
     whys: [String; ROW_COUNT],
+    /// How long each reason is in `whys`: what the line is follows it.
+    reasons: [usize; ROW_COUNT],
     /// Rises when what the panel or the pill reads changed.
     pub(crate) version: u64,
     language: Language,
@@ -295,6 +297,8 @@ pub(crate) struct Debug {
     /// The sample of a chart under the pointer, and the words that say it.
     pub(crate) pointed: Option<(Chart, usize)>,
     captions: [String; CAPTIONS],
+    /// The words of the graduations of the chart being drawn.
+    scale: [String; GRADUATIONS],
     /// How long the last drawing of the panel took.
     pub(crate) drawing: std::time::Duration,
     /// The words of a number being written.
@@ -311,6 +315,7 @@ impl Debug {
             texts: std::array::from_fn(|_| String::from(NO_VALUE)),
             states: [None; ROW_COUNT],
             whys: std::array::from_fn(|_| String::new()),
+            reasons: [0; ROW_COUNT],
             version: 0,
             language: Language::English,
             images: LiveChart::new(images, 1),
@@ -349,6 +354,7 @@ impl Debug {
             scroll: widgets::Scroller::default(),
             pointed: None,
             captions: std::array::from_fn(|_| String::new()),
+            scale: std::array::from_fn(|_| String::new()),
             drawing: std::time::Duration::ZERO,
             scratch: String::new(),
         };
@@ -449,8 +455,47 @@ impl Debug {
     /// Why the line of rank `row` stands as it does, or has no value, when there is more to say than
     /// what it is.
     pub(crate) fn why(&self, row: u8) -> Option<&str> {
-        let why = self.whys.get(usize::from(row))?;
-        (!why.is_empty()).then_some(why.as_str())
+        let rank = usize::from(row);
+        let why = self.whys.get(rank)?.get(..self.reasons[rank])?;
+        (!why.is_empty()).then_some(why)
+    }
+
+    /// The name of the line of rank `row`, and why it stands so followed by what it is, for its bubble;
+    /// none when there is no reason to give.
+    pub(crate) fn explained(&self, row: u8) -> Option<(&str, &str)> {
+        self.why(row)?;
+        let name = Row::of_rank(row)?.name.text(self.language);
+        Some((name, self.whys[usize::from(row)].as_str()))
+    }
+
+    /// The round values of the scale of `chart` drawn as `spec` says, their words kept for
+    /// [`Self::scale`]. No allocation once grown.
+    pub(crate) fn graduate(
+        &mut self,
+        chart: Chart,
+        spec: &ChartSpec<'_>,
+    ) -> [Option<f32>; GRADUATIONS] {
+        let (unit, thousand) = match chart {
+            Chart::Images if self.is_rate(chart) => (Unit::ImagesPerSecond, MILLI),
+            Chart::Images | Chart::Work | Chart::Steps => (Unit::Millis, MILLI),
+            Chart::Memory => (Unit::Bytes, KIBI),
+        };
+        let values = self.chart(chart).graduations(spec, thousand);
+        // Whole numbers when the first is one, the others being its multiples.
+        let whole = values[0].is_none_or(|step| step.fract() == 0.0);
+        let decimals = if whole { 0 } else { TIME_DECIMALS };
+        for (words, value) in self.scale.iter_mut().zip(values) {
+            words.clear();
+            if let Some(value) = value {
+                write_measure(words, unit, f64::from(value), (decimals, self.language));
+            }
+        }
+        values
+    }
+
+    /// The words of the graduations of the chart last graduated ([`Self::graduate`]).
+    pub(crate) fn scale(&self) -> &[String] {
+        &self.scale
     }
 
     /// Whether the line `row` has a value.
@@ -580,10 +625,10 @@ impl Debug {
                     Row::CardBudget,
                     number_in(result, "budget_bytes").filter(|b| *b > 0.0),
                 );
-                // As the measures of the window say it, which has them only while they are shown.
+                // What the system says is used, else what the engine took.
                 let taken =
                     number_in(result, "used_bytes").or_else(|| number_in(result, "taken_bytes"));
-                self.set_last(Row::CardMemory, taken);
+                self.set(Row::CardMemory, taken);
                 self.set(Row::Textures, number_in(result, "textures"));
                 self.set(Row::Buffers, number_in(result, "buffers"));
                 let pressure = result["pressure"].as_str().unwrap_or_default();
@@ -718,13 +763,11 @@ impl Debug {
         }
         match command {
             rows::MEASURES => self.unmeasured_now(),
-            rows::CARD_MEMORY => {
-                self.states[Row::CardMemory.rank()] = None;
-            }
             rows::HISTORY => {
                 // Nothing says it any more: the measures are weighed as they are.
                 self.followed = Some(true);
                 self.behind = false;
+                self.undelayed = false;
             }
             _ => {}
         }
@@ -763,7 +806,6 @@ impl Debug {
             number_in(window, "gpu_bytes"),
         ];
         self.set(Row::ProcessMemory, held[0]);
-        self.set(Row::CardMemory, held[1]);
         if held.iter().any(Option::is_some) {
             // A chart of sizes: their f32 is exact to a few bytes in a million.
             let before = self.memory.len();
@@ -981,22 +1023,29 @@ impl Debug {
                 .filter_map(|one| number_in(one, "count"))
                 .fold(0.0, |sum, one| sum + one)
         });
-        // Images lost since the last reading are to watch; those lost long ago are not.
-        self.states[Row::Lost.rank()] = Some(match self.lost_before {
-            Some(before) if lost > before => MeasureState::Watch,
-            _ => MeasureState::Good,
-        });
+        // Images lost since the last reading are to watch; those lost before are neither well nor
+        // badly.
+        self.states[Row::Lost.rank()] = match self.lost_before {
+            Some(before) if lost > before => Some(MeasureState::Watch),
+            _ if lost > 0.0 => None,
+            _ => Some(MeasureState::Good),
+        };
         self.lost_before = Some(lost);
         self.set(Row::Lost, Some(lost));
         self.set(Row::InFlight, number_in(output, "in_flight"));
         self.say(Row::Mode, output["mode"].as_str().unwrap_or_default());
     }
 
-    /// Says how the times stand against what the screen gives an image, and what limits it.
+    /// Says how the times stand against what the screen gives an image, and what limits it. An engine
+    /// that stopped stays said so until it answers.
     fn judge(&mut self) {
+        if self.cause == Cause::Stopped {
+            return;
+        }
         // A reading that ends a movement may still bring its last images: the view is at rest all the
-        // same, and nothing is read any more to say so later.
-        self.resting = self.still || self.followed == Some(false);
+        // same, and nothing is read any more to say so later. One that brings no image tells nothing
+        // new: a view at rest stays so.
+        self.resting = self.still || self.followed.map_or(self.resting, |follows| !follows);
         self.write(Row::Rate);
         let chart = theme::chart();
         let budget = self.budget();
@@ -1047,25 +1096,27 @@ impl Debug {
     /// Writes why each line stands as it does, or has no value.
     fn write_whys(&mut self) {
         let mut whys = std::mem::take(&mut self.whys);
+        let mut time = std::mem::take(&mut self.scratch);
+        let language = self.language;
+        time.clear();
+        write_time(&mut time, shown(self.budget()), language);
+        self.reasons = [0; ROW_COUNT];
         for (why, spec) in whys.iter_mut().zip(&ROWS) {
             why.clear();
-            let (row, language) = (spec.row, self.language);
+            let row = spec.row;
             let trouble = self.state(row).filter(|_| self.in_trouble(row));
             let timed = TIMES.contains(&row);
             // What the screen gives, in the unit of the line.
-            let mut given = String::new();
-            if row == Row::Rate {
-                given.push_str(self.text(Row::ScreenRate));
+            let given = if row == Row::Rate {
+                self.text(Row::ScreenRate)
             } else {
-                write_time(&mut given, shown(self.budget()), language);
-            }
+                time.as_str()
+            };
             let (says, values): (_, [&str; REASONS]) = match trouble {
                 _ if self.cause == Cause::Stopped => (Label::EngineStopped, ["", ""]),
                 _ if timed && self.resting => (Label::DebugLimitStill, ["", ""]),
-                Some(MeasureState::Bad) if timed => {
-                    (Label::DebugTooSlow, [self.text(row), given.as_str()])
-                }
-                Some(_) if timed => (Label::DebugNearLimit, [self.text(row), given.as_str()]),
+                Some(MeasureState::Bad) if timed => (Label::DebugTooSlow, [self.text(row), given]),
+                Some(_) if timed => (Label::DebugNearLimit, [self.text(row), given]),
                 Some(_) if row == Row::CardMemory => (
                     Label::DebugLimitMemory,
                     [self.text(row), self.text(Row::CardBudget)],
@@ -1075,7 +1126,11 @@ impl Debug {
                 _ => continue,
             };
             labels::fill(why, says.text(language), &values);
+            self.reasons[row.rank()] = why.len();
+            why.push(' ');
+            why.push_str(spec.says.text(language));
         }
+        self.scratch = time;
         self.whys = whys;
     }
 
@@ -1131,7 +1186,8 @@ impl Debug {
     }
 
     /// The words under `chart`: the image pointed, its images a second and its time (or that it ended a
-    /// rest), its work, then its steps, « -- » for what it has not; else what the line across it stands for. No allocation once grown.
+    /// rest), its work, then its steps, « -- » for what it has not; else what the line across it stands
+    /// for. No allocation once grown.
     pub(crate) fn captions(&mut self, chart: Chart) -> &[String; CAPTIONS] {
         let mut captions = std::mem::take(&mut self.captions);
         for caption in &mut captions {
@@ -1173,7 +1229,7 @@ impl Debug {
                 first.push_str(self.text(Row::ScreenRate));
             }
             (Chart::Images, None) => {
-                let budget = self.budget().map(|budget| budget as f32);
+                let budget = self.limit(chart);
                 say_time(first, Label::DebugBudget.text(language), budget, language);
             }
             (Chart::Memory, Some(sample)) => {
@@ -1253,13 +1309,17 @@ fn filled_by(command: &str) -> &'static [Row] {
             Row::Processor,
             Row::Card,
             Row::ProcessMemory,
-            Row::CardMemory,
             Row::Size,
         ],
         rows::HISTORY => &[Row::Delay],
         rows::TIMING => &[Row::SlowestStep],
         rows::PRESENT => &[Row::Lost, Row::InFlight, Row::Mode],
-        rows::CARD_MEMORY => &[Row::CardBudget, Row::Textures, Row::Buffers],
+        rows::CARD_MEMORY => &[
+            Row::CardMemory,
+            Row::CardBudget,
+            Row::Textures,
+            Row::Buffers,
+        ],
         rows::RENDER => &[Row::Objects, Row::Building],
         rows::MESHES => &[Row::Triangles],
         rows::GRAPH => &[Row::Fault],
@@ -1386,23 +1446,38 @@ pub(crate) fn write_time(out: &mut String, millis: Option<f32>, language: Langua
 
 /// Writes `number` as `unit` says, with the words of `language`.
 fn write_number(out: &mut String, unit: Unit, number: f64, language: Language) {
-    let sign = labels::decimal_sign();
-    let (decimals, after) = match unit {
-        Unit::ImagesPerSecond => (0, Label::PerSecond.text(language)),
-        Unit::Hertz => (0, "Hz"),
-        Unit::Millis => (TIME_DECIMALS, "ms"),
+    let decimals = if unit == Unit::Millis {
+        TIME_DECIMALS
+    } else {
+        0
+    };
+    write_measure(out, unit, number, (decimals, language));
+}
+
+/// Writes `number` as `unit` says, with `decimals` decimals (a size has its own) and the words of
+/// `language`.
+fn write_measure(
+    out: &mut String,
+    unit: Unit,
+    number: f64,
+    (decimals, language): (usize, Language),
+) {
+    let after = match unit {
+        Unit::ImagesPerSecond => Label::PerSecond.text(language),
+        Unit::Hertz => "Hz",
+        Unit::Millis => "ms",
         Unit::Bytes => {
             // A size within the memory of a machine, never negative: within a u64.
             let _ = write_size(out, size_shown(number.max(0.0) as u64), language);
             return;
         }
-        Unit::Count | Unit::Words => (0, ""),
+        Unit::Count => {
+            write_count(out, number);
+            return;
+        }
+        Unit::Words => "",
     };
-    if unit == Unit::Count {
-        write_count(out, number);
-        return;
-    }
-    let _ = widgets::write_number(out, number, decimals, sign);
+    let _ = widgets::write_number(out, number, decimals, labels::decimal_sign());
     if !after.is_empty() {
         out.push('\u{a0}');
         out.push_str(after);

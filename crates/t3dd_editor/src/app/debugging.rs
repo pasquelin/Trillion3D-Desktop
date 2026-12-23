@@ -10,7 +10,7 @@ use crate::command::{DebugSetArgs, LogLevel, LogTopic, SettingsOpenArgs, Source,
 use crate::debug::reader::{Pace, Reader, Said};
 use crate::debug::rows::{self, Row, Section};
 use crate::debug::view::{DebugHit, Dropped};
-use crate::debug::{Debug, Shown};
+use crate::debug::{Cause, Debug, Shown};
 use crate::session::PanelId;
 use crate::ui::Hit;
 use crate::view_tools::Bar;
@@ -43,9 +43,9 @@ impl Debugging {
         }
     }
 
-    /// Whether answers of a reading are awaited: the calls played then are its own.
-    pub(super) fn awaits(&self) -> bool {
-        self.reader.as_ref().is_some_and(|reader| !reader.settled())
+    /// The calls of its reader not answered yet: that many played are its own.
+    pub(super) fn calls_awaited(&self) -> u32 {
+        self.reader.as_ref().map_or(0, Reader::calls_awaited)
     }
 
     /// The engine may give a source again: asked at the next turn.
@@ -78,7 +78,9 @@ impl Running {
         if self.debugging.shown != Some(shown) {
             // The pill came or went: the bars of the view are drawn again.
             self.debugging.shown = Some(shown);
-            self.debugging.try_again();
+            if self.session.debug.cause != Cause::Stopped {
+                self.debugging.try_again();
+            }
             if shown != Shown::Closed {
                 self.session.debug.want();
             }
@@ -101,9 +103,7 @@ impl Running {
         if self.debugging.reader.is_none() && !self.debugging.refused {
             // No engine at all: said, never taken for measures that are missing.
             let Some(link) = self.host_link.as_ref() else {
-                self.debugging.refused = true;
-                self.session.debug.stop();
-                self.follow_debug();
+                self.debug_stopped();
                 return None;
             };
             match link.source_beside() {
@@ -168,19 +168,24 @@ impl Running {
             }
             if let Some(spent) = reader.ended() {
                 self.session.debug.end();
-                let cost = spent + self.session.debug.drawing;
+                // The panel put away is painted no more: its last painting costs nothing now.
+                let drawing = if open {
+                    self.session.debug.drawing
+                } else {
+                    Duration::ZERO
+                };
+                let cost = spent + drawing;
                 self.session.debug.cost(super::millis(cost));
             }
-            if self.session.debug.version != self.debugging.painted {
-                self.follow_debug();
-            }
+            self.follow_debug();
         }
         for said in told {
             self.debug_said(said);
         }
     }
 
-    /// The engine stopped under the editor: the reader goes with it, and the panel and the pill say so.
+    /// The engine stopped under the editor, or there is none: the reader goes with it, and the panel and
+    /// the pill say so.
     pub(super) fn debug_stopped(&mut self) {
         self.debugging.reader = None;
         // Asked again once the engine serves again.

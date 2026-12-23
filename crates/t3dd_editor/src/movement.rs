@@ -4,8 +4,9 @@
 //! ([`t3dd_present::Lead`]), whose measures and history leave a rest out.
 //!
 //! An image is of a movement when it drew the view, or answers what a person does. It follows the one
-//! before when it was wanted soon enough after it: the time the image took to come counts in full,
-//! however long, and only the time nobody wanted one is weighed.
+//! before when it was wanted soon enough after it (`editor.debug.follow_ms`): the time the image took
+//! to come counts in full, however long, and only the time nobody wanted one is weighed. A person who
+//! types leaves a rest between two keys: each image is on time, and none is slow.
 
 use std::time::{Duration, Instant};
 
@@ -16,8 +17,8 @@ use t3dd_present::Lead;
 pub(crate) struct Movement {
     /// When the next image was first wanted, none while nobody does.
     wanted: Option<Instant>,
-    /// Whether a person did something since the last image.
-    acted: bool,
+    /// When a person first did something since the last image, none while nobody did.
+    acted: Option<Instant>,
     /// Whether the next image is of a movement.
     moves: bool,
     /// When the last image of a movement was handed over.
@@ -25,9 +26,10 @@ pub(crate) struct Movement {
 }
 
 impl Movement {
-    /// A person moved the pointer, pressed a key, turned the wheel.
-    pub(crate) fn act(&mut self) {
-        self.acted = true;
+    /// A person moved the pointer, pressed a key, turned the wheel, heard at `now`: what the editor
+    /// makes of it is time of the image it asks.
+    pub(crate) fn act(&mut self, now: Instant) {
+        self.acted.get_or_insert(now);
     }
 
     /// An image is wanted at `now`, or none is: what a person did then changed nothing to show.
@@ -36,7 +38,7 @@ impl Movement {
             self.wanted.get_or_insert(now);
         } else {
             self.wanted = None;
-            self.acted = false;
+            self.acted = None;
         }
     }
 
@@ -49,17 +51,18 @@ impl Movement {
     /// by the editor for itself (a reading shown, the readout at rest) is not.
     pub(crate) fn compose(&mut self, draws_view: bool) -> bool {
         // Kept until it is handed: refused, it is composed again with its view already drawn.
-        self.moves |= draws_view || self.acted;
+        self.moves |= draws_view || self.acted.is_some();
         self.moves
     }
 
     /// What came before the image composed at `now`: work when it follows the last one of the
-    /// movement, wanted within `rest` of it; else a rest.
-    pub(crate) fn lead(&self, now: Instant, rest: Duration) -> Lead {
-        let wanted = self.wanted.unwrap_or(now);
+    /// movement, wanted within `gap` of it; else a rest.
+    pub(crate) fn lead(&self, now: Instant, gap: Duration) -> Lead {
+        let wanted = self.acted.into_iter().chain(self.wanted).min();
+        let wanted = wanted.unwrap_or(now);
         let follows = self
             .last
-            .is_some_and(|last| wanted.saturating_duration_since(last) <= rest);
+            .is_some_and(|last| wanted.saturating_duration_since(last) <= gap);
         if self.moves && follows {
             Lead::Work
         } else {
@@ -72,7 +75,7 @@ impl Movement {
         if std::mem::take(&mut self.moves) {
             self.last = Some(now);
         }
-        self.acted = false;
+        self.acted = None;
         self.wanted = None;
     }
 }
@@ -81,7 +84,7 @@ impl Movement {
 mod tests {
     use super::{Duration, Instant, Lead, Movement};
 
-    const REST: Duration = Duration::from_millis(250);
+    const GAP: Duration = Duration::from_millis(25);
 
     /// An image wanted at `wanted`, handed at `handed`, in milliseconds from `start`: what it says.
     fn image(
@@ -93,7 +96,7 @@ mod tests {
         let at = |millis| start + Duration::from_millis(millis);
         movement.want(true, at(wanted));
         movement.compose(draws_view);
-        let lead = movement.lead(at(wanted), REST);
+        let lead = movement.lead(at(wanted), GAP);
         movement.hand(at(handed));
         lead
     }
@@ -118,6 +121,34 @@ mod tests {
         assert_eq!(image(&mut movement, start, (1509, 1510), true), Lead::Work);
     }
 
+    /// Keys typed one after the other rest between them, the hand of a pointer does not; the time the
+    /// editor takes to answer what a person did is time of its image. Fault to see failing: « 5 FPS » in
+    /// red while a person types a name, each image being on time.
+    #[test]
+    fn keys_typed_are_no_slow_images_and_a_slow_answer_is_one() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut movement = Movement::default();
+        let mut act = |acted: u64, wanted: u64| {
+            movement.act(at(acted));
+            movement.want(true, at(wanted));
+            movement.compose(false);
+            let lead = movement.lead(at(wanted), GAP);
+            movement.hand(at(wanted + 3));
+            lead
+        };
+        assert_eq!(act(0, 0), Lead::Rest);
+        assert_eq!(act(200, 200), Lead::Rest);
+        assert_eq!(act(400, 400), Lead::Rest);
+        assert_eq!(
+            act(416, 416),
+            Lead::Work,
+            "a pointer of sixty places a second"
+        );
+        // Heard at once after the image, answered 200 ms later.
+        assert_eq!(act(420, 620), Lead::Work);
+    }
+
     /// What a person does counts for the image it asks alone, and an image refused keeps what it is.
     /// Fault to see failing: the pointer that crossed a still window makes a movement of the next
     /// figure written.
@@ -125,11 +156,11 @@ mod tests {
     fn a_gesture_counts_for_its_image_alone() {
         let now = Instant::now();
         let mut movement = Movement::default();
-        movement.act();
+        movement.act(now);
         movement.want(false, now);
         movement.want(true, now);
         assert!(!movement.compose(false), "it changed nothing to show");
-        movement.act();
+        movement.act(now);
         assert!(movement.compose(false));
         assert!(movement.compose(false), "refused, composed again");
         movement.hand(now);

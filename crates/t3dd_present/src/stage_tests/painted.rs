@@ -665,6 +665,25 @@ fn a_painted_window_at_rest_asks_no_image() {
     });
     assert!(told, "{}", bench.status());
     assert_eq!(rested, presented, "the painted image ends the rest");
+    // An image asked by what its painter changed under it (the camera of a view) follows the one before
+    // as said, though refreshes without news came between them.
+    for _ in 0..HELD_CYCLES {
+        bench.serve();
+        bench.cycle();
+        thread::sleep(HELD_STEP_GAP);
+    }
+    while shared.events.next().is_some() {}
+    layer.say_lead(crate::Lead::Work);
+    bench.ask_images();
+    let mut presented = false;
+    let told = bench.until(|_| {
+        while let Some(event) = shared.events.next() {
+            assert!(!matches!(event, ImageEvent::AfterRest { .. }), "{event:?}");
+            presented |= matches!(event, ImageEvent::Presented { .. });
+        }
+        presented
+    });
+    assert!(told, "{}", bench.status());
 }
 
 /// An image painted for a window out of sight waits for its return: nothing is drawn meanwhile, the
@@ -690,6 +709,8 @@ fn an_image_painted_out_of_sight_waits_for_the_return() {
     let mut changed = Canvas::filled(SIZE, 10);
     let area = Area::new(2, 3, 4, 5);
     changed.fill(area, 90);
+    shared.events.follow();
+    layer.say_lead(crate::Lead::Work);
     let handed = changed.hand(&mut layer, &changes(&[area]), None).0;
     assert_eq!(handed, Handed::Taken);
     for _ in 0..HELD_CYCLES {
@@ -702,4 +723,11 @@ fn an_image_painted_out_of_sight_waits_for_the_return() {
     entry.hide_for_tests(false);
     bench.settles(&shared);
     bench.assert_painted(&shared, &changed.texels);
+    // Hidden, it rested, though its painter was at work as it handed the image: a window put away in
+    // the middle of a movement is no image of several seconds.
+    let events = core::iter::from_fn(|| shared.events.next());
+    let rested = events
+        .filter(|event| matches!(event, ImageEvent::AfterRest { said: true, .. }))
+        .count();
+    assert_eq!(rested, 1);
 }

@@ -1569,12 +1569,6 @@ impl EngineSettings {
         self.value(self.key(name)?)?.as_unsigned()
     }
 
-    /// The time between two images past which the engine takes a window for one at rest.
-    pub(crate) fn rest_gap(&self) -> std::time::Duration {
-        let millis = self.whole(t3dd_debug_panel::DebugPanelSettings::REST_GAP_MS_NAME);
-        std::time::Duration::from_millis(millis.unwrap_or_default())
-    }
-
     /// Shows or hides that panel: in force at once, kept for the person in this project, whatever the
     /// target of the window of settings.
     pub(crate) fn toggle_measures(&mut self) -> Result<(), Refusal> {

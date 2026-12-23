@@ -1076,12 +1076,18 @@ impl ViewKept {
     /// what the view shows changed; then counted, and `key` kept as what it shows. Only such an
     /// image has a rate in the readout.
     fn draws(&mut self, key: ViewKey, (shown, moving): (bool, bool)) -> bool {
-        let draws = shown && (moving || self.key != Some(key));
+        let draws = self.changes(key, (shown, moving));
         if draws {
             self.key = Some(key);
             self.drawn += 1;
         }
         draws
+    }
+
+    /// Whether an image that shows `key` draws the view again, as [`Self::draws`] says it, nothing
+    /// counted nor kept.
+    fn changes(&self, key: ViewKey, (shown, moving): (bool, bool)) -> bool {
+        shown && (moving || self.key != Some(key))
     }
 
     /// The world was made again: what was kept shows another.
@@ -2819,7 +2825,13 @@ impl Running {
     /// applied or answered (a read answered at the boundary changes nothing but writes its line,
     /// which is to be painted).
     fn apply_calls(&mut self) -> u32 {
+        let awaited = self.debugging.calls_awaited();
         let applied = self.host.boundary(&mut self.session);
+        // A command played may change what the debugging shows, the view still: read after it. The
+        // calls of a reading ask no other.
+        if applied > awaited {
+            self.debugging.image(self.debug_period());
+        }
         #[cfg(feature = "self-test")]
         {
             self.calls_since = self.calls_since.saturating_add(applied);
@@ -7536,6 +7548,13 @@ impl Running {
         }
     }
 
+    /// Says to the engine what came before the image composed since `began`.
+    fn say_lead(&self, began: Instant) {
+        let millis = self.session.settings.followed().debug.now().follow_ms;
+        let gap = Duration::from_secs_f64(millis / crate::readout::MILLI);
+        self.presenter.say_lead(self.movement.lead(began, gap));
+    }
+
     /// Follows whether the entry point of the host serves: the status bar painted again when it
     /// opens or is cut; nothing otherwise. Without a host, it never serves.
     fn follow_link(&mut self) {
@@ -7548,8 +7567,11 @@ impl Running {
         }
         // The status bar lies in the main window alone.
         self.link_open = open;
-        // The engine serves again: the debugging reads it again by itself.
-        self.debugging.try_again();
+        if open {
+            // The engine serves again: the debugging reads it again by itself. Cut, it says nothing
+            // more: an engine that stopped stays said so.
+            self.debugging.try_again();
+        }
         self.stale_parts.mark(Part::Status);
         self.woken = true;
     }
@@ -10446,6 +10468,13 @@ impl App {
             handles,
             lit,
         };
+        // Said before the camera is placed too: the engine may show the view moved before the interface
+        // of this image is handed.
+        let changes = running.view_kept.changes(key, (scene, moving));
+        running.movement.compose(changes);
+        if on_screen {
+            running.say_lead(began);
+        }
         let mut placed = running
             .presenter
             .follow_view(by_engine.then_some(view), &camera);
@@ -10665,10 +10694,7 @@ impl App {
         // A window covered is given no image by the system: the image composed is not presented.
         // Handed over to the thread of presentation, never waiting for the screen.
         let shown = if on_screen {
-            let rest = running.session.settings.rest_gap();
-            running
-                .presenter
-                .say_lead(running.movement.lead(began, rest));
+            running.say_lead(began);
             Some(running.presenter.present_changed(
                 &mut running.gpu,
                 (&running.frame, &running.changed),
@@ -12413,12 +12439,12 @@ fn tip_asked(
     }
     // A line of the debugging that says more than what it is: why it stands so, or has no value.
     if let Hit::Debug(DebugHit::Line { row, .. }) = hit
-        && let Some(why) = sources.debug.why(row)
+        && let Some((name, explains)) = sources.debug.explained(row)
     {
         let tip = widgets::Tip {
-            name: "",
+            name,
             shortcut: "",
-            explains: why,
+            explains,
         };
         return Some((anchor, placement_of(sources.zones, hit, anchor), tip, false));
     }
@@ -12936,7 +12962,7 @@ impl App {
                     | PlatformEvent::Text { .. }
             )
         {
-            running.movement.act();
+            running.movement.act(Instant::now());
         }
         // A press, the wheel or a key, in any window: the bubble of help goes until the pointer
         // leaves its control. Its own window takes no input: it is only drawn.
@@ -13157,13 +13183,8 @@ impl App {
             && !running.woken
             && running.host.calls_waiting()
         {
-            // The calls of a reading of the debugging wake no other reading.
-            let read = running.debugging.awaits();
             if running.boundary(turn) > 0 {
                 closing::settle(&mut running.closing_turn(turn));
-                if !read {
-                    running.debugging.image(running.debug_period());
-                }
                 running.woken = true;
             }
         }
