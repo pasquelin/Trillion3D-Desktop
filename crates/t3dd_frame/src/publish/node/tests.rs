@@ -1735,6 +1735,134 @@ fn a_step_during_a_delay_allocates_nothing() {
     assert_eq!(counted, 0);
 }
 
+/// After a trim, a step that says again what a late view missed holds a record in more parts than any
+/// step since, and fills lanes the slot kept from before the trim, longer than the room: it moves no
+/// mark of the reserve, which would make every spare again in the step, makes no lane, and its
+/// records come in the order of the rows.
+#[test]
+fn a_late_step_after_a_trim_moves_no_mark() -> Outcome {
+    /// Fixed (test): the rows that move at a step, side by side in one part.
+    const MOVED: usize = 4;
+    let mut world = world(SMALL_L1D)?;
+    let rows = row_of(&mut world, ENTITIES)?;
+    let (copies, settings) = born_with_threads(3)?;
+    let copies = Some((copies, settings.decl_index()));
+    let mut bench = Bench::new(world, cased(3), &[], copies)?;
+    let first = bench.step(|_| Ok(()))?;
+    assert_eq!(first.lanes, 3, "every part holds a record");
+    let from = |at: usize| -> BTreeSet<EntityHandle> {
+        rows.iter().copied().skip(at).take(MOVED).collect()
+    };
+    // The memory of that step given back, down to what a step since needs: the slot of the lot is
+    // out, and keeps its lanes.
+    bench.lot()?.reserves.open_window();
+    let _ = bench.step(|world| shift(world, &from(0), 1.0))?;
+    let feed = Arc::clone(&bench.feed);
+    let reserves = &mut bench.lot()?.reserves;
+    let _bytes = reserves.trim((None, None), (1_000, true), &mut [], Some(&feed));
+    let marks = reserves.transforms.marks();
+    assert_eq!((marks.width, reserves.transforms.room()), (1, MOVED));
+    // What the view misses: steps of one part each, over the three parts.
+    let since = feed.cursor();
+    let mut wanted = BTreeSet::new();
+    let mut missed = 0;
+    for at in [0, 20, 40, 300, 320, 560, 580] {
+        let moved = from(at);
+        let seen = bench.step(|world| shift(world, &moved, 1.0))?;
+        assert_eq!(seen.lanes, 1, "one part holds the rows from {at}");
+        missed += seen.transforms.len();
+        wanted.extend(moved.iter().map(|entity| entity.raw().index()));
+    }
+    let lanes_made = |lot: &TrackLot| {
+        let slot = lot.slot.as_ref();
+        slot.map(|slot| slot.publication().transforms().family().grown())
+    };
+    let made = lanes_made(bench.lot()?);
+    let own = from(60);
+    wanted.extend(own.iter().map(|entity| entity.raw().index()));
+    let said = bench.play(1, |lot| {
+        shift(&mut lot.world, &own, 1.0)?;
+        let slot = lot.slot.as_mut().ok_or("the slot of the lot")?;
+        let room = &mut crate::publish::PublicationRoom::default();
+        lot.reserves
+            .ready_pieces(slot, ([missed, 0], 1), Some(&feed), room);
+        lot.set_rejoin(Some(since));
+        Ok(())
+    })?;
+    let said = said.first().ok_or("the step that says again")?;
+    let wanted: Vec<u32> = wanted.into_iter().collect();
+    assert_eq!(
+        said.instances(),
+        wanted,
+        "each row once, in the order of the rows"
+    );
+    let lot = bench.lot()?;
+    assert_eq!(lot.reserves.transforms.marks(), marks, "a mark moved");
+    assert_eq!(lot.reserves.transforms.room(), MOVED, "the room moved");
+    assert_eq!(lanes_made(lot), made, "a lane made in the step");
+    Ok(())
+}
+
+/// A trim that gives everything back leaves no room to say again in: no lane is made ready, the
+/// step that writes raises the marks.
+#[test]
+fn no_lane_is_made_ready_at_no_room() -> Outcome {
+    let account = t3dd_alloc::declare_account("test.frame.no_room")?;
+    let mut reserves = PublishReserves::default();
+    reserves.mark_placements(16, account);
+    let _bytes = reserves.trim((None, None), (0, false), &mut [], None);
+    assert_eq!(reserves.transforms.room(), 0);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+    let room = &mut crate::publish::PublicationRoom::default();
+    reserves.ready_pieces(&mut slot, ([1_000, 0], 1), None, room);
+    assert!(!reserves.holds_pieces());
+    Ok(())
+}
+
+/// The step that says again what a late view missed fails after node 9, a jump in a lane its case
+/// filled: the launch that takes the lanes back throws the round first, and the next step publishes
+/// the jump.
+#[test]
+fn a_jump_in_a_lane_of_a_failed_late_step_is_published_again() -> Outcome {
+    /// Fixed (test): the room of the lanes, many times less than the rows of the scene.
+    const ROOM: usize = 16;
+    let mut world = world(SMALL_L1D)?;
+    let rows = row_of(&mut world, ENTITIES)?;
+    let jumper = *rows.first().ok_or("a row")?;
+    let (node, feed) = bound_node(&world, 1)?;
+    let (version, _) = played(&node, &mut world, 1)?;
+    let _ = handed_over(&feed, version)?;
+    let account = t3dd_alloc::declare_account("test.frame.late_jump")?;
+    let mut reserves = PublishReserves::default();
+    reserves.mark_placements(ROOM, account);
+    let lanes = rows.len().div_ceil(ROOM);
+    reserves
+        .pieces
+        .transforms
+        .fill(lanes, &mut reserves.transforms);
+    feed.output.begin(1)?;
+    feed.output.write(0, |case| {
+        case.transforms.open = t3dd_alloc::FrameBuffer::new(account, ROOM);
+    })?;
+    feed.close_round();
+    feed.rejoin(feed.cursor(), &mut reserves);
+    world.mark_jump_now(jumper)?;
+    let all: BTreeSet<EntityHandle> = rows.iter().copied().collect();
+    shift_in::<GlobalPlacement>(&mut world, &all, 50.0, |global| &mut global.position)?;
+    let _failed = played(&node, &mut world, 2)?;
+    assert!(!world.jumped(jumper)?, "the walk cleared its bit");
+    feed.take_pieces(&mut reserves);
+    assert!(feed.pieces()?.is_empty(), "the lanes taken back");
+    let (version, _) = played(&node, &mut world, 3)?;
+    let index = jumper.raw().index();
+    let record = handed_over(&feed, version)?
+        .into_iter()
+        .find(|record| record.instance == index)
+        .ok_or("the record of the jumper")?;
+    assert!(record.has(flags::TELEPORT), "its jump lost");
+    Ok(())
+}
+
 /// Three backlogs as deep as a slot holds in a ring whose stages show every step, the first read
 /// and its slot free: the launch of the next lot takes its lanes back, and the third, in a slot
 /// already taken, allocates nothing.

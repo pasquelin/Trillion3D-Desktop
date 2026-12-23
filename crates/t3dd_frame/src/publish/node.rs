@@ -272,7 +272,8 @@ impl PartCase {
 }
 
 /// Hands `case`, one family of a case, over to the lanes `lanes` of a slot: the lanes of `pieces` it
-/// filled, then the one it wrote last, exchanged against `reserve`.
+/// filled, then the one it wrote last, exchanged against `reserve`. Past the lanes a step writes,
+/// which the slot keeps, that last one is exchanged against a lane of `pieces` too.
 #[inline]
 fn hand_family(
     (case, pieces): (&mut CaseLanes, &PieceList),
@@ -283,12 +284,17 @@ fn hand_family(
         return Ok(());
     }
     wrote.lanes += 1;
+    if wrote.lanes > reserve.marks().width && !pieces.is_empty() {
+        case.go_on(pieces);
+    }
     case.each_filled(pieces, |lane| {
         wrote.need = wrote.need.max(lane.len());
         lanes.family_mut().take_piece(lane);
     })?;
-    wrote.need = wrote.need.max(case.open.len());
-    lanes.exchange_reserved(&mut case.open, reserve);
+    if !case.open.is_empty() {
+        wrote.need = wrote.need.max(case.open.len());
+        lanes.exchange_reserved(&mut case.open, reserve);
+    }
     Ok(())
 }
 
@@ -320,7 +326,7 @@ pub(crate) struct PublishReserves {
     channels: ChannelsReserve,
     /// The lanes the next step that says again what a late view missed goes on in: filled at the
     /// launch of its lot (`ready_pieces`), lent to the feed by its node 1 (`PublishFeed::rejoin`),
-    /// given back by its node 10 (`PublishFeed::take_pieces`).
+    /// given back by its node 10 (`PublishFeed::give_pieces`).
     pieces: Pieces,
     /// Whether a mark rose, or a slot held lanes of a peak, since it was last asked
     /// (`take_moved`).
@@ -394,8 +400,10 @@ impl PublishReserves {
     /// missed will go on in, by family, and their room in the slot. Such a step says no more than the
     /// steps the view did not read, `missed` records (`FrameRing::records_not_read`), and those of
     /// its own lot. A case takes a lane once its own is full: the lanes those records fill are
-    /// enough, whatever part writes them. Those `feed` still holds, for want of a step that
-    /// published, first. Off the steps, before the lot leaves.
+    /// enough, whatever part writes them, with one for each part past the lanes a step writes, since
+    /// more parts hold a record in what several steps said. Those `feed` still holds, for want of a
+    /// step that published, first. None at no room (a trim gave everything back): the step that
+    /// writes raises the marks. Off the steps, before the lot leaves.
     pub(crate) fn ready_pieces(
         &mut self,
         slot: &mut FrameSlot,
@@ -403,8 +411,10 @@ impl PublishReserves {
         feed: Option<&PublishFeed>,
         room: &mut PublicationRoom,
     ) {
+        let mut parts = 0;
         if let Some(feed) = feed {
             feed.take_pieces(self);
+            parts = feed.last_parts.load(Ordering::Relaxed) as usize;
         }
         for (missed, family, reserve, pieces) in [
             (
@@ -415,11 +425,16 @@ impl PublishReserves {
             ),
             (sets, Family::Sets, &mut self.sets, &mut self.pieces.sets),
         ] {
+            if reserve.room() == 0 {
+                continue;
+            }
             let lanes = family.of(slot).family_mut();
             let held = missed.saturating_add(lanes.records());
+            let width = reserve.marks().width;
             let wanted = held
-                .div_ceil(reserve.room().max(1))
-                .saturating_add(steps.saturating_mul(reserve.width()));
+                .div_ceil(reserve.room())
+                .saturating_add(steps.saturating_mul(width))
+                .saturating_add(parts.saturating_sub(width));
             pieces.fill(wanted, reserve);
         }
         let pieces = [self.pieces.transforms.len(), self.pieces.sets.len()];
@@ -611,6 +626,22 @@ struct FamilyWrote {
     need: usize,
 }
 
+impl FamilyWrote {
+    /// What the marks of `reserve` are raised by: nothing past them for a round `pieces` covered,
+    /// whose lanes hold what several steps said, more of them and longer than those of one step.
+    #[inline]
+    fn to_mark(self, pieces: &PieceList, reserve: &LaneReserve<TransformRecord>) -> Self {
+        if !pieces.covers_round() {
+            return self;
+        }
+        let marks = reserve.marks();
+        Self {
+            lanes: self.lanes.min(marks.width),
+            need: self.need.min(marks.need),
+        }
+    }
+}
+
 /// What a step wrote, by family.
 #[derive(Clone, Copy, Default)]
 struct StepWrote {
@@ -779,11 +810,23 @@ impl PublishFeed {
         PublishCursor::of_raw(self.rejoin.load(Ordering::Relaxed)) != PublishCursor::NEVER
     }
 
-    /// Gives the lanes the cases did not take back to `reserves`: node 10 once the round is handed
-    /// over, the launch of the next lot of a late view, and the trim. One test without any.
-    /// Moves only, nothing allocated nor freed.
-    #[inline]
+    /// Gives the lanes a step did not take back to `reserves` (`give_pieces`), between two lots: the
+    /// launch of the next lot of a late view, and the trim. The round of a step that failed keeps
+    /// its records in them: thrown first, so that the jumps it published are carried.
     pub(crate) fn take_pieces(&self, reserves: &mut PublishReserves) {
+        if self.pieces().is_ok_and(|pieces| pieces.is_empty()) {
+            return;
+        }
+        let left = self.output.cases();
+        if left == 0 || self.throw_round(left).is_ok() {
+            self.give_pieces(reserves);
+        }
+    }
+
+    /// Gives the lanes the cases did not take back to `reserves`: node 10 once the round is handed
+    /// over, and `take_pieces`. One test without any. Moves only, nothing allocated nor freed.
+    #[inline]
+    fn give_pieces(&self, reserves: &mut PublishReserves) {
         let Ok(mut pieces) = self.pieces.try_borrow_mut() else {
             return;
         };
@@ -1004,8 +1047,12 @@ impl PublishFeed {
                     case.hand_to(slot.publication_mut(), (reserves, &pieces), &mut wrote)
                 })??;
             }
+            wrote.transforms = wrote
+                .transforms
+                .to_mark(&pieces.transforms, &reserves.transforms);
+            wrote.sets = wrote.sets.to_mark(&pieces.sets, &reserves.sets);
         }
-        self.take_pieces(reserves);
+        self.give_pieces(reserves);
         reserves
             .transforms
             .note_step(wrote.transforms.lanes, wrote.transforms.need, self.account);

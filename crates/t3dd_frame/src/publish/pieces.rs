@@ -17,6 +17,10 @@ use super::record::TransformRecord;
 /// Fixed (format): no lane of a list.
 const NONE: u32 = u32::MAX;
 
+/// Fixed (format): the rank to take of a list that ran short, or that is closed: past every rank,
+/// and far enough from the end of the count that the parts which add to it never wrap it.
+const SHORT: u32 = 1 << 31;
+
 /// One lane of a list, and the rank of the one its case filled after it.
 struct Piece {
     lane: FrameBuffer<TransformRecord>,
@@ -27,7 +31,8 @@ struct Piece {
 #[derive(Default)]
 pub(crate) struct PieceList {
     pieces: Vec<AtomicRefCell<Piece>>,
-    /// The rank of the next lane to take; past the list, none is left.
+    /// The rank of the next lane to take; past the list, none is left, and at `SHORT` or past it a
+    /// case asked for one more.
     next: AtomicU32,
 }
 
@@ -60,8 +65,15 @@ impl PieceList {
     /// cases grow.
     #[inline]
     pub(crate) fn start(&self, open: bool) {
-        let next = if open { 0 } else { NONE };
+        let next = if open { 0 } else { SHORT };
         self.next.store(next, Ordering::Relaxed);
+    }
+
+    /// Whether the round found in the list every lane it needed: what it wrote is that of several
+    /// steps, and says nothing of what one step needs. False without a lane, as in an ordinary round.
+    #[inline]
+    pub(crate) fn covers_round(&self) -> bool {
+        !self.is_empty() && self.next.load(Ordering::Relaxed) < SHORT
     }
 
     /// The lane of rank `at`, borrowed alone.
@@ -70,14 +82,17 @@ impl PieceList {
         Some(piece.try_borrow_mut().map_err(|_| OutputError::Busy))
     }
 
-    /// A lane no other part has: its rank and its borrow.
+    /// A lane no other part has: its rank and its borrow. The list is noted short without any.
     fn take(&self) -> Option<(u32, AtomicRefMut<'_, Piece>)> {
         // Read first: past the list, the count never goes on.
-        if self.next.load(Ordering::Relaxed) as usize >= self.pieces.len() {
-            return None;
+        if (self.next.load(Ordering::Relaxed) as usize) < self.pieces.len() {
+            let at = self.next.fetch_add(1, Ordering::Relaxed);
+            if let Some(Ok(piece)) = self.piece(at) {
+                return Some((at, piece));
+            }
         }
-        let at = self.next.fetch_add(1, Ordering::Relaxed);
-        Some((at, self.piece(at)?.ok()?))
+        self.next.fetch_max(SHORT, Ordering::Relaxed);
+        None
     }
 
     /// Gives the lanes back to the spares of `reserve` while it has a place for them; the others
@@ -175,10 +190,12 @@ impl CaseLanes {
         }
     }
 
-    /// The path of `push` for a full lane.
+    /// Goes on in a lane of `pieces`, the one written kept among those filled: the path of `push`
+    /// for a full lane, and that of a case the slot keeps no lane for. The case stays as it is
+    /// without any left.
     #[cold]
     #[inline(never)]
-    fn go_on(&mut self, pieces: &PieceList) {
+    pub(crate) fn go_on(&mut self, pieces: &PieceList) {
         let Some((at, mut piece)) = pieces.take() else {
             return;
         };
@@ -251,6 +268,7 @@ mod tests {
             }
         });
         assert_eq!(counted, 0, "no case grew");
+        assert!(list.covers_round(), "no lane was missing");
         for (case, records) in cases.iter_mut().enumerate() {
             let mut written = Vec::new();
             let read = records.each_filled(&list, |lane| {
@@ -273,5 +291,6 @@ mod tests {
             case.push(record(rank), &list);
         }
         assert_eq!(case.open.len(), ROOM + 1, "one lane, larger");
+        assert!(!list.covers_round());
     }
 }

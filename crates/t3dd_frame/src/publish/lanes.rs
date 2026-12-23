@@ -664,14 +664,14 @@ impl<T> LaneFamily<T> {
         segment_of(&self.lanes, self.used, range)
     }
 
-    /// The most records its steps wrote: those its lanes in use hold, and a room for each lane a
-    /// consumer took since, which left an empty one or none.
+    /// The most records its steps wrote: those its lanes in use hold, and the most one of them held
+    /// for each lane a consumer took since, which left an empty one or none.
     pub(crate) fn records(&self) -> usize {
-        let room = self.shape.map_or(0, |shape| shape.room);
+        let most = self.lot_need;
         let held = self.in_use();
-        let of_lane = |lane: &FrameBuffer<T>| if lane.is_empty() { room } else { lane.len() };
+        let of_lane = |lane: &FrameBuffer<T>| if lane.is_empty() { most } else { lane.len() };
         let gone = self.used.saturating_sub(held.len());
-        held.iter().map(of_lane).sum::<usize>() + gone.saturating_mul(room)
+        held.iter().map(of_lane).sum::<usize>() + gone.saturating_mul(most)
     }
 
     /// The bytes the room of its lanes holds.
@@ -903,10 +903,13 @@ impl<T> LaneReserve<T> {
         }
     }
 
-    /// The most lanes one of its steps wrote.
+    /// What its steps need as it knows them: the most lanes one wrote, the most values one held.
     #[inline]
-    pub(crate) fn width(&self) -> usize {
-        self.width
+    pub(crate) fn marks(&self) -> KeptLanes {
+        KeptLanes {
+            width: self.width,
+            need: self.need,
+        }
     }
 
     /// A spare of the part of a slot (`LaneFamily::adopt`); none when every part is taken.
