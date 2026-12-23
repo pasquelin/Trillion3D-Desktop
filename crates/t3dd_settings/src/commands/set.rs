@@ -722,18 +722,7 @@ mod handlers {
         args: &FactSimulateArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        session::plan_of_write(
-            ctx,
-            (
-                MarkedTargets::Facts(&args.facts),
-                MarkedChange::Facts(&args.facts),
-            ),
-            |service| session::simulate_plan(service.registry(), &args.facts),
-            || {
-                let facts: Vec<&str> = args.facts.iter().map(|fact| fact.name.as_str()).collect();
-                format!("facts simulated: {}", facts.join(", "))
-            },
-        )
+        session::simulate_facts_plan(ctx, &args.facts)
     }
 
     /// Give simulated facts back to the machine: those named, or all.
@@ -757,18 +746,7 @@ mod handlers {
     /// The facts given back and the settings that read them.
     #[plan]
     fn fact_clear_plan(args: &FactClearArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        session::plan_of_write(
-            ctx,
-            (
-                MarkedTargets::FactNames(&args.names),
-                MarkedChange::FactsBack(&args.names),
-            ),
-            |service| Ok(session::clear_facts_plan(service, &args.names)),
-            || match args.names.as_slice() {
-                [] => String::from("every simulated fact given back to the machine"),
-                names => format!("facts given back to the machine: {}", names.join(", ")),
-            },
-        )
+        session::clear_facts_plan(ctx, &args.names)
     }
 
     // ----- S2, in the pass, the file of the player -----------------------------------------
