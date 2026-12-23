@@ -2,9 +2,9 @@
 //! [`ButtonState`]; and the one writing of their ground, their space at each end and their style,
 //! which the chip and the tag read only ([`super::Tag`]) share.
 
-use super::{ButtonState, Look, Rect, paint};
+use super::{ButtonState, Cursor, Event, Intent, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::numbers::TWICE;
+use crate::numbers::{HALVES, TWICE};
 use crate::text::{Cut, Text};
 
 /// The width of short words on a ground: `words` and the space at each end.
@@ -65,5 +65,83 @@ impl Chip {
         let ground = on.then(|| look.faded(look.elevated, state.disabled()));
         let ink = look.faded(ink, state.disabled());
         draw_short(canvas, (text, look), rect, (label, ink, ground));
+    }
+}
+
+/// The states of a row of chips of which one is on, kept by the caller. A chip not shown has no
+/// width: it takes nothing and is not drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChipRow {
+    states: Vec<ButtonState>,
+}
+
+impl ChipRow {
+    /// A row of `count` chips, at rest: the one allocation of the row.
+    pub fn new(count: usize) -> Self {
+        Self {
+            states: vec![ButtonState::AT_REST; count],
+        }
+    }
+
+    /// Writes in `places` where the chips of `labels` lie, ending at the end of `line` and centred
+    /// on it, half a gap between two; one of no label is not shown, and lies where the next one
+    /// starts.
+    pub fn place(
+        (text, look): (&Text, &Look),
+        line: Rect,
+        labels: &[Option<&str>],
+        places: &mut [Rect],
+    ) {
+        let height = look.control_inline;
+        let y = line.centred_y(height);
+        let mut right = line.right();
+        for (place, label) in places.iter_mut().zip(labels).rev() {
+            let width = label.map_or(0, |label| Chip::width(text, look, label));
+            *place = Rect::new(right - width, y, width, height);
+            if label.is_some() {
+                right -= width + look.gap / HALVES;
+            }
+        }
+    }
+
+    /// Takes `event` for the chips at `places`: the one pressed.
+    pub fn event(&mut self, event: Event<'_>, places: &[Rect]) -> Option<usize> {
+        let mut pressed = None;
+        for (index, (state, place)) in self.states.iter_mut().zip(places).enumerate() {
+            if place.w > 0 && state.event(event, *place) == Intent::Pressed {
+                pressed = Some(index);
+            }
+        }
+        pressed
+    }
+
+    /// What the pointer looks like at `point`, if a chip of `places` is there.
+    pub fn cursor(&self, places: &[Rect], point: (f32, f32)) -> Option<Cursor> {
+        let mut chips = self.states.iter().zip(places);
+        chips
+            .find(|(_, place)| place.w > 0 && place.contains(point))
+            .map(|(state, _)| state.cursor())
+    }
+
+    /// Draws the chips of `labels` at `places`, the one of place `on` raised.
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        places: &[Rect],
+        (labels, on): (&[&str], Option<usize>),
+    ) {
+        let chips = self.states.iter().zip(places).zip(labels);
+        for (index, ((state, place), label)) in chips.enumerate() {
+            if place.w > 0 {
+                Chip::draw(
+                    canvas,
+                    (text, look),
+                    *place,
+                    (label, on == Some(index)),
+                    state,
+                );
+            }
+        }
     }
 }

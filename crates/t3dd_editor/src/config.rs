@@ -46,7 +46,7 @@ use t3dd_controls::icons::Icon;
 use t3dd_controls::text::{Style, Text};
 use t3dd_controls::widgets::WindowHead;
 use t3dd_controls::widgets::{
-    self, ActionLine, ActionWords, Button, ButtonKind, ButtonState, CaptureIntent, Chip,
+    self, ActionLine, ActionWords, Button, ButtonKind, ButtonState, CaptureIntent, ChipRow,
     ColorField, ColorIntent, Cursor, DialogWords, EmptyState, Event, FieldKind, Intent, Key,
     KeyCapture, Look, Menu, MenuEntry, MenuItem, Mods, NavIntent, NavList, NavPage, NumberField,
     NumberSpec, ResetButton, ScrollBar, SectionHead, SectionSpec, Select, SettingLine, Slider,
@@ -786,7 +786,7 @@ pub(crate) struct Config {
     target: WindowTarget,
     all_projects: bool,
     hosted: bool,
-    target_buttons: [ButtonState; TARGET_COUNT],
+    target_chips: ChipRow,
     target_words: [(&'static str, &'static str); TARGET_COUNT],
     /// The words of the tooltip of what the pointer is over, when they are composed (where a value
     /// goes, what a button takes back): written in place.
@@ -1017,7 +1017,7 @@ impl Config {
             target: WindowTarget::Auto,
             all_projects: false,
             hosted: session.settings.absent().is_none(),
-            target_buttons: [ButtonState::default(); TARGET_COUNT],
+            target_chips: ChipRow::new(TARGET_COUNT),
             target_words: TARGETS.map(|target| target_label(target, language)),
             tip_words: (String::new(), String::new()),
             dry_runs: Vec::new(),
@@ -1854,21 +1854,13 @@ impl Config {
     /// The targets of where the values are kept, at the end of the line of the title of the page,
     /// `line`, centred on it; a target not shown has no width, where the next one starts.
     fn target_rects(&self, text: &Text, look: &Look, line: Rect) -> [Rect; TARGET_COUNT] {
-        let height = look.control_inline;
-        let y = line.centred_y(height);
-        let mut right = line.right();
-        let mut rects = [Rect::default(); TARGET_COUNT];
-        for (index, (words, _)) in self.target_words.iter().enumerate().rev() {
-            if !self.target_shown(index) {
-                rects[index] = Rect::new(right, y, 0, height);
-                continue;
-            }
-            let width = Chip::width(text, look, words);
-            right -= width;
-            rects[index] = Rect::new(right, y, width, height);
-            right -= look.gap / crate::numbers::HALVES;
-        }
-        rects
+        let labels: [_; TARGET_COUNT] = std::array::from_fn(|index| {
+            self.target_shown(index)
+                .then_some(self.target_words[index].0)
+        });
+        let mut places = [Rect::default(); TARGET_COUNT];
+        ChipRow::place((text, look), line, &labels, &mut places);
+        places
     }
 
     /// Shows the page `page`, as its line of the list chosen would.
@@ -2384,14 +2376,9 @@ impl Config {
                 .cursor_at(look, layout.list, self.nav_pages.len(), point);
         }
         if let Some(rects) = layout.targets
-            && let Some(index) = rects
-                .iter()
-                .position(|rect| rect.w > 0 && rect.contains(point))
+            && let Some(cursor) = self.target_chips.cursor(&rects, point)
         {
-            return self
-                .target_buttons
-                .get(index)
-                .map_or(Cursor::Default, ButtonState::cursor);
+            return cursor;
         }
         if let Some(index) = layout.buttons.iter().position(|rect| rect.contains(point)) {
             // Apply plays only while a value waits.
@@ -3024,20 +3011,16 @@ impl Config {
         }
         // The targets of where the values are kept, in the room the line of the title keeps for
         // them: the one chosen is written in the session of the host, by its command.
-        if let Some(rects) = layout.targets {
-            for (index, rect) in rects.into_iter().enumerate() {
-                if rect.w > 0
-                    && self.target_buttons[index].event(event, rect) == Intent::Pressed
-                    && let Some(target) = TARGETS.get(index).copied()
-                    && target != self.target
-                {
-                    self.target = target;
-                    // The values waiting go elsewhere now: foreseen again, once the target is
-                    // played, with the next event.
-                    self.foresee_again();
-                    return ConfigIntent::Settings(SettingsAsk::Target(target));
-                }
-            }
+        if let Some(rects) = layout.targets
+            && let Some(index) = self.target_chips.event(event, &rects)
+            && let Some(target) = TARGETS.get(index).copied()
+            && target != self.target
+        {
+            self.target = target;
+            // The values waiting go elsewhere now: foreseen again, once the target is played, with
+            // the next event.
+            self.foresee_again();
+            return ConfigIntent::Settings(SettingsAsk::Target(target));
         }
         if let Event::Down(point, _) = event {
             // A field of a line takes the keys only by a press in the view: what of a line cut by
@@ -3844,20 +3827,10 @@ impl Config {
             Label::SetTitle.text(self.language),
         );
         if let Some(rects) = layout.targets {
-            for (index, rect) in rects.into_iter().enumerate() {
-                if rect.w > 0 {
-                    Chip::draw(
-                        canvas,
-                        (text, look),
-                        rect,
-                        (
-                            self.target_words[index].0,
-                            TARGETS.get(index) == Some(&self.target),
-                        ),
-                        &self.target_buttons[index],
-                    );
-                }
-            }
+            let labels: [_; TARGET_COUNT] = std::array::from_fn(|index| self.target_words[index].0);
+            let on = TARGETS.iter().position(|target| *target == self.target);
+            self.target_chips
+                .draw(canvas, (text, look), &rects, (&labels, on));
         }
         let placeholder = self.words[3];
         self.search
