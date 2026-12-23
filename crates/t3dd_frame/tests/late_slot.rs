@@ -42,7 +42,11 @@ use t3dd_base::test_support::name_key;
 use t3dd_base::{NameKey, Nanos, TrackId};
 use t3dd_ecs::query::RowsChanged;
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, TypeRegistry, World, system};
+use t3dd_ecs::{
+    Component, ComponentSet, DeferredWriter, EcsError, Query, ReflectedValues, ResourceRead,
+    TypeRegistry, World, component_set, system,
+};
+use t3dd_frame::clock::SimClock;
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
 };
@@ -52,6 +56,7 @@ use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::PUBLISH_SETS;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
 use t3dd_math::WorldPosition;
+use t3dd_reflect::Reflect;
 use t3dd_tasks::ExclusiveOutcome;
 
 t3dd_alloc::install_counting_allocator!();
@@ -79,6 +84,10 @@ fn main() -> ExitCode {
         (
             "two_views_late_at_once_allocate_nothing",
             two_views_late_at_once_allocate_nothing,
+        ),
+        (
+            "what_a_delay_adds_to_a_step_allocates_nothing",
+            what_a_delay_adds_to_a_step_allocates_nothing,
         ),
         (
             "slots_away_while_the_marks_rose_allocate_nothing",
@@ -111,6 +120,91 @@ fn drift(mut rows: Query<'_, &mut Placement>) -> Result<(), EcsError> {
             let [x, y, z] = placement.position.to_array();
             Placement {
                 position: WorldPosition::from_array([x + 1.0, y, z]),
+                ..*placement
+            }
+        });
+    })
+}
+
+/// The step an entity of a scene of births and ends goes at.
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "late_slot_test.span")]
+struct Span {
+    ends_at: u64,
+}
+
+/// The place of an entity among those that move in turn.
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "late_slot_test.turn")]
+struct Turn {
+    rank: u64,
+}
+
+static TYPES: ComponentSet = component_set!(late_slot_test: Span, Turn);
+
+/// Fixed (test): the entities born at each step, and those that end at it.
+const BORN: u64 = 4;
+
+/// Fixed (test): the steps an entity lives. A step publishes `BORN * LIFE` rows and `BORN` ends, 28
+/// records in a room of 32: the ends of two steps more pass it.
+const LIFE: u64 = 6;
+
+/// Fixed (test): the entities that move at each step, and those a step of the start adds.
+const IN_TURN: u64 = 8;
+
+/// Fixed (test): the steps between two moves of an entity that moves in turn, and those that add
+/// entities. A step publishes 16 records at most, those added and those that move: the entities
+/// three steps moved pass that room.
+const TURNS: u64 = 8;
+
+/// `BORN` entities born at every step, as many ended.
+#[system(
+    module = "late_slot_test",
+    always,
+    touches(Placement, GlobalPlacement, Span),
+    destroys_with(Placement, GlobalPlacement, Span)
+)]
+fn churn(
+    clock: ResourceRead<'_, SimClock>,
+    mut rows: Query<'_, &Span>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    let now = clock.tick.0;
+    for _ in 0..BORN {
+        let _born = deferred.create(&mut ReflectedValues(&[
+            (Placement::DECL, &Placement::default()),
+            (GlobalPlacement::DECL, &GlobalPlacement::default()),
+            (
+                Span::DECL,
+                &Span {
+                    ends_at: now + LIFE,
+                },
+            ),
+        ]));
+    }
+    rows.for_each_chunk(|view| {
+        for ((_, entity), span) in view.rows().zip(view.split()) {
+            if span.ends_at <= now {
+                deferred.destroy(entity);
+            }
+        }
+    })
+}
+
+/// Moves the entities whose turn it is.
+#[system(module = "late_slot_test", always)]
+fn take_turns(
+    clock: ResourceRead<'_, SimClock>,
+    mut rows: Query<'_, (&Turn, &mut Placement)>,
+) -> Result<(), EcsError> {
+    let turn = clock.tick.0 % TURNS;
+    rows.for_each_chunk(|view| {
+        let (turns, mut placements) = view.split();
+        placements.write_tracked_with(turns, |placement, of| {
+            let [x, y, z] = placement.position.to_array();
+            let step = if of.rank % TURNS == turn { 1.0 } else { 0.0 };
+            Placement {
+                position: WorldPosition::from_array([x + step, y, z]),
                 ..*placement
             }
         });
@@ -208,10 +302,31 @@ fn add_movers(world: &mut World, count: u32) {
 
 /// The world of the test, its movers made.
 fn scene() -> World {
+    let mut world = empty_scene();
+    add_movers(&mut world, MOVERS);
+    world
+}
+
+/// Adds to `world` the entities that move in turn of rank `group` among the groups added, one of
+/// each turn.
+fn add_in_turn(world: &mut World, group: u64) {
+    for rank in 0..IN_TURN {
+        let made = world.create_now(&mut ReflectedValues(&[
+            (Placement::DECL, &Placement::default()),
+            (GlobalPlacement::DECL, &GlobalPlacement::default()),
+            (Turn::DECL, &Turn { rank: group + rank }),
+        ]));
+        assert!(made.is_ok(), "an entity of the scene");
+    }
+}
+
+/// The world of the tests, without an entity.
+fn empty_scene() -> World {
     let mut types = TypeRegistry::new();
     types.declare(&SPATIAL_TYPES);
     types.declare_resources(&SPATIAL_RESOURCES);
     types.declare(&DISPLAY_SET_TYPES);
+    types.declare(&TYPES);
     types.declare_resources(&STEP_RESOURCES);
     let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
     let sets: Vec<_> = PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
@@ -222,7 +337,6 @@ fn scene() -> World {
             .install_settings(copies, registry.decl_index())
             .is_ok()
     );
-    add_movers(&mut world, MOVERS);
     world
 }
 
@@ -263,6 +377,16 @@ impl Trial {
     /// The trial, its conductor under `settings`, its track played by `systems`, its stage shown
     /// every step when `every_step`.
     fn under(settings: &FrameSettings, systems: &[StepSystem], every_step: bool) -> Self {
+        Self::of_world(settings, systems, every_step, scene())
+    }
+
+    /// `under`, its track playing `world`.
+    fn of_world(
+        settings: &FrameSettings,
+        systems: &[StepSystem],
+        every_step: bool,
+        world: World,
+    ) -> Self {
         let mut rig = Rig::new(2, settings);
         let service = trial::idle(&rig);
         let board = rig.conductor.output_board();
@@ -273,7 +397,7 @@ impl Trial {
             systems,
             false,
             service,
-            scene(),
+            world,
         );
         let start = rig.conductor.time();
         let (stalled, images) = add_view(&mut rig, "late_slot_view", start, false, every_step);
@@ -548,6 +672,45 @@ fn two_views_late_at_once_allocate_nothing() {
         }
         assert_eq!(allocated, 0, "bytes a second delay of two views allocated");
     });
+}
+
+/// A step played for a late view says again what the steps the view missed said: each entity ended
+/// since, and each that moved, not the same ones from one step to the next. It publishes more than
+/// any step of a calm play, and allocates nothing, on any thread, nor at the images after: from the
+/// first delay, however many steps it lasts.
+fn what_a_delay_adds_to_a_step_allocates_nothing() {
+    for ends in [true, false] {
+        within_alone(move || {
+            let system = StepSystem::core(if ends { &CHURN } else { &TAKE_TURNS });
+            let settings = Trial::of_slots(SLOTS);
+            let mut trial = Trial::of_world(&settings, &[system], false, empty_scene());
+            if !ends {
+                // Added a few at a step: no step publishes them all.
+                for group in 0..TURNS {
+                    add_in_turn(&mut trial.rig.home_lot(trial.track).world, group);
+                    trial.play(1);
+                }
+            }
+            trial.play(64);
+            let drawn = trial.images.load(Ordering::Acquire);
+            let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+            for late in [3, 4, 6, 9, 12] {
+                trial.stall(true);
+                trial.play(late);
+                trial.stall(false);
+                trial.play(8);
+            }
+            let allocated = window.allocated_bytes();
+            assert!(
+                trial.images.load(Ordering::Acquire) > drawn,
+                "the stage drew again"
+            );
+            assert_eq!(
+                allocated, 0,
+                "bytes the steps of a late view allocated, entities that end: {ends}"
+            );
+        });
+    }
 }
 
 /// Slots that waited for a late stage while the marks rose come back with their older lanes: the
