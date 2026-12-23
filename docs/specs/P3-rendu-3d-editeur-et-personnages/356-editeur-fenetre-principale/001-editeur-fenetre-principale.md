@@ -38,7 +38,7 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - À la fermeture, l'éditeur attend la fin du moteur au plus le délai d'arrêt de l'hôte (`engine.stop.user_files_budget_ms` et `editor.engine_host.stop_margin_ms`). Après ce délai, le programme finit et le dit : un disque muet ne le garde pas ouvert sans fenêtre.
 - Un hôte démarré sur un autre projet que celui de l'éditeur s'arrête avant le suivant. Son moteur ne tourne pas encore : l'éditeur ne lui demande rien et n'attend aucune réponse.
 - L'éditeur entend chaque événement de sa boucle avant le module `window`. Il ne donne au module que l'état de la fenêtre prêtée : taille, échelle, place, focus, visibilité.
-- L'éditeur ne lit pas ses événements par la ligne du module (`EventLine`). Raison : cette ligne se ferme avec le moteur, et l'éditeur reste ouvert sans lui.
+- L'éditeur ne lit pas ses événements par la ligne du module (`EventLine`). Raison : cette ligne se ferme avec le moteur, et l'éditeur reste ouvert sans lui. Choix du mainteneur, 2026-12-23 : « Oui, par la boucle ».
 - Une fenêtre se fait ou se ferme à la fin d'un tour de la boucle, jamais pendant un événement.
 - Ses listes et ses menus sont des filles « menu ». Ses bulles sont des filles « bulle ». Le choix d'une couleur et un panneau sorti de sa zone sont des filles « palette ».
 - Les réglages et les autres fenêtres de l'éditeur restent des fenêtres ordinaires : la fenêtre principale peut passer devant.
