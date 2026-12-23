@@ -518,7 +518,7 @@ pub struct ServiceOnlyLoop {
     /// Whether the lots start the write of every file of the player that waits, whatever its
     /// delay: the stop.
     pub(crate) writes_saves: bool,
-    /// The end of the wait of the stop for the files of the player
+    /// The end of the waits of the stop, for the files of the player and for the jobs
     /// (`engine.stop.user_files_budget_ms`): a due of the loop, which sleeps until it.
     pub(crate) stop_due: Option<Nanos>,
     /// Whether a lot applied a call or changed a set since the last reading of the pressure.
@@ -971,8 +971,8 @@ impl ServiceOnlyLoop {
         self.run_lots(done, true);
     }
 
-    /// `run_until` for the stop, while the files of the player are written: a stop asked
-    /// meanwhile is not taken, the lots end on `done` alone.
+    /// `run_until` for the stop, while the files of the player are written and the jobs ended: a
+    /// stop asked meanwhile is not taken, the lots end on `done` alone.
     pub(crate) fn run_at_the_stop(&mut self, done: &dyn Fn(&Self) -> bool) {
         let _disarm = DisarmOnExit;
         self.run_lots(done, false);

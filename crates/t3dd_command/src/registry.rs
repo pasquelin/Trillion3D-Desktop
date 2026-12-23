@@ -307,6 +307,23 @@ impl<T> TrackSlots<T> {
             .flat_map(|slots| slots.iter().filter_map(OnceLock::get))
     }
 
+    /// The number of every slot written, in their order: a place never opened between two others
+    /// is passed over, never counted.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = usize> {
+        self.segments
+            .iter()
+            .enumerate()
+            .flat_map(|(segment, slots)| {
+                // The segments before hold one place less than this one.
+                let first = (1_usize << segment) - 1;
+                slots
+                    .get()
+                    .into_iter()
+                    .flat_map(|slots| slots.iter().enumerate())
+                    .filter_map(move |(offset, slot)| slot.get().map(|_| first + offset))
+            })
+    }
+
     pub(crate) fn get_or_init(&self, index: usize, init: impl FnOnce() -> T) -> Option<&T> {
         let (segment, offset) = t3dd_collections::doubling_segment(index, 1);
         let slots = self

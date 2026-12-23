@@ -95,16 +95,22 @@ impl ToolContext {
             std::mem::take(&mut stops.actions)
         };
         // Taken after the mark is raised: an `http.enable` that holds the server now reads the
-        // mark before it keeps a server it started. Let go once the lock is given back, which a
-        // call in flight (`http.status`) may wait for.
+        // mark before it keeps a server it started.
+        self.stop_http();
+        for action in actions {
+            action();
+        }
+    }
+
+    /// The server of HTTP stops with the tool, waiting for nothing here (`run` waits for its
+    /// answers); one that `http.disable` stopped before has what it cuts said by the process too.
+    pub(crate) fn stop_http(&self) {
+        // Let go once the lock is given back, which a call in flight (`http.status`) may wait for.
         let running = self.http.locked().take();
         if let Some(running) = running {
             running.stop_with_the_tool();
         } else {
             crate::http::tool_stops();
-        }
-        for action in actions {
-            action();
         }
     }
 

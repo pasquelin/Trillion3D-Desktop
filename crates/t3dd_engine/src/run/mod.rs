@@ -951,7 +951,8 @@ mod tests {
         let Some(running) = engine.running.as_ref() else {
             panic!("the engine runs");
         };
-        let saving = crate::service_only::test_host::saving();
+        let saving =
+            t3dd_topology::test_support::energy_state(true, t3dd_topology::ThermalLevel::Cool);
         running.scheduler.set_energy_state(&saving);
         change_the_user_file(&mut engine);
         assert_eq!(files_at_the_stop(engine), (1, 0));

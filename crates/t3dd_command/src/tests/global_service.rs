@@ -4473,6 +4473,33 @@ fn the_end_left_in_the_queue_of_a_track_says_what_it_was() -> Outcome {
     Ok(())
 }
 
+/// A host that stops closes the table of every track but the main one, whatever their numbers: the
+/// one that follows the main track, one past numbers never opened, both. Fault posed: the numbers
+/// counted from the tracks opened → the track past a number never opened stays open, and the stop
+/// waits its whole due for the end of a job of that track.
+#[test]
+fn the_stop_closes_every_other_track_whatever_its_number() -> Outcome {
+    /// Fixed (test): the track that follows the main one, and one past numbers never opened.
+    const NEXT: TrackId = TrackId::from_raw(1);
+    const FAR: TrackId = TrackId::from_raw(4);
+    for others in [&[NEXT][..], &[FAR], &[NEXT, FAR]] {
+        let (registry, _runner) = ends_registry()?;
+        let _main = Track::open(&registry, TrackId::MAIN)?;
+        // Held to the end of the case: only the stop closes them.
+        let mut held = Vec::new();
+        for other in others {
+            held.push(Track::open(&registry, *other)?);
+            assert!(registry.track(*other).is_some(), "{other:?} is open");
+        }
+        registry.close_every_other_track();
+        for other in others {
+            assert!(registry.track(*other).is_none(), "{other:?} in {others:?}");
+        }
+        assert!(registry.track(TrackId::MAIN).is_some(), "{others:?}");
+    }
+    Ok(())
+}
+
 /// The table of a track closed by itself, its boundary never played again (the stop of the host),
 /// wakes the end that waits for room in its queue. Fault posed: no wake → the job sleeps, and the
 /// stop waits for it until its due.
