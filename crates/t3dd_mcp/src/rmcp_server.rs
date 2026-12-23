@@ -41,6 +41,7 @@ use crate::plan_b::{
     Line, Read, Work, changed_lines, ended, of_resources, read_outcome, refusal, resources,
     take_line, too_long, tools_list,
 };
+use crate::result::ToolAnswer;
 use crate::server::{
     Changed, Completion, INSTRUCTIONS, INTERNAL_ERROR, McpServer, Outcome, PROTOCOL_VERSIONS,
     PreparedCall, RpcError, SERVER_NAME, answer_error, call_failed, cancel_job, capabilities,
@@ -470,7 +471,7 @@ async fn response_of(
     outcome: Outcome,
     context: &RequestContext<RoleServer>,
 ) -> Result<CallToolResponse, ErrorData> {
-    let answered = match outcome {
+    let mut answered = match outcome {
         Outcome::Answer(answered) => answered,
         Outcome::InputRequired(question) => {
             let question: InputRequiredResult = serde_json::from_value(question)
@@ -488,7 +489,7 @@ async fn response_of(
         // Progress is told when it can be; the answer follows anyway.
         let _untold = context.peer.notify_progress(progress).await;
     }
-    let content = answered.text.into_iter().map(ContentBlock::text).collect();
+    let content = blocks_of(&mut answered)?;
     let mut result = if answered.is_error {
         CallToolResult::error(content)
     } else {
@@ -496,6 +497,12 @@ async fn response_of(
     };
     result.structured_content = Some(answered.structured);
     Ok(result.into())
+}
+
+/// The content of `answered` in the blocks of `rmcp`.
+fn blocks_of(answered: &mut ToolAnswer) -> Result<Vec<ContentBlock>, ErrorData> {
+    serde_json::from_value(Value::Array(answered.take_content()))
+        .map_err(|error| error_of(RpcError::new(INTERNAL_ERROR, error.to_string())))
 }
 
 /// The error of `rmcp` of our error of JSON-RPC.
@@ -1560,5 +1567,22 @@ mod tests {
             assert!(woken.is_some(), "the watcher is never woken");
             Ok(())
         })
+    }
+
+    /// The image a command answers reaches a client of this server, after the text, as on the plan
+    /// B. Fault this test is made to see: the text alone given to `rmcp`.
+    #[test]
+    fn an_image_is_a_block_of_the_answer_of_rmcp() {
+        let image = serde_json::json!({"type": "image", "data": "QUJD", "mimeType": "image/png"});
+        let mut answered = ToolAnswer {
+            structured: Value::Null,
+            text: Some("seen".to_owned()),
+            image: Some(Box::new(image.clone())),
+            is_error: false,
+            progress: None,
+        };
+        let blocks = blocks_of(&mut answered).map(|blocks| serde_json::json!(blocks));
+        let text = serde_json::json!({"type": "text", "text": "seen"});
+        assert_eq!(blocks.ok(), Some(serde_json::json!([text, image])));
     }
 }

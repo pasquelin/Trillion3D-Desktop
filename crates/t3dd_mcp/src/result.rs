@@ -78,11 +78,11 @@ pub(crate) struct ToolAnswer {
 }
 
 impl ToolAnswer {
-    /// The result of `tools/call`, as JSON: the envelope and the text block moved in, never
-    /// copied.
-    pub(crate) fn into_result(self) -> Value {
-        let content = self
-            .text
+    /// The blocks of the content of `tools/call`, moved out: the text, then the image. The one
+    /// writing of them, for both servers.
+    pub(crate) fn take_content(&mut self) -> Vec<Value> {
+        self.text
+            .take()
             .into_iter()
             .map(|text| {
                 let mut block = Map::new();
@@ -90,8 +90,13 @@ impl ToolAnswer {
                 block.insert("text".to_owned(), Value::String(text));
                 Value::Object(block)
             })
-            .chain(self.image.map(|image| *image))
-            .collect();
+            .chain(self.image.take().map(|image| *image))
+            .collect()
+    }
+
+    /// The result of `tools/call`, as JSON: the envelope and the blocks moved in, never copied.
+    pub(crate) fn into_result(mut self) -> Value {
+        let content = self.take_content();
         let mut result = Map::new();
         result.insert("content".to_owned(), Value::Array(content));
         result.insert("structuredContent".to_owned(), self.structured);
