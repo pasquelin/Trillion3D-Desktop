@@ -59,7 +59,12 @@ pub fn session_path(given: &str, working: &Path) -> Option<StoragePath> {
     if let Some(logical) = StoragePath::parse(given) {
         return Some(logical);
     }
-    let path = one_disk(&absolute_in(working, Path::new(given)));
+    let path = absolute_in(working, Path::new(given));
+    // `C:a.toml` of Windows starts from the current folder of its disk, which is not known here.
+    if !path.has_root() {
+        return None;
+    }
+    let path = one_disk(&path);
     let relative = path
         .strip_prefix(one_disk(&absolute_in(working, Path::new(""))))
         .ok()?;
@@ -376,6 +381,9 @@ mod tests {
             r"\\.\C:\a\b\c.toml",
             r"\\?\C:\a\..\b\c.toml",
             r"\\?\C:\a\b/../../b/c.toml",
+            // From the current folder of the disk, never told as a path from its root.
+            r"C:a\b\c.toml",
+            r"C:..\a\b\c.toml",
         ] {
             for working in disk.into_iter().chain(share) {
                 assert_eq!(session(outside, working), None, "{outside} from {working}");
