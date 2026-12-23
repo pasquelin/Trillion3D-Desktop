@@ -87,6 +87,24 @@ fn changes(areas: &[Area]) -> ChangedAreas {
     changed
 }
 
+/// The module `gpu` on the reference backend of an API that keeps no layouts of images, whatever the
+/// platform of the tests. Under one that keeps them, the graph lays out the texture of the covers as
+/// it makes it, by a submission outside the images, refused (`gpu.background_in_frame`) to the thread of
+/// the conductor, on which this bench serves its modules.
+static GPU_WITHOUT_LAYOUTS: GpuModule = GpuModule::new(
+    &[],
+    Some(t3dd_gpu::Realization {
+        backend: BackendChoice::Reference,
+        make: |_| t3dd_gpu::reference::reference_of(t3dd_gpu::ApiFamily::Metal),
+    }),
+);
+static PRESENT_GPU_WITHOUT_LAYOUTS: PresentModule = PresentModule::new(
+    t3dd_gpu::MODULE_NAME,
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &GPU_WITHOUT_LAYOUTS,
+);
+
 /// What the pass that draws a view does, by copies: the view, then the rectangles of the interface over
 /// it, taken as they are. The device of the tests runs no program: what a blending gives is held by the
 /// tests on the card of the final pass.
@@ -166,6 +184,14 @@ impl PassRecord for LaidOver {
 }
 
 impl Bench {
+    /// The bench of a window painted over a view.
+    fn over_a_view() -> Self {
+        Self::of(&Setup {
+            gpu: &PRESENT_GPU_WITHOUT_LAYOUTS,
+            ..Setup::new(true)
+        })
+    }
+
     /// Deposits the passes of a painted window on the output of `window`, `view` under them when
     /// given: a texture its owner keeps, what the interface shows over it laid there.
     fn deposit_painted(&mut self, window: WindowId, view: Option<&TextureCell>) {
@@ -307,7 +333,7 @@ fn only_the_rectangles_changed_reach_the_output() {
 /// the same pixels; the pass of the view not run again for a new content.
 #[test]
 fn the_view_shows_under_the_interface() {
-    let mut bench = Bench::new(true);
+    let mut bench = Bench::over_a_view();
     // The device first: a window presents.
     let first = bench.window();
     assert!(bench.presented(first, 1), "an image presented");
@@ -358,7 +384,7 @@ fn the_view_shows_under_the_interface() {
 /// whole at each change; the texture of the new form taken for the one before, the bar gone.
 #[test]
 fn a_form_made_again_takes_the_covers_from_the_packet() {
-    let mut bench = Bench::new(true);
+    let mut bench = Bench::over_a_view();
     let first = bench.window();
     assert!(bench.presented(first, 1), "an image presented");
     let (_, cell) = bench.view_texture(VIEW_BYTE);
@@ -445,7 +471,7 @@ impl PassRecord for PanelOver {
 #[test]
 fn what_lies_over_the_view_leaves_no_trace() {
     const PANEL_BYTE: u8 = 33;
-    let mut bench = Bench::new(true);
+    let mut bench = Bench::over_a_view();
     let first = bench.window();
     assert!(bench.presented(first, 1), "an image presented");
     let (_, cell) = bench.view_texture(VIEW_BYTE);
