@@ -21,7 +21,7 @@ pub struct SceneObject {
     pub mesh: RenderedMesh,
 }
 
-/// Fixed (structure): the shapes on the ground, the sum of those of [`RINGS`].
+/// Fixed (structure): the shapes on the ground, the sum of those of `RINGS`.
 pub const SHAPES: u32 = 21;
 /// Fixed (structure): half a side of the ground, in metres: past the outer ring of shapes.
 const GROUND_HALF_M: f32 = 12.0;
