@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use t3dd_base::{ColorSpace, HasErrorCode};
+use t3dd_present::{OutputShared, declare_painted};
 use t3dd_render_graph::{ContributionId, OutputExtent, PassSet, PassSetBuilder};
 use t3dd_screen_pass::{ScreenPassPlan, ScreenSource, SourceExtent};
 
@@ -70,6 +71,8 @@ pub(crate) struct Contribution<'c> {
     pub(crate) worlds: &'c [ShownWorld],
     pub(crate) hooks: &'c SectionHooks,
     pub(crate) pipelines: &'c Pipelines,
+    /// The window, when its interface is painted by the processor: the view goes under it.
+    pub(crate) painted: Option<&'c Arc<OutputShared>>,
 }
 
 /// One hook for one view.
@@ -197,13 +200,23 @@ impl Contribution<'_> {
             )
             .map_err(refused)?;
         }
+        let mut under = None;
         if let (Some(plan), Some((texture, extent))) = (screen, source) {
-            let source = ScreenSource {
-                texture,
-                color_space: WORKING_COLOR_SPACE,
-                extent: SourceExtent::Published(extent),
-            };
-            plan.declare(&mut set, source).map_err(refused)?;
+            if self.painted.is_some() {
+                let drawn = plan.declare_under_interface(&mut set, texture, WORKING_COLOR_SPACE);
+                under = Some(drawn.map_err(refused)?);
+            } else {
+                let source = ScreenSource {
+                    texture,
+                    color_space: WORKING_COLOR_SPACE,
+                    extent: SourceExtent::Published(extent),
+                };
+                plan.declare(&mut set, source).map_err(refused)?;
+            }
+        }
+        if let Some(window) = self.painted {
+            // Last, and without a view as well: nothing else fills the window.
+            declare_painted(&mut set, window, under);
         }
         set.finish().map_err(refused)
     }

@@ -9,6 +9,7 @@ use t3dd_frame::publish::TransformRecord;
 use t3dd_gpu::reference::ReferenceDevice;
 use t3dd_gpu::{EXTENT_AXES, GpuDevice, QueueRole};
 use t3dd_math::{Quat, WorldPosition};
+use t3dd_present::PaintedLayer;
 use t3dd_render_graph::{
     DeclaredResource, ImageLoss, PassContext, PassDecision, PassRecord, PassSetBuilder, RecordFault,
 };
@@ -1033,5 +1034,35 @@ fn a_camera_in_the_hand_allocates_nothing() {
             rig.settle();
         }
         assert_eq!(rig.board.with(|table| table.version()), version);
+    });
+}
+
+/// In a window whose interface is painted by the processor, the passes of the interface come with
+/// those of the view, and stay alone once it is closed. Fault to see failing: the passes of the
+/// interface taken away with the view, and the window never filled again.
+#[test]
+fn a_painted_window_keeps_its_interface_without_a_view() {
+    /// Fixed (test): the pass of the interface.
+    const INTERFACE: &str = "present_painted";
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        let Some(_painter) = PaintedLayer::open(&rig.window_of(0), Box::new(|| {})) else {
+            panic!("the only painter");
+        };
+        rig.serve();
+        let views = rig.views();
+        let mut shown = PaneView::new(name_key("pane"));
+        let full = pane(&rig, [64, 48]);
+        assert_eq!(shown.follow(&views, Some(&full), at(0.0)), Ok(()));
+        rig.settle();
+        let counts = |rig: &Rig| [PLAIN_LIGHT, INTERFACE].map(|pass| passes(rig, 0, pass).len());
+        assert_eq!(counts(&rig), [1, 1]);
+        assert_eq!(shown.follow(&views, None, at(0.0)), Ok(()));
+        // Fixed (test): the change given, compiled, then taken.
+        for _ in 0..3 {
+            rig.serve();
+        }
+        assert_eq!(counts(&rig), [0, 1]);
     });
 }

@@ -12,7 +12,7 @@ use t3dd_gpu::{
 };
 use t3dd_module::ServiceRequester;
 use t3dd_platform::WindowId;
-use t3dd_present::OutputShared;
+use t3dd_present::{OutputShared, PAINTED_CONTRIBUTION, painted_alone};
 use t3dd_render_graph::{ContributionSink, OutputExtent, OutputOutcome, RenderOutputId};
 use t3dd_screen_pass::ScreenPass;
 
@@ -159,6 +159,7 @@ struct Given {
     pipelines: Pipelines,
     format: Option<TextureFormat>,
     screen: bool,
+    painted: bool,
 }
 
 /// What shows an output: how it is told from the others while it is made again.
@@ -324,8 +325,26 @@ impl DrawnOutput {
         self.set_views(&[], leaving);
         if let Some(sink) = sink.filter(|_| self.deposited) {
             // A full queue at a stop: the graph drops the contribution with its output.
-            let _ = sink.withdraw(self.place.graph, CONTRIBUTION);
+            let _ = self.leave(sink);
         }
+    }
+
+    /// Takes its passes back, a painted interface left alone in their place. Whether it is done: the
+    /// queue of the graph may be full.
+    fn leave(&self, sink: &ContributionSink) -> bool {
+        let graph = self.place.graph;
+        if sink.withdraw(graph, CONTRIBUTION).is_err() {
+            return false;
+        }
+        let painted = self
+            .place
+            .shared
+            .as_ref()
+            .filter(|shared| shared.is_painted());
+        // Two passes the graph took before: never refused.
+        painted
+            .and_then(|shared| painted_alone(shared).ok())
+            .is_none_or(|set| sink.deposit(graph, set).is_ok())
     }
 
     /// Writes what the head of the next images reads: `head_of` gives each view. Whether
@@ -439,10 +458,7 @@ impl DrawnOutput {
         let mut made = Made::default();
         if self.worlds.is_empty() {
             if self.deposited {
-                made.again = making
-                    .sink
-                    .withdraw(self.place.graph, CONTRIBUTION)
-                    .is_err();
+                made.again = !self.leave(making.sink);
                 self.deposited = made.again;
             }
             self.given = None;
@@ -464,6 +480,7 @@ impl DrawnOutput {
             return made;
         };
         let shared = self.place.shared.as_ref();
+        let painted = shared.filter(|shared| shared.is_painted());
         let mut plan = || making.screen?.plan(shared?).ok();
         let given = Given {
             worlds: shapes
@@ -482,6 +499,7 @@ impl DrawnOutput {
             pipelines,
             format: shared.and_then(|shared| shared.output_format()),
             screen: plan().is_some(),
+            painted: painted.is_some(),
         };
         if self.given.as_ref() == Some(&given) {
             return made;
@@ -499,6 +517,7 @@ impl DrawnOutput {
             worlds: &worlds,
             hooks: making.hooks,
             pipelines: &pipelines,
+            painted,
         };
         let (set, left_out) = match contribution.build(&mut plan) {
             Ok(built) => built,
@@ -512,7 +531,12 @@ impl DrawnOutput {
         for world in &self.worlds {
             world.images.begin_reading();
         }
-        if making.sink.deposit(self.place.graph, set).is_err() {
+        // The interface alone leaves as its view comes: applied at the same point of service.
+        let graph = self.place.graph;
+        let alone = painted.map_or(Ok(()), |_| {
+            making.sink.withdraw(graph, PAINTED_CONTRIBUTION)
+        });
+        if alone.is_err() || making.sink.deposit(graph, set).is_err() {
             made.again = true;
             return made;
         }

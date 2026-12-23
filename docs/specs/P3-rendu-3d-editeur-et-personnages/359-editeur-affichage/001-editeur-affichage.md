@@ -55,6 +55,8 @@ pixels ne passe par le processeur.
    l'écran. La passe finale du moteur écrit donc dans cette texture, et non dans la sortie.
 4. Elle est dessinée depuis son coin, à la taille que donne `OutputShared::view_area`. Cette réponse ne change
    pas pendant une image.
+   Précision du lot de la vue : le rendu dépose lui-même cette contribution. Il retire d'abord celle de
+   l'interface seule (`painted_alone`, `PAINTED_CONTRIBUTION`), et la redépose quand la vue se ferme.
 5. Importée comme une texture courante gardée par le lot de la vue, elle ne se redessine pas quand seule
    l'interface change. Une texture passagère du graphe est permise ; elle est redessinée à chaque copie.
 6. L'éditeur place la vue par `ViewPlace` à chaque `hand`. Il la place **une fois sa texture publiée** ; avant,

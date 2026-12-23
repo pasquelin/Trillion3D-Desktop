@@ -488,6 +488,12 @@ impl Rig {
         RenderViews::new(Arc::clone(&self.board), self.owner.service.clone())
     }
 
+    /// What `present` shares of the window of the output `rank`.
+    pub(super) fn window_of(&self, rank: usize) -> Arc<OutputShared> {
+        let shared = self.outputs[rank].drawn.place.shared.clone();
+        shared.unwrap_or_else(|| panic!("the output of a window"))
+    }
+
     /// The output `rank`, as the graph names it.
     pub(super) fn graph_of(&self, rank: usize) -> RenderOutputId {
         self.outputs[rank].drawn.place.graph

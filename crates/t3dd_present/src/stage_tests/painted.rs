@@ -278,7 +278,10 @@ fn a_resized_window_is_painted_whole() {
     );
     bench.settles(&shared);
     bench.assert_painted(&shared, &canvas.texels);
-    assert!(bench.until(|_| layer.shown()), "on the screen, said to the painter");
+    assert!(
+        bench.until(|_| layer.shown()),
+        "on the screen, said to the painter"
+    );
 }
 
 /// `a_ring_too_small_shows_the_image_once_grown`: a painted image larger than the region of the

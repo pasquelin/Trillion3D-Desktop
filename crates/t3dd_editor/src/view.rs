@@ -6,7 +6,7 @@
 //! the editor shows into the world the render reads. Both take plain values, so that the thread of
 //! the window and that of the engine share nothing else.
 //!
-//! The view drawn by the processor ([`crate::space`]) stays until the render draws the floor and the
+//! The view drawn by the processor (`space.rs`) stays until the render draws the floor and the
 //! handles: this one is shown in its place once it has an image.
 
 use t3dd_base::NameKey;
@@ -16,14 +16,14 @@ use t3dd_ecs::spatial::Placement;
 use t3dd_ecs::{Component as _, EcsError, EntityHandle, ReflectedValues, World};
 use t3dd_math::color::{TransferCurve, TransferMath as _};
 use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_present::{Area, ViewPlace};
 use t3dd_render_graph::RenderOutputId;
 use t3dd_renderer::component::{DrawFlags, MeshShape, MeshSource, RenderedMesh};
-use t3dd_renderer::{CameraPlace, Pane, PaneImage, PaneView, Projection, RenderError, RenderViews};
+use t3dd_renderer::{CameraPlace, Pane, PaneView, Projection, RenderError, RenderViews};
 
 use crate::numbers::AXES;
 use crate::space::Camera;
 use crate::swarm::Seen;
-use crate::ui::Rect;
 
 /// The view of the pane of the scene, as the commands of the render name it.
 const VIEW: NameKey = match NameKey::new("editor_scene") {
@@ -56,17 +56,6 @@ impl From<&Camera> for PaneCamera {
     }
 }
 
-/// The size of a pane, width then height, in pixels of its window; a side of zero hides it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PaneExtent(pub [u32; t3dd_gpu::EXTENT_AXES]);
-
-/// The rectangles of the interface are in pixels of the screen: its density is in them already.
-impl From<Rect> for PaneExtent {
-    fn from(pane: Rect) -> Self {
-        Self([pane.w, pane.h].map(|side| u32::try_from(side).unwrap_or(0)))
-    }
-}
-
 /// The view of the render the pane of the scene shows.
 #[derive(Debug)]
 pub struct EngineView {
@@ -85,18 +74,19 @@ impl Default for EngineView {
 }
 
 impl EngineView {
-    /// Follows the pane at an image of the window: `shown` is its output and its size, `None` while
-    /// it is hidden. The image of the engine to lay in it; `None` while there is none, and the view
-    /// drawn by the processor is laid instead. Allocates nothing while the pane keeps its size.
+    /// Follows the pane at an image of the window: `shown` is its output and its rectangle, in pixels
+    /// of the window, `None` while it is hidden. Where to show the view under the interface, for
+    /// `PaintedLayer::hand`; `None` while the render has no image of it, and the interface paints the
+    /// view drawn by the processor there. Allocates nothing while the pane keeps its size.
     pub fn follow(
         &mut self,
         views: &RenderViews,
-        shown: Option<(RenderOutputId, PaneExtent)>,
+        shown: Option<(RenderOutputId, Area)>,
         camera: &PaneCamera,
-    ) -> Option<PaneImage> {
-        let pane = shown.map(|(output, PaneExtent(extent))| Pane {
+    ) -> Option<ViewPlace> {
+        let pane = shown.map(|(output, area)| Pane {
             output,
-            extent,
+            extent: [area.w, area.h],
             projection: Projection::Perspective {
                 vertical_fov_rad: camera.field,
                 // The near plane of the settings of the render.
@@ -115,7 +105,9 @@ impl EngineView {
             }
             self.said = refused;
         }
-        self.pane.image(views)
+        // The part of its texture the render draws is as large as the pane, from its first corner.
+        self.pane.image(views)?;
+        shown.map(|(_, area)| ViewPlace::new(area))
     }
 
     /// Closes the view, with its window.
@@ -408,16 +400,5 @@ mod tests {
             }
         }
         Ok(())
-    }
-
-    /// The size of the pane is that of its rectangle; one turned inside out is hidden. Fault to see
-    /// failing: a negative side taken for a huge one.
-    #[test]
-    fn a_pane_without_area_is_hidden() {
-        assert_eq!(
-            PaneExtent::from(Rect::new(4, 5, 640, 480)),
-            PaneExtent([640, 480])
-        );
-        assert_eq!(PaneExtent::from(Rect::new(4, 5, -3, 480)).0[0], 0);
     }
 }

@@ -21,8 +21,9 @@ use t3dd_present::{
 };
 use t3dd_render_graph::test_support::{CURRENT, compile_by_hand, image_by_hand, play_by_hand};
 use t3dd_render_graph::{
-    CardObject, ContributionId, ImportedTexture, OutputExtent, OutputImage, PassDecision, PassSet,
-    PassSetBuilder, ReadStage, RenderGraphError, SkipReason, Use, VersionCell,
+    CardObject, ContributionId, DeclaredResource, ImportedTexture, OutputExtent, OutputImage,
+    PassContext, PassDecision, PassRecord, PassSet, PassSetBuilder, ReadStage, RecordFault,
+    RenderGraphError, SkipReason, Use, VersionCell,
 };
 use t3dd_shader::{AxisValues, RecipeDecl, ShaderError};
 use t3dd_tasks::{Scheduler, SchedulerConfig};
@@ -787,4 +788,53 @@ fn each_format_of_the_standard_range_has_its_recipe() {
         assert_eq!(target_of(recipe), format, "{}", recipe.name);
         assert!(recipe.axes.is_empty(), "{}", recipe.name);
     }
+}
+
+/// A copy to the output of the window that records nothing: what reads the texture of the pass.
+struct CopyLeft;
+
+impl PassRecord for CopyLeft {
+    fn record(
+        &self,
+        _ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        Ok(())
+    }
+}
+
+/// Under a painted interface, the pass writes a texture of the graph, drawn again for what copies it,
+/// and leaves the output to the interface alone. Fault to be seen: the output imported by the pass.
+#[test]
+fn the_pass_under_an_interface_leaves_the_output_alone() {
+    let rig = Rig::new();
+    let (mut set, source) = rig.producer(1, "scene", SourceExtent::Output);
+    let drawn = rig
+        .plan()
+        .declare_under_interface(&mut set, source.texture, source.color_space)
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    // The name is free: the interface imports the output itself.
+    let output = set.import_texture(
+        DRAWN_OUTPUT,
+        ImportedTexture::Current(rig.output.output_cell().clone()),
+        Use::CopySource,
+        Use::CopySource,
+    );
+    let mut pass = set.pass(name_key("copied"));
+    let _ = pass.copy_from(DeclaredResource::Texture(drawn));
+    let _ = pass.copy_to(DeclaredResource::Texture(output));
+    pass.record(Box::new(CopyLeft));
+    let set = set
+        .finish()
+        .unwrap_or_else(|error| panic!("the contribution: {error}"));
+    let (texture, index) = rig.source;
+    let (image, _) = image_by_hand(
+        &rig.device,
+        set,
+        &[CardObject::Texture { texture, index }, CURRENT],
+        SIZE,
+    );
+    let shown = Shown { rig: &rig, image };
+    assert_eq!(shown.play(), RECORDED);
+    assert!(matches!(shown.play(), RECORDED | REUSED));
 }

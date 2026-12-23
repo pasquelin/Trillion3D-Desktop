@@ -436,6 +436,12 @@ cache. Elle suit sa taille sans rien recompiler. L'image se lit depuis le premie
 la taille donnée par `PaneImage`. La vue est refusée tant que la sortie est plus petite que le panneau :
 l'appel suivant redemande.
 
+Dans une fenêtre dont l'interface est peinte par le processeur (`OutputShared::is_painted`), la passe
+finale n'écrit pas la sortie. Elle écrit une texture du graphe, au format de la sortie
+(`ScreenPassPlan::declare_under_interface`). `declare_painted` la copie sous l'interface. Le rendu retire
+alors la contribution de l'interface seule (`PAINTED_CONTRIBUTION`) et dépose les deux ensemble. Quand la
+dernière vue se ferme, il la redépose : une seule passe remplit la fenêtre, et jamais aucune.
+
 ### 3.21 Réserves pour la suite (DEC-065 : ce que P3 prépare)
 
 | Pour | Ce qui est réservé ici | Ce que le chantier ajoutera |

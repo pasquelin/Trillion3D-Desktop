@@ -30,9 +30,9 @@ use t3dd_module::{
 };
 use t3dd_present::{
     ChangedAreas, Handed, OutputCounters, OutputFollow, OutputRecord, OutputShared, PaintedLayer,
-    PresentShared, declare_painted,
+    PresentShared, painted_alone,
 };
-use t3dd_render_graph::{ContributionId, PassSetBuilder, RenderGraphState, RenderOutputId};
+use t3dd_render_graph::{RenderGraphState, RenderOutputId};
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
 
@@ -42,9 +42,6 @@ use crate::presenter::{Changed, Gpu, KeptTimes, Presenter, Sent, layer};
 
 /// The module that gives the main window its output.
 pub(crate) const MODULE_NAME: ModuleName = ModuleName("editor_display");
-
-/// Fixed (format): the contribution of the interface to the graph of the main window.
-const CONTRIBUTION: ContributionId = ContributionId(1);
 
 /// The module, as the host of the editor lists it.
 pub(crate) static MODULE: DisplayModule = DisplayModule;
@@ -163,9 +160,7 @@ impl Display {
         let Ok(state) = world.resource::<RenderGraphState>() else {
             return false;
         };
-        let mut set = PassSetBuilder::new(CONTRIBUTION, 1);
-        declare_painted(&mut set, &record.shared, None);
-        let set = match set.finish() {
+        let set = match painted_alone(&record.shared) {
             Ok(set) => set,
             Err(error) => {
                 t3dd_base::say_error!("t3dd-editor: the passes of the main window: {error}");
