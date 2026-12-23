@@ -2018,7 +2018,7 @@ mod tests {
             logged: 0,
             view: None,
             panels: [
-                true, true, true, true, false, false, false, false, false, false, false,
+                true, true, true, true, false, false, false, false, false, false, false, false,
             ],
             tool_moves: true,
             chosen: None,

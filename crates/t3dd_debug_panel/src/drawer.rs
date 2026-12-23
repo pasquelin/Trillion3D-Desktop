@@ -29,16 +29,23 @@ use crate::sheet::{Layout, Replaced, Slot};
 #[derive(Debug)]
 pub(crate) struct Target {
     pub(crate) shared: Arc<OutputShared>,
-    /// Its picture, read by the passes of the panel.
+    /// Where its figures are drawn over the window; none when they are measured only.
+    pub(crate) canvas: Option<PanelCanvas>,
+    /// The turn of its thread among those that follow its window, taken as the panel was made: the
+    /// thread of a panel hidden before never takes the place of this one.
+    pub(crate) turn: FollowerTurn,
+}
+
+/// Where the figures of a window are drawn over it.
+#[derive(Debug)]
+pub(crate) struct PanelCanvas {
+    /// The picture, read by the passes of the panel.
     pub(crate) slot: Arc<Slot>,
     /// The buffer the images send it to.
     pub(crate) buffer: BufferId,
     /// How its texels lie.
     pub(crate) layout: Layout,
     pub(crate) place: Place,
-    /// The turn of its thread among those that follow its window, taken as the panel was made: the
-    /// thread of a panel hidden before never takes the place of this one.
-    pub(crate) turn: FollowerTurn,
 }
 
 /// How large a panel is and where it lies, in pixels of its window.
@@ -245,7 +252,7 @@ impl Followed {
     /// Draws `figures` and hands their picture to the next image of the window. An image is asked for
     /// a window whose panel `appears`, and again when the upload ring had no room for the picture
     /// before. `false` while the card did not lay the buffer in place: a copy that names it before
-    /// would be skipped.
+    /// would be skipped. Nothing is drawn for a window measured only.
     fn draw(
         &mut self,
         figures: &Figures,
@@ -254,21 +261,24 @@ impl Followed {
         appears: bool,
     ) -> bool {
         let target = &self.target;
-        if device.buffer_state(target.buffer) != ResourceState::Ready {
+        let Some(canvas) = &target.canvas else {
+            return true;
+        };
+        if device.buffer_state(canvas.buffer) != ResourceState::Ready {
             return false;
         }
         let Layout {
             format, row_bytes, ..
-        } = target.layout;
+        } = canvas.layout;
         let texels = texels_of(
             &lines_of(figures),
             colours,
             format,
-            target.place.dot,
+            canvas.place.dot,
             row_bytes,
         );
-        let refused = target.slot.take_refused();
-        self.replaced.put(&target.slot, &target.shared, texels);
+        let refused = canvas.slot.take_refused();
+        self.replaced.put(&canvas.slot, &target.shared, texels);
         if appears || refused {
             target.shared.ask_image();
         }
@@ -319,6 +329,26 @@ mod tests {
     use crate::contribution::tests::Rig;
     use crate::picture::extent_of;
     use crate::settings::DebugPanelSettings;
+
+    /// A window measured only keeps its figures and is never asked an image, though its panel just
+    /// came. Fault to see failing: an image asked as it appears.
+    #[test]
+    fn a_window_measured_only_is_asked_no_image() {
+        let rig = Rig::with(|_| extent_of(1));
+        let mut window = Followed {
+            target: Arc::new(Target {
+                shared: Arc::clone(&rig.shared),
+                canvas: None,
+                turn: rig.shared.events.next_turn(),
+            }),
+            meter: Meter::default(),
+            replaced: Replaced::default(),
+        };
+        let figures = figures_of(&window, &rig.device);
+        let colours = Colours::of(&DebugPanelSettings::default());
+        assert!(window.draw(&figures, &colours, &rig.device, true));
+        assert!(!rig.shared.take_image_asked_for_tests());
+    }
 
     /// The thread asks an image as the panel appears, none for a figure, and one again after the
     /// upload ring refused a picture. Fault seen failing: an image asked at each drawing.

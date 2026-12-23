@@ -548,10 +548,12 @@ pub(crate) mod tests {
         pub(crate) fn target(&self) -> Arc<Target> {
             Arc::new(Target {
                 shared: Arc::clone(&self.shared),
-                slot: Arc::clone(&self.slot),
-                buffer: self.buffer,
-                layout: self.layout,
-                place: Place { dot: 1, margin: 2 },
+                canvas: Some(crate::drawer::PanelCanvas {
+                    slot: Arc::clone(&self.slot),
+                    buffer: self.buffer,
+                    layout: self.layout,
+                    place: Place { dot: 1, margin: 2 },
+                }),
                 turn: self.shared.events.next_turn(),
             })
         }
