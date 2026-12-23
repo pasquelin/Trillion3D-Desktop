@@ -43,10 +43,10 @@ use t3dd_base::{TickIndex, TrackId};
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    FamilyShape, GoneLanes, KeptLanes, PublicationRoom, PublishCursor, PublishReserves,
-    PublishedSteps, Reserved, RoomPool, SegmentEnds, SlotPublication, SlotSettings,
-    TransformRecord, TrimShare, fit_from, give_room_back, hold_in, lend_pool, take_back_pool,
-    trim_pool,
+    FamilyShape, GoneLanes, KeptLanes, PublicationRoom, PublishCursor, PublishFeed,
+    PublishReserves, PublishedSteps, Reserved, RoomPool, SegmentEnds, SlotPublication,
+    SlotSettings, TransformRecord, TrimShare, fit_from, give_room_back, hold_in, lend_pool,
+    take_back_pool, trim_pool,
 };
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
@@ -177,7 +177,7 @@ impl FrameSlot {
             track,
             first: TickIndex(0),
             end: TickIndex(0),
-            steps: Vec::with_capacity(capacity),
+            steps: Vec::with_capacity(capacity.saturating_mul(INDEX_ROOM)),
             capacity,
             room: capacity,
             counted: false,
@@ -535,11 +535,17 @@ impl FrameSlot {
         Ok(())
     }
 
+    /// The steps its own index has room for.
+    #[inline]
+    fn own_index(&self) -> usize {
+        self.capacity.saturating_mul(INDEX_ROOM)
+    }
+
     /// Whether a join or a consumer left it a vector with room past its own: its index past its
     /// steps, or a vector of its publication (`SlotPublication::roomy`). Three tests at most.
     #[inline]
     fn roomy(&self) -> bool {
-        self.steps.capacity() > self.capacity || self.publication.roomy()
+        self.steps.capacity() > self.own_index() || self.publication.roomy()
     }
 
     /// Gives back to `room` what its vectors hold past their own room, once it starts again
@@ -551,7 +557,7 @@ impl FrameSlot {
     #[cold]
     #[inline(never)]
     fn give_room_back(&mut self, room: &mut JoinRoom, make: bool) {
-        let own = give_room_back(&mut self.steps, self.capacity, &mut room.steps, make);
+        let own = give_room_back(&mut self.steps, self.own_index(), &mut room.steps, make);
         let own = self.publication.give_room_back(&mut room.publication, make) || own;
         if self.roomy() {
             // Held back by its own lanes, it tries again at its next restart; by the room, once
@@ -713,6 +719,11 @@ impl FrameSlot {
 /// between.
 pub(crate) const STATES_KEPT: usize = 2;
 
+/// Fixed (structure): the index of a slot has room for this many times the steps of a lot: its own,
+/// and those a delay as deep as the reserve of lanes covers joins to it, so that no such delay makes
+/// an index.
+const INDEX_ROOM: usize = 2;
+
 /// A step that a slot had no room for: refused rather than grown.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SegmentIndexFull;
@@ -833,15 +844,15 @@ struct Out {
     stage: u16,
     read: u64,
     joins_round: u64,
-    /// The lanes in use it left with (`lanes_in_use`).
-    lanes: [usize; 2],
+    /// The records it left with (`records_in`).
+    records: [usize; 2],
 }
 
-/// The lanes in use of `slot`, of the placements and of the display sets.
+/// The records `slot` holds, of the placements and of the display sets. A length per lane.
 #[inline]
-fn lanes_in_use(slot: &FrameSlot) -> [usize; 2] {
+fn records_in(slot: &FrameSlot) -> [usize; 2] {
     let publication = slot.publication();
-    [publication.transforms(), publication.sets()].map(|lanes| lanes.used() as usize)
+    [publication.transforms(), publication.sets()].map(|lanes| lanes.family().records())
 }
 
 /// The bit of the stage of rank `rank` among those that read a slot: none past the sixty-fourth,
@@ -1482,19 +1493,30 @@ impl FrameRing {
         since
     }
 
-    /// The lanes in use of every slot that waits or is out in an image, of the placements and of the
-    /// display sets: no step that says again what a late view missed (`late_since`) fills more. A
+    /// The records of every slot that waits or is out in an image, of the placements and of the
+    /// display sets: no step that says again what a late view missed (`late_since`) says more. A
     /// walk of the slots, for a lot that carries such a step only.
-    pub(crate) fn lanes_not_read(&self) -> [usize; 2] {
-        let waiting = self
-            .waiting
-            .iter()
-            .map(|waiting| lanes_in_use(&waiting.slot));
+    fn records_not_read(&self) -> [usize; 2] {
+        let waiting = self.waiting.iter().map(|waiting| records_in(&waiting.slot));
         waiting
-            .chain(self.out.iter().map(|out| out.lanes))
+            .chain(self.out.iter().map(|out| out.records))
             .fold([0; 2], |[transforms, sets], [more, more_sets]| {
                 [transforms + more, sets + more_sets]
             })
+    }
+
+    /// Makes ready the lanes the step of a lot of `steps` steps in `slot` that says again what a
+    /// late view missed goes on in (`PublishReserves::ready_pieces`). At the launch of that lot.
+    pub(crate) fn ready_pieces(
+        &mut self,
+        slot: &mut FrameSlot,
+        steps: usize,
+        reserves: &mut PublishReserves,
+        feed: Option<&PublishFeed>,
+    ) {
+        let missed = self.records_not_read();
+        let room = &mut self.room.publication;
+        reserves.ready_pieces(slot, (missed, steps), feed, room);
     }
 
     /// Whether a lot that ends at step `end` may need the room of a join (`ready_joins`): a stage
@@ -1791,7 +1813,7 @@ impl FrameRing {
             Self::count(&mut self.pending_ticks, &mut waiting.slot, counted);
             let (first, end, read) = (waiting.slot.first(), waiting.slot.end(), waiting.read);
             let joins_round = waiting.slot.joins_round;
-            let lanes = lanes_in_use(&waiting.slot);
+            let records = records_in(&waiting.slot);
             if let Err(mut slot) = take(waiting.slot) {
                 Self::count(&mut self.pending_ticks, &mut slot, before);
                 self.waiting.insert(at, Waiting::new(slot, stage, read));
@@ -1811,7 +1833,7 @@ impl FrameRing {
                     stage,
                     read,
                     joins_round,
-                    lanes,
+                    records,
                 });
             }
         }
@@ -3139,7 +3161,7 @@ mod tests {
             "the index of the join back in the room: {largest:?}"
         );
         assert!(
-            slot.steps.capacity() <= slot.capacity,
+            slot.steps.capacity() <= slot.own_index(),
             "the slot keeps its own index: {}",
             slot.steps.capacity()
         );
@@ -3546,14 +3568,14 @@ mod tests {
             slot
         };
         let mut slot = take(&mut ring);
-        slot.steps.reserve_exact(4 * ring.capacity);
-        let large = slot.steps.capacity();
+        slot.steps.reserve_exact(4 * slot.own_index());
+        let (large, slot_index) = (slot.steps.capacity(), slot.own_index());
         ring.free.push(slot);
         let slot = take(&mut ring);
         assert_eq!(slot.steps.capacity(), large, "nothing to trade with");
         ring.free.push(slot);
         // A vector comes in, the room not moved: no new try.
-        ring.room.steps.push(Vec::with_capacity(ring.capacity));
+        ring.room.steps.push(Vec::with_capacity(slot_index));
         let slot = take(&mut ring);
         assert_eq!(slot.steps.capacity(), large, "no new try");
         ring.free.push(slot);
@@ -3561,7 +3583,7 @@ mod tests {
         let slot = take(&mut ring);
         assert_eq!(
             slot.steps.capacity(),
-            ring.capacity,
+            slot_index,
             "a new try once the room moved"
         );
     }

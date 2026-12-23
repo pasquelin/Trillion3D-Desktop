@@ -86,8 +86,7 @@ impl PieceList {
             let Some(piece) = self.pieces.get_mut(at) else {
                 continue;
             };
-            let lane = &mut piece.get_mut().lane;
-            lane.recycle();
+            let lane = &piece.get_mut().lane;
             if lane.capacity() == 0 {
                 // Its lane is in the slot.
                 let _empty = self.pieces.swap_remove(at);

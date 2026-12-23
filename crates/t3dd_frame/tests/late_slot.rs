@@ -152,12 +152,9 @@ const LIFE: u64 = 6;
 /// The ends the images read.
 static ENDS_READ: AtomicU64 = AtomicU64::new(0);
 
-/// Fixed (test): the entities that move at each step, and those a step of the start adds.
-const IN_TURN: u64 = 8;
-
-/// Fixed (test): the steps between two moves of an entity that moves in turn, and those that add
-/// entities. A step publishes 16 records at most, those added and those that move: the entities
-/// three steps moved pass that room.
+/// Fixed (test): the steps between two moves of an entity that moves in turn, the entities that move
+/// at each step, and the steps at the start that add as many. A step publishes 16 records at most,
+/// those added and those that move: the entities three steps moved pass that room.
 const TURNS: u64 = 8;
 
 /// `BORN` entities born at every step. Without a query, which would leave out the steps of a world
@@ -214,7 +211,7 @@ fn take_turns(
         let (turns, mut placements) = view.split();
         placements.write_tracked_with(turns, |placement, of| {
             let [x, y, z] = placement.position.to_array();
-            let step = if of.rank % TURNS == turn { 1.0 } else { 0.0 };
+            let step = if of.rank == turn { 1.0 } else { 0.0 };
             Placement {
                 position: WorldPosition::from_array([x + step, y, z]),
                 ..*placement
@@ -319,14 +316,13 @@ fn scene() -> World {
     world
 }
 
-/// Adds to `world` the entities that move in turn of rank `group` among the groups added, one of
-/// each turn.
-fn add_in_turn(world: &mut World, group: u64) {
-    for rank in 0..IN_TURN {
+/// Adds to `world` an entity of each turn.
+fn add_in_turn(world: &mut World) {
+    for rank in 0..TURNS {
         let made = world.create_now(&mut ReflectedValues(&[
             (Placement::DECL, &Placement::default()),
             (GlobalPlacement::DECL, &GlobalPlacement::default()),
-            (Turn::DECL, &Turn { rank: group + rank }),
+            (Turn::DECL, &Turn { rank }),
         ]));
         assert!(made.is_ok(), "an entity of the scene");
     }
@@ -705,8 +701,8 @@ fn what_a_delay_adds_to_a_step_allocates_nothing() {
             let mut trial = Trial::of_world(&settings, systems, false, empty_scene());
             if !ends {
                 // Added a few at a step: no step publishes them all.
-                for group in 0..TURNS {
-                    add_in_turn(&mut trial.rig.home_lot(trial.track).world, group);
+                for _ in 0..TURNS {
+                    add_in_turn(&mut trial.rig.home_lot(trial.track).world);
                     trial.play(1);
                 }
             }

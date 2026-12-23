@@ -392,41 +392,38 @@ impl PublishReserves {
 
     /// The lanes the step of a lot of `steps` steps in `slot` that says again what a late view
     /// missed will go on in, by family, and their room in the slot. Such a step says no more than the
-    /// steps the view did not read, which fill the lanes `missed` (`FrameRing::lanes_not_read`), and
-    /// those of its own lot: as many lanes hold it, whatever part writes them. Those `feed` still
-    /// holds, for want of a step that published, first. Off the steps, before the lot leaves.
+    /// steps the view did not read, `missed` records (`FrameRing::records_not_read`), and those of
+    /// its own lot. A case takes a lane once its own is full: the lanes those records fill are
+    /// enough, whatever part writes them. Those `feed` still holds, for want of a step that
+    /// published, first. Off the steps, before the lot leaves.
     pub(crate) fn ready_pieces(
         &mut self,
         slot: &mut FrameSlot,
         ([transforms, sets], steps): ([usize; 2], usize),
         feed: Option<&PublishFeed>,
+        room: &mut PublicationRoom,
     ) {
         if let Some(feed) = feed {
             feed.take_pieces(self);
         }
-        let ready = |lanes: &mut super::lanes::Lanes,
-                     reserve: &mut LaneReserve<TransformRecord>,
-                     pieces: &mut PieceList,
-                     missed: usize| {
-            let wanted = missed
-                .saturating_add(lanes.used() as usize)
+        for (missed, family, reserve, pieces) in [
+            (
+                transforms,
+                Family::Transforms,
+                &mut self.transforms,
+                &mut self.pieces.transforms,
+            ),
+            (sets, Family::Sets, &mut self.sets, &mut self.pieces.sets),
+        ] {
+            let lanes = family.of(slot).family_mut();
+            let held = missed.saturating_add(lanes.records());
+            let wanted = held
+                .div_ceil(reserve.room().max(1))
                 .saturating_add(steps.saturating_mul(reserve.width()));
             pieces.fill(wanted, reserve);
-            lanes.family_mut().ready_pieces(wanted);
-        };
-        let (publication, pieces) = (slot.publication_mut(), &mut self.pieces);
-        ready(
-            publication.transforms_mut(),
-            &mut self.transforms,
-            &mut pieces.transforms,
-            transforms,
-        );
-        ready(
-            publication.sets_mut(),
-            &mut self.sets,
-            &mut pieces.sets,
-            sets,
-        );
+        }
+        let pieces = [self.pieces.transforms.len(), self.pieces.sets.len()];
+        slot.publication_mut().ready_pieces(pieces, room);
     }
 
     /// Whether lanes wait for a step that says again what a late view missed.
@@ -500,6 +497,15 @@ impl PublishReserves {
         let mut bytes = self.transforms.window_bytes();
         bytes.add(self.sets.window_bytes());
         bytes.add(self.channels.window_bytes());
+        for (pieces, room) in [
+            (&self.pieces.transforms, self.transforms.room()),
+            (&self.pieces.sets, self.sets.room()),
+        ] {
+            let left = pieces.len().saturating_mul(room);
+            bytes.left = bytes
+                .left
+                .saturating_add(super::lanes::bytes_of::<TransformRecord>(left));
+        }
         bytes
     }
 
@@ -540,13 +546,15 @@ impl PublishReserves {
             if !reserve.marked() {
                 continue;
             }
-            bytes.freed = bytes.freed.saturating_add(reserve.give_up(pieces.drain()));
             let kept = if after_peak {
                 Some(reserve.kept_after_peak(keep_permille))
             } else {
                 kept
             };
             reserve.begin_trim(kept, slots.len(), keep_permille);
+            for lane in pieces.drain() {
+                bytes.freed = bytes.freed.saturating_add(reserve.take_back_or_free(lane));
+            }
             for slot in slots.iter_mut() {
                 bytes.add(family.of(slot).family_mut().bring_to(reserve));
             }
@@ -784,6 +792,8 @@ impl PublishFeed {
         }
         pieces.transforms.give_back(&mut reserves.transforms);
         pieces.sets.give_back(&mut reserves.sets);
+        // Lanes made past the spares, by a delay longer than they cover: watched as a peak.
+        reserves.moved |= !pieces.is_empty();
         if reserves.pieces.is_empty() {
             core::mem::swap(&mut *pieces, &mut reserves.pieces);
         }
@@ -1008,9 +1018,9 @@ impl PublishFeed {
         reserves.moved |=
             made | reserves.transforms.take_left_rose() | reserves.sets.take_left_rose();
         if made {
-            let lanes = reserves.transforms.backlog_spares();
+            let lanes = reserves.transforms.most_pieces();
             reserves.pieces.transforms.hold(lanes);
-            reserves.pieces.sets.hold(reserves.sets.backlog_spares());
+            reserves.pieces.sets.hold(reserves.sets.most_pieces());
             let raised = self.raise_cases(reserves, parts);
             // A case still borrowed is a fault of construction: the step goes on, such a case
             // grows in a walk later at worst.

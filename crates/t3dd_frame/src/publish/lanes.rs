@@ -24,7 +24,7 @@ use t3dd_alloc::{FrameBuffer, MemoryAccount};
 use t3dd_ecs::RoomToFree;
 
 use super::channel::SlotChannels;
-use super::join_room::{PublicationRoom, RoomPool, fit_from, give_room_back};
+use super::join_room::{PublicationRoom, RoomPool, fit_from, give_room_back, hold_in};
 use super::node::PublishCursor;
 use super::record::TransformRecord;
 use super::settings_copy::SlotSettings;
@@ -195,9 +195,15 @@ impl<T> LaneFamily<T> {
         self.used += 1;
     }
 
-    /// Room in its vector for `pieces` lanes more than it holds (`take_piece`). Off the steps.
-    pub(crate) fn ready_pieces(&mut self, pieces: usize) {
-        self.lanes.reserve(pieces);
+    /// Room in its vector for `pieces` lanes more than it holds (`take_piece`): its own as long as
+    /// the reserve covers the delay (`FamilyShape::lanes`), else one of `room`, given back once the
+    /// slot starts again, so that the next delay as long finds it. Off the steps.
+    fn ready_pieces(&mut self, pieces: usize, room: &mut RoomPool<FrameBuffer<T>>, round: u64) {
+        let total = self.lanes.len().saturating_add(pieces);
+        if self.lanes.capacity() < total {
+            hold_in(room, total.next_power_of_two(), 1, round);
+            fit_from(&mut self.lanes, total, room);
+        }
     }
 
     /// At the trim of the lot of service, off the steps, the lanes of a free slot brought to the
@@ -658,6 +664,16 @@ impl<T> LaneFamily<T> {
         segment_of(&self.lanes, self.used, range)
     }
 
+    /// The most records its steps wrote: those its lanes in use hold, and a room for each lane a
+    /// consumer took since, which left an empty one or none.
+    pub(crate) fn records(&self) -> usize {
+        let room = self.shape.map_or(0, |shape| shape.room);
+        let held = self.in_use();
+        let of_lane = |lane: &FrameBuffer<T>| if lane.is_empty() { room } else { lane.len() };
+        let gone = self.used.saturating_sub(held.len());
+        held.iter().map(of_lane).sum::<usize>() + gone.saturating_mul(room)
+    }
+
     /// The bytes the room of its lanes holds.
     pub(crate) fn bytes(&self) -> usize {
         self.lanes
@@ -842,30 +858,20 @@ impl<T> LaneReserve<T> {
     }
 
     /// A spare, or a lane made at the room when none is left; none before a step marked the reserve.
-    /// Off the steps.
     pub(crate) fn spare_or_made(&mut self) -> Option<FrameBuffer<T>> {
         let account = self.account?;
         let spare = self.take_spare();
         Some(spare.unwrap_or_else(|| FrameBuffer::new(account, self.room)))
     }
 
-    /// Puts a lane at the room in place of `lane`, empty, when it holds less. Off the steps.
+    /// Puts a lane at the room in place of `lane`, empty, when it holds less: a spare taken is not
+    /// owed, the lane goes back to the spares. Off the steps.
     pub(crate) fn raise_to_room(&mut self, lane: &mut FrameBuffer<T>) {
         if lane.capacity() < self.room
             && let Some(raised) = self.spare_or_made()
         {
             *lane = raised;
         }
-    }
-
-    /// Gives up `lanes` at the trim of the lot of service (`take_gone`). The bytes given up.
-    pub(crate) fn give_up(&mut self, lanes: impl Iterator<Item = FrameBuffer<T>>) -> u64 {
-        let mut freed = 0_u64;
-        for lane in lanes {
-            freed = freed.saturating_add(bytes_of::<T>(lane.capacity()));
-            self.gone.push(lane);
-        }
-        freed
     }
 
     /// The most lanes one of its steps wrote.
@@ -884,7 +890,7 @@ impl<T> LaneReserve<T> {
     /// The lanes the vector of a slot has room for.
     #[inline]
     fn vector_lanes(&self) -> usize {
-        self.slot_steps.saturating_mul(self.width)
+        self.shape(self.slot_steps).lanes
     }
 
     /// The slots of the ring it last followed.
@@ -956,10 +962,16 @@ impl<T> LaneReserve<T> {
 
     /// The spares of the backlogs the ring may hold at once.
     #[inline]
-    pub(crate) fn backlog_spares(&self) -> usize {
+    fn backlog_spares(&self) -> usize {
         self.steps
             .saturating_mul(self.width)
             .saturating_mul(self.sets)
+    }
+
+    /// The lanes a step that says again goes on in at most, for a delay the reserve covers.
+    #[inline]
+    pub(crate) fn most_pieces(&self) -> usize {
+        self.backlog_spares().max(self.vector_lanes())
     }
 
     /// The parts of the slots, made when the marks rose, in the step that raised them: for each
@@ -1016,17 +1028,11 @@ impl<T> LaneReserve<T> {
     #[cold]
     #[inline(never)]
     fn raise(&mut self, lane: &mut FrameBuffer<T>) {
-        let raised = match self.spares.pop() {
-            Some(spare) => {
-                self.owed += 1;
-                spare
-            }
-            None => match self.account {
-                Some(account) => FrameBuffer::new(account, self.room),
-                None => return,
-            },
-        };
-        drop(core::mem::replace(lane, raised));
+        let owed = usize::from(!self.spares.is_empty());
+        if let Some(raised) = self.spare_or_made() {
+            self.owed += owed;
+            *lane = raised;
+        }
     }
 
     /// Notes what a step wrote of this family, its buffers under `account`: `width` lanes, the
@@ -1205,7 +1211,7 @@ impl<T> LaneReserve<T> {
     /// Takes `lane`, emptied, back among the spares when it holds the room and a place is left,
     /// brought down to the room when past it; gives it up otherwise (`take_gone`). Off the steps.
     /// The bytes given up.
-    fn take_back_or_free(&mut self, mut lane: FrameBuffer<T>) -> u64 {
+    pub(crate) fn take_back_or_free(&mut self, mut lane: FrameBuffer<T>) -> u64 {
         if !self.takes_back(&lane) {
             let freed = bytes_of::<T>(lane.capacity());
             self.gone.push(lane);
@@ -1279,7 +1285,11 @@ impl<T> LaneReserve<T> {
     #[inline]
     pub(crate) fn shape(&self, steps: usize) -> FamilyShape {
         FamilyShape {
-            lanes: steps.saturating_mul(self.width),
+            // What a late view adds to a slot: the steps joined to it, and the lanes a step that
+            // says again goes on in, each up to a backlog as deep as the reserve covers.
+            lanes: steps
+                .saturating_add(self.steps.saturating_mul(2))
+                .saturating_mul(self.width),
             kept: self.width,
             room: self.room,
             spare: self.steps.saturating_mul(self.width),
@@ -1427,7 +1437,7 @@ impl TrimBytes {
 }
 
 /// The bytes `values` values of `T` hold.
-fn bytes_of<T>(values: usize) -> u64 {
+pub(crate) fn bytes_of<T>(values: usize) -> u64 {
     u64::try_from(values.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX)
 }
 
@@ -1530,7 +1540,8 @@ fn room_above(need: usize) -> usize {
 /// account, so that no step takes a spare for it nor grows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FamilyShape {
-    /// The lanes its vector has room for: one per step a slot holds, per lane a step writes.
+    /// The lanes its vector has room for: one per step a slot holds, per lane a step writes, and
+    /// those a delay the reserve covers adds, so that no such delay makes a vector.
     pub(crate) lanes: usize,
     /// The lanes it keeps as its own: the most one step wrote.
     pub(crate) kept: usize,
@@ -2113,6 +2124,22 @@ impl SlotPublication {
             changed,
             after: self.step_after.take(),
         }
+    }
+
+    /// Room in the vectors of the placements for the lanes a step that says again goes on in, by
+    /// family (`LaneFamily::ready_pieces`). At the launch of a lot, off the steps.
+    pub(crate) fn ready_pieces(
+        &mut self,
+        [transforms, sets]: [usize; 2],
+        room: &mut PublicationRoom,
+    ) {
+        let round = room.round;
+        let own = &mut self.transforms.family;
+        own.ready_pieces(transforms, &mut room.transforms, round);
+        let own = &mut self.sets.family;
+        own.ready_pieces(sets, &mut room.sets, round);
+        self.roomy |=
+            self.transforms.family.room_past_shape() || self.sets.family.room_past_shape();
     }
 
     /// Adds what `newer`, whose steps come next, published after its own, `held` steps: lanes
