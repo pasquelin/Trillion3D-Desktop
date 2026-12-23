@@ -295,6 +295,9 @@ it. Place a view only once its texture is published. `present.status` counts the
 sent (`painted_sent`, `painted_bytes`), and the times the upload ring could not take one
 (`painted_refused`): no room, or its region not open yet. It is sent again by the next image.
 
+A window without a view takes `painted_alone(&shared)`. The render withdraws it when it draws a view in
+that window, since its own contribution then fills the window whole. It puts it back when the view closes.
+
 ## Drawing what the simulation moves
 
 A module that draws moving objects inscribes a consumer on each window. At its point of service it

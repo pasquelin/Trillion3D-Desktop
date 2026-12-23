@@ -217,6 +217,9 @@ pub struct CardScene {
     leaving: Vec<Leaving>,
     /// The arrays no generation names any more, given back once no contribution holds them.
     retired: Vec<Arc<CardArray>>,
+    /// When they are looked at again; none without one.
+    retired_due: Option<Nanos>,
+    retired_again: Retry,
     /// Why the card refused the last growth.
     refused: Option<GpuError>,
     /// The last growth tried.
@@ -342,6 +345,8 @@ impl CardScene {
             places: Vec::new(),
             leaving: Vec::new(),
             retired: Vec::new(),
+            retired_due: None,
+            retired_again: Retry::default(),
             refused: None,
             tries: Tries::default(),
         }
@@ -376,9 +381,12 @@ impl CardScene {
         self.refused.as_ref()
     }
 
-    /// When the growth refused is tried again, for a scene at rest.
+    /// When the growth refused is tried again, or the arrays a contribution still holds looked at
+    /// again, for a scene at rest.
     pub fn due(&self) -> Option<Nanos> {
-        (self.refused.is_some() && self.next.is_none()).then(|| self.tries.again.due())
+        let growth = self.refused.is_some() && self.next.is_none();
+        let growth = growth.then(|| self.tries.again.due());
+        growth.into_iter().chain(self.retired_due).min()
     }
 
     /// The bytes of the geometry on the card.
@@ -499,19 +507,8 @@ impl CardScene {
             // Being sent at this instant: given at a later point of service.
             !gone.held.array.give(gone.held.rank)
         });
-        // One still held is no reason to come back: the scheduler keeps a graph replaced, and with it
-        // the contribution that names the array, until every worker rested, however long. Each image
-        // asks this point of service, which gives it back then; asked again at every turn, it would
-        // keep a scene at rest awake.
-        let mut refused = false;
-        self.retired.retain(|array| {
-            if Arc::strong_count(array) > 1 {
-                return true;
-            }
-            let kept = !array.destroy(device);
-            refused |= kept;
-            kept
-        });
+        self.retired
+            .retain(|array| Arc::strong_count(array) > 1 || !array.destroy(device));
         let mut found = self.place_meshes();
         if self.next.is_none() {
             let asked = Asked {
@@ -534,10 +531,9 @@ impl CardScene {
             }
         }
         self.name_next(device);
-        found.busy
-            || !self.leaving.is_empty()
-            || refused
-            || (self.next.is_some() && !self.next_named)
+        let held = !self.retired.is_empty();
+        self.retired_due = self.retired_again.look_again(held, now, &self.setup.waits);
+        found.busy || !self.leaving.is_empty() || (self.next.is_some() && !self.next_named)
     }
 
     /// Gives a range to each mesh without one, in the arrays there are, and writes it there. What

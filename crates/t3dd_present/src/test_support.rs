@@ -7,6 +7,7 @@ use t3dd_base::{FrameIndex, NanoDuration};
 use t3dd_gpu::{GpuDevice, GpuSurface, OutputLastWrite, TextureFormat, TextureId};
 
 use crate::counters::{LostReason, OutputCounters};
+use crate::painted::Area;
 use crate::settings::{PresentFinalSettings, ToneCurve};
 use crate::stage::{DrawnOutput, OutputShared};
 use crate::thread::PresentBounds;
@@ -59,4 +60,10 @@ impl OutputPresenter {
 /// for the tests of the module that draws it.
 pub fn set_final(output: &OutputShared, tone_curve: ToneCurve, dither: bool) {
     output.apply_final(&PresentFinalSettings { tone_curve, dither });
+}
+
+/// Makes the image being made of `output` hold a view at `area`, as the head of an image takes it from
+/// a painter: for the tests of the module that draws the view.
+pub fn place_view(output: &OutputShared, area: Area) {
+    output.painted.place_view(area);
 }

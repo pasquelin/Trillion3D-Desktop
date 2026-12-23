@@ -149,8 +149,8 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
 /// registry's own, the scheduler's, the engine's (its foundation, its memory, its commands), the
 /// editor's and the controls', `system_ui`, which serves the header of the window of the editor, and
 /// `link`, whose entry point the editor opens itself: both on the values the host resolves and
-/// follows; and `gpu`, `render_graph` and `present`, which show the main window
-/// ([`crate::display`]). Each on its switch too (`module.<name>.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
+/// follows; and `gpu`, `render_graph`, `present`, `shader`, `screen_pass` and `render`, which draw
+/// and show the main window ([`crate::display`]). Each on its switch too (`module.<name>.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
 /// module are carried for their declarations alone (the world, the conductor, the scene, the
 /// modules declared and never run): a value written changes nothing yet, and their lines say so
 /// (the decision of the conductor of 2026-12-06, lot E2).
@@ -165,6 +165,9 @@ const APPLIED_MODULES: &[&str] = &[
     t3dd_gpu::MODULE_NAME.0,
     t3dd_render_graph::MODULE_NAME.0,
     t3dd_present::MODULE_NAME.0,
+    t3dd_shader::MODULE_NAME.0,
+    t3dd_screen_pass::MODULE_NAME.0,
+    t3dd_renderer::MODULE_NAME.0,
 ];
 
 /// Whether the host of the editor puts the line `name` of the module `module` in force: a line of a
@@ -4225,7 +4228,7 @@ mod tests {
 
     /// The settings of `link` and its switch are put in force by the host of the editor (its entry
     /// point opens on them, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): their lines never say a value changes nothing
-    /// yet; the switch of a module declared and never run still says it. Fault caught: the window
+    /// yet; that of a module whose values the editor does not take still says it. Fault caught: the window
     /// telling the person that `module.link.initial_state` or `link.*` does nothing.
     #[test]
     fn the_lines_of_link_and_its_switch_are_put_in_force() {
@@ -4253,8 +4256,12 @@ mod tests {
             "the switch of the device the main window is shown on is put in force"
         );
         assert!(
-            !applied(&format!("{head}{}{tail}", t3dd_shader::MODULE_NAME.0)),
-            "the switch of a module declared and never run says it changes nothing yet"
+            applied(&format!("{head}{}{tail}", t3dd_renderer::MODULE_NAME.0)),
+            "the switch of what draws the view is put in force"
+        );
+        assert!(
+            !applied(&format!("{head}{}{tail}", t3dd_input::MODULE_NAME.0)),
+            "the switch of a module whose values the editor does not take says it changes nothing yet"
         );
     }
 

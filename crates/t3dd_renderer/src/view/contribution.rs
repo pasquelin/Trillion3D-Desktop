@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use t3dd_base::{ColorSpace, HasErrorCode};
+use t3dd_present::{OutputShared, declare_painted};
 use t3dd_render_graph::{ContributionId, OutputExtent, OutputOutcome, PassSet, PassSetBuilder};
 use t3dd_screen_pass::{ScreenPassPlan, ScreenSource, SourceExtent};
 
@@ -72,6 +73,8 @@ pub(crate) struct Contribution<'c> {
     pub(crate) worlds: &'c [ShownWorld],
     pub(crate) hooks: &'c SectionHooks,
     pub(crate) pipelines: &'c Pipelines,
+    /// The window, when its interface is painted by the processor: the view goes under it.
+    pub(crate) painted: Option<&'c Arc<OutputShared>>,
 }
 
 /// One hook for one view.
@@ -84,13 +87,22 @@ fn refused(error: impl HasErrorCode) -> RenderError {
     }
 }
 
-/// The view the window shows: its main view, else the first one of the editor.
-fn shown_in_window(worlds: &[ShownWorld]) -> Option<ViewOutputId> {
-    let views = || worlds.iter().flat_map(|world| &world.views);
-    views()
-        .find(|part| part.kind == ViewKind::Main)
-        .or_else(|| views().next())
-        .map(|part| part.view)
+/// The view a window shows among `views`, in the order of its worlds: its main view, or that of the
+/// editor when its interface is `painted`, the view of its pane; else the first one.
+pub(crate) fn shown_in_window(
+    mut views: impl Iterator<Item = (ViewOutputId, ViewKind)> + Clone,
+    painted: bool,
+) -> Option<ViewOutputId> {
+    let first = views.clone().next();
+    let wanted = if painted {
+        ViewKind::Editor
+    } else {
+        ViewKind::Main
+    };
+    views
+        .find(|(_, kind)| *kind == wanted)
+        .or(first)
+        .map(|(view, _)| view)
 }
 
 impl Contribution<'_> {
@@ -146,7 +158,11 @@ impl Contribution<'_> {
         screen: Option<ScreenPassPlan>,
     ) -> Result<PassSet, RenderError> {
         let mut set = PassSetBuilder::new(CONTRIBUTION, CONTRIBUTION_RANK);
-        let shown = shown_in_window(self.worlds);
+        let views = self.worlds.iter().flat_map(|world| &world.views);
+        let shown = shown_in_window(
+            views.map(|part| (part.view, part.kind)),
+            self.painted.is_some(),
+        );
         let mut source = None;
         let mut rank = 0;
         for world in self.worlds {
@@ -199,13 +215,23 @@ impl Contribution<'_> {
             )
             .map_err(refused)?;
         }
+        let mut under = None;
         if let (Some(plan), Some((texture, extent))) = (screen, source) {
-            let source = ScreenSource {
-                texture,
-                color_space: WORKING_COLOR_SPACE,
-                extent: SourceExtent::Published(extent),
-            };
-            plan.declare(&mut set, source).map_err(refused)?;
+            if self.painted.is_some() {
+                let drawn = plan.declare_under_interface(&mut set, texture, WORKING_COLOR_SPACE);
+                under = Some(drawn.map_err(refused)?);
+            } else {
+                let source = ScreenSource {
+                    texture,
+                    color_space: WORKING_COLOR_SPACE,
+                    extent: SourceExtent::Published(extent),
+                };
+                plan.declare(&mut set, source).map_err(refused)?;
+            }
+        }
+        if let Some(window) = self.painted {
+            // Last, and without a view as well: nothing else fills the window.
+            declare_painted(&mut set, window, under);
         }
         set.finish().map_err(refused)
     }
@@ -249,5 +275,22 @@ impl Contribution<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Under an interface, the pane keeps the view of the editor when another opens on the window: a
+    /// command opens a main view by default. Fault to see failing: the main view under the interface.
+    #[test]
+    fn the_pane_keeps_the_view_of_the_editor() {
+        let id = |place| ViewOutputId::from_raw(t3dd_base::test_support::handle_at(place));
+        let views = [(id(0), ViewKind::Main), (id(1), ViewKind::Editor)];
+        assert_eq!(shown_in_window(views.into_iter(), true), Some(id(1)));
+        assert_eq!(shown_in_window(views.into_iter(), false), Some(id(0)));
+        let alone = views.into_iter().take(1);
+        assert_eq!(shown_in_window(alone, true), Some(id(0)));
     }
 }

@@ -12,15 +12,16 @@
 use std::sync::Arc;
 
 use t3dd_base::mix::{mix_into, split_mix};
-use t3dd_base::{ColorSpace, ErrorCode, HasErrorCode as _, NameKey, TransferCurve};
+use t3dd_base::{ColorSpace, ErrorCode, HasErrorCode as _, NameKey, PERMILLE_U32, TransferCurve};
 use t3dd_gpu::{
     DrawArgs, EXTENT_AXES, LoadAction, PipelineId, SamplerIndex, StoreAction, TextureFormat,
 };
 use t3dd_math::{AXES, Mat3, VEC4_AXES};
 use t3dd_present::{DRAWN_OUTPUT, OutputCounters, OutputShared, ToneCurve};
 use t3dd_render_graph::{
-    CurrentTextures, DeclaredTexture, ImageFacts, ImportedTexture, OutputExtent, PassContext,
-    PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp, Use, UseToken,
+    CurrentTextures, DeclaredTexture, DeclaredTextureDesc, Extent, ImageFacts, ImportedTexture,
+    OutputExtent, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp, Use,
+    UseToken,
 };
 
 use crate::error::ScreenPassError;
@@ -31,6 +32,12 @@ use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 pub const FINAL_PASS: NameKey = match NameKey::new("present_final") {
     Ok(key) => key,
     Err(_) => panic!("`present_final` is a name key"),
+};
+
+/// Fixed (format): the texture of the graph the pass writes for a window painted by the processor.
+const UNDER_INTERFACE: NameKey = match NameKey::new("present_view_drawn") {
+    Ok(key) => key,
+    Err(_) => panic!("`present_view_drawn` is a name key"),
 };
 
 /// Fixed (math): the one triangle that covers the output, its three corners made by the shader.
@@ -108,18 +115,66 @@ impl ScreenPassPlan {
             Use::CopySource,
             Use::CopySource,
         );
+        self.draw(set, (source, space), output, Some(output));
+        Ok(())
+    }
+
+    /// Declares the pass in `set` for a window whose interface is painted by the processor: it writes
+    /// a texture of the graph, given back, encoded for the screen, for
+    /// `t3dd_present::declare_painted`, which copies it under the interface. The source is read texel
+    /// for pixel from its first corner: the part it draws there is at that corner of the texture.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::declare`].
+    pub fn declare_under_interface(
+        self,
+        set: &mut PassSetBuilder,
+        texture: DeclaredTexture,
+        color_space: ColorSpace,
+    ) -> Result<DeclaredTexture, ScreenPassError> {
+        let space = SourceSpace::of(color_space)?;
+        let drawn = set.texture(
+            UNDER_INTERFACE,
+            &DeclaredTextureDesc {
+                extent: Extent::OutputScaled {
+                    permille: PERMILLE_U32,
+                },
+                format: self.format,
+                mips: 1,
+                layers: 1,
+                samples: 1,
+            },
+        );
+        let source = ScreenSource {
+            texture,
+            color_space,
+            extent: SourceExtent::Output,
+        };
+        self.draw(set, (source, space), drawn, None);
+        Ok(drawn)
+    }
+
+    /// Declares the pass that writes `target`; `output` is the output of the window when it is it.
+    fn draw(
+        self,
+        set: &mut PassSetBuilder,
+        (source, space): (ScreenSource, SourceSpace),
+        target: DeclaredTexture,
+        output: Option<DeclaredTexture>,
+    ) {
         let mut pass = set.pass(FINAL_PASS);
         let read = pass
             .sample(source.texture, ReadStage::Fragment, None)
             .token();
         let written = pass
-            .color(output, LoadAction::DontCare, StoreAction::Store)
+            .color(target, LoadAction::DontCare, StoreAction::Store)
             .token();
-        // Nothing new, nothing drawn: the output keeps its image, presented again when asked.
-        pass.full_write(written)
-            .pipeline(self.pipeline)
-            .optional()
-            .keeps_output();
+        pass.full_write(written).pipeline(self.pipeline);
+        if output.is_some() {
+            // Nothing new, nothing drawn: the output keeps its image, presented again when asked.
+            pass.optional().keeps_output();
+        }
         pass.record(Box::new(FinalPass {
             shared: self.output,
             format: self.format,
@@ -131,7 +186,6 @@ impl ScreenPassPlan {
             read,
             written,
         }));
-        Ok(())
     }
 }
 
@@ -183,8 +237,8 @@ struct FinalPass {
     sampler: SamplerIndex,
     space: SourceSpace,
     extent: SourceExtent,
-    /// The output of the window, as the contribution imports it.
-    output: DeclaredTexture,
+    /// The output of the window, as the contribution imports it; `None` for a texture of the graph.
+    output: Option<DeclaredTexture>,
     /// Its read of the source.
     read: UseToken,
     /// Its write of the output.
@@ -275,7 +329,10 @@ impl PassRecord for FinalPass {
     /// Due when the output is there, in the format the pipeline writes. In another one, counted, the
     /// window keeps its image until the producer plans again: never a wrong picture.
     fn due(&self, _image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
-        let Some(output) = current.get(self.output) else {
+        let Some(output) = self.output else {
+            return true;
+        };
+        let Some(output) = current.get(output) else {
             return false;
         };
         let same = output.format == self.format;
@@ -291,15 +348,20 @@ impl PassRecord for FinalPass {
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         let fault = |code: ErrorCode| RecordFault { code };
-        // Never recorded without its output: not due then.
-        let output = ctx
-            .current(self.written)
-            .ok_or_else(|| fault(t3dd_render_graph::codes::UNKNOWN_RESOURCE))?;
+        let written = match self.output {
+            // Never recorded without its output: not due then.
+            Some(_) => {
+                ctx.current(self.written)
+                    .ok_or_else(|| fault(t3dd_render_graph::codes::UNKNOWN_RESOURCE))?
+                    .extent
+            }
+            None => ctx.facts().extent(),
+        };
         let mut push = push_of(
             &self.space,
             self.flags(),
             self.source_size(ctx.facts()),
-            output.extent,
+            written,
         );
         push.set_source(ctx.bind(self.read));
         push.set_sampler(self.sampler);

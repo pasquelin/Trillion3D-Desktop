@@ -34,12 +34,12 @@ use t3dd_collections::NameId;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
 use t3dd_ecs::spatial::GlobalPlacement;
 use t3dd_ecs::{EntityHandle, Resource, World};
-use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
+use t3dd_frame::conductor::OutputBoard;
 use t3dd_gpu::{DeviceId, GpuDevice, PipelineEnds, PipelineId};
 use t3dd_module::{
-    BackgroundDone, FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener,
-    PrepareContext, PreparedModule, RunningModule, ServiceContext, ServiceRequester, StartOutput,
-    StopContext, TopicEmitter,
+    BackgroundDone, FactOutbox, HeldResource, LoadingWatch, ModuleDeclarations, ModuleDefinition,
+    ModuleOpener, PrepareContext, PreparedModule, RunningModule, ServiceContext, ServiceRequester,
+    StartOutput, StopContext, TopicEmitter,
 };
 use t3dd_present::{OutputFollow, PresentShared};
 use t3dd_reflect::value_as;
@@ -63,6 +63,7 @@ use crate::scene::extract::{
     placement_record,
 };
 use crate::scene::intake::{ImagesMade, SceneChannels, SceneRules};
+use crate::scene::retry::Retry;
 use crate::settings::{
     RenderCullSettings, RenderMeshSettings, RenderMeshletSettings, RenderPlainLightSettings,
     RenderSceneSettings, RenderStatsSettings, RenderViewSettings, RenderViewsSettings,
@@ -187,11 +188,11 @@ impl ModuleDefinition for RenderModuleDefinition {
                 emitters,
                 facts: context.facts_out().clone(),
                 service: opener.service_requester(),
+                _loading: opener.loading_watch(),
                 opener,
                 views,
                 known: Vec::new(),
                 channels: None,
-                requests: None,
                 present: None,
                 screen: None,
                 device: None,
@@ -203,6 +204,7 @@ impl ModuleDefinition for RenderModuleDefinition {
                 reading: false,
                 come_back: false,
                 retry_at: None,
+                leaving_again: Retry::default(),
                 cameras: Vec::new(),
             },
         }))
@@ -276,6 +278,11 @@ impl PreparedModule for Prepared {
             .insert_resource(RenderModule::new(running.views.clone()))
             .map_err(|error| refused(error.code()))?;
         output.resource(HeldResource::of::<RenderModule>(STATE_RESOURCE));
+        // `shader`, which this module requires, is installed: a package that loads after the views
+        // opened wakes the module.
+        if let Ok(mut shader) = ctx.world.resource_mut::<ShaderState>() {
+            shader.follow_packages(OWNER, running.service.clone());
+        }
         let space = WORKING_COLOR_SPACE.known_text().unwrap_or_default();
         running.facts.publish(
             t3dd_settings::fact_names::RENDER_WORKING_COLOR_SPACE,
@@ -368,11 +375,12 @@ struct Running {
     facts: FactOutbox,
     service: ServiceRequester,
     opener: ModuleOpener,
+    /// The closing of the window of loading wakes the module: what no package gave becomes absent.
+    _loading: LoadingWatch,
     views: RenderViews,
     /// The views open at the last point of service, those the events said.
     known: Vec<ViewOutputId>,
     channels: Option<SceneChannels>,
-    requests: Option<ImageRequestHandle>,
     present: Option<Followed<PresentShared, OutputFollow>>,
     screen: Option<Followed<ScreenPass, ScreenPassFollow>>,
     device: Option<Served>,
@@ -390,6 +398,8 @@ struct Running {
     come_back: bool,
     /// When what the memory of the card refused is asked again.
     retry_at: Option<Nanos>,
+    /// When what left is looked at again, the graph holding it still.
+    leaving_again: Retry,
     /// Where the camera of each view open was last, for the view of one gone to stay there.
     cameras: Vec<(TrackId, WatchedCamera)>,
 }
@@ -830,7 +840,7 @@ impl Running {
             // Without passes, an image would bring the card nothing.
             let drawn = outputs.iter().any(DrawnOutput::is_given);
             wants_image |= drawn && (moved || did.wants_image || (did.again && silent));
-            self.come_back |= did.again;
+            self.come_back |= did.again || did.under_way;
             self.retry_at = self.retry_at.into_iter().chain(did.due).min();
         }
         wants_image
@@ -870,6 +880,7 @@ impl Running {
                     let entity = desc.camera_entity();
                     Some(HeadView {
                         entity,
+                        held: self.views.board().with(|table| table.held(view)),
                         place: entity
                             .and_then(|entity| last_of(&self.cameras, desc.world, entity))
                             .map(|camera| camera.place)
@@ -879,6 +890,7 @@ impl Running {
                         size: desc.extent,
                         values: parts.values,
                         extent: parts.extent,
+                        window: parts.window,
                     })
                 },
                 &self.rules.light,
@@ -928,7 +940,6 @@ impl Running {
             .leaving
             .retain_mut(|leaving| leaving.serve(device, &mut read));
         self.reading = under_way;
-        under_way |= !served.leaving.is_empty();
         let mut shown = false;
         served.bound.retain_mut(|bound| {
             let open = self.known.contains(&bound.view);
@@ -945,10 +956,17 @@ impl Running {
         for bound in &mut served.bound {
             shown |= bound.serve(device, board);
         }
+        if shown {
+            board.ask_shower();
+        }
         served
             .scenes_leaving
             .retain_mut(|scene| !scene.give_back(device, false));
-        self.come_back |= under_way || !served.scenes_leaving.is_empty();
+        self.come_back |= under_way;
+        let held = !served.leaving.is_empty() || !served.scenes_leaving.is_empty();
+        let waits = SceneRules::of(&self.rules.scene).waits;
+        let due = self.leaving_again.look_again(held, when.0, &waits);
+        self.retry_at = self.retry_at.into_iter().chain(due).min();
         shown
     }
 
@@ -987,27 +1005,29 @@ impl Running {
         given
     }
 
-    /// Notes what the commands read.
-    fn note(&self, state: &mut RenderModule) {
+    /// Notes what the commands read. Whether what a view shows, or why it shows nothing, may have
+    /// changed.
+    fn note(&self, state: &mut RenderModule) -> bool {
         let Some(served) = &self.device else {
-            state.note_scenes(core::iter::empty());
-            state.note_meshes(core::iter::empty());
-            state.note_report(ModuleReport {
+            let mut moved = state.note_scenes(core::iter::empty());
+            moved |= state.note_meshes(core::iter::empty());
+            moved |= state.note_report(ModuleReport {
                 sections_failed: self.sections_failed,
                 ..ModuleReport::default()
             });
-            return;
+            return moved;
         };
         state.keep_views(|view| self.known.contains(&view));
-        state.note_scenes(served.scenes.iter().filter_map(WorldScene::report));
-        state.note_meshes(served.scenes.iter().flat_map(WorldScene::meshes));
-        state.note_report(ModuleReport {
+        let mut moved = state.note_scenes(served.scenes.iter().filter_map(WorldScene::report));
+        moved |= state.note_meshes(served.scenes.iter().flat_map(WorldScene::meshes));
+        moved |= state.note_report(ModuleReport {
             device: Some(served.id),
             pipelines: served.pipelines.lines().collect(),
             outputs: served.outputs.iter().map(DrawnOutput::report).collect(),
             meshes_building: t3dd_base::saturated_u32(self.builds.len()),
             sections_failed: self.sections_failed,
         });
+        moved
     }
 
     /// The most views there may be, by the setting or by its rule.
@@ -1176,7 +1196,7 @@ impl RunningModule for Running {
             {
                 for drawn in &mut served.outputs {
                     self.come_back |=
-                        drawn.inscribe(output, channels, &served.scenes, &self.service);
+                        drawn.inscribe(output, channels, &mut served.scenes, &self.service);
                 }
             }
             let hooks = ctx
@@ -1198,13 +1218,16 @@ impl RunningModule for Running {
             }
         }
         board.set_most(self.most_views());
-        if let Ok(mut state) = ctx.world.resource_mut::<RenderModule>() {
-            self.note(&mut state);
+        if let Ok(mut state) = ctx.world.resource_mut::<RenderModule>()
+            && self.note(&mut state)
+        {
+            board.ask_shower();
         }
-        if wants_image && let Some(output) = ctx.output {
-            self.requests
-                .get_or_insert_with(|| output.image_requests())
-                .request_all();
+        if let Some(output) = ctx.output {
+            board.ask_images_by(|| output.image_requests());
+        }
+        if wants_image {
+            board.ask_image();
         }
     }
 
@@ -1231,6 +1254,9 @@ impl RunningModule for Running {
         }
         context.remove_resource(STATE_RESOURCE);
         context.remove_resource(PUBLISHED_ROWS);
+        // Nothing draws the views any more: who lays their images takes them away.
+        self.views.board().forget_images();
+        self.views.board().ask_shower();
         let absent = t3dd_settings::fact_names::RENDER_WORKING_COLOR_SPACE;
         let _ = self.facts.publish(absent, FactValue::Absent);
     }
