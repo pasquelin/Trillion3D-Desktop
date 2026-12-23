@@ -45,8 +45,9 @@ pub(crate) use world::{main_rate, main_types, step_period, world_declarations};
 
 use self::source::FacadeServices;
 use crate::boot::files::host_storage;
-use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, start_parts};
+use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, error, start_parts};
 use crate::engine_commands::StopAsk;
+use crate::host::ProgramTrackOpener;
 use crate::stop::{LotsAtTheStop, StopReport, every_save_tried, finish, serve_the_stop};
 
 /// Puts `value` in the passage of one place `queue`, in place of a value not taken yet: the
@@ -213,7 +214,9 @@ impl EngineBuilder {
     /// The commands and the codes of the program (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68): its sets
     /// inscribed after those of the foundation and before those of the modules, its codes in the
     /// table of the host. The start refuses `MainTrackHolder::Program` (`engine.main_track_held`),
-    /// before any thread: a conductor holds its tracks. `ProgramCommands::NONE` by default.
+    /// before any thread: a conductor holds the main track. `MainTrackHolder::Beside` gives the
+    /// program a track of its own ([`Engine::program_track_opener`]). `ProgramCommands::NONE` by
+    /// default.
     #[must_use]
     pub fn program(mut self, program: ProgramCommands) -> Self {
         self.launch.program = program;
@@ -245,11 +248,14 @@ impl EngineBuilder {
                 host.host_offer(name, value);
             }
         }
+        let opener = parts.commands.program_track().map(|track| {
+            ProgramTrackOpener::beside_a_conductor(Arc::clone(&parts.commands), track)
+        });
         let side = match parts.main_thread.take() {
             None => EngineSide::Here(Box::new(start::with_conductor(parts)?)),
             Some(wait) => EngineSide::Away(Box::new(main_thread::start_away(parts, wait)?)),
         };
-        Ok(Engine { side })
+        Ok(Engine { side, opener })
     }
 
     /// The whole life of a program that runs the engine: starts it, runs its conductor until a
@@ -337,6 +343,8 @@ struct Running {
 /// its own when a loop of the system takes the main thread.
 pub struct Engine {
     side: EngineSide,
+    /// What opens the track of the program, until it takes it or the conductor runs.
+    opener: Option<ProgramTrackOpener>,
 }
 
 /// Where the conductor of an engine runs.
@@ -348,6 +356,20 @@ enum EngineSide {
 }
 
 impl Engine {
+    /// What opens the track the program holds beside the main one (`MainTrackHolder::Beside`),
+    /// given once, before the run: sent to the thread that will hold the track, which plays its
+    /// boundary at its own turn while the conductor runs. The stop of the host closes the track:
+    /// the calls of its queue are answered `command.unavailable`, those its guard holds when its
+    /// holder lets it go; no lot, no image and no stop waits for that thread.
+    ///
+    /// # Errors
+    ///
+    /// `engine.main_track_held`: the program asked for no track of its own, the opener was given
+    /// already, or the conductor ran.
+    pub fn program_track_opener(&mut self) -> Result<ProgramTrackOpener, EngineError> {
+        self.opener.take().ok_or_else(error::main_track_held)
+    }
+
     /// Runs the conductor until a stop is asked; gives the cause. When the conductor runs on a
     /// thread of its own, the calling thread runs the loop a module gave it meanwhile, and the stop
     /// of the host is done before the run returns, the loop still running while the modules stop
@@ -360,6 +382,8 @@ impl Engine {
     /// while the run of the conductor ended well: that fault, with its own code, and the stop then
     /// gives the cause `ExitCause::LoopFailed`.
     pub fn run(&mut self) -> Result<ExitReport, EngineError> {
+        // An opener nobody took would hold the registry of commands past the stop.
+        drop(self.opener.take());
         match &mut self.side {
             EngineSide::Here(engine) => engine.run(),
             EngineSide::Away(engine) => engine.run(),
@@ -369,6 +393,7 @@ impl Engine {
     /// Stops the host in order; gives the cause of the last run, or `Asked` without a run, the
     /// report of the stop and the last counts of the conductor.
     pub fn stop(self) -> ExitReport {
+        drop(self.opener);
         match self.side {
             EngineSide::Here(engine) => (*engine).stop(),
             EngineSide::Away(engine) => (*engine).stop(),

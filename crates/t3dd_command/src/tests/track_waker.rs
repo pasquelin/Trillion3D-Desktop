@@ -228,6 +228,62 @@ fn a_track_with_its_own_waker_opens_again_on_its_holder_only() -> Outcome {
     Ok(())
 }
 
+/// The sets of the program of the tests.
+static PROGRAM_SETS: [&CommandSet; 1] = [&DEMO_SET_OF];
+
+/// A host whose program holds a track beside the main one: a command of its sets plays there,
+/// whether its call names no track, the main one, or comes in a batch; it wakes the holder and not
+/// the service, and the boundary of the main track finds none of them. A global command still goes
+/// to the main track. Fault posed: the main track taken for every call that names none → the
+/// calls of the program read by the main boundary.
+#[test]
+fn the_commands_of_the_program_go_to_its_own_track() -> Outcome {
+    let program = TrackId::from_raw(1);
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&WAKER_SET)?;
+        builder.program_track(program, &PROGRAM_SETS);
+        Ok(())
+    })?;
+    let service = count_service_wakes(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let mut beside = Track::open(&registry, program)?;
+    let own = held_elsewhere(&registry, program)?;
+    queue(&registry, &mut interface(), "demo.set", 1)?;
+    queued(registry.call(
+        &mut interface(),
+        CallRequest::json("demo.set", r#"{"value":2}"#).on(TrackId::MAIN),
+    ))?;
+    queued(registry.call(
+        &mut interface(),
+        CallRequest::json(
+            crate::RUN_BATCH,
+            r#"{"steps":[{"name":"demo.set","args":{"value":3}}]}"#,
+        ),
+    ))?;
+    assert_eq!((wakes_of(&own), wakes_of(&service)), (1, 0));
+    assert_eq!(main.step(&registry).applied, 0);
+    assert_eq!(beside.step(&registry).applied, 3);
+    assert_eq!(beside.world.value, 3, "in the order of their calls");
+    queue(&registry, &mut interface(), "gi.set", 5)?;
+    assert_eq!(main.step(&registry).global, 1);
+    Ok(())
+}
+
+/// A host that stops closes every track but the main one, whatever places before them were never
+/// opened. Fault posed: the places counted instead of read by their number → a track past an
+/// empty place left open, its calls without an answer.
+#[test]
+fn a_track_past_a_place_never_opened_is_closed_at_the_stop() -> Outcome {
+    let registry = waker_registry(&settings())?;
+    let _main = Track::open(&registry, TrackId::MAIN)?;
+    let far = TrackId::from_raw(4);
+    let _far = Track::open(&registry, far)?;
+    registry.close_every_other_track();
+    assert!(registry.track(far).is_none());
+    assert!(registry.track(TrackId::MAIN).is_some());
+    Ok(())
+}
+
 /// What the lot of the service lends and holds for node S2.
 struct Service {
     global: GlobalCommands,

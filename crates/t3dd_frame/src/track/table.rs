@@ -282,6 +282,21 @@ impl TrackTable {
         if self.live >= self.limit {
             return Err(errors::track_limit(self.limit));
         }
+        self.first_place(held)
+    }
+
+    /// Keeps the first free place for a track the loop does not run (the track of a program,
+    /// played on a thread of its own): given to no track of the table, for the life of the table,
+    /// and not counted against the limit, which counts the tracks of the loop.
+    pub(crate) fn set_aside(&mut self) -> Result<TrackId, FrameError> {
+        let id = self.first_place(&[])?;
+        self.reserved.push(id);
+        Ok(id)
+    }
+
+    /// The first place neither taken, nor reserved, nor in `held`, the table grown when it must,
+    /// whatever the limit.
+    fn first_place(&mut self, held: &[TrackId]) -> Result<TrackId, FrameError> {
         let reserved = &self.reserved;
         let free = self.tracks.iter().enumerate().position(|(place, track)| {
             let kept = |id: &TrackId| usize::from(id.to_raw()) == place;
@@ -538,6 +553,22 @@ mod tests {
         assert!(hint(&mut table, &held).contains(FrameTracksSettings::LIMIT_NAME));
         assert!(table.remove(TrackId::from_raw(1)).is_some());
         assert_eq!(added(&mut table, &[]), Ok(0));
+    }
+
+    /// A place set aside is given to no track, and takes no part of the limit of the tracks.
+    /// Faults caught: the place given to the next track; the place counted, the last track of the
+    /// limit refused.
+    #[test]
+    fn a_place_set_aside_is_never_given_nor_counted() {
+        let mut table = TrackTable::new(1, 2);
+        assert_eq!(table.add(track()).map(TrackId::to_raw), Ok(0));
+        assert_eq!(table.set_aside().map(TrackId::to_raw), Ok(1));
+        assert_eq!(table.add(track()).map(TrackId::to_raw), Ok(2));
+        assert_eq!(
+            table.add(track()).map_err(|error| error.code),
+            Err(codes::TRACK_LIMIT)
+        );
+        assert_eq!(table.len(), 2);
     }
 
     /// What the refusal of a track added to `table`, the places `held` kept, says to do.

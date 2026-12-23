@@ -60,7 +60,7 @@ impl Registry {
 
     /// Closes the table of every open track that `closes` names.
     fn close_tracks(&self, closes: impl Fn(TrackId) -> bool) {
-        for number in 0..self.tracks.iter().count() {
+        for number in self.tracks.numbers() {
             if let Ok(number) = u16::try_from(number) {
                 let track = TrackId::from_raw(number);
                 if closes(track) {

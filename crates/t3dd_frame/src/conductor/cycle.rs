@@ -2957,6 +2957,17 @@ impl FrameConductor {
         self.insert_track(scheduler, None, spec, world, graphs, boundary)
     }
 
+    /// Keeps the number of a track this conductor does not run: the track a program holds beside
+    /// it and plays on a thread of its own. No track of the conductor takes that number; no lot, no
+    /// stage and no cycle knows it. Off the steady state, at the start.
+    ///
+    /// # Errors
+    ///
+    /// Every number of a track has its place.
+    pub fn set_aside_track(&mut self) -> Result<TrackId, FrameError> {
+        self.tracks.set_aside()
+    }
+
     /// The writer of the history of the track `id`, born with `world` at `rate`: its ring holds
     /// `frame.history.span_ms` of its steps, as the copies of its world say it until the
     /// conductor first reloaded the rings, the declared value where they hold none, then as the

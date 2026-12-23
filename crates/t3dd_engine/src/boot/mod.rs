@@ -126,15 +126,27 @@ impl ProgramCommands {
     };
 }
 
-/// Who opens and serves the main track of a host without a conductor (amendment 68 point 5).
+/// Fixed (structure): the number of the track a program holds beside the main one
+/// (`MainTrackHolder::Beside`): the first after the main track, which a conductor sets aside at its
+/// start, before any other track is born.
+pub(crate) const PROGRAM_TRACK: TrackId = TrackId::from_raw(TrackId::MAIN.to_raw() + 1);
+
+/// Who opens and serves the main track, and whether the program holds a track of its own
+/// (amendment 68 point 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MainTrackHolder {
     /// The facade opens and serves the main track: a world without entities, on the thread of the
     /// host.
     Facade,
     /// The program opens it before any server (`ServedBy::program_track_opener`), serves its
-    /// boundary on its own thread, and closes it before `serve` returns.
+    /// boundary on its own thread, and closes it before `serve` returns. Refused with a conductor,
+    /// which holds the main track (`engine.main_track_held`).
     Program,
+    /// The host holds the main track — its conductor, or the facade without one —, and the program
+    /// holds a track of its own beside it: the commands of its sets play there by default, on its
+    /// thread, and no step nor image waits for them (`Engine::program_track_opener`,
+    /// `ServedBy::program_track_opener`).
+    Beside,
 }
 
 /// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
@@ -1167,8 +1179,8 @@ pub(crate) fn start_parts(
     conductor: &ConductorLaunch,
     storage_of: StorageOf,
 ) -> Result<StartParts, EngineError> {
-    // A conductor holds its tracks: refused before anything of the process is touched, before
-    // any thread (amendment 68 point 5).
+    // A conductor holds the main track: refused before anything of the process is touched, before
+    // any thread (amendment 68 point 5). A track of the program beside it is not.
     if launch.program.main_track == MainTrackHolder::Program {
         return Err(error::main_track_held());
     }
@@ -1329,6 +1341,9 @@ fn common_start(
     // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
     // answers cannot hold the stop back (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §5, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 60).
     builder.stop_command(STOP_COMMAND);
+    if launch.program.main_track == MainTrackHolder::Beside {
+        builder.program_track(PROGRAM_TRACK, launch.program.sets);
+    }
     // The table of the codes of the host, and the refusal of a code of a module the foundation
     // holds (point 173), before the registry freezes.
     let code_table = CodeTable::build(
@@ -1557,7 +1572,9 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     // The main track, without a world, when the facade holds it; the program opens its own
     // otherwise, before any server (amendment 68 point 5).
     let facade_track = match launch.program.main_track {
-        MainTrackHolder::Facade => Some(facade_main_track(&commands, &play)?),
+        MainTrackHolder::Facade | MainTrackHolder::Beside => {
+            Some(facade_main_track(&commands, &play)?)
+        }
         MainTrackHolder::Program => None,
     };
     // The sets the program passed, then those of the modules it declares, with their copies and

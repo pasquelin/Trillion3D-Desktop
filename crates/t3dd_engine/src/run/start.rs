@@ -519,6 +519,17 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             more: Vec::new(),
         },
     )?;
+    // The number of the track of the program, when it asked for one: kept before any other track
+    // can be born, so that no track of the conductor ever takes it.
+    if let Some(program) = commands.program_track() {
+        let aside = conductor.set_aside_track()?;
+        if aside != program {
+            return Err(error::part(
+                "the track of the program",
+                &format!("the conductor kept the number {aside}, the commands go to {program}"),
+            ));
+        }
+    }
     // Born with the graphs of generation 1 bound: in force at once (point 146).
     host.graphs_in_force(generation);
     let key =
