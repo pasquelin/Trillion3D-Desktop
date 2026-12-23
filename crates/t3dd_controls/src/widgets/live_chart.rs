@@ -18,7 +18,7 @@
 
 use super::{Look, Rect, Words, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::numbers::HALVES;
+use crate::numbers::{DECIMAL_BASE_F64, HALVES};
 use crate::text::{Style, Text};
 
 /// Fixed (structure): the fewest samples a chart keeps, a line needing two.
@@ -34,9 +34,6 @@ pub const GRADUATIONS: usize = 4;
 
 /// Fixed (math): the leading figures of a round number, the greatest first.
 const ROUND: [f64; 3] = [5.0, 2.0, 1.0];
-
-/// Fixed (math): the base numbers are written in.
-const TEN: f64 = 10.0;
 
 /// Fixed (structure): how far over its limit a rate is drawn, as a share of it: two images that left
 /// together make a rate of a thousand a second, which would flatten all the others.
@@ -184,9 +181,9 @@ impl LiveChart {
         // The greatest power of `base` within `value`: its exponent is far within an i32.
         let power = |value: f64, base: f64| base.powi(value.log(base).floor() as i32);
         let most = greatest / LEAST_PARTS;
-        let unit = power(most, thousand);
+        let unit = power(greatest, thousand);
         let share = most / unit;
-        let ten = power(share, TEN);
+        let ten = power(share, DECIMAL_BASE_F64);
         let step = ROUND
             .into_iter()
             .map(|figure| figure * ten)
@@ -559,6 +556,8 @@ mod tests {
             of(734.0 * mib, None, 1024.0),
             [200.0 * mib, 400.0 * mib, 600.0 * mib]
         );
+        // A size past the thousand is round in the greater unit: « 1,0 Go » is one.
+        assert_eq!(of(1434.0 * mib, None, 1024.0), [512.0 * mib, 1024.0 * mib]);
         let none = LiveChart::new(4, 1).graduations(&spec(ChartLay::Lines, &[ONE]), 1000.0);
         assert_eq!(none, [None; GRADUATIONS]);
 

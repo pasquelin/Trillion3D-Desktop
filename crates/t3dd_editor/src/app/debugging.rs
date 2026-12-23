@@ -43,11 +43,6 @@ impl Debugging {
         }
     }
 
-    /// The calls of its reader not answered yet: that many played are its own.
-    pub(super) fn calls_awaited(&self) -> u32 {
-        self.reader.as_ref().map_or(0, Reader::calls_awaited)
-    }
-
     /// The engine may give a source again: asked at the next turn.
     pub(super) fn try_again(&mut self) {
         self.refused = false;

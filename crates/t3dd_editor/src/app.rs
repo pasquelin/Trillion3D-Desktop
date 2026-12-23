@@ -2825,11 +2825,10 @@ impl Running {
     /// applied or answered (a read answered at the boundary changes nothing but writes its line,
     /// which is to be painted).
     fn apply_calls(&mut self) -> u32 {
-        let awaited = self.debugging.calls_awaited();
         let applied = self.host.boundary(&mut self.session);
         // A command played may change what the debugging shows, the view still: read after it. The
-        // calls of a reading ask no other.
-        if applied > awaited {
+        // calls of a reading ask no other: the engine plays them, never counted here.
+        if applied > 0 {
             self.debugging.image(self.debug_period());
         }
         #[cfg(feature = "self-test")]
@@ -10694,6 +10693,7 @@ impl App {
         // A window covered is given no image by the system: the image composed is not presented.
         // Handed over to the thread of presentation, never waiting for the screen.
         let shown = if on_screen {
+            // Said again: an image of the engine may have taken the first with the view moved.
             running.say_lead(began);
             Some(running.presenter.present_changed(
                 &mut running.gpu,
@@ -13328,7 +13328,9 @@ impl App {
             // none was presented since (a rest before it is not its time).
             let live = running.live_reason().is_some() || testing;
             let wanted = wants_image(running.woken, live, running.composes(testing));
-            running.movement.want(wanted, now);
+            // `--spin` turns the camera once the image before is taken: its next is wanted all along.
+            let spins = self.options.spin.is_some() && running.showing();
+            running.movement.want(wanted || spins, now);
             if wanted {
                 running.readout.ask(now);
             }
