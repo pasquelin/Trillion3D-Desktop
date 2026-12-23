@@ -3289,33 +3289,46 @@ pub(super) mod tests {
         started
     }
 
-    /// Fixed (test): the bound of the start of
-    /// `the_start_says_once_it_stopped_waiting_for_its_waited_workers`, its own value, so that
-    /// what it says is told from what other tests say.
+    /// Fixed (test): the first bound of the start of
+    /// `the_start_says_once_it_stopped_waiting_for_its_waited_workers`, its own value and its own
+    /// doubles, so that what it says is told from what other tests say.
     const WAITED_SAID_WAIT: NanoDuration = NanoDuration::from_millis(37);
 
     /// The waited worker held before its turns past the bound (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 6 (b)): the
-    /// start goes on, and says so once to the journal. Fault seen failing: the warning not
-    /// written — said 0 times.
+    /// start goes on, and says so once to the journal. The worker of service comes first in the
+    /// same bound: a loaded machine that spends it all on that worker is told by the start itself,
+    /// which then waits for no waited worker, and the start is made again within twice the bound.
+    /// Fault seen failing: the warning not written — said 0 times.
     #[test]
     fn the_start_says_once_it_stopped_waiting_for_its_waited_workers() -> Result<(), TaskError> {
         t3dd_journal::test_support::settle();
         let after = t3dd_journal::newest_sequence();
-        let hold = std::sync::Arc::new(AtomicBool::new(false));
-        let held = Lift::holding(&hold);
-        let started = start_waited(WAITED_SAID_WAIT, &hold, 0, HeldThreads::new(holds_nothing));
-        // Raised before the start, which waits on it, and rebound after it, so that the guard
-        // falls before the scheduler, whose stop waits for the worker held, whatever way the test
-        // ends.
-        let held = held;
-        let line = waited_went_on(WAITED_SAID_WAIT);
-        let seen = until(|| said_after(after, &line) > 0);
-        let said = said_after(after, &line);
-        drop(held);
-        started?.stop();
-        assert!(seen, "the start did not say it stopped waiting");
-        assert_eq!(said, 1, "the start said it {said} times");
-        Ok(())
+        let mut bound = WAITED_SAID_WAIT;
+        loop {
+            let hold = std::sync::Arc::new(AtomicBool::new(false));
+            let held = Lift::holding(&hold);
+            let started = start_waited(bound, &hold, 0, HeldThreads::new(holds_nothing));
+            // Raised before the start, which waits on it, and rebound after it, so that the guard
+            // falls before the scheduler, whose stop waits for the worker held, whatever way the
+            // test ends.
+            let held = held;
+            let line = waited_went_on(bound);
+            let service_late = || said_after(after, &service_went_on(bound)) > 0;
+            let seen = until(|| said_after(after, &line) > 0 || service_late());
+            let said = said_after(after, &line);
+            drop(held);
+            started?.stop();
+            assert!(seen, "the start did not say it stopped waiting");
+            if !service_late() {
+                assert_eq!(said, 1, "the start said it {said} times");
+                return Ok(());
+            }
+            bound = NanoDuration(bound.0 * 2);
+            assert!(
+                bound <= SHARED_BOUND,
+                "the worker of service was late in every start"
+            );
+        }
     }
 
     /// Fixed (test): the bound of the start of

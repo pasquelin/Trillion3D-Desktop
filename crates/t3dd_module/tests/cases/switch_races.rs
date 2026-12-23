@@ -1734,19 +1734,25 @@ static OTHER_BASE: Latched = Latched {
     latch: &OTHER_BASE_LATCH,
     shapes_graphs: false,
 };
+static OTHER_TOP_LATCH: Latch = Latch::new();
+static OTHER_TOP: Latched = Latched {
+    latch: &OTHER_TOP_LATCH,
+    shapes_graphs: false,
+};
 static P_OTHER_BASE: PresentModule = present("other_base", &[], &OTHER_BASE);
-static P_OTHER_TOP: PresentModule = present("other_top", &["other_base"], &PLAIN);
+static P_OTHER_TOP: PresentModule = present("other_top", &["other_base"], &OTHER_TOP);
 
 /// A requirement asked on by the switch-on of another module (10), both withdrawn while the
 /// preparation of the requirement runs — the module (11), then the requirement (12) —: that
 /// switch-on is said cancelled once on each module, on the module by its own answer, on the
 /// requirement, on which nothing waits, by the host alone; at the outcome of the requirement,
 /// its switch-off is said stopped, and its end is recorded once, for the command that
-/// withdrew it.
+/// withdrew it. The preparation of the module, in the background too, ends last: its own
+/// switch-off is said stopped then, at its outcome, never at the end of the requirement.
 #[test]
 fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
     let mut bench = Bench::said_off(&[&P_OTHER_BASE, &P_OTHER_TOP])?;
-    let latch = OTHER_BASE_LATCH.held();
+    let (latch, top_latch) = (OTHER_BASE_LATCH.held(), OTHER_TOP_LATCH.held());
     let mut ctx = ServiceContext::main(&mut bench.world);
     let mut heard = Heard::of(&bench.commands, &TOPICS)?;
     let (base, top) = (
@@ -1765,6 +1771,16 @@ fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
         &mut bench.host,
         &mut ctx,
         "other_base",
+        ModuleState::Off
+    ));
+    // Nothing asks for a lot, and the module still prepares: its switch-off waits.
+    assert!(rest(&mut bench.host, &mut ctx));
+    assert!(invocations(&mut heard, &bench.commands, STOPPED, top).is_empty());
+    drop(top_latch);
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        "other_top",
         ModuleState::Off
     ));
     assert!(rest(&mut bench.host, &mut ctx));

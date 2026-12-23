@@ -2990,8 +2990,13 @@ pub(crate) mod tests {
     /// test reads its trace: `REST_STALLS` delays of the test, in which a fault that keeps setting
     /// the deadline at rest steps again.
     const REST: Duration = Duration::from_millis(IMAGE_STALL_MS as u64 * REST_STALLS);
-    /// Fixed (test): the time between two images.
-    const IMAGE_STEP: Duration = Duration::from_millis(2);
+    /// Fixed (test): the time between two images, in milliseconds.
+    const IMAGE_STEP_MS: u32 = 2;
+    /// Fixed (test): the most images a right watcher takes to bring `IMAGE_SERVICE_POINTS`, however
+    /// slow the machine: from a service point to the next, one image seen, those whose steps last
+    /// the delay (each at least `IMAGE_STEP_MS`), one whose turn begins past it, and two spare.
+    const IMAGES_AT_MOST: u64 =
+        IMAGE_SERVICE_POINTS * (IMAGE_STALL_MS.div_ceil(IMAGE_STEP_MS) as u64 + 4);
     /// Fixed (test): how late after its deadline a service point may come on a machine loaded by
     /// the whole suite. Far under `gpu.watch.hang_ms` by default, two seconds, the delay after
     /// which a watcher waiting for a value turns anyway: a service point that comes by that way,
@@ -3136,7 +3141,8 @@ pub(crate) mod tests {
     /// points, then none; each image is reached once the watcher took a turn that began after its
     /// value was armed and waited, a turn without an image new to it between images. The rule is
     /// checked on the trace of the watcher's own instants, not on a count in a window of the
-    /// test's clock, so a loaded machine only makes the test longer:
+    /// test's clock, so a loaded machine only makes the test longer (a watcher that brings none
+    /// is found by the count of the images, `IMAGES_AT_MOST`):
     /// - each deadline an image brings lies `stall_ms` ahead of the turn that saw it, and is never
     ///   brought again before it is served; the turns of the watcher follow one another on its one
     ///   thread, so a deadline is brought no sooner than the service point before it, and served
@@ -3202,10 +3208,11 @@ pub(crate) mod tests {
                 break reach_began;
             }
             assert!(
-                began.elapsed() < TEST_DEVICE_WAIT_LIMIT,
-                "{served} service points while images passed for {TEST_DEVICE_WAIT_LIMIT:?}"
+                (reaches.len() as u64) < IMAGES_AT_MOST,
+                "{served} service points for {IMAGES_AT_MOST} images, in {:?}",
+                began.elapsed()
             );
-            thread::sleep(IMAGE_STEP);
+            thread::sleep(Duration::from_millis(u64::from(IMAGE_STEP_MS)));
         };
         // Then the watcher serves what is due and stays quiet for `REST`: its last service point
         // after the last image, then asleep without a deadline, nothing armed nor due.
