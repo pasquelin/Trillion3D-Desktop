@@ -387,9 +387,9 @@ fn a_long_compilation_after_two_growths_gives_no_form_up() {
 }
 
 /// The room of an image grows, and the card refuses the passes that know it: those in force, older
-/// than what the images bring, are given up after `render_graph.trial.lost_images` images, and their
-/// output fails with a word. Fault to see failing: the passes excused for ever once others are given,
-/// the image still without a word.
+/// than what the images bring, are to be given up after `render_graph.trial.lost_images` images. Once
+/// the card takes passes again, the next growth draws. Fault to see failing: the passes excused for
+/// ever once others are given, the image still without a word.
 #[test]
 fn passes_whose_next_ones_are_refused_are_given_up() {
     within_limit(|| {
@@ -413,6 +413,12 @@ fn passes_whose_next_ones_are_refused_are_given_up() {
             assert_eq!(lost, Some(ImageLoss::PassFault));
         }
         assert!(rig.gives_up(0), "nothing follows them");
+        // The memory is free again: the passes of the next growth are taken.
+        rig.graphs.faults.refused = None;
+        rig.head(0, &[crowd(800)]);
+        rig.settle();
+        assert!(rig.compiled(0) > compiled);
+        assert!(!rig.gives_up(0));
     });
 }
 
