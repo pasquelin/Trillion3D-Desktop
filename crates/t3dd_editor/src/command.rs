@@ -1017,8 +1017,8 @@ pub mod commands {
     use super::{
         BranchArgs, CameraArgs, CaptureArgs, CaptureWhat, ColourArgs, DocumentArgs, EditorState,
         EntityArgs, FilterArgs, FlyArgs, FoldArgs, LayoutSizeArgs, LogFilterArgs, LookArgs,
-        McpConfigState, ModuleArgs, MoveArgs, NameArgs, ObjectArgs, ObjectMakeArgs, ObjectState, PanelArgs,
-        PanelMoveArgs, PartArgs, PlaceArgs, PointArgs, RowArgs, ScrollArgs, SettingArgs,
+        McpConfigState, ModuleArgs, MoveArgs, NameArgs, ObjectArgs, ObjectMakeArgs, ObjectState,
+        PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, PointArgs, RowArgs, ScrollArgs, SettingArgs,
         SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs,
         UnbuiltField, UnbuiltList, WindowArgs, Writ, codes, mcp_config,
     };
@@ -2169,7 +2169,10 @@ pub mod commands {
 
     /// The object `args` names: the entity given, the one object of that name, or the one chosen.
     /// Refused for both a handle and a name, for a name no object has, or that several have.
-    pub(super) fn object_named(session: &Session, args: &ObjectArgs) -> Result<EntityHandle, CommandError> {
+    pub(super) fn object_named(
+        session: &Session,
+        args: &ObjectArgs,
+    ) -> Result<EntityHandle, CommandError> {
         let name = match (&args.entity, &args.name) {
             (Some(entity), None) => return handle(entity),
             (None, None) => return chosen_or_refused(&session.editor),
@@ -2205,7 +2208,10 @@ pub mod commands {
     }
 
     /// The object `entity` as it stands; refused for one gone.
-    pub(super) fn object_state(session: &Session, entity: EntityHandle) -> Result<ObjectState, CommandError> {
+    pub(super) fn object_state(
+        session: &Session,
+        entity: EntityHandle,
+    ) -> Result<ObjectState, CommandError> {
         let values = session.swarm.look(entity).ok_or_else(entity_gone)?;
         let point = |at: Vec3| PointArgs {
             x: at.x,

@@ -254,6 +254,13 @@ fn a_call_waits_for_the_person_in_front_of_the_host() -> Outcome {
     assert_eq!(alone.person_wait(), None);
     let answered = said(&alone.call(&remove)?)?;
     assert_eq!(code(&answered), "command.needs_confirmation");
+    // One that asks for more than the host gives has what the host gives.
+    let greedy = ClientIdentity {
+        scopes: Some(Grants::NONE.grant(Effect::Destroy)),
+        ..ClientIdentity::default()
+    };
+    let answered = said(&hosted.attach(&greedy)?.call(&remove)?)?;
+    assert_eq!(code(&answered), "command.needs_confirmation");
     let mut person = attach(&hosted, true)?;
     let refuse_all = |person: &mut LinkClient| -> Outcome<u32> {
         let listed = said(&person.call(&ClientCall::new(t3dd_command::CONFIRMATION_LIST, "{}"))?)?;
@@ -269,7 +276,7 @@ fn a_call_waits_for_the_person_in_front_of_the_host() -> Outcome {
         }
         Ok(refused)
     };
-    assert_eq!(refuse_all(&mut person)?, 1);
+    assert_eq!(refuse_all(&mut person)?, 2);
     hosted.commands.show_confirmations(Box::new(|| {}));
     let mut held = hosted.attach(&agent)?;
     assert!(held.person_wait().is_some());
