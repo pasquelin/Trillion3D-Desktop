@@ -11,7 +11,7 @@ use t3dd_reflect::Unit;
 use t3dd_settings::SettingValue;
 
 use crate::command::Rgb;
-use crate::settings::ReduceMotion;
+use crate::settings::{NavigationSettings, ReduceMotion};
 
 /// The pages of the window of settings, in the order of its list (the editor of the style's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,10 +227,12 @@ const RULES: &[Choice] = &[
     Choice::Word(Label::RuleStopQuietest),
 ];
 const VIEWS: &[Choice] = &[Choice::Word(Label::ViewBeauty)];
+/// The choices of the navigation, in the order of their settings (`navigation_profile.rs`).
 const SCHEMES: &[Choice] = &[
     Choice::Word(Label::NavStudio),
-    Choice::Word(Label::NavBlender),
+    Choice::Name(crate::navigation_profile::SHOWN_NAME_OF_WALK_AND_FLY),
     Choice::Word(Label::NavUnity),
+    Choice::Word(Label::NavBlender),
     Choice::Word(Label::NavRoblox),
     Choice::Word(Label::NavCustom),
 ];
@@ -238,6 +240,19 @@ const ORBITS: &[Choice] = &[
     Choice::Word(Label::OrbitLeftAlt),
     Choice::Word(Label::OrbitLeft),
     Choice::Word(Label::OrbitMiddle),
+];
+const PANS: &[Choice] = &[
+    Choice::Word(Label::OrbitMiddle),
+    Choice::Word(Label::PanMiddleShift),
+    Choice::Word(Label::PanLeftAltShift),
+];
+const DOLLIES: &[Choice] = &[
+    Choice::Word(Label::DollyRightAlt),
+    Choice::Word(Label::DollyMiddleControl),
+];
+const LEFT_DRAGS: &[Choice] = &[
+    Choice::Word(Label::GestureWalk),
+    Choice::Word(Label::GestureRectangle),
 ];
 const FLIES: &[Choice] = &[
     Choice::Word(Label::FlyAnyButton),
@@ -351,6 +366,46 @@ pub(crate) const MIRRORED: &[(&str, &str, Mirror)] = &[
         crate::settings::ChartValues::HANDLE_SIZE_NAME,
         Mirror::Number,
     ),
+    (
+        "view.scheme",
+        crate::settings::NavigationSettings::PROFILE_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.orbit_with",
+        crate::settings::NavigationSettings::CUSTOM_ORBIT_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.pan_with",
+        crate::settings::NavigationSettings::CUSTOM_PAN_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.dolly_with",
+        crate::settings::NavigationSettings::CUSTOM_DOLLY_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.left_drag",
+        crate::settings::NavigationSettings::CUSTOM_LEFT_DRAG_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.fly_keys",
+        crate::settings::NavigationSettings::CUSTOM_FLY_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.fly_speed",
+        crate::settings::NavigationSettings::FLY_SPEED_NAME,
+        Mirror::Number,
+    ),
+    (
+        "view.boost",
+        crate::settings::NavigationSettings::BOOST_FACTOR_NAME,
+        Mirror::Number,
+    ),
 ];
 
 /// Fixed (structure): data of example: the lines of example, page by page, in the order the window shows them.
@@ -403,11 +458,14 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Compiler, "compiler.simplification", (Label::RowSimplification, Some(Label::RowSimplificationHelp)), Kind::Toggle, Initial::Bool(true)),
     row(PageId::Three, "view.scheme", (Label::RowNavPreset, Some(Label::RowNavPresetHelp)), Kind::Choice(SCHEMES), Initial::Choice(0)),
     row(PageId::Three, "view.orbit_with", (Label::RowOrbitWith, Some(Label::RowOrbitWithHelp)), Kind::Choice(ORBITS), Initial::Choice(0)),
+    row(PageId::Three, "view.pan_with", (Label::RowPanWith, None), Kind::Choice(PANS), Initial::Choice(0)),
+    row(PageId::Three, "view.dolly_with", (Label::RowDollyWith, None), Kind::Choice(DOLLIES), Initial::Choice(0)),
+    row(PageId::Three, "view.left_drag", (Label::RowLeftDrag, None), Kind::Choice(LEFT_DRAGS), Initial::Choice(0)),
     row(PageId::Three, "view.fly_keys", (Label::RowFlyKeys, None), Kind::Choice(FLIES), Initial::Choice(0)),
     row(PageId::Three, "view.orbit_selection", (Label::RowOrbitSelection, Some(Label::RowOrbitSelectionHelp)), Kind::Toggle, Initial::Bool(true)),
     row(PageId::Three, "view.orbit_cursor", (Label::RowOrbitCursor, None), Kind::Toggle, Initial::Bool(false)),
-    row(PageId::Three, "view.fly_speed", (Label::RowFlySpeed, Some(Label::RowFlySpeedHelp)), Kind::Slider { min: 0.1, max: 20.0, step: 0.1 }, Initial::Number(4.0)),
-    row(PageId::Three, "view.boost", (Label::RowBoost, Some(Label::RowBoostHelp)), Kind::Slider { min: 1.0, max: 10.0, step: 0.5 }, Initial::Number(4.0)),
+    row(PageId::Three, "view.fly_speed", (Label::RowFlySpeed, Some(Label::RowFlySpeedHelp)), Kind::Slider { min: *NavigationSettings::FLY_SPEED_RANGE.start(), max: *NavigationSettings::FLY_SPEED_RANGE.end(), step: 0.5 }, Initial::Number(NavigationSettings::FLY_SPEED_DEFAULT)),
+    row(PageId::Three, "view.boost", (Label::RowBoost, Some(Label::RowBoostHelp)), Kind::Slider { min: *NavigationSettings::BOOST_FACTOR_RANGE.start(), max: *NavigationSettings::BOOST_FACTOR_RANGE.end(), step: 0.5 }, Initial::Number(NavigationSettings::BOOST_FACTOR_DEFAULT)),
     row(PageId::Three, "view.handle_size", (Label::RowHandleSize, Some(Label::RowHandleSizeHelp)), Kind::Slider { min: 0.75, max: 2.0, step: 0.05 }, Initial::Number(crate::settings::ChartValues::HANDLE_SIZE_DEFAULT)),
     row(PageId::Three, "view.surface_align", (Label::RowSurfaceAlign, Some(Label::RowSurfaceAlignHelp)), Kind::Toggle, Initial::Bool(false)),
     row(PageId::Three, "view.surface_offset", (Label::RowSurfaceOffset, Some(Label::RowSurfaceOffsetHelp)), Kind::Slider { min: 0.0, max: 1.0, step: 0.01 }, Initial::Number(0.0)),

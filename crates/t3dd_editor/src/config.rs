@@ -31,6 +31,7 @@ use t3dd_settings::{SettingKey, SettingValue};
 use crate::command::{self, Action, Combination, Held, KeyContext, SLOTS};
 use crate::engine_settings::{EngineSettings, Given, LineKind, LineNote};
 use crate::labels::{Label, Language, unit_words};
+use crate::navigation_profile::{self, NavigationProfile, Scheme};
 use crate::panels::write_colour;
 use crate::sample_data::{self, Choice, Initial, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
@@ -812,6 +813,9 @@ pub(crate) struct Config {
     /// The key of the boost of a flight (`editor.navigation.boost_key`): a way of the flight is
     /// never given it ([`command::may_hold`]).
     boost: BoostKey,
+    /// The choices of the lines of the navigation what is said of them was last written for
+    /// ([`Self::describe_navigation`]).
+    navigation_said: Option<[usize; navigation_profile::LINES.len()]>,
     /// The swatch of a colour was clicked since the host last looked: its picker opens, or its
     /// window comes to the front.
     colour_clicked: bool,
@@ -971,6 +975,7 @@ impl Config {
         }
         let mut config = Self {
             boost: session.settings.followed().navigation.now().boost_key,
+            navigation_said: None,
             room: bounds,
             language,
             search: TextField::new(FieldKind::WindowSearch, "", SEARCH_BYTES),
@@ -1246,6 +1251,16 @@ impl Config {
             Cow::Borrowed(Label::GameControls.text(language)),
             Label::GameControlsHelp.text(language),
             Control::None,
+        );
+        // The keys of the profile of the navigation given back to every action.
+        shown(
+            PageId::Shortcuts,
+            Cow::Borrowed(Label::ShortcutsRestore.text(language)),
+            Label::ShortcutsRestoreHelp.text(language),
+            Control::Action(
+                ButtonState::default(),
+                Label::ShortcutsRestoreButton.text(language),
+            ),
         );
         // Each action a key plays, its places as their defaults until the session is read.
         for action in command::BOUND {
@@ -1584,6 +1599,7 @@ impl Config {
                 row.kept.trial_closed = closed;
                 row.greyed = closed.then(|| Label::TrialNotTaken.text(self.language));
                 set_disabled(&mut row.control, closed);
+                self.navigation_said = None;
                 self.laid_for = None;
             }
             // The window's own note first (born of a gesture, gone at the next), else what the
@@ -1598,6 +1614,10 @@ impl Config {
             let language = self.language;
             let said = line_note(row.kept.note.as_ref(), row.kept.state.as_ref(), language);
             let (words, act) = said.map_or((None, None), |(words, act)| (Some(words), act));
+            // A line with nothing more to say takes back what the navigation says under it.
+            if words.is_none() {
+                self.navigation_said = None;
+            }
             row.said.set_note(words);
             row.kept.note_act = act;
             row.kept.note_line = ActionLine::default();
@@ -2710,6 +2730,52 @@ impl Config {
         }
     }
 
+    /// Gives every shortcut its keys by default again, those of the profile of the navigation:
+    /// told to the session with the event.
+    fn restore_shortcuts(&mut self) {
+        for row in &mut self.rows {
+            if let Control::Capture(shortcut) = &mut row.control {
+                shortcut.slots = [Held::Default; SLOTS];
+            }
+        }
+        self.conflict = None;
+        self.untold = true;
+        self.find_clashes();
+    }
+
+    /// Says under the line of the profile of the navigation what each button of the mouse does in
+    /// it, as the lines stand (a choice not applied yet too), and greys the lines of the gestures
+    /// a person chooses while the profile is not theirs: only when one of these lines changed.
+    fn describe_navigation(&mut self) {
+        let chosen = |name: &str| {
+            let row = self.rows.iter().find(|row| row.name == name);
+            match row.map(|row| &row.control) {
+                Some(Control::Choice(_, _, chosen)) => *chosen,
+                _ => 0,
+            }
+        };
+        let ranks = navigation_profile::LINES.map(chosen);
+        if self.navigation_said == Some(ranks) {
+            return;
+        }
+        self.navigation_said = Some(ranks);
+        let scheme = Scheme::of_ranks(ranks);
+        let closed = scheme.profile != NavigationProfile::Custom;
+        let language = self.language;
+        let [profile, gestures @ ..] = navigation_profile::LINES;
+        for row in &mut self.rows {
+            if row.name == profile {
+                let mut words = String::new();
+                scheme.write_words(&mut words, language);
+                row.said.set_note(Some((words, "", false)));
+            } else if gestures.contains(&&*row.name) {
+                row.greyed = closed.then(|| Label::SchemeNotCustom.text(language));
+                set_disabled(&mut row.control, closed);
+            }
+        }
+        self.laid_for = None;
+    }
+
     /// Which places of the shortcut of the line `index` hold a combination another command of a
     /// context that may be active with it holds too, or a row of the menus of the system keeps:
     /// two commands for one key, one of them alone answers.
@@ -3735,8 +3801,13 @@ impl Config {
                 }
                 _ => None,
             },
+            // The one button of the page of the shortcuts gives back the keys of the profile.
             Control::Action(state, _) => {
-                let _ = state.event(event, rect);
+                if state.event(event, rect) == Intent::Pressed && row.page == PageId::Shortcuts {
+                    self.restore_shortcuts();
+                    self.show(text, look);
+                    return;
+                }
                 None
             }
             Control::Capture(_) | Control::Readout(_) | Control::None => None,
@@ -3759,6 +3830,7 @@ impl Config {
 
     /// Draws the window, its open list left to its surface, the picker of a colour to its window.
     pub(crate) fn draw(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look)) {
+        self.describe_navigation();
         self.laid(text, look);
         self.place(look);
         let layout = self.layout;
@@ -4766,6 +4838,8 @@ fn line_note(
 fn read_row(row: &mut Row, session: &Session, language: Language) {
     // A shortcut shows what the session holds, unless a capture waits on it.
     if let Control::Capture(shortcut) = &mut row.control {
+        // The profile of the navigation gives some of them.
+        shortcut.defaults = session.shortcuts.defaults(shortcut.action);
         if shortcut.waiting().is_none() {
             let held = session.shortcuts.places(shortcut.action);
             shortcut.slots = held;
@@ -5074,6 +5148,61 @@ mod tests {
             Some(rank) => rank,
             None => panic!("a line {name}"),
         }
+    }
+
+    /// The line of the profile of the navigation says what each press does in the profile chosen,
+    /// before it is applied too; the gestures a person chooses open with the profile `custom`.
+    #[test]
+    fn the_line_of_the_navigation_says_what_each_press_does() {
+        let (_host, session, _on) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let mut config = window(&session, (&text, &look), PageId::Three);
+        let [profile, gestures @ ..] = navigation_profile::LINES;
+        let mut notes = Vec::new();
+        for chosen in NavigationProfile::ALL {
+            let rank = row_named(&config, profile);
+            let Control::Choice(_, _, line) = &mut config.rows[rank].control else {
+                panic!("{profile} is a list");
+            };
+            *line = chosen.rank();
+            config.describe_navigation();
+            let note = format!("{:?}", config.rows[rank].said);
+            // Where nothing was chosen yet, `custom` does what `walk_and_fly` does.
+            let as_before = notes.iter().position(|before| *before == note);
+            let expected = (chosen == NavigationProfile::Custom)
+                .then_some(NavigationProfile::WalkAndFly.rank());
+            assert_eq!(as_before, expected, "{chosen:?}");
+            notes.push(note);
+            for name in gestures {
+                let row = &config.rows[row_named(&config, name)];
+                let open = chosen == NavigationProfile::Custom;
+                assert_eq!(row.greyed.is_none(), open, "{chosen:?} {name}");
+            }
+        }
+    }
+
+    /// The button of the page of the shortcuts gives every action its keys by default again, and
+    /// the session hears of it.
+    #[test]
+    fn the_button_of_the_shortcuts_puts_back_the_keys_of_the_profile() {
+        let (_host, session, _on) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let mut config = window(&session, (&text, &look), PageId::Shortcuts);
+        let Some(index) = config.shortcut_row(Action::Undo) else {
+            panic!("the undo has a line");
+        };
+        let slots = |config: &Config| match &config.rows[index].control {
+            Control::Capture(shortcut) => shortcut.slots,
+            _ => panic!("a capture"),
+        };
+        if let Control::Capture(shortcut) = &mut config.rows[index].control {
+            shortcut.slots[0] = Held::Given(None);
+        }
+        config.restore_shortcuts();
+        assert_eq!(slots(&config), [Held::Default; SLOTS]);
+        assert!(config.untold, "the session is told");
     }
 
     #[test]
@@ -7763,7 +7892,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let config = window(&session, (&text, &look), PageId::General);
         for (name, page) in [
-            (NavigationSettings::FLY_SPEED_NAME, PageId::Three),
+            (NavigationSettings::BOOST_KEY_NAME, PageId::Three),
             (
                 t3dd_system_ui::FullScreenSettings::HOLD_HEAD_NAME,
                 PageId::General,
@@ -7782,7 +7911,7 @@ mod tests {
             let row = row_named(&config, name);
             assert_eq!(config.rows[row].page, page, "{name}");
         }
-        let navigation = row_named(&config, NavigationSettings::FLY_SPEED_NAME);
+        let navigation = row_named(&config, NavigationSettings::BOOST_KEY_NAME);
         let Some(section) = config.rows[navigation].section else {
             panic!("in a section");
         };
