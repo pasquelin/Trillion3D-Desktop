@@ -515,9 +515,9 @@ pub struct ServiceOnlyLoop {
     pub(crate) host_sets: Arc<[&'static SettingSetDecl]>,
     /// The facts a lot gathers for the registry: none when nothing changed.
     pub(crate) pending_facts: Option<FactSet>,
-    /// Whether the files of the player that wait are written now, their delay ended: the
-    /// stop.
-    pub(crate) flush: bool,
+    /// Whether the lots start the write of every file of the player that waits, whatever its
+    /// delay: the stop.
+    pub(crate) writes_saves: bool,
     /// The end of the wait of the stop for the files of the player
     /// (`engine.stop.user_files_budget_ms`): a due of the loop, which sleeps until it.
     pub(crate) stop_due: Option<Nanos>,
@@ -593,8 +593,11 @@ impl ServiceOnlyLoop {
         let service = &mut self.lent.service;
         service.begin_lot(now, &self.commands);
         service.apply_waiting();
-        let saves_due = if self.flush { Nanos(u64::MAX) } else { now };
-        service.start_due_saves(&self.commands, &mut self.saves, saves_due);
+        if self.writes_saves {
+            service.start_saves_at_the_stop(&self.commands, &mut self.saves);
+        } else {
+            service.start_due_saves(&self.commands, &mut self.saves, now);
+        }
         // The boundary of the main track and its reads, when the facade holds it; the program
         // that holds it plays them on its own thread.
         let boundary_applied = match &mut self.facade_track {
@@ -914,6 +917,7 @@ impl ServiceOnlyLoop {
             || self.pending_facts.is_some()
             || self.upkeep.topology_waits == TopologyWait::Pass
             || self.upkeep.reread_ended()
+            || (self.writes_saves && crate::stop::a_save_waits(self.lent.service.user_saves()))
             || self.next_due().is_some_and(|due| due <= self.clock.now())
     }
 
@@ -1077,7 +1081,8 @@ impl ServiceOnlyLoop {
     /// From now on, the files of the player that wait are written at once, and the loop has a
     /// due at `deadline`, the end of the wait of the stop.
     pub fn flush_saves(&mut self, deadline: Nanos) {
-        self.flush = true;
+        self.lent.service.hold_user_saves();
+        self.writes_saves = true;
         self.stop_due = Some(deadline);
         self.waker.wake();
     }
@@ -1090,16 +1095,6 @@ impl ServiceOnlyLoop {
     /// The clock of the loop.
     pub fn now(&self) -> Nanos {
         self.clock.now()
-    }
-
-    /// Whether no file of the player is being written, and none waits that a flush has not
-    /// tried once: written, or its write ended in failure.
-    pub fn saves_settled(&self) -> bool {
-        self.lent
-            .service
-            .user_saves()
-            .iter()
-            .all(|save| !save.writing && (!self.flush || save.due > self.clock.now()))
     }
 
     /// The waker of the loop.

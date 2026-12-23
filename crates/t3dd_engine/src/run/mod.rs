@@ -24,7 +24,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use t3dd_base::{
-    ArgValue, EngineError, HostKind, HostProfile, KnownModule, NO_MODULES, SessionSeed, TrackId,
+    ArgValue, EngineError, HostKind, HostProfile, KnownModule, NO_MODULES, Nanos, SessionSeed,
+    TrackId,
 };
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
@@ -32,6 +33,7 @@ use t3dd_frame::conductor::{ConductorStatus, FrameConductor};
 use t3dd_frame::track::FrameError;
 use t3dd_journal::IdleWakerHold;
 use t3dd_module::{BuildMark, ChangeCause, PresentModule, ServiceContext};
+use t3dd_settings::commands::{SettingsService, UserSave};
 use t3dd_tasks::{Scheduler, codes as scheduler_codes};
 
 pub(crate) use main_thread::{MainThreadWait, takes_the_main_thread};
@@ -45,7 +47,7 @@ use self::source::FacadeServices;
 use crate::boot::files::host_storage;
 use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, start_parts};
 use crate::engine_commands::StopAsk;
-use crate::stop::{StopReport, finish};
+use crate::stop::{LotsAtTheStop, StopReport, every_save_tried, finish, serve_the_stop};
 
 /// Puts `value` in the passage of one place `queue`, in place of a value not taken yet: the
 /// last wins.
@@ -454,10 +456,11 @@ impl LocalEngine {
         }
     }
 
-    /// The stop, once: no application of `task.*` is posted any more and the one in flight is
-    /// awaited; the modules stopped, in the reverse order of the sort, in the main world at
-    /// home; the conductor closed, every lot taken back; the host of the modules let go; then
-    /// the end common to every host.
+    /// The stop, once, its waits within one due taken as it begins: no application of `task.*` is
+    /// posted any more and the one in flight is awaited; the files of the player written and the
+    /// jobs of the commands ended (`serve_the_stop`); the modules stopped, in the reverse order of
+    /// the sort, in the main world at home; the conductor closed, every lot taken back; the host
+    /// of the modules let go; then the end common to every host.
     fn stop_in_order(&mut self) -> (StopReport, Option<ConductorStatus>) {
         let mut report = StopReport::default();
         // From now on a stop signal asks nothing more: it is a signal during a stop, which may
@@ -474,6 +477,10 @@ impl LocalEngine {
         else {
             return (report, None);
         };
+        // One due for the waits of the stop, all together, from here.
+        let clock = commands.clock();
+        let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));
+        let deadline = clock.now().saturating_add(limit);
         // The last run told its panic already: one read by this stop is not told again. Read
         // from the last run alone: the cause a run that failed leaves is an older run's.
         if self.run_said_a_panic
@@ -531,6 +538,12 @@ impl LocalEngine {
                 );
             }
         }
+        let mut lots = ConductorAtTheStop {
+            conductor: &mut conductor,
+            scheduler: &scheduler,
+            commands: &commands,
+        };
+        serve_the_stop(&mut lots, &commands, deadline, &mut report);
         if let (Some(host), Some(lot)) = (services.host_mut(), conductor.track_lot(self.main)) {
             let mut ctx = ServiceContext {
                 track: self.main,
@@ -566,19 +579,87 @@ impl LocalEngine {
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
         // worker read by the last look of the common end, once the scheduler stopped —: told by
         // `engine.stopped_on_panic` already, the exit fails for it too.
-        let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));
+        // What the files of the player and the jobs left of the due.
+        let left = move || deadline.saturating_since(clock.now());
         if finish(
             scheduler,
             commands,
             &panics,
             sorter.as_mut(),
-            || limit,
+            left,
             close_here,
             &mut report,
         ) {
             self.cause = ExitCause::StoppedOnPanic;
         }
         (report, status)
+    }
+}
+
+/// The conductor at the stop, its loop ended: it plays no step any more, and its main track, at
+/// home, still serves its calls, the global commands and the ends of the jobs
+/// (`FrameConductor::end_global_work`), the modules still there.
+struct ConductorAtTheStop<'a> {
+    conductor: &'a mut FrameConductor,
+    scheduler: &'a Scheduler,
+    commands: &'a Registry,
+}
+
+impl ConductorAtTheStop<'_> {
+    /// Serves until `ended`, or until `until`; a refusal of the scheduler is said, what it leaves
+    /// is told by the common end.
+    fn serve(
+        &mut self,
+        until: Nanos,
+        starts_saves: bool,
+        ended: &mut dyn FnMut(Option<&SettingsService>) -> bool,
+    ) {
+        let served = self.conductor.end_global_work(
+            self.scheduler,
+            self.commands,
+            until,
+            starts_saves,
+            ended,
+        );
+        if let Err(refused) = served {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the stop did not wait for the files of the player nor for the jobs of the commands: {}",
+                refused.to_string()
+            );
+        }
+    }
+}
+
+impl LotsAtTheStop for ConductorAtTheStop<'_> {
+    fn lift_the_energy_pause(&self) {
+        self.scheduler.lift_energy_pause_for_the_stop();
+    }
+
+    fn user_saves(&mut self) -> &[UserSave] {
+        self.conductor
+            .main_service_load()
+            .and_then(|load| load.settings.as_deref())
+            .map_or(&[], SettingsService::user_saves)
+    }
+
+    fn write_saves(&mut self, deadline: Nanos) {
+        self.serve(deadline, true, &mut |service| {
+            service.is_none_or(|service| every_save_tried(service.user_saves()))
+        });
+    }
+
+    fn end_the_jobs(&mut self, deadline: Nanos) {
+        let commands = self.commands;
+        commands.close_every_other_track();
+        self.serve(deadline, false, &mut |_service| {
+            commands.cancel_jobs_for_the_stop() == 0
+        });
+        let load = self.conductor.main_service_load();
+        if let Some(service) = load.and_then(|load| load.settings.as_deref_mut()) {
+            service.try_user_saves_again();
+        }
     }
 }
 
@@ -768,6 +849,201 @@ mod tests {
             runs,
             [(true, ExitCause::StoppedOnPanic), (true, ExitCause::Asked)],
             "each run ends on its own stop"
+        );
+    }
+
+    /// The stop of a host with a conductor tells the end of each job once, no step played any
+    /// more: the end deposited after the last lot, finished; the job that waits, cancelled.
+    /// Faults posed: no pass at the stop and no last telling → neither end is told; the last
+    /// telling alone → the job that had finished is told cancelled.
+    #[test]
+    fn the_stop_tells_the_end_of_each_job_once() {
+        use crate::service_only::test_host::{TRIAL_PROGRAM, end_told, trial_job};
+        use t3dd_command::JobState;
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-jobs-at-the-stop");
+        let mut launch = launch_in(folder.path(), None);
+        launch.program = TRIAL_PROGRAM;
+        let engine = engine_of(&launch);
+        let commands = commands_of(&engine);
+        let mut heard =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.finished"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let ended = trial_job(&commands, "session.trial.run", JobState::Finishing);
+        let _report = engine.stop();
+        assert_eq!(
+            end_told(&mut heard, &commands, ended),
+            (1, Some(JobState::Finished))
+        );
+        assert_eq!(
+            end_told(&mut heard, &commands, waiting),
+            (1, Some(JobState::Cancelled))
+        );
+    }
+
+    /// An engine of the program of the trials with the arguments `more`.
+    fn trial_engine(folder: &TestFolder, more: &[&str]) -> super::LocalEngine {
+        let mut launch = launch_in(folder.path(), None);
+        launch.program = crate::service_only::test_host::TRIAL_PROGRAM;
+        launch
+            .arguments
+            .extend(more.iter().map(|argument| String::from(*argument)));
+        engine_of(&launch)
+    }
+
+    /// The file of the user of `engine` changed now, its write waiting for its delay.
+    fn change_the_user_file(engine: &mut super::LocalEngine) {
+        engine
+            .running
+            .as_mut()
+            .and_then(|running| running.conductor.main_service_load())
+            .and_then(|load| load.settings.as_deref_mut())
+            .unwrap_or_else(|| panic!("the settings service is at home"))
+            .mark_user_changed(None);
+    }
+
+    /// The files of the player `engine` wrote and left at its stop.
+    fn files_at_the_stop(engine: super::LocalEngine) -> (usize, usize) {
+        let report = engine
+            .stop()
+            .stop
+            .unwrap_or_else(|| panic!("the stop gives its report"));
+        (report.user_files_written, report.user_files_failed)
+    }
+
+    /// The stop of a host with a conductor writes the file of the player that waits for its delay,
+    /// with workers of the service or without, a job of a command going on beside it. Fault posed:
+    /// no write started at the stop → the file is not written.
+    #[test]
+    fn the_stop_writes_the_file_of_the_player_that_waits() {
+        use crate::service_only::test_host::trial_job;
+        let _alone = ONE_AT_A_TIME.locked();
+        for workers in [
+            "--set=task.service_workers=1",
+            "--set=task.service_workers=0",
+        ] {
+            let folder = TestFolder::new("t3dd-files-at-the-stop");
+            let mut engine = trial_engine(
+                &folder,
+                &["--set=setting.user_save_delay_ms=60000", workers],
+            );
+            let commands = commands_of(&engine);
+            let _waiting = trial_job(
+                &commands,
+                "session.trial.wait",
+                t3dd_command::JobState::Running,
+            );
+            drop(commands);
+            change_the_user_file(&mut engine);
+            assert_eq!(files_at_the_stop(engine), (1, 0), "{workers}");
+        }
+    }
+
+    /// A machine that saves its energy pauses the background jobs, the write of a file of the
+    /// player among them: the stop of a host with a conductor writes the file all the same. Fault
+    /// posed: the pause not lifted → the stop waits its whole due and the file is left.
+    #[test]
+    fn the_stop_writes_the_file_of_the_player_while_the_machine_saves_energy() {
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-files-saving-energy");
+        let mut engine = trial_engine(&folder, &["--set=setting.user_save_delay_ms=60000"]);
+        let Some(running) = engine.running.as_ref() else {
+            panic!("the engine runs");
+        };
+        let saving = crate::service_only::test_host::saving();
+        running.scheduler.set_energy_state(&saving);
+        change_the_user_file(&mut engine);
+        assert_eq!(files_at_the_stop(engine), (1, 0));
+    }
+
+    /// A value of the player still to be applied when a host with a conductor stops, no file
+    /// waiting then, is served with the jobs and its file written after them. Fault posed: the
+    /// files written before the jobs alone → the value answered done is lost.
+    #[test]
+    fn a_value_of_the_player_applied_with_the_jobs_is_written() {
+        use crate::service_only::test_host::trial_job;
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-value-at-the-stop");
+        let engine = trial_engine(&folder, &["--set=setting.user_save_delay_ms=60000"]);
+        let commands = commands_of(&engine);
+        let _waiting = trial_job(
+            &commands,
+            "session.trial.wait",
+            t3dd_command::JobState::Running,
+        );
+        let set = called(
+            &commands,
+            t3dd_settings::commands::commands::UserSetCommand::NAME,
+            r#"{"name":"setting.list_page_size","value":"42"}"#,
+        );
+        assert!(
+            matches!(set, t3dd_command::CallTicket::Queued(_)),
+            "the value waits for a lot"
+        );
+        drop(commands);
+        assert_eq!(files_at_the_stop(engine), (1, 0));
+    }
+
+    /// With no time at all for the waits of the stop, the file of the player whose write had not
+    /// ended is counted, and named in the journal. Fault posed: nothing said of the files left.
+    #[test]
+    fn the_stop_names_the_file_of_the_player_it_leaves() {
+        use t3dd_journal::test_support::{messages_after, settle};
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-file-left");
+        let mut engine = trial_engine(
+            &folder,
+            &[
+                "--set=setting.user_save_delay_ms=60000",
+                "--set=engine.stop.user_files_budget_ms=0",
+            ],
+        );
+        change_the_user_file(&mut engine);
+        settle();
+        let before = messages_after(0, None).1.last;
+        assert_eq!(files_at_the_stop(engine), (0, 1));
+        settle();
+        let told = messages_after(before, Some(crate::CHANNEL)).0;
+        assert_eq!(
+            told.iter()
+                .filter(|told| told.contains("the file of the player of the user was not written"))
+                .count(),
+            1,
+            "{told:?}"
+        );
+    }
+
+    /// The due of the stop is taken as it begins: a task of the service played first, longer than
+    /// the whole due, leaves nothing to the waits after it. Fault posed: the due taken once the
+    /// tasks are played → the waits have it whole.
+    #[test]
+    fn the_due_of_the_stop_counts_from_its_start() {
+        /// Fixed (test): a due no slower than the task, which is what the test compares.
+        const TASK: std::time::Duration = std::time::Duration::from_millis(40);
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-due-of-the-stop");
+        let engine = trial_engine(
+            &folder,
+            &[
+                "--set=engine.stop.user_files_budget_ms=40",
+                "--set=task.service_workers=0",
+            ],
+        );
+        let Some(running) = engine.running.as_ref() else {
+            panic!("the engine runs");
+        };
+        let posted = running.scheduler.spawn_boxed(
+            t3dd_tasks::Band::Service,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| std::thread::sleep(TASK)),
+        );
+        assert!(posted.is_ok(), "the task of the service is posted");
+        let _report = engine.stop();
+        assert_eq!(
+            crate::stop::LAST_STACKS_LIMIT.get(),
+            Some(t3dd_base::NanoDuration(0)),
+            "the due is taken after the tasks of the service"
         );
     }
 

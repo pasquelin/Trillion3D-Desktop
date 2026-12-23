@@ -27,6 +27,8 @@ use crate::persist::{
 use crate::registry::{NO_SLEEPER_DUE, Registry};
 use crate::settings::{LiveSettings, PERMILLE_WHOLE, PersistSync};
 
+mod at_the_stop;
+
 /// The state of a job, as `job.status` reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum JobState {
@@ -87,6 +89,8 @@ struct JobSlot {
     generation: AtomicU32,
     state: AtomicU8,
     cancel: AtomicBool,
+    /// Its end is told, or being told: told once, whichever of a step and the stop comes first.
+    end_told: AtomicBool,
     pause: AtomicBool,
     progress: AtomicU32,
     stage: AtomicU32,
@@ -186,6 +190,9 @@ pub(crate) struct JobTable {
     ends: AtomicU64,
     /// The jobs running or paused: at most `job.max_running`.
     running: AtomicU32,
+    /// The host stops and waits for its jobs (`Registry::cancel_jobs_for_the_stop`): the end of
+    /// each wakes the service.
+    stop_waits: AtomicBool,
     /// For the tests: called by a step that pauses its job, after its test of a cancel and
     /// before the task is kept aside.
     #[cfg(test)]
@@ -276,6 +283,7 @@ impl JobTable {
                     generation: AtomicU32::new(0),
                     state: AtomicU8::new(JobState::Free.byte()),
                     cancel: AtomicBool::new(false),
+                    end_told: AtomicBool::new(false),
                     pause: AtomicBool::new(false),
                     progress: AtomicU32::new(0),
                     stage: AtomicU32::new(0),
@@ -294,6 +302,7 @@ impl JobTable {
             places,
             ends: AtomicU64::new(0),
             running: AtomicU32::new(0),
+            stop_waits: AtomicBool::new(false),
             #[cfg(test)]
             before_paused_kept: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -463,6 +472,7 @@ impl JobTable {
             slot.error_rank
                 .store(crate::record::NO_CODE, Ordering::Release);
             slot.cancel.store(false, Ordering::Release);
+            slot.end_told.store(false, Ordering::Release);
             slot.pause.store(false, Ordering::Release);
             slot.progress.store(0, Ordering::Release);
             slot.stage.store(0, Ordering::Release);
@@ -2048,6 +2058,11 @@ impl Registry {
             Ordering::Release,
         );
         slot.state.store(state.byte(), Ordering::Release);
+        // Against the walk of the stop (`cancel_jobs_for_the_stop`): one of the two sees the other.
+        fence(Ordering::SeqCst);
+        if self.jobs.stop_waits.load(Ordering::Relaxed) {
+            self.wake_service();
+        }
     }
 
     /// Runs one step of a job: what the runner of the facade calls, on the band of the
@@ -2794,12 +2809,17 @@ impl Registry {
         let Some(slot) = envelope.job.and_then(|id| self.jobs.slot(id)) else {
             return;
         };
+        if slot.end_told.swap(true, Ordering::AcqRel) {
+            return;
+        }
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
         self.keep_job_error(slot, envelope);
-        let cancelled = envelope
-            .prepared
-            .as_ref()
-            .is_some_and(|prepared| prepared.outcome == JobState::Cancelled);
+        // Cancelled before its end, or its end cancelled by the stop of the host.
+        let cancelled = envelope.error_code() == Some(codes::CANCELLED)
+            || envelope
+                .prepared
+                .as_ref()
+                .is_some_and(|prepared| prepared.outcome == JobState::Cancelled);
         let state = if cancelled {
             JobState::Cancelled
         } else if envelope.status == Status::Failed {
@@ -2903,6 +2923,10 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        if slot.end_told.swap(true, Ordering::AcqRel) {
+            // A step that outlived the scheduler: the stop told its end (`end_jobs_left`).
+            return;
+        }
         // The case of a job that waited for a provider outside the host waits for no one any
         // more: its answer, come or late, is let go (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]

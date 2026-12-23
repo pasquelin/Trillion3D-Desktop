@@ -100,7 +100,7 @@ assez pour un service, jamais pour le conducteur, dont l'attente précise est à
 **Le travail de fond cède quand l'énergie ou la chaleur le demandent** : quand le fait
 `power.thermal_state` atteint `task.background.pause_at_thermal` ou que le mode d'économie
 d'énergie est actif, les pas de la bande `Deferred` ne sont plus pris (les travaux en cours finissent
-leur pas, rien n'est perdu) jusqu'au retour ; réglage `task.background.respect_energy` (vrai). Le
+leur pas, rien n'est perdu) jusqu'au retour, ou jusqu'à l'arrêt de l'hôte, qui lève la pause ; réglage `task.background.respect_energy` (vrai). Le
 fait se lit sous macOS et iOS (`NSProcessInfo`, déjà) ; sous Linux, l'alimentation et la
 température par `/sys/class/power_supply` et `/sys/class/thermal` (conçu) ; sous Windows et Android,
 **absent en P1** (appels `unsafe` ou API native, P2 et P7), dit par `task.topology.get`. **Le seuil se lit sur une échelle à nous**, de quatre niveaux nommés
