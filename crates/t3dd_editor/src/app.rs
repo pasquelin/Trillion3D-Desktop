@@ -10401,9 +10401,7 @@ impl App {
         // the bars drawn again.
         if overlays && let Some(mark) = mark {
             let ground = if bars { view } else { mark };
-            let (x, y, w, h) = ground.numbers();
-            let color = crate::theme::chart().viewport;
-            running.frame.fill(x, y, w, h, color);
+            space::lay_ground(&mut running.frame, ground);
             running.changed.add(ground);
         } else if overlays && !draws_view {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.view_laid");

@@ -2651,6 +2651,13 @@ impl Space {
     }
 }
 
+/// Fills `area` of `canvas` with the ground of the view, for what the interface draws over the view
+/// of the engine.
+pub(crate) fn lay_ground(canvas: &mut Canvas, area: Rect) {
+    let (x, y, w, h) = area.numbers();
+    canvas.fill(x, y, w, h, theme::chart().viewport);
+}
+
 /// A fingerprint of the pixels of `viewport` in `canvas`: one in [`FINGERPRINT_STRIDE`] across and
 /// down. Two images that differ in what the view shows differ in it, but for a change smaller than
 /// its stride.

@@ -4228,7 +4228,7 @@ mod tests {
 
     /// The settings of `link` and its switch are put in force by the host of the editor (its entry
     /// point opens on them, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): their lines never say a value changes nothing
-    /// yet; the switch of a module declared and never run still says it. Fault caught: the window
+    /// yet; that of a module whose values the editor does not take still says it. Fault caught: the window
     /// telling the person that `module.link.initial_state` or `link.*` does nothing.
     #[test]
     fn the_lines_of_link_and_its_switch_are_put_in_force() {
@@ -4256,8 +4256,12 @@ mod tests {
             "the switch of the device the main window is shown on is put in force"
         );
         assert!(
-            !applied(&format!("{head}{}{tail}", t3dd_shader::MODULE_NAME.0)),
-            "the switch of a module declared and never run says it changes nothing yet"
+            applied(&format!("{head}{}{tail}", t3dd_renderer::MODULE_NAME.0)),
+            "the switch of what draws the view is put in force"
+        );
+        assert!(
+            !applied(&format!("{head}{}{tail}", t3dd_input::MODULE_NAME.0)),
+            "the switch of a module whose values the editor does not take says it changes nothing yet"
         );
     }
 
