@@ -17,10 +17,12 @@ use t3dd_base::{EngineError, Nanos};
 use t3dd_input::TouchPhase;
 use t3dd_math::PAIR_PARTS;
 
-use crate::client::{WindowChange, WindowSpec};
+use crate::client::{WindowChange, WindowPlace, WindowSpec};
 use crate::display::{DisplayKey, DisplaySource};
+use crate::event_line::WindowFrame;
 use crate::header::{HeaderMoment, HeaderWindow};
 use crate::keepalive::WindowKeepAlive;
+use crate::keys::{KeyModifiers, LogicalKey};
 
 /// What identifies a window of the system for its realisation, as it gives it at its creation:
 /// the shared code never reads into it.
@@ -32,20 +34,72 @@ pub struct NativeWindowId(pub u64);
 /// length of the call.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum PlatformEvent<'a> {
-    /// A key, by its physical position (`code`, its usage on the page of the keyboard of HID):
-    /// pressed or released, repeated by the system, or written by the system itself when a
-    /// window took or lost the focus (`synthetic`), which the loop never writes.
+    /// A key, by its physical position (`code`, its usage on the page of the keyboard of HID) and
+    /// by what it means under the layout of the keyboard (`logical`): pressed or released, repeated
+    /// by the system, or written by the system itself when a window took or lost the focus
+    /// (`synthetic`), which the loop never writes. While a method of input composes, the system
+    /// keeps the presses it takes (macOS), whose releases may still come.
     Key {
         /// The window that has the keyboard.
         window: NativeWindowId,
-        /// The physical position of the key.
-        code: u16,
+        /// The physical position of the key (`KeyPlace::of_usage` names it); none for a key without
+        /// a usage there, which the rings of the input never take.
+        code: Option<u16>,
+        /// What it means under the layout of the keyboard, borrowed for the call.
+        logical: LogicalKey<'a>,
         /// Pressed, or released.
         down: bool,
         /// A press the system repeats while the key is held.
         repeat: bool,
         /// Written by the system for a key held when the focus changed, not by the player.
         synthetic: bool,
+    },
+    /// The keys held that change the others are now `held`: before the key they come with, and none
+    /// as the window loses the focus.
+    Modifiers {
+        /// The window that has the keyboard.
+        window: NativeWindowId,
+        /// Those held.
+        held: KeyModifiers,
+    },
+    /// The text a method of input composes, not written yet: shown at the caret, in place of the one
+    /// before; empty, nothing is composed any more. What it commits comes by `Text`. Only for a
+    /// window whose method of input is open (`WindowSpec::ime`), without which a dead key composes
+    /// nothing under macOS.
+    Composition {
+        /// The window that has the keyboard.
+        window: NativeWindowId,
+        /// The text, borrowed for the call.
+        text: &'a str,
+        /// The start and the end of the caret in it, in bytes; none when it is not to be shown.
+        cursor: Option<[usize; PAIR_PARTS]>,
+    },
+    /// The pointer is at `position_px`: where an interface looks for what is under it, never what a
+    /// game turns its view by (`Motion`). While a button is held, it goes on past the edges of the
+    /// window, below zero comprised. Never told while the cursor is locked.
+    PointerMoved {
+        /// The window under the pointer, or the one a button was pressed in while it is held.
+        window: NativeWindowId,
+        /// Its position from the top left corner of the inner area, in pixels of the window
+        /// (its scale already in it), as the sizes are.
+        position_px: [f64; PAIR_PARTS],
+    },
+    /// The pointer left the window.
+    PointerLeft {
+        /// The window.
+        window: NativeWindowId,
+    },
+    /// The system asks what the window shows again: it uncovered it, or resizes it.
+    RedrawRequested {
+        /// The window.
+        window: NativeWindowId,
+    },
+    /// The system went to its dark appearance, or to its light one.
+    AppearanceChanged {
+        /// The window.
+        window: NativeWindowId,
+        /// Whether it is dark now.
+        dark: bool,
     },
     /// A button of the mouse (0 the first, by position), pressed or released.
     MouseButton {
@@ -142,6 +196,32 @@ pub enum PlatformEvent<'a> {
     Resumed,
 }
 
+impl PlatformEvent<'_> {
+    /// The window it is of; none for the raw motion of the mouse and for what is of every window.
+    pub const fn window(&self) -> Option<NativeWindowId> {
+        match *self {
+            Self::Key { window, .. }
+            | Self::Modifiers { window, .. }
+            | Self::Composition { window, .. }
+            | Self::PointerMoved { window, .. }
+            | Self::PointerLeft { window }
+            | Self::RedrawRequested { window }
+            | Self::AppearanceChanged { window, .. }
+            | Self::MouseButton { window, .. }
+            | Self::Wheel { window, .. }
+            | Self::Text { window, .. }
+            | Self::Touch { window, .. }
+            | Self::Focus { window, .. }
+            | Self::Resized { window, .. }
+            | Self::ScaleChanged { window, .. }
+            | Self::Moved { window, .. }
+            | Self::Occluded { window, .. }
+            | Self::CloseRequested { window } => Some(window),
+            Self::Motion { .. } | Self::Suspended | Self::Resumed => None,
+        }
+    }
+}
+
 /// The unit of a displacement of the wheel, as the system gives it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WheelUnit {
@@ -179,6 +259,11 @@ pub trait WindowBackend {
     /// What wakes its loop, made before `run`, on the main thread: the requests and the request
     /// to leave use it.
     fn waker(&self) -> std::sync::Arc<dyn LoopWaker>;
+
+    /// Whether its system puts a menu or a tooltip over another window, where it is asked. Where it
+    /// does not (Wayland, whose windows are placed by the compositor alone, and the telephones),
+    /// the interface draws them inside the window (`window.child_unavailable`).
+    fn floats_children(&self) -> bool;
 
     /// Runs the loop of the system on the main thread, until `host` asks it to leave
     /// (`PumpHost::leave_asked`, read after each `take_requests`), or the system ends it. At the
@@ -248,12 +333,16 @@ pub trait PumpHost {
 /// The windows of the system, as the realisation makes them on the main thread, lent to
 /// `PumpHost::take_requests`.
 pub trait NativeWindows {
-    /// Creates a window: what the system gave it.
+    /// Creates a window, a child of `parent` when its spec asks one: what the system gave it.
     ///
     /// # Errors
     ///
     /// `window.no_display`, `window.system_refused`.
-    fn create(&mut self, spec: &WindowSpec) -> Result<NativeCreated, WindowError>;
+    fn create(
+        &mut self,
+        spec: &WindowSpec,
+        parent: Option<NativeWindowId>,
+    ) -> Result<NativeCreated, WindowError>;
 
     /// Changes a window; the system may adjust or refuse, and what it did comes back by its
     /// events.
@@ -277,6 +366,17 @@ pub trait NativeWindows {
     /// The window `id` as the service of the headers reads it; `None` when the realisation holds no
     /// such window.
     fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow>;
+
+    /// Where the window `id` is on the desktop now, read of the system; `None` where it does not say
+    /// it (Wayland), or when the realisation holds no such window.
+    fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame>;
+
+    /// The place of the window `id` on its display, both read of the system now
+    /// (`WindowPlace::OnDisplay`); `None` as `frame_of`, while it is minimised, maximised or in full
+    /// screen, and for a realisation that does not say it.
+    fn place_of(&mut self, _id: NativeWindowId) -> Option<WindowPlace> {
+        None
+    }
 
     /// The system drags the window `id` with the pointer, from the press being received.
     ///

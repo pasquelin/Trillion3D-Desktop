@@ -307,6 +307,23 @@ impl<T> TrackSlots<T> {
             .flat_map(|slots| slots.iter().filter_map(OnceLock::get))
     }
 
+    /// The number of every slot written, in their order: a place never opened between two others
+    /// is passed over, never counted.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = usize> {
+        self.segments
+            .iter()
+            .enumerate()
+            .flat_map(|(segment, slots)| {
+                // The segments before hold one place less than this one.
+                let first = (1_usize << segment) - 1;
+                slots
+                    .get()
+                    .into_iter()
+                    .flat_map(|slots| slots.iter().enumerate())
+                    .filter_map(move |(offset, slot)| slot.get().map(|_| first + offset))
+            })
+    }
+
     pub(crate) fn get_or_init(&self, index: usize, init: impl FnOnce() -> T) -> Option<&T> {
         let (segment, offset) = t3dd_collections::doubling_segment(index, 1);
         let slots = self
@@ -3548,6 +3565,13 @@ impl Registry {
     /// holds it for; past it, its lots plan their steps whole. 0: a track never waits.
     pub fn replay_hold_max_ns(&self) -> u64 {
         u64::from(LiveSettings::get(&self.live.script_hold_max_ms)).saturating_mul(NS_PER_MS)
+    }
+
+    /// `command.stop_wait_max_ms`: the longest a stop waits for who does not move, the calls
+    /// stuck before it as the client of a server that does not read its answer.
+    pub fn stop_wait_max(&self) -> core::time::Duration {
+        let wait_ms = LiveSettings::get(&self.live.stop_wait_max_ms);
+        core::time::Duration::from_millis(u64::from(wait_ms))
     }
 
     /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its

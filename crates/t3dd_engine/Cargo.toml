@@ -85,6 +85,7 @@ ctrlc = { workspace = true }
 # does nothing of the tests of the scheduler.
 [dev-dependencies]
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }

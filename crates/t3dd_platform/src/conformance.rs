@@ -27,11 +27,13 @@ use crate::backend::{
     WindowBackend, WindowError,
 };
 use crate::client::{
-    LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowMode, WindowSpec,
+    LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowMode, WindowPlace, WindowSpec,
 };
 use crate::display::{DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable};
+use crate::event_line::WindowFrame;
 use crate::header::HeaderWindow;
 use crate::keepalive::WindowKeepAlive;
+use crate::keys::LogicalKey;
 
 /// A client of a loop of the tests: `windows` slots, `requests` places, `displays` displays,
 /// `title_bytes` bytes of title, on a link of its own.
@@ -95,6 +97,8 @@ pub fn ask_close_all(client: &WindowClient) {
 pub enum NativeOp {
     /// Created.
     Created(NativeWindowId),
+    /// Created as a child of the second.
+    CreatedOver(NativeWindowId, NativeWindowId),
     /// Changed.
     Changed(NativeWindowId, WindowChange),
     /// Destroyed.
@@ -223,10 +227,17 @@ impl ReferenceNatives {
 }
 
 impl NativeWindows for ReferenceNatives {
-    fn create(&mut self, spec: &WindowSpec) -> Result<NativeCreated, WindowError> {
+    fn create(
+        &mut self,
+        spec: &WindowSpec,
+        parent: Option<NativeWindowId>,
+    ) -> Result<NativeCreated, WindowError> {
         let id = NativeWindowId(self.next);
         self.next += 1;
-        self.log.write(NativeOp::Created(id));
+        self.log.write(match parent {
+            Some(parent) => NativeOp::CreatedOver(id, parent),
+            None => NativeOp::Created(id),
+        });
         self.places.push(Place {
             id,
             hold: WindowKeepAlive::new(Arc::new(NoHandles)),
@@ -299,6 +310,32 @@ impl NativeWindows for ReferenceNatives {
             .iter()
             .find(|place| place.id == id)
             .map(|place| place as &dyn HeaderWindow)
+    }
+
+    /// A window without a frame: its two corners are one.
+    fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
+        self.places
+            .iter()
+            .find(|place| place.id == id)
+            .map(|place| WindowFrame {
+                inner_px: place.position_px,
+                outer_px: place.position_px,
+                outer_size_px: place.size_px,
+            })
+    }
+
+    fn place_of(&mut self, id: NativeWindowId) -> Option<WindowPlace> {
+        let display = self.display_of(id)?;
+        let [left, top] = self
+            .displays
+            .iter()
+            .find(|known| known.key == display)?
+            .position_px;
+        let [x, y] = self.places.iter().find(|place| place.id == id)?.position_px;
+        Some(WindowPlace::OnDisplay {
+            display,
+            at_px: [x - left, y - top],
+        })
     }
 
     fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
@@ -453,7 +490,8 @@ impl ReferenceBackend {
                 } => host.on_event(
                     &PlatformEvent::Key {
                         window,
-                        code,
+                        code: Some(code),
+                        logical: LogicalKey::Unknown,
                         down,
                         repeat: false,
                         synthetic,
@@ -500,6 +538,10 @@ impl ReferenceBackend {
 impl WindowBackend for ReferenceBackend {
     fn waker(&self) -> Arc<dyn LoopWaker> {
         Arc::clone(&self.waker) as Arc<dyn LoopWaker>
+    }
+
+    fn floats_children(&self) -> bool {
+        true
     }
 
     fn run(mut self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
@@ -588,12 +630,17 @@ mod tests {
     use crate::backend::{
         LoopWaker, NativeWindowId, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
     };
-    use crate::client::{PumpShared, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
+    use crate::client::{
+        ChildRole, ChildWindow, PumpShared, WindowChange, WindowClient, WindowId, WindowMode,
+        WindowPlace, WindowPlacement, WindowSpec,
+    };
     use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey};
+    use crate::event_line::{EventLine, EventWindows, WindowFrame};
     use crate::header::{
         HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowHeader,
     };
+    use crate::keys::{KeyModifiers, LogicalKey, NamedKey};
     use crate::line::{LineWindows, SurfaceLine, SurfaceState, WindowNotice};
     use crate::pump::{
         LifeState, PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump, WindowSettings,
@@ -802,7 +849,8 @@ mod tests {
         fn key(&mut self, window: usize, code: u16, down: bool, synthetic: bool) {
             self.event(&PlatformEvent::Key {
                 window: Self::native(window),
-                code,
+                code: Some(code),
+                logical: LogicalKey::Unknown,
                 down,
                 repeat: false,
                 synthetic,
@@ -1079,6 +1127,507 @@ mod tests {
         let served = told.locked().served;
         driven.turn();
         assert_eq!(told.locked().served, served);
+    }
+
+    /// What the line of the events of the tests was told, by words, and what it answers.
+    #[derive(Default)]
+    struct Received {
+        said: Vec<String>,
+        frame: Option<WindowFrame>,
+        frame_at_event: Option<WindowFrame>,
+        place: Option<WindowPlace>,
+        moves: u32,
+        due: Option<Nanos>,
+        ends: bool,
+        /// Whether an event is only counted, so that the path of the loop is measured alone.
+        counts: bool,
+        counted: u32,
+        /// What the line does at its next `serve`, as another thread would then.
+        at_serve: Option<Box<dyn FnOnce(WindowClient) + Send>>,
+    }
+
+    /// The line of the events of the tests: writes what it is told; a move only counted.
+    struct ReceivingLine {
+        received: Arc<Mutex<Received>>,
+        ids: Vec<WindowId>,
+    }
+
+    impl ReceivingLine {
+        /// The rank `id` opened at, in words.
+        fn rank(&self, id: WindowId) -> String {
+            self.ids
+                .iter()
+                .position(|known| *known == id)
+                .map_or("unknown".to_owned(), |rank| rank.to_string())
+        }
+    }
+
+    impl EventLine for ReceivingLine {
+        fn opened(&mut self, window: WindowId, windows: &mut dyn EventWindows) {
+            self.ids.push(window);
+            assert!(windows.size_of(window).is_some(), "the table holds it");
+            let said = format!("opened {}", self.rank(window));
+            self.received.locked().said.push(said);
+        }
+        fn event(
+            &mut self,
+            window: Option<WindowId>,
+            event: &PlatformEvent<'_>,
+            _: Nanos,
+            windows: &mut dyn EventWindows,
+        ) {
+            let mut received = self.received.locked();
+            if received.counts {
+                received.counted += 1;
+                return;
+            }
+            let said = match *event {
+                PlatformEvent::PointerMoved { .. } => {
+                    received.moves += 1;
+                    received.frame_at_event = window.and_then(|id| windows.frame_of(id));
+                    return;
+                }
+                PlatformEvent::Key {
+                    code,
+                    logical,
+                    synthetic,
+                    ..
+                } => format!("key {code:?} {logical:?} {synthetic}"),
+                PlatformEvent::Text { text, .. } => format!("text {text}"),
+                PlatformEvent::Composition { text, cursor, .. } => {
+                    format!("composes {text} {cursor:?}")
+                }
+                PlatformEvent::Modifiers { held, .. } => {
+                    format!("held {}", held.holds(KeyModifiers::SHIFT))
+                }
+                PlatformEvent::Resized { size_px, .. } => {
+                    let kept = window.and_then(|id| windows.size_of(id));
+                    format!("resized {}", kept.is_some_and(|(kept, _)| kept == size_px))
+                }
+                _ => "another".to_owned(),
+            };
+            received.said.push(said);
+        }
+        fn closed(&mut self, window: WindowId) {
+            let said = format!("closed {}", self.rank(window));
+            self.received.locked().said.push(said);
+        }
+        fn serve(&mut self, windows: &mut dyn EventWindows, _: Nanos) {
+            let first = self.ids.first().copied();
+            let mut received = self.received.locked();
+            received.frame = first.and_then(|id| windows.frame_of(id));
+            received.place = first.and_then(|id| windows.place_of(id));
+            if let Some(act) = received.at_serve.take() {
+                act(windows.client());
+            }
+        }
+        fn due(&self) -> Option<Nanos> {
+            self.received.locked().due
+        }
+        fn ended(&self) -> bool {
+            self.received.locked().ends
+        }
+    }
+
+    /// A loop of `count` windows, its events handed to a line of the tests.
+    fn with_events(count: usize) -> (Driven, Arc<Mutex<Received>>) {
+        let mut driven = Driven::new(count);
+        let received = Arc::new(Mutex::new(Received::default()));
+        let given = Arc::clone(&received);
+        let served = driven.client.serve_events(Box::new(move || {
+            Box::new(ReceivingLine {
+                received: given,
+                ids: Vec::with_capacity(4),
+            })
+        }));
+        assert!(served.is_ok());
+        driven.turn();
+        (driven, received)
+    }
+
+    /// What the line was told since the last look.
+    fn said(received: &Mutex<Received>) -> Vec<String> {
+        core::mem::take(&mut received.locked().said)
+    }
+
+    /// The spec of a child of `parent` of the role `role`.
+    fn child_spec(parent: WindowId, role: ChildRole) -> WindowSpec {
+        WindowSpec {
+            placement: WindowPlacement {
+                child: Some(ChildWindow { parent, role }),
+                ..WindowPlacement::default()
+            },
+            ..spec()
+        }
+    }
+
+    /// The client of a next life of the module, on the link of `driven`, at the settings of the tests.
+    fn next_client(driven: &Driven) -> WindowClient {
+        let link = Arc::clone(&driven.client.shared.link);
+        let next = WindowClient {
+            shared: Arc::new(PumpShared::new(settings().sizes(), link)),
+        };
+        apply_settings(&next.shared, &settings());
+        next
+    }
+
+    /// A child of `parent` of the role `role`, asked and created.
+    #[track_caller]
+    fn child_of(driven: &mut Driven, parent: WindowId, role: ChildRole) -> WindowId {
+        let asked = driven.client.request_create(&child_spec(parent, role));
+        let Ok(child) = asked else {
+            panic!("a child is asked");
+        };
+        driven.turn();
+        child
+    }
+
+    /// The windows of the system destroyed, in their order.
+    fn destroyed(driven: &Driven) -> Vec<NativeWindowId> {
+        let ops = driven.log.ops();
+        ops.iter()
+            .filter_map(|(op, _)| match op {
+                NativeOp::Destroyed(id) => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The meaning of a key, the text composed and the keys held reach the line, in their order,
+    /// the table written before it is told; the rings receive the same key by its place.
+    #[test]
+    fn the_line_of_the_events_receives_what_the_system_gives() {
+        let (mut driven, received) = with_events(1);
+        assert_eq!(said(&received), ["opened 0"]);
+        let window = Driven::native(0);
+        driven.focus(0, true);
+        let _ = said(&received);
+        driven.event(&PlatformEvent::Modifiers {
+            window,
+            held: KeyModifiers::SHIFT,
+        });
+        // The key right of the tabulation of a French keyboard, with Shift.
+        driven.event(&PlatformEvent::Key {
+            window,
+            code: Some(0x14),
+            logical: LogicalKey::Sign("A"),
+            down: true,
+            repeat: false,
+            synthetic: false,
+        });
+        driven.event(&PlatformEvent::Text { window, text: "A" });
+        driven.event(&PlatformEvent::Composition {
+            window,
+            text: "^",
+            cursor: Some([0, 1]),
+        });
+        driven.event(&PlatformEvent::Resized {
+            window,
+            size_px: [800, 600],
+            minimized: None,
+        });
+        assert_eq!(
+            said(&received),
+            [
+                "held true",
+                "key Some(20) Sign(\"A\") false",
+                "text A",
+                "composes ^ Some([0, 1])",
+                "resized true",
+            ]
+        );
+        assert_eq!(fronts(&drained(&mut driven.rings)).len(), 1);
+    }
+
+    /// A key without a place reaches the interface by its name, and no ring.
+    #[test]
+    fn a_key_without_a_place_reaches_the_line_alone() {
+        let (mut driven, received) = with_events(1);
+        driven.focus(0, true);
+        let _ = said(&received);
+        driven.event(&PlatformEvent::Key {
+            window: Driven::native(0),
+            code: None,
+            logical: LogicalKey::Named(NamedKey::Enter),
+            down: true,
+            repeat: false,
+            synthetic: false,
+        });
+        assert_eq!(said(&received), ["key None Named(Enter) false"]);
+        assert!(fronts(&drained(&mut driven.rings)).is_empty());
+    }
+
+    #[test]
+    fn the_place_of_the_pointer_is_told_unless_the_cursor_is_locked() {
+        let (mut driven, received) = with_events(1);
+        let moved = PlatformEvent::PointerMoved {
+            window: Driven::native(0),
+            position_px: [-3.0, 20.5],
+        };
+        let counted = allocations_of!(|| {
+            for _ in 0..100 {
+                driven.event(&moved);
+            }
+        });
+        assert_eq!(counted, 0, "a move of the pointer allocates nothing");
+        assert_eq!(received.locked().moves, 100);
+        assert!(
+            drained(&mut driven.rings).is_empty(),
+            "no record of the input"
+        );
+        let id = driven.ids[0];
+        let locked = [WindowChange::Cursor(CursorMode::Locked)];
+        assert!(driven.client.request_changes(id, &locked).is_ok());
+        driven.turn();
+        driven.event(&moved);
+        assert_eq!(received.locked().moves, 100, "locked, it is nowhere");
+    }
+
+    /// Every event of the keyboard: a key held and repeated, one without a place, the keys held, the
+    /// text typed and the text composed.
+    #[test]
+    fn a_key_handed_to_the_line_allocates_nothing() {
+        const ROUNDS: u32 = 20;
+        let (mut driven, received) = with_events(1);
+        driven.focus(0, true);
+        received.locked().counts = true;
+        let window = Driven::native(0);
+        let key = |code, down, repeat| PlatformEvent::Key {
+            window,
+            code,
+            logical: LogicalKey::Sign("a"),
+            down,
+            repeat,
+            synthetic: false,
+        };
+        let held = |held| PlatformEvent::Modifiers { window, held };
+        let events = [
+            held(KeyModifiers::SHIFT),
+            key(Some(0x14), true, false),
+            key(Some(0x14), true, true),
+            key(Some(0x14), false, false),
+            key(None, true, false),
+            key(None, false, false),
+            PlatformEvent::Text { window, text: "a" },
+            PlatformEvent::Composition {
+                window,
+                text: "^",
+                cursor: Some([0, 1]),
+            },
+            held(KeyModifiers::NONE),
+        ];
+        let counted = allocations_of!(|| {
+            for _ in 0..ROUNDS {
+                for event in &events {
+                    driven.event(event);
+                }
+            }
+        });
+        assert_eq!(counted, 0, "an event of the keyboard allocates nothing");
+        let given = u32::try_from(events.len()).unwrap_or(0) * ROUNDS;
+        assert_eq!(received.locked().counted, given, "each reached the line");
+    }
+
+    /// What another thread hands the line while it is served, the loop awake already, wakes the loop
+    /// again: else it would sleep on it.
+    #[test]
+    fn a_wake_asked_while_the_line_is_served_is_kept() {
+        let (mut driven, received) = with_events(1);
+        driven.turn();
+        let raised = |driven: &Driven| driven.client.shared.wake_posted.load(Ordering::SeqCst);
+        assert!(!raised(&driven));
+        driven.client.wake_loop();
+        received.locked().at_serve = Some(Box::new(|client| client.wake_loop()));
+        driven.turn();
+        assert!(
+            raised(&driven),
+            "the second wake is not taken for the first"
+        );
+        driven.turn();
+        assert!(!raised(&driven));
+    }
+
+    /// The line outlives a life of the module: the client lent to it is the one of the life served.
+    #[test]
+    fn the_line_of_the_events_asks_its_windows_of_the_life_served() {
+        let (mut driven, received) = with_events(1);
+        let next = next_client(&driven);
+        let handed = Box::new(life(&next, PumpProducers::none()));
+        driven.client.shared.link.hand_next(handed);
+        let _ = said(&received);
+        received.locked().at_serve = Some(Box::new(|client| {
+            assert!(client.request_create(&spec()).is_ok());
+        }));
+        driven.turn();
+        // Each life numbers its handles from the start: the window opened has the handle of the one
+        // closed, and the board of the next life holds it.
+        assert_eq!(said(&received), ["closed 0", "opened 0"]);
+        assert!(next.window(driven.ids[0]).is_ok_and(|view| view.created));
+    }
+
+    /// The line outlives a life that ended: a window it asks then would open without a module to
+    /// close it.
+    #[test]
+    fn a_window_the_line_asks_of_a_life_ended_is_refused() {
+        let (mut driven, received) = with_events(1);
+        driven.client.shared.ask_close_all();
+        driven.turn();
+        let _ = said(&received);
+        received.locked().at_serve = Some(Box::new(|client| {
+            assert!(client.request_create(&spec()).is_ok(), "not known yet");
+        }));
+        driven.turn();
+        assert_eq!(said(&received), ["closed unknown"]);
+    }
+
+    /// A menu asked before the loop runs, on a system that floats none: refused as the loop takes it.
+    #[test]
+    fn a_menu_asked_before_the_loop_knows_its_system_is_refused_by_it() {
+        let (mut driven, received) = with_events(1);
+        let _ = said(&received);
+        let menu = child_spec(driven.ids[0], ChildRole::Menu);
+        let asked = driven.client.request_create(&menu);
+        assert!(asked.is_ok(), "nothing said the system yet");
+        let link = &driven.client.shared.link;
+        link.no_floating.store(true, Ordering::Release);
+        driven.turn();
+        assert_eq!(said(&received), ["closed unknown"]);
+    }
+
+    /// The place of a window on the desktop is read of the system at the end of a passage, never at
+    /// an event.
+    #[test]
+    fn the_frame_of_a_window_is_lent_at_the_end_of_a_passage() {
+        let (mut driven, received) = with_events(1);
+        driven.natives.moved(Driven::native(0), [30, 40]);
+        driven.event(&PlatformEvent::PointerMoved {
+            window: Driven::native(0),
+            position_px: [1.0, 1.0],
+        });
+        assert_eq!(received.locked().frame_at_event, None);
+        driven.turn();
+        let frame = received.locked().frame;
+        assert_eq!(frame.map(|frame| frame.inner_px), Some([30, 40]));
+        let on_display = WindowPlace::OnDisplay {
+            display: display().key,
+            at_px: [30, 40],
+        };
+        assert_eq!(received.locked().place, Some(on_display));
+    }
+
+    #[test]
+    fn the_line_of_the_events_wakes_the_loop_and_is_let_go_once_ended() {
+        let (mut driven, received) = with_events(1);
+        let due = |driven: &mut Driven| {
+            RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            }
+            .next_turn_due()
+        };
+        assert_eq!(due(&mut driven), None);
+        received.locked().due = Some(Nanos(7));
+        assert_eq!(due(&mut driven), Some(Nanos(7)));
+        received.locked().ends = true;
+        driven.turn();
+        assert_eq!(due(&mut driven), None);
+        let _ = said(&received);
+        driven.focus(0, true);
+        assert!(said(&received).is_empty());
+    }
+
+    /// A child goes before its parent, a child of that child before it, whatever their slots.
+    #[test]
+    fn a_child_closes_before_its_parent() {
+        let (mut driven, received) = with_events(1);
+        let parent = driven.ids[0];
+        let palette = child_of(&mut driven, parent, ChildRole::Palette);
+        let _menu = child_of(&mut driven, palette, ChildRole::Menu);
+        let native = Driven::native;
+        for (child, over) in [(1, 0), (2, 1)] {
+            let op = NativeOp::CreatedOver(native(child), native(over));
+            assert!(driven.log.ops().iter().any(|(done, _)| *done == op));
+        }
+        let framed = driven.client.window(palette).map(|view| view.decorations);
+        assert_eq!(framed, Ok(true));
+        let _ = said(&received);
+        assert!(driven.client.request_destroy(parent).is_ok());
+        driven.turn();
+        assert_eq!(destroyed(&driven), [native(2), native(1), native(0)]);
+        assert_eq!(said(&received), ["closed 2", "closed 1", "closed 0"]);
+    }
+
+    /// A surface that holds a child keeps its parent too, until it is gone.
+    #[test]
+    fn a_parent_waits_for_the_surface_of_its_child() {
+        let mut driven = Driven::new(1);
+        let parent = driven.ids[0];
+        let child = child_of(&mut driven, parent, ChildRole::Palette);
+        let held = Arc::new(Mutex::new(Some(child)));
+        let line = HoldsOne(Arc::clone(&held));
+        assert!(driven.client.register_line(Box::new(line)).is_ok());
+        driven.turn();
+        assert!(driven.client.request_destroy(parent).is_ok());
+        driven.turn();
+        assert!(destroyed(&driven).is_empty(), "both wait");
+        *held.locked() = None;
+        driven.turn();
+        assert_eq!(destroyed(&driven), [Driven::native(1), Driven::native(0)]);
+    }
+
+    /// A line whose surface holds the window named, until it is taken out.
+    struct HoldsOne(Arc<Mutex<Option<WindowId>>>);
+
+    impl SurfaceLine for HoldsOne {
+        fn serve(&mut self, _: &mut dyn LineWindows) {}
+        fn notice(&mut self, _: WindowNotice, _: &mut dyn LineWindows) {}
+        fn displays_changed(&mut self, _: &mut dyn LineWindows) {}
+        fn release(
+            &mut self,
+            window: WindowId,
+            _: &mut dyn LineWindows,
+            _: crate::line::ReleaseWait,
+        ) -> bool {
+            *self.0.locked() != Some(window)
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_child_is_refused_without_its_parent_or_where_the_system_floats_none() {
+        let (mut driven, received) = with_events(1);
+        let parent = driven.ids[0];
+        let asked = |driven: &Driven, role| {
+            driven
+                .client
+                .request_create(&child_spec(parent, role))
+                .map_err(|error| error.code())
+        };
+        driven
+            .client
+            .shared
+            .link
+            .no_floating
+            .store(true, Ordering::Release);
+        for role in [ChildRole::Menu, ChildRole::Tooltip] {
+            assert_eq!(
+                asked(&driven, role),
+                Err(crate::codes::CHILD_UNAVAILABLE),
+                "{role:?}"
+            );
+        }
+        // A palette is a window as another there; its parent gone in the same turn, it never opens.
+        assert!(driven.client.request_destroy(parent).is_ok());
+        assert!(asked(&driven, ChildRole::Palette).is_ok());
+        let _ = said(&received);
+        driven.turn();
+        assert_eq!(said(&received), ["closed 0", "closed unknown"]);
+        assert_eq!(
+            asked(&driven, ChildRole::Palette),
+            Err(crate::codes::STALE_HANDLE)
+        );
     }
 
     #[test]
@@ -1679,12 +2228,8 @@ mod tests {
     #[test]
     fn a_life_taken_late_keeps_the_settings_changed_since_its_preparation() {
         let mut driven = Driven::new(0);
-        let link = Arc::clone(&driven.client.shared.link);
-        let next = WindowClient {
-            shared: Arc::new(PumpShared::new(settings().sizes(), link)),
-        };
         // Prepared at the settings of the tests, then changed before the loop takes it.
-        apply_settings(&next.shared, &settings());
+        let next = next_client(&driven);
         next.shared.set_pixels_per_line(8.0);
         driven
             .client
@@ -2216,6 +2761,10 @@ mod tests {
     impl WindowBackend for FailingBackend {
         fn waker(&self) -> Arc<dyn LoopWaker> {
             Arc::new(NoWake)
+        }
+
+        fn floats_children(&self) -> bool {
+            true
         }
 
         fn run(self: Box<Self>, _host: &mut dyn PumpHost) -> Result<(), WindowError> {
