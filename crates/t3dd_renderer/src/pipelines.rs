@@ -137,8 +137,8 @@ pub struct Pipelines {
     pub scene: ScenePipelines,
     /// Those of the views.
     pub views: ViewPipelines,
-    /// Those of the aids.
-    pub helpers: HelperPipelines,
+    /// Those of the aids; `None` while one is missing: a view is drawn without its aids then.
+    pub helpers: Option<HelperPipelines>,
 }
 
 /// The pipelines of the render on one device, in the order of `RECIPES`.
@@ -167,7 +167,8 @@ impl PipelineTable {
         moved
     }
 
-    /// The pipelines, once every one draws: a view with one missing would show nothing right.
+    /// The pipelines, once every one of the scene and of the views draws: a view with one missing would
+    /// show nothing right.
     pub(crate) fn ready(&self) -> Option<Pipelines> {
         let mut made = [None; RECIPES.len()];
         for (made, line) in made.iter_mut().zip(self.lines) {
@@ -202,10 +203,9 @@ impl PipelineTable {
                 raster_instances: raster_instances?,
                 shade_plain: shade_plain?,
             },
-            helpers: HelperPipelines {
-                items: items?,
-                grid: grid?,
-            },
+            helpers: items
+                .zip(grid)
+                .map(|(items, grid)| HelperPipelines { items, grid }),
         })
     }
 
@@ -252,15 +252,18 @@ mod tests {
         }
     }
 
-    /// Nothing is given while one pipeline is missing; a pipeline made is never asked again; one no
-    /// package gives is absent once the loading ended. Fault to see failing: a view declared with
-    /// the pipelines there are; the recipes ready asked at each point of service.
+    /// Nothing is given while a pipeline of a view is missing, and a view is given without its aids
+    /// while one of theirs is; a pipeline made is never asked again; one no package gives is absent once
+    /// the loading ended. Fault to see failing: a view declared with the pipelines there are; the
+    /// recipes ready asked at each point of service.
     #[test]
     fn a_view_waits_for_every_pipeline() {
+        /// Fixed (test): the recipes of the aids, the last ones.
+        const AIDS: u32 = 2;
         let mut table = PipelineTable::default();
         let all = t3dd_base::saturated_u32(RECIPES.len());
         let mut supply = Packages {
-            made: all - 1,
+            made: all - AIDS - 1,
             asked: 0,
             done: false,
         };
@@ -269,11 +272,14 @@ mod tests {
         supply.done = true;
         assert!(table.serve(&mut supply));
         assert_eq!(table.lines[RECIPES.len() - 1], LineState::Absent);
+        supply.made = all - 1;
+        assert!(table.serve(&mut supply));
+        assert!(table.ready().is_some_and(|made| made.helpers.is_none()));
         supply.made = all;
         assert!(table.serve(&mut supply));
-        assert!(table.ready().is_some());
+        assert!(table.ready().is_some_and(|made| made.helpers.is_some()));
         let asked = supply.asked;
-        assert_eq!(asked, all + 2);
+        assert_eq!(asked, all + 2 * (AIDS + 1) + 1);
         assert!(!table.serve(&mut supply));
         assert_eq!(supply.asked, asked);
     }

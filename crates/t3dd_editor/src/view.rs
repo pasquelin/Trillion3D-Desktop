@@ -40,7 +40,7 @@ const VIEW: NameKey = match NameKey::new("editor_scene") {
 const UNIT_BOX: MeshShape = MeshShape::Box { half: [1.0; AXES] };
 
 /// `at`, in metres, in the world the render reads.
-fn in_world(at: Vec3) -> WorldPosition {
+pub(crate) fn in_world(at: Vec3) -> WorldPosition {
     WorldPosition::from_array(at.to_array().map(f64::from))
 }
 

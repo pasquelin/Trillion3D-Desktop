@@ -127,7 +127,9 @@ before. The commands never change them. The inks are mixed in linear light and g
 the final pass, as the scene does.
 
 A view has room for `render.helpers.capacity` records: one per aid and one per batch, four for a grid.
-A batch past them is refused (`render.helpers_full`), and those there stay.
+A batch past them is refused (`render.helpers_full`), and those there stay. The batches of a module go
+first: a batch of a command that has no room left is not drawn until it has. A view is drawn without its
+aids while their shaders are missing.
 
 ## The plain light
 

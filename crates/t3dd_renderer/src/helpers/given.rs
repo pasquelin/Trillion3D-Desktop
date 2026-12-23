@@ -84,10 +84,10 @@ impl ViewHelpers {
         &self.shown
     }
 
-    /// The batches changed, `had` saying whether there were some.
+    /// The batches changed, `had` saying whether there were some: those of now are handed over.
     fn changed(&mut self, had: bool, rules: &HelperRules) -> HelperChange {
-        self.owed = true;
-        self.hand_over(rules);
+        let rules = (rules.capacity, rules.line_width_px);
+        self.owed = !self.feed.offer(self.batches(), rules);
         if self.owed || had != self.feed().is_some() {
             HelperChange::Service
         } else {
@@ -95,28 +95,21 @@ impl ViewHelpers {
         }
     }
 
-    /// Hands the batches of now over, when they are not yet.
-    fn hand_over(&mut self, rules: &HelperRules) {
-        if self.owed {
-            let rules = (rules.capacity, rules.line_width_px);
-            self.owed = !self.feed.offer(self.batches(), rules);
-        }
-    }
-
     /// Makes `batches` those of the module that shows the view, in the place of those before; `None`
-    /// when they pass the room there is, nothing changed. Allocates nothing when they are the same.
+    /// when they pass the room of the view, nothing changed. They come before those of the commands:
+    /// one of these that has no room left is not drawn until it has. Allocates nothing when they are
+    /// the same.
     pub(crate) fn give(
         &mut self,
         batches: &[HelperBatch],
         rules: &HelperRules,
     ) -> Option<HelperChange> {
+        // First: the room may have become less than what is there.
+        if !rules.hold(batches.iter().map(HelperBatch::records).sum()) {
+            return None;
+        }
         if self.given == batches {
             return Some(HelperChange::Same);
-        }
-        let shown: usize = self.shown.iter().map(|held| held.batch.records()).sum();
-        let next: usize = batches.iter().map(HelperBatch::records).sum();
-        if !rules.hold(shown + next) {
-            return None;
         }
         let had = self.feed().is_some();
         copy_batches(&mut self.given, batches);
@@ -159,8 +152,8 @@ impl ViewHelpers {
     }
 
     /// A point of service at `now`: the batches whose time is over leave, and what was not handed over
-    /// is. What changed, and when the next one leaves. `again` hands everything over once more: the
-    /// rules changed.
+    /// is. What changed, and when to come back, for the next one that leaves at the latest. `again`
+    /// hands everything over once more: the rules changed.
     pub(crate) fn serve(
         &mut self,
         now: Nanos,
@@ -171,17 +164,23 @@ impl ViewHelpers {
         let before = self.shown.len();
         for held in &mut self.shown {
             if let (None, Some(lasts)) = (held.until, held.lasts) {
-                held.until = Some(Nanos(now.0.saturating_add(lasts.0)));
+                held.until = Some(now.saturating_add(lasts));
             }
         }
         self.shown
             .retain(|held| held.until.is_none_or(|until| until > now));
-        let next = self.shown.iter().filter_map(|held| held.until).min();
         let left = self.shown.len() != before;
         let change = if left || (had && (again || self.owed)) {
             self.changed(had, rules)
         } else {
             HelperChange::Same
+        };
+        let leaves = self.shown.iter().filter_map(|held| held.until).min();
+        // A head read the batches before at this instant: to hand over again at once.
+        let next = if self.owed && self.records() > 0 {
+            Some(now)
+        } else {
+            leaves
         };
         (change, next)
     }
@@ -255,8 +254,9 @@ mod tests {
         assert_eq!(left, [2]);
     }
 
-    /// Batches past the room are refused, and those there stay; a batch cleared comes back as it was.
-    /// Fault to see failing: the origin of a batch left out of the count.
+    /// Batches past the room are refused, and those there stay; those of a module are never refused for
+    /// those of the commands; a batch cleared comes back as it was. Fault to see failing: the origin
+    /// of a batch left out of the count; the two counted together.
     #[test]
     fn batches_past_the_room_are_refused() {
         let mut helpers = ViewHelpers::default();
@@ -267,6 +267,20 @@ mod tests {
         );
         assert_eq!(helpers.show(batch(3), None, &RULES), None);
         assert_eq!(helpers.show(batch(2), None, &RULES), Some(1));
+        let less = HelperRules {
+            capacity: 8,
+            ..RULES
+        };
+        assert_eq!(helpers.give(&[batch(12)], &less), None, "less room now");
+        assert!(
+            helpers.give(&[batch(15)], &RULES).is_some(),
+            "it goes first"
+        );
+        let mut drawn = 0;
+        helpers
+            .feed
+            .newer(0, |encoded, _| drawn = encoded.draws.len());
+        assert_eq!(drawn, 1, "no room left for that of the command");
         let taken = helpers.clear(None, &RULES);
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].batch, batch(2));

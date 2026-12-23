@@ -69,17 +69,15 @@ fn pixel(x: f64, y: f64) -> [u32; EXTENT_AXES] {
     ]
 }
 
-/// The grid of the card is that of the reckoning of the processor at every pixel, over the sky and
-/// under an object. Fault to see failing: the row of a pixel read upwards; an ink mixed as it is
-/// written.
-#[test]
-#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
-fn the_grid_of_the_card_is_that_of_the_processor() {
+/// Holds the grid of the card to the reckoning of the processor at every pixel, over the sky and under
+/// an object, seen from `eye`: `origin` is where a crossing of its largest cells is from there.
+fn holds_the_grid(eye: [f64; AXES], origin: Vec3) {
     within_limit(|| {
         let Some(mut rig) = open(wide()) else { return };
-        let _ = rig.add(0, cube([0.0, 0.5, -6.0]));
+        let [x, _, z] = eye;
+        let _ = rig.add(0, cube([x - 0.4, 0.5, z - 6.0]));
         let rotation = Quat::from_axis_angle(Vec3::X, -0.25);
-        let place = CameraPlace::new(WorldPosition::from_array([0.4, 1.7, 0.0]), rotation);
+        let place = CameraPlace::new(WorldPosition::from_array(eye), rotation);
         let view = rig.open_view(0, ViewKind::Editor, perspective(), place);
         rig.settle();
         let before = rig.seen(0, view);
@@ -97,7 +95,7 @@ fn the_grid_of_the_card_is_that_of_the_processor() {
             extent: after.extent,
             rotation,
             vertical_fov_rad: FOV,
-            origin: Vec3::new(-0.4, -1.7, 0.0),
+            origin,
         };
         let mut most = 0.0_f32;
         for at in after.pixels() {
@@ -120,6 +118,23 @@ fn the_grid_of_the_card_is_that_of_the_processor() {
         }
         assert!(most > 0.4, "lines are seen: {most}");
     });
+}
+
+/// The grid near its origin. Fault to see failing: the row of a pixel read upwards; an ink mixed as it
+/// is written.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn the_grid_of_the_card_is_that_of_the_processor() {
+    holds_the_grid([0.4, 1.7, 0.0], Vec3::new(-0.4, -1.7, 0.0));
+}
+
+/// The grid thousands of kilometres from its origin has every line at its place. Fault to see failing:
+/// its lines counted from its origin.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn the_grid_far_from_its_origin_keeps_its_lines() {
+    let eye = [2.0e6 + 200.4, 1.7, -3.0e6 + 200.0];
+    holds_the_grid(eye, Vec3::new(-200.4, -1.7, -200.0));
 }
 
 /// An object hides the line behind it, and does not hide the one drawn over everything. Fault to see
@@ -163,6 +178,11 @@ fn each_kind_of_aid_is_drawn_at_its_place() {
             widths: [0.4, 0.4],
             ..item([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0])
         };
+        // Its shaft is as wide to its end: the second width is not read.
+        let arrow = HelperItem {
+            widths: [6.0, 0.0],
+            ..item([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0])
+        };
         // Each with a place it covers and one it leaves.
         let cases = [
             (
@@ -179,8 +199,8 @@ fn each_kind_of_aid_is_drawn_at_its_place() {
             ),
             (
                 HelperKind::Arrows,
-                item([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
-                [(-0.5, 0.0), (0.9, 0.0)],
+                arrow,
+                [(0.4, 0.09), (0.9, 0.0)],
                 (0.0, 0.3),
             ),
             (

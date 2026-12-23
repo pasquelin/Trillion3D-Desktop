@@ -145,6 +145,29 @@ fn aids_at_rest_allocate_nothing() {
     });
 }
 
+/// Aids lost with two images in a row, shorter ones given between, are sent whole when they are given
+/// again. Fault to see failing: the bytes past the shorter ones kept in the copy of the processor.
+#[test]
+fn aids_lost_twice_are_sent_when_they_come_back() {
+    within_limit(|| {
+        let (mut rig, view) = rig();
+        let all = batches();
+        give(&rig, view, &all[..1]);
+        rig.settle();
+        for lost in [&all[..], &all[..1]] {
+            give(&rig, view, lost);
+            let (left, _) = rig.image_by_hand(0, &[]);
+            assert!(left, "recorded whole, never played by the card");
+        }
+        rig.settle();
+        assert!(rig.image(0, &[]).is_some_and(ran));
+        assert_eq!(decision(&rig, SEND), Some(PassDecision::Reuse));
+        give(&rig, view, &all);
+        assert!(rig.image(0, &[]).is_some_and(ran));
+        assert_eq!(decision(&rig, SEND), Some(PassDecision::Record));
+    });
+}
+
 /// Batches past the room of a view are refused, and those before stay; once the setting gives more
 /// room, they are drawn. Fault to see failing: a card kept at its first room.
 #[test]
@@ -171,6 +194,11 @@ fn more_room_is_another_card() {
         set(&rig, 64);
         give(&rig, view, &more);
         rig.settle();
-        assert_eq!(decision(&rig, DRAW), Some(PassDecision::Reuse));
+        // A card that had kept its first room would take none of these batches, nor of the next ones.
+        more[2].items[0].to = Vec3::Y;
+        give(&rig, view, &more);
+        assert!(rig.image(0, &[]).is_some_and(ran));
+        assert_eq!(decision(&rig, SEND), Some(PassDecision::Record));
+        assert_eq!(decision(&rig, DRAW), Some(PassDecision::Record));
     });
 }

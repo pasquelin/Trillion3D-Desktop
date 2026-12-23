@@ -1,4 +1,5 @@
-//! The reckoning of `shaders/grid.slang` on the processor, step for step, for the tests: the grid
+//! The reckoning of `shaders/grid.slang` on the processor, step for step, for the tests, save that the
+//! lines are counted from the origin of the floor, which the tests give near: the grid
 //! drawn is compared with it on a card, and it is compared with the grid of an interface elsewhere.
 
 use t3dd_gpu::EXTENT_AXES;
@@ -239,9 +240,29 @@ mod tests {
         assert!(pixels(200..240) > 0.4);
     }
 
+    /// Lines nearer to each other than `fade_px` allows lay nothing, before the floor fades towards the
+    /// horizon. Fault to see failing: the lines not faded as they come together.
+    #[test]
+    fn lines_that_come_together_are_gone() {
+        let level = view(0.0, 1.5);
+        let one_size = GridLines {
+            sizes: 1,
+            // No axis: a line of its own, which does not fade so.
+            shares: [0.5, 0.0],
+            ..GridLines::USUAL
+        };
+        let most = |rows: core::ops::Range<u32>| {
+            rows.flat_map(|y| (0..320).map(move |x| [x, y]))
+                .map(|at| color_at(&one_size, &level, at, (true, Inks::Linear))[COLORS])
+                .fold(0.0, f32::max)
+        };
+        // Thirty rows under the horizon, a metre of the floor spans three pixels.
+        assert_eq!(most(121..150), 0.0);
+        assert!(most(200..240) > 0.4);
+    }
+
     /// A camera that turns by a hundredth of a pixel changes no pixel by more than a few hundredths,
-    /// near nor far: no line shimmers. Fault to see failing: the lines not faded as they come
-    /// together.
+    /// near nor far: no line shimmers. Fault to see failing: the edge of a line without softness.
     #[test]
     fn a_small_turn_changes_every_pixel_a_little() {
         let turned = |more: f32| view(0.12 + more, 1.5);

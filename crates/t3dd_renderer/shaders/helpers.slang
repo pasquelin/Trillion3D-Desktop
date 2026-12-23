@@ -72,9 +72,11 @@ static const uint SEGMENT_VERTICES = 6;
 static const float TURN = 6.283185307;
 // Fixed (structure): how far past its edges a segment is drawn, in pixels: its smooth border.
 static const float BORDER = 1.5;
-// Fixed (structure): how much nearer than it is an aid is taken to be, in shares of its depth: one
+// Fixed (structure): how much nearer than it is an aid is taken to be, in shares of its distance: one
 // laid on a face of an object is seen whole.
 static const float DEPTH_SLACK = 0.0005;
+// Fixed (math): the least one without perspective: four steps of a real of 32 bits under one.
+static const float FLAT_SLACK_LEAST = 0.00000024;
 
 // Where the origin of the batch at `batch` is from the camera of `view`, in the axes of the world.
 // The two parts are subtracted apart: compiled as it is written (`math = "precise"`).
@@ -117,10 +119,21 @@ float4 position_at(float2 pixel)
     return float4(pixel / float2(push.capacity) * float2(2, -2) + float2(-1, 1), 0.5, 1);
 }
 
-// Whether something is drawn before the depth `depth` at `pixel`: the depth is reversed.
+// Whether something is drawn before the depth `depth` at `pixel`: the depth is reversed. An aid laid
+// on a face wins over it.
 bool is_hidden(uint2 pixel, float depth)
 {
-    return push.on_top == 0 && read_depth_texel(push.depth, pixel) > depth;
+    Words view = view_at(push.views, push.view);
+    float far = asfloat(view[VIEW_FAR]);
+    float slack = depth * DEPTH_SLACK;
+    if (far > 0)
+    {
+        // Without perspective the depth is even along the view, and a pixel as large everywhere: the
+        // slack is the side of one.
+        float per_metre = asfloat(view[VIEW_CLIP + 5]) * 0.5 * float(push.extent.y);
+        slack = max(1 / (per_metre * far), FLAT_SLACK_LEAST);
+    }
+    return push.on_top == 0 && read_depth_texel(push.depth, pixel) > depth + slack;
 }
 
 // The linear value of a channel an interface writes, from 0 to 1.
@@ -152,6 +165,11 @@ Segment segment_of(Words item, uint rank)
     float3 from = float3_at(item, HELPER_FROM);
     float3 to = float3_at(item, HELPER_TO);
     Segment segment = { from, to, float2(positive_half(packed), positive_half(packed >> 16)) };
+    if (push.kind != KIND_LINES && push.kind != KIND_HANDLES)
+    {
+        // These have one width, the first one.
+        segment.widths.y = segment.widths.x;
+    }
     if (push.kind == KIND_BOXES)
     {
         // Four edges along each axis, at the corners of the two others.
@@ -192,9 +210,11 @@ struct HelperVertex
     nointerpolation float4 ink : INK;
     // The length of the segment, then its width at each end, in pixels.
     nointerpolation float3 shape : SHAPE;
-    // Along the segment from its start, across it from its middle, in pixels, then its depth: each
-    // goes evenly on the screen, every vertex having the same weight.
-    float3 place : PLACE;
+    // The depth of the segment at each end.
+    nointerpolation float2 depths : DEPTHS;
+    // Along the segment from its start, across it from its middle, in pixels: each goes evenly on the
+    // screen, every vertex having the same weight.
+    float2 place : PLACE;
 };
 
 [shader("vertex")]
@@ -213,7 +233,8 @@ HelperVertex helper_vertex(uint vertex : SV_VertexID, uint rank : SV_InstanceID)
     result.position = float4(0, 0, 0, 0);
     result.ink = float4(0, 0, 0, 0);
     result.shape = float3(0, 0, 0);
-    result.place = float3(0, 0, 0);
+    result.depths = float2(0, 0);
+    result.place = float2(0, 0);
     // What is before the near plane is cut there: past the eye, a point has no place on the screen.
     float near = asfloat(view[VIEW_NEAR]);
     float2 ahead = -float2(from.z, to.z);
@@ -253,11 +274,10 @@ HelperVertex helper_vertex(uint vertex : SV_VertexID, uint rank : SV_InstanceID)
     bool far_side = corner == 2 || corner == 4 || corner == 5;
     float reach = max(max(widths.x, widths.y), 1) * 0.5 + BORDER;
     float2 place = float2(at_end ? span + BORDER : -BORDER, far_side ? reach : -reach);
-    float2 depths = float2(start.z / start.w, end.z / end.w);
-    float share = span > 0.001 ? place.x / span : 0;
     result.position = position_at(first + along * place.x + across * place.y);
     result.shape = float3(span, widths);
-    result.place = float3(place, depths.x + (depths.y - depths.x) * share);
+    result.depths = float2(start.z / start.w, end.z / end.w);
+    result.place = place;
     uint packed = item[HELPER_COLOR];
     float4 shown = float4(uint4(packed, packed >> 8, packed >> 16, packed >> 24) & 0xFF) / 255;
     result.ink = float4(linear_of(shown.rgb), shown.a);
@@ -268,13 +288,17 @@ HelperVertex helper_vertex(uint vertex : SV_VertexID, uint rank : SV_InstanceID)
 float4 helper_fragment(HelperVertex input) : SV_Target0
 {
     uint2 pixel = uint2(input.position.xy);
-    if (any(pixel >= push.extent) || is_hidden(pixel, input.place.z * (1 + DEPTH_SLACK)))
+    float along = input.place.x;
+    float span = input.shape.x;
+    // Held within its ends: past them, a segment seen from its end would have the depth of a point
+    // far from it.
+    float share = saturate(along / max(span, 0.001));
+    float depth = lerp(input.depths.x, input.depths.y, share);
+    if (any(pixel >= push.extent) || is_hidden(pixel, depth))
     {
         discard;
     }
-    float along = input.place.x;
-    float span = input.shape.x;
-    float width = lerp(input.shape.y, input.shape.z, saturate(along / max(span, 0.001)));
+    float width = lerp(input.shape.y, input.shape.z, share);
     // Thinner than a pixel, a line is drawn a pixel wide and paled as much as it was widened.
     float cover = saturate(max(width, 1) * 0.5 + 0.5 - abs(input.place.y)) * min(width, 1);
     cover *= saturate(along + 1) * saturate(span - along + 1);

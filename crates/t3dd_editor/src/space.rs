@@ -24,7 +24,7 @@ use std::f32::consts::TAU;
 
 use t3dd_math::projection::perspective_infinite_reverse;
 use t3dd_math::transcendental::{atan_f32, pow_f32, sin_f32, tan_f32};
-use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4, WorldPosition};
+use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 use t3dd_renderer::{GridLines, HelperBatch, HelperDepth, HelperItem, HelperKind};
 
 use crate::bands::Bands;
@@ -32,6 +32,7 @@ use crate::numbers::{AXES, BACK, HALF, RGB_CHANNELS, SPAN_ENDS, TWICE_F32, TWICE
 use crate::swarm::Swarm;
 use crate::theme;
 use crate::ui::Rect;
+use crate::view::in_world;
 use t3dd_controls::canvas::{CHANNELS, Canvas, Pixel};
 use t3dd_controls::numbers::centred_in;
 
@@ -2614,9 +2615,8 @@ impl ViewAids {
     /// What `shot` shows in `view`, `scale` pixels to the point. Allocates nothing once warm.
     pub(crate) fn of(&mut self, view: Rect, scale: f64, shot: &Shot<'_>) -> &[HelperBatch] {
         let [floor, outline, handles] = &mut self.batches;
-        let at = |at: Vec3| WorldPosition::from_array(at.to_array().map(f64::from));
         floor.kind = HelperKind::Grid;
-        floor.origin = at(Vec3::new(0.0, axis_lift(), 0.0));
+        floor.origin = in_world(Vec3::new(0.0, axis_lift(), 0.0));
         floor.grid = engine_grid(scale, shot.grid_step);
         outline.kind = HelperKind::Lines;
         handles.kind = HelperKind::Handles;
@@ -2628,7 +2628,7 @@ impl ViewAids {
             return &self.batches;
         };
         // Their points are counted from the centre of the entity: a move alone changes that.
-        outline.origin = at(centre);
+        outline.origin = in_world(centre);
         handles.origin = outline.origin;
         let item = |(from, to): (Vec3, Vec3), ink, widths| HelperItem {
             from,

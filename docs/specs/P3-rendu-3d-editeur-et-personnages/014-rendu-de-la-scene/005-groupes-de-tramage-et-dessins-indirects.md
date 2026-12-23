@@ -301,7 +301,12 @@ Un lot d'aide inchangé garde sa bande ; aucun lot : aucune passe.
   La vue provisoire les mélange telles qu'elles sont écrites : la géométrie des lignes est égale, un
   bord à demi couvert et une encre passée par la tonalité diffèrent un peu.
 - **Profondeur.** Le fragment lit la profondeur de la vue ; aucun lot ne l'écrit. Un lot testé gagne à
-  égalité, à cinq dix-millièmes de sa profondeur près.
+  égalité, à cinq dix-millièmes de sa distance près ; sans perspective, à un pixel près.
+- **Place.** Les lots du module passent avant ceux des commandes. Un lot de commande sans place attend.
+- **Loin de l'origine.** La grille compte ses lignes depuis le croisement de ses plus grandes cellules le
+  plus proche de la caméra. Avec cinq tailles de cellules, ses lignes restent à leur place à des milliers
+  de kilomètres.
+- **Shader absent.** Une vue sans les pipelines des aides est dessinée sans elles, jamais retenue.
 - **Avant l'agrandissement.** L'agrandissement n'existe pas encore : la vue est dessinée à sa définition
   finale. La section `Helpers` suit déjà la section `Resolve`.
 - **Essais.** `R/src/module/helper_tests.rs` porte les essais du processeur et

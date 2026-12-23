@@ -1,8 +1,8 @@
 //! The commands of the domain `render`
 //! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/008-surface-de-commande.md`
 //! §9): the reads of the module, of the scene of the card, of its meshes and of the culling, the
-//! views and the aids drawn over them. A read gives what the last point of service noted; a view opened, changed or closed is
-//! drawn so from the next one.
+//! views and the aids drawn over them. A read gives what the last point of service noted; a view
+//! opened, changed or closed is drawn so from the next one.
 
 mod aids;
 mod forms;

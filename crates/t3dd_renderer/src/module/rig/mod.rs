@@ -374,10 +374,10 @@ pub(super) fn unrun(device: &GpuDevice) -> Pipelines {
             raster_instances: draws,
             shade_plain: pipeline,
         },
-        helpers: HelperPipelines {
+        helpers: Some(HelperPipelines {
             items: overlays,
             grid: overlays,
-        },
+        }),
     }
 }
 

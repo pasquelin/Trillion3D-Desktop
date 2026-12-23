@@ -271,8 +271,9 @@ impl Contribution<'_> {
                     declare_lighting(set, shape, resources, views, &part.values);
                 }
                 ViewSection::Helpers => {
-                    if let Some(card) = &part.helpers {
-                        declare_helpers(set, shape, resources, &self.pipelines.helpers, card);
+                    if let (Some(card), Some(pipelines)) = (&part.helpers, &self.pipelines.helpers)
+                    {
+                        declare_helpers(set, shape, resources, pipelines, card);
                     }
                 }
                 // The scene is declared once: its hooks too, with its first view.

@@ -25,7 +25,6 @@ use crate::view::passes::names;
 struct Told {
     /// The images its output had begun before that one.
     begun: u64,
-    version: u64,
     encoded: Encoded,
 }
 
@@ -36,7 +35,7 @@ pub(crate) struct HelperCard {
     capacity: u32,
     feed: Arc<HelperFeed>,
     told: Lent<Told>,
-    /// The version the passes of the image under way draw.
+    /// The version of what the card is told, which the passes of the image under way draw.
     version: AtomicU64,
 }
 
@@ -71,7 +70,6 @@ impl HelperCard {
             feed,
             told: Lent::new(Told {
                 begun: 0,
-                version: 0,
                 encoded: Encoded::with_room(capacity),
             }),
             version: AtomicU64::new(0),
@@ -107,8 +105,14 @@ impl HelperCard {
                     .saturating_add(at(t3dd_base::saturated_u32_of(lost.bytes)))
                     .min(held.len());
                 writer.write(lost.first, &held[first..end]);
+                // Past them the card may miss longer batches that were lost before: the copy leaves
+                // them too, or the same ones given again would be taken for sent.
+                let past = lost.first.max(t3dd_base::saturated_u64(end));
+                for start in (past..lost.first + lost.bytes).step_by(RECORD_BYTES) {
+                    writer.write(start, &[0; RECORD_BYTES]);
+                }
             });
-            self.feed.newer(told.version, |encoded, version| {
+            self.feed.newer(self.version(), |encoded, version| {
                 // Written for a larger room than this one: another card replaces it.
                 if encoded.records.len() > at(self.capacity) {
                     return;
@@ -116,7 +120,6 @@ impl HelperCard {
                 let written = self.array.write(|writer| writer.write(0, encoded.bytes()));
                 if written.is_some() {
                     told.encoded.take(encoded);
-                    told.version = version;
                     self.version.store(version, Ordering::Relaxed);
                 }
             });

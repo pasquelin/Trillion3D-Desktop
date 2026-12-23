@@ -210,15 +210,8 @@ pub(crate) fn copy_batches(to: &mut Vec<HelperBatch>, from: &[HelperBatch]) {
     to.resize_with(from.len(), HelperBatch::default);
     for (to, from) in to.iter_mut().zip(from) {
         let mut items = core::mem::take(&mut to.items);
-        items.clear();
-        items.extend_from_slice(&from.items);
-        *to = HelperBatch {
-            items,
-            kind: from.kind,
-            depth: from.depth,
-            origin: from.origin,
-            grid: from.grid,
-        };
+        items.clone_from(&from.items);
+        *to = HelperBatch { items, ..*from };
     }
 }
 

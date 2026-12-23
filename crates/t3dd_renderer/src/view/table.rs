@@ -621,7 +621,8 @@ impl RenderViews {
 
     /// Draws `batches` over the image of `view`, in this order, in the place of those given before; none
     /// takes them away. Call it at each image of an interface if you like: nothing is allocated, sent
-    /// nor recorded while the batches are the same. Off the image.
+    /// nor recorded while the batches are the same. They come before those of the commands, which wait
+    /// when no room is left. Off the image.
     ///
     /// # Errors
     ///

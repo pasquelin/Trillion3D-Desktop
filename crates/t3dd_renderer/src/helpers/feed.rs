@@ -6,24 +6,18 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use super::batch::{Encoded, HelperBatch};
 use crate::scene::lent::Lent;
 
-/// What is handed over.
-#[derive(Debug, Default)]
-struct Handed {
-    version: u64,
-    encoded: Encoded,
-}
-
 /// The last batches of a view, in the form of the card.
 #[derive(Debug)]
 pub(crate) struct HelperFeed {
-    next: Lent<Handed>,
+    next: Lent<Encoded>,
+    /// The version of `next`, written while it is lent.
     version: AtomicU64,
 }
 
 impl Default for HelperFeed {
     fn default() -> Self {
         Self {
-            next: Lent::new(Handed::default()),
+            next: Lent::new(Encoded::default()),
             version: AtomicU64::new(0),
         }
     }
@@ -40,9 +34,8 @@ impl HelperFeed {
     ) -> bool {
         self.next
             .with(|next| {
-                next.encoded.write(batches, rules);
-                next.version += 1;
-                self.version.store(next.version, Ordering::Release);
+                next.write(batches, rules);
+                self.version.fetch_add(1, Ordering::Release);
             })
             .is_some()
     }
@@ -51,7 +44,9 @@ impl HelperFeed {
     /// others are being handed over: the next image takes them.
     pub(crate) fn newer(&self, version: u64, take: impl FnOnce(&Encoded, u64)) {
         if self.version.load(Ordering::Acquire) != version {
-            let _ = self.next.with(|next| take(&next.encoded, next.version));
+            let _ = self
+                .next
+                .with(|next| take(next, self.version.load(Ordering::Acquire)));
         }
     }
 }

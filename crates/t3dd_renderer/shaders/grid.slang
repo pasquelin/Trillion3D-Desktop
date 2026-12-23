@@ -71,11 +71,20 @@ static const uint GRID_SIZES_MOST = 8;
 // Fixed (math): the least softness, so that the edge of a line is never divided by zero.
 static const float SOFTNESS_LEAST = 0.015625;
 
+// How many sizes of cells `grid` has.
+uint sizes_of(Words grid)
+{
+    return clamp(grid[GRID_SIZES], uint(1), GRID_SIZES_MOST);
+}
+
 struct GridVertex
 {
     float4 position : SV_Position;
     // Where the origin of the floor is from the camera, in the axes of the world.
     nointerpolation float3 origin : ORIGIN;
+    // Where the crossing of the largest cells the nearest to the camera is from it, along x and z: the
+    // lines are counted from there, or a floor far from its origin would lose its finest cells.
+    nointerpolation float2 crossing : CROSSING;
 };
 
 [shader("vertex")]
@@ -85,8 +94,19 @@ GridVertex grid_vertex(uint vertex : SV_VertexID)
     float2 corner = float2((vertex << 1) & 2, vertex & 2);
     GridVertex result;
     result.position = float4(corner * float2(2, -2) + float2(-1, 1), 0.5, 1);
-    result.origin = origin_from_camera(
-        buffer_of(push.items).from(push.first), view_at(push.views, push.view));
+    Words batch = buffer_of(push.items).from(push.first);
+    Words view = view_at(push.views, push.view);
+    result.origin = origin_from_camera(batch, view);
+    Words grid = batch.from(ORIGIN_WORDS);
+    float largest = asfloat(grid[GRID_STEP]);
+    for (uint size = 1; size < sizes_of(grid); size++)
+    {
+        largest *= asfloat(grid[GRID_MAJOR]);
+    }
+    // The whole cells leave the high parts alone, before the low ones are added.
+    float2 high = float3_at(batch, ORIGIN_HIGH).xz - float3_at(view, VIEW_POSITION_HIGH).xz;
+    float2 low = float3_at(batch, ORIGIN_LOW).xz - float3_at(view, VIEW_POSITION_LOW).xz;
+    result.crossing = high - round(high / largest) * largest + low;
     return result;
 }
 
@@ -158,10 +178,12 @@ float4 grid_fragment(GridVertex input) : SV_Target0
     bool is_flat = asfloat(view[VIEW_FAR]) > 0;
     float3 start = is_flat ? aside : float3(0, 0, 0);
     float3 ray = is_flat ? forward : forward + aside;
-    float ahead = (input.origin.y - start.y) / ray.y;
+    float fall = input.origin.y - start.y;
+    float ahead = fall / ray.y;
     float height = max(abs(input.origin.y), asfloat(grid[GRID_HAZE_LEAST]));
     float haze_end = asfloat(grid[GRID_HAZE_END]) * height;
-    if (!(ahead > 0) || ahead >= haze_end)
+    // The floor is on the side the ray goes: said without the division, which a level ray has not.
+    if (fall * ray.y <= 0 || ahead >= haze_end)
     {
         discard;
     }
@@ -173,8 +195,11 @@ float4 grid_fragment(GridVertex input) : SV_Target0
     }
     float haze = faded((haze_end - ahead) / (haze_end - asfloat(grid[GRID_HAZE_START]) * height));
 
-    // The place on the floor, across x then across z, and how far it moves from a pixel to the next.
-    float2 place = (start + ray * ahead - input.origin).xz;
+    // The place on the floor, across x then across z, from its origin for the axes, from the crossing
+    // for the lines, and how far it moves from a pixel to the next.
+    float2 met = (start + ray * ahead).xz;
+    float2 place = met - input.origin.xz;
+    float2 in_cell = met - input.crossing;
     float3 change_x = right * per_pixel.x;
     float3 change_y = up * per_pixel.y;
     float reach = is_flat ? 1 : ahead;
@@ -184,7 +209,7 @@ float4 grid_fragment(GridVertex input) : SV_Target0
     float foot = max(spread.x, spread.y);
 
     // How much each size of cells shows here.
-    uint sizes = clamp(grid[GRID_SIZES], uint(1), GRID_SIZES_MOST);
+    uint sizes = sizes_of(grid);
     float major = asfloat(grid[GRID_MAJOR]);
     float whole = asfloat(grid[GRID_FADE_WHOLE]);
     float gone = asfloat(grid[GRID_FADE_GONE]);
@@ -210,7 +235,7 @@ float4 grid_fragment(GridVertex input) : SV_Target0
     for (uint size = 0; size < sizes; size++)
     {
         float shows = faded((step / foot - gone) / (whole - gone));
-        float2 away = abs(place - round(place / step) * step) / spread;
+        float2 away = abs(in_cell - round(in_cell / step) * step) / spread;
         float2 laid = float2(
             shows * cover_of(away.x, width, softness), shows * cover_of(away.y, width, softness));
         for (uint way = 0; way < 2; way++)
@@ -250,10 +275,16 @@ float4 grid_fragment(GridVertex input) : SV_Target0
     float2 beside = abs(place) / spread;
     float axis_width = max(axis_px, 1);
     // The line where x is zero is the axis z, and the other way round.
-    color = laid_over(color, linear_of(shown_ink(grid[GRID_INK_AXIS_Z])),
-        axis * cover_of(beside.x, axis_width, softness));
-    color = laid_over(color, linear_of(shown_ink(grid[GRID_INK_AXIS_X])),
-        axis * cover_of(beside.y, axis_width, softness));
+    float2 axes = axis
+        * float2(cover_of(beside.x, axis_width, softness), cover_of(beside.y, axis_width, softness));
+    if (axes.x > 0)
+    {
+        color = laid_over(color, linear_of(shown_ink(grid[GRID_INK_AXIS_Z])), axes.x);
+    }
+    if (axes.y > 0)
+    {
+        color = laid_over(color, linear_of(shown_ink(grid[GRID_INK_AXIS_X])), axes.y);
+    }
     if (color.a <= 0)
     {
         discard;
