@@ -10788,8 +10788,7 @@ impl App {
             .key_action(logical, physical, running.modifiers);
         match action {
             Some(action) => running.call_key(action),
-            None if to == KeysTo::Main => running.fly_free(logical, physical),
-            None => {}
+            None => running.fly_free(logical, physical),
         }
     }
 
