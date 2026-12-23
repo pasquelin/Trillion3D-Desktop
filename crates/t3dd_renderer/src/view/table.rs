@@ -5,18 +5,20 @@
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use t3dd_base::RawHandle;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_frame::conductor::OutputId;
+use t3dd_collections::RingReader;
+use t3dd_frame::conductor::{ImageRequestHandle, OutputId};
 use t3dd_gpu::{BindIndex, EXTENT_AXES, TextureId};
 use t3dd_module::ServiceRequester;
 use t3dd_render_graph::{OutputExtent, RenderOutputId};
 
 use crate::error::RenderError;
 use crate::scene::at;
-use crate::view::desc::{ViewChange, ViewDesc, ViewExtent, ViewOutputId};
+use crate::view::camera::CameraPlace;
+use crate::view::desc::{CameraSource, ViewChange, ViewDesc, ViewExtent, ViewOutputId};
 
 /// Fixed (structure): the places of views, the highest bound of `render.views.max_per_image`: the
 /// words of each are made once, so that they are read without a lock.
@@ -125,6 +127,8 @@ impl ShownView {
 struct Place {
     generation: NonZeroU32,
     desc: Option<ViewDesc>,
+    /// The hand its camera is in.
+    held: Option<RingReader<CameraPlace>>,
 }
 
 /// The size a view is drawn at, and that of its output, width then height, in pixels.
@@ -274,11 +278,13 @@ impl ViewTable {
             self.places.push(Place {
                 generation: NonZeroU32::MIN,
                 desc: None,
+                held: None,
             });
             self.places.len() - 1
         });
         let place = &mut self.places[index];
         place.desc = Some(desc);
+        place.held = None;
         self.version += 1;
         Ok(ViewOutputId::from_raw(RawHandle::new(
             t3dd_base::saturated_u32(index),
@@ -290,6 +296,7 @@ impl ViewTable {
         self.get(view)?;
         let place = &mut self.places[at(view.raw().index())];
         place.desc = None;
+        place.held = None;
         place.generation = place.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
         self.version += 1;
         Ok(())
@@ -306,6 +313,33 @@ impl ViewTable {
         self.version += 1;
         Ok(desc)
     }
+
+    /// The camera of `view` is in the hand `held` from now on.
+    pub(crate) fn hold(
+        &mut self,
+        view: ViewOutputId,
+        held: RingReader<CameraPlace>,
+    ) -> Result<(), RenderError> {
+        self.set(
+            view,
+            &ViewChange {
+                camera: Some(CameraSource::Held),
+                ..ViewChange::default()
+            },
+        )?;
+        self.places[at(view.raw().index())].held = Some(held);
+        Ok(())
+    }
+
+    /// The hand the camera of `view` is in; `None` for a view seen from elsewhere.
+    pub(crate) fn held(&self, view: ViewOutputId) -> Option<RingReader<CameraPlace>> {
+        let desc = self.get(view).ok()?;
+        let place = &self.places[at(view.raw().index())];
+        place
+            .held
+            .clone()
+            .filter(|_| desc.camera == CameraSource::Held)
+    }
 }
 
 /// The views as the module and those who ask them share them.
@@ -313,6 +347,8 @@ impl ViewTable {
 pub(crate) struct ViewBoard {
     table: Mutex<ViewTable>,
     shown: Box<[Arc<ShownView>]>,
+    /// What asks the images; none until the module met the conductor.
+    images: OnceLock<ImageRequestHandle>,
 }
 
 impl ViewBoard {
@@ -320,12 +356,26 @@ impl ViewBoard {
         Self {
             table: Mutex::new(ViewTable::new()),
             shown: (0..VIEW_PLACES).map(|_| Arc::default()).collect(),
+            images: OnceLock::new(),
         }
     }
 
     /// Reads or changes the table. Off the image.
     pub(crate) fn with<R>(&self, work: impl FnOnce(&mut ViewTable) -> R) -> R {
         work(&mut self.table.locked())
+    }
+
+    /// Asks images by what `requests` gives, from now on. Off the image.
+    pub(crate) fn ask_images_by(&self, requests: impl FnOnce() -> ImageRequestHandle) {
+        let _ = self.images.get_or_init(requests);
+    }
+
+    /// Asks an image of every stage. Nothing before the module met the conductor: the first image of
+    /// a view is asked then.
+    pub(crate) fn ask_image(&self) {
+        if let Some(images) = self.images.get() {
+            images.request_all();
+        }
     }
 
     /// The most views there may be from now on: those open past it stay.
@@ -466,6 +516,13 @@ impl RenderViews {
         self.ask();
     }
 
+    /// Whether `view` is open. From any thread, without a lock.
+    pub fn is_open(&self, view: ViewOutputId) -> bool {
+        self.board
+            .shown(view)
+            .is_some_and(|shown| shown.of_view(view, |_| Some(())).is_some())
+    }
+
     /// The image of a view; `None` before its first one, and once it is closed. From any thread,
     /// without a lock.
     pub fn image(&self, view: ViewOutputId) -> Option<ViewImage> {
@@ -497,7 +554,7 @@ mod tests {
 
     use super::*;
     use crate::view::camera::Projection;
-    use crate::view::desc::{ALL_LAYERS, CameraSource, ViewKind, ViewRules};
+    use crate::view::desc::{ALL_LAYERS, ViewKind, ViewRules};
 
     /// A view of the main world on an output that need not be open.
     fn desc() -> ViewDesc {

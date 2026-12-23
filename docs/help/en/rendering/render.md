@@ -55,6 +55,13 @@ The camera is an entity: it looks along its `-z`, `y` upwards. Move the entity a
 nothing is compiled again. A view may be smaller than its output, never larger
 (`render.view_over_capacity`).
 
+A camera can also be held by hand, without an entity: `hold_camera(view)` gives a `HeldCamera`, and
+`place` puts it somewhere. The next image is seen from there, without waiting for a step.
+
+`PaneView` shows a view in a pane of an interface. Call `follow` at each image of the interface with the
+output, the size in pixels and the camera of the pane, or with `None` while the pane is hidden. `image`
+gives what to lay in the pane: the image, and the part of it to lay.
+
 | Command | What it does |
 |---------|--------------|
 | `render.view.open` | opens a view of the camera entity `camera`, on `output` or on the first output |

@@ -423,6 +423,19 @@ tampon de visibilité, par rectangle sur le GPU » ; aucun rayon lancé sur la s
   passe n'existe dans la contribution que si le module `render_diag` ou l'hôte éditeur l'a demandée
   (le jeu livré ne la porte pas sans raison).
 
+#### Précision de réalisation de la vue d'un panneau (`editeur-vue-rendu`)
+
+`present` ne donne pas encore de bloc de caméra verrouillé au dernier instant. D'ici là, la caméra d'une
+vue peut être tenue à la main (`RenderViews::hold_camera`, `CameraSource::Held`). Celui qui a demandé la
+vue écrit la place ; la tête de chaque image lit la dernière place écrite. Une place neuve demande une
+image ; la même place n'en demande pas. L'écriture ne prend ni verrou ni mémoire. Cette caméra n'est pas
+une entité : le monde montré ne contient rien d'elle, et elle n'attend aucun pas.
+
+`PaneView` tient la vue d'un panneau. Elle ouvre la vue quand le panneau se montre et la ferme quand il se
+cache. Elle suit sa taille sans rien recompiler. L'image se lit depuis le premier coin de sa texture, sur
+la taille donnée par `PaneImage`. La vue est refusée tant que la sortie est plus petite que le panneau :
+l'appel suivant redemande.
+
 ### 3.21 Réserves pour la suite (DEC-065 : ce que P3 prépare)
 
 | Pour | Ce qui est réservé ici | Ce que le chantier ajoutera |

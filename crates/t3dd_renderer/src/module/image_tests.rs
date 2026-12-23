@@ -7,7 +7,8 @@ use std::sync::Arc;
 use t3dd_base::test_support::{allocations_of, name_key, within_limit};
 use t3dd_frame::publish::TransformRecord;
 use t3dd_gpu::reference::ReferenceDevice;
-use t3dd_gpu::{GpuDevice, QueueRole};
+use t3dd_gpu::{EXTENT_AXES, GpuDevice, QueueRole};
+use t3dd_math::{Quat, WorldPosition};
 use t3dd_render_graph::{
     DeclaredResource, ImageLoss, PassContext, PassDecision, PassRecord, PassSetBuilder, RecordFault,
 };
@@ -23,6 +24,7 @@ use crate::settings::RenderSceneSettings;
 use crate::view::camera::{CameraPlace, Projection};
 use crate::view::desc::{ViewKind, ViewOutputId};
 use crate::view::hooks::{SectionHook, ViewFacts, ViewSection};
+use crate::view::pane::{Pane, PaneView};
 use crate::view::resources::ViewResources;
 
 /// Fixed (test): the pass of the plain light of the first view.
@@ -910,5 +912,126 @@ fn the_visible_capacity_follows_its_setting() {
         rig.rules.visible_meshlets = None;
         rig.settle();
         assert_eq!((rig.view_room().1, rig.given), (ruled, given + 2));
+    });
+}
+
+/// Where a test puts a camera, `x` metres from the origin.
+fn at(x: f64) -> CameraPlace {
+    CameraPlace::new(WorldPosition::from_array([x, 1.0, 4.0]), Quat::IDENTITY)
+}
+
+/// A pane of `extent` pixels on the first output.
+fn pane(rig: &Rig, extent: [u32; EXTENT_AXES]) -> Pane {
+    Pane {
+        output: rig.graph_of(0),
+        extent,
+        projection: Projection::default(),
+    }
+}
+
+/// The view of a pane opens with it, follows its size without new passes, waits for an output too
+/// small, and leaves with it. Fault to see failing: the view closed and opened again at each size.
+#[test]
+fn a_view_lives_and_resizes_with_its_pane() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        rig.serve();
+        let views = rig.views();
+        let mut shown = PaneView::new(name_key("pane"));
+        let full = pane(&rig, [64, 48]);
+        assert_eq!(shown.follow(&views, Some(&full), at(0.0)), Ok(()));
+        let Some(view) = shown.view() else {
+            panic!("the pane shown has its view");
+        };
+        assert_eq!(shown.image(&views), None, "no image yet");
+        rig.settle();
+        assert_eq!(passes(&rig, 0, PLAIN_LIGHT).len(), 1);
+        let given = rig.given;
+
+        let half = pane(&rig, [40, 20]);
+        assert_eq!(shown.follow(&views, Some(&half), at(0.0)), Ok(()));
+        rig.serve();
+        assert!(rig.image(0, &[]).is_some_and(ran));
+        assert_eq!(views.drawn_extent(view), Some([40, 20]));
+        assert_eq!(
+            (shown.view(), rig.given),
+            (Some(view), given),
+            "nothing compiled"
+        );
+
+        let larger = pane(&rig, [65, 48]);
+        assert_eq!(
+            shown.follow(&views, Some(&larger), at(0.0)),
+            Err(RenderError::ViewOverCapacity)
+        );
+        assert_eq!(views.drawn_extent(view), Some([40, 20]), "as it was");
+
+        assert_eq!(shown.follow(&views, None, at(0.0)), Ok(()));
+        assert_eq!((shown.view(), views.is_open(view)), (None, false));
+        rig.serve();
+        assert!(!rig.work(0).0, "no pass any more");
+
+        let empty = pane(&rig, [0, 48]);
+        assert_eq!(shown.follow(&views, Some(&empty), at(0.0)), Ok(()));
+        assert_eq!(shown.view(), None, "a pane without a pixel is hidden");
+    });
+}
+
+/// A view closed by another than its pane is opened again while the pane is shown. Fault to see
+/// failing: a camera moved for ever in a view that is gone.
+#[test]
+fn a_pane_shown_opens_its_view_again() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        rig.serve();
+        let views = rig.views();
+        let mut shown = PaneView::new(name_key("pane"));
+        let full = pane(&rig, [64, 48]);
+        assert_eq!(shown.follow(&views, Some(&full), at(0.0)), Ok(()));
+        let Some(first) = shown.view() else {
+            panic!("the pane shown has its view");
+        };
+        assert_eq!(views.close_view(first), Ok(()));
+        assert_eq!(shown.follow(&views, Some(&full), at(0.0)), Ok(()));
+        let again = shown.view();
+        assert!(again.is_some_and(|view| view != first && views.is_open(view)));
+    });
+}
+
+/// The camera of a pane moves at each image: neither who moves it nor the images allocate, and
+/// nothing is asked of the render. Fault to see failing: the camera sent by `set_view`, which locks
+/// the table and asks a point of service.
+#[test]
+fn a_camera_in_the_hand_allocates_nothing() {
+    within_limit(|| {
+        // Fixed (test): the images that give every list its room.
+        const WARM: u32 = 4;
+        const COUNTED: u32 = 4;
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 16);
+        rig.serve();
+        let views = rig.views();
+        let mut shown = PaneView::new(name_key("pane"));
+        let full = pane(&rig, [64, 48]);
+        assert_eq!(shown.follow(&views, Some(&full), at(0.0)), Ok(()));
+        rig.settle();
+        let version = rig.board.with(|table| table.version());
+        for turn in 0..WARM + COUNTED {
+            let place = at(f64::from(turn) + 1.0);
+            let mut followed = Ok(());
+            let moved = allocations_of!(|| {
+                followed = shown.follow(&views, Some(&full), place);
+            });
+            assert_eq!(followed, Ok(()));
+            assert_eq!(moved, 0, "turn {turn}");
+            let (left, made) = rig.image_by_hand(0, &[]);
+            assert!(left, "turn {turn}: recorded whole");
+            if turn >= WARM {
+                assert_eq!(made, 0, "turn {turn}");
+            }
+            rig.settle();
+        }
+        assert_eq!(rig.board.with(|table| table.version()), version);
     });
 }

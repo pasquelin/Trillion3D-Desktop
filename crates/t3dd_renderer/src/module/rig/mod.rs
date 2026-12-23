@@ -34,7 +34,7 @@ use t3dd_render_graph::test_support::{compiled_by_hand, play_by_hand};
 use t3dd_render_graph::{
     CompilePoster, CompileWork, Footprint, FootprintSource, GraphSettings, ImageEnd, OrderMode,
     OutputDesc, OutputHooks, OutputImage, PassDecision, PlanSwitches, RenderGraphError,
-    RenderGraphs, ResourceShape, open_upload_regions,
+    RenderGraphs, RenderOutputId, ResourceShape, open_upload_regions,
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, GraphSlot, NodeSpec, RunWait, Scheduler,
@@ -72,7 +72,7 @@ use crate::view::head::HeadView;
 use crate::view::hooks::SectionHooks;
 use crate::view::light::plain_light;
 use crate::view::passes::ViewPipelines;
-use crate::view::table::ViewBoard;
+use crate::view::table::{RenderViews, ViewBoard};
 
 /// Fixed (test): no pause between two looks of a wait: the thread yields.
 pub(super) const NO_PAUSE: Duration = Duration::ZERO;
@@ -255,7 +255,7 @@ pub(super) struct Rig {
     pub(super) rules: Rules,
     /// The world the main track publishes, by the index of the entities.
     pub(super) objects: BTreeMap<u32, Object>,
-    pub(super) board: ViewBoard,
+    pub(super) board: Arc<ViewBoard>,
     pub(super) hooks: SectionHooks,
     /// The place of the camera of each view that names no entity.
     pub(super) cameras: BTreeMap<u64, CameraPlace>,
@@ -411,7 +411,7 @@ impl Rig {
             .unwrap_or_else(|error| panic!("the thread of the test: {error}"));
         let probe = Arc::new(Probe::new(&device, rules.extent));
         let pipelines = pipes(&device);
-        let board = ViewBoard::new();
+        let board = Arc::new(ViewBoard::new());
         board.set_most(crate::view::table::VIEW_PLACES);
         Some(Self {
             rules,
@@ -483,6 +483,16 @@ impl Rig {
         view
     }
 
+    /// The views, as another module asks them.
+    pub(super) fn views(&self) -> RenderViews {
+        RenderViews::new(Arc::clone(&self.board), self.owner.service.clone())
+    }
+
+    /// The output `rank`, as the graph names it.
+    pub(super) fn graph_of(&self, rank: usize) -> RenderOutputId {
+        self.outputs[rank].drawn.place.graph
+    }
+
     /// Puts `object` in the world as the entity `index`, and gives the step that says it.
     pub(super) fn add(&mut self, index: u32, object: Object) -> Step {
         self.objects.insert(index, object);
@@ -552,6 +562,12 @@ impl Rig {
     /// One point of service, in the order of that of the module, then that of the graph.
     pub(super) fn serve(&mut self) {
         let _ = service_point(&self.device);
+        let sizes = self
+            .outputs
+            .iter()
+            .map(|output| (output.drawn.place.graph, output.drawn.place.extent.clone()))
+            .collect();
+        self.board.with(|table| table.set_outputs(sizes));
         let open: Vec<(ViewOutputId, ViewDesc)> = self
             .board
             .with(|table| table.iter().map(|(view, desc)| (view, *desc)).collect());
@@ -614,9 +630,15 @@ impl Rig {
             let missed = output.drawn.write_heads(
                 &mut |view, parts| {
                     let (_, desc) = open.iter().find(|(held, _)| *held == view)?;
+                    let held = self.board.with(|table| table.held(view));
+                    let place = self.cameras.get(&view.raw().to_word()).copied();
                     Some(HeadView {
                         entity: None,
-                        place: self.cameras.get(&view.raw().to_word()).copied()?,
+                        place: match held {
+                            Some(_) => place.unwrap_or_default(),
+                            None => place?,
+                        },
+                        held,
                         projection: desc.projection.with_near(near_m),
                         layers: desc.layers,
                         size: desc.extent,

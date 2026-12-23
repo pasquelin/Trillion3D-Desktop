@@ -1,9 +1,11 @@
 //! What the head of an image writes for the views of its output: their size, their camera, their
 //! light. The camera of a view is the placement its entity had at the last step the scene took, the
-//! instant the instances are drawn at: both move together.
+//! instant the instances are drawn at: both move together. A camera held by hand is where the hand
+//! put it last.
 
 use std::sync::Arc;
 
+use t3dd_collections::RingReader;
 use t3dd_ecs::EntityHandle;
 use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_gpu::EXTENT_AXES;
@@ -12,6 +14,7 @@ use t3dd_render_graph::OutputExtent;
 use crate::shaders::generated::PlainLight;
 use crate::view::camera::{Camera, CameraPlace, Projection};
 use crate::view::desc::ViewExtent;
+use crate::view::held::newest;
 use crate::view::passes::ViewValues;
 
 /// Where the cameras of a world are: found among the placements of each step by the consumer that
@@ -82,6 +85,8 @@ impl WatchedCameras {
 pub(crate) struct HeadView {
     /// The entity of its camera.
     pub(crate) entity: Option<EntityHandle>,
+    /// The hand its camera is in.
+    pub(crate) held: Option<RingReader<CameraPlace>>,
     /// Where it was last.
     pub(crate) place: CameraPlace,
     pub(crate) projection: Projection,
@@ -123,6 +128,9 @@ impl HeadViews {
         output: [u32; EXTENT_AXES],
     ) {
         for view in &mut self.views {
+            if let Some(place) = view.held.as_ref().and_then(newest) {
+                view.place = place;
+            }
             if let Some(entity) = view.entity {
                 let index = entity.raw().index();
                 let camera = cameras.and_then(|cameras| cameras.of(entity));
@@ -145,9 +153,10 @@ impl HeadViews {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
+    use core::num::{NonZeroU32, NonZeroUsize};
 
     use t3dd_base::RawHandle;
+    use t3dd_collections::SequencedRing;
     use t3dd_math::{Quat, Vec3, WorldPosition};
 
     use super::*;
@@ -165,6 +174,7 @@ mod tests {
     fn view(size: ViewExtent) -> HeadView {
         HeadView {
             entity: Some(entity(7)),
+            held: None,
             place: origin(),
             projection: Projection::Orthographic {
                 half_height_m: 1.0,
@@ -214,6 +224,27 @@ mod tests {
         // The scene held by another at this instant: the camera stays where it was.
         head.write(None, &[], [200, 100]);
         assert_eq!(camera(&head.views[0]).position_high, [4.0, 0.0, 0.0]);
+    }
+
+    /// A camera in the hand is where the hand put it last, before any step, and stays where it was
+    /// until it is put somewhere. Fault to see failing: the oldest place kept.
+    #[test]
+    fn a_camera_in_the_hand_is_where_it_was_put_last() {
+        let mut hand = SequencedRing::new(NonZeroUsize::MIN.saturating_add(1));
+        let mut held = view(ViewExtent::Output);
+        held.entity = None;
+        held.held = Some(hand.reader());
+        let mut head = HeadViews {
+            views: vec![held],
+            light: PlainLight::default(),
+        };
+        head.write(None, &[], [200, 100]);
+        assert_eq!(camera(&head.views[0]).position_high, [0.0; 3]);
+        for x in [1.0, 2.0, 3.0] {
+            let _ = hand.push(CameraPlace::from(&record(0, x)));
+        }
+        head.write(None, &[], [200, 100]);
+        assert_eq!(camera(&head.views[0]).position_high, [3.0, 0.0, 0.0]);
     }
 
     /// The entity of a camera destroyed: the view stays where it was, whoever takes its index, until

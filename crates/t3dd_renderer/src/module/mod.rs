@@ -34,7 +34,7 @@ use t3dd_collections::NameId;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
 use t3dd_ecs::spatial::GlobalPlacement;
 use t3dd_ecs::{EntityHandle, Resource, World};
-use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
+use t3dd_frame::conductor::OutputBoard;
 use t3dd_gpu::{DeviceId, GpuDevice, PipelineEnds, PipelineId};
 use t3dd_module::{
     BackgroundDone, FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener,
@@ -191,7 +191,6 @@ impl ModuleDefinition for RenderModuleDefinition {
                 views,
                 known: Vec::new(),
                 channels: None,
-                requests: None,
                 present: None,
                 screen: None,
                 device: None,
@@ -372,7 +371,6 @@ struct Running {
     /// The views open at the last point of service, those the events said.
     known: Vec<ViewOutputId>,
     channels: Option<SceneChannels>,
-    requests: Option<ImageRequestHandle>,
     present: Option<Followed<PresentShared, OutputFollow>>,
     screen: Option<Followed<ScreenPass, ScreenPassFollow>>,
     device: Option<Served>,
@@ -870,6 +868,7 @@ impl Running {
                     let entity = desc.camera_entity();
                     Some(HeadView {
                         entity,
+                        held: self.views.board().with(|table| table.held(view)),
                         place: entity
                             .and_then(|entity| last_of(&self.cameras, desc.world, entity))
                             .map(|camera| camera.place)
@@ -1201,10 +1200,11 @@ impl RunningModule for Running {
         if let Ok(mut state) = ctx.world.resource_mut::<RenderModule>() {
             self.note(&mut state);
         }
-        if wants_image && let Some(output) = ctx.output {
-            self.requests
-                .get_or_insert_with(|| output.image_requests())
-                .request_all();
+        if let Some(output) = ctx.output {
+            board.ask_images_by(|| output.image_requests());
+        }
+        if wants_image {
+            board.ask_image();
         }
     }
 

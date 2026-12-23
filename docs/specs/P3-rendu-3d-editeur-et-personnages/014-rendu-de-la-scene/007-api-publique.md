@@ -61,7 +61,7 @@ pub struct ViewDesc { pub name: NameKey, pub output: RenderOutputId, pub kind: V
 pub enum ViewKind { Main, Editor, Capture, Eye { pair: u32, eye: u8 }, Wall { wall: u32 }, Shadow }
 pub enum Projection { Perspective { vertical_fov_rad: f32, near_m: f32 }, OffAxis { left: f32, right: f32, bottom: f32, top: f32, near_m: f32 },
                       Orthographic { half_height_m: f32, depth_m: f32 }, Physical { focal_mm: f32, sensor_mm: [f32; 2], shift_mm: [f32; 2], near_m: f32 } }
-pub enum CameraSource { Entity(EntityRef), Block(ImageBlockId) }   // the late-latched camera of present, or an entity's published placement
+pub enum CameraSource { Entity(EntityRef), Block(ImageBlockId), Held }   // an entity's published placement, the late-latched camera of present, or the hand of who asked the view
 pub struct ViewRules { pub occlusion: bool, pub lod_error_px: Option<f32>, pub lod_bias_eighths: i8, pub forced_lod: Option<u8>, pub picking: bool }
 pub struct ViewImage { pub bind: BindIndex, pub timeline: u64 }
 // an output its own module opened, for a capture, a bench or a machine without a screen; no final pass is declared for it
@@ -98,6 +98,20 @@ impl RenderModule { pub fn add_section_hook(&mut self, hook: Box<dyn SectionHook
 pub enum HelperKind { Lines, Boxes, Spheres, Arrows, Handles, Grid }
 pub enum HelperDepth { Tested, OnTop }
 pub struct HelperBatch { pub kind: HelperKind, pub depth: HelperDepth, pub instances: RangeId, pub count: u32, pub version: u64 }
+// a camera held by hand, and a view shown in a pane of an interface (§3.20)
+impl RenderViews {
+    pub fn hold_camera(&self, view: ViewOutputId) -> Result<HeldCamera, RenderError>;
+    pub fn is_open(&self, view: ViewOutputId) -> bool;
+}
+impl HeldCamera { pub fn place(&mut self, place: CameraPlace) -> bool; pub fn view(&self) -> ViewOutputId; }   // no lock, no allocation
+pub struct Pane { pub output: RenderOutputId, pub extent: Extent2d, pub projection: Projection }
+pub struct PaneImage { pub image: ViewImage, pub extent: Extent2d }
+impl PaneView {
+    pub const fn new(name: NameKey) -> Self;
+    pub fn follow(&mut self, views: &RenderViews, pane: Option<&Pane>, place: CameraPlace) -> Result<(), RenderError>;
+    pub fn image(&self, views: &RenderViews) -> Option<PaneImage>;
+    pub fn close(&mut self, views: &RenderViews);
+}
 impl RenderViews { pub fn set_helpers(&self, view: ViewOutputId, batches: &[HelperBatch]) -> Result<(), RenderError>; }
 
 // the slot consumer of the module (frame.md and presentation.md F-R3), called from present's head before PlanImageTask

@@ -48,6 +48,8 @@ pub enum CameraSource {
     Entity(EntityHandle),
     /// A block of the image, written at the last moment.
     Block(ImageBlockId),
+    /// The hand of who asked the view (`RenderViews::hold_camera`), read by the head of each image.
+    Held,
 }
 
 /// The size of the image of a view.
@@ -157,7 +159,7 @@ impl ViewDesc {
     pub fn camera_entity(&self) -> Option<EntityHandle> {
         match self.camera {
             CameraSource::Entity(entity) => Some(entity),
-            CameraSource::Block(_) => None,
+            CameraSource::Block(_) | CameraSource::Held => None,
         }
     }
 

@@ -297,6 +297,10 @@ Le trou de la vue, que la couche respecte déjà (`take_layer`), est la forme ex
 rien de l'interface ne change à ce branchement. Le dessinateur provisoire, la nuée et leurs essais **sont
 retirés** dans le même lot (DEC-131), la grille passant au rendu du moteur avec ses règles (écart voulu 8).
 
+**Précision de réalisation (`editeur-vue-rendu`).** `view.rs` tient la vue du rendu et porte la scène de
+l'éditeur dans le monde que le rendu lit. La vue provisoire reste tant que le rendu ne dessine ni la
+grille ni les poignées (`rendu-aides`). Elle est posée tant que la vue du rendu n'a pas d'image.
+
 ### 3.11 Le rapport entre ses composants et `t3dd_ui` : tranché
 
 **Décision.** Les composants relus de l'éditeur **sont** les composants du moteur. Ils vivent dans

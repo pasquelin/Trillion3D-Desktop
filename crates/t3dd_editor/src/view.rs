@@ -1,0 +1,423 @@
+//! The view in space drawn by the render of the engine
+//! (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10).
+//!
+//! [`EngineView`] holds the view of the render the pane of the scene shows: open while the pane is
+//! shown, as large as it, seen from the camera of the editor. [`SceneMirror`] brings the entities
+//! the editor shows into the world the render reads. Both take plain values, so that the thread of
+//! the window and that of the engine share nothing else.
+//!
+//! The view drawn by the processor ([`crate::space`]) stays until the render draws the floor and the
+//! handles: this one is shown in its place once it has an image.
+
+use t3dd_base::NameKey;
+use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::query::QueryState;
+use t3dd_ecs::spatial::Placement;
+use t3dd_ecs::{Component as _, EcsError, EntityHandle, ReflectedValues, World};
+use t3dd_math::color::{TransferCurve, TransferMath as _};
+use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_render_graph::RenderOutputId;
+use t3dd_renderer::component::{DrawFlags, MeshShape, MeshSource, RenderedMesh};
+use t3dd_renderer::{CameraPlace, Pane, PaneImage, PaneView, Projection, RenderError, RenderViews};
+
+use crate::numbers::AXES;
+use crate::space::Camera;
+use crate::swarm::Seen;
+use crate::ui::Rect;
+
+/// The view of the pane of the scene, as the commands of the render name it.
+const VIEW: NameKey = match NameKey::new("editor_scene") {
+    Ok(key) => key,
+    Err(_) => panic!("`editor_scene` is a name key"),
+};
+
+/// Fixed (structure): the box every entity is drawn with, by its half extents, in metres: the half
+/// size of the entity is its scale, so that all share one mesh.
+const UNIT_BOX: MeshShape = MeshShape::Box { half: [1.0; AXES] };
+
+/// Where the camera of the editor is, and what it sees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneCamera {
+    /// Where it stands, in metres.
+    pub eye: Vec3,
+    /// How it is turned: it looks along minus z, y up.
+    pub rotation: Quat,
+    /// Its vertical field of view, in radians.
+    pub field: f32,
+}
+
+impl From<&Camera> for PaneCamera {
+    fn from(camera: &Camera) -> Self {
+        Self {
+            eye: camera.eye(),
+            rotation: camera.rotation(),
+            field: camera.field(),
+        }
+    }
+}
+
+/// The size of a pane, width then height, in pixels of its window; a side of zero hides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaneExtent(pub [u32; t3dd_gpu::EXTENT_AXES]);
+
+/// The rectangles of the interface are in pixels of the screen: its density is in them already.
+impl From<Rect> for PaneExtent {
+    fn from(pane: Rect) -> Self {
+        Self([pane.w, pane.h].map(|side| u32::try_from(side).unwrap_or(0)))
+    }
+}
+
+/// The view of the render the pane of the scene shows.
+#[derive(Debug)]
+pub struct EngineView {
+    pane: PaneView,
+    /// The refusal said last: the same one again is not said at each image.
+    said: Option<RenderError>,
+}
+
+impl Default for EngineView {
+    fn default() -> Self {
+        Self {
+            pane: PaneView::new(VIEW),
+            said: None,
+        }
+    }
+}
+
+impl EngineView {
+    /// Follows the pane at an image of the window: `shown` is its output and its size, `None` while
+    /// it is hidden. The image of the engine to lay in it; `None` while there is none, and the view
+    /// drawn by the processor is laid instead. Allocates nothing while the pane keeps its size.
+    pub fn follow(
+        &mut self,
+        views: &RenderViews,
+        shown: Option<(RenderOutputId, PaneExtent)>,
+        camera: &PaneCamera,
+    ) -> Option<PaneImage> {
+        let pane = shown.map(|(output, PaneExtent(extent))| Pane {
+            output,
+            extent,
+            projection: Projection::Perspective {
+                vertical_fov_rad: camera.field,
+                // The near plane of the settings of the render.
+                near_m: 0.0,
+            },
+        });
+        let eye = WorldPosition::from_array(camera.eye.to_array().map(f64::from));
+        let place = CameraPlace::new(eye, camera.rotation);
+        let refused = self.pane.follow(views, pane.as_ref(), place).err();
+        if self.said != refused {
+            match &refused {
+                // A window made larger, whose output follows a little later: asked again at the
+                // next image.
+                None | Some(RenderError::ViewOverCapacity) => {}
+                Some(error) => t3dd_base::say_error!("t3dd-editor: the view in space: {error}"),
+            }
+            self.said = refused;
+        }
+        self.pane.image(views)
+    }
+
+    /// Closes the view, with its window.
+    pub fn close(&mut self, views: &RenderViews) {
+        self.pane.close(views);
+    }
+}
+
+/// An entity as the editor shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownObject {
+    /// The entity, in the world of the editor.
+    pub key: EntityHandle,
+    /// Its centre, in metres.
+    pub at: Vec3,
+    /// Its half size on each axis, in metres.
+    pub half: Vec3,
+    /// Its linear colour.
+    pub tint: [f32; AXES],
+    /// Whether it is drawn.
+    pub shown: bool,
+}
+
+impl ShownObject {
+    /// `key` as the view shows it; `None` for what has no shape: a light, a camera.
+    pub(crate) fn of(key: EntityHandle, seen: &Seen) -> Option<Self> {
+        let linear =
+            |channel: u8| TransferCurve::Srgb.decode(f32::from(channel) / f32::from(u8::MAX));
+        seen.kind.has_shape().then(|| Self {
+            key,
+            at: seen.at,
+            half: seen.half,
+            tint: [seen.tint.red, seen.tint.green, seen.tint.blue].map(linear),
+            shown: seen.shown,
+        })
+    }
+
+    /// Where the render draws it.
+    fn placement(&self) -> Placement {
+        Placement {
+            position: WorldPosition::from_array(self.at.to_array().map(f64::from)),
+            scale: self.half,
+            ..Placement::default()
+        }
+    }
+
+    /// What the render draws.
+    fn mesh(&self) -> RenderedMesh {
+        RenderedMesh {
+            mesh: MeshSource::Shape(UNIT_BOX),
+            tint: self.tint,
+            flags: DrawFlags {
+                visible: self.shown,
+                ..DrawFlags::default()
+            },
+            ..RenderedMesh::default()
+        }
+    }
+
+    /// Its rank among the objects of a list.
+    fn rank(&self) -> u64 {
+        self.key.raw().to_word()
+    }
+}
+
+/// An object of the editor in the world the render reads.
+#[derive(Clone, Copy, Debug)]
+struct Mirrored {
+    object: ShownObject,
+    entity: EntityHandle,
+}
+
+/// The entities of the editor, in the world the render reads.
+#[derive(Debug)]
+pub struct SceneMirror {
+    /// Those there, by rank.
+    kept: Vec<Mirrored>,
+    /// Those there after the list being followed: its room comes back from one list to the next.
+    next: Vec<Mirrored>,
+    writing: QueryState<(&'static mut Placement, &'static mut RenderedMesh)>,
+}
+
+impl SceneMirror {
+    /// Nothing yet in `world`.
+    ///
+    /// # Errors
+    ///
+    /// A world that does not know what the render draws.
+    pub fn new(world: &World) -> Result<Self, EcsError> {
+        Ok(Self {
+            kept: Vec::new(),
+            next: Vec::new(),
+            writing: QueryState::new(world.types())?,
+        })
+    }
+
+    /// Makes `world` hold `objects` and nothing else of the editor: writes what changed alone, makes
+    /// what is new, destroys what is gone. Leaves `objects` in order. Allocates nothing while the
+    /// objects stay the same ones.
+    ///
+    /// # Errors
+    ///
+    /// The first refusal of the world. The other objects are there all the same, and the next call
+    /// tries again.
+    pub fn follow(
+        &mut self,
+        world: &mut World,
+        objects: &mut [ShownObject],
+    ) -> Result<(), EcsError> {
+        objects.sort_unstable_by_key(ShownObject::rank);
+        self.next.clear();
+        let mut refused = Ok(());
+        let mut kept = self.kept.drain(..).peekable();
+        for object in &*objects {
+            while let Some(gone) = kept.next_if(|held| held.object.rank() < object.rank()) {
+                remove(world, gone);
+            }
+            let held = kept.next_if(|held| held.object.key == object.key);
+            let entity = match held {
+                Some(held) if held.object == *object => Ok(held.entity),
+                Some(held) => world
+                    .query(&mut self.writing, WorldVersion(0))
+                    .and_then(|mut rows| {
+                        rows.get_mut(held.entity, |(mut placement, mut mesh)| {
+                            *placement = object.placement();
+                            *mesh = object.mesh();
+                        })
+                    })
+                    .map(|()| held.entity)
+                    // Destroyed by another: made again.
+                    .or_else(|_| create(world, object)),
+                None => create(world, object),
+            };
+            match entity {
+                Ok(entity) => self.next.push(Mirrored {
+                    object: *object,
+                    entity,
+                }),
+                Err(error) => refused = refused.and(Err(error)),
+            }
+        }
+        for gone in kept {
+            remove(world, gone);
+        }
+        core::mem::swap(&mut self.kept, &mut self.next);
+        refused
+    }
+}
+
+/// Makes `object` in `world`.
+fn create(world: &mut World, object: &ShownObject) -> Result<EntityHandle, EcsError> {
+    world.create_now(&mut ReflectedValues(&[
+        (Placement::DECL, &object.placement()),
+        (RenderedMesh::DECL, &object.mesh()),
+    ]))
+}
+
+/// Takes `gone` out of `world`.
+fn remove(world: &mut World, gone: Mirrored) {
+    // Destroyed by another: nothing left to destroy.
+    let _ = world.destroy_now(gone.entity);
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::{Outcome, allocations_of};
+    use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry};
+    use t3dd_renderer::component::RENDER_COMPONENTS;
+
+    use super::*;
+    use crate::swarm::Swarm;
+
+    /// A world that knows what the render draws.
+    fn engine_world() -> Result<World, EcsError> {
+        let facts = EcsFacts {
+            l1d_bytes: None,
+            page_bytes: 4096,
+            allowed_bytes: 1 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 1 << 28,
+            max_backlog_ticks: 8,
+            step_nanos: t3dd_base::NS_PER_SECOND / 60,
+        };
+        let mut types = TypeRegistry::new();
+        types.declare(&RENDER_COMPONENTS);
+        World::new(&types.freeze()?, &EcsRules::with_rules(facts))
+    }
+
+    /// What `swarm` shows.
+    fn shown(swarm: &mut Swarm) -> Result<Vec<ShownObject>, String> {
+        let mut objects = Vec::new();
+        swarm.visit(|entity, seen| objects.extend(ShownObject::of(entity, &seen)))?;
+        Ok(objects)
+    }
+
+    /// What `mirror` drew in `world`, by rank.
+    fn drawn(
+        mirror: &SceneMirror,
+        world: &mut World,
+    ) -> Result<Vec<(Placement, RenderedMesh)>, EcsError> {
+        let mut reading = QueryState::<(&Placement, &RenderedMesh)>::new(world.types())?;
+        let rows = world.query(&mut reading, WorldVersion(0))?;
+        mirror
+            .kept
+            .iter()
+            .map(|held| rows.get(held.entity).map(|(place, mesh)| (*place, *mesh)))
+            .collect()
+    }
+
+    /// The scene the editor opens on is in the world of the render: its floor and its box, where and
+    /// as large as the view drawn by the processor shows them, and neither lights nor camera. Fault
+    /// to see failing: the box drawn with its half size as its size.
+    #[test]
+    fn the_opening_scene_is_there_for_the_render() -> Outcome {
+        let mut swarm = Swarm::new(0, None)?;
+        let mut world = engine_world()?;
+        let mut mirror = SceneMirror::new(&world)?;
+        mirror.follow(&mut world, &mut shown(&mut swarm)?)?;
+        let drawn = drawn(&mirror, &mut world)?;
+        let sizes: Vec<_> = drawn
+            .iter()
+            .map(|(place, _)| (place.position.to_array()[1] as f32, place.scale.to_array()))
+            .collect();
+        assert_eq!(sizes, [(-0.05, [10.0, 0.05, 10.0]), (0.5, [0.5; AXES])]);
+        for (_, mesh) in drawn {
+            assert_eq!(mesh.mesh, MeshSource::Shape(UNIT_BOX));
+            assert!(mesh.flags.visible);
+        }
+        Ok(())
+    }
+
+    /// An entity moved, hidden, removed or added is so for the render; one the engine lost is made
+    /// again. Fault to see failing: the entity removed that stays in the image.
+    #[test]
+    fn the_edits_of_the_scene_reach_the_render() -> Outcome {
+        let mut swarm = Swarm::new(0, None)?;
+        let mut world = engine_world()?;
+        let mut mirror = SceneMirror::new(&world)?;
+        let objects = shown(&mut swarm)?;
+        mirror.follow(&mut world, &mut objects.clone())?;
+        let [floor, cube] = objects[..] else {
+            return Err("a floor and a box".into());
+        };
+
+        assert!(swarm.place(cube.key, Vec3::new(2.0, 1.0, 0.0)));
+        assert!(swarm.show(floor.key, false));
+        mirror.follow(&mut world, &mut shown(&mut swarm)?)?;
+        let edited = drawn(&mirror, &mut world)?;
+        assert!(!edited[0].1.flags.visible);
+        assert_eq!(edited[1].0.position.to_array(), [2.0, 1.0, 0.0]);
+
+        world.destroy_now(mirror.kept[1].entity)?;
+        assert!(swarm.place(cube.key, Vec3::new(3.0, 1.0, 0.0)));
+        mirror.follow(&mut world, &mut shown(&mut swarm)?)?;
+        assert_eq!(
+            drawn(&mirror, &mut world)?[1].0.position.to_array(),
+            [3.0, 1.0, 0.0]
+        );
+
+        let lost = mirror.kept[0].entity;
+        assert!(swarm.remove(floor.key)?.is_some());
+        mirror.follow(&mut world, &mut shown(&mut swarm)?)?;
+        assert_eq!(drawn(&mirror, &mut world)?.len(), 1);
+        assert!(world.destroy_now(lost).is_err(), "destroyed already");
+        Ok(())
+    }
+
+    /// The boxes that move are written without an allocation. Fault to see failing: the list made
+    /// again at each call.
+    #[test]
+    fn a_scene_that_moves_allocates_nothing() -> Outcome {
+        // Fixed (test): the calls that give every list its room.
+        const WARM: u32 = 4;
+        const COUNTED: u32 = 4;
+        let mut swarm = Swarm::new(64, None)?;
+        let mut world = engine_world()?;
+        let mut mirror = SceneMirror::new(&world)?;
+        let mut objects = shown(&mut swarm)?;
+        for turn in 0..WARM + COUNTED {
+            for object in &mut objects {
+                object.at.x += 0.25;
+            }
+            let mut followed = Ok(());
+            let made = allocations_of!(|| {
+                followed = mirror.follow(&mut world, &mut objects);
+            });
+            followed?;
+            if turn >= WARM {
+                assert_eq!(made, 0, "turn {turn}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The size of the pane is that of its rectangle; one turned inside out is hidden. Fault to see
+    /// failing: a negative side taken for a huge one.
+    #[test]
+    fn a_pane_without_area_is_hidden() {
+        assert_eq!(
+            PaneExtent::from(Rect::new(4, 5, 640, 480)),
+            PaneExtent([640, 480])
+        );
+        assert_eq!(PaneExtent::from(Rect::new(4, 5, -3, 480)).0[0], 0);
+    }
+}

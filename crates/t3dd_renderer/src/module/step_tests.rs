@@ -22,7 +22,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, name_key, within_limit};
-use t3dd_base::{FrameIndex, MonotonicClock, Nanos, TickIndex, TrackId};
+use t3dd_base::{
+    FrameIndex, MonotonicClock, NS_PER_SECOND, NanoDuration, Nanos, RawHandle, TickIndex, TrackId,
+};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES};
 use t3dd_ecs::{
     Component as _, EcsError, EntityHandle, Query, ReflectedValues, TypeRegistry, World, system,
@@ -37,7 +39,7 @@ use t3dd_frame::publish::{
 use t3dd_frame::settings::{OutputBoardSettings, PUBLISH_SETS};
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::test_support::{arm, publishing_lot};
-use t3dd_math::WorldPosition;
+use t3dd_math::{Quat, WorldPosition};
 use t3dd_module::ModuleDefinition as _;
 use t3dd_settings::SettingSetDecl;
 use t3dd_tasks::test_support::{KeptRuns, played_lot, start_without_workers};
@@ -57,7 +59,9 @@ use crate::scene::extract::{AddedPlacements, DrawDeltas, EXTRACT_RENDERED_MESHES
 use crate::scene::intake::SceneChannels;
 use crate::shaders::generated::DrawDelta;
 use crate::view::camera::{CameraPlace, Projection};
-use crate::view::desc::ViewKind;
+use crate::view::desc::{ViewKind, ViewOutputId};
+use crate::view::held::HeldCamera;
+use crate::view::table::ViewBoard;
 
 /// Fixed (test): the images a second of the stage, one per step.
 const STAGE_HZ: u32 = 120;
@@ -598,5 +602,40 @@ fn extraction_allocates_nothing_once_warm() {
             assert_eq!(added, ADDED);
             assert!(moved >= MOVED, "{moved} moved");
         }
+    });
+}
+
+/// A camera put elsewhere by hand asks an image of a stage nothing else would draw again, and the
+/// same place again asks none. Fault to see failing: a camera that moves in a view at rest.
+#[test]
+fn a_camera_put_elsewhere_asks_an_image() {
+    l2_common::within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let (_, stage) = rig.add_image_stage(name_key("render_hand"), STAGE_HZ, start);
+        let board = Arc::new(ViewBoard::new());
+        board.ask_images_by(|| rig.conductor.image_requests());
+        let view = ViewOutputId::from_raw(RawHandle::new(0, NonZeroU32::MIN));
+        let mut hand = HeldCamera::new(view, board);
+        let mut period = 0;
+        let mut images_of = |rig: &mut Rig| {
+            let before = l2_common::images_made(rig, stage);
+            // Fixed (test): enough periods for an image asked to come.
+            for _ in 0..4 {
+                period += 1;
+                rig.settle(
+                    start
+                        .saturating_add(NanoDuration(period * NS_PER_SECOND / u64::from(STAGE_HZ))),
+                );
+            }
+            l2_common::images_made(rig, stage) - before
+        };
+        let _ = images_of(&mut rig);
+        assert_eq!(images_of(&mut rig), 0, "nothing new");
+        let place = CameraPlace::new(WorldPosition::from_array([1.0, 2.0, 3.0]), Quat::IDENTITY);
+        assert!(hand.place(place));
+        assert_eq!(images_of(&mut rig), 1, "one image");
+        assert!(!hand.place(place));
+        assert_eq!(images_of(&mut rig), 0, "the same place");
     });
 }
