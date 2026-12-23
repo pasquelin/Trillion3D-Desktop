@@ -1473,6 +1473,8 @@ impl GpuDevice {
         // one, or one was left open: one exchange otherwise.
         if objects.budget.pressure() == MemoryPressure::Critical && objects.blocks.take_emptied() {
             report.trim = self.trim(false);
+        } else if objects.blocks.take_surplus() {
+            self.trim_surplus();
         }
         for _ in 0..objects.aside.len() {
             let Some(request) = objects.aside.pop() else {
@@ -1518,6 +1520,10 @@ impl GpuDevice {
         // nulled at most once and released once, so at most two asks per request. What only
         // waits for the card asks nothing here, so that no service point turns in a loop.
         if report.released.saturating_add(report.nulled) != 0 && report.waiting != 0 {
+            objects.ask_service();
+        } else if report.released != 0 && objects.blocks.has_surplus() {
+            // A block these releases emptied goes back at the next service point, asked here: at
+            // rest, no other comes.
             objects.ask_service();
         }
         // Pipelines given back since the last service point: the watchers of the ends woken once.

@@ -912,7 +912,7 @@ impl BuildJob {
                 "-matrix-layout-column-major",
                 "-warnings-disable",
                 SHARED_BINDING_WARNING,
-                metal_chain::slangc_level(options.optimization_for(profile)),
+                metal_chain::slangc_level(options.optimization),
             ]))
             .chain(
                 options
@@ -983,7 +983,7 @@ impl BuildJob {
                         slangc: &self.program_args(rank),
                         entry: &program.entry.name,
                         spirv_cross_stage: spirv_cross_stage(program.entry.stage),
-                        level: options.optimization_for(self.request.profile),
+                        level: options.optimization,
                         debug_info: options.debug_info_for(self.request.profile),
                         math: program.entry.math,
                     },

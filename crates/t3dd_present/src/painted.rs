@@ -639,8 +639,9 @@ pub(crate) struct PaintedWords {
     holds: AtomicU64,
     /// The output whose painted image was presented once, by its word.
     presented: AtomicU64,
-    /// The last image begun then.
-    begun: AtomicU64,
+    /// The last image begun then: its stage, whose images are numbered from the start again, then
+    /// its number.
+    begun: [AtomicU64; 2],
     /// The output whose painted image was presented again by an image begun after, by its word: the
     /// first is on the screen.
     shown: AtomicU64,
@@ -685,7 +686,7 @@ impl PaintedWords {
             applied: AtomicU64::new(NO_IMAGE),
             holds: AtomicU64::new(NO_TEXTURE),
             presented: AtomicU64::new(NO_TEXTURE),
-            begun: AtomicU64::new(0),
+            begun: [const { AtomicU64::new(0) }; 2],
             shown: AtomicU64::new(NO_TEXTURE),
             lost: AtomicU64::new(0),
             retried: AtomicU32::new(0),
@@ -793,22 +794,30 @@ impl PaintedWords {
             || self.holds.load(Ordering::Acquire) == texture.raw().to_word()
     }
 
-    /// The output `texture` was presented for the image `image`, the last one begun being `begun`:
+    /// The output `texture` was presented for the image `image`, the last one begun being `begun`,
+    /// each by its stage then its number:
     /// whether another image is asked, once per output. A presentation is only asked of the system:
     /// that of an image begun after it, at a later refresh, says the first is on the screen, and
     /// wakes the painter ([`PaintedLayer::shown`]); two images presented in one turn say nothing. By
     /// the thread of presentation; two atomic reads the other times.
-    pub(crate) fn presented(&self, texture: TextureId, image: u64, begun: u64) -> bool {
+    pub(crate) fn presented(&self, texture: TextureId, image: [u64; 2], begun: [u64; 2]) -> bool {
         let word = texture.raw().to_word();
         if !self.opened.load(Ordering::Acquire) || self.shown.load(Ordering::Relaxed) == word {
             return false;
         }
         if self.presented.load(Ordering::Acquire) != word {
-            self.begun.store(begun, Ordering::Relaxed);
+            for (word, value) in self.begun.iter().zip(begun) {
+                word.store(value, Ordering::Relaxed);
+            }
             self.presented.store(word, Ordering::Release);
             return true;
         }
-        if image > self.begun.load(Ordering::Relaxed) {
+        if image
+            > self
+                .begun
+                .each_ref()
+                .map(|word| word.load(Ordering::Relaxed))
+        {
             self.shown.store(word, Ordering::Release);
             self.wake();
         }
@@ -1552,10 +1561,14 @@ mod tests {
         assert!(!image(&shared, true));
         assert!(!shared.painted.pending(), "in the output");
         if let Some((texture, _)) = shared.output() {
-            assert!(shared.painted.presented(texture, 4, 5), "another is asked");
-            assert!(!shared.painted.presented(texture, 5, 5), "once");
+            assert!(
+                shared.painted.presented(texture, [1, 4], [1, 5]),
+                "another is asked"
+            );
+            assert!(!shared.painted.presented(texture, [1, 5], [1, 5]), "once");
             assert!(!layer.shown(), "begun before: not on the screen yet");
-            assert!(!shared.painted.presented(texture, 6, 6));
+            // A stage opened since numbers its images from the start.
+            assert!(!shared.painted.presented(texture, [2, 1], [2, 1]));
         }
         assert!(layer.shown());
         // The next painted image has a bound of its own.

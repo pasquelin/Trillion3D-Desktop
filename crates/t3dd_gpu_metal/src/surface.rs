@@ -90,6 +90,16 @@ const LAYER_WINDOW: WindowKind = WindowKind::AppKit;
 #[cfg(not(target_os = "macos"))]
 const LAYER_WINDOW: WindowKind = WindowKind::UiKit;
 
+/// The presentations of a layer of `made` images that wait for their time: those of its images, and
+/// those kept by the `parts` of batches of the main queue. A drawable comes back, its time read, only
+/// once the parts of the batch that presented it open again: as many presentations later as the queue
+/// holds parts. With less room, every time finds its presentation gone, and no image ever has the
+/// instant it was shown at.
+fn pending_room(made: usize, parts: u32) -> usize {
+    made.saturating_mul(PENDING_PER_IMAGE)
+        .saturating_add(widen(parts))
+}
+
 /// Fixed (structure): the presentations waiting for their time, per image of the layer: those kept
 /// by the boundary until their time, those on their way back, and those spilled when the way back
 /// was full, each bounded by the images of the layer (P149).
@@ -377,7 +387,10 @@ impl MetalSurface {
             generation: 0,
             mode,
             gap: ClockGap::read(&making.clock),
-            times: PresentedBook::new(history_images, made.saturating_mul(PENDING_PER_IMAGE)),
+            times: PresentedBook::new(
+                history_images,
+                pending_room(made, device.pools_per_queue.get()),
+            ),
         })
     }
 

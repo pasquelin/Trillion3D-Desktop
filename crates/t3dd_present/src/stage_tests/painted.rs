@@ -5,7 +5,7 @@
 use t3dd_gpu::TextureId;
 
 use super::*;
-use crate::{Area, ChangedAreas, Handed, PaintedLayer, ViewPlace, declare_painted};
+use crate::{Area, ChangedAreas, Handed, ImageEvent, PaintedLayer, ViewPlace, declare_painted};
 
 /// Fixed (format): the bytes of a texel of the outputs of the tests.
 const TEXEL_BYTES: usize = 4;
@@ -306,8 +306,8 @@ fn a_ring_too_small_shows_the_image_once_grown() {
 }
 
 /// `a_painted_window_at_rest_asks_no_image`: its image in the output, nothing is asked by the
-/// painter, by the stage nor by the passes. Fault: an image asked while the packet stays the one of
-/// the image.
+/// painter, by the stage nor by the passes; the next image painted ends the rest and fills the notes of the
+/// images. Fault: an image asked while the packet stays the one of the image.
 #[test]
 fn a_painted_window_at_rest_asks_no_image() {
     let mut bench = Bench::new(true);
@@ -340,4 +340,24 @@ fn a_painted_window_at_rest_asks_no_image() {
         thread::sleep(HELD_STEP_GAP);
     }
     assert_eq!(OutputCounters::read(&shared.counters.rendered), rendered);
+    // An image painted then ends the rest, and says so to who measures.
+    shared.events.follow();
+    let area = Area::new(0, 0, 1, 1);
+    assert_eq!(
+        canvas.hand(&mut layer, &changes(&[area]), None).0,
+        Handed::Taken
+    );
+    let (mut rested, mut presented) = (None, None);
+    let told = bench.until(|_| {
+        while let Some(event) = shared.events.next() {
+            match event {
+                ImageEvent::AfterRest { image } => rested = rested.or(Some(image)),
+                ImageEvent::Presented { image, .. } => presented = presented.or(Some(image)),
+                ImageEvent::Shown { .. } | ImageEvent::Worked { .. } => {}
+            }
+        }
+        presented.is_some()
+    });
+    assert!(told, "{}", bench.status());
+    assert_eq!(rested, presented, "the painted image ends the rest");
 }

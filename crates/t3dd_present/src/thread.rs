@@ -101,6 +101,8 @@ pub(crate) fn apply_mode(
 pub struct PresentThreadParts {
     /// The output.
     pub shared: Arc<OutputShared>,
+    /// The clock of the engine: when an image was handed over, for who follows the images.
+    pub clock: t3dd_base::MonotonicClock,
     /// The case of the loan of its window.
     pub loan: Arc<SurfaceLoan>,
     /// The gate of its device.
@@ -346,12 +348,18 @@ pub fn run(
                 }
             }
             while let Some(notice) = shared.next_notice() {
+                let image = notice.image.0;
                 let presented = present_one(parts, surface, notice);
-                if lent_while_waiting && presented.is_some() {
-                    OutputCounters::count(&shared.counters.loan_delayed);
+                if presented.is_some() {
+                    shared.events.note_presented(image, &parts.clock);
+                    if lent_while_waiting {
+                        OutputCounters::count(&shared.counters.loan_delayed);
+                    }
                 }
                 shared.in_flight.notice_handled(presented);
+                shared.wake_held_stage();
             }
+            shared.events.note_shown(surface.presented_times());
             lent_while_waiting = false;
             // While it presents, the displays are read again only where no notice of the
             // system says a display plugged (`window.display.poll_ms`, §3.8 point 4); never at
@@ -1048,16 +1056,16 @@ pub(crate) fn present_one(
         parts.acquire_bound(),
         counters,
     );
+    if presented.is_some() {
+        counters.note_presented(notice.stage, notice.image.0);
+    }
     let painted = &parts.shared.painted;
     let again = match presented {
-        Some(_) => painted.presented(
-            drawn.texture,
-            notice.image.0,
-            parts
-                .shared
-                .image
-                .load(core::sync::atomic::Ordering::Relaxed),
-        ),
+        Some(_) => {
+            let begun = [&parts.shared.stage, &parts.shared.image]
+                .map(|word| word.load(core::sync::atomic::Ordering::Relaxed));
+            painted.presented(drawn.texture, [notice.stage, notice.image.0], begun)
+        }
         None => painted.presentation_lost(),
     };
     if again {
@@ -1108,7 +1116,6 @@ pub fn present_output(
             None,
         ) {
             Ok(ticket) => {
-                OutputCounters::count(&counters.presented);
                 return Some(ticket.point.value);
             }
             Err(error) if error.code() == t3dd_gpu::codes::SURFACE_IMAGE_STALE => {

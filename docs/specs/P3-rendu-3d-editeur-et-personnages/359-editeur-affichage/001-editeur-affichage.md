@@ -94,6 +94,10 @@ pas encore. Aucun des deux ne change la couture.
    Une sortie qui repart après une panne est reprise. Si le moteur ne démarre pas avec ces modules, l'hôte
    redémarre sans eux.
 
+Une image peinte passe par le même graphe que les autres images de `present`. Elle remplit donc les mêmes
+notes (`ImageEvents`), et la première image partie finit le repos. Le panneau de mesures d'un jeu
+(`debug_panel`) est seulement déclaré dans l'éditeur : en marche, il se dessinerait sur la fenêtre principale.
+
 **Ce qui retient `presenter.rs`** : les fenêtres flottantes. Le module `window` ne tient que la fenêtre
 principale, et une surface de `t3dd_gpu` ne laisse pas voir ce qui est sous ses pixels transparents. Le fichier
 disparaît quand ces deux manques sont comblés ; le repli sans carte demande alors un autre chemin.

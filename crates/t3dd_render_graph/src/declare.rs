@@ -626,6 +626,9 @@ pub(crate) struct DeclaredResourceEntry {
     pub(crate) enter: Use,
     /// The use it leaves with: imports, exports, histories; `None` for a transient.
     pub(crate) leave: Option<Use>,
+    /// Whether it is laid over what the contributions before it draw into the same cell
+    /// (`PassSetBuilder::overlay_texture`): its uses are those of their import.
+    pub(crate) over: bool,
 }
 
 /// A use declared by a pass.
@@ -648,6 +651,9 @@ pub(crate) struct PassFlags {
     pub(crate) optional: bool,
     pub(crate) async_candidate: bool,
     pub(crate) keeps_output: bool,
+    /// Whether it writes a texture laid over what others draw (`overlay_texture`): noted as the
+    /// contributions are gathered, never declared.
+    pub(crate) laid_over: bool,
 }
 
 /// A pass of a contribution.
@@ -776,6 +782,7 @@ impl PassSetBuilder {
             origin: ResourceOrigin::Texture(*desc),
             enter: Use::Undefined,
             leave: None,
+            over: false,
         }))
     }
 
@@ -786,6 +793,7 @@ impl PassSetBuilder {
             origin: ResourceOrigin::Buffer(*desc),
             enter: Use::Undefined,
             leave: None,
+            over: false,
         }))
     }
 
@@ -803,6 +811,7 @@ impl PassSetBuilder {
             origin: ResourceOrigin::HistoryPrevious(*desc, layers),
             enter: Use::Sampled(ReadStage::Any),
             leave: Some(Use::Sampled(ReadStage::Any)),
+            over: false,
         });
         // The two layers share the name of the history: the second is not a second name.
         let current = t3dd_base::saturated_u32(self.set.resources.len());
@@ -811,6 +820,7 @@ impl PassSetBuilder {
             origin: ResourceOrigin::HistoryCurrent(*desc, layers),
             enter: Use::Undefined,
             leave: Some(Use::Sampled(ReadStage::Any)),
+            over: false,
         });
         if layers < HISTORY_LAYERS_LEAST {
             self.refuse(RenderGraphError::HistoryLayers { name });
@@ -832,6 +842,27 @@ impl PassSetBuilder {
             origin: ResourceOrigin::ImportedTexture(from),
             enter,
             leave: Some(leave),
+            over: false,
+        }))
+    }
+
+    /// The texture of `cell`, which a contribution of a lower rank draws already, to lay something
+    /// over what it drew: the passes that write it run after its writers, on one and the same import
+    /// of the graph, and never say by themselves that the texture holds an image
+    /// (`OutputImage::holds_content`). It enters and leaves with `held`, used when no contribution
+    /// before this one names the cell.
+    pub fn overlay_texture(
+        &mut self,
+        name: NameKey,
+        cell: &TextureCell,
+        held: Use,
+    ) -> DeclaredTexture {
+        DeclaredTexture(self.resource(DeclaredResourceEntry {
+            name,
+            origin: ResourceOrigin::ImportedTexture(ImportedTexture::Current(cell.clone())),
+            enter: held,
+            leave: Some(held),
+            over: true,
         }))
     }
 
@@ -849,6 +880,7 @@ impl PassSetBuilder {
             origin: ResourceOrigin::ImportedBuffer(from),
             enter,
             leave: Some(leave),
+            over: false,
         }))
     }
 
