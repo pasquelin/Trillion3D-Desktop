@@ -294,7 +294,7 @@ impl Scheme {
     fn of_profile(profile: NavigationProfile) -> Self {
         let says = &PROFILES[profile.rank()];
         Self {
-            profile,
+            profile: says.profile,
             rectangle: says.rectangle.unwrap_or(STUDIO.rectangle),
             dolly: says.dolly.unwrap_or(STUDIO.dolly),
             pan: says.pan.unwrap_or(STUDIO.pan),
