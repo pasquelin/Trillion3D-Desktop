@@ -2,8 +2,8 @@
 //! points 8, 15 and 25): helpers sleep to the deadline by the most precise timer of the system
 //! and wake the conductor, which parks without a deadline and may be woken by anyone; when no
 //! helper is free, the conductor parks to the deadline itself, never deaf to a wake, and the
-//! first helper that ends its slice takes the wait. Under Windows and Xbox, where a park waits in whole milliseconds, the sleep is `std::thread::sleep` (a
-//! timer of high resolution) in slices of at most `frame.wait.helper_slice_ms`, the stop and
+//! first helper that ends its slice takes the wait. Under Windows and Xbox, where a park waits
+//! in whole milliseconds, the sleep is `std::thread::sleep` (a timer of high resolution) in slices of at most `frame.wait.helper_slice_ms`, the stop and
 //! the end of the wait read between two slices; elsewhere it is a park
 //! (`std::thread::park_timeout`), which the stop and an early end interrupt. Each wait ends
 //! once, by a compare-exchange: by the helper at its deadline, or by the conductor; the
@@ -405,7 +405,8 @@ impl ConductorWaiter for HelperSleepWaiter {
                 Some(deadline) if now >= deadline => break WakeCause::Deadline,
                 // No helper free: it parks to the deadline itself, never in a slice, which no
                 // wake ends. Where a park is coarse, a helper that ends the slice of a wait
-                // before this one finds this one unclaimed, and wakes it on time.
+                // before this one takes it, and wakes it on time; no slice ended before the
+                // deadline, the park alone decides.
                 Some(deadline) if !handed => {
                     std::thread::park_timeout(core::time::Duration::from_nanos(deadline.0 - now.0))
                 }

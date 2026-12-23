@@ -317,8 +317,7 @@ fn wait_for(path: &Path) {
 }
 
 /// Waits until the file `path` holds something, at most the limit of the tests: a test that
-/// counts its allocations writes in a file it opened before, where making one writes its path on
-/// the heap under Windows.
+/// counts its allocations writes in a file it opened before.
 fn wait_for_word(path: &Path) {
     look_until(|| path.metadata().is_ok_and(|file| file.len() > 0));
 }
