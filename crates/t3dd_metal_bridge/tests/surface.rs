@@ -181,7 +181,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 56] = [
+    const TESTS: [Test<Body>; 57] = [
         Test {
             name: "a_child_run_again_ends_with_its_parent",
             allocation: false,
@@ -221,6 +221,11 @@ mod apple {
             name: "child_view_stays_under_existing_subviews",
             allocation: false,
             body: child_view_stays_under_existing_subviews,
+        },
+        Test {
+            name: "raised_surface_goes_above_the_others",
+            allocation: false,
+            body: raised_surface_goes_above_the_others,
         },
         Test {
             name: "unpresented_image_is_held_and_reused",
@@ -1129,6 +1134,43 @@ mod apple {
             subviews(&parent).len() == 1,
             "the subview stays when the surface ends"
         )?;
+        Ok(None)
+    }
+
+    fn raised_surface_goes_above_the_others(main: MainThreadMarker) -> Ran {
+        let Some(opened) = device(ApiPath::Metal3)? else {
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
+        };
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
+        let button = new_view(main, 0.0, 0.0, SIDE / 4.0, SIDE / 4.0);
+        parent.addSubview(&button);
+        let make = || {
+            surface_in(
+                main,
+                &opened.device,
+                &parent,
+                &COPY_LAYER,
+                TIMES,
+                "the surface is made",
+            )
+        };
+        let first = make()?;
+        let first_view = subviews(&parent)[0].clone();
+        let second = make()?;
+        check!(
+            same(&subviews(&parent)[1], &first_view),
+            "a surface is made below the one already there"
+        )?;
+        second.raise(main);
+        let children = subviews(&parent);
+        check!(children.len() == 3, "moved, not added")?;
+        check!(same(&children[0], &first_view), "the raised one is above")?;
+        check!(
+            same(&children[2], &button),
+            "the other subview stays on top"
+        )?;
+        drop(first);
+        drop(second);
         Ok(None)
     }
 

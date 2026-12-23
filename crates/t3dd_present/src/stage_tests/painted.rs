@@ -324,6 +324,8 @@ fn a_painted_window_at_rest_asks_no_image() {
     assert_eq!(canvas.hand(&mut layer, &nothing, None).0, Handed::Taken);
     bench.settles(&shared);
     bench.holds(window, "drawn");
+    // The second image, asked once per output to know the first on the screen, is behind.
+    assert!(bench.until(|_| layer.shown()), "{}", bench.status());
     // The images the bench asked end; from here, nobody asks one but the output itself.
     for _ in 0..STILL_CYCLES {
         bench.serve();

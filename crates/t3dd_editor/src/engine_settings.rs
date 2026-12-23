@@ -149,8 +149,8 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
 /// registry's own, the scheduler's, the engine's (its foundation, its memory, its commands), the
 /// editor's and the controls', `system_ui`, which serves the header of the window of the editor, and
 /// `link`, whose entry point the editor opens itself: both on the values the host resolves and
-/// follows, and on their switch; and `gpu`, `render_graph` and `present`, which show the main window
-/// ([`crate::display`]) (`module.<name>.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
+/// follows; and `gpu`, `render_graph` and `present`, which show the main window
+/// ([`crate::display`]). Each on its switch too (`module.<name>.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
 /// module are carried for their declarations alone (the world, the conductor, the scene, the
 /// modules declared and never run): a value written changes nothing yet, and their lines say so
 /// (the decision of the conductor of 2026-12-06, lot E2).

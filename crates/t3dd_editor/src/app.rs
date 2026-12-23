@@ -3313,6 +3313,10 @@ impl Running {
         let main = main_marker()?;
         let size = self.window.inner_size();
         self.follow_main(size, main)?;
+        // The display of the engine just came, or left: it holds no image yet, or not the last one.
+        if self.presenter.asks_image() {
+            self.woken = true;
+        }
         self.for_each_pane(|pane, gpu| pane.follow(gpu, main));
         self.close_failed();
         Ok(())
@@ -3384,12 +3388,7 @@ impl Running {
             self.presenter.resize(&mut self.gpu, (extent, screen))?;
             self.layer_stale = true;
         }
-        self.presenter.follow(&mut self.gpu, main)?;
-        // The display of the engine just came, or left: it holds no image yet.
-        if self.presenter.asks_image() {
-            self.woken = true;
-        }
-        Ok(())
+        self.presenter.follow(&mut self.gpu, main)
     }
 
     /// Runs `act` on every window but the main one, with the device: on each, even past one that

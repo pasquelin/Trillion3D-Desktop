@@ -1048,8 +1048,20 @@ pub(crate) fn present_one(
         parts.acquire_bound(),
         counters,
     );
-    if presented.is_some() {
-        parts.shared.painted.presented(drawn.texture);
+    let painted = &parts.shared.painted;
+    let again = match presented {
+        Some(_) => painted.presented(
+            drawn.texture,
+            notice.image.0,
+            parts
+                .shared
+                .image
+                .load(core::sync::atomic::Ordering::Relaxed),
+        ),
+        None => painted.presentation_lost(),
+    };
+    if again {
+        parts.shared.ask_image();
     }
     presented
 }

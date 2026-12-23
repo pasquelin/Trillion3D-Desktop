@@ -770,6 +770,18 @@ impl Gpu {
         }
     }
 
+    /// Gives back what was let go and the GPU still read then: nothing else runs the service point
+    /// while no window presents by this device. One comparison when nothing waits. A refusal is said
+    /// once and what waits left to the end of the device: no window shows by it.
+    pub(crate) fn give_back_retired(&mut self) {
+        if !self.retiring.is_empty()
+            && let Err(why) = self.service()
+        {
+            t3dd_base::say_error!("t3dd-editor: what the main window let go is kept: {why}");
+            self.retiring.clear();
+        }
+    }
+
     /// The service point of the device; what was let go is given back once the GPU is done
     /// with it.
     fn service(&mut self) -> Result<(), String> {
@@ -970,6 +982,8 @@ impl Presenter {
             .map_err(|error| format!("the handle of a window: {error}"))?;
         let mut surface = create_surface(device, &handle, layer, extent, times, reserves, main)
             .map_err(|error| refused("the surface of the window", error))?;
+        // Above the surface of the engine, which may still live when the window is taken back.
+        surface.raise(main);
         let rate = link_rate(screen_period_ms(window, gpu.assumed_period_ms));
         // The link lives with the surface; only paused at rest, and started again.
         let link = surface

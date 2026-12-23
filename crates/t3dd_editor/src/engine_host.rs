@@ -186,7 +186,7 @@ static RENDER: PresentModule = PresentModule::new(
         t3dd_shader::MODULE_NAME.0,
     ],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    &t3dd_renderer::MODULE,
+    &Declared(&t3dd_renderer::MODULE),
 );
 static LINK: PresentModule = PresentModule {
     switch_needs_admin: true,
