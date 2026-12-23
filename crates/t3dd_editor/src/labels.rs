@@ -5453,6 +5453,8 @@ static ENGINE_VIEWS: [[&str; LANGUAGE_COUNT]; ENGINE_VIEW_COUNT] = [
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::{comment_end, literal_at};
+
     use super::*;
 
     /// Fixed (structure): what the trade writes with a number, taken out before the numbers of an
@@ -5879,37 +5881,40 @@ mod tests {
         found
     }
 
-    /// The text literals of a row of the table up to its closing bracket, and what follows it.
+    /// The texts of a row of the table up to its closing bracket, their escapes left out, and what
+    /// follows it.
     fn literals(row: &str) -> (Vec<String>, &str) {
         let mut words = Vec::new();
-        let mut word: Option<String> = None;
-        let mut characters = row.char_indices();
-        while let Some((at, character)) = characters.next() {
-            let Some(open) = word.as_mut() else {
-                match character {
-                    '"' => word = Some(String::new()),
-                    ']' => return (words, &row[at..]),
-                    _ => {}
-                }
-                continue;
-            };
-            match character {
-                '"' => words.extend(word.take()),
-                // An escape: `\u{…}` stands for one character that is no digit; another, for the
-                // character after it.
-                '\\' => {
-                    if let Some((_, 'u')) = characters.next() {
-                        for (_, inside) in characters.by_ref() {
-                            if inside == '}' {
-                                break;
-                            }
-                        }
-                    }
-                }
-                _ => open.push(character),
+        let mut at = 0;
+        while let Some(sign) = row.as_bytes().get(at) {
+            if let Some(end) = comment_end(row, at) {
+                at = end;
+            } else if let Some(literal) = literal_at(row, at) {
+                let text = literal.text.and_then(|text| row.get(text));
+                words.extend(text.map(without_escapes));
+                at = literal.end;
+            } else if *sign == b']' {
+                return (words, &row[at..]);
+            } else {
+                at += 1;
             }
         }
         (words, "")
+    }
+
+    /// `text`, as written, without its escapes: `\u{…}` stands for one character that is no digit;
+    /// another, for the character after it.
+    fn without_escapes(text: &str) -> String {
+        let mut kept = String::new();
+        let mut characters = text.chars();
+        while let Some(character) = characters.next() {
+            if character != '\\' {
+                kept.push(character);
+            } else if characters.next() == Some('u') {
+                let _inside = characters.by_ref().find(|inside| *inside == '}');
+            }
+        }
+        kept
     }
 
     /// The numbers of `words`, sorted, the terms of the trade taken out: each whole, a run of

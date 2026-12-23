@@ -90,7 +90,9 @@ const MAIN: QueueRole = QueueRole::Main;
 /// The thousandths of the budget the check of these tests reserves.
 const PERMILLE: u16 = 10;
 
-/// The package of test shaders, verified, and the bytes of its artifacts.
+/// The package of test shaders, verified, and the bytes of its artifacts. Read here, not by
+/// `t3dd_gpu::conformance::SealedPackage`: the boundary lies under the layer and does not see it,
+/// and the ranks come from its own [`VerifiedPackage`].
 pub(crate) struct Shaders {
     pub(crate) table: Vec<u8>,
     pub(crate) signature: [u8; SIGNATURE_BYTES],

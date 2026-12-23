@@ -427,6 +427,12 @@ pub fn one_node_graph(
     bound(scheduler, GraphSpec::new(name, vec![node]))
 }
 
+/// Poses the cost of a wake `scheduler` weighs its graphs with, in place of the one it calibrated
+/// at its start, which follows the machine and its load.
+pub fn pose_wake_cost(scheduler: &Scheduler, cost: NanoDuration) {
+    scheduler.shared.sleep.pose_wake_cost(cost);
+}
+
 /// A slot of graph of `scheduler`; a failure of the test, said, when none is left.
 #[track_caller]
 pub fn reserved_slot(scheduler: &Scheduler) -> GraphSlot {

@@ -4,6 +4,7 @@ use t3dd_math::integer::steps_multiple;
 
 use crate::backend::objects::RegionOutcome;
 use crate::backend::submit::{EncodeReport, SkipReason};
+use crate::conformance::card::uploaded;
 use crate::conformance::cuts::{AFTER_COLOUR, AFTER_COPY, layout};
 use crate::conformance::{
     CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, tight_rows, whole,
@@ -84,11 +85,7 @@ pub(super) fn upload(
     pass: &mut PassRecorder<'_>,
     bytes: &[u8],
 ) -> Result<BufferRange, CaseFailure> {
-    pass.upload(bytes.len(), &mut |slice| {
-        // The slice holds exactly the bytes asked: the write is never refused.
-        let _ = slice.write(0, bytes);
-    })
-    .map_err(|error| CaseFailure::refused("an upload is taken", error))
+    uploaded(pass, bytes).map_err(|error| CaseFailure::refused("an upload is taken", error))
 }
 
 /// `read` cut at `MIDDLE`: the bytes before the range, the range, the bytes after it.
