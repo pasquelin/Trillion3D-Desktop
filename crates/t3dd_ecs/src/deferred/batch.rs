@@ -736,6 +736,11 @@ impl CreationBatch {
         self.sections.len()
     }
 
+    /// Whether something is left to apply: false once done or cancelled.
+    fn has_work_left(&self) -> bool {
+        !self.prepared || self.groups_left() != 0 || !self.links.is_empty()
+    }
+
     /// The groups left to apply.
     pub fn groups_left(&self) -> u32 {
         t3dd_base::saturated_u32(self.groups.len().saturating_sub(self.next_group))
@@ -855,9 +860,8 @@ impl World {
         };
         // A batch with nothing left, or made for the types before a reload, is answered by its
         // preparation: its keys are not compared.
-        let left = !batch.prepared || batch.groups_left() != 0 || !batch.links.is_empty();
         let same_types = batch.types.stamp() == self.cells.types.stamp();
-        if origin == BatchOrigin::World && left && same_types {
+        if origin == BatchOrigin::World && batch.has_work_left() && same_types {
             let sections = batch.sections.iter().map(|section| section.keys.as_slice());
             let links = batch
                 .payloads
@@ -977,8 +981,7 @@ impl World {
             // or not. With work left, a batch split over several steps whose world took new
             // keys between two of them refuses its rest (`ecs.types_changed`); what it created
             // stays.
-            let done = batch.groups_left() == 0 && batch.links.is_empty();
-            return if done || same_types {
+            return if !batch.has_work_left() || same_types {
                 Ok(())
             } else {
                 Err(EcsError::TypesChanged)

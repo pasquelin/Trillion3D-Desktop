@@ -1205,9 +1205,10 @@ impl Planner<'_> {
                 close_open_before(table, at);
                 return Err(EcsError::Busy);
             };
-            self.writer_name = writer.name;
+            let (name, reach) = writer.round_said();
+            self.writer_name = name;
             if self.checks_reach {
-                self.reach = writer.round_reach().cloned();
+                self.reach = reach.cloned();
             }
             let mut outcome = Ok(());
             for case in cases.read_in_order() {
@@ -1258,7 +1259,7 @@ impl Planner<'_> {
                         .rows_unsaid
                         .saturating_add(u64::from(log.rows_unsaid));
                     // Kept once: the first system whose records were refused so.
-                    let _first = self.cells.tally.rows_unsaid_first.set(writer.name);
+                    let _first = self.cells.tally.rows_unsaid_first.set(name);
                 }
             }
             // Applied even when the plan stopped in it: what was planned is never planned
@@ -1683,8 +1684,7 @@ impl Planner<'_> {
         let refusals = &mut self.st.refusals;
         refusals.authority_refused = refusals.authority_refused.saturating_add(u64::from(n));
         self.refused_n(n);
-        let system = self.reach.as_ref().map(|reach| reach.system());
-        say_outside_reach(system.unwrap_or(self.writer_name), what);
+        say_outside_reach(self.writer_name, what);
     }
 
     /// Whether the system may create, add or remove the type `key`: refused and counted
@@ -1760,13 +1760,16 @@ impl Planner<'_> {
                 }
             }
             for &(key, _) in &self.st.occupied_links {
-                if apart.is_none()
+                if apart.is_some() {
+                    break;
+                }
+                // The one read of the head of its ring first: most entities have no link.
+                if cells
+                    .pairs(key)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?
+                    .has_targets(entity)
                     && !reach.destroys_type(&cells.types, key)
-                    && cells
-                        .pairs(key)?
-                        .try_borrow()
-                        .map_err(|_| EcsError::Busy)?
-                        .has_targets(entity)
                 {
                     apart = Some(key);
                 }

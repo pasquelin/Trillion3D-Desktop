@@ -488,10 +488,10 @@ pub(crate) struct Writer {
     /// What its system says its changes reach, from the preparation that named it; `None` for a
     /// writer only ever added by hand, whose records are not checked against anything.
     pub(crate) reach: Option<Arc<Reach>>,
-    /// The number of a round that waited while its rank was prepared again, and what the system
-    /// that wrote it says it reaches: its records are judged by it, never by the declaration of
-    /// another.
-    waiting_reach: Option<(u64, Option<Arc<Reach>>)>,
+    /// The number of a round that waited while its rank was prepared again, the name of the
+    /// system that wrote it and what it says it reaches: its records are judged by it and said
+    /// under its name, never by the declaration of another.
+    waiting_said: Option<(u64, &'static str, Option<Arc<Reach>>)>,
 }
 
 /// The room of the largest of each list, and of each queue of values, among the lanes of a
@@ -638,11 +638,13 @@ impl Writer {
         matches!(self.state_at(points), round::WRITTEN | round::OPEN)
     }
 
-    /// What the system that wrote its round says it reaches.
-    pub(crate) fn round_reach(&self) -> Option<&Arc<Reach>> {
-        match &self.waiting_reach {
-            Some((round, reach)) if *round == self.round.load(Ordering::Acquire) => reach.as_ref(),
-            _ => self.reach.as_ref(),
+    /// The name of the system that wrote its round, and what it says it reaches.
+    pub(crate) fn round_said(&self) -> (&'static str, Option<&Arc<Reach>>) {
+        match &self.waiting_said {
+            Some((round, name, reach)) if *round == self.round.load(Ordering::Acquire) => {
+                (*name, reach.as_ref())
+            }
+            _ => (self.name, self.reach.as_ref()),
         }
     }
 
@@ -1097,17 +1099,19 @@ impl World {
             if !name.is_empty()
                 && let Some(writer) = table.writers.get_mut(found)
             {
-                writer.name = name;
-                let before = core::mem::replace(&mut writer.reach, reach);
+                let before = (
+                    core::mem::replace(&mut writer.name, name),
+                    core::mem::replace(&mut writer.reach, reach),
+                );
                 if writer.waits(points) {
                     let round = writer.round.load(Ordering::Acquire);
                     // Prepared twice meanwhile: the first kept is the one that wrote.
                     if writer
-                        .waiting_reach
+                        .waiting_said
                         .as_ref()
-                        .is_none_or(|(kept, _)| *kept != round)
+                        .is_none_or(|(kept, ..)| *kept != round)
                     {
-                        writer.waiting_reach = Some((round, before));
+                        writer.waiting_said = Some((round, before.0, before.1));
                     }
                 }
             }
@@ -1127,7 +1131,7 @@ impl World {
             sent: AtomicBool::new(false),
             marks: AtomicRefCell::new(LaneMarks::default()),
             reach,
-            waiting_reach: None,
+            waiting_said: None,
         };
         // The place of a writer retired is taken first: the table never grows past the writers
         // the graphs name at once.
@@ -1200,7 +1204,7 @@ impl World {
             writer.generation = writer.generation.wrapping_add(1);
             writer.lanes = Vec::new();
             writer.reach = None;
-            writer.waiting_reach = None;
+            writer.waiting_said = None;
             *writer.cases.get_mut() = BlockOutput::with_capacity(0, BlockSpan::default);
             writer.state.store(round::IDLE, Ordering::Release);
             let id = u32::try_from(at).map_err(|_| EcsError::Full)?;
