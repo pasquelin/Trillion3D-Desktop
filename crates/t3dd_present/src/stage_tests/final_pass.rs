@@ -31,11 +31,20 @@ impl PassRecord for Fills {
     }
 }
 
-/// The contribution of a module that draws the output `shared` of a window; when `reads`, from a
-/// texture of the graph another pass of it fills, which its pass reads last.
-fn drawer(shared: &OutputShared, reads: bool) -> PassSet {
+/// What the drawer of a window reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    Nothing,
+    /// A texture of the graph another pass of it fills, which its pass reads last.
+    Transient,
+    /// The same, exported: kept from one image to the next, as the view of a scene is.
+    Exported,
+}
+
+/// The contribution of a module that draws the output `shared` of a window from what it `reads`.
+fn drawer(shared: &OutputShared, reads: Reads) -> PassSet {
     let mut set = PassSetBuilder::new(OTHER_CONTRIBUTION, 1);
-    let source = reads.then(|| {
+    let source = (reads != Reads::Nothing).then(|| {
         let source = set.texture(
             name_key("test_source"),
             &DeclaredTextureDesc {
@@ -49,6 +58,10 @@ fn drawer(shared: &OutputShared, reads: bool) -> PassSet {
         let mut fill = set.pass(name_key("test_fill"));
         fill.color(source, LoadAction::Clear([0.0; 4]), StoreAction::Store);
         fill.record(Box::new(Fills));
+        if reads == Reads::Exported {
+            set.export_texture(source, Use::Sampled(ReadStage::Fragment))
+                .unwrap_or_else(|error| panic!("the export: {error}"));
+        }
         source
     });
     let output = set.import_texture(
@@ -69,8 +82,8 @@ fn drawer(shared: &OutputShared, reads: bool) -> PassSet {
 }
 
 impl Bench {
-    /// Deposits a drawer on the output of `window`, open, which `reads` a texture of the graph.
-    fn deposit_drawer(&mut self, window: WindowId, reads: bool) {
+    /// Deposits a drawer on the output of `window`, open.
+    fn deposit_drawer(&mut self, window: WindowId, reads: Reads) {
         let set = drawer(&self.shared_of(window), reads);
         let id = self
             .graph_of(window)
@@ -119,7 +132,7 @@ fn a_present_starts_from_what_the_graph_leaves() {
     let shared = bench.shared_of(window);
     for drawn in [false, true] {
         if drawn {
-            bench.deposit_drawer(window, true);
+            bench.deposit_drawer(window, Reads::Transient);
         }
         bench.holds(window, if drawn { "drawn" } else { "copied" });
         for _ in 0..IMAGES {
@@ -162,6 +175,40 @@ fn a_present_starts_from_what_the_graph_leaves() {
     }
 }
 
+/// `a_texture_exported_is_laid_out_by_the_first_image` (R1.55): on the reference of an API that keeps
+/// layouts of images, a window drawn from a texture the graph keeps, its modules served on a thread of
+/// the image as the engine serves them: the form is taken, its images leave without a loss, and no
+/// fault of the strict verifier is said of that texture. Fault seen failing: the texture laid out at
+/// the point of service, by a submission outside the images: the form refused by
+/// `gpu.background_in_frame`, the window left on its former image.
+#[test]
+fn a_texture_exported_is_laid_out_by_the_first_image() {
+    let mut bench = Bench::of(&Setup {
+        gpu: &PRESENT_GPU_WITH_LAYOUTS,
+        ..Setup::new(true)
+    });
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    bench.deposit_drawer(window, Reads::Exported);
+    let id = bench
+        .graph_of(window)
+        .unwrap_or_else(|| panic!("an output of the graph"));
+    let drawn = bench.until(|bench| bench.listed(window).content == "drawn");
+    let failure = bench.with_graphs(|graphs| graphs.failure(id));
+    assert!(drawn, "{failure:?}: {}", bench.status());
+    for _ in 0..IMAGES {
+        bench.assert_presents_without_loss(window, &shared);
+    }
+    let shown: Vec<_> = bench.shown.iter().map(|(_, texture)| *texture).collect();
+    let mut faults = bench.strong_device().verify_faults_for_tests();
+    // The image shown of the bench is made without content, and its copy says so rightly.
+    faults.retain(|(_, resource)| {
+        !matches!(resource, Some(DeviceObject::Texture(texture)) if shown.contains(texture))
+    });
+    assert_eq!(faults, Vec::new());
+}
+
 /// `a_drawn_window_copies_nothing` (PF.6): the form of the window carries a pass that draws its output:
 /// the image given to `show` at every turn is not copied, the window says `drawn`, and it presents on
 /// without an image lost. Fault to be seen: the word the head writes not read by the copy, which
@@ -173,7 +220,7 @@ fn a_drawn_window_copies_nothing() {
     assert!(bench.presented(window, 1), "an image presented");
     bench.holds(window, "copied");
     let shared = bench.shared_of(window);
-    bench.deposit_drawer(window, false);
+    bench.deposit_drawer(window, Reads::Nothing);
     bench.holds(window, "drawn");
     for _ in 0..IMAGES {
         bench.assert_presents_without_loss(window, &shared);
@@ -197,7 +244,7 @@ fn the_copy_comes_back_when_the_drawer_leaves() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
-    bench.deposit_drawer(window, false);
+    bench.deposit_drawer(window, Reads::Nothing);
     bench.holds(window, "drawn");
     let id = bench
         .graph_of(window)
@@ -224,7 +271,7 @@ fn a_hidden_drawn_window_makes_no_image() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
-    bench.deposit_drawer(window, false);
+    bench.deposit_drawer(window, Reads::Nothing);
     bench.holds(window, "drawn");
     let entry = bench
         .present_shared()

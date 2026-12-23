@@ -1646,9 +1646,15 @@ fn layouts_of(
     unit: u32,
     output: TextureId,
 ) -> Vec<(t3dd_gpu::Layout, t3dd_gpu::Layout)> {
-    image
-        .tape_cuts(unit)
-        .into_iter()
+    layouts_in(image.tape_cuts(unit), output)
+}
+
+/// The changes of layout of `output` among `cuts`.
+fn layouts_in(
+    cuts: Vec<t3dd_gpu::SyncCut>,
+    output: TextureId,
+) -> Vec<(t3dd_gpu::Layout, t3dd_gpu::Layout)> {
+    cuts.into_iter()
         .filter_map(|cut| match cut {
             t3dd_gpu::SyncCut::Layout {
                 texture, from, to, ..
@@ -1698,6 +1704,49 @@ fn the_output_enters_its_first_image_without_content() {
     second.set_switches(WITHOUT_KEPT);
     assert_eq!(entry(&second, true), next);
     assert_eq!(entry(&second, true), next);
+}
+
+/// `a_texture_exported_is_laid_out_until_an_image_ran` (R1.55): under an API of layouts, the head of
+/// the first image lays the texture made with the form out, from a content undefined to its use
+/// outside; an image lost leaves it to the next; once an image ran, no head is recorded. Fault to be
+/// seen: the first layouts taken as posed by an image the card never ran.
+#[test]
+fn a_texture_exported_is_laid_out_until_an_image_ran() {
+    use t3dd_gpu::Layout::{ShaderRead, Undefined};
+    let (_scheduler, device) = reference();
+    let (texture, index) = target(&device);
+    let mut builder = PassSetBuilder::new(crate::declare::ContributionId(1), 0);
+    let view = builder.texture(
+        name_key("view"),
+        &crate::test_kit::whole(TextureFormat::Rgba8Unorm),
+    );
+    builder
+        .export_texture(view, Use::Sampled(ReadStage::Fragment))
+        .unwrap_or_else(|error| panic!("the export: {error}"));
+    clear_pass(&mut builder, "draw", view, Clear::of(&Log::default()));
+    let image = image_under(
+        &device,
+        declared(builder),
+        &[vec![CardObject::Texture { texture, index }]],
+        Arc::default(),
+        &small_input(ApiFamily::Vulkan),
+        OutputOutcome::new(LOST_IMAGES),
+    );
+    let head = |left: bool| {
+        open_upload_regions(&device);
+        assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+        let cuts = image.head_cuts();
+        record_all(&image, &device);
+        assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+        if left {
+            image.played_out();
+        }
+        layouts_in(cuts, texture)
+    };
+    let first = [(Undefined, ShaderRead)];
+    assert_eq!(head(false), first);
+    assert_eq!(head(true), first, "the image before never left");
+    assert_eq!(head(true), Vec::new(), "laid out once");
 }
 
 /// A pass that fails by the code it holds, which `blames` its form or not.
