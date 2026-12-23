@@ -508,6 +508,8 @@ pub(crate) struct Served {
     /// The engine whose conductor plays the main track, when the editor is beside it: its module
     /// `window` runs the loop of the editor. None in a host that serves the settings alone.
     pub(crate) engine: Option<MainThreadEngine>,
+    /// What opens the tasks of the scheduler of the host, taken by its join.
+    tasks: Option<t3dd_tasks::TaskOpener>,
 }
 
 /// A host started on its thread, not yet joined. Dropped unjoined (a launch that stops early), its
@@ -773,6 +775,10 @@ impl HostStart {
         )
         .map_err(absent)?;
         link.schema = served.schema.take();
+        // The works of the loop, whose thread joins the host, are tasks of its scheduler.
+        if let Some(tasks) = served.tasks.take() {
+            crate::answering::run_on(tasks);
+        }
         Ok((link, served))
     }
 }
@@ -897,6 +903,7 @@ fn serve_the_editor(
         track,
         system_ui_on: served.module_initially_on(t3dd_system_ui::MODULE_NAME),
         engine,
+        tasks: served.task_opener(),
     }));
     // The schema (some hundreds of kilobytes) read and its lines made here, after the editor was
     // told the host serves: never on the way to its first image.

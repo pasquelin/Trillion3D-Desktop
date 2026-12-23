@@ -22,7 +22,7 @@ use t3dd_command::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingSetDecl, SettingsRegistry};
-use t3dd_tasks::{DedicatedSpec, DedicatedThread, Scheduler};
+use t3dd_tasks::{DedicatedSpec, DedicatedThread, Scheduler, TaskOpener};
 
 pub use serve::Serve;
 pub use status::{HOST_SET, HostStatus};
@@ -385,6 +385,12 @@ impl ServedBy {
             .map_err(|refused| error::part(DEDICATED_THREAD, &refused))?;
         self.threads.locked().push(thread);
         Ok(())
+    }
+
+    /// What opens tasks of the scheduler of the host, for the works of the program off its own loop;
+    /// none once the scheduler stopped.
+    pub fn task_opener(&self) -> Option<TaskOpener> {
+        Some(self.scheduler.upgrade()?.task_opener())
     }
 
     /// The resolved values of `set`, one of the sets the program passed or one a module it

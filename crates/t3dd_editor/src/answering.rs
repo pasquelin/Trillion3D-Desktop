@@ -1,7 +1,14 @@
-//! A thread that answers the loop once: the one way the editor starts one, so that the loop always
-//! learns its end, an answer or a panic that gave none.
+//! A work off the loop that answers it once: the one way the editor starts one, so that the loop
+//! always learns its end, an answer or a panic that gave none. It is a task of the scheduler of the
+//! host.
 
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::cell::RefCell;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+
+use t3dd_base::sync::MutexThroughPoison as _;
+use t3dd_command::{JobPriority, JobStep};
+use t3dd_tasks::{JobTraits, SteppedJob, TaskContext, TaskOpener};
 
 /// Wakes the loop with `wake` as it is dropped: at the end of the body of a thread, a panic
 /// included.
@@ -13,25 +20,116 @@ impl<W: FnMut()> Drop for WakeAtEnd<W> {
     }
 }
 
-/// Starts the thread `name`, which answers once with what `work` gives, then wakes the loop with
-/// `wake`; a panic of `work` wakes it too, and its end is then read ([`answer_of`]). The thread is
-/// never joined: its answer is the last thing it does but the wake.
+thread_local! {
+    /// What opens the tasks of the scheduler of the host, on the thread of the loop, which alone
+    /// starts works: none without a host.
+    static TASKS: RefCell<Option<TaskOpener>> = const { RefCell::new(None) };
+}
+
+/// The works the calling thread starts from now on are tasks of the scheduler `tasks` opens.
+pub(crate) fn run_on(tasks: TaskOpener) {
+    TASKS.set(Some(tasks));
+}
+
+/// A work that answers once. Dropped before it ran (the scheduler stops), it wakes the loop too,
+/// once its way is gone: its fields are dropped in their order.
+struct Work<T, F, W: FnMut()> {
+    name: &'static str,
+    /// Its body and the way of its answer, taken as it runs.
+    body: Option<(F, Sender<T>)>,
+    _woken: WakeAtEnd<W>,
+}
+
+impl<T, F: FnOnce() -> T, W: FnMut()> Work<T, F, W> {
+    fn run(&mut self) {
+        if let Some((work, answer)) = self.body.take() {
+            let _ = answer.send(work());
+        }
+    }
+}
+
+/// The work as a job of one step. It is held apart, so that a refusal of the scheduler gives it
+/// back.
+struct Task<T, F, W: FnMut()> {
+    name: &'static str,
+    held: Arc<Mutex<Option<Work<T, F, W>>>>,
+}
+
+impl<T, F, W> SteppedJob for Task<T, F, W>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+    W: FnMut() + Send + 'static,
+{
+    fn step(&mut self, _: &TaskContext<'_>) -> JobStep {
+        // The lock let go first: a work that panics leaves it whole.
+        let work = self.held.locked().take();
+        if let Some(mut work) = work {
+            work.run();
+        }
+        JobStep::Done
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+/// Fixed (structure): how the scheduler takes a work of the editor: a person waits for it; it reads
+/// the disk or computes in one piece, so the workers of service alone take it, never one of the
+/// images.
+const TRAITS: JobTraits = JobTraits {
+    priority: JobPriority::Interactive,
+    blocking: true,
+    indivisible: true,
+    preparation: false,
+};
+
+/// Starts the work `name`, which answers once with what `work` gives, then wakes the loop with
+/// `wake`; a panic of `work`, or a scheduler that stops before it, wakes it too, and its end is then
+/// read ([`answer_of`]). A task of the scheduler of the host; without a host, or when the scheduler
+/// refuses it (no worker of service, its table full), a thread of that name, never joined: its
+/// answer is the last thing it does but the wake.
 pub(crate) fn start<T: Send + 'static>(
-    name: &str,
+    name: &'static str,
     wake: impl FnMut() + Send + 'static,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> std::io::Result<Receiver<T>> {
     let (answer, answered) = channel();
-    std::thread::Builder::new()
-        .name(name.to_owned())
-        .spawn(move || {
-            // Woken after the way of the answer is let go (dropped in the reverse order of their
-            // making), so that the loop reads the end of a thread that panicked.
-            let _woken = WakeAtEnd(wake);
-            let answer = answer;
-            let _ = answer.send(work());
-        })?;
+    let work = Work {
+        name,
+        body: Some((work, answer)),
+        _woken: WakeAtEnd(wake),
+    };
+    let tasks = TASKS.with_borrow(Clone::clone);
+    let Some(tasks) = tasks else {
+        return on_a_thread(work).map(|()| answered);
+    };
+    let held = Arc::new(Mutex::new(Some(work)));
+    let task = Task {
+        name,
+        held: Arc::clone(&held),
+    };
+    if tasks.spawn_job(Box::new(task), TRAITS).is_err() {
+        let refused = held.locked().take();
+        if let Some(work) = refused {
+            on_a_thread(work)?;
+        }
+    }
     Ok(answered)
+}
+
+/// Runs `work` on a thread of its own.
+fn on_a_thread<T, F, W>(mut work: Work<T, F, W>) -> std::io::Result<()>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+    W: FnMut() + Send + 'static,
+{
+    std::thread::Builder::new()
+        .name(work.name.to_owned())
+        .spawn(move || work.run())
+        .map(drop)
 }
 
 /// What came of a thread that answers on `answered`: its answer; `Err` when it ended without one
@@ -54,6 +152,8 @@ pub(crate) fn taken<T, U>(slot: &mut Option<(Receiver<T>, U)>) -> Option<(Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine_host::{EDITOR_PROGRAM, HostStart, HostWake, arguments};
+    use crate::test_kit::host_turn;
 
     /// A thread that panics before its answer, as the reader of a project or the maker of a world
     /// may, wakes the loop once its way is gone: its end is read at that wake, and the slot is
@@ -102,5 +202,47 @@ mod tests {
         assert!(wakes.recv_timeout(limit).is_ok(), "the loop is woken");
         assert_eq!(taken(&mut slot), Some((Ok(7), ())));
         assert!(slot.is_none());
+    }
+
+    /// With a host, a work is a task of its scheduler, no thread made; one the scheduler lets go of
+    /// before it ran, or refuses once stopped, still tells the loop. Faults posed: the work started
+    /// on a thread of its own → its name; a work dropped with no wake → the loop waits for ever.
+    #[test]
+    fn a_work_is_a_task_of_the_scheduler_of_the_host() {
+        let limit = t3dd_base::test_support::TEST_WAIT_LIMIT;
+        // The join gives this thread the scheduler of the host.
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let started = HostStart::begin(
+            arguments(&folder.project(), &[], &folder.facts()),
+            (limit, limit),
+            &crate::engine_settings::FOLLOWED,
+            (HostWake::new(), EDITOR_PROGRAM),
+        );
+        let (link, served) = started
+            .join(limit)
+            .unwrap_or_else(|absent| panic!("the host starts: {}", absent.why));
+        let named = || {
+            std::thread::current()
+                .name()
+                .is_some_and(|name| name == "answering-test")
+        };
+        let given = |answered: std::io::Result<Receiver<bool>>| {
+            answered
+                .unwrap_or_else(|error| panic!("started: {error}"))
+                .recv_timeout(limit)
+        };
+        let (woken, wakes) = channel();
+        let wake = move || {
+            let _ = woken.send(());
+        };
+        let on_its_thread = given(start("answering-test", wake.clone(), named));
+        assert_eq!(on_its_thread, Ok(false), "a worker runs it");
+        assert!(wakes.recv_timeout(limit).is_ok(), "the loop is woken");
+        drop(served);
+        assert!(link.stop_within(limit), "the host ends");
+        let on_its_thread = given(start("answering-test", wake, named));
+        assert_eq!(on_its_thread, Ok(true), "a thread, the scheduler gone");
+        assert!(wakes.recv_timeout(limit).is_ok(), "the loop is woken");
     }
 }
