@@ -597,6 +597,11 @@ impl LocalEngine {
         for thread in &threads {
             thread.request_stop();
         }
+        // The track of the program closed, whether a job goes on or not: the calls of its queue are
+        // answered, no boundary of a thread this stop does not wait for would.
+        if let Some(track) = commands.program_track() {
+            let _closed = commands.close_track(track);
+        }
         // One due for the waits of the stop, all together, from here.
         let clock = commands.clock();
         let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));

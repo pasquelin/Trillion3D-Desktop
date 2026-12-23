@@ -13,9 +13,9 @@ use t3dd_platform::WindowId;
 /// Fixed (format): the call that asks the window.
 const CREATE: &str = "window.create";
 
-/// Fixed (format): its arguments, the header drawn by the editor and served by `system_ui`; then the
-/// header left to the system, when that module is off.
-const HEADER_OWN: &str = r#"{"title":"editor","decorations":true,"header":"own"}"#;
+/// Fixed (format): its arguments, the header drawn by the editor and served by `system_ui`, which
+/// leaves the system no frame to draw; then the header left to the system, when that module is off.
+const HEADER_OWN: &str = r#"{"title":"editor","decorations":false,"header":"own"}"#;
 /// Fixed (format): as `HEADER_OWN`, for a header of the system.
 const HEADER_OF_THE_SYSTEM: &str = r#"{"title":"editor","decorations":true,"header":"system"}"#;
 
