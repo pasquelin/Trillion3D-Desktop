@@ -16,8 +16,9 @@
 //! every source no call holds and hands each answer to the call that waits for it, by its
 //! invocation. An answer nobody waits for (the end of a job answered `pending` already) is kept by
 //! the registry for `job.status` and let go here. A local source never holds a wait (`wait_ms` is
-//! read 0): `job.wait` and `event.read` answer at once. Closed, every call that waits and every
-//! call that comes after is answered `link.interrupted`: never a silence.
+//! read 0): `job.wait` and `event.read` answer at once. Closed, a call that waits takes its answer
+//! when it came already; every other, and every call that comes after, is answered
+//! `link.interrupted`: never a silence.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,10 +62,20 @@ struct WaitState {
     /// Raised at each wake of the registry alone (`WakeTheCalls`), never when a call gives its
     /// source back: what the pause of the terminal waits for ([`LocalGate::pause`]).
     registry_wakes: u64,
-    /// Closed: every call answered `link.interrupted`.
-    closed: bool,
+    /// The gate closes: no call is taken any more, the answers that came are still handed.
+    closing: bool,
+    /// The sources still to be closed once the gate closes: those a call holds, each closed by
+    /// that call as it ends.
+    sources_left: usize,
     /// The answer of each call that waits, once it came.
     awaited: HashMap<InvocationId, Option<Box<Envelope>>>,
+}
+
+impl WaitState {
+    /// Closed, every source of it: every call that waits still is answered `link.interrupted`.
+    fn closed(&self) -> bool {
+        self.closing && self.sources_left == 0
+    }
 }
 
 /// What the registry calls when an answer comes to a source.
@@ -172,56 +183,106 @@ impl LocalGate {
         Ok(Arc::new(Mutex::new(Some(source))))
     }
 
-    /// Answers every call that waits, and every call that comes after, `link.interrupted`; each
-    /// source is closed and its place given back, once the call that holds it ends. Called again,
-    /// it does nothing.
+    /// `command.stop_wait_max_ms` of its registry: the longest a stop waits for who does not move.
+    pub(crate) fn stop_wait_max(&self) -> Duration {
+        self.registry.stop_wait_max()
+    }
+
+    /// Takes no call any more and closes each source, its place given back: here those no call
+    /// holds, each other by the call that holds it, as it ends (`deposit`): never waits for a call.
+    /// An answer that came to a source already goes to the call that waits for it, and every other
+    /// call of that source is answered `link.interrupted` as it closes: none waits for a slow call
+    /// of another source. Called again, it does nothing.
     pub(crate) fn close(&self) {
-        self.shared.state.locked().closed = true;
+        // The mark raised under the lock of the list: no reader of the queues holds a source, and
+        // no source is added to the list after it (`deposit`).
+        let mut open = self.places.locked();
+        let mut state = self.shared.state.locked();
+        if std::mem::replace(&mut state.closing, true) {
+            return;
+        }
+        state.sources_left = open.len();
+        drop(state);
+        let places = std::mem::take(&mut *open);
+        drop(open);
+        // Who waits for a source, or pauses, looks again.
         self.shared.told.notify_all();
-        let places = std::mem::take(&mut *self.places.locked());
         for place in places {
-            // Closed once its lock is given back.
-            let source = place.locked().take();
-            if let Some(source) = source {
-                // A source of another registry cannot be: its place goes back at its drop all the
-                // same.
-                let _closed = source.close(&self.registry);
+            self.close_place(&place);
+        }
+    }
+
+    /// Closes the source of `place` when no call holds it, the gate closing. Why none is left
+    /// open: a call gives its source back, then reads the mark of the closing, and closes it; the
+    /// closing raises that mark, then tries the source. A try that failed came before the source
+    /// was given back, so the call reads the mark raised.
+    fn close_place(&self, place: &Place) {
+        // Closed once its lock is given back.
+        let source = place.try_locked().and_then(|mut held| held.take());
+        if let Some(source) = source {
+            self.close_source(source);
+        }
+    }
+
+    /// Closes `source`, held by nobody else: its answers handed, each call of it that waits still
+    /// answered `link.interrupted`, its place given back. The last one closes the gate.
+    fn close_source(&self, mut source: LocalSource) {
+        let _handed = self.hand_answers(&mut source);
+        let mut state = self.shared.state.locked();
+        for (invocation, answer) in &mut state.awaited {
+            if invocation.source == source.id() && answer.is_none() {
+                *answer = Some(Box::new(Envelope::link_interrupted(*invocation)));
             }
         }
+        state.sources_left = state.sources_left.saturating_sub(1);
+        drop(state);
+        self.shared.told.notify_all();
+        // A source of another registry cannot be: its place goes back at its drop all the same.
+        let _closed = source.close(&self.registry);
+    }
+
+    /// Hands each answer in the queue of `source` to the call that waits for it. Whether one was
+    /// handed.
+    fn hand_answers(&self, source: &mut LocalSource) -> bool {
+        let mut handed = false;
+        while let Some(envelope) = source.next_answer(&self.registry) {
+            let mut state = self.shared.state.locked();
+            match state.awaited.get_mut(&envelope.invocation) {
+                // The `pending` of a job whose end its caller waits for: the end comes after.
+                Some(None) if self.waits_for_its_end(&envelope) => {
+                    drop(state);
+                    source.give_back(envelope);
+                }
+                Some(slot @ None) => {
+                    *slot = Some(envelope);
+                    handed = true;
+                }
+                // Nobody waits for it: the registry kept the end of a job already.
+                _ => {
+                    drop(state);
+                    source.give_back(envelope);
+                }
+            }
+        }
+        handed
     }
 
     /// Reads the queue of each source no call holds, each answer handed to the call that waits for
     /// it. A source a call holds is read once it is given back, which wakes the calls that wait.
     fn read_the_queues(&self) {
-        let places = self.places.locked().clone();
         let mut handed = false;
-        for place in &places {
+        // The list held meanwhile: a gate that closes takes it once no reader holds a source.
+        let places = self.places.locked();
+        for place in places.iter() {
             let Some(mut held) = place.try_locked() else {
                 continue;
             };
             let Some(source) = held.as_mut() else {
                 continue;
             };
-            while let Some(envelope) = source.next_answer(&self.registry) {
-                let mut state = self.shared.state.locked();
-                match state.awaited.get_mut(&envelope.invocation) {
-                    // The `pending` of a job whose end its caller waits for: the end comes after.
-                    Some(None) if self.waits_for_its_end(&envelope) => {
-                        drop(state);
-                        source.give_back(envelope);
-                    }
-                    Some(slot @ None) => {
-                        *slot = Some(envelope);
-                        handed = true;
-                    }
-                    // Nobody waits for it: the registry kept the end of a job already.
-                    _ => {
-                        drop(state);
-                        source.give_back(envelope);
-                    }
-                }
-            }
+            handed |= self.hand_answers(source);
         }
+        drop(places);
         if handed {
             self.shared.told.notify_all();
         }
@@ -229,7 +290,7 @@ impl LocalGate {
 
     /// `request` given to the gate by a source no other call holds — one opened when every source
     /// is held and the bound allows —, its lock held for the call alone: its ticket, or `None`
-    /// once the gate is closed.
+    /// once the gate closes.
     ///
     /// # Errors
     ///
@@ -239,7 +300,7 @@ impl LocalGate {
         loop {
             let seen = {
                 let state = self.shared.state.locked();
-                if state.closed {
+                if state.closing {
                     return Ok(None);
                 }
                 state.wakes
@@ -249,7 +310,11 @@ impl LocalGate {
                 let Some(mut held) = place.try_locked() else {
                     continue;
                 };
-                let (Some(source), Some(asked)) = (held.as_mut(), request.take()) else {
+                // The request taken once a source is there: a place closed meanwhile holds none.
+                let Some(source) = held.as_mut() else {
+                    continue;
+                };
+                let Some(asked) = request.take() else {
                     continue;
                 };
                 // The scopes of the surface as they are now (one call of a function that reads a
@@ -272,6 +337,10 @@ impl LocalGate {
                     CallTicket::Ready(_) => {}
                 }
                 drop(held);
+                // The gate closed meanwhile and left this source to this call.
+                if self.shared.state.locked().closing {
+                    self.close_place(place);
+                }
                 // A source given back: a call that waits for it, or for an answer in its queue,
                 // looks again.
                 self.shared.wake(false);
@@ -280,7 +349,12 @@ impl LocalGate {
             if places.len() < self.most {
                 match self.open_source() {
                     Ok(place) => {
-                        self.places.locked().push(place);
+                        let mut open = self.places.locked();
+                        // Closing since: the source goes, its place given back.
+                        if self.shared.state.locked().closing {
+                            return Ok(None);
+                        }
+                        open.push(place);
                         continue;
                     }
                     Err(refused) if places.is_empty() => return Err(refused),
@@ -289,7 +363,7 @@ impl LocalGate {
                 }
             }
             let mut state = self.shared.state.locked();
-            while state.wakes == seen && !state.closed {
+            while state.wakes == seen && !state.closing {
                 state = self.shared.told.wait_locked(state);
             }
         }
@@ -338,7 +412,7 @@ impl LocalGate {
                 if let Some(Some(_)) = state.awaited.get(&invocation) {
                     return state.awaited.remove(&invocation).flatten();
                 }
-                if state.closed {
+                if state.closed() {
                     state.awaited.remove(&invocation);
                     return Some(Box::new(Envelope::link_interrupted(invocation)));
                 }
@@ -367,7 +441,7 @@ impl LocalGate {
     }
 
     /// Waits until the registry wakes a source of the gate after `seen` ([`Self::wakes_seen`],
-    /// read before the call), `most` at most, or the gate is closed: what the terminal waits for
+    /// read before the call), `most` at most, or the gate closes: what the terminal waits for
     /// between two calls of `job.wait` or `event.read` to the tool's registry, so that it never
     /// calls again in a loop without a pause, and no wake is lost between the call and the
     /// pause. A source given back is no wake here: every call gives its own back.
@@ -377,7 +451,7 @@ impl LocalGate {
             .shared
             .told
             .wait_timeout_while_locked(state, most, |state| {
-                state.registry_wakes == seen && !state.closed
+                state.registry_wakes == seen && !state.closing
             });
     }
 
@@ -588,24 +662,29 @@ pub(crate) mod tests {
     /// A command of the tests that holds its caller's thread until the test lets it go.
     #[t3dd_command::command_set]
     mod slow_commands {
-        use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
 
         /// Hold the caller until the test lets it go.
         #[command(name = "session.slow.get", effect = observe, phase = immediate, scope = global,
                   example(args = "{}"))]
         fn slow_get(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
-            let (held, told) = &super::HELD;
-            let mut free = held.locked();
-            while !*free {
-                free = told.wait_locked(free);
-            }
+            t3dd_base::test_support::held_until(&super::HELD);
+            Ok(NoResult::default())
+        }
+
+        /// Hold the caller until the test of the closing lets it go.
+        #[command(name = "session.slower.get", effect = observe, phase = immediate, scope = global,
+                  example(args = "{}"))]
+        fn slower_get(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+            t3dd_base::test_support::held_until(&super::HELD_AT_THE_CLOSE);
             Ok(NoResult::default())
         }
     }
 
-    /// Whether the command of the tests lets its caller go.
-    static HELD: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+    /// Whether `session.slow.get` lets its caller go.
+    static HELD: AtomicBool = AtomicBool::new(false);
+    /// Whether `session.slower.get` lets its caller go.
+    static HELD_AT_THE_CLOSE: AtomicBool = AtomicBool::new(false);
 
     /// A slow call holds its own source only: another call of the same surface takes another and
     /// is answered meanwhile (the calls of HTTP pass at once, not one by one).
@@ -623,6 +702,7 @@ pub(crate) mod tests {
             2,
         )?);
         let slow = Arc::clone(&gate);
+        let free = t3dd_base::test_support::Lift::releasing(&HELD);
         let holding =
             std::thread::spawn(move || slow.call(&HostCall::new("session.slow.get", "{}")));
         let (told, answered) = std::sync::mpsc::channel();
@@ -631,8 +711,7 @@ pub(crate) mod tests {
             let _sent = told.send(other.call(&HostCall::new(COMMAND_LIST, "{}")));
         });
         let listed = answered.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
-        *HELD.0.locked() = true;
-        HELD.1.notify_all();
+        drop(free);
         let held = holding.join().map_err(|_| "the slow call fell")?;
         assert_eq!(read(&listed?).0, "done");
         assert_eq!(read(&held).0, "done", "{}", String::from_utf8_lossy(&held));
@@ -683,6 +762,122 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&refused)
         );
         assert_ne!(read(&refused).1, "command.needs_confirmation");
+        Ok(())
+    }
+
+    /// An answer that came to a source and that nobody read yet is handed to the call that waits
+    /// for it when the gate closes: never `link.interrupted` in its place. Fault posed: the
+    /// sources closed without reading their queues → `link.interrupted`.
+    #[test]
+    fn an_answer_that_came_is_handed_when_the_gate_closes() -> Outcome {
+        let registry = Arc::new(registry(&["archive"], None)?);
+        let gate = LocalGate::open(
+            Arc::clone(&registry),
+            CallOrigin::Local,
+            Arc::new(Grants::interface),
+            (AuthorKind::Person, 0),
+            1,
+        )?;
+        let first = gate
+            .answer(&HostCall::new("archive.destroy", "{}"))
+            .ok_or("an answer")?;
+        let asked = first.json_value(&registry);
+        let token = asked[ERROR_FIELD][DETAILS_FIELD][TOKEN_FIELD]
+            .as_str()
+            .ok_or("a token")?;
+        gate.shared
+            .state
+            .locked()
+            .awaited
+            .insert(first.invocation, None);
+        // Refused: the cancellation of the call comes to the queue of its source, not read yet.
+        let args = serde_json::json!({ TOKEN_FIELD: token }).to_string();
+        let _told = gate.answer(&HostCall::new(REJECT, &args));
+        gate.close();
+        let answer = gate
+            .wait_for(first.invocation, &|| false)
+            .ok_or("an answer")?;
+        assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
+        Ok(())
+    }
+
+    /// A slow call that holds its source never holds the end of a call of another source when the
+    /// gate closes. Fault posed: the calls told once every source is closed → the call waits for
+    /// the slow one.
+    #[test]
+    fn a_slow_call_does_not_hold_the_end_of_another() -> Outcome {
+        let registry = Arc::new(registry(&["archive"], None)?);
+        let gate = Arc::new(LocalGate::open(
+            Arc::clone(&registry),
+            CallOrigin::Local,
+            Arc::new(Grants::interface),
+            (AuthorKind::Person, 0),
+            2,
+        )?);
+        // The first source held, as by a slow call: the next call takes another.
+        let slow = Arc::clone(&gate.places.locked()[0]);
+        let held = slow.locked();
+        let asked = gate
+            .answer(&HostCall::new("archive.destroy", "{}"))
+            .ok_or("an answer")?
+            .invocation;
+        gate.shared.state.locked().awaited.insert(asked, None);
+        let (told, answered) = std::sync::mpsc::channel();
+        let waiting = Arc::clone(&gate);
+        let waits = std::thread::spawn(move || {
+            let answer = waiting.wait_for(asked, &|| false);
+            let _told = told.send(answer.and_then(|answer| answer.error_code()));
+        });
+        let closing = Arc::clone(&gate);
+        let closes = std::thread::spawn(move || closing.close());
+        let answer = answered.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
+        drop(held);
+        assert!(closes.join().is_ok() && waits.join().is_ok());
+        assert_eq!(answer?, Some(codes::LINK_INTERRUPTED));
+        Ok(())
+    }
+
+    /// The closing never waits for the call that holds a source: that call closes it as it ends,
+    /// and is answered its own answer. Faults posed: the closing takes the source once it is free
+    /// → it does not end before the call; the call leaves its source → the gate never closes.
+    #[test]
+    fn the_closing_never_waits_for_a_slow_call() -> Outcome {
+        use t3dd_base::test_support::{Lift, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+        let registry = Arc::new(t3dd_command::test_support::test_registry(
+            &[&t3dd_command::CORE_SET, &slow_commands::SET],
+            Vec::new(),
+        )?);
+        let gate = Arc::new(LocalGate::open(
+            registry,
+            CallOrigin::Link,
+            Arc::new(|| Grants::NONE.grant(t3dd_command::Effect::Observe)),
+            (AuthorKind::Agent, 1),
+            1,
+        )?);
+        let place = Arc::clone(&gate.places.locked()[0]);
+        let slow = Arc::clone(&gate);
+        let free = Lift::releasing(&HELD_AT_THE_CLOSE);
+        let holding =
+            std::thread::spawn(move || slow.call(&HostCall::new("session.slower.get", "{}")));
+        let held = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            place.try_locked().is_none()
+        });
+        let (told, ended) = std::sync::mpsc::channel();
+        let closing = Arc::clone(&gate);
+        let closes = std::thread::spawn(move || {
+            closing.close();
+            let _told = told.send(());
+        });
+        let closed = ended.recv_timeout(TEST_WAIT_LIMIT);
+        let left = place.try_locked().is_none();
+        drop(free);
+        let answer = holding.join().map_err(|_| "the slow call fell")?;
+        assert!(closes.join().is_ok(), "the closing ends");
+        assert!(held && left, "the call never held its source");
+        assert!(closed.is_ok(), "the closing waited for the call");
+        assert_eq!(read(&answer).0, "done");
+        assert!(place.locked().is_none(), "the source is left open");
+        assert!(gate.shared.state.locked().closed(), "the gate never closed");
         Ok(())
     }
 
