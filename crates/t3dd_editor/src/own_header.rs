@@ -149,7 +149,7 @@ struct Served {
     writer: Option<WindowPartWriter>,
     published: bool,
     /// The room the writer was made with (`system_ui.header.zones_max`, `.map_slots`).
-    room: [u32; 2],
+    room: [u32; t3dd_math::PAIR_PARTS],
 }
 
 /// What the editor follows of its window: a change is painted.

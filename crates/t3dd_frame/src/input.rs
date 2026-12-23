@@ -61,7 +61,7 @@ pub struct LateInputValue {
     /// The command of input: its identity in the registry, and no other.
     pub command: CommandId,
     /// The value; a command of one axis leaves the second at zero.
-    pub value: [f32; 2],
+    pub value: [f32; t3dd_math::PAIR_PARTS],
 }
 
 /// The inputs that came since the boundary of the step an image shows. Read, never consumed:

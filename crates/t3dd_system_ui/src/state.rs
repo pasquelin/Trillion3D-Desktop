@@ -300,7 +300,7 @@ impl SystemUi {
 
     /// The room a writer of parts is made with now (`system_ui.header.zones_max`, `.map_slots`):
     /// another room, and [`Self::part_writer`] is asked again.
-    pub fn part_room(&self) -> [u32; 2] {
+    pub fn part_room(&self) -> [u32; t3dd_math::PAIR_PARTS] {
         let values = self.shared.values.load();
         [values.header.zones_max, values.header.map_slots]
     }
