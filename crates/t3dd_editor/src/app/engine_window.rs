@@ -5,16 +5,24 @@
 
 use std::sync::Arc;
 
-use t3dd_command::{CallRequest, CallTicket, Envelope, LocalSource, Registry, SubscriptionId};
+use t3dd_command::{
+    CallRequest, CallTicket, Envelope, LocalSource, Registry, SubscriptionId, TopicId,
+};
 use t3dd_platform::WindowId;
 
-/// Fixed (format): the call that asks the window, and its arguments: its header is the editor's.
-const CREATE: (&str, &str) = (
-    "window.create",
-    r#"{"title":"editor","decorations":true,"header":"system"}"#,
-);
+/// Fixed (format): the call that asks the window.
+const CREATE: &str = "window.create";
 
-/// Fixed (structure): the events of the modules started read at once.
+/// Fixed (format): its arguments, the header drawn by the editor and served by `system_ui`; then the
+/// header left to the system, when that module is off.
+const HEADER_OWN: &str = r#"{"title":"editor","decorations":true,"header":"own"}"#;
+const HEADER_OF_THE_SYSTEM: &str = r#"{"title":"editor","decorations":true,"header":"system"}"#;
+
+/// Fixed (format): the event of an exit from the full screen the system did not take, and the word
+/// of its payload that counts how many times it was sent.
+const EXIT_GIVEN_UP: (&str, usize) = ("system_ui.full_screen.exit_given_up", 2);
+
+/// Fixed (structure): the events read at once.
 const EVENTS_AT_ONCE: usize = 16;
 
 /// Where the asking of the window is.
@@ -35,8 +43,14 @@ pub(crate) struct EngineWindow {
     commands: Arc<Registry>,
     /// Taken as this goes, to be closed.
     source: Option<LocalSource>,
-    /// The modules started: the module `window` starts after the editor asked, or again.
-    started: Option<SubscriptionId>,
+    /// The arguments of the asking.
+    spec: &'static str,
+    /// The modules started (the module `window` starts after the editor asked, or again), and the
+    /// exits given up.
+    events: Option<SubscriptionId>,
+    exits: Option<TopicId>,
+    /// How many times the exit just given up was sent, not taken yet.
+    given_up: Option<u64>,
     asking: Asking,
     /// Whether a module started since the window was asked: a refusal read after it is asked again.
     again: bool,
@@ -46,15 +60,26 @@ pub(crate) struct EngineWindow {
 
 impl EngineWindow {
     /// The window to ask on `commands` by `source`, whose answers and events wake the loop of the
-    /// editor.
-    pub(crate) fn new((commands, source): (Arc<Registry>, LocalSource)) -> Self {
-        let started = commands
+    /// editor; its header served by the module `system_ui` (`own_header`), or the system's.
+    pub(crate) fn new((commands, source): (Arc<Registry>, LocalSource), own_header: bool) -> Self {
+        let exits = commands.topic(EXIT_GIVEN_UP.0);
+        let topics: Vec<TopicId> = commands
             .topic(t3dd_module::commands::STARTED.name)
-            .and_then(|topic| commands.subscribe(source.id(), &[topic]));
+            .into_iter()
+            .chain(exits)
+            .collect();
+        let events = commands.subscribe(source.id(), &topics);
         Self {
             commands,
             source: Some(source),
-            started,
+            spec: if own_header {
+                HEADER_OWN
+            } else {
+                HEADER_OF_THE_SYSTEM
+            },
+            events,
+            exits,
+            given_up: None,
             asking: Asking::Due,
             again: false,
             refused: None,
@@ -74,6 +99,11 @@ impl EngineWindow {
         self.asking = Asking::Refused;
     }
 
+    /// How many times the exit from the full screen just given up was sent, told once.
+    pub(crate) fn take_given_up(&mut self) -> Option<u64> {
+        self.given_up.take()
+    }
+
     /// Reads what came and asks the window when it is due; a refusal, the first time it is met.
     /// Never waits.
     pub(crate) fn follow(&mut self) -> Option<String> {
@@ -82,15 +112,22 @@ impl EngineWindow {
         while let Some(envelope) = source.next_answer(&self.commands) {
             (self.asking, told) = answered(&self.commands, &envelope);
         }
-        if let Some(started) = self.started {
+        if let Some(events) = self.events {
             while let Ok(read) =
                 self.commands
-                    .read_subscription(source.id(), started, EVENTS_AT_ONCE)
+                    .read_subscription(source.id(), events, EVENTS_AT_ONCE)
             {
                 if read.events.is_empty() && read.gaps.is_empty() {
                     break;
                 }
-                self.again = true;
+                for record in &read.events {
+                    if self.exits.is_some_and(|exits| exits.0 == record.topic) {
+                        self.given_up = record.payload.get(EXIT_GIVEN_UP.1).copied();
+                    } else {
+                        self.again = true;
+                    }
+                }
+                self.again |= !read.gaps.is_empty();
             }
         }
         if self.asking == Asking::Refused && self.again {
@@ -99,7 +136,7 @@ impl EngineWindow {
         if self.asking == Asking::Due {
             self.again = false;
             (self.asking, told) =
-                match source.call(&self.commands, CallRequest::json(CREATE.0, CREATE.1)) {
+                match source.call(&self.commands, CallRequest::json(CREATE, self.spec)) {
                     CallTicket::Queued(_) => (Asking::Asked, None),
                     CallTicket::Ready(envelope) => answered(&self.commands, &envelope),
                 };

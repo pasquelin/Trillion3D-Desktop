@@ -20,15 +20,16 @@ use t3dd_platform::winit_backend::{key_of, read_displays};
 use t3dd_platform::{
     DisplayKey, DisplayReadOutcome, DisplayReads, DisplaySource, DisplayTable, HeaderWindow,
     LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost,
-    WindowBackend, WindowChange, WindowError, WindowFrame, WindowKeepAlive, WindowModule,
-    WindowSpec,
+    WindowBackend, WindowChange, WindowError, WindowFrame, WindowKeepAlive, WindowMode,
+    WindowModule, WindowSpec,
 };
 use winit::application::ApplicationHandler;
-use winit::event::{StartCause, WindowEvent};
+use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 use super::{App, Wake};
+use crate::own_header::{self, MainWindow};
 
 /// The module `window` of the host of the editor: its realisation is the loop of the editor.
 pub(crate) static WINDOW: WindowModule = WindowModule::new(editor_loop);
@@ -159,19 +160,57 @@ struct Hosted<'a> {
     app: &'a mut App,
     host: &'a mut dyn PumpHost,
     /// The main window of the editor, once the module holds it.
-    lent: Option<Arc<Window>>,
+    lent: Option<Lent>,
     /// Whether the engine was seen stopped.
     engine_gone: bool,
 }
 
 impl Hosted<'_> {
-    /// Tells the module what `event` changes of the window it holds.
-    fn tell(&mut self, id: WindowId, event: &WindowEvent) {
-        if self.lent.as_ref().is_some_and(|window| window.id() == id)
-            && let Some(event) = state_of(native(id), event)
-        {
+    /// Tells the module what `event` changes of the window it holds, and its header the moment, the
+    /// pointer or the press it is; the editor is told whether the header took the press.
+    fn tell(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: &WindowEvent) {
+        if self.lent.as_ref().is_none_or(|lent| lent.0.id() != id) {
+            return;
+        }
+        let window = native(id);
+        if let Some(event) = state_of(window, event) {
             let now = self.host.now();
             self.host.on_event(&event, now);
+        }
+        if !self.app.header_hears(event) {
+            return;
+        }
+        let moment = own_header::moment_of(event);
+        if moment.is_some() {
+            // The row of its new scale first.
+            self.app.ask_header_row();
+        }
+        let natives = &mut Natives {
+            event_loop,
+            app: &mut *self.app,
+            lent: &mut self.lent,
+        };
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.host
+                    .header_pointer(natives, window, Some([position.x, position.y]));
+            }
+            WindowEvent::CursorLeft { .. } => self.host.header_pointer(natives, window, None),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let taken = self.host.header_pressed(natives, window);
+                if let Some(running) = self.app.running.as_mut() {
+                    running.own_header.press(taken);
+                }
+            }
+            _ => {
+                if let Some(moment) = moment {
+                    self.host.header_moment(natives, window, moment);
+                }
+            }
         }
     }
 }
@@ -198,7 +237,7 @@ impl ApplicationHandler<Wake> for Hosted<'_> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        self.tell(id, &event);
+        self.tell(event_loop, id, &event);
         self.app.window_event(event_loop, id, event);
     }
 
@@ -278,11 +317,37 @@ fn state_of(window: NativeWindowId, event: &WindowEvent) -> Option<PlatformEvent
     })
 }
 
+/// The main window of the editor, as the module holds it.
+struct Lent(Arc<Window>);
+
+impl HeaderWindow for Lent {
+    fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
+        use raw_window_handle::HasWindowHandle as _;
+        self.0.window_handle().ok()
+    }
+
+    fn scale(&self) -> f64 {
+        MainWindow(&self.0).scale()
+    }
+
+    fn full_screen(&self) -> bool {
+        MainWindow(&self.0).full_screen()
+    }
+
+    fn maximized(&self) -> bool {
+        MainWindow(&self.0).maximized()
+    }
+
+    fn display(&self) -> Option<DisplayKey> {
+        MainWindow(&self.0).display()
+    }
+}
+
 /// The windows of the editor, lent to the module for the length of a call: its main window alone.
 struct Natives<'a> {
     event_loop: &'a ActiveEventLoop,
     app: &'a mut App,
-    lent: &'a mut Option<Arc<Window>>,
+    lent: &'a mut Option<Lent>,
 }
 
 impl Natives<'_> {
@@ -290,6 +355,7 @@ impl Natives<'_> {
     fn lent(&self, id: NativeWindowId) -> Option<&Arc<Window>> {
         self.lent
             .as_ref()
+            .map(|lent| &lent.0)
             .filter(|window| native(window.id()) == id)
     }
 }
@@ -320,12 +386,24 @@ impl NativeWindows for Natives<'_> {
             scale: window.scale_factor(),
             minimized: window.is_minimized(),
         };
-        *self.lent = Some(window);
+        *self.lent = Some(Lent(window));
         Ok(created)
     }
 
-    fn change(&mut self, _: NativeWindowId, _: &WindowChange) -> Result<(), WindowError> {
-        Err(refused("its own commands change them"))
+    /// What its header asks: the full screen, the size of the screen, the window put away. The rest
+    /// (its title, its size, its place) is the editor's own.
+    fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
+        let window = self.lent(id).ok_or_else(|| refused("this is not one"))?;
+        match change {
+            WindowChange::Mode(WindowMode::Windowed) => window.set_fullscreen(None),
+            WindowChange::Mode(WindowMode::Borderless { display: None }) => {
+                window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
+            WindowChange::Maximized(on) => window.set_maximized(*on),
+            WindowChange::Minimized(on) => window.set_minimized(*on),
+            _ => return Err(refused("its own commands change them")),
+        }
+        Ok(())
     }
 
     /// The module lets go of the window, which stays open: the editor alone closes it.
@@ -355,9 +433,11 @@ impl NativeWindows for Natives<'_> {
             .map(|monitor| key_of(&monitor))
     }
 
-    /// None: the editor serves the header of its window itself ([`crate::own_header`]).
-    fn header_window(&mut self, _: NativeWindowId) -> Option<&dyn HeaderWindow> {
-        None
+    fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow> {
+        self.lent
+            .as_ref()
+            .filter(|lent| native(lent.0.id()) == id)
+            .map(|lent| lent as &dyn HeaderWindow)
     }
 
     fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
@@ -371,8 +451,11 @@ impl NativeWindows for Natives<'_> {
         })
     }
 
-    fn drag(&mut self, _: NativeWindowId) -> Result<(), WindowError> {
-        Err(refused("its header drags them"))
+    fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
+        let window = self.lent(id).ok_or_else(|| refused("this is not one"))?;
+        window
+            .drag_window()
+            .map_err(|why| refused(&format!("the window is not dragged: {why}")))
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {
@@ -395,7 +478,7 @@ impl DisplaySource for Natives<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::EngineWindow;
     use crate::engine_host::{
@@ -427,15 +510,16 @@ mod tests {
         .unwrap_or_else(|absent| panic!("the host starts: {}", absent.why))
     }
 
-    /// The editor and the conductor in one host: the main thread runs the loop the module `window`
-    /// was given, the module holds the main window the editor asks, and the editor holds its own
-    /// track meanwhile; the stop leaves no thread. Faults posed: the window asked once only, before
-    /// the module runs → never held; the track of the editor left the main one → the start refused.
-    #[test]
-    fn the_module_window_holds_the_main_window_beside_the_conductor() {
+    /// What `act` gives on the side of the editor, on a thread of its own, once the module `window`
+    /// holds the main window under a header of the editor's, in a host started with `more`: this
+    /// thread runs the loop meanwhile, as the main one does. The host then stopped, no thread left.
+    pub(crate) fn beside_the_conductor<T: Send + 'static>(
+        more: &[&str],
+        act: impl FnOnce(&mut EngineHostLink, t3dd_platform::WindowId) -> T + Send + 'static,
+    ) -> T {
         let mut turn = host_turn();
         let folder = turn.alone();
-        let (mut link, mut served) = beside(&folder, &[]);
+        let (mut link, mut served) = beside(&folder, more);
         let mut engine = served
             .engine
             .take()
@@ -451,11 +535,15 @@ mod tests {
             let limits = crate::session::track_limits_of_any_rate()?;
             let (registry, held) = opener.open(&limits, link.wake())?;
             let track = registry.program_track();
-            let mut window = EngineWindow::new(link.source_beside()?);
+            let mut window = EngineWindow::new(link.source_beside()?, true);
             let mut refused = Vec::new();
-            let came = until(|| {
+            let _came = until(|| {
                 refused.extend(window.follow());
                 window.id().is_some()
+            });
+            // The loop is asked to leave even when `act` fails: this thread waits for it.
+            let acted = window.id().map(|id| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&mut link, id)))
             });
             drop(window);
             held.close();
@@ -466,7 +554,7 @@ mod tests {
                 t3dd_command::CallRequest::json("engine.stop", "{}"),
             );
             let ended = link.stop_within(TEST_WAIT_LIMIT);
-            Ok::<_, String>((track, came, refused, ended, (commands, stops)))
+            Ok::<_, String>((track, acted, refused, ended, (commands, stops)))
         });
         let ran = engine.run();
         let seen = editor
@@ -475,13 +563,59 @@ mod tests {
         let report = engine.stop();
         drop(served);
         assert!(ran.is_ok(), "the loop ran: {:?}", ran.err());
-        let (track, came, refused, ended, (commands, stops)) =
+        let (track, acted, refused, ended, (commands, stops)) =
             seen.unwrap_or_else(|why| panic!("{why}"));
         let _closed = stops.close(&commands);
         assert!(track.is_some_and(|track| track != t3dd_base::TrackId::MAIN));
-        assert!(came, "the module holds the window: {refused:?}");
         assert!(ended, "the bridge ends");
         assert_eq!(report.stop.map(|stop| stop.threads_left), Some(0));
+        match acted {
+            Some(Ok(given)) => given,
+            Some(Err(failed)) => std::panic::resume_unwind(failed),
+            None => panic!("the module holds the window: {refused:?}"),
+        }
+    }
+
+    /// The editor and the conductor in one host: the main thread runs the loop the module `window`
+    /// was given, the module holds the main window the editor asks, and the editor holds its own
+    /// track meanwhile; the stop leaves no thread. The commands of the header answer for that
+    /// window. Faults posed: the window asked once only, before the module runs → never held; the
+    /// track of the editor left the main one → the start refused; `system_ui` declared alone → its
+    /// commands unknown.
+    #[test]
+    fn the_module_window_holds_the_main_window_beside_the_conductor() {
+        let answers = beside_the_conductor(&[], |link, window| {
+            let of_window = format!(r#"{{"window":"{window}"}}"#);
+            let (commands, mut source) = link.source_beside()?;
+            let answers = [
+                ("system_ui.status", "{}"),
+                ("system_ui.buttons.get", of_window.as_str()),
+                ("system_ui.buttons.set", of_window.as_str()),
+                ("system_ui.header.get", of_window.as_str()),
+            ]
+            .map(|(name, args)| {
+                let ticket = source.call(&commands, t3dd_command::CallRequest::json(name, args));
+                let mut answer = match ticket {
+                    t3dd_command::CallTicket::Ready(envelope) => Some(envelope),
+                    t3dd_command::CallTicket::Queued(_) => None,
+                };
+                let _came = until(|| {
+                    if answer.is_none() {
+                        answer = source.next_answer(&commands);
+                    }
+                    answer.is_some()
+                });
+                (
+                    name,
+                    answer.map(|envelope| envelope.error.map(|why| why.to_string())),
+                )
+            });
+            let _closed = source.close(&commands);
+            Ok::<_, String>(answers)
+        });
+        for (name, answer) in answers.unwrap_or_else(|why| panic!("{why}")) {
+            assert_eq!(answer, Some(None), "{name} answers");
+        }
     }
 
     /// With the module `window` switched off at the start, the editor has a host that serves its

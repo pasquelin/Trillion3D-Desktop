@@ -43,10 +43,9 @@ let buttons = ui.buttons(window);                      // keep buttons.rect_px()
 - **Switched off, then on.** The service and the writer given before serve no more: `set_row` answers
   `system_ui.unavailable`. Ask `system_ui(world)`, then the row and the writer again.
 
-A program that turns the loop of its one window itself, without the module `window`, serves its
-header by `SoleHeader` (macOS): the same service, under the same settings. It says the moments, the
-pointer and the presses of its window to `line()`, and serves that line at each turn. The editor
-does so.
+A program whose interface draws outside of the world, as the editor does, takes the service by the
+module it declares: `SystemUiModule::new(given)` calls `given` with the service at each start of the
+module. `SystemUi::serves` says when the module was switched off since.
 
 ## What the person gets
 

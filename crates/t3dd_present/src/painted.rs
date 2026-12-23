@@ -75,7 +75,7 @@ const REMEMBERED: usize = 2 * MOST_IN_FLIGHT as usize;
 /// nothing, and is then skipped.
 const HELD_STAMP: Stamp = Stamp(0);
 
-/// Fixed (count): the rows whose bytes, less those of one, give the step from a row to the next.
+/// Fixed (math): the rows whose bytes, less those of one, give the step from a row to the next.
 const TWO_ROWS: u32 = 2;
 
 /// Fixed (format): the number of no image: the painted images are numbered from one.
