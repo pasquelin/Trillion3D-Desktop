@@ -1,4 +1,4 @@
-//! The window and its loop of events (`winit`, on the main thread, as macOS asks): it opens the
+//! The window and its loop of events (`t3dd_platform`, on the main thread, as macOS asks): it opens the
 //! window, laid out as the editor (`editor.rs`), turns the mouse, the keys and the rows of the
 //! menus into calls of the engine's registry of commands (`session.rs`), applies them at the
 //! boundary of the next image, composes that image on the processor and gives it to the presenter.
@@ -14,15 +14,11 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
 use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
-use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{
-    ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent,
+use t3dd_platform::{
+    KeyModifiers, KeyPlace, LogicalKey, NativeWindowId, NativeWindows, PlatformEvent, WheelUnit,
+    WindowBackend, WindowHeader, WindowMode, WindowPlacement, WindowSpec,
+    winit_backend::WinitBackend,
 };
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, ModifiersState, PhysicalKey};
-use winit::platform::macos::{EventLoopBuilderExtMacOS, WindowAttributesExtMacOS, WindowExtMacOS};
-use winit::window::{Fullscreen, Window, WindowId};
 
 use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
@@ -34,6 +30,7 @@ use crate::closing::{self, CallAnswer, CloseNext, CloseStep, Leaves, Leaving, Se
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source, control_key, mods_of};
 use crate::config::{Config, ConfigIntent};
 use crate::densities::Densities;
+use crate::desk::{LoopTurn, Pace, PixelPoint, PixelSize, SystemWindow, WakeSender};
 use crate::display::MainPresenter;
 use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
@@ -44,9 +41,9 @@ use crate::kept_files::{KeptEnd, KeptFiles, Locking, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::opening::{self, Opening};
-use crate::own_header::{self, MainWindow, OwnHeader};
+use crate::own_header::{self, OwnHeader};
 use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
-use crate::panes::{Pane, PaneKind, Place};
+use crate::panes::{Pane, PaneKind, Place, newly_stale};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
@@ -178,9 +175,6 @@ pub(crate) enum Wake {
     Presentation,
     /// The host of the engine answered, or a value of a set the editor follows moved.
     EngineHost,
-    /// The module `window` of the host asks something of the loop: served at the end of the turn
-    /// ([`hosted`]).
-    Pump,
     /// The program of a test image of the calibrator ended: its image, or why there is none.
     TestImage,
     /// The thread of the files of the scenes opened or saved a scene.
@@ -416,21 +410,19 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     // A run that closes by itself (the self-test, a snapshot, a run of seconds) never takes the
     // hand from the application the person works in: the application is not made active, and
     // its windows open without the focus.
-    let mut builder = EventLoop::<Wake>::with_user_event();
-    if options.unattended() {
-        builder.with_activate_ignoring_other_apps(false);
-    }
-    let event_loop = match builder.build() {
-        Ok(event_loop) => event_loop,
+    let backend = if options.unattended() {
+        WinitBackend::behind()
+    } else {
+        WinitBackend::new()
+    };
+    let backend = match backend {
+        Ok(backend) => backend,
         Err(error) => {
             t3dd_base::say_error!("t3dd-editor: the loop of events: {error}");
             errors.close(declared_end());
             return ExitCode::FAILURE;
         }
     };
-    // At rest the loop waits for an event; it turns without waiting only while something asks
-    // for images (`about_to_wait`).
-    event_loop.set_control_flow(ControlFlow::Wait);
     let events = match EventsLog::open(options.events_log.as_deref(), Instant::now()) {
         Ok(events) => events,
         Err(message) => {
@@ -439,16 +431,16 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let proxy = event_loop.create_proxy();
+    let (proxy, wakes) = WakeSender::new(backend.waker());
     let host_proxy = proxy.clone();
     wake.aim(Box::new(move || {
-        let _ = host_proxy.send_event(Wake::EngineHost);
+        host_proxy.send(Wake::EngineHost);
     }));
     let menu_proxy = proxy.clone();
     let tap = events.tap();
     muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
         tap.row_given(&event.id.0);
-        let _ = menu_proxy.send_event(Wake::Menu(event));
+        menu_proxy.send(Wake::Menu(event));
     }));
     let mut app = App::new(options, host, proxy, (events, errors));
     #[cfg(feature = "self-test")]
@@ -456,7 +448,7 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         app.person = person;
     }
     let engine = app.open_host();
-    let (app, ran) = hosted::run(app, event_loop, engine);
+    let (app, ran) = hosted::run((backend, wakes), app, engine);
     if let Err(why) = &ran {
         t3dd_base::say_error!("t3dd-editor: {why}");
     }
@@ -1264,7 +1256,7 @@ impl core::fmt::Display for SentAreas {
 struct Running {
     presenter: MainPresenter,
     /// Shared with the module `window` of the host, which lends it to those that present on it.
-    window: std::sync::Arc<Window>,
+    window: SystemWindow,
     /// This window in the module `window`: none without an engine that runs its loop.
     engine_window: Option<EngineWindow>,
     /// The header of the window, the three buttons of the system on its line.
@@ -1420,6 +1412,9 @@ struct Running {
     parts_count: u32,
     /// Whether the window was last asked to fill the screen by the command.
     fullscreen_asked: bool,
+    /// Whether the windows the commands asked are followed at the end of the turn
+    /// ([`Self::follow_own_windows`]).
+    windows_due: bool,
     /// The window of settings, while it is open, and the page it opens on.
     config: Option<Config>,
     /// The window of the system the settings are drawn in, while they are open (DEC-275).
@@ -1451,7 +1446,7 @@ struct Running {
     /// lost the focus: a window not in front plays no pass of the pointer.
     hover_let_go: bool,
     /// The window of the editor that last said it took the focus, while it holds it.
-    focused: Option<WindowId>,
+    focused: Option<NativeWindowId>,
     /// The bars of tools over the view, and the bar the pointer was over, if one.
     tools: ViewTools,
     over_tools: Option<view_tools::Bar>,
@@ -1544,9 +1539,9 @@ struct Running {
     quiet: bool,
     /// The shape of the pointer the window was last given: given again only when it changes.
     pointer_shape: widgets::Cursor,
-    modifiers: ModifiersState,
+    modifiers: KeyModifiers,
     occluded: bool,
-    proxy: EventLoopProxy<Wake>,
+    proxy: WakeSender,
     /// The programs of the test images of the calibrator, made at the first one launched: closed,
     /// the calibrator runs nothing.
     children: Option<crate::child::Children>,
@@ -1586,7 +1581,7 @@ struct Running {
     /// The windows the self-test hid all at once ([`crate::selftest::WindowOrder::ShowAll`]),
     /// shown again together.
     #[cfg(feature = "self-test")]
-    hidden_together: Vec<WindowId>,
+    hidden_together: Vec<NativeWindowId>,
     apart: Option<PanelId>,
     /// The panel whose window of its own had the last press or key, if one did: a list or a
     /// menu its controls open hangs from that window.
@@ -1670,20 +1665,20 @@ impl Running {
     }
 
     /// The rank of the window of its own of a panel that is the window `opener`, if it is one.
-    fn apart_rank(&self, opener: Option<WindowId>) -> Option<usize> {
+    fn apart_rank(&self, opener: Option<NativeWindowId>) -> Option<usize> {
         let opener = opener?;
         self.detached.iter().position(|one| one.pane.id() == opener)
     }
 
     /// The window the event being given came from: a panel's own, or the main one.
-    fn events_window(&self) -> WindowId {
-        window_apart(&self.detached, self.apart).map_or_else(|| self.window.id(), Window::id)
+    fn events_window(&self) -> NativeWindowId {
+        window_apart(&self.detached, self.apart).map_or_else(|| self.window.id(), SystemWindow::id)
     }
 
     /// The keys held for a press of the main button at `point` of the window `window`, the press
     /// told the second of a double click when it follows the last one there within the interval
     /// of the system and the slack of a click; the press after a double click starts again.
-    fn press_mods(&mut self, window: WindowId, point: (f32, f32)) -> widgets::Mods {
+    fn press_mods(&mut self, window: NativeWindowId, point: (f32, f32)) -> widgets::Mods {
         let look = &self.inputs.look;
         let press = Press {
             window,
@@ -1743,7 +1738,7 @@ impl Running {
     }
 
     /// Which window of the editor the window `id` is, if it is one shown.
-    fn route(&self, id: WindowId) -> Route {
+    fn route(&self, id: NativeWindowId) -> Route {
         if let Some(detached) = self.detached.iter().find(|one| one.pane.id() == id) {
             return Route::Panel(detached.panel);
         }
@@ -1763,7 +1758,7 @@ impl Running {
     }
 
     /// The name the journal of the events gives the window `id`.
-    fn window_name(&self, id: WindowId) -> &'static str {
+    fn window_name(&self, id: NativeWindowId) -> &'static str {
         match self.route(id) {
             Route::Main => "main",
             Route::Surface(widgets::Level::List) => "menu",
@@ -1851,10 +1846,7 @@ impl Running {
     /// of size zero.
     fn open(&self) -> bool {
         let size = self.window.inner_size();
-        size.width > 0
-            && size.height > 0
-            && self.window.is_minimized() != Some(true)
-            && self.window.is_visible() != Some(false)
+        size.width > 0 && size.height > 0 && !self.window.is_minimized() && self.window.is_visible()
     }
 
     /// Whether an image is composed now: when the window shows it; and, while the self-test runs
@@ -2227,10 +2219,10 @@ impl Running {
                 .is_some_and(|at| bounds.contains_exact(at))
         {
             let mut frame = self.detach_frame(panel);
-            if let (Some(at), Ok(inner)) = (self.pointer.at(), self.window.inner_position()) {
+            if let (Some(at), Some(inner)) = (self.pointer.at(), self.window.inner_position()) {
                 let scale = self.window.scale_factor();
-                let inner = inner.to_logical::<f64>(scale);
-                (frame.left, frame.top) = (inner.x + at.0 / scale, inner.y + at.1 / scale);
+                let (left, top) = inner.points(scale);
+                (frame.left, frame.top) = (left + at.0 / scale, top + at.1 / scale);
             }
             self.call(Action::PanelDetach(panel, frame), Source::Mouse);
             self.layer_stale = true;
@@ -2461,15 +2453,11 @@ impl Running {
     }
 
     /// Opens the window of the picker of `owner` beside its field. Off the images.
-    fn open_picker(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        owner: PickerOwner,
-    ) -> Result<(), String> {
+    fn open_picker(&mut self, turn: &LoopTurn<'_>, owner: PickerOwner) -> Result<(), String> {
         let look = self.inputs.look;
         let (anchor, opener) = match owner {
             PickerOwner::Properties(place, _) => {
-                (self.ui.rect_of(Hit::Colour(place)), &*self.window)
+                (self.ui.rect_of(Hit::Colour(place)), &self.window)
             }
             PickerOwner::Settings(index) => (
                 self.config
@@ -2477,7 +2465,7 @@ impl Running {
                     .and_then(|config| config.control_of(index)),
                 self.settings_pane
                     .as_ref()
-                    .map_or(&*self.window, |pane| &pane.window),
+                    .map_or(&self.window, |pane| &pane.window),
             ),
         };
         // Its field out of view: beside the pointer.
@@ -2492,7 +2480,7 @@ impl Running {
         )
         .map_or_else(String::new, |(_, title)| title.to_owned());
         let window = PickerWindow::open(
-            (event_loop, &mut self.gpu),
+            (turn, &mut self.gpu),
             (opener, main_marker()?),
             (owner, &title),
             (anchor, &look),
@@ -2507,7 +2495,7 @@ impl Running {
     /// time); it closes with its field (its buttons, Enter, Escape); a click on its field again
     /// brings it to the front. Each turn of the loop, so that a change of a field is followed at
     /// once.
-    fn follow_picker(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+    fn follow_picker(&mut self, turn: &LoopTurn<'_>) -> Result<(), String> {
         if let Some(owner) = self.picker.as_ref().map(|window| window.owner)
             && !self.picker_holds(owner)
         {
@@ -2515,7 +2503,7 @@ impl Running {
         }
         if let Some(owner) = self.picker_asked() {
             self.close_picker();
-            self.open_picker(event_loop, owner)?;
+            self.open_picker(turn, owner)?;
         }
         let closed = self
             .picker
@@ -2537,12 +2525,10 @@ impl Running {
             .as_mut()
             .is_some_and(Config::take_colour_clicked);
         let front = std::mem::take(&mut self.picker_front) || clicked;
-        let active = self.focused.is_some();
         if let Some(window) = self.picker.as_mut() {
             if front {
                 bring_front(&window.pane.window, self.quiet);
             }
-            window.lie_over(active);
             if window.pane.wants_drawing(&self.gpu) {
                 window.pane.window.request_redraw();
             }
@@ -2637,7 +2623,7 @@ impl Running {
     /// The boundary of the image: the calls waiting are applied on the session; their answers
     /// are written in the log; what the commands asked of the window is done, but a close, settled
     /// next by its caller ([`closing::settle`]). How many calls were applied or answered.
-    fn boundary(&mut self, event_loop: &ActiveEventLoop) -> u32 {
+    fn boundary(&mut self, turn: &LoopTurn<'_>) -> u32 {
         // An end that moved since (a content shrunk or grown): the places follow it.
         let ends_moved = self.session.editor.scroll_ends != self.inputs.scroll_ends;
         self.session.editor.scroll_ends = self.inputs.scroll_ends;
@@ -2742,18 +2728,15 @@ impl Running {
             self.fullscreen_asked = editor.kept().fullscreen;
             if editor.kept().fullscreen {
                 if !self.own_header.full_screen(true, &mut self.events) {
-                    self.window
-                        .set_fullscreen(Some(Fullscreen::Borderless(None)));
+                    self.window.set_full_screen(true);
                 }
             } else if !self.own_header.full_screen(false, &mut self.events)
-                && self.window.fullscreen().is_some()
+                && self.window.fills_screen()
             {
-                self.window.set_fullscreen(None);
+                self.window.set_full_screen(false);
             }
         }
-        self.follow_settings(event_loop);
-        self.follow_windows(event_loop);
-        self.follow_detached(event_loop);
+        self.follow_own_windows(turn);
         self.system_menu.follow(
             (&self.session.editor, &self.session.shortcuts),
             (
@@ -2904,8 +2887,8 @@ impl Running {
                 "full screen exit: given up after {sends} sends"
             ));
         }
-        let window = MainWindow(&*self.window);
-        if self.own_header.serve(given, &window, &mut self.events) || given_up.is_some() {
+        let window = &self.window;
+        if self.own_header.serve(given, window, &mut self.events) || given_up.is_some() {
             self.fullscreen_from_window();
             self.layer_stale = true;
             self.woken = true;
@@ -2915,7 +2898,7 @@ impl Running {
     /// The editor's flag of the full screen, and the one last asked, as the window says it: the
     /// window may fill the screen by its own button, or keep it when an exit fails.
     fn fullscreen_from_window(&mut self) {
-        let filled = self.window.fullscreen().is_some();
+        let filled = self.window.fills_screen();
         // What the window did by its own button is the person's choice: kept by its command,
         // applied at the next boundary, where the flag asked already says it (nothing asked again).
         if self.session.editor.kept().fullscreen != filled {
@@ -2924,15 +2907,68 @@ impl Running {
         self.fullscreen_asked = filled;
     }
 
+    /// Opens, closes and follows the windows of the system the commands asked: the settings, the
+    /// windows of the editor, the panels detached. At an event the system lends no window to make
+    /// one: done at the end of the same turn.
+    fn follow_own_windows(&mut self, turn: &LoopTurn<'_>) {
+        self.windows_due = !turn.makes_windows();
+        if !self.windows_due {
+            self.follow_settings(turn);
+            self.follow_windows(turn);
+            self.follow_detached(turn);
+        }
+    }
+
+    /// Hides the palettes (the picker of a colour, the panels detached) with the window they open
+    /// from while it is put away, and shows them again with it.
+    fn follow_put_away(&mut self) {
+        let settings = self.settings_pane.as_ref().map(|pane| &pane.window);
+        let away = [Some(&self.window), settings].map(|window| {
+            window
+                .filter(|window| window.is_minimized())
+                .map(SystemWindow::id)
+        });
+        let picker = self.picker.iter_mut().map(|picker| &mut picker.pane);
+        let mut back = None;
+        for pane in picker.chain(self.detached.iter_mut().map(|one| &mut one.pane)) {
+            let hidden = away.iter().flatten().any(|id| pane.hangs_from(*id));
+            back = pane.follow_parent(hidden).or(back);
+        }
+        if let Some(window) = back.and_then(|id| self.window_of(id)) {
+            bring_front(window, self.quiet);
+        }
+    }
+
+    /// Closes what is open over the window `opener` before it closes: the lists, the bubble, the
+    /// picker of a colour.
+    fn close_over(&mut self, opener: NativeWindowId) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.pane.hangs_from(opener))
+        {
+            self.close_picker();
+        }
+        for surface in [
+            &mut self.sub_surface,
+            &mut self.surface,
+            &mut self.tip_surface,
+        ] {
+            if let Err(message) = surface.close_before(opener, &mut self.gpu) {
+                t3dd_base::say_error!("t3dd-editor: {message}");
+            }
+        }
+    }
+
     /// Opens the window of settings when a command asked it, closes it when one asked that, and
     /// shows in it the values the commands just wrote.
-    fn follow_settings(&mut self, event_loop: &ActiveEventLoop) {
+    fn follow_settings(&mut self, turn: &LoopTurn<'_>) {
         let open = self.session.editor.kept().settings_open;
         // What the window asks of the host as it reads the values again (the provenance of a
         // bubble open whose value moved): played once the window is followed.
         let mut followed = None;
         match (&mut self.config, open) {
-            (None, true) => match self.open_settings_pane(event_loop) {
+            (None, true) => match self.open_settings_pane(turn) {
                 Ok(pane) => {
                     let bounds = pane.bounds();
                     self.settings_pane = Some(pane);
@@ -2976,10 +3012,11 @@ impl Running {
                 self.config_goto = None;
                 self.asked = None;
                 self.question = None;
-                if let Some(pane) = self.settings_pane.take()
-                    && let Err(message) = pane.close(&mut self.gpu)
-                {
-                    t3dd_base::say_error!("t3dd-editor: {message}");
+                if let Some(pane) = self.settings_pane.take() {
+                    self.close_over(pane.id());
+                    if let Err(message) = pane.close(&mut self.gpu) {
+                        t3dd_base::say_error!("t3dd-editor: {message}");
+                    }
                 }
             }
             // Read again and drawn only when a value was written: other commands (a camera
@@ -3174,8 +3211,7 @@ impl Running {
         let least = theme::chart().window_least;
         if self.least_size.is_some_and(|held| held != least) {
             self.least_size = Some(least);
-            self.window
-                .set_min_inner_size(Some(LogicalSize::new(least.0, least.1)));
+            self.window.set_least_size(least);
         }
         // What was kept of the look before: the image of the view, the places of its bars, their
         // lists (the chart's), the window of the picker of a colour.
@@ -3264,17 +3300,18 @@ impl Running {
 
     /// The window of the system of the settings: its frame and its title the system's, its
     /// content the size of the style's window, centred over the editor.
-    fn open_settings_pane(&mut self, event_loop: &ActiveEventLoop) -> Result<Pane, String> {
+    fn open_settings_pane(&mut self, turn: &LoopTurn<'_>) -> Result<Pane, String> {
         let chart = crate::theme::chart();
         let kind = PaneKind::Window {
             title: Label::SetTitle.text(self.language),
             least: Some(chart.settings_window_least),
             under: self.system.buttons,
+            over: false,
         };
         let size = chart.settings_window;
         let zoom = self.zoom;
         Pane::open(
-            (event_loop, &mut self.gpu),
+            (turn, &mut self.gpu),
             kind,
             Place::Centred(&self.window),
             (size.0 * zoom, size.1 * zoom),
@@ -3380,11 +3417,7 @@ impl Running {
     /// lent for a size asked before is made at once at the newest, never at one already passed (an
     /// output image made for nothing at each step of a window resized by hand). Never waits; off
     /// the image when the size changed.
-    fn follow_main(
-        &mut self,
-        size: PhysicalSize<u32>,
-        main: MainThreadMarker,
-    ) -> Result<(), String> {
+    fn follow_main(&mut self, size: PixelSize, main: MainThreadMarker) -> Result<(), String> {
         if let Some(extent) = extent_of(size)
             && extent != self.presenter.extent()
         {
@@ -3392,7 +3425,7 @@ impl Running {
             self.presenter.resize(&mut self.gpu, (extent, screen))?;
             self.layer_stale = true;
         }
-        self.presenter.follow(&mut self.gpu, main)
+        self.presenter.follow(&mut self.gpu, &self.window, main)
     }
 
     /// Runs `act` on every window but the main one, with the device: on each, even past one that
@@ -3770,7 +3803,7 @@ impl Running {
         let proxy = self.proxy.clone();
         let walk = scene_walk(&self.session);
         let wake = move || {
-            let _ = proxy.send_event(Wake::ProjectRead);
+            proxy.send(Wake::ProjectRead);
         };
         let read = crate::answering::start(PROJECT_READER, wake, move || {
             let path = std::path::Path::new(&folder);
@@ -4501,7 +4534,7 @@ impl Running {
         self.scenes.give(job, || {
             let proxy = proxy.clone();
             crate::scene_file::SceneFiles::start(move || {
-                let _ = proxy.send_event(Wake::SceneFile);
+                proxy.send(Wake::SceneFile);
             })
         })
     }
@@ -4861,7 +4894,7 @@ impl Running {
                 crate::child::Children::new(
                     crate::child::ChildSetup::beside_the_editor(),
                     std::sync::Arc::new(move || {
-                        let _ = proxy.send_event(Wake::TestImage);
+                        proxy.send(Wake::TestImage);
                     }),
                 )
             });
@@ -5174,7 +5207,7 @@ impl Running {
 
     /// Opens, moves or hides the surface as the controls ask now. Each turn of the loop, so that
     /// a change of a control is followed at once.
-    fn follow_surfaces(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+    fn follow_surfaces(&mut self, turn: &LoopTurn<'_>) -> Result<(), String> {
         let main = main_marker()?;
         // A control of a panel in a window of its own opens its list from that window, where it
         // lies, at its density: its places and its density stand in the main window's while the
@@ -5195,11 +5228,8 @@ impl Running {
         let opener = apart
             .map(|index| &self.detached[index].pane.window)
             .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), from_settings));
-        self.surface.follow(
-            (event_loop, &mut self.gpu, main),
-            (opener, &floating),
-            asked,
-        )?;
+        self.surface
+            .follow((turn, &mut self.gpu, main), (opener, &floating), asked)?;
         self.surface.request(&self.gpu);
         // The submenu open from a line of the list, from the same window, at its density, at the
         // right of the list where it was placed.
@@ -5215,7 +5245,7 @@ impl Running {
             .map(|index| &self.detached[index].pane.window)
             .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), from_settings));
         self.sub_surface
-            .follow((event_loop, &mut self.gpu, main), (opener, &floating), sub)?;
+            .follow((turn, &mut self.gpu, main), (opener, &floating), sub)?;
         self.sub_surface.request(&self.gpu);
         // The bubble of help of the control under the pointer, once it has rested there; while a
         // list or a menu is open over the content, only that of the line of a menu under the
@@ -5250,7 +5280,7 @@ impl Running {
             let opener = &self.windows[index].pane.window;
             let floating = self.inputs.look.floating;
             self.tip_surface.follow(
-                (event_loop, &mut self.gpu, main),
+                (turn, &mut self.gpu, main),
                 (opener, &floating),
                 shown.map(|surface| (Owner::Tip, surface)),
             )?;
@@ -5295,7 +5325,7 @@ impl Running {
             .map(|index| &self.detached[index].pane.window)
             .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), in_settings));
         self.tip_surface.follow(
-            (event_loop, &mut self.gpu, main),
+            (turn, &mut self.gpu, main),
             (opener, &floating),
             shown.map(|(asked, _)| asked),
         )?;
@@ -5379,9 +5409,9 @@ impl Running {
 
     /// The window of the editor `id` that may open a surface: the main one, the window of
     /// settings, the picker of a colour, another window of the editor.
-    fn window_of(&self, id: WindowId) -> Option<&Window> {
+    fn window_of(&self, id: NativeWindowId) -> Option<&SystemWindow> {
         match self.route(id) {
-            Route::Main => Some(&*self.window),
+            Route::Main => Some(&self.window),
             Route::Settings => self.settings_pane.as_ref().map(|pane| &pane.window),
             Route::Picker => self.picker.as_ref().map(|picker| &picker.pane.window),
             Route::Window(index) => self.windows.get(index).map(|window| &window.pane.window),
@@ -6537,7 +6567,7 @@ impl Running {
 
     /// Opens the windows of the editor the commands asked, closes those they closed, brings to
     /// the front those asked again, and shows in them what the commands changed.
-    fn follow_windows(&mut self, event_loop: &ActiveEventLoop) {
+    fn follow_windows(&mut self, turn: &LoopTurn<'_>) {
         for kind in WindowKind::ALL {
             let place = kind.rank();
             let asked = self.session.editor.kept().windows[place];
@@ -6546,8 +6576,8 @@ impl Running {
                 (None, true) => {
                     let opened = main_marker().and_then(|main| {
                         EditorWindow::open(
-                            (event_loop, &mut self.gpu),
-                            (&*self.window, main),
+                            (turn, &mut self.gpu),
+                            (&self.window, main),
                             (kind, self.language, self.zoom),
                             (
                                 &self.project,
@@ -6568,6 +6598,7 @@ impl Running {
                 }
                 (Some(index), false) => {
                     let window = self.windows.swap_remove(index);
+                    self.close_over(window.pane.id());
                     if let Err(message) = window.pane.close(&mut self.gpu) {
                         t3dd_base::say_error!("t3dd-editor: {message}");
                     }
@@ -6590,10 +6621,10 @@ impl Running {
     /// of such a window. Never smaller than the least it may be.
     fn detach_frame(&self, panel: PanelId) -> t3dd_math::Rect {
         let scale = self.window.scale_factor();
-        let origin = self.window.inner_position().map_or((0.0, 0.0), |at| {
-            let at = at.to_logical::<f64>(scale);
-            (at.x, at.y)
-        });
+        let origin = self
+            .window
+            .inner_position()
+            .map_or((0.0, 0.0), |at| at.points(scale));
         let points = |pixels: i64| pixels as f64 / scale;
         let chart = theme::chart();
         let (least, offset, size) = (
@@ -6617,17 +6648,16 @@ impl Running {
     /// Opens a window of the system of its own for each panel the layout detached, at its frame
     /// brought onto a screen plugged in; closes those attached since; moves and sizes one whose
     /// frame a command changed. Each is drawn again with the layer.
-    fn follow_detached(&mut self, event_loop: &ActiveEventLoop) {
+    fn follow_detached(&mut self, turn: &LoopTurn<'_>) {
         for panel in PanelId::ALL {
             let asked = self.session.editor.kept().layout.window(panel);
             let shown = self.detached.iter().position(|one| one.panel == panel);
             match (shown, asked) {
                 (None, Some(frame)) => {
-                    let screens: Vec<t3dd_math::Rect> = event_loop
-                        .available_monitors()
-                        .map(|screen| {
-                            points_of(screen.position(), screen.size(), screen.scale_factor())
-                        })
+                    let screens: Vec<t3dd_math::Rect> = turn
+                        .screens()
+                        .iter()
+                        .map(|screen| points_of(screen.position, screen.size, screen.scale))
                         .collect();
                     let frame = crate::layout::on_screens(
                         frame,
@@ -6638,16 +6668,17 @@ impl Running {
                         title: crate::command::panel_title(panel).text(self.language),
                         least: Some(theme::chart().panel_window_least),
                         under: self.system.buttons,
+                        over: true,
                     };
                     let place = Place::Screen(&self.window, (frame.left, frame.top));
                     let size = (frame.width, frame.height);
                     let opened = main_marker().and_then(|main| {
-                        Pane::open((event_loop, &mut self.gpu), kind, place, size, main)
+                        Pane::open((turn, &mut self.gpu), kind, place, size, main)
                     });
                     match opened {
                         Ok(pane) => {
-                            // Opened by its outer corner: its content brought to the place kept.
-                            place_content(&pane.window, frame);
+                            // Opened by its outer corner, at the density of the main window.
+                            lay_content(turn, &pane.window, frame);
                             // At the main window's density until it is first drawn at its own.
                             self.detached.push(Detached {
                                 panel,
@@ -6668,6 +6699,7 @@ impl Running {
                 }
                 (Some(index), None) => {
                     let detached = self.detached.swap_remove(index);
+                    self.close_over(detached.pane.id());
                     if let Err(message) = detached.pane.close(&mut self.gpu) {
                         t3dd_base::say_error!("t3dd-editor: {message}");
                     }
@@ -6678,11 +6710,7 @@ impl Running {
                     if frame != detached.frame {
                         detached.frame = frame;
                         let window = &detached.pane.window;
-                        place_content(window, frame);
-                        let _ = window.request_inner_size(winit::dpi::LogicalSize::new(
-                            frame.width,
-                            frame.height,
-                        ));
+                        lay_content(turn, window, frame);
                     }
                     detached.pane.stale = true;
                 }
@@ -7334,9 +7362,9 @@ impl Running {
 
     /// Shows the main window, then the panels the layout kept in windows of their own, on a screen:
     /// never before it, which would cover them.
-    fn show(&mut self, event_loop: &ActiveEventLoop) {
+    fn show(&mut self, turn: &LoopTurn<'_>) {
         self.window.set_visible(true);
-        self.follow_detached(event_loop);
+        self.follow_detached(turn);
     }
 
     /// After the requests of the module `window` were served, `lent` saying whether it has the main
@@ -7352,23 +7380,14 @@ impl Running {
         }
     }
 
-    /// The main button went down over the main window: without the service of the header, the
-    /// window is dragged by it all the same. A system that refuses leaves it where it is.
-    fn drag_by_header(&mut self) {
-        let drags = self.window.fullscreen().is_none()
+    /// Whether a press on the main window drags it by its header all the same, without the service
+    /// of the header.
+    fn drags_by_header(&self) -> bool {
+        !self.window.fills_screen()
             && self
                 .pointer
                 .at()
-                .is_some_and(|at| self.own_header.drags_alone(at));
-        if !drags {
-            return;
-        }
-        match self.window.drag_window() {
-            Ok(()) => self.own_header.press(true),
-            Err(refused) => self
-                .events
-                .fact(format_args!("header: the window not dragged: {refused}")),
-        }
+                .is_some_and(|at| self.own_header.drags_alone(at))
     }
 
     /// Follows the main window in the module `window` of the host: asked once the module runs, said
@@ -7511,7 +7530,7 @@ impl Running {
         let rate_hz = Some(self.host.rate_hz());
         let proxy = self.proxy.clone();
         let wake = move || {
-            let _ = proxy.send_event(Wake::WorldMade);
+            proxy.send(Wake::WorldMade);
         };
         let started = crate::answering::start(WORLD_MAKER, wake, move || {
             let values = taken.recv().map_err(|gone| gone.to_string())?;
@@ -8932,7 +8951,7 @@ impl Running {
     /// On the main thread. Cost: the screen of the window asked of the system; a walk of the
     /// windows; on another screen only, its period read and one message to its link if the rate
     /// changed: nothing more at each step of a drag.
-    fn follow_screen_of(&mut self, id: WindowId) -> Result<(), String> {
+    fn follow_screen_of(&mut self, id: NativeWindowId) -> Result<(), String> {
         let main = main_marker()?;
         if id == self.window.id() {
             let Some(period_ms) = self.screen.changed(&self.window) else {
@@ -9099,8 +9118,8 @@ impl Running {
             self.stale_parts.mark(Part::Zone(zone));
             self.woken = true;
         } else if let Some(detached) = self.detached.iter_mut().find(|one| one.panel == panel) {
-            detached.pane.stale = true;
-            self.woken = true;
+            // One that waits already (put away, minimised) is drawn at its return: no image till then.
+            self.woken |= newly_stale(&mut detached.pane.stale);
         }
         // Open but shown nowhere (its zone without room): nothing of it is seen, nothing painted.
     }
@@ -9524,23 +9543,22 @@ struct Detached {
 
 /// The frame of a window of the system, in points of the screens: the left and the top of its
 /// content, its width and its height.
-fn frame_of(window: &Window) -> Option<t3dd_math::Rect> {
+fn frame_of(window: &SystemWindow) -> Option<t3dd_math::Rect> {
     Some(points_of(
-        window.inner_position().ok()?,
+        window.inner_position()?,
         window.inner_size(),
         window.scale_factor(),
     ))
 }
 
 /// The rectangle at `at` of size `size`, in pixels of a screen of scale `scale`, in points.
-fn points_of(at: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) -> t3dd_math::Rect {
-    let at = at.to_logical::<f64>(scale);
-    let size = size.to_logical::<f64>(scale);
+fn points_of(at: PixelPoint, size: PixelSize, scale: f64) -> t3dd_math::Rect {
+    let ((left, top), (width, height)) = (at.points(scale), size.points(scale));
     t3dd_math::Rect {
-        left: at.x,
-        top: at.y,
-        width: size.width,
-        height: size.height,
+        left,
+        top,
+        width,
+        height,
     }
 }
 
@@ -9565,7 +9583,7 @@ struct App {
     /// The folders of the person the self-test gives its host, removed with it.
     #[cfg(feature = "self-test")]
     person: Option<self_test_loop::SelfTestFolders>,
-    proxy: EventLoopProxy<Wake>,
+    proxy: WakeSender,
     running: Option<Running>,
     stats: Stats,
     /// What the self-test and `--spin` check at their end of the images they asked.
@@ -9590,7 +9608,7 @@ impl App {
     fn new(
         options: Options,
         host: crate::engine_host::HostStart,
-        proxy: EventLoopProxy<Wake>,
+        proxy: WakeSender,
         (events, errors): (EventsLog, crate::errors_out::ErrorsOut),
     ) -> Self {
         Self {
@@ -9628,10 +9646,10 @@ impl App {
         }
     }
 
-    fn fail(&mut self, event_loop: &ActiveEventLoop, message: String) {
+    fn fail(&mut self, turn: &LoopTurn<'_>, message: String) {
         t3dd_base::say_error!("t3dd-editor: {message}");
         self.failure.get_or_insert(message);
-        event_loop.exit();
+        turn.exit();
     }
 
     /// The engine that runs the loop stopped: the editor goes on without it
@@ -9699,7 +9717,7 @@ impl App {
             let wake = crate::engine_host::HostWake::new();
             let proxy = self.proxy.clone();
             wake.aim(Box::new(move || {
-                let _ = proxy.send_event(Wake::EngineHost);
+                proxy.send(Wake::EngineHost);
             }));
             #[cfg(feature = "self-test")]
             let more = self
@@ -9734,7 +9752,7 @@ impl App {
     }
 
     /// Opens the window, the device, the surface, the registry and the session.
-    fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
+    fn start(&mut self, turn: &LoopTurn<'_>) -> Result<Running, String> {
         let main = main_marker()?;
         // What the first image needs (the text ready for the density of the window, its two
         // images at its size), made on a thread of its own since before the host of the engine was
@@ -9745,7 +9763,7 @@ impl App {
             .take()
             .ok_or("the first image is prepared once")?;
         // What the system is, read once and kept for the look of the controls.
-        let system = crate::panes::system_look(event_loop);
+        let system = crate::panes::system_look(turn);
         // Every field of text copies to and pastes from the clipboard of the system.
         let given = crate::clipboard::give();
         debug_assert!(
@@ -9753,8 +9771,7 @@ impl App {
             "the clipboard of the system given once, at the opening"
         );
         // Where the system puts the buttons of a window in its head (macOS: at its start), the
-        // header is the bar of the title of the window: its title hidden, the content under it
-        // (winit says so without `unsafe`).
+        // header is the bar of the title of the window: its title hidden, the content under it.
         let title_bar = system.buttons;
         // The self-test shows every size, down to a pixel.
         let least = if self.options.self_testing() {
@@ -9765,18 +9782,11 @@ impl App {
         // The window of the system and the device, opened hidden, at the size the command line
         // gives (else the declared one); its size, its state and its title as the host gives them
         // are put before it shows: nothing moves on the screen (`009-editeur`).
-        let attributes = opening_size(Window::default_attributes(), &self.options)
-            .with_title(TITLE.text(self.options.language.unwrap_or_else(Language::of_system)))
-            .with_resizable(true)
-            .with_min_inner_size(LogicalSize::new(least.0, least.1))
-            .with_titlebar_transparent(title_bar)
-            .with_title_hidden(title_bar)
-            .with_fullsize_content_view(title_bar)
-            .with_active(!self.options.unattended());
-        let window = event_loop
-            .create_window(hidden_until_ready(attributes))
-            .map(std::sync::Arc::new)
-            .map_err(|error| format!("the window: {error}"))?;
+        let title = TITLE.text(self.options.language.unwrap_or_else(Language::of_system));
+        // Its scale is that of the first screen until it is made.
+        let scale = turn.screens().first().map_or(1.0, |screen| screen.scale);
+        let spec = main_spec((title, title_bar), &self.options, (least, scale));
+        let window = turn.create(&spec, None)?;
         let adapter = presenter::choose_adapter()?;
         let JoinedHost {
             settings,
@@ -9790,15 +9800,18 @@ impl App {
             .ok_or("the host of the engine is joined once")?;
         let language = self.options.language.unwrap_or_else(Language::of_system);
         window.set_title(TITLE.text(language));
+        // In the pixels of the screen it opened on.
+        window.set_least_size(least);
         // The size first, then the state: the size set stays the standard frame the window takes
         // back once it leaves the state it filled the screen in (a size asked after would undo
-        // that state: winit 0.30 sets the size of the content under macOS, and clears the state
+        // that state: the system sets the size of the content under macOS, and clears the state
         // under Windows).
-        let _requested = window.request_inner_size(LogicalSize::new(
-            self.options.width_points,
-            self.options.height_points,
+        window.resize(PixelSize::of_points(
+            (self.options.width_points, self.options.height_points),
+            window.scale_factor(),
         ));
-        window.set_maximized(!self.options.size_given && !self.options.self_testing());
+        window.set_maximized(fills_the_screen(&self.options));
+        turn.settle(&window);
         let fonts = opening::Fonts {
             font: self.options.font.clone(),
             values: settings.text().clone(),
@@ -9822,12 +9835,10 @@ impl App {
         );
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
-        let largest_pixels = event_loop
-            .available_monitors()
-            .map(|monitor| {
-                let size = monitor.size();
-                pixel_count(size.width, size.height)
-            })
+        let largest_pixels = turn
+            .screens()
+            .iter()
+            .map(|screen| pixel_count(screen.size.width, screen.size.height))
             .max()
             .unwrap_or_default()
             .max(pixel_count(extent.width, extent.height));
@@ -9861,18 +9872,13 @@ impl App {
             main,
         )?;
         // Its own until the engine shows the window.
-        let presenter = MainPresenter::new(
-            presenter,
-            std::sync::Arc::clone(&window),
-            largest_pixels,
-            &gpu,
-        );
+        let presenter = MainPresenter::new(presenter, largest_pixels, &gpu);
         let period_ms = screen_period_ms(&window, gpu.assumed_period_ms);
         let screen = ScreenOf::of(&window, gpu.assumed_period_ms);
         let rate_hz = window
-            .current_monitor()
-            .and_then(|monitor| monitor.refresh_rate_millihertz())
-            .map(|millihertz| (f64::from(millihertz) / crate::readout::MILLI).round() as u32);
+            .screen()
+            .and_then(|screen| screen.rate_hz)
+            .map(|hz| hz.round() as u32);
         // The screen gives none: the steps follow `editor.present.assumed_rate_hz`.
         let rate = rate_hz.filter(|hz| *hz > 0).map_or(
             crate::session::StepRate {
@@ -10168,7 +10174,8 @@ impl App {
             view_failed: None,
             pointer: crate::pointer::Pointer::default(),
             pointer_shape: widgets::Cursor::Default,
-            modifiers: ModifiersState::empty(),
+            modifiers: KeyModifiers::NONE,
+            windows_due: false,
             occluded: false,
             host_link,
             host_end,
@@ -10214,7 +10221,7 @@ impl App {
     /// its copy into the image, whole only then (else under the readout alone); the view, drawn
     /// on several cores, and its bars drawn over it; the presentation. Nothing at rest: this runs
     /// only when an image is asked.
-    fn draw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+    fn draw(&mut self, turn: &LoopTurn<'_>) -> Result<(), String> {
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
@@ -10239,7 +10246,7 @@ impl App {
         let began = Instant::now();
         // The moves of a gesture since the last image, played as one call (§6).
         running.play_gesture_moves();
-        closing::boundary(&mut running.closing_turn(event_loop));
+        closing::boundary(&mut running.closing_turn(turn));
         let on_screen = running.showing();
         // While the self-test runs, an image is composed even while the window is covered: the
         // test checks the image composed, not what the screen shows.
@@ -10452,7 +10459,7 @@ impl App {
         let header = running.zones.header;
         running
             .own_header
-            .ask_row(&MainWindow(&*running.window), &mut running.events);
+            .ask_row(&running.window, &mut running.events);
         running
             .own_header
             .lay(header, running.ui.pieces_in(header), &mut running.events);
@@ -10575,20 +10582,26 @@ impl App {
         Ok(())
     }
 
-    /// The key of `event` pressed, given to `to` ([`Self::key`]).
-    fn key_event(&mut self, event: &KeyEvent, to: KeysTo) {
-        self.key(
-            &event.logical_key,
-            event.physical_key,
-            event.text.as_deref(),
-            to,
-        );
+    /// The key `logical` pressed, of the place `code` on the keyboard, given to `to`
+    /// ([`Self::key`]) with the text it types.
+    fn key_event(&mut self, logical: &LogicalKey<'_>, code: Option<u16>, to: KeysTo) {
+        let Some(running) = self.running.as_ref() else {
+            return;
+        };
+        let typed = input::typed_by(logical, running.modifiers);
+        self.key(logical, code.and_then(KeyPlace::of_usage), typed, to);
     }
 
     /// A key pressed (`logical`, at `physical` on the keyboard): the command that has it plays
     /// (see the keys of `command.rs`); a way of the flight is read by its place; Escape closes an
     /// open menu first.
-    fn key(&mut self, logical: &Key, physical: PhysicalKey, typed: Option<&str>, to: KeysTo) {
+    fn key(
+        &mut self,
+        logical: &LogicalKey<'_>,
+        physical: Option<KeyPlace>,
+        typed: Option<&str>,
+        to: KeysTo,
+    ) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -10596,7 +10609,7 @@ impl App {
             running.surface_from = running.apart;
             // While a button holds the flight, the keys of its shortcuts are the camera's: S flies
             // back, it does not scale (`navigation.rs`); with Command or Control, a shortcut.
-            if let PhysicalKey::Code(code) = physical
+            if let Some(code) = physical
                 && running.flight.held()
                 && let Some(way) = running.session.shortcuts.way_of(
                     (physical, logical),
@@ -10656,7 +10669,7 @@ impl App {
             return;
         }
         // Escape lets an icon of a rail carried go back where it was.
-        if matches!(logical, Key::Named(winit::keyboard::NamedKey::Escape))
+        if matches!(logical, LogicalKey::Named(t3dd_platform::NamedKey::Escape))
             && let Some(Drag::Rail(_, held)) = running.drag
             && held.escape() == crate::carry::Step::Back
         {
@@ -10714,8 +10727,8 @@ impl App {
     }
 
     /// A key let go in the main window: a flight of the camera stops going its way.
-    fn key_up(&mut self, physical: PhysicalKey) {
-        if let (Some(running), PhysicalKey::Code(code)) = (self.running.as_mut(), physical) {
+    fn key_up(&mut self, physical: Option<KeyPlace>) {
+        if let (Some(running), Some(code)) = (self.running.as_mut(), physical) {
             running.flight.key_up(code, Instant::now());
         }
     }
@@ -10879,7 +10892,7 @@ impl App {
 
     /// The wheel of the mouse, or two fingers on a trackpad: over the tree, it scrolls; over the
     /// view, the camera comes closer (or goes farther).
-    fn wheel(&mut self, delta: MouseScrollDelta) {
+    fn wheel(&mut self, delta: (f64, WheelUnit)) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -10974,7 +10987,7 @@ impl App {
     /// on the view, a drag starts (the camera turns, or with the tool that moves an axis of the
     /// entity chosen drags it); on an edge, the edge follows. Up, the piece held plays if the
     /// mouse is still over it, a click in the view chooses, a drag of an axis is one move.
-    fn left_button(&mut self, state: ElementState) {
+    fn left_button(&mut self, down: bool) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -10984,8 +10997,8 @@ impl App {
         // swallowed, it acts on what lies under it.
         let anchor = running.surface.anchor_in(running.events_window());
         let away = |at: (f64, f64)| anchor.is_some_and(|anchor| !anchor.contains_exact(at));
-        match state {
-            ElementState::Pressed => {
+        match down {
+            true => {
                 let Some(at) = running.pointer.pressed() else {
                     return;
                 };
@@ -11083,7 +11096,7 @@ impl App {
                     None => running.start_camera(ViewButton::Left, at),
                 }
             }
-            ElementState::Released => {
+            false => {
                 running.button_down = false;
                 // Let go over the window, or out of it ([`crate::pointer::Pointer::released`]): a
                 // drag keeps what it gave, a click is given up. Read once, for every control that
@@ -11206,12 +11219,12 @@ impl App {
     }
 
     /// `button` of the mouse went down or up, as its event plays it.
-    fn view_button(&mut self, button: ViewButton, state: ElementState) {
-        match (button, state) {
-            (ViewButton::Left, _) => self.left_button(state),
-            (ViewButton::Middle, _) => self.middle_button(state),
-            (ViewButton::Right, ElementState::Pressed) => self.right_button(),
-            (ViewButton::Right, ElementState::Released) => self.right_released(),
+    fn view_button(&mut self, button: ViewButton, down: bool) {
+        match (button, down) {
+            (ViewButton::Left, _) => self.left_button(down),
+            (ViewButton::Middle, _) => self.middle_button(down),
+            (ViewButton::Right, true) => self.right_button(),
+            (ViewButton::Right, false) => self.right_released(),
         }
     }
 
@@ -11226,13 +11239,13 @@ impl App {
     /// slides the view while no other gesture of the camera goes on; it gives the hand as any
     /// press does, and ends the edit of the control that had the focus elsewhere (it keeps what
     /// was typed).
-    fn middle_button(&mut self, state: ElementState) {
+    fn middle_button(&mut self, down: bool) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
         running.woken = true;
-        match state {
-            ElementState::Pressed => {
+        match down {
+            true => {
                 let Some(at) = running.pointer.at() else {
                     return;
                 };
@@ -11243,7 +11256,7 @@ impl App {
                     running.start_camera(ViewButton::Middle, at);
                 }
             }
-            ElementState::Released => running.end_camera(ViewButton::Middle),
+            false => running.end_camera(ViewButton::Middle),
         }
     }
 
@@ -11251,47 +11264,53 @@ impl App {
     /// and the keys play on the panel as in the main window, the view out of their reach; its
     /// button that closes puts the panel back at its place on its rail, closed; moved or
     /// resized, its frame is kept; it draws when it changed.
-    fn panel_window_event(&mut self, panel: PanelId, event: WindowEvent) {
+    fn panel_window_event(&mut self, panel: PanelId, event: &PlatformEvent<'_>) {
         #[cfg(feature = "self-test")]
-        if self.ignores_a_person(&event) {
+        if self.ignores_a_person(event) {
             return;
         }
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if !matches!(event, WindowEvent::RedrawRequested) {
+        if !matches!(event, PlatformEvent::RedrawRequested { .. }) {
             running.woken = true;
         }
         match event {
-            WindowEvent::CloseRequested => {
+            PlatformEvent::CloseRequested { .. } => {
                 running.call(Action::Panel(panel, false), Source::Button)
             }
-            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
-            // Moved onto a screen of another density: drawn again at it, alone.
-            WindowEvent::Moved(_)
-            | WindowEvent::Resized(_)
-            | WindowEvent::ScaleFactorChanged { .. } => running.detached_moved(panel),
-            WindowEvent::RedrawRequested => {
+            PlatformEvent::Modifiers { held, .. } => running.modifiers = *held,
+            PlatformEvent::RedrawRequested { .. } => {
                 window_drawn(running.draw_detached(panel));
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                let at = Some(input::cursor_in_image(position));
+            PlatformEvent::PointerMoved { position_px, .. } => {
+                let at = Some(input::cursor_in_image(*position_px));
                 self.through(panel, |app| app.cursor_moved(at));
             }
-            WindowEvent::CursorLeft { .. } => self.through(panel, |app| app.cursor_moved(None)),
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
+            PlatformEvent::PointerLeft { .. } => self.through(panel, |app| app.cursor_moved(None)),
+            PlatformEvent::MouseButton {
+                button: input::LEFT_BUTTON,
+                down,
                 ..
-            } => self.through(panel, |app| app.left_button(state)),
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
+            } => self.through(panel, |app| app.left_button(*down)),
+            PlatformEvent::MouseButton {
+                button: input::RIGHT_BUTTON,
+                down: true,
                 ..
             } => self.through(panel, App::right_button),
-            WindowEvent::MouseWheel { delta, .. } => self.through(panel, |app| app.wheel(delta)),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.through(panel, |app| app.key_event(&event, KeysTo::Main));
+            PlatformEvent::Wheel {
+                delta: [_, down],
+                unit,
+                ..
+            } => self.through(panel, |app| app.wheel((*down, *unit))),
+            PlatformEvent::Key {
+                logical,
+                code,
+                down: true,
+                synthetic: false,
+                ..
+            } => {
+                self.through(panel, |app| app.key_event(logical, *code, KeysTo::Main));
             }
             _ => {}
         }
@@ -11320,15 +11339,15 @@ impl App {
     /// An event of the window of settings, a window of the system of its own: the pointer, the
     /// buttons, the wheel and the keys go to its content; its button that closes is Cancel; it
     /// draws when it changed.
-    fn settings_event(&mut self, event: WindowEvent) {
+    fn settings_event(&mut self, event: &PlatformEvent<'_>) {
         #[cfg(feature = "self-test")]
-        if self.ignores_a_person(&event) {
+        if self.ignores_a_person(event) {
             return;
         }
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if !matches!(event, WindowEvent::RedrawRequested) {
+        if !matches!(event, PlatformEvent::RedrawRequested { .. }) {
             running.woken = true;
         }
         let mods = mods_of(running.modifiers);
@@ -11339,13 +11358,19 @@ impl App {
             .map(point_of);
         match event {
             // Closed by the system's button: as by Escape, a question first when a value waits.
-            WindowEvent::CloseRequested => running.close_settings_by_system(),
-            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.key_event(&event, KeysTo::Settings);
+            PlatformEvent::CloseRequested { .. } => running.close_settings_by_system(),
+            PlatformEvent::Modifiers { held, .. } => running.modifiers = *held,
+            PlatformEvent::Key {
+                logical,
+                code,
+                down: true,
+                synthetic: false,
+                ..
+            } => {
+                self.key_event(logical, *code, KeysTo::Settings);
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                let point = input::cursor_in_image(position);
+            PlatformEvent::PointerMoved { position_px, .. } => {
+                let point = input::cursor_in_image(*position_px);
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.pointer_moved(point);
                 }
@@ -11353,7 +11378,7 @@ impl App {
             }
             // Nothing stays lit under a pointer gone (a page of the list, a control); a drag held
             // goes on out of the window, its last point kept for the release.
-            WindowEvent::CursorLeft { .. } => {
+            PlatformEvent::PointerLeft { .. } => {
                 let gone = running
                     .settings_pane
                     .as_mut()
@@ -11362,12 +11387,12 @@ impl App {
                     running.settings_gone(mods);
                 }
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
+            PlatformEvent::MouseButton {
+                button: input::LEFT_BUTTON,
+                down,
                 ..
             } => {
-                let down = state == ElementState::Pressed;
+                let down = *down;
                 let gone = running
                     .settings_pane
                     .as_mut()
@@ -11391,23 +11416,27 @@ impl App {
             }
             // The second button: what its control does with it (a list open closes, a context
             // menu is asked).
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
+            PlatformEvent::MouseButton {
+                button: input::RIGHT_BUTTON,
+                down: true,
                 ..
             } => {
                 if let Some(point) = at {
                     running.give_settings(widgets::Event::Secondary(point, mods));
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            PlatformEvent::Wheel {
+                delta: [_, down],
+                unit,
+                ..
+            } => {
                 if let Some(point) = at {
                     let scale = running
                         .settings_pane
                         .as_ref()
                         .map_or(1.0, |pane| pane.window.scale_factor());
                     let down = wheel_down(
-                        delta,
+                        (*down, *unit),
                         (scale, running.wheel_points()),
                         running.inputs.look.control,
                     );
@@ -11417,18 +11446,18 @@ impl App {
                     running.scrolled();
                 }
             }
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            PlatformEvent::Resized { .. } | PlatformEvent::ScaleChanged { .. } => {
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.stale = true;
                 }
                 self.draw_settings_window();
             }
-            WindowEvent::RedrawRequested => self.draw_settings_window(),
+            PlatformEvent::RedrawRequested { .. } => self.draw_settings_window(),
             // No longer the active window: a press whose release was lost holds no drag, and a
             // pointer that left the window during it is said gone; a capture that waits ends,
             // not while the self-test plays, as the other windows, which another application in
             // front must not disturb.
-            WindowEvent::Focused(false) => {
+            PlatformEvent::Focus { focused: false, .. } => {
                 let gone = running
                     .settings_pane
                     .as_mut()
@@ -11445,7 +11474,7 @@ impl App {
             }
             // The focus back to the window (an alert over it closed, the application came back
             // in front): its field that held the keys keeps them, all its text selected (18.15).
-            WindowEvent::Focused(true) => {
+            PlatformEvent::Focus { focused: true, .. } => {
                 if let Some(config) = running.config.as_mut() {
                     config.focus_back();
                 }
@@ -11459,15 +11488,15 @@ impl App {
 
     /// An event of the window of the surface of `level` open: the pointer, the wheel and the keys
     /// go to the control that opened it, in its pixels.
-    fn surface_event(&mut self, level: widgets::Level, event: WindowEvent) {
+    fn surface_event(&mut self, level: widgets::Level, event: &PlatformEvent<'_>) {
         #[cfg(feature = "self-test")]
-        if self.ignores_a_person(&event) {
+        if self.ignores_a_person(event) {
             return;
         }
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if matches!(event, WindowEvent::RedrawRequested) {
+        if matches!(event, PlatformEvent::RedrawRequested { .. }) {
             window_drawn(running.draw_surface(level));
         }
         let mods = mods_of(running.modifiers);
@@ -11477,15 +11506,15 @@ impl App {
             .and_then(|pane| pane.cursor)
             .map(point_of);
         match event {
-            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
-            WindowEvent::CursorMoved { position, .. } => {
-                let at = Some(input::cursor_in_image(position));
+            PlatformEvent::Modifiers { held, .. } => running.modifiers = *held,
+            PlatformEvent::PointerMoved { position_px, .. } => {
+                let at = Some(input::cursor_in_image(*position_px));
                 if let Some(point) = running.host(level).pointer_at(at) {
                     let point = point_of(point);
                     running.give_surface(level, widgets::Event::Move(point, mods));
                 }
             }
-            WindowEvent::CursorLeft { .. } => {
+            PlatformEvent::PointerLeft { .. } => {
                 running.host(level).pointer_at(None);
                 // A menu of a button hears the pointer gone from its window: it closes unless the
                 // pointer is on its button or its submenu.
@@ -11494,14 +11523,14 @@ impl App {
                 }
             }
             // The system gave the window another size: its content is drawn again at it.
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            PlatformEvent::Resized { .. } | PlatformEvent::ScaleChanged { .. } => {
                 running.host(level).touch();
                 host_of(level, &mut running.surface, &mut running.sub_surface)
                     .request(&running.gpu);
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
+            PlatformEvent::MouseButton {
+                button: input::LEFT_BUTTON,
+                down,
                 ..
             } => {
                 if let Some(point) = at {
@@ -11510,7 +11539,7 @@ impl App {
                     if barred {
                         running.give_surface(level, running.tick());
                     }
-                    let down = state == ElementState::Pressed;
+                    let down = *down;
                     running.give_surface(
                         level,
                         if down {
@@ -11525,16 +11554,20 @@ impl App {
                     }
                 }
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
+            PlatformEvent::MouseButton {
+                button: input::RIGHT_BUTTON,
+                down: true,
                 ..
             } => {
                 if let Some(point) = at {
                     running.give_surface(level, widgets::Event::Secondary(point, mods));
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            PlatformEvent::Wheel {
+                delta: [_, down],
+                unit,
+                ..
+            } => {
                 if let Some(point) = at {
                     // A line is a control of the window it opened from, at its density.
                     let opener = running.host(level).opener();
@@ -11543,9 +11576,9 @@ impl App {
                         .map_or(running.inputs.look.control, |index| {
                             running.detached[index].look.control
                         });
-                    let down = match delta {
-                        MouseScrollDelta::LineDelta(_, lines) => -lines * control as f32,
-                        MouseScrollDelta::PixelDelta(position) => -position.y as f32,
+                    let down = match *unit {
+                        WheelUnit::Lines => -*down as f32 * control as f32,
+                        WheelUnit::Pixels => -*down as f32,
                     };
                     // The clock first, to a list with a bar: it shows from now, and hides a
                     // moment after.
@@ -11560,19 +11593,15 @@ impl App {
                 }
             }
             // A surface that takes the keys (a picker whose values are typed) hears them.
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
-                        text,
-                        ..
-                    },
+            PlatformEvent::Key {
+                logical,
+                down: true,
+                synthetic: false,
                 ..
-            } => match control_key(&logical_key, mods) {
+            } => match control_key(logical, mods) {
                 Some(key) => running.give_surface(level, widgets::Event::Key(key, mods)),
                 None => {
-                    if let Some(text) = text.as_deref().filter(|_| !mods.command) {
+                    if let Some(text) = input::typed_by(logical, running.modifiers) {
                         running.give_surface(level, widgets::Event::Text(text));
                     }
                 }
@@ -11580,15 +11609,15 @@ impl App {
             // A surface never stays the active window: a click on it makes it so, and the focus
             // goes back at once to the window that opened it, which keeps the look of the active
             // window and the keys.
-            WindowEvent::Focused(true) => running.give_focus_back(level),
+            PlatformEvent::Focus { focused: true, .. } => running.give_focus_back(level),
             _ => {}
         }
     }
 
     /// An event of the window of the editor at `index`.
-    fn editor_window_event(&mut self, index: usize, event: WindowEvent) {
+    fn editor_window_event(&mut self, index: usize, event: &PlatformEvent<'_>) {
         #[cfg(feature = "self-test")]
-        if self.ignores_a_person(&event) {
+        if self.ignores_a_person(event) {
             return;
         }
         let Some(running) = self.running.as_mut() else {
@@ -11602,38 +11631,34 @@ impl App {
             .map(point_of);
         match event {
             // Its button of the system closes it.
-            WindowEvent::CloseRequested => running.close_window_by_system(index),
-            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
-                        text,
-                        ..
-                    },
+            PlatformEvent::CloseRequested { .. } => running.close_window_by_system(index),
+            PlatformEvent::Modifiers { held, .. } => running.modifiers = *held,
+            PlatformEvent::Key {
+                logical,
+                down: true,
+                synthetic: false,
                 ..
-            } => match control_key(&logical_key, mods) {
+            } => match control_key(logical, mods) {
                 Some(key) => running.give_window(index, widgets::Event::Key(key, mods)),
                 None => {
-                    if let Some(text) = text.as_deref().filter(|_| !mods.command) {
+                    if let Some(text) = input::typed_by(logical, running.modifiers) {
                         running.give_window(index, widgets::Event::Text(text));
                     }
                 }
             },
-            WindowEvent::CursorMoved { position, .. } => {
-                let point = input::cursor_in_image(position);
+            PlatformEvent::PointerMoved { position_px, .. } => {
+                let point = input::cursor_in_image(*position_px);
                 if let Some(window) = running.windows.get_mut(index) {
                     window.pane.pointer_moved(point);
                 }
                 running.give_window(index, widgets::Event::Move(point_of(point), mods));
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
+            PlatformEvent::MouseButton {
+                button: input::LEFT_BUTTON,
+                down,
                 ..
             } => {
-                let down = state == ElementState::Pressed;
+                let down = *down;
                 let gone = running
                     .windows
                     .get_mut(index)
@@ -11669,7 +11694,7 @@ impl App {
             }
             // As the main window: nothing stays lit under a pointer gone, a menu a click opened
             // kept open; a drag held goes on out of the window, its last point kept.
-            WindowEvent::CursorLeft { .. } => {
+            PlatformEvent::PointerLeft { .. } => {
                 let gone = running
                     .windows
                     .get_mut(index)
@@ -11680,7 +11705,7 @@ impl App {
             }
             // No longer the active window: nothing stays pressed nor lit; not while the self-test
             // plays, as the main window, which another application in front must not disturb.
-            WindowEvent::Focused(false) => {
+            PlatformEvent::Focus { focused: false, .. } => {
                 let gone = running
                     .windows
                     .get_mut(index)
@@ -11695,23 +11720,27 @@ impl App {
                 #[cfg(not(feature = "self-test"))]
                 running.give_window(index, widgets::Event::FocusLost);
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
+            PlatformEvent::MouseButton {
+                button: input::RIGHT_BUTTON,
+                down: true,
                 ..
             } => {
                 if let Some(point) = at {
                     running.give_window(index, widgets::Event::Secondary(point, mods));
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            PlatformEvent::Wheel {
+                delta: [_, down],
+                unit,
+                ..
+            } => {
                 if let Some(point) = at {
                     let scale = running
                         .windows
                         .get(index)
                         .map_or(1.0, |window| window.pane.window.scale_factor());
                     let down = wheel_down(
-                        delta,
+                        (*down, *unit),
                         (scale, running.wheel_points()),
                         running.inputs.look.control,
                     );
@@ -11721,15 +11750,15 @@ impl App {
                     running.scrolled();
                 }
             }
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            PlatformEvent::Resized { .. } | PlatformEvent::ScaleChanged { .. } => {
                 if let Some(window) = running.windows.get_mut(index) {
                     window.pane.stale = true;
                 }
                 self.draw_editor_window(index);
             }
-            WindowEvent::RedrawRequested => self.draw_editor_window(index),
+            PlatformEvent::RedrawRequested { .. } => self.draw_editor_window(index),
             // The focus back to the window: as the window of settings (18.15).
-            WindowEvent::Focused(true) => {
+            PlatformEvent::Focus { focused: true, .. } => {
                 if let Some(window) = running.windows.get_mut(index) {
                     window.focus_back();
                 }
@@ -11741,9 +11770,9 @@ impl App {
     /// An event of the window of the picker of a colour: the pointer and the keys go to its
     /// field; its button of the system closes it keeping the colour; it lets a drag go when it
     /// loses the focus, and stays open.
-    fn picker_event(&mut self, event: WindowEvent) {
+    fn picker_event(&mut self, event: &PlatformEvent<'_>) {
         #[cfg(feature = "self-test")]
-        if self.ignores_a_person(&event) {
+        if self.ignores_a_person(event) {
             return;
         }
         let Some(running) = self.running.as_mut() else {
@@ -11756,27 +11785,23 @@ impl App {
             .and_then(|picker| picker.pane.cursor)
             .map(point_of);
         match event {
-            WindowEvent::CloseRequested => running.close_picker(),
-            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
-                        text,
-                        ..
-                    },
+            PlatformEvent::CloseRequested { .. } => running.close_picker(),
+            PlatformEvent::Modifiers { held, .. } => running.modifiers = *held,
+            PlatformEvent::Key {
+                logical,
+                down: true,
+                synthetic: false,
                 ..
-            } => match control_key(&logical_key, mods) {
+            } => match control_key(logical, mods) {
                 Some(key) => running.give_picker(widgets::Event::Key(key, mods)),
                 None => {
-                    if let Some(text) = text.as_deref().filter(|_| !mods.command) {
+                    if let Some(text) = input::typed_by(logical, running.modifiers) {
                         running.give_picker(widgets::Event::Text(text));
                     }
                 }
             },
-            WindowEvent::CursorMoved { position, .. } => {
-                let point = input::cursor_in_image(position);
+            PlatformEvent::PointerMoved { position_px, .. } => {
+                let point = input::cursor_in_image(*position_px);
                 if let Some(picker) = running.picker.as_mut() {
                     picker.pane.pointer_moved(point);
                 }
@@ -11784,7 +11809,7 @@ impl App {
             }
             // As the other windows: a drag held goes on out of the window, its last point kept
             // for the release; the button up, the pointer is gone.
-            WindowEvent::CursorLeft { .. } => {
+            PlatformEvent::PointerLeft { .. } => {
                 let gone = running
                     .picker
                     .as_mut()
@@ -11793,12 +11818,12 @@ impl App {
                     running.picker_gone(mods);
                 }
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
+            PlatformEvent::MouseButton {
+                button: input::LEFT_BUTTON,
+                down,
                 ..
             } => {
-                let down = state == ElementState::Pressed;
+                let down = *down;
                 let gone = running
                     .picker
                     .as_mut()
@@ -11814,16 +11839,16 @@ impl App {
                     running.picker_gone(mods);
                 }
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
+            PlatformEvent::MouseButton {
+                button: input::RIGHT_BUTTON,
+                down: true,
                 ..
             } => {
                 if let Some(point) = at {
                     running.give_picker(widgets::Event::Secondary(point, mods));
                 }
             }
-            WindowEvent::Focused(false) => {
+            PlatformEvent::Focus { focused: false, .. } => {
                 let gone = running
                     .picker
                     .as_mut()
@@ -11834,14 +11859,14 @@ impl App {
                 running.give_picker(widgets::Event::FocusLost);
             }
             // The focus back: the field of a channel typed in takes the keys again (18.15).
-            WindowEvent::Focused(true) => running.picker_focus_back(),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            PlatformEvent::Focus { focused: true, .. } => running.picker_focus_back(),
+            PlatformEvent::Resized { .. } | PlatformEvent::ScaleChanged { .. } => {
                 if let Some(picker) = running.picker.as_mut() {
                     picker.pane.stale = true;
                 }
                 self.draw_picker_window();
             }
-            WindowEvent::RedrawRequested => self.draw_picker_window(),
+            PlatformEvent::RedrawRequested { .. } => self.draw_picker_window(),
             _ => {}
         }
     }
@@ -11875,15 +11900,39 @@ impl App {
         window_drawn(self.running.as_mut().map_or(Ok(()), Running::draw_settings));
     }
 
-    /// Whether the header of the main window is told `event`: not the mouse while a box of the
-    /// system is open, nor what a person does while the self-test runs.
-    fn header_hears(&self, event: &WindowEvent) -> bool {
+    /// Whether the header of the main window is told where the pointer of the person is: not while
+    /// the self-test plays its own.
+    fn header_hears_pointer(&self) -> bool {
         #[cfg(feature = "self-test")]
-        if self.ignores_a_person(event) {
+        let heard = self.self_test.is_none();
+        #[cfg(not(feature = "self-test"))]
+        let heard = true;
+        heard
+    }
+
+    /// Whether the header of the main window is told a press of the person: as the pointer, but not
+    /// while a box of the system is open.
+    fn header_hears_press(&self) -> bool {
+        self.header_hears_pointer() && !self.running.as_ref().is_some_and(Running::system_box_open)
+    }
+
+    /// Drags the main window by its header without the service of the header, for a press on
+    /// `window`: whether it did. A system that refuses leaves it where it is.
+    fn drag_by_header(&mut self, natives: &mut dyn NativeWindows, window: NativeWindowId) -> bool {
+        let Some(running) = self
+            .running
+            .as_mut()
+            .filter(|running| running.window.id() == window && running.drags_by_header())
+        else {
             return false;
+        };
+        let dragged = natives.drag(window);
+        if let Err(refused) = &dragged {
+            running
+                .events
+                .fact(format_args!("header: the window not dragged: {refused}"));
         }
-        !(matches!(event, WindowEvent::MouseInput { .. })
-            && self.running.as_ref().is_some_and(Running::system_box_open))
+        dragged.is_ok()
     }
 
     /// Asks the row of the buttons in the main window as it is now.
@@ -11891,13 +11940,13 @@ impl App {
         if let Some(running) = self.running.as_mut() {
             running
                 .own_header
-                .ask_row(&MainWindow(&*running.window), &mut running.events);
+                .ask_row(&running.window, &mut running.events);
         }
     }
 
     /// Draws at once, and ends the editor on a failure; nothing while the main window waits to be
     /// shown.
-    fn draw_or_fail(&mut self, event_loop: &ActiveEventLoop) {
+    fn draw_or_fail(&mut self, turn: &LoopTurn<'_>) {
         if self
             .running
             .as_ref()
@@ -11905,8 +11954,8 @@ impl App {
         {
             return;
         }
-        if let Err(message) = self.draw(event_loop) {
-            self.fail(event_loop, message);
+        if let Err(message) = self.draw(turn) {
+            self.fail(turn, message);
         }
     }
 
@@ -12046,8 +12095,8 @@ impl App {
                     .ok_or_else(|| format!("no tile of the recent document {document}"))?;
                 self.cursor_moved(Some(tile));
                 for _ in 0..DOUBLE_CLICK {
-                    self.left_button(ElementState::Pressed);
-                    self.left_button(ElementState::Released);
+                    self.left_button(true);
+                    self.left_button(false);
                 }
                 Ok(())
             }
@@ -12090,8 +12139,8 @@ impl App {
     /// Moves the mouse to `point`, presses and releases there, as the mouse would.
     fn click_at(&mut self, point: (f64, f64)) {
         self.cursor_moved(Some(point));
-        self.left_button(ElementState::Pressed);
-        self.left_button(ElementState::Released);
+        self.left_button(true);
+        self.left_button(false);
     }
 
     /// Clicks the family of the recent documents, first in the column of the library of the
@@ -12187,7 +12236,7 @@ impl App {
         let start = move || {
             let proxy = proxy.clone();
             crate::scene_file::SceneFiles::start(move || {
-                let _ = proxy.send_event(Wake::SceneFile);
+                proxy.send(Wake::SceneFile);
             })
         };
         let files = std::mem::take(&mut running.scenes);
@@ -12418,17 +12467,7 @@ impl App {
         // Every window closed by its own end: its thread ends, its surface with it, and what it
         // holds on the device is let go, before the device ends.
         running.gpu.closes_by(limits.graphics);
-        let panes = running
-            .settings_pane
-            .take()
-            .into_iter()
-            .chain(running.windows.drain(..).map(|window| window.pane))
-            .chain(running.detached.drain(..).map(|one| one.pane));
-        for pane in panes {
-            if let Err(message) = pane.close(&mut running.gpu) {
-                tell_end(&message, &mut running.events);
-            }
-        }
+        // What is open over a window goes before it.
         if let Err(message) = running.tip_surface.close(&mut running.gpu) {
             tell_end(&message, &mut running.events);
         }
@@ -12438,10 +12477,18 @@ impl App {
         if let Err(message) = running.surface.close(&mut running.gpu) {
             tell_end(&message, &mut running.events);
         }
-        if let Some(picker) = running.picker.take()
-            && let Err(message) = picker.pane.close(&mut running.gpu)
-        {
-            tell_end(&message, &mut running.events);
+        let panes = running
+            .picker
+            .take()
+            .map(|picker| picker.pane)
+            .into_iter()
+            .chain(running.settings_pane.take())
+            .chain(running.windows.drain(..).map(|window| window.pane))
+            .chain(running.detached.drain(..).map(|one| one.pane));
+        for pane in panes {
+            if let Err(message) = pane.close(&mut running.gpu) {
+                tell_end(&message, &mut running.events);
+            }
         }
         // The main window's last, then the device; the window itself after its surface.
         let Running {
@@ -13058,29 +13105,43 @@ fn play(running: &mut Running, hit: Hit) {
     }
 }
 
-impl ApplicationHandler<Wake> for App {
+/// What woke a turn of the loop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Woke {
+    /// Nothing yet: the first turn.
+    Opening,
+    /// Images asked one after another.
+    Again,
+    /// The time the turn before said.
+    Time,
+    /// An event, or a wake from another thread.
+    Event,
+}
+
+impl App {
     /// A turn of the loop begins. One that an event from outside woke (the mouse or the keys of a
     /// person at the machine, the system, a menu) is not a spin: the self-test does not count it.
-    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+    fn turn_begins(&mut self, woke: Woke) {
         if let Some(running) = self.running.as_mut() {
-            let woke = match cause {
-                StartCause::Poll => "images asked one after another",
-                StartCause::WaitCancelled { .. } => "an event",
-                StartCause::ResumeTimeReached { .. } => "its time",
-                StartCause::Init => "the opening",
+            let by = match woke {
+                Woke::Again => "images asked one after another",
+                Woke::Event => "an event",
+                Woke::Time => "its time",
+                Woke::Opening => "the opening",
             };
-            running.events.fact(format_args!("loop woken by {woke}"));
+            running.events.fact(format_args!("loop woken by {by}"));
         }
-        if let StartCause::ResumeTimeReached { .. } = cause {
+        if woke == Woke::Time {
             self.cadence.woken_by_time();
         }
         #[cfg(feature = "self-test")]
-        if let (StartCause::WaitCancelled { .. }, Some(test)) = (cause, self.self_test.as_mut()) {
+        if let (Woke::Event, Some(test)) = (woke, self.self_test.as_mut()) {
             test.woken_by_the_machine();
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) {
+    /// Takes what another thread woke the loop for.
+    fn take_wake(&mut self, wake: Wake) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -13104,9 +13165,8 @@ impl ApplicationHandler<Wake> for App {
                     window.take_read();
                 }
             }
-            // The turn of the loop that follows reads what the thread of presentation did, or
-            // serves what the module `window` asked.
-            Wake::Presentation | Wake::Pump => running.woken |= crate::display::view_came(),
+            // The turn of the loop that follows reads what the thread of presentation did.
+            Wake::Presentation => running.woken |= crate::display::view_came(),
             Wake::TestImage => running.take_test_images(),
             // Read at the next image, after its boundary, as a world made is.
             Wake::SceneFile => running.woken = true,
@@ -13116,11 +13176,11 @@ impl ApplicationHandler<Wake> for App {
         }
     }
 
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+    fn resumed(&mut self, turn: &LoopTurn<'_>) {
         if self.running.is_some() || self.finished {
             return;
         }
-        match self.start(event_loop) {
+        match self.start(turn) {
             Ok(mut running) => {
                 let now = Instant::now();
                 self.deadline = self
@@ -13141,7 +13201,7 @@ impl ApplicationHandler<Wake> for App {
                 if running.engine_window.is_some() && running.session.settings.system_ui_on {
                     running.shown_by = Some(self.host_due);
                 } else {
-                    running.show(event_loop);
+                    running.show(turn);
                 }
                 self.running = Some(running);
                 // `--settings`: the window of settings open at the opening, on its page, by its
@@ -13177,21 +13237,41 @@ impl ApplicationHandler<Wake> for App {
                     running.call(Action::FullScreen(true), Source::Menu);
                 }
             }
-            Err(message) => self.fail(event_loop, message),
+            Err(message) => self.fail(turn, message),
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    /// The window `id` moved, was resized, or its density changed: its link follows the screen it is
+    /// on now, and the frame of a panel detached is kept, drawn again at its density.
+    fn window_moved(&mut self, turn: &LoopTurn<'_>, id: NativeWindowId) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        if let Err(message) = running.follow_screen_of(id) {
+            self.fail(turn, message);
+            return;
+        }
+        if let Route::Panel(panel) = running.route(id) {
+            running.woken = true;
+            running.detached_moved(panel);
+        }
+    }
+
+    /// An event of the window `id` of the system. The text a key types is read with the key
+    /// ([`input::typed_by`]), never by the event of a text.
+    fn window_event(&mut self, turn: &LoopTurn<'_>, id: NativeWindowId, event: &PlatformEvent<'_>) {
         if let Some(running) = self.running.as_mut()
             && running.events.on()
         {
             let window = running.window_name(id);
-            tell_event(&mut running.events, window, &event, running.modifiers);
+            tell_event(&mut running.events, window, event, running.modifiers);
         }
         // The window of the editor that had the focus let it go: to another of its windows, or
         // to another application; read once the events of this turn are given. An application
         // never active (opened behind another) has nothing to leave.
-        if let (WindowEvent::Focused(focused), Some(running)) = (&event, self.running.as_mut()) {
+        if let (PlatformEvent::Focus { focused, .. }, Some(running)) =
+            (event, self.running.as_mut())
+        {
             if *focused {
                 running.focused = Some(id);
             } else if running.focused == Some(id) {
@@ -13201,44 +13281,19 @@ impl ApplicationHandler<Wake> for App {
         }
         // The appearance of the system changed, as the main window hears it: the theme « System »
         // follows it, the look and the charts made again.
-        if let (WindowEvent::ThemeChanged(theme), Some(running)) = (&event, self.running.as_mut())
+        if let (PlatformEvent::AppearanceChanged { dark, .. }, Some(running)) =
+            (event, self.running.as_mut())
             && id == running.window.id()
         {
-            running.system_dark.0 = *theme == winit::window::Theme::Dark;
+            running.system_dark.0 = *dark;
             running.woken = true;
-        }
-        // A window moved, or its density changed: its link follows the screen it is on now.
-        if matches!(
-            event,
-            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
-        ) && let Some(running) = self.running.as_mut()
-            && let Err(message) = running.follow_screen_of(id)
-        {
-            self.fail(event_loop, message);
-            return;
-        }
-        let pressed_left = matches!(
-            event,
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            }
-        );
-        if pressed_left
-            && self.header_hears(&event)
-            && let Some(running) = self.running.as_mut()
-            && id == running.window.id()
-        {
-            running.drag_by_header();
         }
         // A press, the wheel or a key, in any window: the bubble of help goes until the pointer
         // leaves its control. Its own window takes no input: it is only drawn.
         if let Some(running) = self.running.as_mut() {
-            let pressed = match &event {
-                WindowEvent::MouseInput { state, .. } => state.is_pressed(),
-                WindowEvent::KeyboardInput { event, .. } => event.state.is_pressed(),
-                WindowEvent::MouseWheel { .. } => true,
+            let pressed = match event {
+                PlatformEvent::MouseButton { down, .. } | PlatformEvent::Key { down, .. } => *down,
+                PlatformEvent::Wheel { .. } => true,
                 _ => false,
             };
             if pressed {
@@ -13253,7 +13308,7 @@ impl ApplicationHandler<Wake> for App {
         match route {
             Route::Bubble => {
                 if let Some(running) = self.running.as_mut()
-                    && matches!(event, WindowEvent::RedrawRequested)
+                    && matches!(event, PlatformEvent::RedrawRequested { .. })
                 {
                     window_drawn(running.draw_tip());
                 }
@@ -13282,9 +13337,9 @@ impl ApplicationHandler<Wake> for App {
         if modal
             && matches!(
                 event,
-                WindowEvent::KeyboardInput { .. }
-                    | WindowEvent::MouseInput { .. }
-                    | WindowEvent::MouseWheel { .. }
+                PlatformEvent::Key { .. }
+                    | PlatformEvent::MouseButton { .. }
+                    | PlatformEvent::Wheel { .. }
             )
         {
             return;
@@ -13311,47 +13366,47 @@ impl ApplicationHandler<Wake> for App {
         // The self-test plays the mouse and the keys itself: those of a person at the machine
         // meanwhile would change what it checks.
         #[cfg(feature = "self-test")]
-        if self.ignores_a_person(&event) {
+        if self.ignores_a_person(event) {
             return;
         }
         if let Some(running) = self.running.as_mut()
             && !matches!(
                 event,
-                WindowEvent::RedrawRequested | WindowEvent::CursorMoved { .. }
+                PlatformEvent::RedrawRequested { .. } | PlatformEvent::PointerMoved { .. }
             )
         {
             running.woken = true;
         }
         match event {
-            WindowEvent::CloseRequested => match self.running.as_mut() {
+            PlatformEvent::CloseRequested { .. } => match self.running.as_mut() {
                 Some(running)
                     if running.session.editor.history.unsaved()
                         || running.session.editor.scene.writing() =>
                 {
                     running.call(Action::Quit, Source::Window);
                 }
-                _ => event_loop.exit(),
+                _ => turn.exit(),
             },
-            WindowEvent::ModifiersChanged(modifiers) => {
+            PlatformEvent::Modifiers { held, .. } => {
                 if let Some(running) = self.running.as_mut() {
-                    running.modifiers = modifiers.state();
+                    running.modifiers = *held;
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.key_event(&event, KeysTo::Main);
+            PlatformEvent::Key {
+                logical,
+                code,
+                down: true,
+                synthetic: false,
+                ..
+            } => {
+                self.key_event(logical, *code, KeysTo::Main);
             }
             // A key let go: the flight of the camera stops going its way.
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Released,
-                        physical_key,
-                        ..
-                    },
-                ..
-            } => self.key_up(physical_key),
-            WindowEvent::CursorMoved { position, .. } => {
-                let at = input::cursor_in_image(position);
+            PlatformEvent::Key {
+                code, down: false, ..
+            } => self.key_up(code.and_then(KeyPlace::of_usage)),
+            PlatformEvent::PointerMoved { position_px, .. } => {
+                let at = input::cursor_in_image(*position_px);
                 // Over a window not in front, the pointer only goes: its controls are told once
                 // it left them (what lit goes out, a menu it opened in passing closes), and where
                 // it is is kept for the click that brings the window in front.
@@ -13367,59 +13422,37 @@ impl ApplicationHandler<Wake> for App {
                     (_, None) => {}
                 }
             }
-            WindowEvent::CursorLeft { .. } => self.cursor_moved(None),
-            // A press the header takes is a whole click on its ground for the editor (it closes a
-            // menu, ends an edit): the system keeps the release of the button that drags a window.
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } if self
-                .running
-                .as_ref()
-                .is_some_and(|running| running.own_header.pressed()) =>
-            {
-                self.left_button(ElementState::Pressed);
-                self.left_button(ElementState::Released);
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Left,
-                ..
-            } if self
-                .running
-                .as_mut()
-                .is_some_and(|running| running.own_header.released()) => {}
-            WindowEvent::MouseInput { state, button, .. } => {
-                let button = match button {
-                    MouseButton::Left => Some(ViewButton::Left),
-                    MouseButton::Middle => Some(ViewButton::Middle),
-                    MouseButton::Right => Some(ViewButton::Right),
+            PlatformEvent::PointerLeft { .. } => self.cursor_moved(None),
+            PlatformEvent::MouseButton { button, down, .. } => {
+                let button = match *button {
+                    input::LEFT_BUTTON => Some(ViewButton::Left),
+                    input::MIDDLE_BUTTON => Some(ViewButton::Middle),
+                    input::RIGHT_BUTTON => Some(ViewButton::Right),
                     _ => None,
                 };
                 if let Some(button) = button {
-                    self.view_button(button, state);
+                    self.view_button(button, *down);
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
-            WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
+            PlatformEvent::Wheel {
+                delta: [_, down],
+                unit,
+                ..
+            } => self.wheel((*down, *unit)),
+            PlatformEvent::RedrawRequested { .. } => self.draw_or_fail(turn),
             // Drawn at once at the new size: while the system resizes the window by hand, it
             // shows the image of the right size, never the one before stretched.
-            WindowEvent::Resized(_) => {
-                // The window may fill the screen by its own button: the editor says it as it is.
-                if let Some(running) = self.running.as_mut() {
-                    running.fullscreen_from_window();
-                }
-                self.draw_or_fail(event_loop);
-            }
-            WindowEvent::ScaleFactorChanged { .. } => {
+            // Its full screen is followed by its header alone, once the window is read again
+            // (`Running::serve_header`): read here, one just asked would be taken back.
+            PlatformEvent::Resized { .. } => self.draw_or_fail(turn),
+            PlatformEvent::ScaleChanged { .. } => {
                 if let Some(running) = self.running.as_mut() {
                     running.layer_stale = true;
                 }
             }
-            WindowEvent::Occluded(occluded) => {
+            PlatformEvent::Occluded { occluded, .. } => {
                 if let Some(running) = self.running.as_mut() {
-                    running.occluded = occluded;
+                    running.occluded = *occluded;
                 }
             }
             _ => {}
@@ -13429,10 +13462,10 @@ impl ApplicationHandler<Wake> for App {
     /// An image is asked when an event came or something asks for images (the world moves, a
     /// world is being made, the self-test runs); otherwise the loop waits for the next event,
     /// the end asked by `--seconds`, or the next instant of the self-test.
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, turn: &LoopTurn<'_>) {
         let now = Instant::now();
         if self.deadline.is_some_and(|deadline| now >= deadline) {
-            event_loop.exit();
+            turn.exit();
             return;
         }
         // The main window shows once its header is laid: nothing is played nor drawn before.
@@ -13441,7 +13474,7 @@ impl ApplicationHandler<Wake> for App {
         {
             running.serve_header();
             if !running.own_header.settled() && now < until {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(until));
+                turn.wait(Pace::Until(until));
                 return;
             }
             if !running.own_header.settled() {
@@ -13450,7 +13483,7 @@ impl ApplicationHandler<Wake> for App {
                 ));
             }
             running.shown_by = None;
-            running.show(event_loop);
+            running.show(turn);
             running.woken = true;
         }
         // The calls that reached the main track from another thread (a terminal, an agent, the
@@ -13461,14 +13494,21 @@ impl ApplicationHandler<Wake> for App {
         if let Some(running) = self.running.as_mut()
             && !running.woken
             && running.host.calls_waiting()
-            && running.boundary(event_loop) > 0
+            && running.boundary(turn) > 0
         {
-            closing::settle(&mut running.closing_turn(event_loop));
+            closing::settle(&mut running.closing_turn(turn));
             running.woken = true;
         }
 
+        // The windows asked at an event, where none is made.
+        if let Some(running) = self.running.as_mut()
+            && running.windows_due
+        {
+            running.follow_own_windows(turn);
+        }
+
         #[cfg(feature = "self-test")]
-        let wake = self.self_test_turn(event_loop, now);
+        let wake = self.self_test_turn(turn, now);
         #[cfg(not(feature = "self-test"))]
         let wake = None;
         // A page of the settings refused `busy` is asked again once its delay has passed, and the
@@ -13517,7 +13557,7 @@ impl ApplicationHandler<Wake> for App {
             let presented = running.presenter.times().presented;
             self.cadence.spinning(now, presented);
             if let Err(message) = self.sweep_step(sweep) {
-                self.fail(event_loop, message);
+                self.fail(turn, message);
             }
         }
         // Whether the self-test runs: never in a build without it.
@@ -13541,7 +13581,7 @@ impl ApplicationHandler<Wake> for App {
         if let Some(running) = self.running.as_mut() {
             let files = running.session.settings.followed().scene_file.now();
             let wait = closing::Wait::of(files);
-            let mut turn = running.closing_turn(event_loop);
+            let mut turn = running.closing_turn(turn);
             #[cfg(feature = "self-test")]
             {
                 turn.testing = testing;
@@ -13566,18 +13606,19 @@ impl ApplicationHandler<Wake> for App {
         // picker of a colour too, in a window of the editor.
         if let Some(running) = self.running.as_mut()
             && let Err(message) = running
-                .follow_picker(event_loop)
-                .and_then(|()| running.follow_surfaces(event_loop))
+                .follow_picker(turn)
+                .and_then(|()| running.follow_surfaces(turn))
         {
             t3dd_base::say_error!("t3dd-editor: {message}");
         }
         // The threads of presentation of every window: a failure ends the editor; a surface
         // lent is set to its size and sent back. Never a wait.
         if let Some(Err(message)) = self.running.as_mut().map(Running::follow_presentation) {
-            self.fail(event_loop, message);
+            self.fail(turn, message);
             return;
         }
         if let Some(running) = self.running.as_mut() {
+            running.follow_put_away();
             running.follow_capture();
             running.tell_floating();
             // A pause after the last image the readout says it rests: one image asked for that
@@ -13640,13 +13681,13 @@ impl ApplicationHandler<Wake> for App {
         let owed = wants_image(running.woken, live, running.composes(testing));
         let takes = owed && (!running.showing() || running.presenter.ready(&running.gpu, true));
         if takes {
-            event_loop.set_control_flow(ControlFlow::Poll);
+            turn.wait(Pace::Again);
             if running.showing() {
                 running.window.request_redraw();
             } else {
                 // Covered while the self-test runs: the system asks no drawing of the window, so
                 // the image the test checks is composed here.
-                self.draw_or_fail(event_loop);
+                self.draw_or_fail(turn);
             }
         } else {
             // The window shows nothing (covered, put away, hidden): no image is composed, but the
@@ -13656,13 +13697,13 @@ impl ApplicationHandler<Wake> for App {
                 && let Some(running) = self.running.as_mut()
             {
                 running.woken = false;
-                closing::boundary(&mut running.closing_turn(event_loop));
+                closing::boundary(&mut running.closing_turn(turn));
                 running.events.fact(format_args!(
                     "main: commands applied without an image: the window shows nothing"
                 ));
                 // What it left to do is done at a turn of its own: the loop does not sleep on it.
                 if running.close_turns_again() {
-                    event_loop.set_control_flow(ControlFlow::Poll);
+                    turn.wait(Pace::Again);
                     return;
                 }
             }
@@ -13674,19 +13715,19 @@ impl ApplicationHandler<Wake> for App {
                 (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
                 (wake, deadline) => wake.or(deadline),
             };
-            event_loop.set_control_flow(until.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+            turn.wait(until.map_or(Pace::Rest, Pace::Until));
         }
     }
 
     /// Also reached by Cmd+Q from the menu of the application: the end is written here.
-    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+    fn exiting(&mut self, turn: &LoopTurn<'_>) {
         #[cfg(feature = "self-test")]
         if self.self_test.as_ref().is_some_and(SelfTest::done) {
-            self.conclude_self_test(event_loop);
+            self.conclude_self_test(turn);
         }
         // The loop is read by the self-test alone, at its end.
         #[cfg(not(feature = "self-test"))]
-        let _ = event_loop;
+        let _ = turn;
         self.finish();
     }
 }
@@ -13717,28 +13758,28 @@ fn settings_closing(intent: &ConfigIntent, source: Source) -> Option<Source> {
 /// The lines `delta` moves the wheel by, upward positive: its notches, or the move of two fingers
 /// on a trackpad, a line each `points` points (`editor.wheel.points_per_step`) of a screen of
 /// `scale` pixels a point.
-fn lines_moved(delta: MouseScrollDelta, (scale, points): (f64, f64)) -> f32 {
-    match delta {
-        MouseScrollDelta::LineDelta(_, lines) => lines,
-        MouseScrollDelta::PixelDelta(position) => (position.y / (points * scale)) as f32,
+fn lines_moved((down, unit): (f64, WheelUnit), (scale, points): (f64, f64)) -> f32 {
+    match unit {
+        WheelUnit::Lines => down as f32,
+        WheelUnit::Pixels => (down / (points * scale)) as f32,
     }
 }
 
 /// The distance `delta` scrolls a window down by, a line `control` high: its lines
 /// ([`lines_moved`], with the pixels a point of the window and the points of a line,
-/// `scale_points`: winit gives the move of two fingers in real pixels already, never to be
+/// `scale_points`: the system gives the move of two fingers in real pixels already, never to be
 /// multiplied by the scale again).
-fn wheel_down(delta: MouseScrollDelta, scale_points: (f64, f64), control: i64) -> f32 {
+fn wheel_down(delta: (f64, WheelUnit), scale_points: (f64, f64), control: i64) -> f32 {
     -lines_moved(delta, scale_points) * control as f32
 }
 
 /// The rows `delta`, `lines` lines, scrolls the tree of the scene down by: a notch of a wheel the
 /// rows its setting says (`rows_per_line`, `editor.wheel_rows`), as the command that scrolls it;
 /// two fingers on a trackpad follow the fingers, a line a row, as every other list.
-fn tree_rows(delta: MouseScrollDelta, lines: f32, rows_per_line: f32) -> f32 {
-    match delta {
-        MouseScrollDelta::LineDelta(..) => command::wheel_rows(lines, rows_per_line),
-        MouseScrollDelta::PixelDelta(_) => -lines,
+fn tree_rows((_, unit): (f64, WheelUnit), lines: f32, rows_per_line: f32) -> f32 {
+    match unit {
+        WheelUnit::Lines => command::wheel_rows(lines, rows_per_line),
+        WheelUnit::Pixels => -lines,
     }
 }
 
@@ -13810,53 +13851,61 @@ fn colour_field<'a>(
 fn tell_event(
     events: &mut EventsLog,
     window: &'static str,
-    event: &WindowEvent,
-    modifiers: ModifiersState,
+    event: &PlatformEvent<'_>,
+    modifiers: KeyModifiers,
 ) {
     if !events.on() {
         return;
     }
     match event {
-        WindowEvent::CursorMoved { position, .. } => {
-            events.moved(window, (position.x, position.y));
+        PlatformEvent::PointerMoved {
+            position_px: [x, y],
+            ..
+        } => events.moved(window, (*x, *y)),
+        PlatformEvent::PointerLeft { .. } => events.fact(format_args!("{window}: pointer left")),
+        PlatformEvent::MouseButton { button, down, .. } => {
+            let state = if *down { "pressed" } else { "released" };
+            events.fact(format_args!("{window}: button {button} {state}"));
         }
-        WindowEvent::CursorEntered { .. } => events.fact(format_args!("{window}: pointer entered")),
-        WindowEvent::CursorLeft { .. } => events.fact(format_args!("{window}: pointer left")),
-        WindowEvent::MouseInput { state, button, .. } => {
-            events.fact(format_args!("{window}: button {button:?} {state:?}"));
+        PlatformEvent::Wheel { delta, unit, .. } => {
+            events.fact(format_args!("{window}: wheel {delta:?} {unit:?}"));
         }
-        WindowEvent::MouseWheel { delta, phase, .. } => {
-            events.fact(format_args!("{window}: wheel {delta:?} {phase:?}"));
-        }
-        WindowEvent::KeyboardInput { event, .. } => events.fact(format_args!(
-            "{window}: key {:?} {:?}{} with {modifiers:?}",
-            event.logical_key,
-            event.state,
-            if event.repeat { " (repeat)" } else { "" }
+        PlatformEvent::Key {
+            logical,
+            down,
+            repeat,
+            ..
+        } => events.fact(format_args!(
+            "{window}: key {logical:?} {}{} with {modifiers:?}",
+            if *down { "pressed" } else { "released" },
+            if *repeat { " (repeat)" } else { "" }
         )),
-        WindowEvent::ModifiersChanged(held) => {
-            events.fact(format_args!("{window}: modifiers {:?}", held.state()));
+        PlatformEvent::Modifiers { held, .. } => {
+            events.fact(format_args!("{window}: modifiers {held:?}"));
         }
-        WindowEvent::Focused(focused) => events.fact(format_args!(
+        PlatformEvent::Focus { focused, .. } => events.fact(format_args!(
             "{window}: focus {}",
             if *focused { "gained" } else { "lost" }
         )),
-        WindowEvent::Occluded(covered) => events.fact(format_args!(
+        PlatformEvent::Occluded { occluded, .. } => events.fact(format_args!(
             "{window}: {}",
-            if *covered { "hidden" } else { "shown" }
+            if *occluded { "hidden" } else { "shown" }
         )),
-        WindowEvent::CloseRequested => events.fact(format_args!("{window}: close asked")),
-        WindowEvent::Resized(size) => events.fact(format_args!(
-            "{window}: size {} x {}",
-            size.width, size.height
-        )),
-        WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-            events.fact(format_args!("{window}: scale {scale_factor}"));
+        PlatformEvent::CloseRequested { .. } => {
+            events.fact(format_args!("{window}: close asked"));
         }
-        WindowEvent::Moved(at) => {
-            events.fact(format_args!("{window}: moved to {}, {}", at.x, at.y))
+        PlatformEvent::Resized {
+            size_px: [width, height],
+            ..
+        } => events.fact(format_args!("{window}: size {width} x {height}")),
+        PlatformEvent::ScaleChanged { scale, .. } => {
+            events.fact(format_args!("{window}: scale {scale}"));
         }
-        WindowEvent::RedrawRequested if window != "main" => {
+        PlatformEvent::Moved {
+            position_px: [x, y],
+            ..
+        } => events.fact(format_args!("{window}: moved to {x}, {y}")),
+        PlatformEvent::RedrawRequested { .. } if window != "main" => {
             events.fact(format_args!("{window}: image asked"));
         }
         _ => {}
@@ -13866,7 +13915,7 @@ fn tell_event(
 /// A press of the main button: its window, its time, its point.
 #[derive(Clone, Copy, Debug)]
 struct Press {
-    window: WindowId,
+    window: NativeWindowId,
     at: Instant,
     point: (f32, f32),
 }
@@ -13886,12 +13935,12 @@ fn second_of_double(last: Option<Press>, press: Press, (interval, slack): (Durat
 /// back: Escape always; Tab when it walks between the fields (`walks`, [`widgets::tab_way`]);
 /// Enter unless it breaks a line in the control (`breaks_line`, a box of several lines), where the
 /// edit goes on.
-fn ends_edit(logical: &Key, walks: bool, breaks_line: bool) -> bool {
-    use winit::keyboard::NamedKey;
+fn ends_edit(logical: &LogicalKey<'_>, walks: bool, breaks_line: bool) -> bool {
+    use t3dd_platform::NamedKey;
     match logical {
-        Key::Named(NamedKey::Escape) => true,
-        Key::Named(NamedKey::Tab) => walks,
-        Key::Named(NamedKey::Enter) => !breaks_line,
+        LogicalKey::Named(NamedKey::Escape) => true,
+        LogicalKey::Named(NamedKey::Tab) => walks,
+        LogicalKey::Named(NamedKey::Enter) => !breaks_line,
         _ => false,
     }
 }
@@ -13979,21 +14028,21 @@ enum Route {
 /// The windows the editor shows, by their identifiers: the main one, and those over it, when
 /// shown.
 struct KnownWindows {
-    main: WindowId,
-    menu: Option<WindowId>,
-    submenu: Option<WindowId>,
-    bubble: Option<WindowId>,
-    settings: Option<WindowId>,
-    picker: Option<WindowId>,
+    main: NativeWindowId,
+    menu: Option<NativeWindowId>,
+    submenu: Option<NativeWindowId>,
+    bubble: Option<NativeWindowId>,
+    settings: Option<NativeWindowId>,
+    picker: Option<NativeWindowId>,
 }
 
 /// Which of the windows `known`, or of the windows of the editor `windows`, the window `id` is.
 fn route_of(
-    id: WindowId,
+    id: NativeWindowId,
     known: &KnownWindows,
-    windows: impl IntoIterator<Item = WindowId>,
+    windows: impl IntoIterator<Item = NativeWindowId>,
 ) -> Route {
-    let is = |shown: Option<WindowId>| shown == Some(id);
+    let is = |shown: Option<NativeWindowId>| shown == Some(id);
     if id == known.main {
         Route::Main
     } else if is(known.menu) {
@@ -14224,32 +14273,48 @@ fn hovered_place<T: Copy + PartialEq>(
     [left, over].into_iter().flatten()
 }
 
-/// The main window `attributes`, asked hidden: it is shown once the device, the text, the
+/// The main window at its opening, of the title `title`, under the header of the editor where the
+/// system puts its buttons in it (`own`): of the size `options` give and never less than `least`, in
+/// points at `scale` pixels to the point. Asked hidden: it is shown once the device, the text, the
 /// registry and the session are made, so that a window seen never ignores a click.
-fn hidden_until_ready(
-    attributes: winit::window::WindowAttributes,
-) -> winit::window::WindowAttributes {
-    attributes.with_visible(false)
+fn main_spec(
+    (title, own): (&str, bool),
+    options: &Options,
+    (least, scale): ((f64, f64), f64),
+) -> WindowSpec {
+    let pixels = |points| {
+        let size = PixelSize::of_points(points, scale);
+        Some([size.width, size.height])
+    };
+    WindowSpec {
+        title: title.into(),
+        size_px: pixels((options.width_points, options.height_points)),
+        mode: WindowMode::Windowed,
+        decorations: true,
+        header: if own {
+            WindowHeader::Own
+        } else {
+            WindowHeader::System
+        },
+        ime: false,
+        placement: WindowPlacement {
+            least_size_px: pixels(least),
+            visible: false,
+            active: !options.unattended(),
+            ..WindowPlacement::default()
+        },
+    }
 }
 
-/// The main window at its opening: of the size `options` give, which it takes back once made
-/// smaller; filling the screen (the system's zoom) unless a size was given or the self-test runs,
-/// whose measures and checks take the size asked.
-fn opening_size(
-    attributes: winit::window::WindowAttributes,
-    options: &Options,
-) -> winit::window::WindowAttributes {
-    attributes
-        .with_inner_size(LogicalSize::new(
-            options.width_points,
-            options.height_points,
-        ))
-        .with_maximized(!options.size_given && !options.self_testing())
+/// Whether the main window fills the screen at its opening (the system's zoom): unless a size was
+/// given or the self-test runs, whose measures and checks take the size asked.
+fn fills_the_screen(options: &Options) -> bool {
+    !options.size_given && !options.self_testing()
 }
 
 /// Brings `window` to the front with the focus, the application made active; never in a run that
 /// closes by itself (`quiet`), which leaves the hand to the application the person works in.
-fn bring_front(window: &Window, quiet: bool) {
+fn bring_front(window: &SystemWindow, quiet: bool) {
     if !quiet {
         window.focus_window();
     }
@@ -14450,7 +14515,7 @@ enum KeysTo {
 }
 
 /// The size of the images for a window of `size` pixels, if not empty.
-fn extent_of(size: PhysicalSize<u32>) -> Option<LayerExtent> {
+fn extent_of(size: PixelSize) -> Option<LayerExtent> {
     (size.width > 0 && size.height > 0).then_some(LayerExtent {
         width: size.width,
         height: size.height,
@@ -14476,36 +14541,45 @@ fn host_of<'h>(
 /// The window a surface opens from: the window of settings when its control opened it (if it is
 /// open), else the main window.
 fn opener_of<'w>(
-    window: &'w Window,
+    window: &'w SystemWindow,
     settings: Option<&'w Pane>,
     from_settings: bool,
-) -> &'w Window {
+) -> &'w SystemWindow {
     match settings {
         Some(pane) if from_settings => &pane.window,
         _ => window,
     }
 }
 
+/// Lays the content of `window`, a panel in a window of its own, on `frame`, in points of the
+/// screens. The system gives it the density of the screen it goes to, read once it is there: its
+/// size and its least size are asked in those pixels.
+fn lay_content(turn: &LoopTurn<'_>, window: &SystemWindow, frame: t3dd_math::Rect) {
+    turn.read_screens();
+    place_content(window, frame);
+    turn.settle(window);
+    window.set_least_size(theme::chart().panel_window_least);
+    let size = PixelSize::of_points((frame.width, frame.height), window.scale_factor());
+    if window.inner_size() != size {
+        window.resize(size);
+        // The system may keep its bottom edge as it is sized.
+        turn.settle(window);
+        place_content(window, frame);
+    }
+}
+
 /// Moves `window` for its content to lie at the corner of `frame`, in points of the screens: the
 /// system places a window by its outer corner, which may stand above its content by its bar of
 /// title; read off the window itself, the move never slides by that bar.
-fn place_content(window: &Window, frame: t3dd_math::Rect) {
+fn place_content(window: &SystemWindow, frame: t3dd_math::Rect) {
     let scale = window.scale_factor();
-    let corners = window
-        .inner_position()
-        .ok()
-        .zip(window.outer_position().ok());
-    let Some((inner, outer)) = corners else {
-        window.set_outer_position(winit::dpi::LogicalPosition::new(frame.left, frame.top));
+    let Some((inner, outer)) = window.inner_position().zip(window.outer_position()) else {
+        window.set_place((frame.left, frame.top));
         return;
     };
-    let (inner, outer) = (
-        inner.to_logical::<f64>(scale),
-        outer.to_logical::<f64>(scale),
-    );
-    if (inner.x, inner.y) != (frame.left, frame.top) {
-        let (x, y) = crate::layout::outer_corner(frame, (inner.x, inner.y), (outer.x, outer.y));
-        window.set_outer_position(winit::dpi::LogicalPosition::new(x, y));
+    let (inner, outer) = (inner.points(scale), outer.points(scale));
+    if inner != (frame.left, frame.top) {
+        window.set_place(crate::layout::outer_corner(frame, inner, outer));
     }
 }
 
@@ -14524,7 +14598,7 @@ fn look_of(
 }
 
 /// The window of its own of `panel`, among those `detached`, if it shows in one.
-fn window_apart(detached: &[Detached], panel: Option<PanelId>) -> Option<&Window> {
+fn window_apart(detached: &[Detached], panel: Option<PanelId>) -> Option<&SystemWindow> {
     let panel = panel?;
     let one = detached.iter().find(|one| one.panel == panel)?;
     Some(&one.pane.window)
@@ -15051,7 +15125,7 @@ mod tests {
     fn a_second_press_is_a_double_click_in_the_same_window_soon_enough_and_near_enough() {
         let start = Instant::now();
         let press = |window: u64, after: u64, point| Press {
-            window: WindowId::from(window),
+            window: NativeWindowId(window),
             at: start + Duration::from_millis(after),
             point,
         };
@@ -15353,7 +15427,7 @@ mod tests {
 
     #[test]
     fn the_events_of_a_window_hidden_since_are_none_of_the_main_window() {
-        let [main, menu, bubble, settings, editor] = [1, 2, 3, 4, 5].map(WindowId::from);
+        let [main, menu, bubble, settings, editor] = [1, 2, 3, 4, 5].map(NativeWindowId);
         // The menu and the bubble just hidden: the editor knows their windows no more.
         let known = KnownWindows {
             main,
@@ -15439,7 +15513,9 @@ mod tests {
 
     #[test]
     fn the_main_window_is_asked_hidden_and_shown_once_everything_is_made() {
-        assert!(!hidden_until_ready(Window::default_attributes()).visible);
+        let options = crate::test_kit::run_options(std::iter::empty());
+        let spec = main_spec(("", true), &options, ((1.0, 1.0), 1.0));
+        assert!(!spec.placement.visible);
     }
 
     /// The view of the opening, at 1440 by 900 at 2 pixels a point, the world still: what an
@@ -15522,23 +15598,22 @@ mod tests {
         let read = |line: &str| {
             crate::test_kit::run_options(line.split_whitespace().map(std::ffi::OsString::from))
         };
-        let opening = |line: &str| opening_size(Window::default_attributes(), &read(line));
-        let filling = opening("");
-        assert!(filling.maximized, "filling the screen by default");
+        let fills = |line: &str| fills_the_screen(&read(line));
+        assert!(fills(""), "filling the screen by default");
         let options = read("");
-        let smaller = LogicalSize::new(options.width_points, options.height_points);
+        let smaller = PixelSize::of_points((options.width_points, options.height_points), 2.0);
         assert_eq!(
-            filling.inner_size,
-            Some(smaller.into()),
+            main_spec(("", true), &options, ((1.0, 1.0), 2.0)).size_px,
+            Some([smaller.width, smaller.height]),
             "the size it takes back once made smaller"
         );
         for line in ["--width 640", "--height 720", "--width 640 --height 720"] {
-            assert!(!opening(line).maximized, "{line}: the size asked");
+            assert!(!fills(line), "{line}: the size asked");
         }
         #[cfg(feature = "self-test")]
-        assert!(!opening("--self-test").maximized, "the self-test's size");
+        assert!(!fills("--self-test"), "the self-test's size");
         assert!(
-            opening("--full-screen").maximized,
+            fills("--full-screen"),
             "the full screen from a window filling the screen"
         );
     }
@@ -16042,6 +16117,7 @@ mod tests {
                 title: "settings",
                 least,
                 under: true,
+                over: least.is_none(),
             };
             assert!(crate::presenter::layer(kind.opaque()).opaque, "{kind:?}");
         }
@@ -16377,19 +16453,23 @@ mod tests {
 
     #[test]
     fn enter_ends_an_edit_except_in_a_box_where_it_breaks_a_line() {
-        use winit::keyboard::NamedKey;
-        let enter = Key::Named(NamedKey::Enter);
+        use t3dd_platform::NamedKey;
+        let enter = LogicalKey::Named(NamedKey::Enter);
         assert!(ends_edit(&enter, false, false), "a line of text");
         assert!(!ends_edit(&enter, false, true), "a prompt goes on");
         for key in [NamedKey::Escape, NamedKey::Tab] {
-            assert!(ends_edit(&Key::Named(key), true, true), "{key:?}");
+            assert!(ends_edit(&LogicalKey::Named(key), true, true), "{key:?}");
         }
-        let tab = Key::Named(NamedKey::Tab);
+        let tab = LogicalKey::Named(NamedKey::Tab);
         assert!(
             !ends_edit(&tab, false, false),
             "Tab held with Command walks nowhere"
         );
-        assert!(!ends_edit(&Key::Named(NamedKey::ArrowDown), false, false));
+        assert!(!ends_edit(
+            &LogicalKey::Named(NamedKey::ArrowDown),
+            false,
+            false
+        ));
     }
 
     #[test]
@@ -16460,13 +16540,12 @@ mod tests {
     fn the_tree_scrolls_by_its_setting_for_a_wheel_and_follows_the_fingers_on_a_trackpad() {
         let (rows_per_line, scale) = (3.0, 2.0);
         let points = crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT;
-        let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
+        let notch = (1.0, WheelUnit::Lines);
         let lines = lines_moved(notch, (scale, points));
         assert_eq!(lines, 1.0, "a notch, a line");
         assert_eq!(tree_rows(notch, lines, rows_per_line), -3.0);
         // The move of a line, in the pixels of a screen of two pixels a point.
-        let position = winit::dpi::PhysicalPosition::new(0.0, points * scale);
-        let fingers = MouseScrollDelta::PixelDelta(position);
+        let fingers = (points * scale, WheelUnit::Pixels);
         let lines = lines_moved(fingers, (scale, points));
         assert_eq!(lines, 1.0, "its points, a line");
         assert_eq!(tree_rows(fingers, lines, rows_per_line), -1.0);
@@ -16474,16 +16553,15 @@ mod tests {
 
     /// The window of settings and the windows of the editor: a notch scrolls a line, `control`
     /// high; two fingers scroll a line each `editor.wheel.points_per_step` points, the same on a
-    /// screen of one or two pixels a point (winit gives their move in real pixels).
+    /// screen of one or two pixels a point (the system gives their move in real pixels).
     #[test]
     fn two_fingers_scroll_a_window_by_their_points_whatever_the_scale() {
         let control = 24;
         let points = crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT;
-        let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
+        let notch = (1.0, WheelUnit::Lines);
         assert_eq!(wheel_down(notch, (2.0, points), control), -24.0);
         for scale in [1.0, 2.0] {
-            let position = winit::dpi::PhysicalPosition::new(0.0, points * scale);
-            let fingers = MouseScrollDelta::PixelDelta(position);
+            let fingers = (points * scale, WheelUnit::Pixels);
             let down = wheel_down(fingers, (scale, points), control);
             assert_eq!(down, -24.0, "scale {scale}");
         }

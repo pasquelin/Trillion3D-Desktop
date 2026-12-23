@@ -3,30 +3,30 @@
 use super::*;
 
 /// The window, as a turn of the loop plays a close on it.
-pub(super) struct ClosingTurn<'a> {
+pub(super) struct ClosingTurn<'a, 't> {
     running: &'a mut Running,
-    event_loop: &'a ActiveEventLoop,
+    turn: &'a LoopTurn<'t>,
     /// Whether the self-test runs: it answers the question the system would show.
     #[cfg(feature = "self-test")]
     pub(super) testing: bool,
 }
 
 impl Running {
-    /// The turn `event_loop` plays, for a close.
-    pub(super) fn closing_turn<'a>(
+    /// The turn `turn` plays, for a close.
+    pub(super) fn closing_turn<'a, 't>(
         &'a mut self,
-        event_loop: &'a ActiveEventLoop,
-    ) -> ClosingTurn<'a> {
+        turn: &'a LoopTurn<'t>,
+    ) -> ClosingTurn<'a, 't> {
         ClosingTurn {
             running: self,
-            event_loop,
+            turn,
             #[cfg(feature = "self-test")]
             testing: false,
         }
     }
 }
 
-impl closing::CloseWindow for ClosingTurn<'_> {
+impl closing::CloseWindow for ClosingTurn<'_, '_> {
     fn leaves(&mut self) -> &mut Leaves {
         &mut self.running.leaves
     }
@@ -57,7 +57,7 @@ impl closing::CloseWindow for ClosingTurn<'_> {
     }
 
     fn play_calls(&mut self) {
-        self.running.boundary(self.event_loop);
+        self.running.boundary(self.turn);
         self.running.take_made_world();
     }
 
@@ -89,6 +89,6 @@ impl closing::CloseWindow for ClosingTurn<'_> {
     }
 
     fn exit(&mut self) {
-        self.event_loop.exit();
+        self.turn.exit();
     }
 }

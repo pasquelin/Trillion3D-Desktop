@@ -140,8 +140,8 @@ the last place it was seen inside. The engine holds the cursor only while the wi
 focus; when the window takes the focus again, the cursor comes back inside.
 
 A window is minimised when the system says so; where the system does not say it, a window of no
-size is taken as minimised, and a window that takes the focus is minimised no more. Wayland hides
-no window: one asked hidden stays on the screen, is said shown and goes on drawing. `window.get`
+size is taken as minimised, and a window that takes the focus is minimised no more. A window that
+comes back in sight is not minimised, even while the system still says so. Wayland hides no window: one asked hidden stays on the screen, is said shown and goes on drawing. `window.get`
 says a window `occluded` when the system says it out of sight, when it is minimised, or when it is
 not shown.
 
@@ -249,7 +249,7 @@ the events (`WindowClient::serve_events`), called on the main thread:
 - **A child window** names its parent and its role: a palette, a menu or a tooltip. It stays over its
   parent while the application has the focus, and closes before it. Under macOS and X11, it goes under the
   other windows when the application loses the focus. Hide it yourself there when you minimise its
-  parent; Windows hides it.
+  parent; Windows hides it. A palette that is not resizable has a single button, the one that closes it.
 
 Wayland, Android and iOS put no menu nor tooltip over a window where it is asked. The creation is
 refused there with `window.child_unavailable`: draw the menu inside the window.

@@ -78,7 +78,7 @@ written, whatever the limit of the close.
   built from one table (`shell::MENUS`), each row a command of the registry. What the window of the
   system offers (full screen, minimize, close, quit) is not drawn again either: the full screen is
   the system's (the green button of the window), and the header has no button for it. On macOS the header is the bar of
-  the title of the window (its three buttons at its start, its title hidden: `winit`, no `unsafe`).
+  the title of the window (its three buttons at its start, its title hidden: the own header of `t3dd_platform`, no `unsafe`).
   Its band is the bar of the title, as high as the head of the window (`theme::header_band`): its
   line (a control high, one pixel higher where the room left is odd) with as much air under it as
   over it; the rails and the panels start right under. The module
@@ -382,7 +382,7 @@ again.
 
 ## What is of the engine, what is not
 
-Of the engine: the window library the design chose (`winit`), the maths of the view (`t3dd_math`),
+Of the engine: the loop, the windows, their children and the events of the system (`t3dd_platform`), the maths of the view (`t3dd_math`),
 the ECS of the scene (`t3dd_ecs`, with the reflection its components carry, `t3dd_reflect`), the
 registry of commands (`t3dd_command`), the host of the engine (`t3dd_engine`), which the editor
 starts on the project it opens and whose registry of settings the window of settings reads and
