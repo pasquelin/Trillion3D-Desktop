@@ -574,8 +574,8 @@ impl RunVersions {
     }
 
     /// The instant the step `tick` starts at: kept at a variable step, from the anchor
-    /// otherwise; `None` for a world no track ever stepped. Read only for a deadline kept as an
-    /// instant.
+    /// otherwise; `None` for a world no track ever stepped. Read for a deadline kept as an
+    /// instant, and by `WakeAt::start`.
     pub(crate) fn instant_of(&self, tick: TickIndex) -> Option<SimInstant> {
         self.variable_start(tick)
             .or_else(|| self.anchor().map(|anchor| tick_start(anchor, tick)))

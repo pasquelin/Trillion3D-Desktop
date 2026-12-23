@@ -819,6 +819,14 @@ impl WakeAt<'_> {
         self.now
     }
 
+    /// The instant of simulated time the step of the track starts at, in every step mode; 0 for a
+    /// world no track ever stepped. Read here, it keeps nothing awake, unlike the clock of the
+    /// steps, whose readers run at each step: a system that moves something for a while asks its
+    /// next step (`after(1)`) while it moves, and lets its track sleep after.
+    pub fn start(&self) -> SimInstant {
+        self.versions.instant_of(self.now).unwrap_or(SimInstant(0))
+    }
+
     /// Calls the system back at the step `tick`, whatever the rate or the step mode after.
     pub fn at(&mut self, tick: TickIndex) {
         self.cell.ask_tick(tick);

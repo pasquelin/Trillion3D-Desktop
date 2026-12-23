@@ -662,3 +662,40 @@ fn a_painted_window_at_rest_asks_no_image() {
     assert!(told, "{}", bench.status());
     assert_eq!(rested, presented, "the painted image ends the rest");
 }
+
+/// An image painted for a window out of sight waits for its return: nothing is drawn meanwhile, the
+/// painter is told not to paint another, and its window in sight shows it. Fault to see failing: the
+/// image painted asked whatever the window (an interface nobody sees draws at each change).
+#[test]
+fn an_image_painted_out_of_sight_waits_for_the_return() {
+    let mut bench = Bench::new(true);
+    let (window, shared, mut layer) = bench.painted_window(SIZE, None);
+    let canvas = Canvas::filled(SIZE, 10);
+    let nothing = ChangedAreas::none();
+    assert_eq!(canvas.hand(&mut layer, &nothing, None).0, Handed::Taken);
+    bench.settles(&shared);
+    bench.holds(window, "drawn");
+    let entry = bench.entry_of(window);
+    entry.hide_for_tests(true);
+    // The image under way as the window was hidden ends.
+    for _ in 0..HELD_CYCLES {
+        bench.cycle();
+        thread::sleep(HELD_STEP_GAP);
+    }
+    let rendered = OutputCounters::read(&shared.counters.rendered);
+    let mut changed = Canvas::filled(SIZE, 10);
+    let area = Area::new(2, 3, 4, 5);
+    changed.fill(area, 90);
+    let handed = changed.hand(&mut layer, &changes(&[area]), None).0;
+    assert_eq!(handed, Handed::Taken);
+    for _ in 0..HELD_CYCLES {
+        bench.serve();
+        bench.cycle();
+        thread::sleep(HELD_STEP_GAP);
+    }
+    assert_eq!(OutputCounters::read(&shared.counters.rendered), rendered);
+    assert!(!layer.ready(), "another would be painted for nothing");
+    entry.hide_for_tests(false);
+    bench.settles(&shared);
+    bench.assert_painted(&shared, &changed.texels);
+}

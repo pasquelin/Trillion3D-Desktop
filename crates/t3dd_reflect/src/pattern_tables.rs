@@ -34,9 +34,9 @@ pub const DEFAULT_PATTERN_PROGRAM_CAPACITY: u64 = 256;
 /// `the_least_capacity_is_the_longest_pattern_of_the_engine` of `t3dd_reflect_macros`, which
 /// reads each pattern of the crates of the engine and fails when one needs more than this bound,
 /// or when the longest needs less: the shape of the cursor of a window (`t3dd_platform`,
-/// `cursor_icon`) needs 141; next come the choice of an adapter (`t3dd_gpu`, 73) and the kind of
+/// `cursor_icon`) needs 165; next come the choice of an adapter (`t3dd_gpu`, 73) and the kind of
 /// an event of input simulated (`t3dd_input`, 66). The bound then follows its measure.
-pub const PATTERN_PROGRAM_CAPACITY_MIN: u64 = 141;
+pub const PATTERN_PROGRAM_CAPACITY_MIN: u64 = 165;
 
 /// Setting bound (reflect.pattern.program_capacity): the most instructions the program of a
 /// pattern may hold, whatever the build. A choice, not the limit of a structure: the derivation

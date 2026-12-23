@@ -26,7 +26,7 @@ t3dd_debug_panel = { path = "../../crates/t3dd_debug_panel", optional = true }
 # The entities of the scene, their placements, the systems of the camera.
 t3dd_ecs = { path = "../../crates/t3dd_ecs" }
 t3dd_engine = { path = "../../crates/t3dd_engine" }
-# The clock of the steps, which the camera turns by.
+# The stage of the output no window shows.
 t3dd_frame = { path = "../../crates/t3dd_frame" }
 t3dd_gpu = { path = "../../crates/t3dd_gpu" }
 t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module" }

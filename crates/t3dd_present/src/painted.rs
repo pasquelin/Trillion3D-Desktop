@@ -800,8 +800,6 @@ pub(crate) struct PaintedWords {
     lost: AtomicU64,
     /// The images asked again in a row for the packet of the image: not in the output.
     retried: AtomicU32,
-    /// The same for an output that holds it and whose presentation was lost.
-    unpresented: AtomicU32,
     /// Whether the painter asks to be woken once its packet is taken.
     wanted: AtomicBool,
     waker: ArcSwapOption<Waker>,
@@ -844,7 +842,6 @@ impl PaintedWords {
             shown: AtomicU64::new(NO_TEXTURE),
             lost: AtomicU64::new(0),
             retried: AtomicU32::new(0),
-            unpresented: AtomicU32::new(0),
             wanted: AtomicBool::new(false),
             waker: ArcSwapOption::empty(),
             row_step: AtomicU32::new(0),
@@ -904,7 +901,6 @@ impl PaintedWords {
             self.taken.store(Some(packet));
             // The bound is of one painted image.
             self.retried.store(0, Ordering::Relaxed);
-            self.unpresented.store(0, Ordering::Relaxed);
         }
         if self.wanted.load(Ordering::Acquire) && self.wanted.swap(false, Ordering::AcqRel) {
             self.wake();
@@ -992,22 +988,10 @@ impl PaintedWords {
         false
     }
 
-    /// A presentation of the output was lost (no image of the surface in time, a refusal): whether
-    /// another image is asked, at rest nothing else would show what the output holds. Bounded as
-    /// [`Self::settle`] is. By the thread of presentation.
-    pub(crate) fn presentation_lost(&self) -> bool {
-        self.opened.load(Ordering::Acquire) && self.asks_again(&self.unpresented)
-    }
-
-    /// Counts in `asked` an image asked again: whether the bound admits it
-    /// (`present.painted.retries_most`).
-    fn asks_again(&self, asked: &AtomicU32) -> bool {
-        asked.fetch_add(1, Ordering::Relaxed) < self.retries_most.load(Ordering::Relaxed)
-    }
-
     /// Notes how the image that returned ended, `whole` when the card ran it all, the window having
     /// the output `output` now: whether another is asked, its packet not in the output. Asked a
-    /// bounded number of times in a row (`present.painted.retries_most`).
+    /// bounded number of times in a row (`present.painted.retries_most`). An image in the output
+    /// whose presentation is lost is asked again by the thread of presentation, as any image.
     pub(crate) fn settle(
         &self,
         whole: bool,
@@ -1050,7 +1034,9 @@ impl PaintedWords {
         let stays = taken
             .as_ref()
             .is_some_and(|packet| output.is_some_and(|(texture, _)| texture == packet.output));
-        stays && self.asks_again(&self.retried)
+        stays
+            && self.retried.fetch_add(1, Ordering::Relaxed)
+                < self.retries_most.load(Ordering::Relaxed)
     }
 }
 
@@ -1878,10 +1864,6 @@ mod tests {
         }
         assert!(!image(&shared, false), "past the bound");
         assert!(layer.ready(), "taken");
-        for _ in 0..bound {
-            assert!(shared.painted.presentation_lost());
-        }
-        assert!(!shared.painted.presentation_lost(), "past the bound");
         assert!(!layer.shown(), "never presented");
         assert!(!image(&shared, true));
         assert!(!shared.painted.pending(), "in the output");
@@ -1899,7 +1881,6 @@ mod tests {
         // The next painted image has a bound of its own.
         let _ = painted(&mut layer, &changes(&[a]), None);
         assert!(image(&shared, false));
-        assert!(shared.painted.presentation_lost());
     }
 
     /// One painter per output; the next one paints it whole. Fault seen failing: the numbers begun

@@ -43,6 +43,14 @@ file des demandes et s'applique sur le fil principal (winit : `set_visible`, `se
 réellement revient par les avis de la fenêtre et se lit par `window.get`. Une fenêtre cachée ou
 réduite n'a aucune image due (`present.occluded_policy`).
 
+**Hors de vue** (`occluded` de `window.get`) a une seule règle : le système le dit, ou la fenêtre est
+réduite, ou elle n'est pas montrée. Une commande qui cache ou réduit la fenêtre l'écrit donc tout de
+suite, sans attendre un avis du système ; une commande qui la rend le lève et demande une image. Un
+avis du système qui dit la fenêtre rendue de sa réduction lève aussi la réduction. Wayland ne dit ni
+la réduction ni sa fin, et X11 peut dire la fin en retard : une fenêtre qui prend le focus n'est donc
+plus réduite, sauf si le système la dit encore réduite. Wayland ne cache aucune fenêtre montrée : celle qu'une commande cache reste à l'écran, `window.get` la dit montrée, et elle
+continue de dessiner.
+
 **Une fenêtre de taille nulle.** Une fenêtre réduite peut annoncer une taille nulle (sous Windows,
 d'après la conduite de winit : non vérifié, lot `fenetre-L1`). Une surface de taille nulle n'est
 **jamais** demandée à `gpu.md` (une chaîne d'images de taille nulle n'est pas une demande valide) :

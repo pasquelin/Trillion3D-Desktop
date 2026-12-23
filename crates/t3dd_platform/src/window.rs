@@ -56,7 +56,7 @@ impl SlotState {
 pub(crate) mod flag {
     /// Fixed (format): it has the focus.
     pub(crate) const FOCUSED: u32 = 1;
-    /// Fixed (format): it is hidden from sight.
+    /// Fixed (format): the system says it out of sight.
     pub(crate) const OCCLUDED: u32 = 1 << 1;
     /// Fixed (format): it is minimised.
     pub(crate) const MINIMIZED: u32 = 1 << 2;
@@ -74,6 +74,13 @@ pub(crate) mod flag {
     pub(crate) const ON_DISPLAY: u32 = 1 << 8;
     /// Fixed (format): its header is the interface's.
     pub(crate) const OWN_HEADER: u32 = 1 << 9;
+
+    /// Whether a window of these flags is hidden from sight: the system says it, or it is
+    /// minimised, or not shown. The last two are known without the system, which says no change
+    /// for a window it already held out of sight (behind a locked screen, from its start).
+    pub(crate) const fn hidden(flags: u32) -> bool {
+        flags & (OCCLUDED | MINIMIZED) != 0 || flags & VISIBLE == 0
+    }
 }
 
 /// Fixed (math): the generation a slot starts at, and the one after the last.
@@ -505,7 +512,7 @@ impl WindowBoard {
             position_px: [x.cast_signed(), y.cast_signed()],
             scale: f64::from_bits(raw.scale),
             focused: flags & flag::FOCUSED != 0,
-            occluded: flags & flag::OCCLUDED != 0,
+            occluded: flag::hidden(flags),
             minimized: flags & flag::MINIMIZED != 0,
             maximized: flags & flag::MAXIMIZED != 0,
             visible: flags & flag::VISIBLE != 0,

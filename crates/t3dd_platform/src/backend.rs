@@ -151,6 +151,9 @@ pub enum PlatformEvent<'a> {
         window: NativeWindowId,
         /// Whether it has the focus now.
         focused: bool,
+        /// Whether it is minimised, where the system says it. A window that has the focus is not,
+        /// unless the system says it is.
+        minimized: Option<bool>,
     },
     /// The size of the inner area of a window changed.
     Resized {
@@ -264,6 +267,12 @@ pub trait WindowBackend {
     /// does not (Wayland, whose windows are placed by the compositor alone, and the telephones),
     /// the interface draws them inside the window (`window.child_unavailable`).
     fn floats_children(&self) -> bool;
+
+    /// Whether its system hides a window that a request hides. Where it does not (Wayland), the
+    /// window stays on the screen, is said shown, and goes on drawing.
+    fn hides_windows(&self) -> bool {
+        true
+    }
 
     /// Runs the loop of the system on the main thread, until `host` asks it to leave
     /// (`PumpHost::leave_asked`, read after each `take_requests`), or the system ends it. At the
