@@ -1948,10 +1948,18 @@ fn more_steps_of_spares_make_no_lane_for_the_slots() -> Outcome {
     Ok(())
 }
 
-/// The lanes a consumer took and gave none for are made at the launch of the next lot of the slot:
-/// its step allocates nothing.
+/// The lanes a consumer took and gave none for are made at the launch of the next lot of the slot,
+/// whatever moved the marks since: its step allocates nothing, the spares stay whole, and the slot
+/// tells no shape before that step.
 #[test]
 fn lanes_a_consumer_took_are_made_before_the_step() -> Outcome {
+    /// What came between the last step of the slot and the launch.
+    #[derive(Clone, Copy, Debug)]
+    enum Between {
+        Nothing,
+        Rise,
+        Trim,
+    }
     /// Fixed (test): the steps a slot of the test holds.
     const STEPS: usize = 4;
     let account = t3dd_alloc::declare_account("test.frame.late_taken")?;
@@ -1960,42 +1968,57 @@ fn lanes_a_consumer_took_are_made_before_the_step() -> Outcome {
         case.push(TransformRecord::default());
         case
     };
-    for (full, risen) in [(true, false), (false, false), (true, true), (false, true)] {
+    let cases = [Between::Nothing, Between::Rise, Between::Trim];
+    for (between, full) in cases
+        .into_iter()
+        .flat_map(|one| [(one, true), (one, false)])
+    {
         let mut reserves = PublishReserves::default();
         reserves.transforms.follow_ring(1, None);
         let mut slot = FrameSlot::new(TrackId::MAIN, STEPS);
-        // The second lot takes the part of the slot.
+        // The lanes of the slot taken for an empty vector after each lot: the second one takes the
+        // part the reserve kept for the slot.
         for _ in 0..2 {
             lot_of_one_step(&mut slot, &mut case_of(), &mut reserves);
+            let family = slot.publication_mut().transforms_mut().family_mut();
+            family.take_family(&mut Vec::new());
         }
-        let spares = reserves.transforms.spares();
-        // The lanes of the slot taken for an empty vector.
-        let family = slot.publication_mut().transforms_mut().family_mut();
-        family.take_family(&mut Vec::new());
         slot.restart(TickIndex(1));
-        if risen {
-            // The marks moved since the slot was written.
-            reserves.transforms.note_step(1, 128, account);
-            let _made = reserves.transforms.fill(STEPS - 1);
+        let spares = reserves.transforms.spares();
+        match between {
+            Between::Nothing => {}
+            Between::Rise => {
+                reserves.transforms.note_step(1, 128, account);
+                let _made = reserves.transforms.fill(STEPS - 1);
+            }
+            Between::Trim => {
+                let _bytes = reserves.trim((None, None), (1_000, false), &mut [], None);
+            }
         }
         if !full {
             // The spares away, as after a long delay.
+            let held = reserves.transforms.spares();
             let away = &mut reserves.pieces.transforms;
-            away.fill(spares, &mut reserves.transforms);
+            away.fill(held, &mut reserves.transforms);
         }
+        let told = slot.publication().transforms().family().shape();
         reserves.make_missing(&mut slot);
+        let shape = slot.publication().transforms().family().shape();
+        assert_eq!(shape, told, "a shape told before the step: {between:?}");
         let mut case = case_of();
         let counted = t3dd_base::test_support::allocations_of!(|| {
             lot_of_one_step(&mut slot, &mut case, &mut reserves);
         });
         assert_eq!(
             counted, 0,
-            "a lane made in the step, spares full: {full}, marks risen: {risen}"
+            "a lane made in the step, spares full: {full}, between: {between:?}"
         );
         if full {
-            // After a rise, the slot took its part, held among the spares until then.
-            let part = usize::from(risen);
-            assert_eq!(reserves.transforms.spares() + part, spares, "a spare lost");
+            assert_eq!(
+                reserves.transforms.spares(),
+                spares,
+                "a spare lost: {between:?}"
+            );
         }
     }
     Ok(())
