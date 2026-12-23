@@ -131,12 +131,21 @@ pub struct ShownObject {
     pub shown: bool,
 }
 
-impl ShownObject {
-    /// `key` as the view shows it; `None` for what has no shape: a light, a camera.
-    pub(crate) fn of(key: EntityHandle, seen: &Seen) -> Option<Self> {
+/// What the view shows no box of: a light, a camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoShape;
+
+impl TryFrom<(EntityHandle, &Seen)> for ShownObject {
+    type Error = NoShape;
+
+    /// An entity as the view shows it.
+    fn try_from((key, seen): (EntityHandle, &Seen)) -> Result<Self, NoShape> {
+        if !seen.kind.has_shape() {
+            return Err(NoShape);
+        }
         let linear =
             |channel: u8| TransferCurve::Srgb.decode(f32::from(channel) / f32::from(u8::MAX));
-        seen.kind.has_shape().then(|| Self {
+        Ok(Self {
             key,
             at: seen.at,
             half: seen.half,
@@ -144,7 +153,9 @@ impl ShownObject {
             shown: seen.shown,
         })
     }
+}
 
+impl ShownObject {
     /// Where the render draws it.
     fn placement(&self) -> Placement {
         Placement {
@@ -299,7 +310,7 @@ mod tests {
     /// What `swarm` shows.
     fn shown(swarm: &mut Swarm) -> Result<Vec<ShownObject>, String> {
         let mut objects = Vec::new();
-        swarm.visit(|entity, seen| objects.extend(ShownObject::of(entity, &seen)))?;
+        swarm.visit(|entity, seen| objects.extend(ShownObject::try_from((entity, &seen))))?;
         Ok(objects)
     }
 
