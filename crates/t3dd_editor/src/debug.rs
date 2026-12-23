@@ -37,6 +37,10 @@ pub(crate) const SIDES: usize = 2;
 /// Fixed (structure): the steps of an image with an ink of their own; the others share one.
 pub(crate) const STEPS_NAMED: usize = 4;
 
+/// Fixed (structure): the readings that must find the measures shown once asked: the close of the
+/// panel, played after the first, may hide them again.
+const SEEN_SHOWN: u8 = 2;
+
 /// Fixed (math): how many times the worst time of the window of measure the images read since may
 /// last: past it they came after a rest, and the measures are of the movement before.
 const APART: f64 = 2.0;
@@ -242,6 +246,9 @@ pub(crate) struct Debug {
     fresh: Option<f64>,
     /// Whether the engine measures nothing: its measures are hidden.
     pub(crate) unmeasured: bool,
+    /// The readings still to find the measures shown since a person asked to see them: until then
+    /// the engine is asked to measure, whatever hid them.
+    wanted: u8,
     /// The most images an answer of the history holds; none when unknown.
     pub(crate) page: Option<usize>,
     /// Whether the history holds images past its last answer, cut at a page.
@@ -297,6 +304,7 @@ impl Debug {
             work_now: [None; SIDES],
             fresh: None,
             unmeasured: false,
+            wanted: 0,
             page: None,
             behind: false,
             scene: [None; SCENE_COUNTS],
@@ -563,6 +571,25 @@ impl Debug {
             Cause::Still => self.last.unwrap_or(Cause::Still).section(),
             cause => cause.section(),
         }
+    }
+
+    /// A person asked to see the measures.
+    pub(crate) fn want(&mut self) {
+        self.wanted = SEEN_SHOWN;
+    }
+
+    /// Whether the engine is to be asked to measure, its measures hidden while the panel is `open`
+    /// or since a person asked them.
+    pub(crate) fn to_measure(&self, open: bool) -> bool {
+        self.unmeasured && (open || self.wanted > 0)
+    }
+
+    /// A reading ended: its verdict, and whether the measures asked are shown.
+    pub(crate) fn end(&mut self) {
+        if !self.unmeasured {
+            self.wanted = self.wanted.saturating_sub(1);
+        }
+        self.judge();
     }
 
     /// Keeps pointed the sample the person reads when `charts` took samples, `taken` counting those
@@ -861,7 +888,7 @@ impl Debug {
     }
 
     /// Says how the times stand against what the screen gives an image, and what limits it.
-    pub(crate) fn judge(&mut self) {
+    fn judge(&mut self) {
         let chart = theme::chart();
         let budget = self.budget();
         let against = |millis: Option<f64>, bounds| {

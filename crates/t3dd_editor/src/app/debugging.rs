@@ -75,6 +75,9 @@ impl Running {
         if self.debugging.shown != Some(shown) {
             // The pill came or went: the bars of the view are drawn again.
             self.debugging.shown = Some(shown);
+            if shown != Shown::Closed {
+                self.session.debug.want();
+            }
             self.overlays_stale = true;
             self.woken = true;
             self.stale_panel(PanelId::Debug);
@@ -146,11 +149,11 @@ impl Running {
             // alone leaves hidden what a command hid, and goes with it.
             if !self.session.debug.unmeasured {
                 reader.measured();
-            } else if open {
+            } else if self.session.debug.to_measure(open) {
                 reader.measure(Instant::now(), period);
             }
             if let Some(spent) = reader.ended() {
-                self.session.debug.judge();
+                self.session.debug.end();
                 let cost = spent + self.session.debug.drawing;
                 self.session.debug.cost(super::millis(cost));
             }

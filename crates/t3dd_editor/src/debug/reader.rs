@@ -19,6 +19,10 @@ const NO_ARGS: &str = "{}";
 /// Fixed (structure): the commands of a reading, whose answers it awaits together.
 const READING: usize = 10;
 
+/// Fixed (structure): the pages of the history read on in one turn of the loop: a long history never
+/// holds it.
+const PAGES_A_TURN: usize = 3;
+
 /// Fixed (structure): the calls of a person awaited at most: past it, the engine is not answering
 /// and a click asks nothing more.
 const ASKED_MOST: usize = 8;
@@ -200,6 +204,9 @@ impl Reader {
         for (command, args) in asked.into_iter().chain(device).chain(shapes) {
             if let Some(envelope) = self.send(command, args, For::Reading) {
                 self.take(debug, command, &envelope);
+                if command == rows::HISTORY {
+                    self.read_on(debug);
+                }
             }
         }
         self.spent = began.elapsed();
@@ -293,6 +300,9 @@ impl Reader {
                 For::Nothing => {}
                 For::Reading => {
                     self.take(debug, one.command, &envelope);
+                    if one.command == rows::HISTORY {
+                        self.read_on(debug);
+                    }
                     read = true;
                 }
             }
@@ -302,19 +312,31 @@ impl Reader {
         }
     }
 
-    /// Gives `debug` what `envelope` answers of `command`; refused, its lines have no value. The
-    /// history cut at a page is read on, to its last image.
-    fn take(&mut self, debug: &mut Debug, command: &'static str, envelope: &Envelope) {
+    /// Gives `debug` what `envelope` answers of `command`; refused, its lines have no value.
+    fn take(&self, debug: &mut Debug, command: &'static str, envelope: &Envelope) {
         if envelope.error.is_none() {
             debug.take(command, &envelope.json_value(&self.commands)["result"]);
         } else {
             debug.refused(command);
         }
-        if command == rows::HISTORY && debug.behind {
-            let args = history_args(debug);
-            if let Some(next) = self.send(command, &args, For::Reading) {
-                self.take(debug, command, &next);
+    }
+
+    /// Reads on the history cut at a page, a few pages in a turn; what is left is of a reading due
+    /// at once.
+    fn read_on(&mut self, debug: &mut Debug) {
+        for _ in 0..PAGES_A_TURN {
+            if !debug.behind {
+                return;
             }
+            let args = history_args(debug);
+            let Some(next) = self.send(rows::HISTORY, &args, For::Reading) else {
+                return;
+            };
+            self.take(debug, rows::HISTORY, &next);
+        }
+        if debug.behind {
+            self.moved = true;
+            self.due = Some(Instant::now());
         }
     }
 

@@ -737,6 +737,25 @@ fn a_page_cut_is_read_on_and_an_image_cut_is_left_out() {
     assert_eq!(debug.chart(Chart::Steps).len(), 1);
 }
 
+/// The pill asked is measured whatever hid the measures, until two readings find them shown; past
+/// them, a command that hides them is let be. Fault to see failing: a pill asked that never shows.
+#[test]
+fn a_pill_asked_is_measured_and_a_command_hides_it_after() {
+    let mut debug = debug();
+    let shown = |debug: &mut Debug, visible: bool| {
+        debug.take(rows::MEASURES, &json!({"visible": visible, "windows": []}));
+        debug.end();
+    };
+    debug.want();
+    shown(&mut debug, true);
+    shown(&mut debug, false);
+    assert!(debug.to_measure(false), "hidden by the close of the panel");
+    shown(&mut debug, true);
+    shown(&mut debug, false);
+    assert!(!debug.to_measure(false), "hidden by a command");
+    assert!(debug.to_measure(true), "the panel open");
+}
+
 /// The pill dropped stays there until its settings hold the place, or another is written. Fault to
 /// see failing: a pill that jumps back to where it was taken.
 #[test]

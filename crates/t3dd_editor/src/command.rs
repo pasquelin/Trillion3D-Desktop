@@ -4177,6 +4177,9 @@ pub mod commands {
         if session.editor.open(panel) != open {
             session.editor.set_open(writ(), panel, open);
         }
+        if shown == Shown::Pill {
+            session.debug.want();
+        }
         if !open {
             // What was pointed out is put away with the panel.
             session.debug.focus = None;
