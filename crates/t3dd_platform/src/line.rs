@@ -50,7 +50,7 @@ pub enum WindowNotice {
         /// Whether it has the focus.
         focused: bool,
     },
-    /// It was hidden from sight, or came back.
+    /// It was hidden from sight (by the system, minimised, or not shown), or came back.
     Occluded {
         /// The window.
         id: WindowId,
@@ -151,8 +151,8 @@ pub trait LineWindows {
     /// The display the system gives `window`, by the identifier the system gives the display,
     /// as the table keeps it; `None` when it is on none of the list, or not open.
     fn display_of(&self, window: WindowId) -> Option<DisplayKey>;
-    /// Whether `window` is hidden from sight or minimised, as the table keeps it; `None` when it
-    /// is not open.
+    /// Whether `window` is hidden from sight, minimised and not shown comprised, as the table
+    /// keeps it; `None` when it is not open.
     fn hidden_of(&self, window: WindowId) -> Option<bool>;
     /// Writes the state of the surface of `window` for the commands; a change says
     /// `window.surface_revoked` or `window.surface_restored` when it is one.

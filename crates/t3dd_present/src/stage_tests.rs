@@ -742,6 +742,24 @@ impl Bench {
         self.assert_presents_without_loss(window, shared);
     }
 
+    /// Whether the images launched for the output of the shared state `shared` stop rising for a run
+    /// of cycles, one `asked` at each or not, within `TEST_WAIT_LIMIT`.
+    fn comes_to_rest(&mut self, shared: &OutputShared, asked: bool) -> bool {
+        let mut rendered = OutputCounters::read(&shared.counters.rendered);
+        let mut still = 0;
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            self.serve();
+            if asked {
+                self.ask_images();
+            }
+            self.cycle();
+            let now = OutputCounters::read(&shared.counters.rendered);
+            still = if now == rendered { still + 1 } else { 0 };
+            rendered = now;
+            still >= STILL_CYCLES
+        })
+    }
+
     /// Holds the main queue of the reference device of the module `gpu` (`held`), or lets it
     /// go and brings the card to every value submitted: held, a submission executes but the card
     /// never reaches its value.
@@ -2219,18 +2237,9 @@ fn no_wait_on_frame_threads_for_present() {
         "the middle cycle took {held:?} the card held, {free:?} the card free"
     );
     // The bound reached: the images launched stop rising for a run of cycles.
-    let mut rendered = OutputCounters::read(&shared.counters.rendered);
-    let mut still = 0;
-    let stopped = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
-        bench.serve();
-        bench.ask_images();
-        bench.cycle();
-        let now = OutputCounters::read(&shared.counters.rendered);
-        still = if now == rendered { still + 1 } else { 0 };
-        rendered = now;
-        still >= STILL_CYCLES
-    });
+    let stopped = bench.comes_to_rest(&shared, true);
     assert!(stopped, "the images launched stop at the bound");
+    let rendered = OutputCounters::read(&shared.counters.rendered);
     for _ in 0..HELD_CYCLES {
         bench.serve();
         bench.ask_images();
@@ -3781,4 +3790,48 @@ fn a_fault_on_one_window_leaves_the_other_running() {
     assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
     let shared = bench.shared_of(first);
     assert!(bench.presents_more(first, &shared, 1), "the first again");
+}
+
+/// An image lost on its way to the screen, its stage at rest, is drawn again by itself: the window
+/// never keeps what it showed before a change. Here the queue is held past
+/// `present.queue_retry_periods`, then let go; nothing else asks an image. Fault seen failing: no
+/// image asked for the one lost (#189, #197).
+#[test]
+fn an_image_lost_at_rest_is_drawn_again() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    bench.producing = false;
+    assert!(
+        bench.comes_to_rest(&shared, false),
+        "at rest, no image comes"
+    );
+    let presented = OutputCounters::read(&shared.counters.presented);
+    let device = bench.strong_device();
+    let main = device.queues().native(QueueRole::Main);
+    Bench::reference(&device).hold_token(main, true);
+    bench.ask_images();
+    let turn = |bench: &mut Bench, done: &dyn Fn() -> bool| {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            bench.serve();
+            bench.cycle();
+            done()
+        })
+    };
+    assert!(
+        turn(&mut bench, &|| {
+            shared.counters.lost(LostReason::RejectedByApi) > 0
+        }),
+        "the image is lost, its queue held: {}",
+        bench.status()
+    );
+    Bench::reference(&device).hold_token(main, false);
+    assert!(
+        turn(&mut bench, &|| {
+            OutputCounters::read(&shared.counters.presented) > presented
+        }),
+        "drawn again by itself: {}",
+        bench.status()
+    );
 }

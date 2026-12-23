@@ -211,7 +211,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError>;
 }
 pub struct ResourceRead<'w, T>;  pub struct ResourceWrite<'w, T>;  pub struct EventInbox<'w, E>;  pub struct EventOutbox<'w, E>;
-pub struct WakeAt<'w>;                                         // pose the step at which to be called back
+pub struct WakeAt<'w>;                                         // pose the step at which to be called back; start(): the instant this step starts at
 pub struct ReduceInOrder<'w, V>;                               // float sums, pairwise tree aligned on row rank (§3.8)
 pub struct DeferredWriter<'w> { /* this participant's lane and this chunk's cell; obtained through a chunk or row view */ }
 impl DeferredWriter<'_> {

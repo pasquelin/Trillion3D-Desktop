@@ -206,6 +206,8 @@ pub struct OutputShared {
     screen_says: AtomicBool,
     /// `present.acquire_timeout_periods`, as the module last applied it: read at each turn.
     acquire_periods: AtomicU32,
+    /// `present.queue_retry_periods`, as the module last applied it: read at each turn.
+    queue_retry_periods: AtomicU32,
     /// `present.rest_wake_ms`, as the module last applied it: read at each turn.
     rest_wake_ms: AtomicU32,
     state: AtomicU8,
@@ -348,6 +350,7 @@ impl OutputShared {
             ),
             screen_says: AtomicBool::new(false),
             acquire_periods: AtomicU32::new(0),
+            queue_retry_periods: AtomicU32::new(0),
             rest_wake_ms: AtomicU32::new(0),
             state: AtomicU8::new(OutputState::Creating.byte()),
             rebuild: AtomicBool::new(false),
@@ -602,7 +605,8 @@ impl OutputShared {
     }
 
     /// Asks the next image of the output launched though nothing new is shown: what fills it
-    /// changed.
+    /// changed, or the image that showed it was lost. At its next refresh, at rest too; hidden, once
+    /// it is shown again. From any thread.
     pub fn ask_image(&self) {
         self.shown_new.store(true, Ordering::Release);
     }
@@ -646,6 +650,8 @@ impl OutputShared {
         self.mode_choice.store(base.mode.byte(), Ordering::Relaxed);
         self.acquire_periods
             .store(base.acquire_timeout_periods, Ordering::Relaxed);
+        self.queue_retry_periods
+            .store(base.queue_retry_periods, Ordering::Relaxed);
         self.rest_wake_ms
             .store(base.rest_wake_ms, Ordering::Relaxed);
     }
@@ -770,6 +776,12 @@ impl OutputShared {
     /// at least one.
     pub fn acquire_periods(&self) -> u32 {
         self.acquire_periods.load(Ordering::Relaxed).max(1)
+    }
+
+    /// The periods of the display a presentation is tried again for at most on a queue held
+    /// (`present.queue_retry_periods`), at least one.
+    pub(crate) fn queue_retry_periods(&self) -> u32 {
+        self.queue_retry_periods.load(Ordering::Relaxed).max(1)
     }
 
     /// The longest its thread sleeps (`present.rest_wake_ms`), in milliseconds.
