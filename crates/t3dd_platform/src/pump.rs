@@ -29,7 +29,7 @@ use crate::backend::{
 };
 use crate::client::{
     LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode,
-    WindowSpec,
+    WindowPlace, WindowSpec,
 };
 use crate::cursor::CursorMode;
 use crate::display::{DisplayChanges, DisplayKeeper, DisplayKey};
@@ -990,6 +990,15 @@ impl PumpCore {
         if self.fault.is_some() {
             return;
         }
+        // Lowered before a line is served and before the queue is read, by an exchange, never a plain
+        // store, so that nothing handed to a line, nor any request, is left without a wake. Another
+        // thread writes, then raises the flag by an exchange. If its raise comes after this
+        // lowering, it reads the flag down and wakes the loop again. If it comes before, this
+        // exchange reads it (an exchange reads the last value written) and acquires what that thread
+        // wrote before, its request comprised, which the lines and the reads of the queue below then
+        // see. No fence: on the machines of the engine an exchange costs what a sequentially
+        // consistent store costs.
+        let _raised = self.shared.wake_posted.swap(false, Ordering::SeqCst);
         // The lines first: a surface lent comes back, or goes, before a request closes its window.
         self.take_lines();
         self.with_lines(Some(&mut *out), |line, view| line.serve(view));
@@ -1001,14 +1010,6 @@ impl PumpCore {
         if !self.ended && !self.shared.close_all.load(Ordering::Relaxed) {
             self.start();
         }
-        // Lowered before the queue is read, by an exchange, never a plain store, so that no
-        // request is left without a wake. A client pushes, then raises the flag by an exchange.
-        // If its raise comes after this lowering, it reads the flag down and wakes the loop
-        // again. If it comes before, this exchange reads it (an exchange reads the last value
-        // written) and acquires what the client wrote before, its request comprised, which the
-        // reads of the queue below then see. No fence: on the machines of the engine an exchange
-        // costs what a sequentially consistent store costs.
-        let _raised = self.shared.wake_posted.swap(false, Ordering::SeqCst);
         // A start blocked for want of a display waits, or a life running finds none: the
         // displays are read at each passage the system gives, none being told otherwise under
         // winit; never a timer. A life ended reads nothing more for it.
@@ -1180,12 +1181,17 @@ impl PumpCore {
         }
         // No display, or a display named that the list does not have: refused before anything
         // is taken from the list, the slot freed, its handle read as stale from now on.
-        // A child whose parent went, or closes, since it was asked: refused as well.
+        // A child whose parent went, or closes, since it was asked: refused as well; and a menu or a
+        // tooltip asked before the loop knew that its system floats none. A life ended opens nothing
+        // more: its line, still served, may ask.
         let parent = spec.placement.child.map(|child| child.parent);
         let native_parent = parent.and_then(|parent| self.open_native(parent));
-        let refused = self.displays.kept().is_empty()
+        let floats = spec.placement.floats();
+        let refused = self.ended
+            || self.displays.kept().is_empty()
             || !spec.mode.names_one_of(self.displays.kept())
-            || parent.is_some() != native_parent.is_some();
+            || parent.is_some() != native_parent.is_some()
+            || (floats && self.shared.link.no_floating.load(Ordering::Acquire));
         let made = if refused {
             Err(())
         } else {
@@ -1205,10 +1211,6 @@ impl PumpCore {
                 set_flag(&mut flags, flag::VISIBLE, spec.placement.visible);
                 set_flag(&mut flags, flag::IME, spec.ime);
                 let own_header = spec.header == WindowHeader::Own;
-                let floats = spec
-                    .placement
-                    .child
-                    .is_some_and(|child| child.role.floats());
                 set_flag(
                     &mut flags,
                     flag::DECORATED,
@@ -1607,7 +1609,7 @@ fn tell(outlets: &PumpOutlets, topic: facts::Topic, id: WindowId, second: u64) {
 /// What the loop lends a line on the main thread (`LineWindows`).
 struct LineView<'a, 'w> {
     table: &'a mut WindowTable,
-    shared: &'a PumpShared,
+    shared: &'a Arc<PumpShared>,
     outlets: &'a PumpOutlets,
     /// The windows of the system, lent at a batch of requests and at a closing; absent at an
     /// event.
@@ -1628,9 +1630,20 @@ impl HeaderWindows for HeaderView<'_, '_> {
 }
 
 impl EventWindows for LineView<'_, '_> {
+    fn client(&self) -> WindowClient {
+        WindowClient {
+            shared: Arc::clone(self.shared),
+        }
+    }
+
     fn frame_of(&mut self, window: WindowId) -> Option<WindowFrame> {
         let (_, native) = self.table.native_of(window)?;
         self.out.as_mut()?.frame_of(native)
+    }
+
+    fn place_of(&mut self, window: WindowId) -> Option<WindowPlace> {
+        let (_, native) = self.table.native_of(window)?;
+        self.out.as_mut()?.place_of(native)
     }
 }
 
