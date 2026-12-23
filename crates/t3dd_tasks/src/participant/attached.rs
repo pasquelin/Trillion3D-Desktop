@@ -751,7 +751,7 @@ impl AttachedThread {
                 shared
                     .graphs
                     .at_rest(shared, place, &mut self.stage.graphs, false);
-                arena.end_stage(None);
+                self.stage.end_arena(arena, &shared.slots[place].state);
                 // `find` found its own queues empty and took their bits out (amendment 25
                 // point 20).
                 self.bits_left = false;
@@ -1115,7 +1115,7 @@ impl AttachedThread {
             shared
                 .graphs
                 .at_rest(shared, place, &mut self.stage.graphs, false);
-            arena.end_stage(None);
+            self.stage.end_arena(arena, &shared.slots[place].state);
             match awaited.register(shared, place) {
                 WaitFor::Finished => break Ok(WaitReport::Done),
                 WaitFor::Taken => break Err(TaskError::WaitTaken),

@@ -33,7 +33,7 @@ pub enum MemoryPressure {
     Critical,
 }
 
-t3dd_base::define_choice_table!(pub(crate) MemoryPressure { Normal, Warning, Critical } read byte);
+t3dd_base::define_choice_table!(MemoryPressure { Normal, Warning, Critical } read byte);
 
 impl MemoryPressure {
     /// The text form.

@@ -11,6 +11,7 @@
 //! is inserted or removed meanwhile; objects never move.
 
 mod blocks;
+mod directory;
 mod flat;
 mod slot;
 
@@ -23,7 +24,10 @@ use crate::codes;
 use crate::rules;
 use crate::settings::names;
 
+pub use directory::pools;
+
 use blocks::BlockStore;
+use directory::PoolCard;
 use flat::FlatStore;
 use slot::Slot;
 
@@ -40,7 +44,7 @@ t3dd_base::define_choice_table! {
         /// slots_per_block`); the overflow must be `refuse`.
         Flat,
     }
-    read docs
+    read byte docs
 }
 
 impl PoolLayout {
@@ -63,7 +67,7 @@ t3dd_base::define_choice_table! {
         /// counted, and its owner reports it.
         GrowAndReport,
     }
-    read docs
+    read byte docs
 }
 
 impl PoolOverflow {
@@ -178,6 +182,24 @@ enum Storage<T> {
     Flat(FlatStore<T>),
 }
 
+impl<T> Storage<T> {
+    /// The slots it holds without growing.
+    fn capacity_slots(&self) -> u64 {
+        match self {
+            Self::Blocks(store) => store.capacity_slots(),
+            Self::Flat(store) => store.capacity_slots(),
+        }
+    }
+
+    /// Its ceiling of blocks: a flat pool is one array, which never grows.
+    fn max_blocks(&self, limits: &PoolLimits) -> u32 {
+        match self {
+            Self::Blocks(_) => limits.max_blocks,
+            Self::Flat(_) => 1,
+        }
+    }
+}
+
 /// A pool of `T`: insertion and removal without allocation while a block has room;
 /// reading by handle in one comparison of generations.
 pub struct Pool<T> {
@@ -186,6 +208,8 @@ pub struct Pool<T> {
     limits: PoolLimits,
     live: u64,
     growths: u64,
+    /// Its card in the directory of the pools.
+    card: &'static PoolCard,
 }
 
 impl<T> Pool<T> {
@@ -198,12 +222,14 @@ impl<T> Pool<T> {
             PoolLayout::Blocks => Storage::Blocks(BlockStore::new(&limits, account)),
             PoolLayout::Flat => Storage::Flat(FlatStore::new(&limits, account)),
         };
+        let card = directory::take_card(&stats_of(&storage, account, &limits, 0, 0));
         Ok(Self {
             storage,
             account,
             limits,
             live: 0,
             growths: 0,
+            card,
         })
     }
 
@@ -240,7 +266,15 @@ impl<T> Pool<T> {
         {
             store.take_back_all(self.account);
         }
+        self.publish_counts();
         Ok(())
+    }
+
+    /// Writes what the pool counts now in its card, which `memory.pool.list` reads: called by
+    /// its owner at its service point. No lock, no allocation. A growth, new limits and blocks
+    /// given back do it too; an insertion and a removal never do.
+    pub fn publish_counts(&self) {
+        self.card.publish(&self.stats());
     }
 
     /// Inserts `value`. Without allocation while a block has room; else, under
@@ -266,6 +300,7 @@ impl<T> Pool<T> {
     #[inline(never)]
     fn insert_cold(&mut self, value: T) -> Result<RawHandle, PoolFull<T>> {
         let may_grow = self.limits.overflow == PoolOverflow::GrowAndReport;
+        let growths = self.growths;
         let inserted = match &mut self.storage {
             Storage::Blocks(store) if may_grow => {
                 if store.grow(self.limits.max_blocks, self.account) {
@@ -280,6 +315,9 @@ impl<T> Pool<T> {
         match inserted {
             Ok(handle) => {
                 self.live += 1;
+                if self.growths != growths {
+                    self.publish_counts();
+                }
                 Ok(handle)
             }
             Err(value) => Err(self.full(value)),
@@ -291,16 +329,8 @@ impl<T> Pool<T> {
         PoolFull {
             value,
             capacity_slots: self.capacity_slots(),
-            max_blocks: self.max_blocks(),
+            max_blocks: self.storage.max_blocks(&self.limits),
             overflow: self.limits.overflow,
-        }
-    }
-
-    /// Its ceiling of blocks: a flat pool is one array, which never grows.
-    fn max_blocks(&self) -> u32 {
-        match &self.storage {
-            Storage::Blocks(_) => self.limits.max_blocks,
-            Storage::Flat(_) => 1,
         }
     }
 
@@ -360,10 +390,7 @@ impl<T> Pool<T> {
 
     /// The slots the pool holds without growing.
     pub fn capacity_slots(&self) -> u64 {
-        match &self.storage {
-            Storage::Blocks(store) => store.capacity_slots(),
-            Storage::Flat(store) => store.capacity_slots(),
-        }
+        self.storage.capacity_slots()
     }
 
     /// Gives back to the global allocator every block left entirely free, keeping the
@@ -371,39 +398,60 @@ impl<T> Pool<T> {
     /// only. A flat pool, and a pool under `refuse`, give nothing back: their capacity is
     /// fixed at load, and taking a block again would allocate in a frame.
     pub fn release_free_blocks(&mut self) -> usize {
-        match &mut self.storage {
+        let given_back = match &mut self.storage {
             Storage::Blocks(store) if self.limits.overflow == PoolOverflow::GrowAndReport => {
                 store.release_free_blocks(self.account)
             }
             Storage::Blocks(_) | Storage::Flat(_) => 0,
-        }
+        };
+        self.publish_counts();
+        given_back
     }
 
-    /// What `memory.pool.list` shows of this pool.
+    /// What the pool counts now.
     pub fn stats(&self) -> PoolStats {
-        let (blocks_held, blocks_given_back, retired_slots) = match &self.storage {
-            Storage::Blocks(store) => store.counts(),
-            // One array: one block, as its tag counts it.
-            Storage::Flat(store) => (1, 0, store.retired_slots()),
-        };
-        PoolStats {
-            account: self.account,
-            layout: self.limits.layout,
-            overflow: self.limits.overflow,
-            capacity_slots: self.capacity_slots(),
-            live: self.live,
-            blocks_held,
-            blocks_given_back,
-            max_blocks: self.max_blocks(),
-            growths: self.growths,
-            retired_slots,
-            slot_bytes: Self::slot_bytes(),
-        }
+        stats_of(
+            &self.storage,
+            self.account,
+            &self.limits,
+            self.live,
+            self.growths,
+        )
+    }
+}
+
+/// What a pool of this storage counts.
+fn stats_of<T>(
+    storage: &Storage<T>,
+    account: MemoryAccount,
+    limits: &PoolLimits,
+    live: u64,
+    growths: u64,
+) -> PoolStats {
+    let (capacity_slots, max_blocks) = (storage.capacity_slots(), storage.max_blocks(limits));
+    let (blocks_held, blocks_given_back, retired_slots) = match storage {
+        Storage::Blocks(store) => store.counts(),
+        // One array: one block, as its tag counts it.
+        Storage::Flat(store) => (1, 0, store.retired_slots()),
+    };
+    PoolStats {
+        account,
+        layout: limits.layout,
+        overflow: limits.overflow,
+        capacity_slots,
+        live,
+        blocks_held,
+        blocks_given_back,
+        max_blocks,
+        growths,
+        retired_slots,
+        slot_bytes: Pool::<T>::slot_bytes(),
     }
 }
 
 impl<T> Drop for Pool<T> {
     fn drop(&mut self) {
+        self.card.give_back();
         match &self.storage {
             Storage::Blocks(store) => store.give_back_all(self.account),
             Storage::Flat(store) => store.give_back_all(self.account),

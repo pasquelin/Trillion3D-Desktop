@@ -3,7 +3,7 @@
 //!
 //! A trim never reaches a container through a shared pointer: each owner trims what it
 //! holds, with its exclusive access. Modules at their `trim` step; the arenas, by their
-//! worker, at the end of the next stage, once they see that the trim request number moved
+//! worker, at the end of the next stage or at its next rest, once they see that the trim request number moved
 //! (`trim_requested_epoch`). What owners give back returns to the global allocator; that
 //! the allocator gives it on to the system is not certain, hence the release nudge, behind
 //! the setting `memory.release.on`.
@@ -32,6 +32,14 @@ pub enum TrimScope {
     /// system.
     Allocator,
 }
+
+t3dd_base::define_choice_table!(TrimScope {
+    Arenas,
+    Pools,
+    Buffers,
+    All,
+    Allocator,
+} read byte);
 
 impl TrimScope {
     /// The text form.
@@ -85,7 +93,7 @@ pub fn trim_requested_epoch() -> u64 {
 }
 
 /// Accepts a trim of `scope` and, if it covers the arenas, moves the request number so
-/// that each worker trims its arena at the end of its next stage. Refused, and nothing
+/// that each worker trims its arena at the end of its next stage or at its next rest. Refused, and nothing
 /// moves, when the scope asks the allocator and that is not available.
 /// `returns_to_system` is the fact `memory.returns_to_system`.
 pub fn request_trim(
