@@ -139,6 +139,7 @@ fn facts(image: u64) -> ImageFacts {
     ImageFacts {
         image,
         extent: [8, 8],
+        capacity: [8, 8],
         region: 0,
         case: u32::try_from(image % 2).unwrap_or(0),
         layer: 0,

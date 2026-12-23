@@ -725,6 +725,10 @@ Les précisions sont rangées en sections amendement [`001-les-neuf-reponses-du-
 | Fichier | Sections | Lignes |
 |---|---|---|
 
+## Choix du mainteneur
+
+- « Oui, même règle » (questionnaire, 2026-12-22) : « Seule la zone d'envoi commune n'est pas annoncée. Le contrôle reste entier pour toutes les autres zones. » La zone d'envoi commune est l'anneau d'envoi (partie 005, §3.9).
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

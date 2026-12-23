@@ -1013,19 +1013,29 @@ impl MetalDevice {
         state: &mut TapeEncoding<'_>,
     ) -> Result<(), SkippedCommand> {
         let in_pass = state.in_render_pass();
+        let mut written = None;
         for cut in read_cuts(words) {
             if in_pass {
                 state.note_cut(&cut);
             }
-            if let SyncCut::Stages { before, after, .. } = cut {
+            let taken = matches!(cut, SyncCut::Alias { .. });
+            if let Some(SyncCut::Stages { before, after, .. }) = cut.by_stages() {
+                let after = encoded_pass_kinds(after);
                 let cut = bridge::Cut {
                     before: encoded_pass_kinds(before),
-                    after: encoded_pass_kinds(after),
+                    // The pass that takes a range of a heap waits, never the passes after it.
+                    after: match (taken, in_pass) {
+                        (false, _) => after,
+                        (true, true) => PassKinds::RENDER,
+                        (true, false) => after.without(PassKinds::RENDER),
+                    },
                 };
-                // A side of builds alone orders nothing this lot encodes.
-                if cut.before.is_empty() || cut.after.is_empty() {
+                // A side of builds alone orders nothing this lot encodes; a cut just written, as
+                // several ranges taken at once ask, is written once.
+                if cut.before.is_empty() || cut.after.is_empty() || written == Some(cut) {
                     continue;
                 }
+                written = Some(cut);
                 if in_pass {
                     state.hold_cut(cut);
                 } else {
@@ -1646,12 +1656,12 @@ impl MetalDevice {
             }
             let mut stages = 0;
             for cut in cuts {
-                if let SyncCut::Stages {
+                if let Some(SyncCut::Stages {
                     before,
                     after,
                     before_access,
                     after_access,
-                } = *cut
+                }) = cut.by_stages()
                 {
                     out.cuts.push(bridge::CutEntry {
                         before,

@@ -10,14 +10,11 @@ use t3dd_gpu::{BindIndex, BufferId, GpuDevice, ImageTapesSlot, TextureId};
 use t3dd_tasks::ExclusiveOutcome;
 
 use crate::bind::{CardObject, bind};
-use crate::compile::{
-    CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, OrderMode,
-    ResourceShape, compile,
-};
-use crate::compile_work::CompileEnd;
+use crate::compile::{CompileInput, CompiledRenderGraph, CutsMode, OrderMode, compile};
+use crate::compile_work::{CompileEnd, CompileWork};
 use crate::declare::PassSet;
 use crate::error::RenderGraphError;
-use crate::graphs::open_upload_regions;
+use crate::graphs::{RenderOutputId, device_footprints, open_upload_regions};
 use crate::image::PlanSwitches;
 use crate::nodes::{OutputImage, OutputImageParts};
 use crate::output::{OutputExtent, OutputOutcome};
@@ -28,19 +25,6 @@ use crate::record::NeutralObjects;
 /// option of the tests turns on no other.
 const fn unmade(rank: u32) -> RawHandle {
     RawHandle::new(rank, NonZeroU32::MIN)
-}
-
-/// The footprints of the image made by hand, whose passes hold no resource of their own: one that did
-/// would go past every budget.
-struct NoFootprints;
-
-impl FootprintSource for NoFootprints {
-    fn footprint(&self, _shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
-        Ok(Footprint {
-            bytes: u64::MAX,
-            align: 1,
-        })
-    }
 }
 
 /// Fixed (test): the neutral objects of the image, which no pass of its tests reads.
@@ -65,6 +49,11 @@ const BLOCK_ALIGN: u64 = 256;
 /// Fixed (test): the share of its budget the memory of a form warns past, in thousandths.
 const WARN_PERMILLE: u32 = 250;
 
+/// An output of the place `slot` that no graph opened, for the tests of what names one.
+pub const fn output_id(slot: u32) -> RenderOutputId {
+    RenderOutputId::unopened(slot)
+}
+
 /// What goes wrong in the outputs of a test (`RenderGraphs::faults`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GraphFaults {
@@ -72,6 +61,8 @@ pub struct GraphFaults {
     pub interrupted: u32,
     /// The code the graph of the form before is refused by, each time it is asked.
     pub no_graph_before: Option<ErrorCode>,
+    /// The code every compilation is refused by, while there is one.
+    pub refused: Option<ErrorCode>,
 }
 
 impl GraphFaults {
@@ -92,7 +83,7 @@ impl GraphFaults {
 ///
 /// Those of the compilation.
 pub fn compile_by_hand(
-    device: &GpuDevice,
+    device: &Arc<GpuDevice>,
     sets: &[PassSet],
     extent: [u32; t3dd_gpu::EXTENT_AXES],
 ) -> Result<CompiledRenderGraph, RenderGraphError> {
@@ -112,7 +103,20 @@ pub fn compile_by_hand(
         max_units: 1,
         block_align: BLOCK_ALIGN,
     };
-    compile(sets, &input, &NoFootprints)
+    let account = t3dd_alloc::declare_account("render_graph.by_hand")
+        .unwrap_or_else(|error| panic!("the account: {error:?}"));
+    let footprints = device_footprints(account)?;
+    let access = device
+        .image_access()
+        .unwrap_or_else(|error| panic!("the gate: {error}"));
+    compile(sets, &input, &*footprints(&access))
+}
+
+/// The outcome of an output without an image, whose form that was to follow is refused, or not.
+pub fn outcome_by_hand(next_refused: bool) -> OutputOutcome {
+    let outcome = OutputOutcome::new(LOST_IMAGES);
+    outcome.set_next_refused(next_refused);
+    outcome
 }
 
 /// The image of the contribution `set` on `device`, at `extent`, one in flight, and how each of its
@@ -164,8 +168,16 @@ pub fn image_by_hand(
     (image, outcome)
 }
 
+/// Runs the compilation `work` on the calling thread, as its step would: its end, to give to
+/// `RenderGraphs::compile_ended`.
+pub fn compiled_by_hand(mut work: Box<CompileWork>) -> CompileEnd {
+    work.run(false);
+    CompileEnd::Finished(work)
+}
+
 /// One image of `image` played on the calling thread: the plan, each unit recorded, the gathering.
-/// The nodes of the card are played by nobody: an image gathered left. Whether it was. Nothing of it
+/// The nodes of the card are played by nobody: an image gathered left, and its region of the upload
+/// ring is given back, which no submission seals. Whether it was. Nothing of it
 /// allocates once warm, so that a test counts what its passes allocate.
 pub fn play_by_hand(image: &OutputImage, device: &GpuDevice) -> bool {
     open_upload_regions(device);
@@ -179,6 +191,8 @@ pub fn play_by_hand(image: &OutputImage, device: &GpuDevice) -> bool {
     let left = image.gather() == ExclusiveOutcome::Continue;
     if left {
         image.played_out();
+        // Kept, the region would hold the uploads of every image played so, until one is refused.
+        image.give_region_back();
     }
     left
 }

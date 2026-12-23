@@ -1,0 +1,145 @@
+# The recipes of the render and the structures it shares with Rust, which
+# `shader_build.bindings.generate` turns into `src/shaders/generated.rs`.
+
+[[structure]]
+name = "DrawDelta"
+source = "scene.slang"
+
+[[structure]]
+name = "InstanceRecord"
+source = "scene.slang"
+
+[[structure]]
+name = "PlacementMove"
+source = "scene.slang"
+
+[[structure]]
+name = "MeshRecord"
+source = "scene.slang"
+indices = ["headers_buffer", "vertices_buffer", "triangles_buffer"]
+
+[[structure]]
+name = "SceneTable"
+source = "scene.slang"
+indices = ["entities_buffer", "waiting_buffer", "meshes_buffer"]
+
+[[structure]]
+name = "PlainLight"
+source = "scene.slang"
+
+[[structure]]
+name = "CameraBlock"
+source = "scene.slang"
+
+[[structure]]
+name = "CullCounts"
+source = "scene.slang"
+
+[[structure]]
+name = "SceneApplyPush"
+source = "scene_apply.slang"
+push = true
+indices = ["scene", "records"]
+
+[[structure]]
+name = "ViewSetupPush"
+source = "view_setup.slang"
+push = true
+indices = ["cameras", "views", "counts"]
+
+[[structure]]
+name = "CullInstancesPush"
+source = "cull_instances.slang"
+push = true
+indices = ["scene", "views", "counts", "list", "arguments"]
+
+[[structure]]
+name = "CullMeshletsPush"
+source = "cull_meshlets.slang"
+push = true
+indices = ["scene", "views", "counts", "instances", "list", "arguments"]
+
+[[structure]]
+name = "RasterPush"
+source = "raster_instances.slang"
+push = true
+indices = ["scene", "views", "instances", "list"]
+
+[[structure]]
+name = "ShadePush"
+source = "shade_plain.slang"
+push = true
+indices = ["light", "scene", "views", "instances", "list", "visibility", "depth", "color"]
+
+# The placements of the steps, written over the last state of the instances.
+[[recipe]]
+name = "render.apply_moves"
+sort = "compute"
+group = [64, 1, 1]
+push = "SceneApplyPush"
+entries = [{ stage = "compute", source = "scene_apply.slang", name = "apply_moves" }]
+
+[[recipe]]
+name = "render.apply_steps"
+sort = "compute"
+group = [64, 1, 1]
+push = "SceneApplyPush"
+entries = [{ stage = "compute", source = "scene_apply.slang", name = "apply_steps" }]
+
+[[recipe]]
+name = "render.view_setup"
+sort = "compute"
+group = [1, 1, 1]
+push = "ViewSetupPush"
+entries = [{ stage = "compute", source = "view_setup.slang", name = "view_setup" }]
+
+# Precise: the difference of two large positions keeps its millimetres only when its operations stay
+# in the order they are written.
+[[recipe]]
+name = "render.cull_instances"
+sort = "compute"
+group = [64, 1, 1]
+push = "CullInstancesPush"
+entries = [
+    { stage = "compute", source = "cull_instances.slang", name = "cull_instances", math = "precise" },
+]
+
+[[recipe]]
+name = "render.write_meshlet_dispatch"
+sort = "compute"
+group = [1, 1, 1]
+push = "CullInstancesPush"
+entries = [{ stage = "compute", source = "cull_instances.slang", name = "write_meshlet_dispatch" }]
+
+[[recipe]]
+name = "render.cull_meshlets"
+sort = "compute"
+group = [64, 1, 1]
+push = "CullMeshletsPush"
+entries = [{ stage = "compute", source = "cull_meshlets.slang", name = "cull_meshlets" }]
+
+[[recipe]]
+name = "render.write_draw"
+sort = "compute"
+group = [1, 1, 1]
+push = "CullMeshletsPush"
+entries = [{ stage = "compute", source = "cull_meshlets.slang", name = "write_draw" }]
+
+# One side, the depth reversed: the nearest is the greatest.
+[[recipe]]
+name = "render.raster_instances"
+sort = "render"
+push = "RasterPush"
+entries = [
+    { stage = "vertex", source = "raster_instances.slang", name = "raster_vertex" },
+    { stage = "fragment", source = "raster_instances.slang", name = "raster_fragment" },
+]
+targets = { colors = ["r32_uint"], depth = "depth32_float" }
+fixed = { cull = "back", depth = { compare = "greater", write = true } }
+
+[[recipe]]
+name = "render.shade_plain"
+sort = "compute"
+group = [8, 8, 1]
+push = "ShadePush"
+entries = [{ stage = "compute", source = "shade_plain.slang", name = "shade_plain" }]

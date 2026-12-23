@@ -210,7 +210,97 @@ pub(crate) fn entering_access(
     })
 }
 
-/// How the resource `resource` of `graph` enters each image.
+/// The last uses an image makes of a resource, which the image after waits for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct LastUses {
+    /// The stages that read it and that no write of its whole followed.
+    read: StageMask,
+    /// The stages of its last writes, back to the last one of its whole.
+    write: StageMask,
+    /// Their accesses.
+    write_access: AccessMask,
+}
+
+impl LastUses {
+    const NONE: Self = Self {
+        read: StageMask::NONE,
+        write: StageMask::NONE,
+        write_access: AccessMask::NONE,
+    };
+
+    /// Those of the two layers of a history, together.
+    fn with(self, twin: Self) -> Self {
+        Self {
+            read: self.read.with(twin.read),
+            write: self.write.with(twin.write),
+            write_access: self.write_access.with(twin.write_access),
+        }
+    }
+}
+
+/// Adds to `access`, how a resource of role `role` and rank `resource` enters each image, the last
+/// uses the image before made of it (`last`, by resource): its use outside orders the writes before
+/// it, never those uses. The first use of an image waits for the reads and for the writes: a read
+/// recorded waited for the writes already, and the wait then costs nothing; but the pass that reads
+/// may be skipped at an image, or read another level than the one written. The two layers of a
+/// history change places at each image: each waits for the uses of both.
+pub(crate) fn after_last_uses(
+    access: UseAccess,
+    role: ResourceRole,
+    resource: u32,
+    last: &[LastUses],
+) -> UseAccess {
+    let of = |resource: u32| last.get(to_index(resource)).copied();
+    let twin = match role {
+        ResourceRole::HistoryPrevious => resource.checked_add(1),
+        ResourceRole::HistoryCurrent => resource.checked_sub(1),
+        ResourceRole::Transient | ResourceRole::Kept | ResourceRole::Imported => None,
+    };
+    let last = of(resource)
+        .unwrap_or(LastUses::NONE)
+        .with(twin.and_then(of).unwrap_or(LastUses::NONE));
+    UseAccess {
+        stages: access.stages.with(last.read).with(last.write),
+        accesses: access.accesses.with(last.write_access),
+        reads: access.reads || !last.read.is_empty(),
+        writes: access.writes || !last.write.is_empty(),
+        ..access
+    }
+}
+
+/// The last uses an image makes of each resource, the passes in their order: `uses` gives those of
+/// one pass after the other, and `levels` the levels and layers of a resource.
+pub(crate) fn last_uses<'u>(
+    resources: usize,
+    passes: impl Iterator<Item = impl Iterator<Item = (u32, Interval, &'u UseAccess)> + Clone>,
+    levels: impl Fn(u32) -> (u32, u32),
+) -> Vec<LastUses> {
+    let mut last = vec![LastUses::NONE; resources];
+    for uses in passes {
+        for (resource, interval, _) in uses.clone().filter(|(.., access)| access.writes) {
+            let (mips, layers) = levels(resource);
+            if interval.covers(Interval::real(mips, layers))
+                && let Some(last) = last.get_mut(to_index(resource))
+            {
+                *last = LastUses::NONE;
+            }
+        }
+        for (resource, _, access) in uses {
+            let Some(last) = last.get_mut(to_index(resource)) else {
+                continue;
+            };
+            if access.writes {
+                last.write = last.write.with(access.stages);
+                last.write_access = last.write_access.with(access.accesses);
+            } else {
+                last.read = last.read.with(access.stages);
+            }
+        }
+    }
+    last
+}
+
+/// How the resource `resource` of `graph` enters each image, its use outside alone read.
 fn entering(graph: &Graph, resource: u32) -> UseAccess {
     graph
         .resource(resource)
@@ -306,8 +396,25 @@ pub(crate) fn cuts(
     let mut pasts: Vec<Vec<Past>> = Vec::with_capacity(resources);
     let mut maps: Vec<Option<LayoutMap>> = Vec::with_capacity(resources);
     let mut levels: Vec<(u32, u32)> = Vec::with_capacity(resources);
+    let last = last_uses(
+        resources,
+        order.iter().map(|&pass| {
+            let uses = graph.uses_of(pass).iter();
+            uses.map(|used| (used.resource, used.interval, &used.access))
+        }),
+        |resource| {
+            graph
+                .resource(resource)
+                .map_or((1, 1), |entry| origin_levels(&entry.origin))
+        },
+    );
     for (resource, entry) in graph.resources.iter().enumerate() {
         let access = entering(graph, rank(resource));
+        let access = if entry.role == ResourceRole::Transient {
+            access
+        } else {
+            after_last_uses(access, entry.role, rank(resource), &last)
+        };
         pasts.push(if access.writes || access.reads {
             vec![Past {
                 position: ENTERING,

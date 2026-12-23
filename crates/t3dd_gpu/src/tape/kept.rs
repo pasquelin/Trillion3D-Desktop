@@ -19,7 +19,8 @@
 //! **Its native form** (`KeptBatch`) is made by the realization (`SubmitBackend::encode_kept`),
 //! at the service point of the module, off the image: the plan of an image asks it, the service
 //! point makes the forms asked within `gpu.kept.service_budget_us`. A form is faithful to its
-//! tape or does not exist: refused for a fault of the tape, it is never asked again; for want of
+//! tape or does not exist: refused for a fault of the tape, or for data it pushes, which would lie in
+//! a region of the upload ring that opens again for another image, it is never asked again; for want of
 //! room, it is asked again once a service point gave a form back; for want of residence, after a
 //! back-off that doubles at each refusal in a row, up to `gpu.kept.residence_retry_max_points`
 //! service points. Its end is that of an object: when its part
@@ -92,7 +93,7 @@ enum FormState {
     Asked { refusals: u32 },
     /// Made: its cell holds it.
     Made,
-    /// Refused for a fault of the tape: never asked again.
+    /// Refused for a fault of the tape, or for data it pushes: never asked again.
     Faulty,
     /// Refused for want of room; `seen` the word of retry of room read at the refusal.
     WantsRoom { seen: u32 },
@@ -710,7 +711,7 @@ impl GpuDevice {
             let queue = self.objects.queues.native(shape.header.queue);
             match self
                 .backend_ref()
-                .encode_kept(&tape, &self.handles(), queue)
+                .encode_kept(&tape, &self.handles().of_native_form(), queue)
             {
                 Ok(batch) => {
                     let entry = self.kept_entry(&tape);
@@ -1103,6 +1104,34 @@ pub(crate) mod tests {
         assert!(other.ask_form(&device));
         device.serve_kept_forms();
         assert!(other.form_guard().is_some());
+    }
+
+    /// A kept tape that pushes data gets no native form (#162): its slice would lie in the region of
+    /// its header, which opens again for another image while the form is still submitted. It is encoded
+    /// at each image. Fault it catches: the form made, a slice taken from a region no image holds.
+    #[test]
+    fn a_kept_tape_that_pushes_data_has_no_native_form() {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        assert!(device.begin_upload_region(0).is_ok());
+        let kept = copy_tape(&device, &HEADER, |recorder| {
+            assert_eq!(recorder.push_data(&[7; 16]), Ok(()));
+        })
+        .keep()
+        .unwrap_or_else(|error| panic!("kept: {error}"));
+        assert!(kept.ask_form(&device));
+        device.serve_kept_forms();
+        assert!(kept.form_guard().is_none(), "no native form");
+        assert_eq!(state_of(&kept), FormState::Faulty);
+        assert_eq!(device.backend_ref().upload_taken(0), Ok(0), "nothing taken");
+        lend_all(&device, vec![ImageTape::Kept(kept)]);
+        images(&device, 1, true).run();
+        assert_eq!(device.image.kept_reencoded(), 1, "the tape encoded");
+        assert_eq!(
+            encode_status_of(&device).skipped.faulty,
+            0,
+            "nothing skipped"
+        );
+        drop(device.take_back_image_tapes());
     }
 
     #[test]

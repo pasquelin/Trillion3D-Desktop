@@ -3,7 +3,7 @@
 //! the reprojection, its views — and the nodes of its owner placed around the graph of its image;
 //! how the last image of the output ended, whatever form drew it (R5.4).
 
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{NameKey, PERMILLE, pair_of_word, word_of_pair};
@@ -99,7 +99,8 @@ pub struct OutputDesc {
 /// Why an image was lost.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ImageLoss {
-    /// The card had no reserve free for it: its case, or its slice of the upload ring.
+    /// The card had no reserve free for it: its case, its region of the upload ring,
+    /// or its slice of it.
     NoReserve,
     /// The device ends.
     DeviceEnded,
@@ -107,8 +108,8 @@ pub enum ImageLoss {
     TapesLost,
     /// The list of another output was lent already.
     LendRefused,
-    /// A pass failed while the texture of a current import was replaced: the next image takes
-    /// the new one.
+    /// A pass failed while the texture of a current import was replaced, or for what it says is not
+    /// there yet (`PassRecord::blames`): a later image takes it.
     Retaken,
     /// It went to its end, but the card refused it or skipped a command of it whose object was
     /// destroyed after its recording: what it drew is not what its passes recorded. It proves no
@@ -126,7 +127,8 @@ pub enum ImageLoss {
     PathBlocked,
     /// A pass at fault, on which what leaves the graph depends.
     PassFault,
-    /// It began and nothing ended it: a node that failed.
+    /// It began and nothing ended it: a node that failed. Or a node of the card failed as it sent the
+    /// image that held its region of the upload ring, and the end of that one is not proved yet.
     Interrupted,
 }
 
@@ -224,6 +226,8 @@ struct OutcomeWords {
     gone: AtomicU32,
     /// `render_graph.trial.lost_images`, as last applied.
     bound: AtomicU32,
+    /// Whether the form that was to follow is refused, written at the point of service.
+    next_refused: AtomicBool,
 }
 
 /// How the last image of an output ended, shared by every form of it: read by its owner when
@@ -247,6 +251,7 @@ impl OutputOutcome {
                 blamed: AtomicU32::new(0),
                 gone: AtomicU32::new(0),
                 bound: AtomicU32::new(bound),
+                next_refused: AtomicBool::new(false),
             }),
             tapes: ImageTapesReport::default(),
         }
@@ -338,6 +343,17 @@ impl OutputOutcome {
     /// `render_graph.trial.lost_images`, as last applied.
     pub fn bound(&self) -> u32 {
         self.words.bound.load(Ordering::Relaxed)
+    }
+
+    /// Whether the form that was to follow the one that draws is refused, and none compiles nor
+    /// waits to: only another contribution brings one. One atomic load.
+    pub fn next_form_refused(&self) -> bool {
+        self.words.next_refused.load(Ordering::Relaxed)
+    }
+
+    /// Says whether the form that was to follow is refused, and none on its way.
+    pub(crate) fn set_next_refused(&self, refused: bool) {
+        self.words.next_refused.store(refused, Ordering::Relaxed);
     }
 
     /// The images its last form lost before it was given up, whatever for.

@@ -844,6 +844,7 @@ impl OutputImage {
         ImageFacts {
             image,
             extent: t3dd_base::pair_of_word(self.real_extent.load(Ordering::Acquire)),
+            capacity: self.form.capacity(),
             region: self.region.load(Ordering::Acquire),
             case: u32::try_from(image % u64::from(self.images_in_flight)).unwrap_or(0),
             layer: t3dd_base::low_half(image),
@@ -946,17 +947,29 @@ impl OutputImage {
         // turn; only when no other claim came between (one image of the device at a time keeps
         // it so; should another have come, nothing is undone, the turn moves on). The reserves a
         // claim took stay with their region, free for its next image (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10).
-        let unclaim = || {
+        let unclaim = |loss| {
             let _ = self.claims.compare_exchange(
                 claim.wrapping_add(1),
                 claim,
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             );
-            self.lose(ImageLoss::NoReserve)
+            self.lose(loss)
         };
         if device.claim_image_cases(region).is_err() {
-            return unclaim();
+            return unclaim(ImageLoss::NoReserve);
+        }
+        // The region held before anything is recorded, whatever the form takes from it: recorded in a
+        // region not open, every command that takes from it would be skipped, and the image shown black.
+        if !device.hold_image_region(region) {
+            // A region whose end no one could prove is the fault of a node of the card, not a reserve
+            // taken: a card that fails each submission fails its output at the bound, and says it.
+            let in_doubt = device.upload_ring().is_in_doubt(region);
+            return unclaim(if in_doubt {
+                ImageLoss::Interrupted
+            } else {
+                ImageLoss::NoReserve
+            });
         }
         self.region.store(region, Ordering::Release);
         let _held = RegionOfAPanic(self);
@@ -992,7 +1005,7 @@ impl OutputImage {
                 service.request();
             }
             if !leaves {
-                return unclaim();
+                return unclaim(ImageLoss::NoReserve);
             }
         }
         drop(device);
@@ -1230,7 +1243,9 @@ impl OutputImage {
             PassKind::Copy => device.begin_copy(&header),
         };
         let mut recorder = recorder.map_err(|error| error.code())?;
-        if first {
+        if !first {
+            recorder.continues_pass();
+        } else {
             let taking_over = self
                 .taking_over_flag(pass, position, &facts)
                 .is_some_and(|flag| flag.load(Ordering::Relaxed));
@@ -1318,7 +1333,7 @@ impl OutputImage {
     /// anything of it was submitted: kept, a loss at each image would hold every region, and the ring
     /// would never grow for the upload a pass was refused. Asks the point of service, which opens it
     /// again.
-    fn give_region_back(&self) {
+    pub(crate) fn give_region_back(&self) {
         if let Some(device) = self.access.enter() {
             device.abandon_upload_region(self.region.load(Ordering::Acquire));
         }
@@ -1328,7 +1343,8 @@ impl OutputImage {
     }
 
     /// Why an image is lost once a pass on which it depends failed: the device that ends; its
-    /// passes, when one of its faults `blames` them; a texture replaced meanwhile otherwise.
+    /// passes, when one of its faults `blames` them; what they read, replaced or not there yet,
+    /// otherwise.
     fn fault_loss(&self, blames: bool) -> ImageLoss {
         if self.access.enter().is_none() {
             ImageLoss::DeviceEnded
@@ -1503,7 +1519,8 @@ impl OutputImage {
                     // again at the next image.
                     if !broken {
                         self.note_fault(pass.name, refused);
-                        blames |= !self.failed_for_a_replacement(position, refused);
+                        blames |= pass.record.blames(refused)
+                            && !self.failed_for_a_replacement(position, refused);
                     }
                     state.plan.forget(&self.form, position);
                     if let Some(flag) = state.broken.get_mut(position) {

@@ -19,7 +19,7 @@ Index : [Sommaire et validation](001-renderer-sommaire-et-validation.md)
 | EX-10 occlusion à latence documentée, conservatrice, jamais bloquante | §3.10 : latence zéro, conservatrice par construction, aucune lecture |
 | EX-11 niveau de détail déterministe, stable, forçable par objet, par vue, globalement | §3.12 |
 | EX-12 interface avec la géométrie virtualisée limitée | §3.21 : même table des vues, mêmes blocs, même journal des changements, même format de paquet ; aucune exclusion à part |
-| EX-13 compteurs lisibles et pilotables à chaque étape | §3.10 (compteurs de l'élimination), §9 (`render.cull.stats`, `render.scene.get`) |
+| EX-13 compteurs lisibles et pilotables à chaque étape | §3.10 (compteurs de l'élimination), §9 (`render.cull.read`, `render.scene.get`) |
 
 ### Les onze questions
 

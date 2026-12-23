@@ -94,7 +94,7 @@ sol et une vingtaine de formes de base (boîtes, sphères, cylindres, cônes, ca
 différentes, à leur place, en perspective, éclairées par un soleil et la lumière d'un ciel (ombrées sur
 la face opposée au soleil, sans ombre portée, sans reflet, sans matière : P3c et `eclairage.md`). On
 tourne autour par une commande ; on déplace, ajoute ou retire un objet par les commandes du monde, et
-l'image le suit à l'image suivante. Les comptes (`render.scene.get`, `render.cull.stats`) disent combien
+l'image le suit à l'image suivante. Les comptes (`render.scene.get`, `render.cull.read`) disent combien
 d'objets et de paquets sont dessinés, en **un seul ordre de dessin**. À la fin du temps 2b de `calibreur-apercu`,
 la même fenêtre s'ouvre depuis l'éditeur ; au pas 10, la scène de l'éditeur elle-même est dessinée par le
 moteur dans sa vue 3D.
