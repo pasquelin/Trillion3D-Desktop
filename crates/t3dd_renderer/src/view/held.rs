@@ -19,8 +19,10 @@ use crate::view::table::{RenderViews, ViewBoard};
 /// Fixed (structure): the places kept: a head reads the newest one while the next ones are written.
 const PLACES_KEPT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(3);
 
-/// Fixed (format): the numbers of a place: its position in two parts, then its rotation.
-const PLACE_NUMBERS: usize = 2 * AXES + QUAT_PARTS;
+/// Fixed (format): the numbers of a position, in two parts.
+const POSITION_NUMBERS: usize = 2 * AXES;
+/// Fixed (format): the numbers of a place: its position, then its rotation.
+const PLACE_NUMBERS: usize = POSITION_NUMBERS + QUAT_PARTS;
 
 impl FixedRecord for CameraPlace {
     const WORDS: usize = PLACE_NUMBERS / PAIR_PARTS;
@@ -48,7 +50,7 @@ impl FixedRecord for CameraPlace {
         Self {
             position_high: core::array::from_fn(number),
             position_low: core::array::from_fn(|axis| number(AXES + axis)),
-            rotation: core::array::from_fn(|part| number(2 * AXES + part)),
+            rotation: core::array::from_fn(|part| number(POSITION_NUMBERS + part)),
         }
     }
 }
