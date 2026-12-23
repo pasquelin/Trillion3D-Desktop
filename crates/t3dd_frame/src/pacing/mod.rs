@@ -43,8 +43,8 @@ pub trait PresentationClock: Send {
 /// A point of the life of an image that the pacing markers carry.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PacingMarker {
-    /// The inputs are sampled at the boundary of a step of the track of the inputs. Set by the
-    /// sampler of that boundary: no image carries it while no sampler is placed.
+    /// A lot of steps whose boundaries sample the inputs leaves for the workers: its first node
+    /// samples them. Set after `SimStart`; never set while no sampler is placed.
     InputSample,
     /// A lot of steps leaves for the workers.
     SimStart,

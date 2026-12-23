@@ -8,7 +8,7 @@
 //! data, copied or lent: nothing here allocates, locks or waits.
 
 use t3dd_base::{Nanos, PlayerId, TickIndex, TrackId};
-use t3dd_command::CommandId;
+use t3dd_command::{ActionSources, CommandId, PlayActionSink};
 
 /// The boundary the inputs are sampled at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,6 +28,29 @@ pub struct SampleReport {
     pub written: u32,
     /// The actions refused, which the step does not play.
     pub refused: u32,
+}
+
+/// What samples the inputs at the boundary of each step of the track of the inputs: the module
+/// of the inputs places it there (`TrackBoundary::set_sampler`); without it, a step pays one
+/// test of an empty option.
+///
+/// Node 1 calls it first of all, on a worker, before the game actions of the step are played:
+/// it writes them in `sink`, and the boundary orders, admits and plays them with the others. It
+/// is not called in a lot without a step, nor for a step played again from its journal. It never
+/// allocates and never waits.
+pub trait BoundarySampler: Send {
+    /// Samples the inputs that came until `at.now` into the actions of the step `at.tick`.
+    fn sample(&mut self, at: BoundaryAt, sink: &mut dyn PlayActionSink) -> SampleReport;
+}
+
+/// The sampler of a track and what it keeps from a step to the next.
+pub(crate) struct Sampling {
+    pub(crate) sampler: Box<dyn BoundarySampler>,
+    /// The sources of the actions, each with its player: they outlive the table of the
+    /// commands of the track, which may open again.
+    pub(crate) sources: ActionSources,
+    /// What the last sampling did.
+    pub(crate) last: SampleReport,
 }
 
 /// The value of a command of input that came since the boundary of a step.

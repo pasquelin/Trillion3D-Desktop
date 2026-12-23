@@ -1005,6 +1005,9 @@ pub struct FrameConductor {
     /// Whether a lot of steps of the main track left at this cycle: its `SimStart` is set
     /// once the images of the cycle left, with the image that shows it.
     sim_started: bool,
+    /// Whether a lot of steps whose boundaries sample the inputs left at this cycle, with
+    /// markers placed.
+    inputs_sampled: bool,
     /// Whether `close` ran: dropped without it, the conductor says so in the journal.
     closed: bool,
     /// The order of the stages in the rings: the phase master first,
@@ -1756,6 +1759,7 @@ impl FrameConductor {
             service_held: false,
             main_steps_held: false,
             sim_started: false,
+            inputs_sampled: false,
             closed: false,
             ring_order: RingOrder::default(),
             master_kept: false,
@@ -5297,6 +5301,10 @@ impl FrameConductor {
             let image = self.next_shown();
             self.mark(PacingMarker::SimStart, image);
         }
+        if core::mem::take(&mut self.inputs_sampled) {
+            let image = self.next_shown();
+            self.mark(PacingMarker::InputSample, image);
+        }
         // Where the conductor decides to sleep, once every lot of the cycle left: the facade's
         // work that asks no lot, and the instant it wants the next cycle by.
         let facade_due = services.at_cycle_end(now);
@@ -8323,6 +8331,7 @@ impl FrameConductor {
         }
         lot.plan = plan;
         lot.slot = slot;
+        let samples = markers && plan.ticks > 0 && lot.boundary.samples();
         // What a view has not read yet keeps its lanes: those of this lot are made here, off the
         // steps, and the room of their index.
         lot.set_rejoin(lot_rejoin);
@@ -8402,6 +8411,7 @@ impl FrameConductor {
                 if markers && is_main && plan.ticks > 0 {
                     self.sim_started = true;
                 }
+                self.inputs_sampled |= samples;
                 StepsLaunch::Left
             }
             Err(refused) => {
