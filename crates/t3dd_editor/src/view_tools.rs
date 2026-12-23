@@ -1106,6 +1106,12 @@ impl ViewTools {
         frames.map(|frame| Toolbar::reach(look, *frame))
     }
 
+    /// Whether what a bar draws meets one of `areas`.
+    pub(crate) fn meets(&self, look: &Look, areas: &[Rect]) -> bool {
+        self.reaches(look)
+            .any(|reach| areas.iter().any(|area| reach.overlaps(area)))
+    }
+
     /// Lays the bars over `view` (§4.11) without drawing them: the column at its top left, the bar
     /// beside it, each within the view (the lists of the bar give way first, the last first, when it
     /// is narrow).
@@ -1913,7 +1919,14 @@ mod tests {
         assert_eq!(placed.len(), Bar::ALL.len());
         assert!(placed.iter().all(|reach| reach.x >= view.0.x));
         tools.draw(&mut canvas, (&text, &look), view, state);
-        assert!(tools.reaches(&look).eq(placed), "drawn where it said");
+        assert!(
+            tools.reaches(&look).eq(placed.iter().copied()),
+            "drawn where it said"
+        );
+        // The shadow past the frame is of the bar.
+        let shadow = Rect::new(placed[0].x, placed[0].y + 20, 1, 1);
+        assert!(tools.meets(&look, &[Rect::new(0, 0, 1, 1), shadow]));
+        assert!(!tools.meets(&look, &[Rect::new(0, 0, 1, 1)]));
     }
 
     /// In a bar narrowed so that its lists give way, the items that end it (Play, Stop) say their

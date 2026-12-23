@@ -1373,6 +1373,9 @@ struct Running {
     view_kept: ViewKept,
     /// Whether the engine showed the view in the last image, under the interface.
     view_by_engine: bool,
+    /// Whether the mark of the axes or its readout met a bar in the last image that drew them: a
+    /// readout that shortens leaves its end in the bar, drawn again then.
+    marks_met_bars: bool,
     zones: Zones,
     /// The handles between the zones, by the rank of their edge.
     sashes: [widgets::Sash; Edge::ALL.len()],
@@ -10109,6 +10112,7 @@ impl App {
             space,
             view_kept: ViewKept::new(),
             view_by_engine: false,
+            marks_met_bars: false,
             zones: Zones::default(),
             sashes: [widgets::Sash::default(); Edge::ALL.len()],
             ui: Ui::new(),
@@ -10430,8 +10434,7 @@ impl App {
         let bars = bars
             || draws_view
                 && marks.is_some_and(|marks| {
-                    let mut reaches = running.tools.reaches(&running.inputs.look);
-                    reaches.any(|reach| marks.iter().any(|mark| reach.overlaps(mark)))
+                    running.marks_met_bars || running.tools.meets(&running.inputs.look, &marks)
                 });
         let inset = crate::theme::px(crate::theme::chart().inset, scale);
         let held = (overlay_key.0, overlay_key.1);
@@ -10491,6 +10494,8 @@ impl App {
                     held,
                 );
             }
+            running.marks_met_bars =
+                marks.is_some_and(|marks| running.tools.meets(&running.inputs.look, &marks));
         }
         let mut cover = |area: Rect| {
             if let Some(place) = &mut placed {

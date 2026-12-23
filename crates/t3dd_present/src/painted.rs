@@ -87,7 +87,7 @@ const PACKETS: usize = 2;
 /// those in flight, twice. Past them, an image is sent whole.
 const REMEMBERED: usize = 2 * MOST_IN_FLIGHT as usize;
 
-/// Fixed (format): the stamp of the pass of the painted image once the output holds it: it records
+/// Fixed (format): the stamp of a pass that sends what is painted once it is all there: it records
 /// nothing, and is then skipped.
 const HELD_STAMP: Stamp = Stamp(0);
 
@@ -777,6 +777,9 @@ pub(crate) struct PaintedWords {
     written: AtomicU64,
     /// Whether the upload ring could not take it: no room.
     refused: AtomicBool,
+    /// Whether it could not take the covers of a view: the view of that image is drawn under what
+    /// the texture held before.
+    covers_refused: AtomicBool,
     /// The form of the graph whose texture the image being made filled with the covers of its
     /// packet; `NO_FORM` when it did not.
     covers_written: AtomicU64,
@@ -832,6 +835,7 @@ impl PaintedWords {
             taken: ArcSwapOption::empty(),
             written: AtomicU64::new(NO_IMAGE),
             refused: AtomicBool::new(false),
+            covers_refused: AtomicBool::new(false),
             covers_written: AtomicU64::new(NO_FORM),
             covers_held: AtomicU64::new(NO_FORM),
             applied: AtomicU64::new(NO_IMAGE),
@@ -947,12 +951,14 @@ impl PaintedWords {
     }
 
     /// Whether the output `texture` may be shown: it holds a painted image, or the image being made
-    /// wrote one. An output just made whose first image found no room is not shown. Always for a
+    /// wrote one. An output just made whose first image found no room is not shown, nor an image
+    /// whose covers found none: the screen keeps the one before until they are sent. Always for a
     /// window nobody paints.
     pub(crate) fn shows(&self, texture: TextureId) -> bool {
         !self.opened.load(Ordering::Acquire)
-            || self.written.load(Ordering::Acquire) != NO_IMAGE
-            || self.holds.load(Ordering::Acquire) == texture.raw().to_word()
+            || !self.covers_refused.load(Ordering::Acquire)
+                && (self.written.load(Ordering::Acquire) != NO_IMAGE
+                    || self.holds.load(Ordering::Acquire) == texture.raw().to_word())
     }
 
     /// The output `texture` was presented for the image `image`, the last one begun being `begun`,
@@ -1002,6 +1008,7 @@ impl PaintedWords {
         }
         let written = self.written.swap(NO_IMAGE, Ordering::AcqRel);
         let refused = self.refused.swap(false, Ordering::AcqRel);
+        self.covers_refused.store(false, Ordering::Release);
         let covers = self.covers_written.swap(NO_FORM, Ordering::AcqRel);
         let taken = self.taken.load();
         if whole {
@@ -1162,8 +1169,8 @@ impl PaintedLayer {
     /// A view is placed once its texture is in its cell: before, the interface paints its place. The
     /// place it leaves, and the covers it receives, are sent without being said changed.
     ///
-    /// Cost: the bytes of the rectangles, copied once into the packet. No wait; no allocation once
-    /// the packets held as large an image.
+    /// Cost: the bytes of the rectangles, copied into the packet: a part changed over the view twice,
+    /// alone and with its cover. No wait; no allocation once the packets held as large an image.
     pub fn hand(
         &mut self,
         extent: [u32; crate::PAIR],
@@ -1421,23 +1428,32 @@ impl CoversSend {
     fn held(&self, facts: &ImageFacts) -> bool {
         self.shared.painted.covers_held.load(Ordering::Acquire) == facts.form()
     }
-}
 
-impl PassRecord for CoversSend {
-    /// New at each image it is due: its tape names the upload ring.
-    fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        Stamp::ALWAYS
-    }
-
-    /// Due when it has something to send: else its texture keeps its content, and the view is not
-    /// drawn again for it.
-    fn due(&self, image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
+    /// Whether the image of `facts` has something to send.
+    fn sends(&self, facts: &ImageFacts) -> bool {
         let words = &self.shared.painted;
         let taken = words.taken.load();
         taken.as_ref().is_some_and(|packet| {
             packet.view.is_some()
-                && (!self.held(image) || (words.pending() && !packet.keeps_covers))
+                && (!self.held(facts) || (words.pending() && !packet.keeps_covers))
         })
+    }
+}
+
+impl PassRecord for CoversSend {
+    /// New at each image that sends: its tape names the upload ring. The same at the others: the
+    /// graph reads it whether the pass is due or not, and would have the view drawn again.
+    fn stamp(&self, image: &ImageFacts) -> Stamp {
+        if self.sends(image) {
+            Stamp::ALWAYS
+        } else {
+            HELD_STAMP
+        }
+    }
+
+    /// Due when it has something to send: else its texture keeps its content.
+    fn due(&self, image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
+        self.sends(image)
     }
 
     fn record(
@@ -1460,6 +1476,8 @@ impl PassRecord for CoversSend {
         let into = (texture, facts.capacity());
         if section.send(ctx, &self.shared, &packet.bytes, into)? {
             words.covers_written.store(facts.form(), Ordering::Release);
+        } else {
+            words.covers_refused.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -1792,14 +1810,23 @@ mod tests {
     }
 
     /// A packet whose covers found no room is not in the output, though the rest of it is: it is sent
-    /// again. Fault to be seen: the image taken for applied, the bar never drawn.
+    /// again, and the image without them is not shown. Faults to be seen: the image taken for applied,
+    /// the bar never drawn; the image shown, the bar drawn from a texture that holds nothing.
     #[test]
     fn a_packet_without_its_covers_is_sent_again() {
         let (shared, mut layer) = painter();
         let view = ViewPlace::new(Area::new(10, 10, 50, 40));
         let _ = painted(&mut layer, &ChangedAreas::whole(), Some(&view));
         shared.painted.refused.store(true, Ordering::Release);
+        shared.painted.covers_refused.store(true, Ordering::Release);
+        let output = layer.output.unwrap_or_else(|| panic!("an output"));
+        shared
+            .painted
+            .holds
+            .store(output.raw().to_word(), Ordering::Release);
+        assert!(!shared.painted.shows(output), "without its covers");
         assert!(image(&shared, true), "another image is asked");
+        assert!(shared.painted.shows(output), "the next one is");
         assert!(shared.painted.pending());
         assert!(!image(&shared, true));
         assert!(!shared.painted.pending());

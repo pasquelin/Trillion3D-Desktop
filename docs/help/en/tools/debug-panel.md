@@ -8,7 +8,8 @@ A project takes it for its outputs for development only. It is not in a game shi
 `t3dd-development`: the panel shows as their window opens.
 
 In the editor it lies in the 3D view, at its top right, below the bar of tools there: over that bar when
-the view has no room below. It shows once the engine draws the view.
+the view has no room below. It shows once the engine draws the view. The row of the menu writes
+`debug_panel.visible` for you in this project: a game of this project that you start in development reads it too.
 
 ## Read the panel
 

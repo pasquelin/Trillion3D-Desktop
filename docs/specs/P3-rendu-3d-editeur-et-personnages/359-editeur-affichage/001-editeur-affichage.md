@@ -95,7 +95,7 @@ pixels ne passe par le processeur.
 4. **Une texture refaite.** Le graphe la refait avec sa forme (`ImageFacts::form`). Chaque paquet garde les
    couvertures entières : elles repartent sans rien demander au peintre. Aucune image ne montre une barre absente.
 5. **Un envoi refusé.** Sans place dans l'anneau pour les couvertures, le paquet entier compte comme non reçu :
-   il repart.
+   il repart. L'image dessinée sans elles ne se montre pas : l'écran garde celle d'avant.
 6. **Les pipelines du mélange** ne sont dans aucun jeu livré : seule une fenêtre peinte par le processeur les
    demande. S'ils manquent, le processeur dessine la vue, et le journal de l'éditeur le dit.
 

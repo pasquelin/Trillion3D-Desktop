@@ -113,13 +113,16 @@ struct LaidOver {
     view: UseToken,
     covers: UseToken,
     drawn: UseToken,
+    /// The times it was recorded.
+    laid: Arc<AtomicU64>,
 }
 
 impl LaidOver {
-    /// Declares it in `set`, over the texture `view`: the texture it draws.
+    /// Declares it in `set`, over the texture `view`, each time it is recorded counted in `laid`: the
+    /// texture it draws.
     fn declare(
         set: &mut PassSetBuilder,
-        shared: &Arc<OutputShared>,
+        (shared, laid): (&Arc<OutputShared>, &Arc<AtomicU64>),
         view: DeclaredTexture,
     ) -> DeclaredTexture {
         let format = crate::test_support::SDR_FORMAT;
@@ -143,6 +146,7 @@ impl LaidOver {
             view: pass.copy_from(DeclaredResource::Texture(view)).token(),
             covers: pass.copy_from(DeclaredResource::Texture(covers)).token(),
             drawn: pass.copy_to(DeclaredResource::Texture(drawn)).token(),
+            laid: Arc::clone(laid),
         };
         pass.record(Box::new(laid));
         drawn
@@ -159,6 +163,7 @@ impl PassRecord for LaidOver {
         ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
+        self.laid.fetch_add(1, Ordering::Relaxed);
         let [view, covers, drawn] = [self.view, self.covers, self.drawn].map(|token| {
             ctx.texture(token)
                 .unwrap_or_else(|| panic!("a texture of the pass"))
@@ -193,8 +198,9 @@ impl Bench {
     }
 
     /// Deposits the passes of a painted window on the output of `window`, `view` under them when
-    /// given: a texture its owner keeps, what the interface shows over it laid there.
-    fn deposit_painted(&mut self, window: WindowId, view: Option<&TextureCell>) {
+    /// given: a texture its owner keeps, what the interface shows over it laid there. The times it is.
+    fn deposit_painted(&mut self, window: WindowId, view: Option<&TextureCell>) -> Arc<AtomicU64> {
+        let laid = Arc::new(AtomicU64::new(0));
         let shared = self.shared_of(window);
         let mut set = PassSetBuilder::new(OTHER_CONTRIBUTION, 1);
         let view = view.map(|cell| {
@@ -204,7 +210,7 @@ impl Bench {
                 Use::CopySource,
                 Use::CopySource,
             );
-            LaidOver::declare(&mut set, &shared, view)
+            LaidOver::declare(&mut set, (&shared, &laid), view)
         });
         declare_painted(&mut set, &shared, view);
         let set = set
@@ -215,6 +221,7 @@ impl Bench {
             .unwrap_or_else(|| panic!("an output of the graph"));
         let taken = self.with_graphs(|graphs| graphs.sink().deposit(id, set).is_ok());
         assert!(taken, "the contribution deposited");
+        laid
     }
 
     /// A window of `size` painted, its output shared, its painter.
@@ -376,6 +383,38 @@ fn the_view_shows_under_the_interface() {
         sent,
         "no byte of the interface sent for it"
     );
+}
+
+/// `a_change_around_the_view_does_not_draw_it_again`: the interface changes out of the view, whose
+/// cover stays: the pass that draws the view is not run again. Fault to be seen: the texture of the
+/// covers taken for new at each image.
+#[test]
+fn a_change_around_the_view_does_not_draw_it_again() {
+    let mut bench = Bench::over_a_view();
+    let first = bench.window();
+    assert!(bench.presented(first, 1), "an image presented");
+    let (_, cell) = bench.view_texture(VIEW_BYTE);
+    let (window, shared, mut layer) = bench.painted_window(SIZE, Some(&cell));
+    let laid = bench.deposit_painted(window, Some(&cell));
+    let mut view = ViewPlace::new(Area::new(8, 8, 32, 24));
+    assert!(view.cover(Area::new(12, 10, 6, 5)));
+    let mut canvas = Canvas::filled(SIZE, 10);
+    let around = Area::new(0, 0, 4, 4);
+    let mut change = |bench: &mut Bench, byte, changed: &ChangedAreas| {
+        canvas.fill(around, byte);
+        let (handed, _) = canvas.hand(&mut layer, changed, Some(&view));
+        assert_eq!(handed, Handed::Taken);
+        bench.settles(&shared);
+    };
+    change(&mut bench, 10, &ChangedAreas::whole());
+    assert!(bench.until(|_| laid.load(Ordering::Relaxed) > 0), "drawn");
+    // The image after the one that sent the covers.
+    change(&mut bench, 20, &changes(&[around]));
+    let before = laid.load(Ordering::Relaxed);
+    for byte in [30, 40, 50] {
+        change(&mut bench, byte, &changes(&[around]));
+    }
+    assert_eq!(laid.load(Ordering::Relaxed), before, "the view as it was");
 }
 
 /// `a_form_made_again_takes_the_covers_from_the_packet`: a part of a cover changes: its rectangle alone
