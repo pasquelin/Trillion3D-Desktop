@@ -4,9 +4,9 @@
 //! helper is free, the conductor parks to the deadline itself, never deaf to a wake, and the
 //! first helper that ends its slice takes the wait. Under Windows and Xbox, where a park waits
 //! in whole milliseconds, the sleep is `std::thread::sleep` (a timer of high resolution) in
-//! slices of at most `frame.wait.helper_slice_ms`, the stop and the end of the wait read between two slices; elsewhere it is a park
-//! (`std::thread::park_timeout`), which the stop and an early end interrupt. Each wait ends
-//! once, by a compare-exchange: by the helper at its deadline, or by the conductor; the
+//! slices of at most `frame.wait.helper_slice_ms`, the stop and the end of the wait read
+//! between two slices; elsewhere it is a park (`std::thread::park_timeout`), which the stop
+//! and an early end interrupt. Each wait ends once, by a compare-exchange: by the helper at its deadline, or by the conductor; the
 //! conductor loops on its own flag and on the clock, so that no token left by a helper ever
 //! ends a wait.
 //! No `unsafe`, no spin: one wake of a thread more per deadline. Written and tested on every

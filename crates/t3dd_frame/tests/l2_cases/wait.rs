@@ -305,7 +305,8 @@ fn woken_early(waiter: &mut HelperSleepWaiter, clock: MonotonicClock) -> Duratio
     woken_after(waiter, clock, Duration::from_millis(10))
 }
 
-/// Waits toward a deadline past the limit of the tests, woken once `after` passed: how long the wait lasted.
+/// Waits toward a deadline past the limit of the tests, woken once `after` passed: how long the
+/// wait lasted.
 fn woken_after(waiter: &mut HelperSleepWaiter, clock: MonotonicClock, after: Duration) -> Duration {
     let handle = waiter.wake_handle();
     let waker = std::thread::spawn(move || {
