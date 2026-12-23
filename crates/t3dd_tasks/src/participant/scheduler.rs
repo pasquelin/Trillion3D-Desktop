@@ -2261,6 +2261,13 @@ impl Scheduler {
         crate::job::set_energy_state(&self.shared, state);
     }
 
+    /// The host stops: the jobs of priority `Background` paused for the energy go on, and none
+    /// pauses for it any more, so that the stop never waits for a job that would not run — the
+    /// write of a file of the player is one.
+    pub fn lift_energy_pause_for_the_stop(&self) {
+        crate::job::lift_pause_for_the_stop(&self.shared);
+    }
+
     /// Opens a lane (§3.14): off the frame, it allocates the queue of the lane.
     ///
     /// # Errors
@@ -2436,8 +2443,9 @@ impl Scheduler {
     /// first core it gets, having run nothing more — no task, no deadline it kept, no call to
     /// the sink of the performance hint, no measure — and
     /// `StopReport::workers_left` counts it. The jobs in steps and the boxed tasks still
-    /// queued are dropped by the stop, never run; the other tasks still queued, which hold
-    /// only words, go with the last holder of the scheduler's state.
+    /// queued are dropped by the stop, never run; the jobs of the commands still queued go back to
+    /// their registry (`Registry::keep_job_of_a_stopped_runner`); the other tasks still queued,
+    /// which hold only words, go with the last holder of the scheduler's state.
     ///
     /// Asked inside a task or on a worker — of this scheduler or another —, the stop never
     /// waits for itself: it waits for no worker, returns at once, and `workers_left` counts each
@@ -2512,7 +2520,8 @@ impl Scheduler {
         // wakes no one. A stop that did not wait leaves the wait of another as it is.
         end_wait::<Hardware>(waits, &shared.waiter_waits);
         if first || waits {
-            // The jobs in steps left in the table, and the boxed tasks left queued, fall now,
+            // The jobs left in the table (those of the commands go back to their registry), and
+            // the boxed tasks left queued, fall now,
             // not with the shared state, which one of them may hold; whoever waits for a boxed
             // task dropped is woken, and reads it finished.
             crate::job::drop_left(shared);
