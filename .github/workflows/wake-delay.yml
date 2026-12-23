@@ -69,6 +69,8 @@ jobs:
           T3DD_PREP_FRAME_A_RESUME: trial
           T3DD_PREP_FRAME_A_MINUTES: "1"
         run: |
+          # Set by the cache action; the bench refuses a variable that changes its build.
+          unset CARGO_INCREMENTAL
           for command in $(seq 30); do
             status=0
             cargo run --locked --manifest-path "$BENCH/Cargo.toml" \
