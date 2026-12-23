@@ -8,7 +8,7 @@ use t3dd_render_graph::PassDecision;
 use super::rig::{Rig, Rules};
 use crate::error::RenderError;
 use crate::helpers::given::HelperRules;
-use crate::helpers::{HelperBatch, HelperDepth, HelperItem, HelperKind};
+use crate::helpers::{GridLines, HelperBatch, HelperDepth, HelperItem, HelperKind};
 use crate::scene::intake::ran;
 use crate::view::camera::{CameraPlace, Projection};
 use crate::view::desc::{ViewKind, ViewOutputId};
@@ -155,6 +155,7 @@ fn more_room_is_another_card() {
             let rules = HelperRules {
                 capacity,
                 line_width_px: 2.0,
+                grid: GridLines::USUAL,
             };
             rig.board.with(|table| table.set_helper_rules(rules));
         };

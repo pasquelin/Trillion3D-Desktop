@@ -60,7 +60,14 @@ A camera can also be held by hand, without an entity: `hold_camera(view)` gives 
 
 `PaneView` shows a view in a pane of an interface. Call `follow` at each image of the interface with the
 output, the size in pixels and the camera of the pane, or with `None` while the pane is hidden. `image`
-gives what to lay in the pane: the image, and the part of it to lay.
+gives what to lay in the pane: the image, and the part of it to lay. In a window whose interface is
+painted by the processor, each image draws the view at the size of the place given to `ViewPlace`: a pane
+being resized shows no old strip.
+
+`RenderViews::follow_images` asks a service when a view gets its first image, when the instances of a
+scene or their meshes change on the card, and when the render can no longer draw. Then read
+`RenderModule::holds_scene`, which says whether the entities are on the card, and
+`RenderModule::undrawn`, which says why nothing is drawn.
 
 | Command | What it does |
 |---------|--------------|
@@ -99,16 +106,19 @@ draw. A view without aids has no pass for them. A batch that does not change cos
 | `handles` | the two ends of a shaft or of a tip; its widths are in metres |
 | `grid` | a point of the floor, and a point as far as the cells are wide |
 
+A grid takes its ink and the opacity of its lines from the colour of its one aid; its axis x is red,
+its axis z blue. Its other measures are the settings `render.helpers.grid_*`, read when it is added.
+
 The objects of the scene hide a batch of depth `tested`. A batch of depth `on_top` is seen through them.
 The batches are laid in the order they were given.
 
 | Command | What it does |
 |---------|--------------|
-| `render.helpers.draw` | draws a batch over `view`, for `duration_ms` or until it is cleared; gives its number |
-| `render.helpers.clear` | takes away the batch `batch`, or every batch a command drew; gives what it took, which `render.helpers.draw` draws again |
+| `render.helpers.add` | draws a batch over `view`, for `duration_ms` or until it is cleared; gives its number |
+| `render.helpers.clear` | takes away the batch `batch`, or every batch a command drew; gives what it took, which `render.helpers.add` draws again |
 
 ```
-render.helpers.draw {"view": "0v1", "kind": "boxes", "items": [{"from": [-1, 0, -1], "to": [1, 2, 1]}], "duration_ms": 2000}
+render.helpers.add {"view": "0v1", "kind": "boxes", "items": [{"from": [-1, 0, -1], "to": [1, 2, 1]}], "duration_ms": 2000}
 render.helpers.clear {"view": "0v1"}
 ```
 
@@ -170,6 +180,12 @@ for one that failed, the cause.
 | `render.mesh.position_precision_m` | 0.0001 | the largest step of the grid of the positions of a mesh |
 | `render.helpers.line_width_px` | 1.5 | the thickness of the line of an aid that does not say its own, in pixels |
 | `render.helpers.capacity` | 4096 | the records of aids a view has room for, 32 bytes each |
+| `render.helpers.grid_sizes` | 5 | the sizes of cells of a grid a command adds |
+| `render.helpers.grid_major` | 10 | how many cells span one of the next size |
+| `render.helpers.grid_fade_whole_px` | 16 | how far apart two lines are when they show whole, in pixels |
+| `render.helpers.grid_fade_gone_px` | 4 | how far apart two lines are when they are gone, in pixels |
+| `render.helpers.grid_haze_start` | 20 | how far the grid begins to fade, in heights of the eye over it |
+| `render.helpers.grid_haze_end` | 60 | how far the grid is gone, in heights of the eye over it |
 | `render.views.max_per_image` | empty | the most views open at once; empty, as many as their state holds under a hundredth of the memory of the card |
 | `render.view.near_m` | 0.05 | the near plane of a view that does not say its own |
 | `render.plain_light.sun_direction` | 0.35, 1, 0.55 | towards the sun; its length does not count |

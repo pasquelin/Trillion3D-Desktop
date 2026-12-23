@@ -20,6 +20,8 @@ t3dd_alloc = { path = "../../crates/t3dd_alloc" }
 t3dd_base = { path = "../../crates/t3dd_base" }
 t3dd_collections = { path = "../../crates/t3dd_collections" }
 t3dd_command = { path = "../../crates/t3dd_command" }
+# The panel of measures, in a build for development alone.
+t3dd_debug_panel = { path = "../../crates/t3dd_debug_panel", optional = true }
 t3dd_engine = { path = "../../crates/t3dd_engine" }
 t3dd_frame = { path = "../../crates/t3dd_frame" }
 t3dd_gpu = { path = "../../crates/t3dd_gpu" }
@@ -60,7 +62,7 @@ default = ["module-input", "module-present", "module-window"]
 module-input = ["dep:t3dd_input"]
 module-present = ["dep:t3dd_present", "dep:t3dd_render_graph"]
 module-window = ["module-input", "dep:t3dd_platform"]
-t3dd-development = ["t3dd-test"]
+t3dd-development = ["t3dd-test", "dep:t3dd_debug_panel"]
 t3dd-test = ["dep:t3dd_link", "t3dd_engine/descriptions", "t3dd_reflect/descriptions"]
 
 [lints]

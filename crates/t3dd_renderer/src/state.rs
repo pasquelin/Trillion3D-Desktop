@@ -4,11 +4,12 @@
 
 use std::collections::VecDeque;
 
-use t3dd_base::{ErrorCode, NanoDuration, Nanos, TrackId};
+use t3dd_base::{ErrorCode, HasErrorCode as _, NanoDuration, Nanos, TrackId};
 use t3dd_ecs::Resource;
 use t3dd_gpu::DeviceId;
 use t3dd_reflect::Reflect;
 use t3dd_render_graph::RenderOutputId;
+use t3dd_shader::ShaderError;
 
 use crate::error::RenderError;
 use crate::pipelines::LineState;
@@ -92,6 +93,29 @@ impl SceneReport {
                 * t3dd_base::saturated_u64(t3dd_frame::publish::TRANSFORM_RECORD_BYTES),
         }
     }
+}
+
+impl SceneReport {
+    /// Its world and the instances it holds.
+    fn held(&self) -> (TrackId, u32) {
+        (self.world, self.instances)
+    }
+}
+
+/// How many of `meshes` are built, or on their way to the card.
+fn coming(meshes: &[MeshReport]) -> usize {
+    meshes
+        .iter()
+        .filter(|mesh| matches!(mesh.state, MeshState::Wanted(_) | MeshState::Building(_)))
+        .count()
+}
+
+/// Puts the reports `next` in `kept`. Whether what they hold changed.
+fn note_scenes(kept: &mut Vec<SceneReport>, next: impl Iterator<Item = SceneReport>) -> bool {
+    let before: Vec<_> = kept.iter().map(SceneReport::held).collect();
+    kept.clear();
+    kept.extend(next);
+    !kept.iter().map(SceneReport::held).eq(before)
 }
 
 /// The counts of a view, read from the card some images later.
@@ -303,21 +327,25 @@ impl RenderModule {
         &self.hooks
     }
 
-    /// Notes the scenes there are.
-    pub(crate) fn note_scenes(&mut self, scenes: impl Iterator<Item = SceneReport>) {
-        self.scenes.clear();
-        self.scenes.extend(scenes);
+    /// Notes the scenes there are. Whether what `holds_scene` reads of them changed.
+    pub(crate) fn note_scenes(&mut self, scenes: impl Iterator<Item = SceneReport>) -> bool {
+        note_scenes(&mut self.scenes, scenes)
     }
 
-    /// Notes the meshes of the scenes.
-    pub(crate) fn note_meshes<'m>(&mut self, meshes: impl Iterator<Item = &'m MeshReport>) {
+    /// Notes the meshes of the scenes. Whether more, or fewer, are on their way to the card.
+    pub(crate) fn note_meshes<'m>(&mut self, meshes: impl Iterator<Item = &'m MeshReport>) -> bool {
+        let before = coming(&self.meshes);
         self.meshes.clear();
         self.meshes.extend(meshes);
+        coming(&self.meshes) != before
     }
 
-    /// Notes the rest.
-    pub(crate) fn note_report(&mut self, report: ModuleReport) {
+    /// Notes the rest. Whether what `undrawn` reads of it changed.
+    pub(crate) fn note_report(&mut self, report: ModuleReport) -> bool {
+        let moved =
+            self.report.missing() != report.missing() || self.report.outputs != report.outputs;
         self.report = report;
+        moved
     }
 
     /// Notes the counts of a view, read at the instant and kept for the time `when` gives. Off the
@@ -356,9 +384,50 @@ impl RenderModule {
             .flat_map(move |held| held.iter().take(images).map(|(_, counts)| counts))
     }
 
+    /// Whether the scene of `world` holds `instances` at least and no mesh is on its way to the card:
+    /// an image drawn from now on shows them. A mesh that failed is not waited for. `false` while no
+    /// view shows that world.
+    pub fn holds_scene(&self, world: TrackId, instances: usize) -> bool {
+        let mut scenes = self.scenes.iter().filter(|scene| scene.world == world);
+        scenes.any(|scene| scene.instances >= t3dd_base::saturated_u32(instances))
+            && coming(&self.meshes) == 0
+    }
+
+    /// Why no view of `output` is drawn, when it is not a matter of time: the pipeline the card
+    /// refused, by the name of its recipe, or the passes the graph refused, and the code; no code for
+    /// a pipeline no package gave.
+    pub fn undrawn(&self, output: RenderOutputId) -> Option<(&'static str, Option<ErrorCode>)> {
+        self.report.missing().or_else(|| {
+            let mut outputs = self.report.outputs.iter();
+            let drawing = outputs.find(|held| held.output == output)?.drawing;
+            match drawing {
+                OutputDrawing::Refused(code) => Some(("render.view", Some(code))),
+                _ => None,
+            }
+        })
+    }
+
     /// What the module says of itself.
     pub(crate) fn report(&self) -> &ModuleReport {
         &self.report
+    }
+}
+
+impl ModuleReport {
+    /// The first pipeline that misses, when it is not a matter of time, and its refusal; without a
+    /// code no package gave it.
+    fn missing(&self) -> Option<(&'static str, Option<ErrorCode>)> {
+        // The bytes of its package are read again, and the pipeline asked again then; a reading that
+        // fails is said by `shader`.
+        let read_again = ShaderError::NotPrepared.code();
+        self.pipelines.iter().find_map(|(name, line)| match line {
+            LineState::Absent => Some((*name, None)),
+            LineState::Refused(code) if *code != read_again => Some((*name, Some(*code))),
+            LineState::Refused(_)
+            | LineState::Waiting
+            | LineState::Asked(_)
+            | LineState::Ready(_) => None,
+        })
     }
 }
 
@@ -392,6 +461,67 @@ mod tests {
                 ..CullCounts::default()
             },
         }
+    }
+
+    /// The report of a scene of `instances` instances.
+    fn scene(instances: u32) -> SceneReport {
+        SceneReport {
+            device: DeviceId(0),
+            world: TrackId::MAIN,
+            instances,
+            waiting: 0,
+            mesh_pending: 0,
+            capacity: 0,
+            meshes: 0,
+            meshlets: 0,
+            triangles: 0,
+            visible_capacity: 0,
+            changes_applied: 0,
+            sent_bytes: 0,
+            memory: SceneMemory::default(),
+            geometry_bytes: 0,
+            facts: SceneFacts::default(),
+            counts: SceneCounts::default(),
+            placements_lost: 0,
+            republished: 0,
+            step_records_bytes: 0,
+        }
+    }
+
+    /// A pipeline that misses is named, without a code when no package gives it; one whose package is
+    /// read again is not said. Fault to see failing: a cause that passes said as a refusal.
+    #[test]
+    fn a_pipeline_that_misses_is_named() {
+        let report = |line| ModuleReport {
+            pipelines: vec![("render.a", LineState::Waiting), ("render.b", line)],
+            ..ModuleReport::default()
+        };
+        assert_eq!(
+            report(LineState::Absent).missing(),
+            Some(("render.b", None))
+        );
+        let refused = |error: ShaderError| report(LineState::Refused(error.code())).missing();
+        assert_eq!(
+            refused(ShaderError::NoDevice),
+            Some(("render.b", Some(ShaderError::NoDevice.code())))
+        );
+        assert_eq!(refused(ShaderError::NotPrepared), None);
+    }
+
+    /// What a scene holds is said when it changes, never at rest, and when the scene leaves. Fault to
+    /// see failing: any other count said, a wake at each image.
+    #[test]
+    fn what_a_scene_holds_is_said_when_it_changes() {
+        let mut kept = Vec::new();
+        assert!(note_scenes(&mut kept, [scene(2)].into_iter()));
+        assert!(note_scenes(&mut kept, [scene(3)].into_iter()));
+        let sent = SceneReport {
+            sent_bytes: 8,
+            ..scene(3)
+        };
+        assert!(!note_scenes(&mut kept, [sent].into_iter()));
+        assert!(note_scenes(&mut kept, core::iter::empty()));
+        assert!(kept.is_empty());
     }
 
     /// A late reading of an old image never hides a newer one: it takes its place after it. Fault

@@ -222,7 +222,7 @@ mod tests {
 
     /// The opacity of the pixel at `at`.
     fn opacity(view: &GridView, at: [u32; EXTENT_AXES]) -> f32 {
-        color_at(&GridLines::default(), view, at, (true, Inks::Linear))[COLORS]
+        color_at(&GridLines::USUAL, view, at, (true, Inks::Linear))[COLORS]
     }
 
     /// Nothing over the horizon, lines under the eye, and nothing at the horizon itself. Fault to see
@@ -260,7 +260,7 @@ mod tests {
     fn each_axis_has_its_ink() {
         let mut down = view(core::f32::consts::FRAC_PI_2, 2.0);
         down.origin = Vec3::new(0.0, -2.0, 0.0);
-        let color = |at| color_at(&GridLines::default(), &down, at, (true, Inks::Shown));
+        let color = |at| color_at(&GridLines::USUAL, &down, at, (true, Inks::Shown));
         // Seen from above, x goes right and z goes down.
         let [red, _, blue, _] = color([159, 200]);
         assert!(blue > red, "{red}, {blue}");

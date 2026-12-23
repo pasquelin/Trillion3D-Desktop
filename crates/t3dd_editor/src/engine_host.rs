@@ -161,6 +161,22 @@ static PRESENT: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &Declared(&t3dd_present::MODULE),
 );
+/// The panel of measures of a game: running, it would draw over the main window, which `present` shows.
+static DEBUG_PANEL: PresentModule = PresentModule {
+    initial_state: InitialState {
+        development: true,
+        shipped: false,
+    },
+    ..PresentModule::new(
+        t3dd_debug_panel::MODULE_NAME,
+        &[
+            t3dd_present::MODULE_NAME.0,
+            t3dd_render_graph::MODULE_NAME.0,
+        ],
+        HostSet::of(&[HostKind::Game, HostKind::Editor]),
+        &Declared(&t3dd_debug_panel::MODULE),
+    )
+};
 static SHADER: PresentModule = PresentModule::new(
     t3dd_shader::MODULE_NAME,
     &[t3dd_gpu::MODULE_NAME.0],
@@ -215,12 +231,13 @@ pub(crate) static SYSTEM_UI: PresentModule = PresentModule::new(
 /// ([`crate::link`]) and serves the header of its window by `system_ui` ([`crate::own_header`]),
 /// on the values of their sets and their switches as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
-pub(crate) static MODULES: [&PresentModule; 10] = [
+pub(crate) static MODULES: [&PresentModule; 11] = [
     &GPU,
     &INPUT,
     &WINDOW,
     &RENDER_GRAPH,
     &PRESENT,
+    &DEBUG_PANEL,
     &SHADER,
     &SCREEN_PASS,
     &RENDER,
@@ -259,7 +276,7 @@ const fn running(declared: &PresentModule, module: &'static dyn ModuleDefinition
 /// Fixed (structure): the modules of the host beside the conductor: those of [`MODULES`], the ones
 /// that draw and present the main window running; `editor_display` comes after `render`, whose views
 /// it gives, and does without it when it is switched off (docs/specs/P3-rendu-3d-editeur-et-personnages/359-editeur-affichage/001-editeur-affichage.md).
-static RUNNING: [&PresentModule; 11] = [
+static RUNNING: [&PresentModule; 12] = [
     &GPU_RUNNING,
     &INPUT,
     &WINDOW,
@@ -268,6 +285,7 @@ static RUNNING: [&PresentModule; 11] = [
     &SHADER_RUNNING,
     &SCREEN_PASS_RUNNING,
     &RENDER_RUNNING,
+    &DEBUG_PANEL,
     &DISPLAY,
     &LINK,
     &SYSTEM_UI,

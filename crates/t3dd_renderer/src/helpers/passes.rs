@@ -21,6 +21,8 @@ use crate::view::sections::ViewShape;
 
 /// Fixed (format): the bits of a side in the stamp of the draws: a side has at most 2^16 pixels.
 const SIDE_BITS: u32 = 17;
+/// Fixed (format): the bits of the two sides there.
+const EXTENT_BITS: u32 = 2 * SIDE_BITS;
 
 /// The pipelines of the aids.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +114,7 @@ impl PassRecord for DrawPass {
         let [width, height] = self.extent.read().map(u64::from);
         // The highest bits of the version leave: two images that follow one another never have
         // versions that far apart. Never the stamp that always records: a side is under 2^17 - 1.
-        Stamp((self.card.version() << (2 * SIDE_BITS)) | (height << SIDE_BITS) | width)
+        Stamp((self.card.version() << EXTENT_BITS) | (height << SIDE_BITS) | width)
     }
 
     fn record(

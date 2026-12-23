@@ -7,6 +7,8 @@ use t3dd_geometry::{BuildParams, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Me
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingList, SettingSetDecl, Settings};
 
+use crate::helpers::GridLines;
+use crate::helpers::batch::{ENDS, INK_CHANNELS};
 use crate::helpers::given::HelperRules;
 
 /// The settings `render.scene.*`.
@@ -206,6 +208,9 @@ pub struct RenderPlainLightSettings {
     pub exposure_ev: f32,
 }
 
+/// Fixed (standard): the inks of the axis x, red, and of the axis z, blue, as 3D tools show them.
+const AXIS_INKS: [[u8; INK_CHANNELS]; ENDS] = [[u8::MAX, 0, 0, u8::MAX], [0, 0, u8::MAX, u8::MAX]];
+
 /// The settings `render.helpers.*`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "render.helper_settings", version = 1, default)]
@@ -225,6 +230,48 @@ pub struct RenderHelperSettings {
               origin = "reasoning: 128 kibibytes on the card for a view that has aids, far past what an editor shows; to measure",
               sources = "project, platform, user, session", writer = author)]
     pub capacity: u32,
+
+    /// The sizes of cells a grid shown by a command has.
+    #[reflect(range(1..=8), unit = "count(sizes)")]
+    #[setting(default = 5, machine = none,
+              origin = "reasoning: cells of a metre up to ten kilometres, ten of a size in the next",
+              sources = "project, platform, user, session", writer = author)]
+    pub grid_sizes: u32,
+
+    /// How many of its cells span one of the next size, for a grid shown by a command.
+    #[reflect(range(2..=100), unit = "count(cells)")]
+    #[setting(default = 10, machine = none,
+              origin = "reasoning: the decimal metre",
+              sources = "project, platform, user, session", writer = author)]
+    pub grid_major: u32,
+
+    /// How far apart two lines of a grid shown by a command are when they show whole.
+    #[reflect(range(8.0..=256.0), unit = "px")]
+    #[setting(default = 16.0, machine = none,
+              origin = "reasoning: lines that near still read one by one; to measure",
+              sources = "project, platform, user, session", writer = author)]
+    pub grid_fade_whole_px: f32,
+
+    /// How far apart two lines of a grid shown by a command are when they are gone.
+    #[reflect(range(2.0..=7.5), unit = "px")]
+    #[setting(default = 4.0, machine = none,
+              origin = "reasoning: nearer, two lines meet and shimmer; to measure",
+              sources = "project, platform, user, session", writer = author)]
+    pub grid_fade_gone_px: f32,
+
+    /// How far a grid shown by a command begins to fade, in heights of the eye over it.
+    #[reflect(range(1.0..=50.0), unit = "none")]
+    #[setting(default = 20.0, machine = none,
+              origin = "reasoning: the floor under a low angle, before its lines meet; to measure",
+              sources = "project, platform, user, session", writer = author)]
+    pub grid_haze_start: f32,
+
+    /// How far a grid shown by a command is gone, in heights of the eye over it.
+    #[reflect(range(51.0..=10_000.0), unit = "none")]
+    #[setting(default = 60.0, machine = none,
+              origin = "reasoning: three times where it begins to fade, a soft end; to measure",
+              sources = "project, platform, user, session", writer = author)]
+    pub grid_haze_end: f32,
 }
 
 impl RenderHelperSettings {
@@ -233,6 +280,19 @@ impl RenderHelperSettings {
         HelperRules {
             capacity: self.capacity,
             line_width_px: self.line_width_px,
+            grid: GridLines {
+                step: 1.0,
+                sizes: self.grid_sizes,
+                major: self.grid_major,
+                shares: [1.0; ENDS],
+                widths_px: [self.line_width_px; ENDS],
+                softness: 1.0,
+                fade_px: [self.grid_fade_whole_px, self.grid_fade_gone_px],
+                haze: [self.grid_haze_start, self.grid_haze_end],
+                haze_least_m: 1.0,
+                axes: AXIS_INKS,
+                ..GridLines::default()
+            },
         }
     }
 }

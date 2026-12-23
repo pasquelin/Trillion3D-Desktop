@@ -335,7 +335,7 @@ des réglages. Rien n'est accessible seulement par l'interface graphique.
 | Ce que le système montre | Forme | Crate où ce code vit | Lot qui le livre | Commandes appelées |
 |--------------------------|-------|----------------------|------------------|--------------------|
 | les lignes de `LightSource` (sorte, unité, intensité, couleur ou température, portée, forme, volets, profil, canaux) avec l'unité affichée et la conversion | lignes d'inspecteur (réflexion) | `t3dd_editor` | `eclairage-matieres-editeur` | `component.set` |
-| les lignes de `ProjectedDecal` et sa boîte dans la vue | lignes d'inspecteur, aides de `014` §3.18 | `t3dd_editor` | `eclairage-matieres-editeur` | `component.set`, `render.helpers.draw` |
+| les lignes de `ProjectedDecal` et sa boîte dans la vue | lignes d'inspecteur, aides de `014` §3.18 | `t3dd_editor` | `eclairage-matieres-editeur` | `component.set`, `render.helpers.add` |
 | la matière de l'objet choisi : paramètres nommés, classe, textures, programme | lignes d'inspecteur | `t3dd_editor` | `eclairage-matieres-editeur` | `material.get`, `material.param.set` |
 | le panneau « Éclairage » : lumières par sorte, mode et tirages par vue, budget, arbre, débordements des décalcomanies, coûts par classe, par lumière, par matière, table de politique et bouton de mesure | panneau | `t3dd_editor` | `eclairage-matieres-editeur` | `lighting.status`, `lighting.tree.stats`, `lighting.decals.grid.stats`, `lighting.cost.read`, `material.cost.read`, `lighting.policy.*` |
 | le menu de diagnostic de la vue (les modes de `lighting.debug.view`) | vue de diagnostic | `t3dd_editor` | `eclairage-matieres-editeur` | `lighting.debug.view` |

@@ -85,7 +85,7 @@ fn the_grid_of_the_card_is_that_of_the_processor() {
         let before = rig.seen(0, view);
         let lines = GridLines {
             tinted: true,
-            ..GridLines::default()
+            ..GridLines::USUAL
         };
         let grid = HelperBatch {
             kind: HelperKind::Grid,

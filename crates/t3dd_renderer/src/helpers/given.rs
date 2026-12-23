@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos};
 
-use super::batch::{HelperBatch, copy_batches};
+use super::batch::{GridLines, HelperBatch, copy_batches};
 use super::feed::HelperFeed;
 use crate::scene::at;
 
@@ -17,6 +17,8 @@ pub(crate) struct HelperRules {
     pub(crate) capacity: u32,
     /// `render.helpers.line_width_px`.
     pub(crate) line_width_px: f32,
+    /// The measures of a grid that says only its cells and its ink (`render.helpers.grid_*`).
+    pub(crate) grid: GridLines,
 }
 
 impl HelperRules {
@@ -195,6 +197,7 @@ mod tests {
     const RULES: HelperRules = HelperRules {
         capacity: 16,
         line_width_px: 1.0,
+        grid: GridLines::USUAL,
     };
 
     fn batch(items: usize) -> HelperBatch {

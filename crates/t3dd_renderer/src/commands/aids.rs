@@ -38,11 +38,11 @@ impl Default for HelperItemForm {
     }
 }
 
-/// The arguments of `render.helpers.draw`.
+/// The arguments of `render.helpers.add`.
 #[t3dd_command::command_args]
-#[reflect(name = "render.helpers_draw_args", default)]
+#[reflect(name = "render.helpers_add_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct HelpersDrawArgs {
+pub(crate) struct HelpersAddArgs {
     /// The view, by its identifier.
     #[reflect(length(1..=ID_BYTES))]
     pub view: String,
@@ -65,11 +65,11 @@ pub(crate) struct HelpersClearArgs {
     /// The view, by its identifier.
     #[reflect(length(1..=ID_BYTES))]
     pub view: String,
-    /// The batch, by the number `render.helpers.draw` gave; every batch of a command when absent.
+    /// The batch, by the number `render.helpers.add` gave; every batch of a command when absent.
     pub batch: Option<u32>,
 }
 
-/// A batch of aids a command showed: its fields are those `render.helpers.draw` takes.
+/// A batch of aids a command showed: its fields are those `render.helpers.add` takes.
 #[t3dd_command::command_result]
 #[reflect(name = "render.helper_batch_entry", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -93,12 +93,16 @@ pub(crate) struct HelperBatchEntry {
 #[reflect(name = "render.helpers_clear_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct HelpersClearResult {
-    /// The batches, the oldest first: `render.helpers.draw` draws each again.
+    /// The batches, the oldest first: `render.helpers.add` draws each again.
     pub batches: Vec<HelperBatchEntry>,
 }
 
-/// The batch `args` asks, its points counted from its first one, or why it is refused.
-pub(crate) fn batch_of(args: &HelpersDrawArgs) -> Result<HelperBatch, &'static str> {
+/// The batch `args` asks, its points counted from its first one, a grid with the other measures of
+/// `grid`; or why it is refused.
+pub(crate) fn batch_of(
+    args: &HelpersAddArgs,
+    grid: &GridLines,
+) -> Result<HelperBatch, &'static str> {
     let Some(first) = args.items.first() else {
         return Err("a batch draws one aid at least");
     };
@@ -124,10 +128,12 @@ pub(crate) fn batch_of(args: &HelpersDrawArgs) -> Result<HelperBatch, &'static s
         if args.items.len() != 1 || step <= 0.0 {
             return Err("a grid is one aid, whose two points are as far as its cells are wide");
         }
+        let [.., opacity] = first.color;
         batch.grid = GridLines {
             step,
+            shares: [f32::from(opacity) / f32::from(u8::MAX); ENDS],
             inks: [first.color; ENDS],
-            ..GridLines::default()
+            ..*grid
         };
         return Ok(batch);
     }
@@ -145,14 +151,14 @@ pub(crate) fn batch_of(args: &HelpersDrawArgs) -> Result<HelperBatch, &'static s
 }
 
 /// How long `args` asks the batch to stay.
-pub(crate) fn lasting(args: &HelpersDrawArgs) -> Option<NanoDuration> {
+pub(crate) fn lasting(args: &HelpersAddArgs) -> Option<NanoDuration> {
     args.duration_ms
         .map(|ms| NanoDuration::from_millis(ms.into()))
 }
 
 impl HelperBatchEntry {
     /// The batch `args` drew in `view`, under the number `batch`.
-    pub(crate) fn drawn(args: &HelpersDrawArgs, view: ViewOutputId, batch: u64) -> Self {
+    pub(crate) fn drawn(args: &HelpersAddArgs, view: ViewOutputId, batch: u64) -> Self {
         Self {
             batch,
             view: view.to_string(),
@@ -211,6 +217,7 @@ mod tests {
     const RULES: HelperRules = HelperRules {
         capacity: 64,
         line_width_px: 1.0,
+        grid: GridLines::USUAL,
     };
 
     /// What a batch cleared says draws the same batch, far from the origin of the world too. Fault to
@@ -219,7 +226,7 @@ mod tests {
     fn a_batch_cleared_is_drawn_again_the_same() {
         let view = ViewOutputId::from_raw(RawHandle::new(3, core::num::NonZeroU32::MIN));
         for kind in [HelperKind::Boxes, HelperKind::Grid] {
-            let args = HelpersDrawArgs {
+            let args = HelpersAddArgs {
                 view: view.to_string(),
                 kind,
                 depth: HelperDepth::OnTop,
@@ -231,7 +238,7 @@ mod tests {
                 }],
                 duration_ms: Some(1_500),
             };
-            let batch = batch_of(&args).unwrap_or_else(|why| panic!("{why}"));
+            let batch = batch_of(&args, &RULES.grid).unwrap_or_else(|why| panic!("{why}"));
             let mut helpers = ViewHelpers::default();
             assert_eq!(helpers.show(batch, lasting(&args), &RULES), Some(1));
             let taken = helpers.clear(Some(1), &RULES);
@@ -242,25 +249,26 @@ mod tests {
 
     /// What no image can draw is refused. Fault to see failing: a grid without a step taken.
     #[test]
-    fn a_batch_no_image_draws_is_refused() {
-        let args = |kind, items| HelpersDrawArgs {
+    fn a_batch_no_image_draws_is_asked() {
+        let args = |kind, items| HelpersAddArgs {
             kind,
             items,
-            ..HelpersDrawArgs::default()
+            ..HelpersAddArgs::default()
         };
+        let asked = |args| batch_of(&args, &RULES.grid);
         let still = HelperItemForm::default();
-        assert!(batch_of(&args(HelperKind::Lines, Vec::new())).is_err());
-        assert!(batch_of(&args(HelperKind::Grid, vec![still])).is_err());
+        assert!(asked(args(HelperKind::Lines, Vec::new())).is_err());
+        assert!(asked(args(HelperKind::Grid, vec![still])).is_err());
         let endless = HelperItemForm {
             to: [f64::INFINITY, 0.0, 0.0],
             ..still
         };
-        assert!(batch_of(&args(HelperKind::Lines, vec![endless])).is_err());
+        assert!(asked(args(HelperKind::Lines, vec![endless])).is_err());
         let thin = HelperItemForm {
             widths: [-1.0, 1.0],
             ..still
         };
-        assert!(batch_of(&args(HelperKind::Lines, vec![thin])).is_err());
-        assert!(batch_of(&args(HelperKind::Lines, vec![still])).is_ok());
+        assert!(asked(args(HelperKind::Lines, vec![thin])).is_err());
+        assert!(asked(args(HelperKind::Lines, vec![still])).is_ok());
     }
 }

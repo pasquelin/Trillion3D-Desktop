@@ -3317,6 +3317,10 @@ impl Running {
         let main = main_marker()?;
         let size = self.window.inner_size();
         self.follow_main(size, main)?;
+        // The display of the engine just came, or left: it holds no image yet, or not the last one.
+        if self.presenter.asks_image() {
+            self.woken = true;
+        }
         self.for_each_pane(|pane, gpu| pane.follow(gpu, main));
         self.close_failed();
         Ok(())
@@ -3388,12 +3392,7 @@ impl Running {
             self.presenter.resize(&mut self.gpu, (extent, screen))?;
             self.layer_stale = true;
         }
-        self.presenter.follow(&mut self.gpu, main)?;
-        // The display of the engine just came, or left: it holds no image yet.
-        if self.presenter.asks_image() {
-            self.woken = true;
-        }
-        Ok(())
+        self.presenter.follow(&mut self.gpu, main)
     }
 
     /// Runs `act` on every window but the main one, with the device: on each, even past one that
@@ -4716,6 +4715,19 @@ impl Running {
         let language = self.language;
         self.log.noted(
             [heading.text(language), why, ""],
+            (LogLevel::Error, LogTopic::Document),
+        );
+        self.woken = true;
+    }
+
+    /// Writes in the log that the engine does not draw the view, why, and what to do.
+    fn engine_view_undrawn(&mut self, undrawn: &crate::display::Undrawn) {
+        self.log.noted(
+            [
+                Label::EngineViewUndrawn.text(self.language),
+                &undrawn.why,
+                undrawn.remedy,
+            ],
             (LogLevel::Error, LogTopic::Document),
         );
         self.woken = true;
@@ -10287,9 +10299,10 @@ impl App {
         let moving = running.session.swarm.moving();
         // The engine draws the view once it has an image of it. The processor draws it before; past
         // the entities it draws as boxes, for the engine is given each of them; and in the
-        // self-test, which reads the image composed.
+        // self-test and for a snapshot, which read the image composed.
         let by_engine = scene
             && !testing
+            && self.options.snapshot.is_none()
             && running
                 .session
                 .settings
@@ -10313,8 +10326,7 @@ impl App {
             let aids = running.view_aids.of(view, scale, &shot);
             running.presenter.lay_aids(aids);
         }
-        let turned = running.view_by_engine != placed.is_some();
-        if turned {
+        if running.view_by_engine != placed.is_some() {
             // From the one that draws the view to the other: nothing of what is kept holds.
             running.view_by_engine = placed.is_some();
             running.view_kept.forget();
@@ -10374,6 +10386,9 @@ impl App {
             });
         }
         if by_engine {
+            if let Some(undrawn) = crate::display::undrawn_came() {
+                running.engine_view_undrawn(&undrawn);
+            }
             let given = running
                 .presenter
                 .give_scene(&mut running.session.swarm, forgotten);
@@ -10400,6 +10415,16 @@ impl App {
                 &running.texts.camera,
             )
         });
+        // Its ground would wipe the bar it lies over: the bars are drawn again with it.
+        let bars = bars
+            || draws_view
+                && mark.is_some_and(|mark| {
+                    let mut kinds = view_tools::Bar::ALL.into_iter();
+                    kinds.any(|bar| {
+                        let frame = running.tools.frame(bar);
+                        frame.is_some_and(|frame| frame.overlaps(&mark))
+                    })
+                });
         // The view drawn laid itself into the image; else the last one drawn is laid again under
         // the bars drawn again.
         if overlays && let Some(mark) = mark {
@@ -10457,7 +10482,7 @@ impl App {
                 let _ = place.cover(crate::display::area_of(area));
             }
         };
-        if let Some(mark) = mark.filter(|_| scene) {
+        if let Some(mark) = mark {
             cover(mark);
         }
         if scene {

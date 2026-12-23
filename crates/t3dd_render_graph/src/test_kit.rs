@@ -397,7 +397,19 @@ impl ShownWindow {
         };
         let from = import("shown", &self.shown);
         let to = import("output", &self.output);
-        let mut pass = builder.pass(name_key("copy"));
+        self.declare(&mut builder, "copy", [from, to]);
+        declared(builder)
+    }
+
+    /// Declares in `builder` the pass `name`, optional, its output kept: a copy of the first
+    /// texture into the second, noted by this window.
+    pub(crate) fn declare(
+        &self,
+        builder: &mut PassSetBuilder,
+        name: &str,
+        [from, to]: [DeclaredTexture; 2],
+    ) {
+        let mut pass = builder.pass(name_key(name));
         let tokens = [
             pass.copy_from(DeclaredResource::Texture(from)).token(),
             pass.copy_to(DeclaredResource::Texture(to)).token(),
@@ -410,7 +422,6 @@ impl ShownWindow {
             seen: Arc::clone(&self.seen),
             recorded: Arc::clone(&self.recorded),
         }));
-        declared(builder)
     }
 
     /// The times its copy recorded.

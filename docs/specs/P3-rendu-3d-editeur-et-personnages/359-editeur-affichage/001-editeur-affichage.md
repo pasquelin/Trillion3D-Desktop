@@ -8,6 +8,7 @@
 ## Ce que le pas apporte
 
 L'éditeur présente par le module `present`, sur l'appareil du moteur. Il n'ouvre plus d'appareil à lui.
+La fenêtre principale le fait déjà ; le reste est sous « Ce qui n'est pas encore fait ».
 Le module `present` est servi par le conducteur, comme dans un jeu : il n'y a pas d'autre voie.
 
 | Ce que faisait `presenter.rs` | Qui le fait |
@@ -29,11 +30,14 @@ Le module `present` est servi par le conducteur, comme dans un jeu : il n'y a pa
    cette image. Une passe du graphe, `present_painted`, y copie les rectangles par l'anneau d'envoi.
 3. **Rien n'est perdu.** Une image envoie tout ce qui a changé depuis la dernière image connue dans la sortie
    (la méthode de l'âge d'un tampon, Khronos, `EGL_EXT_buffer_age`). Une image remplacée ou perdue ne coûte
-   que ses rectangles, renvoyés.
+   que ses rectangles, renvoyés. Une présentation perdue redemande une image, dans la même borne.
 4. **Une sortie refaite ne contient rien** (taille, format, appareil) : `PaintTarget::fresh` le dit, le peintre
    est réveillé, et l'image suivante part entière. Une image d'une autre taille est refusée (`OtherSize`).
 5. **Aucune attente, aucune allocation** en régime établi : deux paquets tournent entre le peintre et l'image,
-   par échange atomique. Chaque paquet garde la place de la plus grande image envoyée.
+   par échange atomique. Chaque paquet garde la place de la plus grande image envoyée. L'essai
+   `an_image_handed_allocates_nothing` compte la remise d'une image et sa prise. **Pas encore prouvé** : les
+   allocations de la passe `present_painted` sur la carte, et celles de l'éditeur pour une image entière
+   (réveil de la boucle compris).
 6. **Au repos, rien.** Sans changement, `hand` rend `Nothing` et aucune image n'est demandée.
 7. **La cadence.** `ready` dit si l'image d'avant est prise ; sinon le peintre est réveillé quand elle l'est.
    Il peint donc au plus une image par rafraîchissement.
@@ -55,9 +59,12 @@ pixels ne passe par le processeur.
 3. La texture de la vue a le **format de la sortie** (`OutputShared::output_format`), déjà encodée pour
    l'écran. La passe finale du moteur écrit donc dans cette texture, et non dans la sortie.
 4. Elle est dessinée depuis son coin, à la taille que donne `OutputShared::view_area`. Cette réponse ne change
-   pas pendant une image.
-   Précision du lot de la vue : le rendu dépose lui-même cette contribution. Il retire d'abord celle de
-   l'interface seule (`painted_alone`, `PAINTED_CONTRIBUTION`), et la redépose quand la vue se ferme.
+   pas pendant une image. Une texture plus petite que sa place laisse une bande que rien ne peint : le lot de la
+   vue refait donc sa texture avant de déplacer `ViewPlace`.
+   Précision du lot de la vue : la texture a la taille de la sortie. La tête de chaque image dessine la vue à la
+   taille de sa place, dans la même image : aucune bande ne reste.
+   Le rendu dépose lui-même cette contribution. Il retire d'abord celle de l'interface seule (`painted_alone`,
+   `PAINTED_CONTRIBUTION`), et la redépose quand la vue se ferme.
 5. Importée comme une texture courante gardée par le lot de la vue, elle ne se redessine pas quand seule
    l'interface change. Une texture passagère du graphe est permise ; elle est redessinée à chaque copie.
 6. L'éditeur place la vue par `ViewPlace` à chaque `hand`. Il la place **une fois sa texture publiée** ; avant,
@@ -80,15 +87,35 @@ pas encore. Aucun des deux ne change la couture.
    fenêtre.
 2. L'éditeur montre sa première image par `presenter.rs`, comme avant. Il n'attend pas la carte du moteur.
 3. Quand la sortie existe, chaque image part aux deux affichages. La surface du moteur est dessous : elle se
-   remplit avant d'être vue.
-4. Quand la sortie est montrée (`PaintedLayer::shown`), l'ancien affichage se ferme. La fenêtre principale
-   n'utilise alors que l'appareil du moteur.
-5. Si la sortie disparaît (moteur arrêté, `present` éteint, carte absente), l'affichage de l'éditeur revient,
-   avec une image entière. Si le moteur ne démarre pas avec ces modules, l'hôte redémarre sans eux.
+   remplit avant d'être vue. Une image que le moteur n'a pas pu prendre est redemandée.
+4. La sortie est montrée (`PaintedLayer::shown`) quand une image **commencée après** sa première
+   présentation est présentée à son tour : la première est alors à l'écran, et non seulement demandée au
+   système. `present` demande seul cette deuxième image, une fois par sortie. L'ancien affichage se ferme
+   alors, si le moteur a pris la dernière image composée ; son rafraîchissement suivant la montre. La
+   fenêtre principale n'utilise ensuite que l'appareil du moteur.
+5. Si la sortie disparaît (moteur arrêté, `present` éteint, carte absente), l'affichage de l'éditeur
+   revient, avec une image entière. Sa surface se place au-dessus de celle du moteur, qui peut vivre encore.
+   Une sortie qui repart après une panne est reprise. Si le moteur ne démarre pas avec ces modules, l'hôte
+   redémarre sans eux.
+
+Une image peinte passe par le même graphe que les autres images de `present`. Elle remplit donc les mêmes
+notes (`ImageEvents`), et la première image partie finit le repos. Le panneau de mesures d'un jeu
+(`debug_panel`) est seulement déclaré dans l'éditeur : en marche, il se dessinerait sur la fenêtre principale.
 
 **Ce qui retient `presenter.rs`** : les fenêtres flottantes. Le module `window` ne tient que la fenêtre
 principale, et une surface de `t3dd_gpu` ne laisse pas voir ce qui est sous ses pixels transparents. Le fichier
 disparaît quand ces deux manques sont comblés ; le repli sans carte demande alors un autre chemin.
+
+**Ce qui n'est pas encore fait** (promis par le pas 9, rien n'en est retiré) :
+
+- les fenêtres flottantes, les réglages, les fenêtres de l'éditeur et les panneaux détachés présentés par
+  `present`, par leurs seuls rectangles changés ;
+- le repli sans carte sans `presenter.rs`, puis le retrait de ce fichier et de l'appel direct au pont ;
+- les couvertures translucides posées sur la vue ;
+- les rectangles changés donnés au système (`Present1`, `VK_KHR_incremental_present`) ;
+- Windows et Linux ouverts ;
+- le retrait des réglages `editor.present.*` que `present.*` remplace ;
+- la mesure `editor-cadence` sur le nouveau chemin.
 
 **Ce que la fenêtre principale ne mesure plus une fois passée au moteur** : l'heure de chaque image à l'écran
 (le journal des images) et les attentes de l'écran. `present.status` et les mesures de latence de `present` les

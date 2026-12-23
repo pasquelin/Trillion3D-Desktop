@@ -104,6 +104,10 @@ impl RenderViews {
     pub fn hold_camera(&self, view: ViewOutputId) -> Result<HeldCamera, RenderError>;
     pub fn is_open(&self, view: ViewOutputId) -> bool;
 }
+impl RenderModule {   // for who shows the views, woken by RenderViews::follow_images
+    pub fn holds_scene(&self, world: TrackId, instances: usize) -> bool;            // no mesh still on its way to the card
+    pub fn undrawn(&self, output: RenderOutputId) -> Option<(&'static str, Option<ErrorCode>)>;   // the step, and its refusal; none when no package gives it
+}
 impl HeldCamera { pub fn place(&mut self, place: CameraPlace) -> bool; pub fn view(&self) -> ViewOutputId; }   // no lock, no allocation
 pub struct Pane { pub output: RenderOutputId, pub extent: Extent2d, pub projection: Projection }
 pub struct PaneImage { pub image: ViewImage, pub extent: Extent2d }

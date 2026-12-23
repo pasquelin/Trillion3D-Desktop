@@ -84,7 +84,7 @@ mod set {
     };
 
     use super::aids::{
-        HelperBatchEntry, HelpersClearArgs, HelpersClearResult, HelpersDrawArgs, batch_of, lasting,
+        HelperBatchEntry, HelpersAddArgs, HelpersClearArgs, HelpersClearResult, batch_of, lasting,
     };
     use super::forms::{
         DrawnOutputEntry, ID_BYTES, MeshEntry, MeshListArgs, MeshListResult, PathEntry,
@@ -584,31 +584,35 @@ mod set {
     }
 
     /// The batch `args` asks.
-    fn helpers_of(args: &HelpersDrawArgs) -> Result<HelperBatch, CommandError> {
-        batch_of(args).map_err(|why| {
+    fn helpers_of(
+        args: &HelpersAddArgs,
+        render: &RenderModule,
+    ) -> Result<HelperBatch, CommandError> {
+        let grid = render.views().board().with(|table| table.helper_grid());
+        batch_of(args, &grid).map_err(|why| {
             CommandError::new(HELPERS_INVALID, t3dd_base::message!("{why}", why = why))
         })
     }
 
-    /// Draw lines, boxes, spheres, arrows, handles or a grid over a view, outside its scene.
+    /// Add lines, boxes, spheres, arrows, handles or a grid over a view, outside its scene.
     ///
     /// They stay for the time asked, or until `render.helpers.clear`. What the editor draws of its
     /// own, its grid and its handles, is apart.
     #[command(
-        name = "render.helpers.draw",
+        name = "render.helpers.add",
         effect = control,
         scope = global,
         errors(UNKNOWN_VIEW, HELPERS_INVALID, HELPERS_FULL),
         example(args = "{\"view\":\"0v1\",\"kind\":\"boxes\",\"items\":[{\"from\":[-1.0,0.0,-1.0],\"to\":[1.0,2.0,1.0]}],\"duration_ms\":2000}"),
     )]
-    fn render_helpers_draw(
-        args: &HelpersDrawArgs,
+    fn render_helpers_add(
+        args: &HelpersAddArgs,
         result: &mut HelperBatchEntry,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let view = view_of(&args.view)?;
-        let batch = helpers_of(args)?;
         *result = ctx.with_module_state::<RenderModule, _>(|render| {
+            let batch = helpers_of(args, render)?;
             let shown = render.views().show_helpers(view, batch, lasting(args));
             shown
                 .map(|id| HelperBatchEntry::drawn(args, view, id))
@@ -617,14 +621,14 @@ mod set {
         Ok(Applied::Done)
     }
 
-    /// What `render.helpers.draw` would draw.
+    /// What `render.helpers.add` would draw.
     #[plan]
-    fn render_helpers_draw_plan(
-        args: &HelpersDrawArgs,
+    fn render_helpers_add_plan(
+        args: &HelpersAddArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         let view = view_of(&args.view)?;
-        helpers_of(args)?;
+        ctx.with_module_state::<RenderModule, _>(|render| helpers_of(args, render).map(drop))??;
         shown_in(ctx, view, None)?;
         Ok(Plan {
             summary: format!(
@@ -652,7 +656,7 @@ mod set {
 
     /// Take away the aids commands drew over a view, one batch or every one.
     ///
-    /// It gives what it took: `render.helpers.draw` draws each batch again.
+    /// It gives what it took: `render.helpers.add` draws each batch again.
     #[command(
         name = "render.helpers.clear",
         effect = control,

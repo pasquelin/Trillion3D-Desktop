@@ -1,4 +1,4 @@
-# mires — 3. Architecture … 3.13 Table des chemins (DEC-142, DEC-148) (partie 2/2)
+# mires — 3. Architecture … 3.15 Le panneau de mesures sur l'image (partie 2/2)
 Index : [mires.md](001-mires-sommaire-et-validation.md)
 
 ### 3.7 Les familles de l'image : le cadre, le tableau complet
@@ -140,5 +140,88 @@ deux cartes reste **bloquée et dite** tant qu'aucune machine n'en a (B-GPU-10).
 | mémoire de la carte par catégorie (`gpu-memory`) | octets pris comptés par le moteur ; usage de l'API par `QueryVideoMemoryInfo` | idem ; usage par `VK_EXT_memory_budget` quand il existe | idem ; usage par la taille allouée de l'appareil | kit, non vérifié | backend de référence (CI) | sans usage de l'API : la mire ne juge que les octets que le moteur prend, et le dit | conçu ; jugé en CI dès `mires-L8` |
 | temps GPU par portée | horodatages de [gpu](../010-carte-graphique/001-gpu-sommaire-et-validation.md) (`gpu.timing.get`) | idem | idem | idem | — | sans temps GPU : la mire le dit et ne juge que l'heure d'affichage | conçu |
 
----
+### 3.15 Le panneau de mesures sur l'image (module `debug_panel`)
 
+**Choix du mainteneur (2026-12-22), ses mots** :
+
+- « il faut mettre le FPS et la ram sur les mire de test que je vois comment ca tourne il faut des information » ;
+- « je veux la voir par defaut sur les mire fait un module de debug meme simple pour le moment mais il sera améliorer par la suite ».
+
+**La place.** Le panneau est un module au choix du projet (DEC-101), dans sa crate `t3dd_debug_panel`, couche 2. Il lit les
+sorties de `present`, dépose deux passes dans le graphe de rendu (`debug_panel_send` envoie les pixels dans un tampon, `debug_panel` copie ce
+tampon sur l'image) et lit la mémoire de la carte : ces crates sont en couche 2 ou
+moins. Il ne va pas dans `present`, qu'un jeu livré garde. Marque par défaut `development` (R8) : il est absent d'une sortie
+« test » ou « production ». `examples/p2-fenetre` et `examples/p3-premiere-scene` le prennent avec l'option `t3dd-development`.
+`examples/p2-image-d-essai` ne le prend pas : cet exemple n'emploie pas le module `present`, il présente par son propre fil.
+
+**Ce qu'il montre**, en haut à gauche de chaque fenêtre, lettres claires sur fond sombre opaque. Le panneau se
+dessine seulement sur une sortie en `Bgra8Unorm` ou `Rgba8Unorm`. Une sortie d'un autre format n'a pas de
+panneau : le module le dit une fois par fenêtre et par format, dans son canal du journal. Aucune sortie à grande plage de lumière n'existe
+encore ; la première aura besoin d'un panneau dans son format (issue #219). Les lignes :
+
+| Ligne | Sens | Source |
+|-------|------|--------|
+| `FPS` | images montrées par seconde, sur `debug_panel.window_ms` ; puis la cadence de l'écran ; `SCREEN` quand les images la suivent (3 % près) : l'écran limite, pas le moteur ; sans écran qui dit sa cadence, celle-ci est absente | heures d'affichage de la surface (`presented_times`) ; à défaut, heures de remise des images au système |
+| `FRAME` | temps moyen entre deux images montrées | idem |
+| `WORST` | temps le plus long entre deux images montrées | idem |
+| `CPU` | temps moyen d'une image, de son départ à son retour dans la boucle ; ce n'est pas la charge du processeur | `ImageReport` |
+| `GPU` | temps moyen de la carte par image | `ImageReport.gpu_ns` |
+| `CPU RAM` | mémoire vive que le système tient en place pour le programme, sans celle de la carte. Le moniteur du système additionne les deux ; ce total demande un appel du noyau sans voie sûre, il n'est donc pas lu | `t3dd_alloc::resident_bytes` |
+| `GPU MEMORY` | mémoire de la carte employée par le programme ; si le système ne la dit pas, celle que le moteur a prise | `GpuDevice::memory_status` |
+| `IMAGE` | taille de l'image, en pixels | sortie de la fenêtre |
+
+Un chiffre non mesuré s'écrit `--`, jamais zéro. Une ligne de plus demande un champ et une entrée de la table `LINES`
+(`src/lines.rs`).
+
+**Le calcul.** Les images par seconde sont un nombre d'images divisé par un temps, jamais une moyenne de cadences : une moyenne
+de cadences cache les images lentes. La pire image est la plus longue de la fenêtre de mesure. Le temps compté est celui de
+l'affichage, pas celui de la demande. Vérifié le 2026-12-22 :
+
+- PresentMon sépare « FPS-Display » (images affichées) de « FPS-Presents » (demandes), et `MsBetweenDisplayChange` de
+  `MsBetweenPresents` : <https://github.com/GameTechDev/PresentMon/blob/main/IntelPresentMon/metrics.csv>,
+  <https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md> ;
+- MangoHud calcule sa moyenne par `1000 / (somme des temps / nombre)`, et ses centiles sur les temps triés (dépôt
+  <https://github.com/flightlessmango/MangoHud>, calcul des cadences).
+
+Le panneau montre la pire image, pas un centile : sur une seconde, un centile de 1 % porte sur une image ou moins à 60 images
+par seconde.
+
+**Les deux sources du temps.** Le panneau compte les heures d'affichage quand le système les dit. Sinon, il compte les heures où
+chaque image est remise au système et acceptée. `debug_panel.status` dit laquelle sert (`by_display`). Un système peut ne donner
+aucune heure d'affichage ; c'est arrivé sous Metal. La seconde source sert alors. Elle ne voit pas une image acceptée puis
+remplacée avant son affichage. Sans elle, le fil du panneau dormait sans fin, tous les chiffres à `--`.
+Essai `images_without_a_display_time_give_a_rate`. Deux constantes bornent ce calcul :
+
+- `UNTOLD_MOST` (`meter.rs`) : après 16 images remises sans heure d'affichage, les heures d'affichage d'avant ne servent plus ;
+- `NOTES` (`t3dd_present`, `events.rs`) : la sortie garde 4 096 notes pour le panneau. Au-delà, il apprend qu'il en manque, et le
+  temps qui passe par ce trou ne compte pas.
+
+**Le repos.** Une fenêtre sans nouveauté ne dessine pas. Le temps qui la sépare de l'image suivante n'est pas une lenteur. Il sort
+du calcul si deux conditions tiennent : la boucle a refusé une image faute de nouveauté (ou la fenêtre était cachée), et ce temps
+passe `debug_panel.rest_gap_ms`. Sans refus, il compte, même long : c'est un vrai blocage. Au repos, le panneau garde ses derniers
+chiffres et ne demande aucune image, pas même pour le dire. Une image isolée après un repos ne les change pas : elle ne donne
+aucun temps. L'aide le dit. Avant la première cadence, la dernière ligne dit ce qu'elle attend : `FPS: MEASURED IN MOVEMENT`.
+C'est vrai d'une fenêtre immobile et d'une fenêtre qui vient de s'ouvrir. Elle s'efface à la première cadence.
+
+**Le coût.** Le fil `t3dd-debug-panel` fait hors de l'image la mémoire lue au système, le calcul et l'écriture des lettres.
+L'image paie la copie d'un petit tampon de la carte vers la fenêtre, sans shader. Après chaque nouveau chiffre, quelques images
+y envoient d'abord les pixels, par leur propre région de l'anneau d'envoi : une image perdue n'a rien envoyé, donc l'envoi se
+refait jusqu'à une image présentée. Si la région n'a plus de place, l'image part sans les pixels neufs, jamais perdue : le fil les
+donne de nouveau à la mise à jour suivante, et l'anneau grandit.
+Un rectangle vide peut se voir tant que le panneau n'a pas lu qu'une image qui a envoyé des pixels est présentée. Jusque-là,
+chaque envoi refusé remplit le tampon de zéros, même si une image d'avant l'avait rempli. Il s'efface au prochain envoi réussi.
+La copie ne montre donc jamais un tampon jamais écrit. Au repos, le fil dort sans délai ; l'heure de l'image suivante le réveille. Le panneau demande
+une image quand il apparaît, quand la sortie est refaite et après un envoi refusé, jamais pour un chiffre.
+Il en demande une aussi quand un réglage du panneau change, ou quand la liste des fenêtres change. Caché : ni fil, ni passe, ni tampon, ni note.
+
+**Le fil ne soumet rien à la carte.** Il l'a fait d'abord, sur la file principale. Constat, sans chiffre publié : sur une machine
+chargée, le système interrompait ce fil au milieu de son envoi, et la file restait tenue. Des présentations de suite étaient
+refusées par `gpu.queue_busy`, puis la sortie redémarrait.
+
+**Ce qui reste sans panneau** : la texture d'une vue, donc `gpu.texture.export` d'une vue et les essais scellés. Le panneau est
+posé sur la sortie de la fenêtre seulement.
+
+**Montrer, cacher** : le réglage `debug_panel.visible`, et la commande `debug_panel.visibility.set`, qui tient jusqu'au prochain changement du
+réglage. `debug_panel.status` rend les mêmes chiffres. Aide : `docs/help/en/tools/debug-panel.md`.
+
+---

@@ -143,8 +143,9 @@ its light as the camera comes closer or goes away, darker far away. All three ar
 
 **Who draws the view.** The engine draws the 3D view on the graphics card (its module `render`): each
 entity that has a shape is a box of its size and its colour, seen from the camera of the editor. The
-processor draws the view until the first image of the engine is there, on a machine without a
-graphics card, and past `editor.chart.view_boxes_at_most` entities. The engine draws the grid and the
+processor draws the view until the engine has an image of it with all the entities, on a machine
+without a graphics card, while the module `render` is off, and past
+`editor.chart.view_boxes_at_most` entities. The engine draws the grid and the
 axes of the floor too, which the objects hide, then the outline of the entity chosen and the handles
 that move it, seen through the objects. Drag a handle to move the entity along its axis: both views
 take the pointer at the same places. Their inks are mixed as light is, so that a faint line may look a
@@ -153,8 +154,9 @@ drawn by the processor; the change is taken at once.
 
 The engine draws with the packages of shaders of the project (`shader.package.dir`, in
 `settings/project.toml`), sealed by the key the editor was built with (`T3DD_GPU_SHADER_TRUST_KEY`,
-see [the shaders](../rendering/shaders.md)). Without them the processor keeps drawing the view, and
-`shader.status` says why.
+see [the shaders](../rendering/shaders.md)). Without them the processor keeps drawing the view. The
+log of the editor says it once, with the package refused, why, and what to do. `shader.status` lists
+every package refused.
 
 **What the engine has not yet** (the other things to place, the lights and the camera as objects
 of a renderer, the background and the sky, the rotation and the scale, the steps of the bar of the

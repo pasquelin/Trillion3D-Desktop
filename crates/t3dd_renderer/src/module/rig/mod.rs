@@ -687,6 +687,7 @@ impl Rig {
                         values: parts.values,
                         extent: parts.extent,
                         helpers: parts.helpers,
+                        window: parts.window,
                     })
                 },
                 &self.light,

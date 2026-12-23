@@ -11,7 +11,7 @@ Source :
 - `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/013-editeur-decoupage-en-lots.md` (pas 9 : `editeur-vue-rendu` attend `rendu-aides`)
 
 - **Lot** : `rendu-aides`
-- **Contenu** : les dessins d'aide (§3.18) et la grille analytique ; commandes `render.helpers.draw`, `render.helpers.clear`
+- **Contenu** : les dessins d'aide (§3.18) et la grille analytique ; commandes `render.helpers.add`, `render.helpers.clear`
 - **Fichiers possédés** : `R/src/helpers/**`, `R/shaders/helpers.slang`, `R/shaders/grid.slang`, `R/tests/helpers.rs`
 - **Lignes hors de ses fichiers (coutures)** : `R/src/lib.rs` ; `R/src/view/sections.rs` (section `Helpers`) ; `R/src/commands/mod.rs`, `R/src/settings/mod.rs` ; manifeste ; manuel
 - **Dépend de** : `rendu-L2`
@@ -25,6 +25,10 @@ Source :
 
 ## Précisions de réalisation
 
+- La commande qui dépose un lot se nomme `render.helpers.add`, face à `render.helpers.clear`. Le nom prévu
+  finissait par `draw`, qui n'est pas dans la liste fermée des verbes (`t3dd_command::grammar::VERBS`).
+  Les arguments et le résultat restent les mêmes.
+- Une grille ajoutée par une commande prend ses autres mesures dans `render.helpers.grid_*`.
 - Les choix du dessin sont dans `014-rendu-de-la-scene`, §3.18.
 - Le lot branche aussi les aides dans l'éditeur (consigne du 2026-12-23) : grille, axes, contour et
   poignées, prises à la souris. La vue provisoire reste, avec les cas de `009-editeur` §3.10.

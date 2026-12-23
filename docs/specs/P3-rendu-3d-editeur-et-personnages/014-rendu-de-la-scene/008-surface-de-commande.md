@@ -27,8 +27,8 @@ commandes sous le même domaine, et elles n'existent que s'ils sont pris.
 | `render.cull.read` | `view?`, `images?` | par phase : blocs, instances, paquets testés et gardés, éliminés par raison, triangles, dessins, débordements | lecture | non | — |
 | `render.cull.freeze` (`render_diag`) | `view`, `on` | état | garde les listes et les bits de la vue | non | — |
 | `render.debug.view` (`render_diag`) | `view`, `mode` (`none`, `visibility`, `meshlets`, `instances`, `blocks`, `pyramid {level}`, `velocity`, `lod`, `movers`, `triangles`, `plain_light`) | état | une passe de diagnostic remplace la section `Lighting` de la vue (`plain_light` : la lumière simple, §3.16) | non | — |
-| `render.helpers.draw` | `view`, `kind`, `items`, `depth`, `duration_ms?` | identifiant du lot | dépose un lot d'aide (pour un agent ou un script qui veut montrer quelque chose dans la vue) | non | — |
-| `render.helpers.clear` | `view`, `batch?` | les lots retirés, que `render.helpers.draw` reprend | retire des lots d'aide | oui (les lots retirés) | — |
+| `render.helpers.add` | `view`, `kind`, `items`, `depth`, `duration_ms?` | identifiant du lot | dépose un lot d'aide (pour un agent ou un script qui veut montrer quelque chose dans la vue) | non | — |
+| `render.helpers.clear` | `view`, `batch?` | les lots retirés, que `render.helpers.add` reprend | retire des lots d'aide | oui (les lots retirés) | — |
 | `render.policy.list` | `device?` | la table : chemin de tramage, stockage de la visibilité, forme de l'occlusion ; mesurée, forcée ou non mesurée, et la date | lecture | non | — |
 | `render.policy.set` | `device`, `key`, `value` | état | force une ligne (`auto` la rend à la mesure) | non | — |
 | `render.policy.measure` | `device`, `key?` | numéro de la mesure | joue les options sur la scène en place, en travail de fond, écrit la table, recompile | non | `render.policy_measured` |
@@ -134,6 +134,12 @@ valeur écrite est le point de départ, le banc nommé la fixe.
 | `render.plain_light.exposure_ev` | flottant | 0 ; provenance : les valeurs de la lumière simple sont déjà choisies pour qu'une face blanche vaille environ 0,95 sans exposition (§3.16) | −20 à 20 | EV | scène | immédiat | — |
 | `render.helpers.line_width_px` | flottant | 1,5 ; à mesurer (lisibilité à 100 et 200 % d'échelle) | 0,5 à 16 | pixels | utilisateur | immédiat | — |
 | `render.helpers.capacity` | entier | 4 096 ; à mesurer (128 Kio sur la carte par vue qui a des aides) | 64 à 16 384 | enregistrements | projet | immédiat | — |
+| `render.helpers.grid_sizes` | entier | 5 (grille ajoutée par une commande) | 1 à 8 | tailles | projet | à la grille suivante | — |
+| `render.helpers.grid_major` | entier | 10 (grille ajoutée par une commande) | 2 à 100 | cellules | projet | à la grille suivante | — |
+| `render.helpers.grid_fade_whole_px` | flottant | 16 ; à mesurer (grille ajoutée par une commande) | 8 à 256 | pixels | projet | à la grille suivante | — |
+| `render.helpers.grid_fade_gone_px` | flottant | 4 ; à mesurer (grille ajoutée par une commande) | 2 à 7,5 | pixels | projet | à la grille suivante | — |
+| `render.helpers.grid_haze_start` | flottant | 20 ; à mesurer (grille ajoutée par une commande) | 1 à 50 | hauteurs d'œil | projet | à la grille suivante | — |
+| `render.helpers.grid_haze_end` | flottant | 60 ; à mesurer (grille ajoutée par une commande) | 51 à 10 000 | hauteurs d'œil | projet | à la grille suivante | — |
 | `render.meshlet.max_triangles` | entier | 124 ; à mesurer parmi 64, 96, 124, 128 (`bench/rendu-chemins`, `bench/geometrie-paquets`) | 32 à 128 | triangles | projet | rechargement (les maillages se reconstruisent en fond) | — |
 | `render.meshlet.max_vertices` | entier | 64 ; à mesurer (64 ou 128) | 32 à 256 | sommets | projet | rechargement | — |
 | `render.meshlet.cone_weight` | flottant | 0,5 ; point de départ (R1.14), à mesurer par `bench/geometrie-paquets` | 0 à 1 | — | projet | rechargement (les maillages se reconstruisent en fond) | — |

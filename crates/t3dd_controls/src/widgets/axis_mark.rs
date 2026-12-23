@@ -40,17 +40,31 @@ const READOUT: Style = Style::Label;
 pub struct AxisMark;
 
 impl AxisMark {
+    /// The middle of the mark over `view`.
+    fn middle(mark: &AxisMarkLook, view: Rect) -> (i64, i64) {
+        (
+            view.right() - mark.from_end.0,
+            view.bottom() - mark.from_end.1,
+        )
+    }
+
+    /// The line of the readout over `view`: its right, its top and its height.
+    fn readout_line(text: &Text, mark: &AxisMarkLook, view: Rect) -> (i64, i64, i64) {
+        let (end, middle) = mark.readout_from_end;
+        let line = text.line_height(READOUT);
+        (
+            view.right() - end,
+            centred_in(view.bottom() - middle, 0, line),
+            line,
+        )
+    }
+
     /// The rectangle of `view` the mark and `readout` are drawn in, however the camera is turned.
     pub fn area((text, look): (&Text, &Look), view: Rect, readout: &str) -> Rect {
         let mark = look.axis_mark;
         let reach = (mark.arm + mark.disc.max(mark.dot)).ceil() as i64 + 1;
-        let middle = (
-            view.right() - mark.from_end.0,
-            view.bottom() - mark.from_end.1,
-        );
-        let (end, line_middle) = mark.readout_from_end;
-        let (end, line) = (view.right() - end, text.line_height(READOUT));
-        let top = centred_in(view.bottom() - line_middle, 0, line);
+        let middle = Self::middle(&mark, view);
+        let (end, top, line) = Self::readout_line(text, &mark, view);
         let left = (middle.0 - reach)
             .min(end - text.width(READOUT, readout))
             .max(view.x);
@@ -70,10 +84,8 @@ impl AxisMark {
         readout: &str,
     ) {
         let mark = look.axis_mark;
-        let middle = (
-            (view.right() - mark.from_end.0) as f32,
-            (view.bottom() - mark.from_end.1) as f32,
-        );
+        let (across, down) = Self::middle(&mark, view);
+        let middle = (across as f32, down as f32);
         // The six ends, the farthest first: a negative end is the positive one turned round.
         let mut ends = [(0.0_f32, 0_usize, true); AXES * SPAN_ENDS];
         for (axis, direction) in seen.iter().enumerate() {
@@ -111,16 +123,10 @@ impl AxisMark {
                 paint::disc(canvas, end, mark.dot, faint);
             }
         }
-        let (right, middle) = mark.readout_from_end;
-        let line = text.line_height(READOUT);
         Words::write_right(
             canvas,
             text,
-            (
-                view.right() - right,
-                centred_in(view.bottom() - middle, 0, line),
-                line,
-            ),
+            Self::readout_line(text, &mark, view),
             (READOUT, look.text),
             readout,
         );

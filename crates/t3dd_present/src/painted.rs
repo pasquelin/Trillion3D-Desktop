@@ -638,12 +638,20 @@ pub(crate) struct PaintedWords {
     applied: AtomicU64,
     /// The output that holds it, by its word.
     holds: AtomicU64,
-    /// The output whose painted image was presented, by its word.
+    /// The output whose painted image was presented once, by its word.
+    presented: AtomicU64,
+    /// The last image begun then: its stage, whose images are numbered from the start again, then
+    /// its number.
+    begun: [AtomicU64; 2],
+    /// The output whose painted image was presented again by an image begun after, by its word: the
+    /// first is on the screen.
     shown: AtomicU64,
     /// The images the card did not run whole: what the copy of the view is made again for.
     lost: AtomicU64,
-    /// The images asked again in a row.
+    /// The images asked again in a row for the packet of the image: not in the output.
     retried: AtomicU32,
+    /// The same for an output that holds it and whose presentation was lost.
+    unpresented: AtomicU32,
     /// Whether the painter asks to be woken once its packet is taken.
     wanted: AtomicBool,
     waker: ArcSwapOption<Waker>,
@@ -678,9 +686,12 @@ impl PaintedWords {
             refused: AtomicBool::new(false),
             applied: AtomicU64::new(NO_IMAGE),
             holds: AtomicU64::new(NO_TEXTURE),
+            presented: AtomicU64::new(NO_TEXTURE),
+            begun: [const { AtomicU64::new(0) }; 2],
             shown: AtomicU64::new(NO_TEXTURE),
             lost: AtomicU64::new(0),
             retried: AtomicU32::new(0),
+            unpresented: AtomicU32::new(0),
             wanted: AtomicBool::new(false),
             waker: ArcSwapOption::empty(),
             row_step: AtomicU32::new(0),
@@ -738,10 +749,24 @@ impl PaintedWords {
         }
         if let Some(packet) = self.newest.swap(None) {
             self.taken.store(Some(packet));
+            // The bound is of one painted image.
+            self.retried.store(0, Ordering::Relaxed);
+            self.unpresented.store(0, Ordering::Relaxed);
         }
         if self.wanted.load(Ordering::Acquire) && self.wanted.swap(false, Ordering::AcqRel) {
             self.wake();
         }
+    }
+
+    /// Puts a view at `area` in the image being made, without a painter.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn place_view(&self, area: Area) {
+        let mut packet = Packet::new(TextureId::from_raw(t3dd_base::RawHandle::new(
+            0,
+            core::num::NonZeroU32::MIN,
+        )));
+        packet.view = Some(ViewPlace::new(area));
+        self.taken.store(Some(Arc::new(packet)));
     }
 
     /// Wakes the painter, when there is one.
@@ -781,14 +806,47 @@ impl PaintedWords {
             || self.holds.load(Ordering::Acquire) == texture.raw().to_word()
     }
 
-    /// The output `texture` was presented: its painter is woken the first time ([`PaintedLayer::shown`]).
-    /// By the thread of presentation; two atomic reads the other times.
-    pub(crate) fn presented(&self, texture: TextureId) {
+    /// The output `texture` was presented for the image `image`, the last one begun being `begun`,
+    /// each by its stage then its number:
+    /// whether another image is asked, once per output. A presentation is only asked of the system:
+    /// that of an image begun after it, at a later refresh, says the first is on the screen, and
+    /// wakes the painter ([`PaintedLayer::shown`]); two images presented in one turn say nothing. By
+    /// the thread of presentation; two atomic reads the other times.
+    pub(crate) fn presented(&self, texture: TextureId, image: [u64; 2], begun: [u64; 2]) -> bool {
         let word = texture.raw().to_word();
-        if self.opened.load(Ordering::Acquire) && self.shown.load(Ordering::Relaxed) != word {
+        if !self.opened.load(Ordering::Acquire) || self.shown.load(Ordering::Relaxed) == word {
+            return false;
+        }
+        if self.presented.load(Ordering::Acquire) != word {
+            for (word, value) in self.begun.iter().zip(begun) {
+                word.store(value, Ordering::Relaxed);
+            }
+            self.presented.store(word, Ordering::Release);
+            return true;
+        }
+        if image
+            > self
+                .begun
+                .each_ref()
+                .map(|word| word.load(Ordering::Relaxed))
+        {
             self.shown.store(word, Ordering::Release);
             self.wake();
         }
+        false
+    }
+
+    /// A presentation of the output was lost (no image of the surface in time, a refusal): whether
+    /// another image is asked, at rest nothing else would show what the output holds. Bounded as
+    /// [`Self::settle`] is. By the thread of presentation.
+    pub(crate) fn presentation_lost(&self) -> bool {
+        self.opened.load(Ordering::Acquire) && self.asks_again(&self.unpresented)
+    }
+
+    /// Counts in `asked` an image asked again: whether the bound admits it
+    /// (`present.painted.retries_most`).
+    fn asks_again(&self, asked: &AtomicU32) -> bool {
+        asked.fetch_add(1, Ordering::Relaxed) < self.retries_most.load(Ordering::Relaxed)
     }
 
     /// Notes how the image that returned ended, `whole` when the card ran it all, the window having
@@ -824,9 +882,7 @@ impl PaintedWords {
         let stays = taken
             .as_ref()
             .is_some_and(|packet| output.is_some_and(|(texture, _)| texture == packet.output));
-        stays
-            && self.retried.fetch_add(1, Ordering::Relaxed)
-                < self.retries_most.load(Ordering::Relaxed)
+        stays && self.asks_again(&self.retried)
     }
 }
 
@@ -896,6 +952,7 @@ impl PaintedLayer {
         if words.opened.swap(true, Ordering::AcqRel) {
             return None;
         }
+        words.presented.store(NO_TEXTURE, Ordering::Release);
         words.shown.store(NO_TEXTURE, Ordering::Release);
         words.waker.store(Some(Arc::new(waker)));
         Some(Self {
@@ -920,8 +977,9 @@ impl PaintedLayer {
         })
     }
 
-    /// Whether the window shows an image of this painter, in the output it has now: what lets
-    /// another display of the window end without a gap. The painter is woken once it does.
+    /// Whether the window shows an image of this painter, in the output it has now, presented twice
+    /// so that the first is on the screen: what lets another display of the window end without a
+    /// gap. The painter is woken once it does.
     pub fn shown(&self) -> bool {
         self.output.is_some_and(|output| {
             self.shared.painted.shown.load(Ordering::Acquire) == output.raw().to_word()
@@ -1279,8 +1337,10 @@ impl PassRecord for ViewCopy {
             return Ok(());
         };
         let place = view.area;
-        // A view drawn smaller than its place, while it follows it, fills its corner.
-        let [w, h] = held.unwrap_or([place.w, place.h]);
+        // A view drawn smaller than its place, while it follows it, fills its corner. One of the graph
+        // is never drawn past the image: a window made much larger keeps the textures of its former
+        // size until its graph is made again.
+        let [w, h] = held.unwrap_or(ctx.facts().extent());
         let shown = Area {
             w: place.w.min(w),
             h: place.h.min(h),
@@ -1532,13 +1592,28 @@ mod tests {
         }
         assert!(!image(&shared, false), "past the bound");
         assert!(layer.ready(), "taken");
+        for _ in 0..bound {
+            assert!(shared.painted.presentation_lost());
+        }
+        assert!(!shared.painted.presentation_lost(), "past the bound");
         assert!(!layer.shown(), "never presented");
         assert!(!image(&shared, true));
         assert!(!shared.painted.pending(), "in the output");
         if let Some((texture, _)) = shared.output() {
-            shared.painted.presented(texture);
+            assert!(
+                shared.painted.presented(texture, [1, 4], [1, 5]),
+                "another is asked"
+            );
+            assert!(!shared.painted.presented(texture, [1, 5], [1, 5]), "once");
+            assert!(!layer.shown(), "begun before: not on the screen yet");
+            // A stage opened since numbers its images from the start.
+            assert!(!shared.painted.presented(texture, [2, 1], [2, 1]));
         }
         assert!(layer.shown());
+        // The next painted image has a bound of its own.
+        let _ = painted(&mut layer, &changes(&[a]), None);
+        assert!(image(&shared, false));
+        assert!(shared.painted.presentation_lost());
     }
 
     /// One painter per output; the next one paints it whole. Fault seen failing: the numbers begun

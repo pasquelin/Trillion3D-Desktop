@@ -143,6 +143,15 @@ What the strict verifier found is read with `gpu.validate.status`: see
 | `api_validation` | the validation of the graphics API (`gpu.validate.api`): `off` when not asked, `on` when in force, `needs_relaunch` when asked and the process was not launched with it |
 | `declared_access_check` | the check of the declared accesses at each submission (`gpu.validate.declared_accesses`): `on`, or `off` when the project turned it off |
 
+## The blocks of memory
+
+Durable resources live in blocks the device opens as they are needed. The first block of a kind of
+memory takes `gpu.heap.first_block_bytes` (32 MiB). Each next one doubles the largest open, up to
+the largest size: a share of the budget, never past `gpu.heap.block_bytes_ceiling` (256 MiB). When
+`gpu.heap.block_bytes` is set, every block takes that size. The empty blocks past one per kind of
+memory go back to the system between two images; `gpu.memory.trim` gives that last one back too.
+`gpu.memory.status` says the bytes of the blocks open and the bytes taken in them.
+
 ## The upload ring
 
 The processor sends small blocks to the graphics card through the upload ring: one region per image
@@ -165,14 +174,19 @@ One view names one region. So a region never passes `upload.view_bytes`: a large
 `gpu.upload.bytes_per_image`, or wanted by a growth, is brought to that bound, and the journal
 (channel `gpu`) says it once. The size of a region is also rounded up to the step of a view.
 
+A region starts small, whatever the memory of the card: at most
+`gpu.upload.bytes_per_image_ceiling` (8 MiB), unless `gpu.upload.bytes_per_image` says its size. An
+image that takes more than `gpu.upload.grow_permille` of its region makes the ring grow, before an
+upload is refused. A single upload larger than a region is refused once, then the ring holds it; for
+a background upload that large, set `gpu.upload.bytes_per_image`.
+
 The views take cases in the resource table when the device opens: two per region, 8 with the default
 settings, counted in `gpu.table.resource_slots`. A table too small refuses the opening with
 `gpu.table_full`.
 
-A region that refused an upload makes the ring grow, in two service points. The first makes the new
-buffer. The next one, once the buffer is resident, writes its views and changes the ring. The images
-in flight still read the old buffer: it is given back, with its views, once the card passed them. No
-image waits. `gpu.memory.trim` brings the ring back to its setting by the same steps.
+The ring grows in two service points. The first makes the new buffer. The next one, once the buffer
+is resident, writes its views and changes the ring. The images in flight still read the old buffer:
+it is given back, with its views, once the card passed them. No image waits. `gpu.memory.trim` brings the ring back to its setting by the same steps.
 
 An image holds the change from the claim of its region until its submission. A region open ahead of its
 image does not: it opens again in the new buffer. An image that starts at the very moment of the change

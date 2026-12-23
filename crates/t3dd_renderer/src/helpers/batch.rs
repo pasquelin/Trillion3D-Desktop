@@ -12,6 +12,8 @@ use crate::shaders::generated::{GridRecord, HelperOrigin, HelperRecord};
 pub(crate) const RECORD_BYTES: usize = size_of::<HelperRecord>();
 /// Fixed (format): the records of a grid.
 const GRID_RECORDS: usize = size_of::<GridRecord>() / RECORD_BYTES;
+/// Fixed (format): the least records of a batch that draws: its origin and one aid.
+const BATCH_RECORDS_LEAST: usize = 2;
 /// Fixed (format): the words of a record.
 const RECORD_WORDS: usize = RECORD_BYTES / size_of::<u32>();
 /// Fixed (math): the vertices of a segment, two triangles.
@@ -31,7 +33,7 @@ pub const ENDS: usize = 2;
 /// Fixed (format): the channels of an ink: red, green, blue, opacity.
 pub const INK_CHANNELS: usize = 4;
 
-/// What the aids of a batch are.
+/// What the aids of a batch are, in the order of their numbers in `helpers.slang`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
 #[reflect(name = "render.helper_kind")]
 pub enum HelperKind {
@@ -54,14 +56,7 @@ pub enum HelperKind {
 impl HelperKind {
     /// Its number in `helpers.slang`.
     pub(crate) const fn word(self) -> u32 {
-        match self {
-            Self::Lines => 0,
-            Self::Boxes => 1,
-            Self::Spheres => 2,
-            Self::Arrows => 3,
-            Self::Handles => 4,
-            Self::Grid => 5,
-        }
+        self as u32
     }
 
     /// The vertices an aid is drawn with.
@@ -103,7 +98,8 @@ pub struct HelperItem {
 }
 
 /// The measures of the grid of a floor. None follows the camera: the grid stays the same as it moves.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The default one, of no size, draws nothing of use: who shows a grid says its measures.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GridLines {
     /// The side of the finest cells, in metres.
     pub step: f32,
@@ -133,25 +129,24 @@ pub struct GridLines {
     pub tinted: bool,
 }
 
-impl Default for GridLines {
-    /// A grid of one metre, grey, its axes red and blue.
-    fn default() -> Self {
-        Self {
-            step: 1.0,
-            sizes: 5,
-            major: 10,
-            shares: [0.5, 1.0],
-            widths_px: [1.0, 1.5],
-            softness: 1.0,
-            fade_px: [16.0, 4.0],
-            faintest: 0.0,
-            haze: [20.0, 60.0],
-            haze_least_m: 1.0,
-            inks: [[110, 110, 110, 255], [150, 150, 150, 255]],
-            axes: [[200, 70, 70, 255], [70, 100, 200, 255]],
-            tinted: false,
-        }
-    }
+#[cfg(test)]
+impl GridLines {
+    /// A grid of one metre, for the tests.
+    pub(crate) const USUAL: Self = Self {
+        step: 1.0,
+        sizes: 5,
+        major: 10,
+        shares: [0.5, 1.0],
+        widths_px: [1.0, 1.5],
+        softness: 1.0,
+        fade_px: [16.0, 4.0],
+        faintest: 0.0,
+        haze: [20.0, 60.0],
+        haze_least_m: 1.0,
+        inks: [[110, 110, 110, 255], [150, 150, 150, 255]],
+        axes: [[200, 70, 70, 255], [70, 100, 200, 255]],
+        tinted: false,
+    };
 }
 
 impl GridLines {
@@ -251,8 +246,7 @@ impl Encoded {
         let capacity = at(capacity);
         Self {
             records: Vec::with_capacity(capacity),
-            // A batch takes two records at least.
-            draws: Vec::with_capacity(capacity / 2),
+            draws: Vec::with_capacity(capacity / BATCH_RECORDS_LEAST),
         }
     }
 

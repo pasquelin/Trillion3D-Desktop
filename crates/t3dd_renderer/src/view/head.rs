@@ -9,6 +9,7 @@ use t3dd_collections::RingReader;
 use t3dd_ecs::EntityHandle;
 use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_gpu::EXTENT_AXES;
+use t3dd_present::OutputShared;
 use t3dd_render_graph::{ImageEnd, OutputExtent};
 
 use crate::helpers::card::HelperCard;
@@ -98,12 +99,18 @@ pub(crate) struct HeadView {
     pub(crate) extent: OutputExtent,
     /// Its aids; none while there is none to draw.
     pub(crate) helpers: Option<Arc<HelperCard>>,
+    /// The window that shows it: an interface painted there gives the place of the view, and its
+    /// size with it, image by image.
+    pub(crate) window: Option<Arc<OutputShared>>,
 }
 
 impl HeadView {
     /// Writes its values for an image of an output of `output` pixels.
     fn write(&self, output: [u32; EXTENT_AXES], light: &PlainLight) {
-        let extent = self.size.within(output);
+        let placed = self.window.as_ref().and_then(|window| window.view_area());
+        let placed = placed.filter(|area| !area.is_empty());
+        let size = placed.map_or(self.size, |area| ViewExtent::Pixels([area.w, area.h]));
+        let extent = size.within(output);
         self.extent.write(extent);
         let camera = Camera {
             place: self.place,
@@ -169,6 +176,7 @@ mod tests {
     use t3dd_base::RawHandle;
     use t3dd_collections::SequencedRing;
     use t3dd_math::{Quat, Vec3, WorldPosition};
+    use t3dd_present::Area;
 
     use super::*;
     use crate::shaders::generated::CameraBlock;
@@ -196,6 +204,7 @@ mod tests {
             values: Arc::default(),
             extent: OutputExtent::new([1, 1], Arc::default()),
             helpers: None,
+            window: None,
         }
     }
 
@@ -236,6 +245,27 @@ mod tests {
         // The scene held by another at this instant: the camera stays where it was.
         head.write(None, &[], [200, 100]);
         assert_eq!(camera(&head.views[0]).position_high, [4.0, 0.0, 0.0]);
+    }
+
+    /// Under a painted interface, a view is drawn at the size of its place in that very image, not at
+    /// the one it was last asked: the two never differ while its pane is resized. Fault to see
+    /// failing: the size asked drawn, an old strip left along the edge of a pane made larger.
+    #[test]
+    fn a_view_under_an_interface_is_drawn_at_its_place() {
+        let id = t3dd_platform::WindowId::from_raw(RawHandle::new(0, NonZeroU32::MIN));
+        let window = Arc::new(OutputShared::new(id));
+        let mut under = view(ViewExtent::Pixels([30, 20]));
+        under.window = Some(Arc::clone(&window));
+        let mut head = HeadViews {
+            views: vec![under],
+            light: PlainLight::default(),
+        };
+        head.write(None, &[], [200, 100]);
+        assert_eq!(head.views[0].extent.read(), [30, 20], "no place yet");
+        t3dd_present::test_support::place_view(&window, Area::new(5, 6, 80, 40));
+        head.write(None, &[], [200, 100]);
+        assert_eq!(head.views[0].extent.read(), [80, 40]);
+        assert_eq!(camera(&head.views[0]).half_width, 2.0);
     }
 
     /// A camera in the hand is where the hand put it last, before any step, and stays where it was
