@@ -682,15 +682,26 @@ fn image_of_sets(
     input: &CompileInput,
     outcome: OutputOutcome,
 ) -> Arc<OutputImage> {
+    let form = compile(sets, input, &Flat).unwrap_or_else(|error| panic!("compiled: {error}"));
+    let bound = bind(&form, objects).unwrap_or_else(|error| panic!("bound: {error}"));
+    image_bound(device, 1, (form, bound), claims, outcome)
+}
+
+/// The output image number `number` of the form `form`, bound as `bound`.
+fn image_bound(
+    device: &Arc<GpuDevice>,
+    number: u64,
+    (form, bound): (crate::compile::CompiledRenderGraph, crate::bind::BoundForm),
+    claims: Arc<AtomicU64>,
+    outcome: OutputOutcome,
+) -> Arc<OutputImage> {
     let access = device
         .image_access()
         .unwrap_or_else(|error| panic!("the gate: {error}"));
-    let form = compile(sets, input, &Flat).unwrap_or_else(|error| panic!("compiled: {error}"));
-    let bound = bind(&form, objects).unwrap_or_else(|error| panic!("bound: {error}"));
     let tapes = ImageTapesSlot::reporting(&access, form.kept_places(), outcome.tapes())
         .unwrap_or_else(|error| panic!("the case of the tapes: {error}"));
     OutputImage::new(OutputImageParts {
-        number: 1,
+        number,
         outcome,
         form,
         bound,
@@ -1646,9 +1657,15 @@ fn layouts_of(
     unit: u32,
     output: TextureId,
 ) -> Vec<(t3dd_gpu::Layout, t3dd_gpu::Layout)> {
-    image
-        .tape_cuts(unit)
-        .into_iter()
+    layouts_in(image.tape_cuts(unit), output)
+}
+
+/// The changes of layout of `output` among `cuts`.
+fn layouts_in(
+    cuts: Vec<t3dd_gpu::SyncCut>,
+    output: TextureId,
+) -> Vec<(t3dd_gpu::Layout, t3dd_gpu::Layout)> {
+    cuts.into_iter()
         .filter_map(|cut| match cut {
             t3dd_gpu::SyncCut::Layout {
                 texture, from, to, ..
@@ -1698,6 +1715,135 @@ fn the_output_enters_its_first_image_without_content() {
     second.set_switches(WITHOUT_KEPT);
     assert_eq!(entry(&second, true), next);
     assert_eq!(entry(&second, true), next);
+}
+
+/// `a_texture_exported_is_laid_out_until_an_image_ran` (R1.55): under an API of layouts, the head of
+/// the first image lays the texture made with the form out, from a content undefined to its use
+/// outside; an image lost leaves it to the next; once an image ran, no head is recorded. Fault to be
+/// seen: the first layouts taken as posed by an image the card never ran.
+#[test]
+fn a_texture_exported_is_laid_out_until_an_image_ran() {
+    let (_scheduler, device) = reference();
+    let exported = Exported::on(&device);
+    assert_eq!(exported.head(&exported.image, None), LAID_OUT);
+    let before = "the image before never left";
+    assert_eq!(exported.head(&exported.image, LEFT), LAID_OUT, "{before}");
+    assert_eq!(
+        exported.head(&exported.image, LEFT),
+        Vec::new(),
+        "laid out once"
+    );
+}
+
+/// `an_image_made_again_keeps_what_its_textures_hold` (R1.55): the image made again of a form, on the
+/// same textures (a code deposited, a ring of times of another size, a form taken back), lays them out
+/// only when no image did: from a content undefined, it would throw away what they hold. Fault seen
+/// failing: the first layouts posed again by each image made.
+#[test]
+fn an_image_made_again_keeps_what_its_textures_hold() {
+    let (_scheduler, device) = reference();
+    for (end, due) in [(LEFT, Vec::new()), (None, LAID_OUT.to_vec())] {
+        let exported = Exported::on(&device);
+        assert_eq!(exported.head(&exported.image, end), LAID_OUT);
+        let again = image_bound(
+            &device,
+            2,
+            (
+                exported.image.form().clone(),
+                exported.image.bound().clone(),
+            ),
+            Arc::clone(&exported.claims),
+            exported.outcome.clone(),
+        );
+        assert_eq!(exported.head(&again, LEFT), due, "{end:?}");
+        assert_eq!(exported.head(&again, LEFT), Vec::new(), "{end:?}");
+    }
+}
+
+/// `an_image_short_of_a_draw_laid_its_textures_out` (R1.55): an image that lacks a command, its
+/// resource not resident yet, ran for the rest: its head posed the first layouts, and the next image
+/// keeps what it wrote; one the card refused whole posed nothing. Fault seen failing: the layouts posed
+/// again until an image lacks nothing.
+#[test]
+fn an_image_short_of_a_draw_laid_its_textures_out() {
+    let (_scheduler, device) = reference();
+    let exported = Exported::on(&device);
+    let short_of = |short| exported.head(&exported.image, Some(Some(short)));
+    assert_eq!(short_of(t3dd_gpu::ImageShortfall::Refused), LAID_OUT);
+    let refused = "the image before was refused";
+    assert_eq!(
+        short_of(t3dd_gpu::ImageShortfall::NotResidentYet),
+        LAID_OUT,
+        "{refused}"
+    );
+    assert_eq!(exported.head(&exported.image, LEFT), Vec::new(), "it ran");
+}
+
+/// The first layout of a texture exported to a shader.
+const LAID_OUT: [(t3dd_gpu::Layout, t3dd_gpu::Layout); 1] =
+    [(t3dd_gpu::Layout::Undefined, t3dd_gpu::Layout::ShaderRead)];
+
+/// How an image that left whole ended; `None` for one that never left, else what the card lacked.
+const LEFT: Option<Option<t3dd_gpu::ImageShortfall>> = Some(None);
+
+/// An output image, under an API of layouts, whose one pass clears a texture it exports.
+struct Exported {
+    device: Arc<GpuDevice>,
+    image: Arc<OutputImage>,
+    claims: Arc<AtomicU64>,
+    outcome: OutputOutcome,
+    texture: TextureId,
+}
+
+impl Exported {
+    fn on(device: &Arc<GpuDevice>) -> Self {
+        let (texture, index) = target(device);
+        let mut builder = PassSetBuilder::new(crate::declare::ContributionId(1), 0);
+        let view = builder.texture(
+            name_key("view"),
+            &crate::test_kit::whole(TextureFormat::Rgba8Unorm),
+        );
+        builder
+            .export_texture(view, Use::Sampled(ReadStage::Fragment))
+            .unwrap_or_else(|error| panic!("the export: {error}"));
+        clear_pass(&mut builder, "draw", view, Clear::of(&Log::default()));
+        let claims = Arc::default();
+        let outcome = OutputOutcome::new(LOST_IMAGES);
+        let image = image_under(
+            device,
+            declared(builder),
+            &[vec![CardObject::Texture { texture, index }]],
+            Arc::clone(&claims),
+            &small_input(ApiFamily::Vulkan),
+            outcome.clone(),
+        );
+        Self {
+            device: Arc::clone(device),
+            image,
+            claims,
+            outcome,
+            texture,
+        }
+    }
+
+    /// The layouts of the texture the head of the next image of `image` poses; that image ends as
+    /// `end` says.
+    fn head(
+        &self,
+        image: &Arc<OutputImage>,
+        end: Option<Option<t3dd_gpu::ImageShortfall>>,
+    ) -> Vec<(t3dd_gpu::Layout, t3dd_gpu::Layout)> {
+        open_upload_regions(&self.device);
+        assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+        let cuts = image.head_cuts();
+        record_all(image, &self.device);
+        assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+        if let Some(short) = end {
+            image.played_out();
+            self.outcome.tapes().taken_back_for_tests(short);
+        }
+        layouts_in(cuts, self.texture)
+    }
 }
 
 /// A pass that fails by the code it holds, which `blames` its form or not.
