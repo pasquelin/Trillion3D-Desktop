@@ -21,10 +21,10 @@ use super::{Outcome, module_of};
 use crate::codes::{CANCELLED, COMPILE_FAILED, TOOL_MISSING};
 use crate::commands::BuildHost;
 use crate::job_cache::JobCache;
-use crate::metal_chain::MetalRoute;
+use crate::metal_chain::{MetalRoute, slangc_level};
 use crate::request::{
     BuildGoal, BuildOptions, BuildProfile, BuildProgress, BuildReport, BuildRequest, BuiltPackage,
-    ManifestFile, ToolPaths,
+    ManifestFile, Optimization, ToolPaths,
 };
 use crate::settings::BuildSettings;
 use crate::tools::Tool;
@@ -94,7 +94,7 @@ pub(crate) fn request_of(folder: &Path, kept: &Path, apis: &[PackageApi]) -> Bui
                 programs_per_source: settings.budget.programs_per_source,
                 pipelines_per_recipe: settings.budget.pipelines_per_recipe,
             },
-            optimization: None,
+            optimization: settings.compile.optimization.into(),
             debug_info: Some(false),
             metal_route: MetalRoute::default(),
             cache_dir: kept.join("cache"),
@@ -334,6 +334,23 @@ fn job_cache_hit_compiles_nothing() -> Outcome {
     assert_eq!(
         compiled,
         [("shaders/blur.slang", 0), ("shaders/fill.slang", VALUES)]
+    );
+    Ok(())
+}
+
+/// Without a setting, the programs of development are compiled for speed: what the author sees runs
+/// at the rate of the player. Fault: a level that follows the profile, none in development, where the
+/// card spends most of an image in programs not optimized.
+#[test]
+fn development_programs_are_compiled_for_speed_by_default() -> Outcome {
+    let (_folder, folder, kept) = place("default-level", &["fill"])?;
+    built(&request(&folder, &kept))?;
+    let launches = lines(&folder, "launches.log");
+    assert!(!launches.is_empty());
+    let speed = slangc_level(Optimization::Speed);
+    assert!(
+        launches.iter().all(|launch| launch.contains(speed)),
+        "{launches:?}"
     );
     Ok(())
 }
