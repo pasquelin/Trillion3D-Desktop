@@ -670,10 +670,22 @@ fn image_under(
     input: &CompileInput,
     outcome: OutputOutcome,
 ) -> Arc<OutputImage> {
+    image_of_sets(device, &[set], objects, claims, input, outcome)
+}
+
+/// `image_under`, of several contributions.
+fn image_of_sets(
+    device: &Arc<GpuDevice>,
+    sets: &[crate::declare::PassSet],
+    objects: &[Vec<CardObject>],
+    claims: Arc<AtomicU64>,
+    input: &CompileInput,
+    outcome: OutputOutcome,
+) -> Arc<OutputImage> {
     let access = device
         .image_access()
         .unwrap_or_else(|error| panic!("the gate: {error}"));
-    let form = compile(&[set], input, &Flat).unwrap_or_else(|error| panic!("compiled: {error}"));
+    let form = compile(sets, input, &Flat).unwrap_or_else(|error| panic!("compiled: {error}"));
     let bound = bind(&form, objects).unwrap_or_else(|error| panic!("bound: {error}"));
     let tapes = ImageTapesSlot::reporting(&access, form.kept_places(), outcome.tapes())
         .unwrap_or_else(|error| panic!("the case of the tapes: {error}"));
@@ -1625,8 +1637,17 @@ fn a_current_texture_that_changes_allocates_nothing() {
 
 /// The layout the output `output` leaves at the entry of the copy recorded at this image.
 fn leaves(image: &OutputImage, output: TextureId) -> Vec<(t3dd_gpu::Layout, t3dd_gpu::Layout)> {
+    layouts_of(image, 0, output)
+}
+
+/// The changes of layout of `output` the tape of the unit `unit` of this image poses.
+fn layouts_of(
+    image: &OutputImage,
+    unit: u32,
+    output: TextureId,
+) -> Vec<(t3dd_gpu::Layout, t3dd_gpu::Layout)> {
     image
-        .tape_cuts(0)
+        .tape_cuts(unit)
         .into_iter()
         .filter_map(|cut| match cut {
             t3dd_gpu::SyncCut::Layout {
@@ -1837,6 +1858,73 @@ fn an_import_holds_its_content_once_written_or_unchanged() {
     window.shown.publish(None);
     let _ = play(&image, &device, false);
     assert!(!image.holds_content(output), "withdrawn");
+}
+
+/// The contribution of a window of the tests, then one that lays the texture of `panel` over the
+/// output of that window.
+fn laid_over(window: &ShownWindow, panel: &ShownWindow) -> [crate::declare::PassSet; 2] {
+    let mut builder = PassSetBuilder::new(crate::declare::ContributionId(2), 1);
+    let from = builder.import_texture(
+        name_key("panel"),
+        ImportedTexture::Current(panel.shown.clone()),
+        Use::CopySource,
+        Use::CopySource,
+    );
+    let to = builder.overlay_texture(name_key("under_panel"), &window.output, Use::CopySource);
+    panel.declare(&mut builder, "lay", [from, to]);
+    [window.contribution(), declared(builder)]
+}
+
+/// A pass laid over the output runs after the pass that draws it, on the layouts it left; it is
+/// recorded again though the output did not change, and never says by itself that the output holds
+/// an image.
+#[test]
+fn a_pass_laid_over_follows_the_writer_and_says_no_content() {
+    use t3dd_gpu::Layout::{CopyDestination, CopySource, Undefined};
+    let (_scheduler, device) = reference();
+    let (window, panel) = (ShownWindow::new(), ShownWindow::new());
+    let output = published(&device);
+    window.output.publish(Some(output));
+    panel.shown.publish(Some(published(&device)));
+    let image = image_of_sets(
+        &device,
+        &laid_over(&window, &panel),
+        &[vec![CURRENT], vec![CURRENT], vec![CURRENT], vec![CURRENT]],
+        Arc::default(),
+        &small_input(ApiFamily::Vulkan),
+        OutputOutcome::new(LOST_IMAGES),
+    );
+    let slot = image
+        .content_slot(name_key("output"))
+        .unwrap_or_else(|| panic!("the output"));
+    let _ = play(&image, &device, false);
+    assert_eq!((window.recordings(), panel.recordings()), (0, 1));
+    assert!(!image.holds_content(slot), "a panel alone is no image");
+
+    let output = published(&device);
+    window.output.publish(Some(output));
+    window.shown.publish(Some(published(&device)));
+    open_upload_regions(&device);
+    assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+    record_all(&image, &device);
+    let entered = |unit| layouts_of(&image, unit, output.texture);
+    assert_eq!(entered(0), [(Undefined, CopyDestination)], "the writer");
+    assert_eq!(
+        entered(1).last(),
+        Some(&(CopyDestination, CopySource)),
+        "the pass laid over gives the output back"
+    );
+    assert!(entered(1).iter().all(|(from, _)| *from != Undefined));
+    assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+    image.played_out();
+    assert!(image.holds_content(slot));
+    let to = panel.seen.locked().map(|[_, to]| to.texture);
+    assert_eq!(to, Some(output.texture), "laid over the output itself");
+
+    panel.shown.publish(Some(published(&device)));
+    let _ = play(&image, &device, false);
+    assert_eq!(window.recordings(), 1, "the output did not change");
+    assert!(image.holds_content(slot), "still held");
 }
 
 /// A pass that draws as many vertices as its stamp.

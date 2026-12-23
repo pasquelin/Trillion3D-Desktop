@@ -4,9 +4,10 @@
 //! notices not handled yet count too. Read by the stage on the thread of the conductor, written by
 //! the notice node and the thread of presentation: atomic words, never a wait.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use t3dd_gpu::{ImageAccess, QueueRole};
+use t3dd_frame::conductor::WakeHandle;
+use t3dd_gpu::{ImageAccess, QueueRole, TimelinePoint};
 
 use crate::settings::MOST_IN_FLIGHT;
 
@@ -25,6 +26,10 @@ pub struct InFlight {
     /// The value of the main queue the card had reached when the stage last read it, for
     /// `present.status`.
     last_completed: AtomicU64,
+    /// Whether the stage waits for the next notice handled.
+    held: AtomicBool,
+    /// The value the watcher of the device was last armed at; 0 before one.
+    armed: AtomicU64,
 }
 
 impl InFlight {
@@ -41,7 +46,8 @@ impl InFlight {
                 place.store(value, Ordering::Release);
             }
         }
-        self.notices.fetch_sub(1, Ordering::AcqRel);
+        // Sequentially consistent with the hold of the stage (`wake_when_over`).
+        self.notices.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// The images in flight, the main queue of the device having reached `completed` (`None`: no
@@ -58,19 +64,17 @@ impl InFlight {
         waiting.saturating_add(t3dd_base::saturated_u32(unreached))
     }
 
-    /// Whether `limit` images or more are in flight on the device of `access`: the notices
-    /// waiting first; the gate entered, and the main queue read once, only when a presentation
-    /// may not be reached yet.
-    pub fn at_least(&self, limit: u32, access: &ImageAccess) -> bool {
-        if self.waiting() >= limit {
-            return true;
-        }
+    /// The images in flight on the device of `access`: the gate entered, and the main queue read
+    /// once, only when a presentation may not be reached yet.
+    pub fn count_now(&self, access: &ImageAccess) -> u32 {
+        // Before the presentations: a notice handled in between leaves its value there after.
+        let waiting = self.waiting();
         if self
             .presented
             .iter()
             .all(|place| place.load(Ordering::Acquire) == 0)
         {
-            return false;
+            return waiting;
         }
         let completed = access
             .enter()
@@ -78,7 +82,55 @@ impl InFlight {
         if let Some(completed) = completed {
             self.last_completed.store(completed, Ordering::Relaxed);
         }
-        self.count(completed) >= limit
+        self.count(completed)
+    }
+
+    /// Waits for an image in flight to be over: the thread of presentation wakes `conductor` once
+    /// it handled its next notice, and the watcher of the device of `access` once the card reached
+    /// the presentation it ends first. Nothing in flight any more, the wake comes at once. No wait,
+    /// no lock, no allocation: a few loads and one arming.
+    pub(crate) fn wake_when_over(&self, access: &ImageAccess, conductor: &WakeHandle) {
+        // Sequentially consistent with the notice handled then the hold read by the thread of
+        // presentation: either it sees the hold, or the count below sees its notice handled.
+        self.held.store(true, Ordering::SeqCst);
+        let waiting = self.notices.load(Ordering::SeqCst);
+        let Some(device) = access.enter() else {
+            return;
+        };
+        let completed = device.completed(QueueRole::Main);
+        let first = self
+            .presented
+            .iter()
+            .map(|place| place.load(Ordering::Acquire))
+            .filter(|&value| value > completed)
+            .min();
+        match first {
+            Some(value) if self.arms(value) => device.arm_wake(
+                TimelinePoint {
+                    role: QueueRole::Main,
+                    value,
+                },
+                conductor,
+            ),
+            None if waiting == 0 => conductor.wake(),
+            // The watcher armed already, or the notice waiting that wakes at its end.
+            Some(_) | None => {}
+        }
+    }
+
+    /// Whether the watcher is to be armed at `value`: once per value. The conductor looks again at
+    /// each of its wakes; armed at each look, the box of the watcher would fill while the card is
+    /// slow, and a full box wakes at once: the conductor would turn until the end of the image.
+    fn arms(&self, value: u64) -> bool {
+        // Relaxed: read and written by the thread of the conductor alone.
+        self.armed.swap(value, Ordering::Relaxed) != value
+    }
+
+    /// Whether the stage waits for a notice to be handled, taken: read by the thread of
+    /// presentation once it handled one.
+    pub(crate) fn take_hold(&self) -> bool {
+        // Read first: no write of the word at each image.
+        self.held.load(Ordering::SeqCst) && self.held.swap(false, Ordering::SeqCst)
     }
 
     /// The images in flight as the stage last read the card: the notices waiting, and the
@@ -109,5 +161,15 @@ mod tests {
         assert_eq!(in_flight.count(None), 2);
         in_flight.notice_handled(None);
         assert_eq!(in_flight.count(None), 1);
+    }
+
+    /// A stage held that is looked at again and again arms the watcher once per image awaited,
+    /// never once per look. Fault not posed yet: an arming at each look.
+    #[test]
+    fn the_watcher_is_armed_once_per_image_awaited() {
+        let in_flight = InFlight::default();
+        assert!(in_flight.arms(1));
+        assert!(!in_flight.arms(1), "looked at again");
+        assert!(in_flight.arms(2), "the next image");
     }
 }

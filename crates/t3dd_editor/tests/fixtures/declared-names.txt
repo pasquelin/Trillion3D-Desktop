@@ -345,6 +345,15 @@ setting controls.text.size_title
 setting controls.text.size_value
 setting controls.text.subpixel_steps
 setting controls.text.wide_tracking
+setting debug_panel.dot_px
+setting debug_panel.figure_color
+setting debug_panel.ground_color
+setting debug_panel.margin_dots
+setting debug_panel.name_color
+setting debug_panel.refresh_ms
+setting debug_panel.rest_gap_ms
+setting debug_panel.visible
+setting debug_panel.window_ms
 setting ecs.apply.batch_budget_fraction
 setting ecs.apply.world_batch_bytes_per_step
 setting ecs.apply.world_batch_rows_per_step
@@ -747,9 +756,11 @@ setting gpu.epoch.snapshots
 setting gpu.epoch.stall_ms
 setting gpu.headless
 setting gpu.heap.block_bytes
+setting gpu.heap.block_bytes_ceiling
 setting gpu.heap.blocks_per_budget
 setting gpu.heap.dedicated_min_bytes
 setting gpu.heap.dedicated_min_permille
+setting gpu.heap.first_block_bytes
 setting gpu.images_in_flight_capacity
 setting gpu.indirect.max_level
 setting gpu.kept.max_tapes
@@ -817,6 +828,8 @@ setting gpu.timing.ranges_per_image
 setting gpu.timing.scopes
 setting gpu.upload.background_regions
 setting gpu.upload.bytes_per_image
+setting gpu.upload.bytes_per_image_ceiling
+setting gpu.upload.grow_permille
 setting gpu.upload.memory_permille
 setting gpu.validate.access_memory_permille
 setting gpu.validate.api
@@ -957,6 +970,9 @@ setting present.fallback_refresh_hz
 setting present.final.dither
 setting present.final.tone_curve
 setting present.images_in_flight
+setting present.in_flight.auto_budget_permille
+setting present.in_flight.auto_late_images
+setting present.in_flight.hysteresis_ms
 setting present.layer_images
 setting present.mode
 setting present.occluded_policy

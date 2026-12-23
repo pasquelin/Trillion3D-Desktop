@@ -66,6 +66,10 @@ impl LostReason {
     }
 }
 
+/// Fixed (structure): the numbers of images, the last ones, of which an output says whether each was
+/// presented: well past the images in flight at once.
+const PRESENTED_KEPT: usize = 32;
+
 /// The counts of one output.
 #[derive(Debug, Default)]
 pub struct OutputCounters {
@@ -73,6 +77,12 @@ pub struct OutputCounters {
     pub rendered: AtomicU64,
     /// The images presented.
     pub presented: AtomicU64,
+    /// The last images presented of the stage `stage`, each by its number plus one at the place its
+    /// number gives; 0 in a place that saw none.
+    last: [AtomicU64; PRESENTED_KEPT],
+    /// The stage whose images `last` holds, by its number (`OutputShared::stage`): each stage numbers
+    /// its images from the start again.
+    stage: AtomicU64,
     /// The images that showed nothing new: no image was given the output to show.
     pub empty: AtomicU64,
     /// The images presented late by a loan of the surface to the main thread.
@@ -99,6 +109,47 @@ pub struct OutputCounters {
 }
 
 impl OutputCounters {
+    /// Counts an image presented, and notes that it is the image `image` of the stage `stage`. A notice
+    /// that comes late, of a stage before the one last noted, is counted alone. By the thread of
+    /// presentation, the only writer.
+    pub fn note_presented(&self, stage: u64, image: u64) {
+        Self::count(&self.presented);
+        let noted = self.stage.load(Ordering::Relaxed);
+        if stage < noted {
+            return;
+        }
+        if stage > noted {
+            for place in &self.last {
+                place.store(0, Ordering::Relaxed);
+            }
+            // Who reads the new stage finds none of the numbers of the one before.
+            self.stage.store(stage, Ordering::Release);
+        }
+        if let Some(place) = self.place_of(image) {
+            // Who reads the number finds its stage.
+            place.store(image.saturating_add(1), Ordering::Release);
+        }
+    }
+
+    /// Whether the image `image` of the stage `stage` was presented, as far as the last numbers kept
+    /// say: `false` for one lost, one still out, one too old, or one of a stage before the last noted.
+    /// Three loads.
+    pub(crate) fn was_presented(&self, stage: u64, image: u64) -> bool {
+        let of_stage = || self.stage.load(Ordering::Acquire) == stage;
+        let kept = || {
+            self.place_of(image)
+                .is_some_and(|place| place.load(Ordering::Acquire) == image.saturating_add(1))
+        };
+        // The stage on both sides: the number read is neither of the one before nor of the one after.
+        of_stage() && kept() && of_stage()
+    }
+
+    /// The place of the image `image` among the last presented.
+    fn place_of(&self, image: u64) -> Option<&AtomicU64> {
+        let at = image % (PRESENTED_KEPT as u64);
+        self.last.get(usize::try_from(at).ok()?)
+    }
+
     /// Counts an image lost for `reason`.
     pub fn lose(&self, reason: LostReason) {
         if let Some(count) = self.lost.get(reason.rank()) {
@@ -127,6 +178,29 @@ impl OutputCounters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stage numbers its images as the one before did: an image the new one lost is not the one the
+    /// old one presented under the same number, not even when the notice of the old one comes late.
+    /// Fault seen failing: the stage not compared.
+    #[test]
+    fn an_image_of_another_stage_is_not_presented() {
+        const STAGE: u64 = 1;
+        const IMAGE: u64 = 3;
+        let counters = OutputCounters::default();
+        counters.note_presented(STAGE, IMAGE);
+        assert!(counters.was_presented(STAGE, IMAGE));
+        assert!(!counters.was_presented(STAGE + 1, IMAGE), "nothing of it");
+        counters.note_presented(STAGE + 1, IMAGE + 1);
+        assert!(counters.was_presented(STAGE + 1, IMAGE + 1));
+        assert!(!counters.was_presented(STAGE + 1, IMAGE), "lost");
+        assert!(
+            !counters.was_presented(STAGE, IMAGE + 1),
+            "the stage before"
+        );
+        counters.note_presented(STAGE, IMAGE);
+        assert!(!counters.was_presented(STAGE + 1, IMAGE), "told late");
+        assert_eq!(OutputCounters::read(&counters.presented), 3);
+    }
 
     /// Each image lost is counted under its reason and no other. Fault seen failing: every reason
     /// counted at the first place.

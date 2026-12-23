@@ -43,8 +43,8 @@ use t3dd_module::{
     RunningModule, ServiceContext, ServiceRequester, StopContext,
 };
 use t3dd_present::{
-    ChangedAreas, Handed, OutputCounters, OutputFollow, OutputRecord, OutputShared, PaintedLayer,
-    PresentShared, ViewPlace, painted_alone,
+    ChangedAreas, Handed, OutputCounters, OutputFollow, OutputRecord, OutputShared, OutputState,
+    PaintedLayer, PresentShared, ViewPlace, painted_alone,
 };
 use t3dd_render_graph::{RenderGraphState, RenderOutputId};
 use t3dd_renderer::{RenderModule, RenderViews};
@@ -417,7 +417,9 @@ impl RunningModule for Display {
         }
         // The editor lends its main window alone: the one output there is.
         let main = present.outputs().first().cloned();
-        let main = main.filter(|record| record.failure.is_none());
+        // The failure of a record is its last one, kept once the output started again: its state says
+        // what it is now.
+        let main = main.filter(|record| record.shared.state() != OutputState::Failed);
         let filled = main.filter(|record| self.fills(record, ctx.world));
         let service = self.opener.service_requester();
         let views = t3dd_renderer::render_views(ctx.world)
@@ -545,6 +547,9 @@ struct EngineScreen {
     layer: PaintedLayer,
     /// The images it had presented when it took over.
     presented_at_first: u64,
+    /// Whether the last image composed did not reach it: it is asked again, and the engine shows the
+    /// window only once it took it.
+    behind: bool,
 }
 
 impl EngineScreen {
@@ -559,6 +564,7 @@ impl EngineScreen {
             shared,
             layer,
             presented_at_first: 0,
+            behind: false,
         })
     }
 
@@ -575,9 +581,17 @@ impl EngineScreen {
         }) && self.layer.ready()
     }
 
-    /// Whether it asks an image though nothing changed: its output holds none yet.
+    /// Whether it asks an image though nothing changed: its output holds none yet, or it missed the
+    /// last one.
     fn asks(&self, extent: LayerExtent) -> bool {
-        self.layer.target().is_some_and(|target| target.fresh) && self.ready(extent)
+        (self.behind || self.layer.target().is_some_and(|target| target.fresh))
+            && self.ready(extent)
+    }
+
+    /// Whether it may show the window alone: an image of its output is on the screen, and it took
+    /// the last one composed, which its next refresh shows.
+    fn takes_over(&self) -> bool {
+        !self.behind && self.layer.shown()
     }
 
     /// Hands `image`, `changed` since the last one it took: what it sent, or `None` when it could
@@ -743,9 +757,11 @@ impl MainPresenter {
         if let Some(own) = self.own.as_mut() {
             own.follow(gpu, main)?;
             self.extent = own.extent();
+        } else {
+            gpu.give_back_retired();
         }
         if let Some(engine) = self.engine.as_mut()
-            && engine.layer.shown()
+            && engine.takes_over()
             && let Some(own) = self.own.take()
         {
             engine.presented_at_first = engine.presented_in_all();
@@ -842,11 +858,11 @@ impl MainPresenter {
         view: Option<&ViewPlace>,
     ) -> Result<bool, String> {
         if let Some(own) = self.own.as_mut() {
-            // Not shown yet, the engine takes each image whole: one it could not take is not owed.
-            if let Some(engine) = self.engine.as_mut()
-                && engine.ready(self.extent)
-            {
-                let _ = engine.hand(image, &Changed::whole(), None);
+            // Not shown yet, the engine takes each image whole; one it could not take is asked again
+            // (`EngineScreen::asks`), so that the window never stays on an older image.
+            if let Some(engine) = self.engine.as_mut() {
+                engine.behind = !engine.ready(self.extent)
+                    || engine.hand(image, &Changed::whole(), None).is_none();
             }
             return own.present_changed(gpu, image, changed);
         }

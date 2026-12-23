@@ -113,11 +113,12 @@ pub struct BudgetSettings {
 #[reflect(name = "shader_build.compile_settings", version = 1, default)]
 #[settings(domain = "shader_build.compile", group = none)]
 pub struct CompileSettings {
-    /// The level of optimization. Empty: `speed` for a delivery, `none` in development.
-    #[setting(default = None, machine = none,
-              origin = "reasoning: (C-10): empty is the rule of the profile; the fastest program for the player, the shortest wait for the author",
+    /// The level of optimization, the same in development and for a delivery: the author sees the
+    /// rate of the player. `none` or `size` is asked by a project, to debug a program.
+    #[setting(default = OptimizationChoice::Speed, machine = none,
+              origin = "reasoning: (C-10): the fastest program, in development too: programs without optimization keep the card busy for whole refreshes, for a compilation hardly shorter",
               sources = "project", writer = author)]
-    pub optimization: Option<OptimizationChoice>,
+    pub optimization: OptimizationChoice,
 
     /// Whether a program carries what a debugger reads. Empty: yes in development, no for a
     /// delivery.

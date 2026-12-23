@@ -253,7 +253,8 @@ refused before its start, failed or stopped, one cancelled before its first step
 |---------|---------|--------------|
 | `shader_build.language.default`, `shader_build.language.per_source` | `slang`, empty | the language of the sources, and of one source |
 | `shader_build.budget.programs_per_source`, `shader_build.budget.pipelines_per_recipe` | 256, 64 | the most programs and pipelines |
-| `shader_build.compile.optimization`, `shader_build.compile.debug_info` | empty: none and with in `dev`, speed and without in `release` | the level of the programs, and what a debugger reads |
+| `shader_build.compile.optimization` | `speed` | the level of the programs, in `dev` and in `release`: `none`, `size` or `speed`. Programs without optimization may cost the card many times more: ask `none` only to debug one |
+| `shader_build.compile.debug_info` | empty: with in `dev`, without in `release` | what a debugger reads |
 | `shader_build.job_cache.dir`, `shader_build.job_cache.shared_dir` | empty: the folder of caches of the person; none | where the results are kept; a folder read and never written |
 | `shader_build.job_cache.max_bytes` | empty: four times the last packages, from 16 MiB to 256 GiB | the most bytes kept |
 | `shader_build.job.deadline_ms` | 120,000 | how long a compiler may last before it is stopped with all it launched |

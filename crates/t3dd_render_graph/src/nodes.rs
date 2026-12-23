@@ -742,6 +742,8 @@ impl OutputImage {
     /// switched off or not due leaves the word to the one before it; an import no pass writes at
     /// this image holds none. An image the card did not run whole keeps it, with what the skipped
     /// commands lack (`ImageLoss::Incomplete`): an object gone for good never freezes a window.
+    /// A pass laid over what others draw (`PassSetBuilder::overlay_texture`) leaves the word to the
+    /// one before it too: what it adds is no image.
     /// Read by the nodes after the plan: one atomic load per writer.
     pub fn holds_content(&self, slot: ContentSlot) -> bool {
         let positions = self
@@ -751,6 +753,13 @@ impl OutputImage {
             .and_then(|import| self.writers.positions.get(import.writers.clone()))
             .unwrap_or(&[]);
         for &position in positions.iter().rev() {
+            if self
+                .form
+                .pass_at(position)
+                .is_some_and(|pass| pass.flags.laid_over)
+            {
+                continue;
+            }
             match self.decision(position) {
                 Some(
                     PassDecision::Record

@@ -111,8 +111,8 @@ pub struct BuildOptions {
     pub language: LanguageSettings,
     /// The most programs and pipelines.
     pub budgets: Budgets,
-    /// `shader_build.compile.optimization`; `None` follows the profile.
-    pub optimization: Option<Optimization>,
+    /// `shader_build.compile.optimization`.
+    pub optimization: Optimization,
     /// `shader_build.compile.debug_info`; `None` follows the profile.
     pub debug_info: Option<bool>,
     /// The way from Slang to a library of Metal.
@@ -138,14 +138,6 @@ pub struct BuildOptions {
 }
 
 impl BuildOptions {
-    /// The level the programs of `profile` are compiled at.
-    pub(crate) fn optimization_for(&self, profile: BuildProfile) -> Optimization {
-        self.optimization.unwrap_or(match profile {
-            BuildProfile::Dev => Optimization::None,
-            BuildProfile::Release => Optimization::Speed,
-        })
-    }
-
     /// Whether the programs of `profile` carry what a debugger reads.
     pub(crate) fn debug_info_for(&self, profile: BuildProfile) -> bool {
         self.debug_info.unwrap_or(profile == BuildProfile::Dev)
