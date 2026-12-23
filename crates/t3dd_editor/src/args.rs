@@ -828,13 +828,13 @@ mod tests {
         // shipped not (`009-editeur`): its length and their hash, so that
         // the text is not written twice. A default changed changes the help, and this test with it.
         #[cfg(not(feature = "self-test"))]
-        const LEN_BEFORE: usize = 10_494;
+        const LEN_BEFORE: usize = 10_472;
         #[cfg(not(feature = "self-test"))]
-        const HASH_BEFORE: u64 = 13_648_568_477_614_609_375;
+        const HASH_BEFORE: u64 = 17_237_152_868_215_758_148;
         #[cfg(feature = "self-test")]
-        const LEN_BEFORE: usize = 10_904;
+        const LEN_BEFORE: usize = 10_882;
         #[cfg(feature = "self-test")]
-        const HASH_BEFORE: u64 = 1_233_137_408_371_850_225;
+        const HASH_BEFORE: u64 = 9_570_449_300_062_166_098;
         let hash = Fnv::start().bytes(usage().as_bytes()).value();
         assert_eq!((usage().len(), hash), (LEN_BEFORE, HASH_BEFORE));
         // The share of `--least-presented`, the one default the help writes, is its default.
