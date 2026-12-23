@@ -1,0 +1,71 @@
+[package]
+name = "t3dd_debug_panel"
+description = "The module debug_panel: a panel of measures drawn over the windows of a game in development."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md"
+# The crates whose types its public signatures name: its name and the refusals of a module
+# (`t3dd_base`), the contract of a module, its reflected set of settings.
+public-deps = ["t3dd_base", "t3dd_module", "t3dd_reflect", "t3dd_settings"]
+# A module a project chooses: without it, nothing measures the images of a window.
+kind = "module"
+
+# The module `debug_panel`: it lays its pass over the outputs of `present`, through `render_graph`.
+# A new project takes it for its outputs for development alone.
+[package.metadata.t3dd.module]
+name = "debug_panel"
+hosts = ["game", "editor"]
+requires = ["present", "render_graph"]
+active-by-default = true
+initial-state = { development = "on", shipped = "off" }
+default-only-in = "development"
+
+[dependencies]
+# The picture, from its thread to the images without a lock.
+arc-swap = { workspace = true }
+# The memory of the program, and the account of the pictures.
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_base = { path = "../t3dd_base" }
+# The name of the pictures on the card.
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+# The buffer of the panel, the copies of its passes, and the memory of the card.
+t3dd_gpu = { path = "../t3dd_gpu" }
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_module = { path = "../t3dd_module" }
+# The scale of a window.
+t3dd_platform = { path = "../t3dd_platform" }
+# The outputs the panel is laid over, and what each of their images did.
+t3dd_present = { path = "../t3dd_present" }
+t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+# The contribution its pass is declared in.
+t3dd_render_graph = { path = "../t3dd_render_graph" }
+t3dd_settings = { path = "../t3dd_settings" }
+# The thread that draws the panel.
+t3dd_tasks = { path = "../t3dd_tasks" }
+
+[dev-dependencies]
+# The counter of the allocations of one thread, for the test that proves an image allocates nothing.
+allocation-counter = { workspace = true }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The reference device, on which the pass of the panel runs without a graphics card.
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
+# The images of a window told by a test, and the images its panel asks.
+t3dd_present = { path = "../t3dd_present", features = ["test-support"] }
+t3dd_render_graph = { path = "../t3dd_render_graph", features = ["test-support"] }
+# The scheduler the watcher of that device runs on, and the machine it is started for.
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+
+[lints]
+workspace = true

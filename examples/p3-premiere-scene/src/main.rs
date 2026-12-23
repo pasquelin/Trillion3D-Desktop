@@ -23,6 +23,9 @@
 //! it, then stops the engine; `first_scene.capture_wait_ms` ends the wait of an image that never
 //! comes. Closing the window stops it too.
 //!
+//! In a build for development the panel of measures (`debug_panel`) is over the image; the command
+//! `debug_panel.visibility.set` hides it and shows it again (`docs/help/en/tools/debug-panel.md`).
+//!
 //! Without a window (`--set module.window.initial_state=off`), the device opens off screen
 //! (`gpu.headless = offscreen`, its default in development) and the scene is drawn in an output no
 //! surface shows, of `first_scene.offscreen_width` by `first_scene.offscreen_height` pixels: the
@@ -935,6 +938,25 @@ static RENDER: PresentModule = PresentModule::new(
     &t3dd_renderer::MODULE,
 );
 
+/// The module `debug_panel`, in a build for development alone: the measures over the image, shown as
+/// the window opens.
+#[cfg(feature = "t3dd-development")]
+static DEBUG_PANEL: PresentModule = PresentModule {
+    initial_state: t3dd_module::InitialState {
+        development: true,
+        shipped: false,
+    },
+    ..PresentModule::new(
+        t3dd_debug_panel::MODULE_NAME,
+        &[
+            t3dd_present::MODULE_NAME.0,
+            t3dd_render_graph::MODULE_NAME.0,
+        ],
+        HostSet::of(&[HostKind::Game, HostKind::Editor]),
+        &t3dd_debug_panel::MODULE,
+    )
+};
+
 /// The module `link`, marked `test`: on in development, present and off in the output "test".
 #[cfg(feature = "t3dd-test")]
 static LINK: PresentModule = PresentModule {
@@ -971,6 +993,8 @@ static MODULES: &[&PresentModule] = &[
     &RENDER,
     #[cfg(feature = "t3dd-test")]
     &LINK,
+    #[cfg(feature = "t3dd-development")]
+    &DEBUG_PANEL,
     &FIRST_SCENE_ENTRY,
 ];
 

@@ -19,6 +19,9 @@
 //! `present.status`, `engine.stop`, by the terminal through the module `link` in a build for
 //! development. Closing the window stops it.
 //!
+//! In a build for development the panel of measures (`debug_panel`) is over the image; the command
+//! `debug_panel.visibility.set` hides it and shows it again (`docs/help/en/tools/debug-panel.md`).
+//!
 //! Without a window (`--set module.window.initial_state=off`), the conductor runs on the calling
 //! thread, the device opens off screen (`gpu.headless = offscreen`), and the test pattern is drawn
 //! into a texture of the size of `test_pattern.headless_width` and `test_pattern.headless_height`:
@@ -1270,6 +1273,25 @@ static PRESENT: PresentModule = PresentModule::new(
     &t3dd_present::MODULE,
 );
 
+/// The module `debug_panel`, in a build for development alone: the measures over the image, shown as
+/// the window opens.
+#[cfg(all(feature = "t3dd-development", feature = "module-present"))]
+static DEBUG_PANEL: PresentModule = PresentModule {
+    initial_state: t3dd_module::InitialState {
+        development: true,
+        shipped: false,
+    },
+    ..PresentModule::new(
+        t3dd_debug_panel::MODULE_NAME,
+        &[
+            t3dd_present::MODULE_NAME.0,
+            t3dd_render_graph::MODULE_NAME.0,
+        ],
+        HostSet::of(&[HostKind::Game, HostKind::Editor]),
+        &t3dd_debug_panel::MODULE,
+    )
+};
+
 /// The module `link`, marked `test`: on in development, present and off in the output "test".
 #[cfg(feature = "t3dd-test")]
 static LINK: PresentModule = PresentModule {
@@ -1306,6 +1328,8 @@ static MODULES: &[&PresentModule] = &[
     &RENDER_GRAPH,
     #[cfg(feature = "module-present")]
     &PRESENT,
+    #[cfg(all(feature = "t3dd-development", feature = "module-present"))]
+    &DEBUG_PANEL,
     #[cfg(feature = "t3dd-test")]
     &LINK,
     &TEST_PATTERN_ENTRY,

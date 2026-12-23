@@ -835,7 +835,9 @@ impl Life {
             let Some(view) = self.views.iter().find(|view| view.id == output.window) else {
                 continue;
             };
-            let period = crate::source::period_of(&self.displays, view.on_display, fallback);
+            let cadence = crate::source::cadence_of(&self.displays, view.on_display);
+            let period = crate::source::period_of(cadence, fallback);
+            output.shared.set_screen_says(cadence.is_some());
             if output.shared.period() != period {
                 output.shared.set_period(period);
             }
@@ -1392,6 +1394,7 @@ impl Life {
     ) -> Option<DedicatedThread> {
         let parts = PresentThreadParts {
             shared: Arc::clone(&output.shared),
+            clock: self.clock,
             loan: Arc::clone(&output.entry.loan),
             access: access.clone(),
             entry: Arc::clone(&output.entry),

@@ -88,7 +88,7 @@ pub(crate) fn period() -> NanoDuration {
 
 /// The period of a cadence of `hz` on no display: of `hz` itself.
 pub(crate) fn period_at(hz: u32) -> NanoDuration {
-    crate::source::period_of(&[], None, Rate::whole(hz))
+    crate::source::period_of(None, Rate::whole(hz))
 }
 
 /// The account the tests make their memory under.
@@ -477,6 +477,7 @@ impl Rig {
         shared.set_period(period());
         PresentThreadParts {
             shared: Arc::clone(shared),
+            clock: t3dd_base::MonotonicClock::start(),
             loan: Arc::clone(&entry.loan),
             access: self.access.clone(),
             entry: Arc::clone(entry),
@@ -816,6 +817,7 @@ fn resized_by_the_system(entry: &WindowEntry, window: WindowId, size_px: [u32; c
 fn image_submitted(shared: &OutputShared, image: u64) -> ImageSubmitted {
     let (output, _) = shared.output().unwrap_or_else(|| panic!("an output"));
     ImageSubmitted {
+        stage: shared.stage.load(Ordering::Relaxed),
         image: FrameIndex(image),
         shown: Some(DrawnOutput {
             texture: output,
@@ -860,6 +862,63 @@ fn output_made_at(
 ) {
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
     crate::thread::make_output_for_tests(&rig.parts(entry, shared), &device, size, &mut None);
+}
+
+/// What the thread of presentation says of each image: one presented is known by its number and told
+/// to who follows, and its instants are given; one lost is neither known nor told. Fault seen
+/// failing: the number not noted as the image is presented.
+#[test]
+fn an_image_presented_is_known_and_told_one_lost_is_not() {
+    const SHOWN: u64 = 7;
+    const LOST: u64 = 8;
+    let rig = Rig::new();
+    let (_, _, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let told = |of: u64| {
+        core::iter::from_fn(|| shared.events.next())
+            .any(|event| matches!(event, crate::ImageEvent::Presented { image, .. } if image == of))
+    };
+    shared.events.follow();
+    assert!(!shared.was_presented(SHOWN));
+    shared.push_notice_for_tests(image_submitted(shared, SHOWN));
+    shared.wake();
+    assert!(rig.until(|| shared.in_flight.waiting() == 0), "it went");
+    assert_eq!(presented_and_lost(&shared.counters), (1, 0));
+    assert!(shared.was_presented(SHOWN), "known");
+    assert!(told(SHOWN), "told");
+    // Drawn into an output that is not there any more.
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let texture = device
+        .create_texture(&test_texture_desc(SIZE), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    drop(device);
+    let mut lost = image_submitted(shared, LOST);
+    if let Some(drawn) = &mut lost.shown {
+        drawn.texture = texture;
+    }
+    shared.push_notice_for_tests(lost);
+    shared.wake();
+    assert!(
+        rig.until(
+            || presented_and_lost(&shared.counters) == (1, 1) && shared.in_flight.waiting() == 0
+        ),
+        "the image lost"
+    );
+    assert!(!shared.was_presented(LOST));
+    assert!(shared.was_presented(SHOWN), "the one before stays");
+    assert!(!told(LOST));
+    // The surface reads the instant of an image as it acquires one after it.
+    let mut next = LOST;
+    assert!(
+        rig.until(|| {
+            next += 1;
+            shared.push_notice_for_tests(image_submitted(shared, next));
+            shared.wake();
+            shared.events.an_instant_was_given()
+        }),
+        "the instants given"
+    );
+    let _ = presenting.stopped();
 }
 
 /// A resize lends the surface to the main thread, which sets its layer, and takes it back: the
@@ -1833,6 +1892,52 @@ fn a_read_asked_while_the_device_is_away_never_spins_the_thread() {
     let _ = presenting.stopped();
 }
 
+/// An image refused for want of news is a rest: the next one that leaves says so, and the one after
+/// an image that came back does not.
+#[test]
+fn the_image_after_a_refusal_follows_a_rest() {
+    use t3dd_frame::conductor::{ImageReport, OutputStage};
+
+    let rig = Rig::new();
+    let (entry, shared) = rig.output();
+    let (_, mut stage) = rig.stage(&entry, &shared);
+    shared.events.follow();
+    let turn = |image: u64| t3dd_base::Nanos(image * period().0);
+    let after_rest = |shared: &OutputShared| {
+        core::iter::from_fn(|| shared.events.next())
+            .any(|event| matches!(event, crate::ImageEvent::AfterRest { .. }))
+    };
+    assert!(stage.image_due(turn(1)).is_some());
+    // Nothing new: the conductor launched none. The next one leaves.
+    assert!(stage.image_due(turn(2)).is_some());
+    shared.events.note_submitted(1);
+    assert!(after_rest(&shared), "after a refusal");
+    stage.image_done(
+        &ImageReport {
+            image: 1,
+            launched: turn(2),
+            returned: turn(2),
+            gpu_ns: None,
+            settings_applied: 0,
+            failed: false,
+            consumer_fault: false,
+        },
+        &t3dd_settings::PublishedCopies::default(),
+    );
+    assert!(stage.image_due(turn(3)).is_some());
+    shared.events.note_submitted(2);
+    assert!(!after_rest(&shared), "after an image");
+}
+
+/// The cadence of a screen is said when a display says one, never the setting that stands for it.
+#[test]
+fn a_cadence_of_fallback_is_no_cadence_of_a_screen() {
+    let (_, shared) = Rig::new().output();
+    assert_eq!(shared.screen_period(), None);
+    shared.set_screen_says(true);
+    assert_eq!(shared.screen_period(), Some(shared.period()));
+}
+
 /// `present.images_in_flight` and `present.acquire_timeout_periods` are taken while the output
 /// runs: the stage made under one image in flight lets a second leave once two are applied, and
 /// the bound of an acquisition follows. Fault seen failing: the images in flight read once, as the
@@ -1845,6 +1950,7 @@ fn the_images_in_flight_are_taken_while_the_output_runs() {
     let (entry, shared) = rig.output();
     let (_, mut stage) = rig.stage(&entry, &shared);
     shared.push_notice_for_tests(ImageSubmitted {
+        stage: shared.stage.load(Ordering::Relaxed),
         image: FrameIndex(1),
         shown: None,
     });
