@@ -440,8 +440,8 @@ fn generated_files_follow_the_hash_of_their_sources() -> Outcome {
 }
 
 /// A shipped game creates one pipeline of the final pass per format an output of the standard range
-/// takes, and none of the half float target no window has. Fault to be seen: the recipe of that
-/// target without `development_only`, six pipelines.
+/// takes, none of the half float target no window has, and none that lays a painted interface over a
+/// view. Fault to be seen: the recipe of that target without `development_only`, six pipelines.
 #[test]
 fn a_shipped_game_creates_two_pipelines_of_the_final_pass() -> Outcome {
     let folder = repository().join("crates/t3dd_screen_pass/shaders");
@@ -460,7 +460,7 @@ fn a_shipped_game_creates_two_pipelines_of_the_final_pass() -> Outcome {
         shipped,
         ["screen_pass.final_bgra8", "screen_pass.final_rgba8"]
     );
-    assert_eq!(made, 6, "the four others stay in the package");
+    assert_eq!(made, 8, "the six others stay in the package");
     Ok(())
 }
 

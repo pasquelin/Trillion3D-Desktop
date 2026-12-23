@@ -581,6 +581,12 @@ impl Toolbar {
             .map(|(index, rect)| (index, rect, placement))
     }
 
+    /// The rectangle of what a bar whose frame is `frame` draws, its shadow with it.
+    pub fn reach(look: &Look, frame: Rect) -> Rect {
+        let (_, blur, drop) = look.furniture_shadow;
+        frame.bounding(&paint::Shadow::area(frame, (blur, drop)))
+    }
+
     /// Draws the bar of `items` whose frame starts at `at`: its frame, its items.
     pub fn draw(
         &self,

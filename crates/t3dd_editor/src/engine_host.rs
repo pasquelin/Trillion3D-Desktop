@@ -161,7 +161,7 @@ static PRESENT: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &Declared(&t3dd_present::MODULE),
 );
-/// The panel of measures of a game: running, it would draw over the main window, which `present` shows.
+/// The panel of measures: beside the conductor it draws in the view in space of the main window.
 static DEBUG_PANEL: PresentModule = PresentModule {
     initial_state: InitialState {
         development: true,
@@ -254,6 +254,9 @@ static SCREEN_PASS_RUNNING: PresentModule = running(&SCREEN_PASS, &t3dd_screen_p
 /// The module `render` running: what draws the view in space ([`crate::view`]).
 static RENDER_RUNNING: PresentModule = running(&RENDER, &t3dd_renderer::MODULE);
 
+/// The module `debug_panel` running: the images per second and the memory, over the view in space.
+static DEBUG_PANEL_RUNNING: PresentModule = running(&DEBUG_PANEL, &t3dd_debug_panel::MODULE);
+
 /// What gives the main window its output ([`crate::display`]).
 static DISPLAY: PresentModule = PresentModule::new(
     crate::display::MODULE_NAME,
@@ -285,7 +288,7 @@ static RUNNING: [&PresentModule; 12] = [
     &SHADER_RUNNING,
     &SCREEN_PASS_RUNNING,
     &RENDER_RUNNING,
-    &DEBUG_PANEL,
+    &DEBUG_PANEL_RUNNING,
     &DISPLAY,
     &LINK,
     &SYSTEM_UI,

@@ -79,13 +79,23 @@ The event `screen_pass.unavailable` says once each format the pass will not draw
 | `screen_pass.profile_blocked` | a profile of a high range, closed for now | use the standard range |
 | `screen_pass.color_space_unserved` | the source is not in linear light, or its space is one a project named | give a linear space of the engine |
 
+## Under an interface painted by the processor
+
+`plan.declare_under_interface(&mut set, texture, color_space)` draws the view into a texture of the graph
+instead of the window, and gives it back for `t3dd_present::declare_painted`
+([painting a window](../gpu-and-display/present.md)). The same pass blends what the interface shows over
+the view: shadows, round corners, smoothed text. Plan once the output has its painter: a plan made before
+is refused by `screen_pass.not_ready`. No shipped game holds the pipelines of this blending; when they are
+missing, `plan` says so for a painted window, and `screen_pass.status` shows their lines with `covers`.
+
 ## Cost
 
 The pass reads three words, pushes 80 bytes and draws one triangle per image. It allocates nothing,
 takes no lock and waits for nothing. Its pipelines, one per format an output of the standard range
 may take, are made while the game loads and never after: two in a shipped game. A host of development
 also makes the four pipelines of the half float target, which serve tests off screen and which no
-window uses. Read the time of the pass on the card with `render_graph.timing.read`.
+window uses, and the two that blend an interface over a view. Under an interface, the pass draws two more
+triangles per rectangle of it over the view. Read the time of the pass on the card with `render_graph.timing.read`.
 
 ## What it does not do yet
 

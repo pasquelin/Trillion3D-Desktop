@@ -2166,6 +2166,42 @@ fn a_bar_of_tools_wears_its_frame_and_its_tool_on_in_the_accent() {
     );
 }
 
+/// Over clear pixels, a bar leaves the clear around it and in its corners, its colours multiplied by
+/// their opacity, and draws nothing out of the rectangle it says: what an image under it shows through.
+/// Faults to be seen: the shadow left out of the rectangle; a colour not multiplied.
+#[test]
+fn a_bar_over_clear_pixels_keeps_its_corners_and_its_shadow_clear() {
+    let (mut look, text) = look_and_text();
+    // Bright: a dark colour not multiplied stays under most opacities.
+    let bright = [u8::MAX; 4];
+    (look.surface, look.border) = (bright, bright);
+    look.furniture_shadow.0[..3].fill(u8::MAX);
+    let bar = Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Row);
+    let (wide, high) = (400, 100);
+    let mut canvas = filled_canvas(400, 100, Pixel::default());
+    let at = (20, 20);
+    let drawn = (&mut canvas, &mut super::Shadow::default());
+    bar.draw(drawn, (&text, &look), at, &TOOLS);
+    let (w, h) = bar.size((&text, &look), &TOOLS);
+    let reach = Toolbar::reach(&look, Rect::new(at.0, at.1, w, h));
+    let mut shaded = 0;
+    for (x, y) in (0..high).flat_map(|y| (0..wide).map(move |x| (x, y))) {
+        let pixel = canvas.pixel(x, y).unwrap_or_default();
+        if pixel != Pixel::default() {
+            assert!(reach.overlaps(&Rect::new(x, y, 1, 1)), "drawn at {x}, {y}");
+        }
+        let opacity = pixel[3];
+        assert!(
+            pixel[..3].iter().all(|part| *part <= opacity),
+            "{pixel:?} at {x}, {y}"
+        );
+        shaded += usize::from(opacity > 0 && opacity < u8::MAX);
+    }
+    assert!(shaded > 0, "a shadow and smoothed corners");
+    let corner = canvas.pixel(at.0, at.1).unwrap_or_default();
+    assert!(corner[3] < u8::MAX, "a round corner: {corner:?}");
+}
+
 /// The list of the bars of `bar_with_lists`, third after two tools, in a bar laid in a row from
 /// (0, 0), `w` wide: a tool high, from the inset of the bar to the end of the bar less its inset.
 fn bar_list(look: &Look, w: i64) -> Rect {

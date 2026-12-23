@@ -1,5 +1,6 @@
 //! The pipelines of the final pass: one per profile and format, asked while the game loads and
-//! never after (PF.8).
+//! never after (PF.8); and, per format of the standard range, the one that lays what a painted
+//! interface shows over a view, which no shipped game holds.
 //!
 //! The table is read and moved at points of service only. A profile no output takes yet keeps its
 //! line, blocked: it is written, said, and never created.
@@ -11,7 +12,8 @@ use t3dd_shader::{AxisValues, Need, PipelineQuality, RecipeDecl, ShaderError, Sh
 
 use crate::error::ScreenPassError;
 use crate::shaders::generated::{
-    SCREEN_PASS_FINAL_BGRA8, SCREEN_PASS_FINAL_RGBA8, SCREEN_PASS_FINAL_RGBA16F,
+    SCREEN_PASS_COVER_BGRA8, SCREEN_PASS_COVER_RGBA8, SCREEN_PASS_FINAL_BGRA8,
+    SCREEN_PASS_FINAL_RGBA8, SCREEN_PASS_FINAL_RGBA16F,
 };
 
 /// Fixed (structure): the owner of the pipelines of the pass in `shader`, the one of its module.
@@ -117,9 +119,19 @@ impl LineState {
     }
 }
 
+/// What a pipeline of the pass draws.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Draws {
+    /// The image of the engine.
+    View,
+    /// What a painted interface shows over it.
+    Covers,
+}
+
 /// One pipeline of the pass.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Line {
+    pub(crate) draws: Draws,
     pub(crate) profile: FinalProfile,
     pub(crate) format: TextureFormat,
     recipe: &'static RecipeDecl,
@@ -129,10 +141,20 @@ pub(crate) struct Line {
 impl Line {
     fn new(profile: FinalProfile, format: TextureFormat) -> Option<Self> {
         Some(Self {
+            draws: Draws::View,
             profile,
             format,
             recipe: recipe_for(format)?,
             state: Self::first_state(profile),
+        })
+    }
+
+    /// The line that lays the covers of a view in an output of `format`.
+    fn covers(format: TextureFormat) -> Option<Self> {
+        Some(Self {
+            draws: Draws::Covers,
+            recipe: cover_recipe_for(format)?,
+            ..Self::new(FinalProfile::Sdr, format)?
         })
     }
 
@@ -192,6 +214,15 @@ pub(crate) fn recipe_for(format: TextureFormat) -> Option<&'static RecipeDecl> {
     }
 }
 
+/// The recipe that lays the covers of a view in `format`; `None` for a format no painter writes.
+pub(crate) fn cover_recipe_for(format: TextureFormat) -> Option<&'static RecipeDecl> {
+    match format {
+        TextureFormat::Bgra8Unorm => Some(&SCREEN_PASS_COVER_BGRA8),
+        TextureFormat::Rgba8Unorm => Some(&SCREEN_PASS_COVER_RGBA8),
+        _ => None,
+    }
+}
+
 /// What a line says when it stops drawing, or never will: its format and the code.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Unavailable {
@@ -207,7 +238,7 @@ pub(crate) struct Pipelines {
 
 impl Pipelines {
     /// Every line, nothing asked yet: the standard range in each format of an output, then the
-    /// closed profiles.
+    /// closed profiles, then the covers in each format of the standard range.
     pub(crate) fn new() -> Self {
         let standard = SDR_FORMATS
             .into_iter()
@@ -220,6 +251,7 @@ impl Pipelines {
             lines: standard
                 .chain(closed)
                 .filter_map(|(profile, format)| Line::new(profile, format))
+                .chain(SDR_FORMATS.into_iter().filter_map(Line::covers))
                 .collect(),
         }
     }
@@ -231,9 +263,11 @@ impl Pipelines {
         }
     }
 
-    /// Moves every line by what `supply` says now, telling `say` each one that will not draw, once
-    /// as it becomes so. Without the sampler of a stretched read, refused by the code `sampler`, a
-    /// pipeline made draws nothing: its line is refused by that code. Whether a line moved.
+    /// Moves every line by what `supply` says now, telling `say` each one of a view that will not
+    /// draw, once as it becomes so: those of the covers are absent of every shipped game, and the
+    /// plan of a painted window says it. Without the sampler of a stretched read, refused by the
+    /// code `sampler`, a pipeline made for a view draws nothing: its line is refused by that code.
+    /// Whether a line moved.
     pub(crate) fn serve(
         &mut self,
         supply: &mut dyn Supply,
@@ -243,7 +277,9 @@ impl Pipelines {
         let mut moved = false;
         for line in &mut self.lines {
             let next = match (line.next(supply), sampler) {
-                (LineState::Ready(_), Some(code)) => LineState::Refused(code),
+                (LineState::Ready(_), Some(code)) if line.draws == Draws::View => {
+                    LineState::Refused(code)
+                }
                 (next, _) => next,
             };
             if next == line.state {
@@ -251,7 +287,8 @@ impl Pipelines {
             }
             moved = true;
             line.state = next;
-            if next.unavailable()
+            if line.draws == Draws::View
+                && next.unavailable()
                 && let Some(refusal) = next.refusal()
             {
                 say(Unavailable {
@@ -263,16 +300,18 @@ impl Pipelines {
         moved
     }
 
-    /// The pipeline that writes `format` under `profile`.
+    /// The pipeline of `draws` that writes `format` under `profile`.
     pub(crate) fn pipeline(
         &self,
+        draws: Draws,
         profile: FinalProfile,
         format: TextureFormat,
     ) -> Result<PipelineId, ScreenPassError> {
+        let wanted = (draws, profile, format);
         let line = self
             .lines
             .iter()
-            .find(|line| line.profile == profile && line.format == format)
+            .find(|line| (line.draws, line.profile, line.format) == wanted)
             .ok_or(ScreenPassError::FormatUnserved { format })?;
         match line.state {
             LineState::Ready(pipeline) => Ok(pipeline),

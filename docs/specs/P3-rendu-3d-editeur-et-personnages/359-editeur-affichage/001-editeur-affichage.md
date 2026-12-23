@@ -1,7 +1,7 @@
 # 359 — `editeur-affichage`
 
 - **Famille** : P3b
-- **État** : PAS FAIT
+- **État** : EN PARTIE FAIT (deuxième partie fusionnée le 2026-12-23) ; le reste est sous « Ce qui n'est pas encore fait »
 - **Ce que c'est** : pas 9
 
 
@@ -57,7 +57,11 @@ pixels ne passe par le processeur.
 
 1. Le lot de la vue dépose **une** contribution sur la sortie de la fenêtre (`OutputRecord::graph`). Ses
    passes dessinent la vue ; `declare_painted(set, shared, Some(vue))` vient en dernier.
-2. `declare_painted` importe seul la sortie sous `DRAWN_OUTPUT`. Aucune autre passe ne l'importe.
+2. `declare_painted` importe seul la sortie sous `DRAWN_OUTPUT` : une seule écriture remplit l'image.
+   **Un second écrivain est admis** : un module qui pose quelque chose sur la vue (`debug_panel`). Il prend la
+   sortie par `overlay_texture`, dans une contribution de rang plus haut, et reste dans la place de la vue. La
+   vue est recopiée quand sa place ou ses couvertures changent, et dans le graphe refait quand ce module se
+   retire. Il ne laisse donc aucun reste (essai `what_lies_over_the_view_leaves_no_trace`).
 3. La texture de la vue a le **format de la sortie** (`OutputShared::output_format`), déjà encodée pour
    l'écran. La passe finale du moteur écrit donc dans cette texture, et non dans la sortie.
 4. Elle est dessinée depuis son coin, à la taille que donne `OutputShared::view_area`. Cette réponse ne change
@@ -72,15 +76,32 @@ pixels ne passe par le processeur.
 6. L'éditeur place la vue par `ViewPlace` à chaque `hand`. Il la place **une fois sa texture publiée** ; avant,
    l'interface peint ce rectangle.
 7. Les barres d'outils et le repère des axes, posés sur la vue, sont ses **couvertures** (`ViewPlace::cover`) :
-   seize rectangles opaques au plus. L'interface en peint chaque pixel.
-8. Le graphe copie la vue moins ses couvertures (`present_view`), puis l'interface autour
+   seize rectangles au plus. L'interface y peint sur du vide. Chaque pixel porte son opacité, et sa couleur
+   est multipliée par elle.
+8. Le graphe copie la vue avec ses couvertures (`present_view`), puis l'interface autour
    (`present_painted`). Les deux passes n'écrivent jamais le même pixel.
 9. Le rectangle qu'une vue quitte et celui qu'une couverture prend sont envoyés sans que l'éditeur les dise
    changés.
 
-**Ce que la couture ne fait pas encore** : une couverture translucide (elle demande un mélange par un shader)
-et les rectangles changés donnés au système (`Present1`, `VK_KHR_incremental_present`), que `t3dd_gpu` n'offre
-pas encore. Aucun des deux ne change la couture.
+**Le mélange de l'interface et de la vue** (lot `editeur-vue-finitions`) :
+
+1. **Où.** La passe finale (`present_final`) mélange, juste après la vue, dans la même cible. Il n'y a ni
+   passe de dessin, ni copie de la vue, ni sortie de plus. Un pixel hors des couvertures ne coûte rien.
+2. **Ce qui part.** La passe `present_covers` envoie les morceaux changés des couvertures dans une texture du
+   graphe, gardée d'une image à l'autre. Cette texture a la taille de la fenêtre : 4 octets par pixel de
+   mémoire de la carte, tant qu'une vue est ouverte. Une caméra qui tourne sous une barre immobile n'envoie rien de la barre.
+3. **Le calcul.** `couleur peinte + (1 - opacité) × vue`, sur les couleurs encodées pour l'écran. Le bord d'un
+   coin, une ombre et le texte lissé sortent donc comme si le processeur les avait posés sur la vue.
+4. **Une texture refaite.** Le graphe la refait avec sa forme (`ImageFacts::form`). Chaque paquet garde les
+   couvertures entières : elles repartent sans rien demander au peintre. Aucune image ne montre une barre absente.
+5. **Un envoi refusé.** Sans place dans l'anneau pour les couvertures, le paquet entier compte comme non reçu :
+   il repart. L'image dessinée sans elles ne se montre pas : l'écran garde celle d'avant.
+   Après `present.painted.retries_most` images de suite, elle se montre : la fenêtre ne se fige pas.
+6. **Les pipelines du mélange** ne sont dans aucun jeu livré : seule une fenêtre peinte par le processeur les
+   demande. S'ils manquent, le processeur dessine la vue, et le journal de l'éditeur le dit.
+
+**Ce que la couture ne fait pas encore** : les rectangles changés donnés au système (`Present1`,
+`VK_KHR_incremental_present`), que `t3dd_gpu` n'offre pas encore. Ils ne changent pas la couture.
 
 ## Le passage de la fenêtre principale au moteur (`t3dd_editor`)
 
@@ -101,8 +122,13 @@ pas encore. Aucun des deux ne change la couture.
    redémarre sans eux.
 
 Une image peinte passe par le même graphe que les autres images de `present`. Elle remplit donc les mêmes
-notes (`ImageEvents`), et la première image partie finit le repos. Le panneau de mesures d'un jeu
-(`debug_panel`) est seulement déclaré dans l'éditeur : en marche, il se dessinerait sur la fenêtre principale.
+notes (`ImageEvents`), et la première image partie finit le repos.
+
+**Le panneau de mesures** (`debug_panel`, lot `editeur-vue-finitions`) tourne dans l'éditeur. Il se pose dans la
+vue 3D, en haut à droite, sous la barre d'outils qui s'y trouve, et par-dessus elle quand la place manque.
+Sa ligne `IMAGE` donne la taille de la vue. Fenêtre › Afficher › Statistiques du moteur le montre ou le cache :
+cette ligne écrit `debug_panel.visible` pour la personne, dans ce projet. Il ne demande pas d'image pour un
+chiffre qui change : une vue immobile reste au repos. Tant que le processeur dessine la vue, il n'a pas de panneau.
 
 **Ce qui retient `presenter.rs`** : les fenêtres flottantes. Le module `window` ne tient que la fenêtre
 principale, et une surface de `t3dd_gpu` ne laisse pas voir ce qui est sous ses pixels transparents. Le fichier
@@ -113,7 +139,6 @@ disparaît quand ces deux manques sont comblés ; le repli sans carte demande al
 - les fenêtres flottantes, les réglages, les fenêtres de l'éditeur et les panneaux détachés présentés par
   `present`, par leurs seuls rectangles changés ;
 - le repli sans carte sans `presenter.rs`, puis le retrait de ce fichier et de l'appel direct au pont ;
-- les couvertures translucides posées sur la vue ;
 - les rectangles changés donnés au système (`Present1`, `VK_KHR_incremental_present`) ;
 - Windows et Linux ouverts ;
 - le retrait des réglages `editor.present.*` que `present.*` remplace ;
@@ -125,4 +150,11 @@ remplacent ; `editor-cadence` doit les lire avant sa prochaine mesure.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Transparence et panneau des mesures, 2026-12-23.** La carte mélange l'interface avec la vue du moteur : les ombres,
+les coins ronds et le texte lissé laissent voir la scène. Le panneau des mesures se montre dans la vue de l'éditeur.
+
+- **Relecture complète** : faite par un agent neuf, avec corrections. Le même agent a relu la réunion avec `develop`.
+- **Contrôle du lot** : vert sous Linux, macOS et Windows, conformité et valeurs en dur comprises.
+- **Sur une vraie carte (Metal)** : `sealed-draw`, 135 essais réussis, aucun échec, dont
+  `the_covers_are_blended_over_the_view_on_the_card`. Cet essai échoue avec chacune de ses quatre fautes.
+- **Pas encore vu à l'écran** : l'éditeur n'a pas encore été ouvert avec cette version.

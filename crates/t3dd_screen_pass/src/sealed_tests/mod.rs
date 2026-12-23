@@ -1,12 +1,13 @@
 //! The final pass on the card, each image compared with the calculation of the processor
 //! (`reference`): the package of the sealed test shaders the tooling makes
-//! (`dev.test_shaders.generate`), which compiles the four programs from `tests/shaders/`, verified for
+//! (`dev.test_shaders.generate`), which compiles the programs from `tests/shaders/`, verified for
 //! real under the key of the build. Each test is ignored by default and run by the step `sealed-draw`
 //! of `tools/check.sh`; without the package or without an adapter at the floor it says it is skipped,
 //! never fails; a package asked for whose files cannot be read fails it.
 //!
 //! No test reads the clock: a wait is bounded by `TEST_WAIT_LIMIT`, which only a hang reaches.
 
+mod covers;
 mod final_pass;
 
 use t3dd_base::ColorSpace;
@@ -14,7 +15,7 @@ use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::conformance::{SealedPackage, ServedCard};
 use t3dd_gpu::{
-    ColorAttachment, EXTENT_AXES, LoadAction, PassHeader, PieceUse, PipelineDesc,
+    ColorAttachment, EXTENT_AXES, FixedState, LoadAction, PassHeader, PieceUse, PipelineDesc,
     PipelineFallbacks, PipelineId, PipelineKind, PipelineReads, RenderPassDesc, SealedArtifact,
     StageEntry, StoreAction, TARGET_SHAPE_COLORS, TargetShape, TextureFormat, TextureId,
     TextureRegion, TextureUsage, ViewDesc, ViewResource,
@@ -68,7 +69,7 @@ fn pushed(space: ColorSpace, flags: u32, size: [u32; EXTENT_AXES]) -> FinalPassP
     push_of(&space, flags, size, size)
 }
 
-/// A device of Metal and the package of the four programs.
+/// A device of Metal and the package of the programs.
 struct Card {
     package: SealedPackage,
     card: ServedCard,
@@ -89,10 +90,26 @@ impl Card {
 
     /// The pipeline of `profile` into `format`, with the state of the recipes of the pass.
     fn pipeline(&self, profile: FinalProfile, format: TextureFormat) -> PipelineId {
-        // The name of its source in `tests/shaders/`.
+        self.pipeline_of(
+            &format!("final_{}", profile.name()),
+            ["final_vertex", "final_fragment"],
+            (&SCREEN_PASS_FINAL_BGRA8.fixed, size_of::<FinalPassPush>()),
+            format,
+        )
+    }
+
+    /// The pipeline of the entries `entries` of the source `source` of `tests/shaders/`, of the state
+    /// and the bytes pushed `state`, into `format`.
+    fn pipeline_of(
+        &self,
+        source: &str,
+        entries: [&str; 2],
+        (fixed, push_bytes): (&FixedState, usize),
+        format: TextureFormat,
+    ) -> PipelineId {
         let (bytes, index) = self
             .package
-            .artifact(&format!("final_{}", profile.name()))
+            .artifact(source)
             .unwrap_or_else(|fault| panic!("{fault}"));
         let package = self
             .package
@@ -113,22 +130,22 @@ impl Card {
             .pipeline(&PipelineDesc {
                 name: named("test.screen_pass.sealed"),
                 kind: PipelineKind::Render {
-                    vertex: entry("final_vertex"),
-                    fragment: Some(entry("final_fragment")),
+                    vertex: entry(entries[0]),
+                    fragment: Some(entry(entries[1])),
                 },
                 constants: &[],
-                fixed: SCREEN_PASS_FINAL_BGRA8.fixed,
+                fixed: *fixed,
                 targets: TargetShape::Fixed {
                     colors,
                     depth: None,
                 },
-                push_bytes: t3dd_base::saturated_u32(size_of::<FinalPassPush>()),
+                push_bytes: t3dd_base::saturated_u32(push_bytes),
                 reads: PipelineReads::default(),
                 pieces: PieceUse::Whole,
                 fallbacks: PipelineFallbacks::default(),
                 account: self.card.account(),
             })
-            .unwrap_or_else(|error| panic!("{profile:?}: {error}"))
+            .unwrap_or_else(|error| panic!("{source}: {error}"))
     }
 
     /// A texture of `size` and `format`, resident.

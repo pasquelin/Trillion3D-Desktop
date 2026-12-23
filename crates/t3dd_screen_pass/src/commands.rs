@@ -7,7 +7,7 @@ mod set {
     use t3dd_command::{CommandError, NoArgs, ObserveCtx};
 
     use crate::module::ScreenPassState;
-    use crate::pipelines::reason_of;
+    use crate::pipelines::{Draws, reason_of};
 
     /// One pipeline of the final pass, as `screen_pass.status` says it.
     #[t3dd_command::command_result]
@@ -20,6 +20,8 @@ mod set {
         /// The format of the output it writes.
         #[reflect(trusted)]
         pub format: String,
+        /// Whether it lays what a painted interface shows over a view; else it draws the view.
+        pub covers: bool,
         /// `ready`, `waiting`, `blocked` or `refused`.
         #[reflect(trusted)]
         pub state: String,
@@ -33,7 +35,7 @@ mod set {
     #[reflect(name = "screen_pass.status_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct StatusResult {
-        /// One line per profile and format.
+        /// One line per profile and format, then those of the covers of a view.
         pub rows: Vec<StatusRow>,
     }
 
@@ -50,6 +52,7 @@ mod set {
                     .map(|line| StatusRow {
                         profile: line.profile.name().to_owned(),
                         format: line.format.as_str().to_owned(),
+                        covers: line.draws == Draws::Covers,
                         state: line.state.name().to_owned(),
                         reason: reason_of(line),
                     })
