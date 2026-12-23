@@ -1048,8 +1048,11 @@ impl UploadRing {
 
     /// Counts a change to regions of `bytes` the realization refused with `error`, and says it in
     /// the journal at the first refusal since the last change. At the service point, by one
-    /// thread; on the path of a refusal only.
+    /// thread; on the path of a refusal only. What was wished ahead of the need is given up: the
+    /// next change asks what was refused alone, which a smaller buffer may hold.
     fn note_switch_refused(&self, bytes: u64, error: &GpuError) {
+        // Relaxed: as `UploadRing::wanted_bytes`.
+        self.ahead.store(0, Ordering::Relaxed);
         // Relaxed: counts written by the service point alone, read by the commands.
         self.switch_refused.fetch_add(1, Ordering::Relaxed);
         if !self.switch_refusal_said.swap(true, Ordering::Relaxed) {
@@ -1592,8 +1595,9 @@ impl GpuDevice {
             0 => 0,
             needed => ring.fitted(needed),
         };
-        if wanted > needed && growth.is_ok() && !whole {
-            // A growth ahead of the need never takes the last of the memory: given up, then what was
+        if wanted > needed && !whole {
+            // A growth ahead of the need never takes the last of the memory, nor asks again a size
+            // the realization refuses: given up, then what was
             // refused alone is looked at. A larger demand, or a refusal, wishes again.
             ring.ahead.store(0, Ordering::Relaxed);
             if needed > current {

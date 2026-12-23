@@ -2782,6 +2782,32 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
     assert_eq!(device.memory_status().taken_bytes, taken, "nothing kept");
 }
 
+/// A buffer twice the size the realization refuses is not asked again: the ring takes at the next
+/// service points what was refused alone. Fault not posed yet: the double asked at each point.
+#[test]
+fn a_double_the_card_refuses_leaves_the_need() {
+    static REFUSED: AtomicU8 = AtomicU8::new(RING_CHANGES);
+    let device = device_on(
+        Box::new(ring_changes_refused_by(&REFUSED)),
+        &DeviceOptions::default(),
+    );
+    let ring = device.upload_ring();
+    device.serve_upload_ring(false);
+    refuse_past(&device, ring.region_bytes().saturating_mul(2));
+    serve_ring_steps(&device, false);
+    serve_ring_steps(&device, false);
+    let grown = ring.region_bytes();
+    let past = grown + grown / 4;
+    refuse_past(&device, past);
+    REFUSED.store(RING_NOT_MADE, Ordering::SeqCst);
+    device.serve_upload_ring(false);
+    assert_eq!((ring.region_bytes(), ring.switch_refused()), (grown, 1));
+    REFUSED.store(RING_CHANGES, Ordering::SeqCst);
+    serve_ring_steps(&device, false);
+    let now = ring.region_bytes();
+    assert!(now >= past && now < grown * 2, "{now}");
+}
+
 /// `a_ring_not_resident_is_not_read` (G-R3.6): before the views of the ring are written, no service
 /// point having found its buffer resident, a span is refused (`gpu.not_resident_yet`) and nothing is
 /// recorded: the tape names no ring. The first service point that finds it resident writes the
