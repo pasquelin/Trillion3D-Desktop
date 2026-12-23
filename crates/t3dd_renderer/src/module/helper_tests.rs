@@ -156,8 +156,10 @@ fn aids_lost_twice_are_sent_when_they_come_back() {
         rig.settle();
         for lost in [&all[..], &all[..1]] {
             give(&rig, view, lost);
-            let (left, _) = rig.image_by_hand(0, &[]);
-            assert!(left, "recorded whole, never played by the card");
+            assert!(rig.image(0, &[]).is_some_and(ran));
+            // An image without a head: the next head does not know how the one that sent them ended,
+            // and takes it for lost.
+            assert!(rig.passes(0).is_some_and(ran));
         }
         rig.settle();
         assert!(rig.image(0, &[]).is_some_and(ran));

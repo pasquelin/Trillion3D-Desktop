@@ -72,7 +72,7 @@ fn pixel(x: f64, y: f64) -> [u32; EXTENT_AXES] {
 /// Holds the grid of the card to the reckoning of the processor at every pixel, over the sky and under
 /// an object, seen from `eye`: `origin` is where a crossing of its largest cells is from there.
 fn holds_the_grid(eye: [f64; AXES], origin: Vec3) {
-    within_limit(|| {
+    within_limit(move || {
         let Some(mut rig) = open(wide()) else { return };
         let [x, _, z] = eye;
         let _ = rig.add(0, cube([x - 0.4, 0.5, z - 6.0]));
