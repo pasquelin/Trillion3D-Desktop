@@ -50,7 +50,7 @@ use t3dd_frame::clock::SimClock;
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
 };
-use t3dd_frame::publish::{ChannelOut, ChannelValue, DISPLAY_SET_TYPES};
+use t3dd_frame::publish::{ChannelOut, ChannelValue, DISPLAY_SET_TYPES, flags};
 use t3dd_frame::ring::FrameRing;
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::PUBLISH_SETS;
@@ -143,11 +143,14 @@ struct Turn {
 static TYPES: ComponentSet = component_set!(late_slot_test: Span, Turn);
 
 /// Fixed (test): the entities born at each step, and those that end at it.
-const BORN: u64 = 4;
+const BORN: u64 = 8;
 
-/// Fixed (test): the steps an entity lives. A step publishes `BORN * LIFE` rows and `BORN` ends, 28
-/// records in a room of 32: the ends of two steps more pass it.
+/// Fixed (test): the steps an entity lives. They are still: a step publishes those born and those
+/// that end, 16 records at most, a room the ends of two steps more pass.
 const LIFE: u64 = 6;
+
+/// The ends the images read.
+static ENDS_READ: AtomicU64 = AtomicU64::new(0);
 
 /// Fixed (test): the entities that move at each step, and those a step of the start adds.
 const IN_TURN: u64 = 8;
@@ -448,7 +451,12 @@ fn add_view(
     let images = Arc::new(AtomicU64::new(0));
     let seen = Arc::clone(&images);
     let graph = graph_of(&rig.scheduler, "late_slot.image", move |_, input| {
-        l2_common::image(input).apply_settings();
+        let image = l2_common::image(input);
+        image.apply_settings();
+        let steps = image.taken.iter().flat_map(|slot| slot.steps());
+        let records = steps.flat_map(|step| step.transforms.iter().flat_map(|lane| lane.iter()));
+        let ends = records.filter(|record| record.has(flags::VANISHED)).count();
+        ENDS_READ.fetch_add(u64::try_from(ends).unwrap_or(u64::MAX), Ordering::AcqRel);
         seen.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
     });
@@ -693,6 +701,7 @@ fn what_a_delay_adds_to_a_step_allocates_nothing() {
             }
             trial.play(64);
             let drawn = trial.images.load(Ordering::Acquire);
+            ENDS_READ.store(0, Ordering::Release);
             let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
             for late in [3, 4, 6, 9, 12] {
                 trial.stall(true);
@@ -704,6 +713,11 @@ fn what_a_delay_adds_to_a_step_allocates_nothing() {
             assert!(
                 trial.images.load(Ordering::Acquire) > drawn,
                 "the stage drew again"
+            );
+            let read = ENDS_READ.load(Ordering::Acquire);
+            assert!(
+                read >= if ends { 60 * BORN } else { 0 },
+                "the ends of every step reached the stage: {read}"
             );
             assert_eq!(
                 allocated, 0,
