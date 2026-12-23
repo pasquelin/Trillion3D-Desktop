@@ -75,8 +75,7 @@ impl RunningHost {
         let served = ServedBy {
             commands: Arc::clone(&service_loop.commands),
             program_track,
-            // Nothing to give when the program holds no track.
-            opener_closed: AtomicBool::new(program_track.is_none()),
+            opener_closed: AtomicBool::new(false),
             track_opened: Arc::new(AtomicBool::new(false)),
             loop_waker: Some(Arc::clone(service_loop.waker())),
             agent,

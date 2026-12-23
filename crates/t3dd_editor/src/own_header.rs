@@ -10,18 +10,19 @@
 //!
 //! At rest it costs a comparison at each wait of the loop.
 
+use std::ops::Deref;
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use t3dd_controls::widgets;
 use t3dd_math::Rect;
+use t3dd_platform::winit_backend::key_of;
 use t3dd_platform::{
     DisplayKey, HeaderMoment, HeaderWindow, PublishOutcome, ReservedBand, SystemButtonsRow,
     WindowChange, WindowId, WindowMode, WindowPart, WindowPartWriter, WindowPartZone,
 };
 use t3dd_system_ui::{BandFill, ButtonsPlace, SystemButtonsState, SystemUi, SystemUiModule};
 use winit::event::WindowEvent;
-use winit::platform::macos::MonitorHandleExtMacOS;
 use winit::window::Window;
 
 use crate::events_log::EventsLog;
@@ -30,11 +31,11 @@ use crate::theme;
 /// Fixed (structure): the room of the parts of the header, reserved once.
 const PARTS_ROOM: usize = 32;
 
-/// The main window, lent to the module.
+/// The main window, lent to the module: borrowed for a call, or shared while the module holds it.
 #[derive(Debug)]
-pub(crate) struct MainWindow<'w>(pub(crate) &'w Window);
+pub(crate) struct MainWindow<W>(pub(crate) W);
 
-impl HeaderWindow for MainWindow<'_> {
+impl<W: Deref<Target = Window>> HeaderWindow for MainWindow<W> {
     fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
         use raw_window_handle::HasWindowHandle as _;
         self.0.window_handle().ok()
@@ -53,9 +54,7 @@ impl HeaderWindow for MainWindow<'_> {
     }
 
     fn display(&self) -> Option<DisplayKey> {
-        self.0
-            .current_monitor()
-            .map(|monitor| DisplayKey(u64::from(monitor.native_id())))
+        self.0.current_monitor().map(|monitor| key_of(&monitor))
     }
 }
 
@@ -197,6 +196,9 @@ impl OwnHeader {
     fn follow(&mut self, given: Option<(Arc<SystemUi>, WindowId)>) {
         let Some((ui, window)) = given else {
             self.served = None;
+            // The system keeps the release of a press that dragged the window: not read any more, it
+            // would take the next press from the editor.
+            self.press_taken = false;
             return;
         };
         let room = ui.part_room();
@@ -286,6 +288,20 @@ impl OwnHeader {
                 writer.publish(&[]) == PublishOutcome::Published
             }
         };
+    }
+
+    /// Whether a press at `at` drags the window while no service says it (no host, its modules off,
+    /// the engine stopped): on the header, on none of its pieces.
+    pub(crate) fn drags_alone(&self, at: (f64, f64)) -> bool {
+        let lies = |part| {
+            self.parts.iter().any(|zone| {
+                let rect = &zone.rect_px;
+                zone.part == part
+                    && (rect.left..rect.left + rect.width).contains(&at.0)
+                    && (rect.top..rect.top + rect.height).contains(&at.1)
+            })
+        };
+        self.served.is_none() && lies(WindowPart::Drag) && !lies(WindowPart::Content)
     }
 
     /// The main button went down over the main window: whether the header took the press
@@ -593,6 +609,22 @@ mod tests {
         let corner = moved(line, -100.0);
         assert_eq!((corner.top_pt, corner.left_pt), (0.0, 0.0));
         assert_eq!(corner.height_pt, line.height_pt);
+    }
+
+    /// Without a service, the window is dragged by its header, but not by a piece drawn in it.
+    /// Fault posed: the pieces not looked at → a press on a button of the header drags the window.
+    #[test]
+    fn the_header_drags_the_window_without_a_service() {
+        let zone = |x, w| widgets::Rect { x, y: 0, w, h: 40 };
+        let mut header = OwnHeader::new();
+        assert!(!header.drags_alone((5.0, 5.0)), "nothing laid yet");
+        header.lay(
+            zone(0, 800),
+            [zone(100, 50)].into_iter(),
+            &mut EventsLog::off(),
+        );
+        let taken = [(5.0, 5.0), (120.0, 5.0), (5.0, 60.0)].map(|at| header.drags_alone(at));
+        assert_eq!(taken, [true, false, false]);
     }
 
     /// The first button goes as far from the side as the buttons are from the top, once their

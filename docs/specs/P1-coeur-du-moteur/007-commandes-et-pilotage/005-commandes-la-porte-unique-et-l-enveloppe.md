@@ -77,6 +77,7 @@ l'interface décide comment présenter un résultat.
     - Le conducteur garde seul la piste principale et ses étages. Le programme qui demande la piste principale elle-même reste refusé (`engine.main_track_held`).
     - Le programme tient une piste de plus (`MainTrackHolder::Beside`), sur son fil, avec son réveil propre. Son numéro est mis de côté au départ : aucune piste du conducteur ne le prend, et la limite `frame.tracks.limit` ne le compte pas.
     - Une commande de piste des ensembles du programme y va quand son appel ne nomme aucune piste, ou nomme la piste principale. Un lot (`command.run_batch`) qui en contient une y va entier. Une commande globale va toujours à S2.
+    - Le rejeu d'un script suit la même règle : une ligne du programme datée sur la piste principale compte les pas de la piste du programme.
     - L'ordre des appels d'une même piste ne change pas. Rien n'ordonne les appels de deux pistes entre elles.
     - Aucun pas, aucune image et aucun arrêt n'attend le fil du programme. L'arrêt ferme sa piste : il répond `command.unavailable` aux appels de sa file ; ceux que tient sa frontière reçoivent leur réponse quand le programme la lâche.
     - Le programme reçoit de l'hôte ce que reçoit un serveur (`Engine::served`, un `ServedBy`) : le registre, l'ouvreur de sa piste, les valeurs et les changements de ses ensembles et de ceux de ses modules, des fils dédiés. L'arrêt demande la fin de ces fils.

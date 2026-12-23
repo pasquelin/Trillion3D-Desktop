@@ -8,11 +8,12 @@
 //! the modules that present make their surface on it, on this thread.
 //!
 //! The editor outlives its engine: the module asks its loop to leave once the engine stopped, and
-//! the editor goes on without it, as when its host does not start; it leaves when the person closes
-//! it.
+//! the editor goes on without it, as when its host does not start, on its own registry of commands
+//! ([`crate::session::Host::go_on_alone`]); it leaves when the person closes it.
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use t3dd_engine::MainThreadEngine;
@@ -28,7 +29,7 @@ use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Fullscreen, Window, WindowId};
 
-use super::{App, Wake};
+use super::{App, EngineWindow, JoinedHost, Wake};
 use crate::own_header::{self, MainWindow};
 
 /// The module `window` of the host of the editor: its realisation is the loop of the editor.
@@ -39,6 +40,40 @@ thread_local! {
     static GIVEN: RefCell<Option<(EventLoop<Wake>, App)>> = const { RefCell::new(None) };
     /// The editor, once its loop left.
     static RAN: RefCell<Option<App>> = const { RefCell::new(None) };
+    /// Held from the end of the loop of the editor to the end of its engine: what bounds it.
+    static LAST_WAIT: RefCell<Option<Sender<()>>> = const { RefCell::new(None) };
+}
+
+/// Fixed (format): the thread that bounds the end of the engine.
+const LAST_WAIT_THREAD: &str = "t3dd-editor-last-wait";
+
+/// Fixed (structure): the code of a program ended before its engine was: not a clean end.
+const NOT_ENDED: i32 = 1;
+
+/// Bounds the end of the engine: past `bound` from now, the program ends without it, unless the
+/// sender given is dropped before. The window is closed and what the person asked saved is written;
+/// a task that reads a disk that does not answer would hold the program open for ever, out of sight.
+fn end_within(bound: Duration) -> Option<Sender<()>> {
+    let (ending, ended) = channel();
+    std::thread::Builder::new()
+        .name(LAST_WAIT_THREAD.to_owned())
+        .spawn(move || {
+            if runs_past(&ended, bound) {
+                t3dd_base::say_error!(
+                    "t3dd-editor: the engine did not end within {} ms: the program ends without it",
+                    bound.as_millis()
+                );
+                t3dd_base::settle_errors(bound);
+                std::process::exit(NOT_ENDED);
+            }
+        })
+        .ok()
+        .map(|_| ending)
+}
+
+/// Whether `bound` runs out before the other end of `ended` is dropped.
+fn runs_past(ended: &Receiver<()>, bound: Duration) -> bool {
+    ended.recv_timeout(bound) == Err(RecvTimeoutError::Timeout)
 }
 
 /// Runs `app` on `event_loop` until it closes: by the module `window` of `engine`, which is stopped
@@ -62,16 +97,19 @@ pub(super) fn run(
     GIVEN.set(Some((event_loop, app)));
     let ran = engine.run();
     let _report = engine.stop();
+    LAST_WAIT.set(None);
     let ran = ran
         .map(drop)
         .map_err(|error| t3dd_engine::error_text(&error));
     match GIVEN.take() {
         // Never taken: the engine ended before its loop ran.
         Some((event_loop, mut app)) => {
-            if let Err(why) = &ran {
-                t3dd_base::say_error!("t3dd-editor: the editor opens without the engine: {why}");
-            }
             app.lends_its_window = false;
+            // Its registry and its track ended with it: opened as without a host.
+            let why = ran
+                .err()
+                .unwrap_or_else(|| "the engine stopped before the editor opened".to_owned());
+            app.joined = Some(JoinedHost::without_host(why, &app.options));
             alone(app, event_loop)
         }
         None => (RAN.take(), ran),
@@ -244,14 +282,27 @@ impl ApplicationHandler<Wake> for Hosted<'_> {
     /// The requests of the module first, then the turn of the editor, which says how the loop
     /// waits; the next turn of the module read last, and only sooner than the editor's.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let window = self.app.running.as_ref();
+        let held = window
+            .and_then(|running| running.engine_window.as_ref())
+            .is_some_and(|window| window.id().is_some());
         self.host.take_requests(&mut Natives {
             event_loop,
             app: &mut *self.app,
             lent: &mut self.lent,
         });
-        if !self.engine_gone && self.host.leave_asked() {
+        if let Some(running) = self.app.running.as_mut() {
+            running.follow_lent(held, self.lent.is_some());
+        }
+        // Its track closes first, and its loop is asked to leave once all is stopped, a disk read
+        // under way comprised: the editor waits for neither.
+        let left = || {
+            let running = self.app.running.as_ref();
+            running.is_some_and(|running| running.host.left_by_engine())
+        };
+        if !self.engine_gone && (self.host.leave_asked() || left()) {
             self.engine_gone = true;
-            t3dd_base::say_error!("t3dd-editor: the engine stopped: the editor goes on without it");
+            self.app.go_on_alone();
         }
         self.app.about_to_wait(event_loop);
         if let Some(due) = self.host.next_turn_due() {
@@ -265,6 +316,10 @@ impl ApplicationHandler<Wake> for Hosted<'_> {
     /// lets go of the window, which the surfaces made on it kept open until here.
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
         self.app.exiting(event_loop);
+        let bound = self.app.end_bound.unwrap_or_else(|| {
+            crate::engine_host::stop_bound((None, Some(self.app.options.host_stop_margin_ms())))
+        });
+        LAST_WAIT.set(end_within(bound));
         self.host.exiting(&mut Natives {
             event_loop,
             app: &mut *self.app,
@@ -318,30 +373,7 @@ fn state_of(window: NativeWindowId, event: &WindowEvent) -> Option<PlatformEvent
 }
 
 /// The main window of the editor, as the module holds it.
-struct Lent(Arc<Window>);
-
-impl HeaderWindow for Lent {
-    fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
-        use raw_window_handle::HasWindowHandle as _;
-        self.0.window_handle().ok()
-    }
-
-    fn scale(&self) -> f64 {
-        MainWindow(&self.0).scale()
-    }
-
-    fn full_screen(&self) -> bool {
-        MainWindow(&self.0).full_screen()
-    }
-
-    fn maximized(&self) -> bool {
-        MainWindow(&self.0).maximized()
-    }
-
-    fn display(&self) -> Option<DisplayKey> {
-        MainWindow(&self.0).display()
-    }
-}
+type Lent = MainWindow<Arc<Window>>;
 
 /// The windows of the editor, lent to the module for the length of a call: its main window alone.
 struct Natives<'a> {
@@ -352,11 +384,8 @@ struct Natives<'a> {
 
 impl Natives<'_> {
     /// The main window, when it is the one the module knows by `id`.
-    fn lent(&self, id: NativeWindowId) -> Option<&Arc<Window>> {
-        self.lent
-            .as_ref()
-            .map(|lent| &lent.0)
-            .filter(|window| native(window.id()) == id)
+    fn lent(&self, id: NativeWindowId) -> Option<&Lent> {
+        self.lent.as_ref().filter(|lent| native(lent.0.id()) == id)
     }
 }
 
@@ -365,10 +394,10 @@ impl NativeWindows for Natives<'_> {
     /// it at one place at a time.
     fn create(
         &mut self,
-        _: &WindowSpec,
+        spec: &WindowSpec,
         _: Option<NativeWindowId>,
     ) -> Result<NativeCreated, WindowError> {
-        if self.lent.is_some() {
+        if self.lent.is_some() || !EngineWindow::asks_it(spec) {
             return Err(refused("it lends its main window alone"));
         }
         let window = self
@@ -386,14 +415,14 @@ impl NativeWindows for Natives<'_> {
             scale: window.scale_factor(),
             minimized: window.is_minimized(),
         };
-        *self.lent = Some(Lent(window));
+        *self.lent = Some(MainWindow(window));
         Ok(created)
     }
 
     /// What its header asks: the full screen, the size of the screen, the window put away. The rest
     /// (its title, its size, its place) is the editor's own.
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
-        let window = self.lent(id).ok_or_else(|| refused("this is not one"))?;
+        let window = &self.lent(id).ok_or_else(|| refused("this is not one"))?.0;
         match change {
             WindowChange::Mode(WindowMode::Windowed) => window.set_fullscreen(None),
             WindowChange::Mode(WindowMode::Borderless { display: None }) => {
@@ -423,25 +452,20 @@ impl NativeWindows for Natives<'_> {
     }
 
     fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive> {
-        let window = Arc::clone(self.lent(id)?);
+        let window = Arc::clone(&self.lent(id)?.0);
         Some(WindowKeepAlive::new(window))
     }
 
     fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {
-        self.lent(id)?
-            .current_monitor()
-            .map(|monitor| key_of(&monitor))
+        self.lent(id)?.display()
     }
 
     fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow> {
-        self.lent
-            .as_ref()
-            .filter(|lent| native(lent.0.id()) == id)
-            .map(|lent| lent as &dyn HeaderWindow)
+        self.lent(id).map(|lent| lent as &dyn HeaderWindow)
     }
 
     fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
-        let window = self.lent(id)?;
+        let window = &self.lent(id)?.0;
         let (inner, outer) = (window.inner_position().ok()?, window.outer_position().ok()?);
         let size = window.outer_size();
         Some(WindowFrame {
@@ -452,7 +476,7 @@ impl NativeWindows for Natives<'_> {
     }
 
     fn place_of(&mut self, id: NativeWindowId) -> Option<WindowPlace> {
-        let window = self.lent(id)?;
+        let window = &self.lent(id)?.0;
         // Where the system puts it meanwhile is no place to open it at again.
         if window.is_minimized() == Some(true)
             || window.is_maximized()
@@ -472,8 +496,8 @@ impl NativeWindows for Natives<'_> {
     }
 
     fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
-        let window = self.lent(id).ok_or_else(|| refused("this is not one"))?;
-        window
+        let lent = self.lent(id).ok_or_else(|| refused("this is not one"))?;
+        lent.0
             .drag_window()
             .map_err(|why| refused(&format!("the window is not dragged: {why}")))
     }
@@ -500,11 +524,15 @@ impl DisplaySource for Natives<'_> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::app::EngineWindow;
+    use crate::app::{EventsLog, first_host_bound};
+    use crate::command::Action;
     use crate::engine_host::{
         EDITOR_BESIDE, EngineHostLink, HostStart, HostWake, Served, arguments,
     };
-    use crate::test_kit::{host_turn, until};
+    use crate::engine_settings::EngineSettings;
+    use crate::session::{Host, StepRate};
+    use crate::swarm::{BASE_ENTITIES, Swarm};
+    use crate::test_kit::{box_made, chosen, host_turn, played, until};
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
     use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
     use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -651,6 +679,126 @@ pub(crate) mod tests {
         assert!(served.engine.is_none());
         assert!(served.track.is_some());
         assert!(link.stop_within(TEST_WAIT_LIMIT));
+    }
+
+    /// The engine stops under the editor open: the call that waited is answered, the world and what
+    /// is not saved stay, and the commands of the editor, its saving and its closing among them, are
+    /// played again, on its own registry. Fault posed: the registry of the engine kept → every
+    /// command refused, the window never closed.
+    #[test]
+    fn the_editor_plays_its_commands_once_its_engine_stopped() {
+        const RATE_HZ: u32 = 60;
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        // The folder of the time of a session, where the entry point opens.
+        let facts = folder.facts_with_runtime();
+        let runtime: Vec<&str> = facts.last().map(String::as_str).into_iter().collect();
+        let (mut link, mut served) = beside(&folder, &runtime);
+        let (Some(engine), Some(opener)) = (served.engine.take(), served.track.take()) else {
+            panic!("the editor is beside a conductor");
+        };
+        let settings = EngineSettings::of_host(Arc::clone(&served.follows));
+        let swarm = Swarm::new(BASE_ENTITIES, Some(RATE_HZ))
+            .unwrap_or_else(|error| panic!("a world: {error}"));
+        let rate = StepRate {
+            hz: RATE_HZ,
+            follows_assumed: false,
+        };
+        let (mut host, mut session) =
+            Host::open(swarm, (rate, settings), Some(opener), link.wake())
+                .unwrap_or_else(|why| panic!("the session takes the track: {why}"));
+        let made = box_made(&mut host, &mut session);
+        assert!(host.play(Action::CreateBox, false).1.is_none(), "it waits");
+        assert!(until(|| link.wake().link_open()), "a terminal reaches it");
+        assert!(!host.left_by_engine());
+        let _report = engine.stop();
+        assert!(host.left_by_engine());
+        link.leave_engine();
+        assert!(until(|| !link.wake().link_open()), "no terminal any more");
+        assert!(
+            host.play(Action::CreateBox, false).1.is_some(),
+            "the registry left refuses every command"
+        );
+        let alone = match host.leave_engine(link.wake()) {
+            Ok(Some(alone)) => alone,
+            Ok(None) => panic!("the track of the engine was held"),
+            Err(why) => panic!("the editor makes its registry: {why}"),
+        };
+        let waited = host.answer().and_then(|envelope| envelope.error_code());
+        assert_eq!(waited, Some(t3dd_command::codes::UNAVAILABLE));
+        host.go_on_alone(&mut session, alone);
+        assert_eq!(chosen(&session), made, "the world stays");
+        assert!(session.editor.history.unsaved(), "what is to save too");
+        assert_eq!(
+            played(&mut host, &mut session, Action::CreateBox),
+            Some(t3dd_command::Status::Done)
+        );
+        assert!(
+            matches!(host.leave_engine(link.wake()), Ok(None)),
+            "left once"
+        );
+        drop((host, session, served));
+        assert!(link.stop_within(TEST_WAIT_LIMIT), "the bridge ends");
+    }
+
+    /// A first host on another project than the one of the editor, whose engine waits for the loop to
+    /// run, answers no call: the next one starts without waiting for an answer. Fault posed: its
+    /// budget asked all the same → the whole wait spent at the launch.
+    #[test]
+    fn an_engine_not_run_yet_is_asked_nothing_before_another_starts() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let (link, mut served) = beside(&folder, &[]);
+        let mut joined = JoinedHost {
+            settings: EngineSettings::of_host(Arc::clone(&served.follows)),
+            link: Some(link),
+            end: None,
+            track: served.track.take(),
+            engine: served.engine.take(),
+        };
+        assert!(joined.engine.is_some(), "beside a conductor");
+        let asked = Instant::now();
+        let bound = first_host_bound(&mut joined, TEST_WAIT_LIMIT, &mut EventsLog::off());
+        assert!(asked.elapsed() < TEST_WAIT_LIMIT, "nothing waited for");
+        assert!(bound > Duration::ZERO);
+        drop(served);
+        let ended = joined
+            .link
+            .is_some_and(|link| link.stop_within(TEST_WAIT_LIMIT));
+        assert!(ended, "the bridge ends");
+        drop(joined.engine);
+    }
+
+    /// The module lets go of the window (a program destroys it): the editor asks it again at its next
+    /// look. Fault posed: asked only once a module starts → the header served no more.
+    #[test]
+    fn a_window_let_go_is_asked_again() {
+        let ids = beside_the_conductor(&[], |link, _| {
+            let mut window = EngineWindow::new(link.source_beside()?, true);
+            let mut held = || {
+                let _came = until(|| {
+                    let _why = window.follow();
+                    window.id().is_some()
+                });
+                let id = window.id();
+                window.let_go();
+                id
+            };
+            Ok::<_, String>([held(), held()])
+        });
+        let [first, again] = ids.unwrap_or_else(|why| panic!("{why}"));
+        assert!(first.is_some() && again.is_some(), "{first:?} {again:?}");
+        assert_ne!(first, again);
+    }
+
+    /// The end of the engine is bounded: past it, the program ends; an engine ended before lets the
+    /// wait go. Fault posed: no bound → a disk that does not answer keeps the program open.
+    #[test]
+    fn the_end_of_the_engine_is_bounded() {
+        let (ending, ended) = channel();
+        assert!(runs_past(&ended, Duration::ZERO), "still ending");
+        drop(ending);
+        assert!(!runs_past(&ended, TEST_WAIT_LIMIT), "ended");
     }
 
     /// Fixed (test): the window of these tests.

@@ -528,6 +528,26 @@ struct JoinedHost {
     engine: Option<t3dd_engine::MainThreadEngine>,
 }
 
+impl JoinedHost {
+    /// No host, for `why`, said in the terminal: the declared defaults, but what the command line of
+    /// `options` gives, which holds all the same.
+    fn without_host(why: String, options: &Options) -> Self {
+        t3dd_base::say_error!(
+            "t3dd-editor: the editor opens without the host of the engine: {why}"
+        );
+        Self {
+            settings: crate::engine_settings::EngineSettings::without_host_given(
+                why,
+                &options.given,
+            ),
+            link: None,
+            end: None,
+            track: None,
+            engine: None,
+        }
+    }
+}
+
 /// The engine's settings once the host `start` serves, waited for at most as long as
 /// `editor.engine_host.start_wait_ms` says on the command line of `options`, and what opens its
 /// main track, which the session of the window takes (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3); without a
@@ -549,25 +569,56 @@ fn join_host(start: crate::engine_host::HostStart, options: &Options) -> JoinedH
                 engine,
             }
         }
-        Err(absent) => {
-            t3dd_base::say_error!(
-                "t3dd-editor: the editor opens without the host of the engine: {}",
-                absent.why
-            );
-            // What the command line gives holds all the same.
-            let settings = crate::engine_settings::EngineSettings::without_host_given(
-                absent.why,
-                &options.given,
-            );
-            JoinedHost {
-                settings,
-                link: None,
-                end: absent.end,
-                track: None,
-                engine: None,
-            }
-        }
+        Err(absent) => JoinedHost {
+            end: absent.end,
+            ..JoinedHost::without_host(absent.why, options)
+        },
     }
+}
+
+/// How long the end of the first host `joined` is waited for before another starts: the bound of
+/// its stop, `editor.engine_host.restart_wait_factor` times. A host that serves the settings alone
+/// is asked for it within `wait`, its main track played on no world meanwhile, then closed: every
+/// call it holds is answered before it is told to stop. An engine not run yet answers no call, and
+/// no file of the person waits in it: it is asked nothing.
+fn first_host_bound(joined: &mut JoinedHost, wait: Duration, events: &mut EventsLog) -> Duration {
+    let settings = &mut joined.settings;
+    let track = joined.track.take();
+    let Some(link) = joined.link.as_mut().filter(|_| joined.engine.is_none()) else {
+        let bound = settings.stop_wait(None, Duration::ZERO, &mut || ());
+        return bound * settings.followed().engine_host.now().restart_wait_factor;
+    };
+    // A track that does not open is said with its cause: the settings then wait for none.
+    let mut held = track.and_then(|opener| {
+        let opened = crate::session::track_limits_of_any_rate().and_then(|limits| {
+            let (_, held) = opener.open(&limits, link.wake())?;
+            Ok((held, limits))
+        });
+        opened
+            .map_err(|why| {
+                t3dd_base::say_error!(
+                    "t3dd-editor: the window does not hold the main track of the first host \
+                     while it waits for its end: {why}"
+                );
+                events.fact(format_args!(
+                    "the main track of the first host of the engine did not open: {why}"
+                ));
+            })
+            .ok()
+    });
+    // Its steps numbered at the rate assumed: no screen is read yet.
+    let budget = crate::session::step_budget(settings.followed().present.now().assumed_rate_hz);
+    let mut tick = 0_u64;
+    let bound = settings.stop_wait(Some(link), wait, &mut || {
+        if let Some((held, limits)) = held.as_mut() {
+            held.play_alone(*limits, budget, tick);
+            tick += 1;
+        }
+    });
+    if let Some((held, _)) = held {
+        held.close();
+    }
+    bound * settings.followed().engine_host.now().restart_wait_factor
 }
 
 /// The engine's settings of a launch with `options`, and the link of its host: the host started
@@ -2721,6 +2772,11 @@ impl Running {
         if self.host.reads_left() {
             self.woken = true;
         }
+        applied.max(self.read_answers())
+    }
+
+    /// Reads the answers that came to the calls of the window and writes them in the log: how many.
+    fn read_answers(&mut self) -> u32 {
         let mut answered = 0_u32;
         while let Some(envelope) = self.host.answer() {
             answered = answered.saturating_add(1);
@@ -2732,7 +2788,29 @@ impl Running {
             );
             self.scroll_answered |= self.answered(name);
         }
-        applied.max(answered)
+        answered
+    }
+
+    /// The engine stopped (a terminal asked it, a fault): its registry refuses every call, so the
+    /// editor goes on with its own, as without a host, and says it in its log; what is not saved can
+    /// be, and the window closes. A window that still waits for its buttons shows at once.
+    fn go_on_alone(&mut self) -> Result<(), String> {
+        self.shown_by = self.shown_by.map(|_| Instant::now());
+        self.woken = true;
+        self.log.noted(
+            ["engine", Label::EngineStopped.text(self.language), ""],
+            (LogLevel::Error, LogTopic::Shell),
+        );
+        let Some(link) = self.host_link.as_mut() else {
+            return Ok(());
+        };
+        link.leave_engine();
+        let wake = std::sync::Arc::clone(link.wake());
+        if let Some(alone) = self.host.leave_engine(&wake)? {
+            self.read_answers();
+            self.host.go_on_alone(&mut self.session, alone);
+        }
+        Ok(())
     }
 
     /// Validates what is typed in the fields that edit the world, as leaving them does
@@ -2810,6 +2888,7 @@ impl Running {
         let given = self
             .engine_window
             .as_ref()
+            .filter(|window| window.header_is_own())
             .and_then(EngineWindow::id)
             .and_then(|id| own_header::service().map(|ui| (ui, id)));
         let given_up = self
@@ -2821,7 +2900,7 @@ impl Running {
                 "full screen exit: given up after {sends} sends"
             ));
         }
-        let window = MainWindow(&self.window);
+        let window = MainWindow(&*self.window);
         if self.own_header.serve(given, &window, &mut self.events) || given_up.is_some() {
             self.fullscreen_from_window();
             self.layer_stale = true;
@@ -7237,6 +7316,45 @@ impl Running {
         self.follow_engine_window();
     }
 
+    /// Shows the main window, then the panels the layout kept in windows of their own, on a screen:
+    /// never before it, which would cover them.
+    fn show(&mut self, event_loop: &ActiveEventLoop) {
+        self.window.set_visible(true);
+        self.follow_detached(event_loop);
+    }
+
+    /// After the requests of the module `window` were served, `lent` saying whether it has the main
+    /// window: a window it let go of is asked again, one its loop refused once a module starts.
+    fn follow_lent(&mut self, held: bool, lent: bool) {
+        let Some(window) = self.engine_window.as_mut() else {
+            return;
+        };
+        if held && !lent && window.id().is_some() {
+            window.not_lent();
+        } else if window.is_due() {
+            self.follow_engine_window();
+        }
+    }
+
+    /// The main button went down over the main window: without the service of the header, the
+    /// window is dragged by it all the same. A system that refuses leaves it where it is.
+    fn drag_by_header(&mut self) {
+        let drags = self.window.fullscreen().is_none()
+            && self
+                .pointer
+                .at()
+                .is_some_and(|at| self.own_header.drags_alone(at));
+        if !drags {
+            return;
+        }
+        match self.window.drag_window() {
+            Ok(()) => self.own_header.press(true),
+            Err(refused) => self
+                .events
+                .fact(format_args!("header: the window not dragged: {refused}")),
+        }
+    }
+
     /// Follows the main window in the module `window` of the host: asked once the module runs, said
     /// in the journal of the events when it holds it, and why when it refuses it.
     fn follow_engine_window(&mut self) {
@@ -9423,6 +9541,11 @@ struct App {
     /// Whether the module `window` of the host runs the loop ([`hosted`]): the main window is then
     /// lent to it.
     lends_its_window: bool,
+    /// Until when the host joined last was waited for: the buttons of the main window are waited for
+    /// no longer.
+    host_due: Instant,
+    /// How long the end of the engine is waited for once the editor closed, as its host held it.
+    end_bound: Option<Duration>,
     /// The folders of the person the self-test gives its host, removed with it.
     #[cfg(feature = "self-test")]
     person: Option<self_test_loop::SelfTestFolders>,
@@ -9462,6 +9585,8 @@ impl App {
             joined: None,
             opening: None,
             lends_its_window: false,
+            host_due: Instant::now(),
+            end_bound: None,
             #[cfg(feature = "self-test")]
             person: None,
             proxy,
@@ -9493,6 +9618,17 @@ impl App {
         event_loop.exit();
     }
 
+    /// The engine that runs the loop stopped: the editor goes on without it
+    /// ([`Running::go_on_alone`]).
+    fn go_on_alone(&mut self) {
+        t3dd_base::say_error!("t3dd-editor: the engine stopped: the editor goes on without it");
+        if let Some(running) = self.running.as_mut()
+            && let Err(why) = running.go_on_alone()
+        {
+            t3dd_base::say_error!("t3dd-editor: the editor has no commands any more: {why}");
+        }
+    }
+
     /// Joins the host of the engine started at the launch, on the project of the editor, before its
     /// loop runs: the engine it started beside, which runs that loop, when there is one. What the
     /// first image needs is made meanwhile on a thread of its own.
@@ -9505,59 +9641,24 @@ impl App {
         };
         self.opening = Some((Opening::start(guessed.clone()), guessed));
         let host = self.host.take()?;
-        let JoinedHost {
-            settings,
-            link: host_link,
-            end: host_end,
-            track,
-            engine,
-        } = join_host(host, &self.options);
-        self.options.adopt(&settings);
+        self.host_due = Instant::now() + self.options.host_wait();
+        let mut joined = join_host(host, &self.options);
+        self.options.adopt(&joined.settings);
         // One project for the editor and for its host: the one the command line gives, else
         // `editor.project.path` as the host read it, else the sample. A host started on another
         // one is started again on it (amendment 1 point 6).
-        let mut joined = if self.options.host_project_differs() {
+        if self.options.host_project_differs() {
             // The first host waited for until it ends, said in the journal, within
             // `editor.engine_host.restart_wait_factor` times the bound of its stop: the next one
             // starts only once none runs; one that does not stop leaves the editor without a host,
             // said as a start that failed.
-            let mut settings = settings;
-            let mut host_link = host_link;
-            // The main track of the first host, held by the window while it waits for its
-            // settings, played on no world so that they are answered; closed before it stops.
-            // A track that does not open is said with its cause: the settings then wait for none.
-            let mut held = track.zip(host_link.as_ref()).and_then(|(opener, link)| {
-                let opened = crate::session::track_limits_of_any_rate().and_then(|limits| {
-                    let (_, held) = opener.open(&limits, link.wake())?;
-                    Ok((held, limits))
-                });
-                opened
-                    .map_err(|why| {
-                        t3dd_base::say_error!(
-                            "t3dd-editor: the window does not hold the main track of the first \
-                             host while it waits for its end: {why}"
-                        );
-                        self.events.fact(format_args!(
-                            "the main track of the first host of the engine did not open: {why}"
-                        ));
-                    })
-                    .ok()
-            });
-            // Its steps numbered at the rate assumed: no screen is read yet.
-            let budget =
-                crate::session::step_budget(settings.followed().present.now().assumed_rate_hz);
-            let mut tick = 0_u64;
-            let bound =
-                settings.stop_wait(host_link.as_mut(), self.options.host_wait(), &mut || {
-                    if let Some((held, limits)) = held.as_mut() {
-                        held.play_alone(*limits, budget, tick);
-                        tick += 1;
-                    }
-                }) * settings.followed().engine_host.now().restart_wait_factor;
-            // Closed before the host is told to stop: every call it holds answered.
-            if let Some((held, _)) = held {
-                held.close();
-            }
+            let bound = first_host_bound(&mut joined, self.options.host_wait(), &mut self.events);
+            let JoinedHost {
+                link: host_link,
+                end: host_end,
+                engine,
+                ..
+            } = joined;
             t3dd_base::say_error!(
                 "t3dd-editor: waiting at most {} ms for the end of the host of the engine before another starts on {}",
                 bound.as_millis(),
@@ -9592,45 +9693,25 @@ impl App {
                 .unwrap_or_default();
             #[cfg(not(feature = "self-test"))]
             let more: Vec<String> = Vec::new();
-            let joined = if ended {
+            joined = if ended {
                 let start = begin_host(
                     &self.options,
                     &project,
                     &more,
                     (wake, crate::engine_host::EDITOR_BESIDE),
                 );
+                self.host_due = Instant::now() + self.options.host_wait();
                 join_host(start, &self.options)
             } else {
                 let language = self.options.language.unwrap_or_else(Language::of_system);
                 let why = Label::EngineHostNotStopped.text(language).to_owned();
-                t3dd_base::say_error!(
-                    "t3dd-editor: the editor opens without the host of the engine: {why}"
-                );
-                JoinedHost {
-                    settings: crate::engine_settings::EngineSettings::without_host_given(
-                        why,
-                        &self.options.given,
-                    ),
-                    link: None,
-                    end: None,
-                    track: None,
-                    engine: None,
-                }
+                JoinedHost::without_host(why, &self.options)
             };
             // What the editor opens with comes from the project kept: its size, its language, its
             // zoom, its font, its full screen.
             self.options
                 .adopt_keeping_project(&joined.settings, project);
-            joined
-        } else {
-            JoinedHost {
-                settings,
-                link: host_link,
-                end: host_end,
-                track,
-                engine,
-            }
-        };
+        }
         let engine = joined.engine.take();
         self.joined = Some(joined);
         engine
@@ -10287,7 +10368,7 @@ impl App {
         let header = running.zones.header;
         running
             .own_header
-            .ask_row(&MainWindow(&running.window), &mut running.events);
+            .ask_row(&MainWindow(&*running.window), &mut running.events);
         running
             .own_header
             .lay(header, running.ui.pieces_in(header), &mut running.events);
@@ -11713,7 +11794,7 @@ impl App {
         if let Some(running) = self.running.as_mut() {
             running
                 .own_header
-                .ask_row(&MainWindow(&running.window), &mut running.events);
+                .ask_row(&MainWindow(&*running.window), &mut running.events);
         }
     }
 
@@ -12090,8 +12171,9 @@ impl App {
                 session
                     .settings
                     .stop_wait(host_link.as_mut(), host_wait, &mut || host.play_alone())
-            })
-            .min(left());
+            });
+        self.end_bound = Some(bound);
+        let bound = bound.min(left());
         let mut ended = running
             .host_link
             .take()
@@ -12957,15 +13039,13 @@ impl ApplicationHandler<Wake> for App {
                 }
                 // Shown only now, everything made: from its first sight it answers its first click.
                 // The buttons of the system are on the line of its header from its first sight: the
-                // module that puts them there is waited for no longer than the host.
+                // module that puts them there is waited for no longer than the host, both together.
                 running.follow_engine_window();
                 if running.engine_window.is_some() && running.session.settings.system_ui_on {
-                    running.shown_by = Some(now + self.options.host_wait());
+                    running.shown_by = Some(self.host_due);
                 } else {
-                    running.window.set_visible(true);
+                    running.show(event_loop);
                 }
-                // The panels the layout kept in windows of their own open in them, on a screen.
-                running.follow_detached(event_loop);
                 self.running = Some(running);
                 // `--settings`: the window of settings open at the opening, on its page, by its
                 // command.
@@ -13039,6 +13119,21 @@ impl ApplicationHandler<Wake> for App {
         {
             self.fail(event_loop, message);
             return;
+        }
+        let pressed_left = matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            }
+        );
+        if pressed_left
+            && self.header_hears(&event)
+            && let Some(running) = self.running.as_mut()
+            && id == running.window.id()
+        {
+            running.drag_by_header();
         }
         // A press, the wheel or a key, in any window: the bubble of help goes until the pointer
         // leaves its control. Its own window takes no input: it is only drawn.
@@ -13252,8 +13347,13 @@ impl ApplicationHandler<Wake> for App {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(until));
                 return;
             }
+            if !running.own_header.settled() {
+                running.events.fact(format_args!(
+                    "the main window shows before its buttons are on the line of its header"
+                ));
+            }
             running.shown_by = None;
-            running.window.set_visible(true);
+            running.show(event_loop);
             running.woken = true;
         }
         // The calls that reached the main track from another thread (a terminal, an agent, the

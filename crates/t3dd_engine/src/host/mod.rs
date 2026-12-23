@@ -263,24 +263,22 @@ impl SetsOfProgram {
     }
 }
 
-/// What a server of the host, or a program beside a conductor
-/// ([`crate::Engine::served`]), receives: the frozen
-/// registry, the source of calls of an agent, dedicated threads, the resolved values of
-/// the sets the program passed and of those of the modules it declares, and whether each of these
-/// modules starts on.
+/// What a server of the host, or a program beside a conductor ([`crate::Engine::served`]),
+/// receives: the frozen registry, the source of calls of an agent, dedicated threads, the resolved
+/// values of the sets the program passed and of those of the modules it declares, and whether each
+/// of these modules starts on.
 pub struct ServedBy {
     pub(crate) commands: Arc<Registry>,
     /// The track the program holds, the main one or that beside it; none when the facade holds
     /// the main track alone (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68).
     pub(crate) program_track: Option<TrackId>,
-    /// Whether the opener of the track of the program can no longer be given: given once already,
-    /// or the program holds none (set from the start).
+    /// Whether the opener of the track of the program was given already.
     pub(crate) opener_closed: AtomicBool,
     /// Whether the program opened its track once: a track not ready since is closed.
     pub(crate) track_opened: Arc<AtomicBool>,
     /// What wakes the service loop of the host, which the track of a program wakes to read the
-    /// due of a stop its boundary armed.
-    /// None with a conductor, whose loop plays the main track itself.
+    /// due of a stop its boundary armed; none with a conductor, whose loop plays the main track
+    /// itself.
     pub(crate) loop_waker: Option<Arc<LoopWaker>>,
     /// The number of the source of calls of the agent, taken from the registry after its freeze.
     pub(crate) agent: u32,
@@ -328,7 +326,7 @@ impl ServedBy {
     ///
     /// # Errors
     ///
-    /// `engine.main_track_held`: the facade holds the main track (`MainTrackHolder::Facade`), or
+    /// `engine.main_track_held`: the program holds no track (`MainTrackHolder::Facade`), or
     /// the opener was given already; nothing is opened.
     pub fn program_track_opener(&self) -> Result<ProgramTrackOpener, EngineError> {
         let Some(track) = self
@@ -347,12 +345,12 @@ impl ServedBy {
 
     /// Runs `body` on a dedicated thread of the scheduler, of the role `Service`: its class is
     /// `task.dedicated_class.link`, its stack `task.stack_bytes.dedicated.link`. Returns once it
-    /// started. In a host whose program holds the main track, no server starts before that track
+    /// started. In a host whose program holds a track, no server starts before that track
     /// is open with its waker (`Registry::track_ready`): its first call finds it open.
     ///
     /// # Errors
     ///
-    /// `engine.main_track_not_open`: the program holds the main track and has not opened it with
+    /// `engine.main_track_not_open`: the program holds a track and has not opened it with
     /// its waker yet, or has closed it since — the message says which. `engine.part_refused`: the
     /// thread did not start, or the scheduler stops, the cause in the message.
     pub fn spawn_dedicated(
@@ -504,9 +502,9 @@ impl ProgramTrackOpener {
     }
 }
 
-/// The guard of the track a program holds, the main one or that beside it
-/// (amendment 68 point 6 (ii) and (iv)): what its boundary holds and its table of reads, which the world of the program reads through it. Closed
-/// for good by [`ProgramTrack::close`], or by its `Drop` — the end of its thread, a panic that
+/// The guard of the track a program holds, the main one or that beside it (amendment 68 point 6
+/// (ii) and (iv)): what its boundary holds and its table of reads, which the world of the program
+/// reads through it. Closed for good by [`ProgramTrack::close`], or by its `Drop` — the end of its thread, a panic that
 /// unwinds —: every call it holds is answered, those of the queue `command.unavailable`, those of
 /// its tables and the reads waiting `command.not_found`; then, for the main track, the service is
 /// woken, which releases a stop held.

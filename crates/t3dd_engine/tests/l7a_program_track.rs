@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use t3dd_base::TrackId;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_command::test_support::{KeptAnswers, envelope_json, interface_person};
 use t3dd_command::{CallRequest, CallTicket, Registry, Status};
 use t3dd_engine::{EngineBuilder, MainTrackHolder, ProgramCommands, start};
@@ -168,7 +169,7 @@ fn the_program_track_is_open_before_any_server() {
             )
             .map_err(|refused| t3dd_engine::error_text(&refused))?;
         let answered = heard
-            .recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT)
+            .recv_timeout(TEST_WAIT_LIMIT)
             .map_err(|_| String::from("the server says nothing"))??;
         if answered != (Status::Done, None) {
             return Err(format!("the first call of the server: {answered:?}"));
@@ -279,9 +280,8 @@ fn a_program_code_is_in_the_code_table() {
 }
 
 /// A host with a conductor given `MainTrackHolder::Program`, which asks for the main track
-/// itself, is refused at its start,
-/// `engine.main_track_held`, before any thread. Fault posed: the refusal forgotten → two holders
-/// of the main track.
+/// itself, is refused at its start, `engine.main_track_held`, before any thread. Fault posed: the
+/// refusal forgotten → two holders of the main track.
 #[test]
 fn a_program_track_in_a_host_with_a_conductor_is_refused() {
     let _alone = alone();
@@ -447,13 +447,13 @@ fn a_program_beside_a_conductor_follows_its_settings() {
                 let _ran = ran.send(());
             }),
         );
-        let ran = started.is_ok() && runs.recv_timeout(PROGRAM_WAIT).is_ok();
+        let ran = started.is_ok() && runs.recv_timeout(TEST_WAIT_LIMIT).is_ok();
         let set = called(
             &registry,
             SetCommand::NAME,
             r#"{"name":"probe.count","value":"7"}"#,
         );
-        let count = heard.recv_timeout(PROGRAM_WAIT);
+        let count = heard.recv_timeout(TEST_WAIT_LIMIT);
         let _stop = registry.call(
             &mut interface_person(),
             CallRequest::json(EngineStopCommand::NAME, "{}"),
@@ -473,9 +473,6 @@ fn a_program_beside_a_conductor_follows_its_settings() {
     assert_eq!(report.stop.map(|stop| stop.threads_left), Some(0));
     drop(window);
 }
-
-/// Fixed (test): the longest a test waits for what the host tells the program.
-const PROGRAM_WAIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// A program that no longer plays its track holds back neither the conductor nor its stop, and its
 /// calls are answered as the host stops. Fault posed: the track of the program left open by the
