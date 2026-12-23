@@ -549,7 +549,7 @@ Un profil est une donnée : ses gestes, son mode de vol et ses touches. Ce qu'il
 - Le bouton droit seul regarde autour de soi, dans chaque profil.
 - La règle qui départage deux gestes : celui qui nomme le plus de touches tenues gagne.
 - Le rectangle de sélection n'existe pas encore. Le geste est reconnu, ne déplace rien, et l'éditeur le dit. Un clic choisit toujours.
-- **Ordre des touches** : défaut du studio, puis profil, puis choix de la personne. Changer de profil n'efface aucun choix, éditeur fermé puis rouvert ou non. Un menu n'écrit pas la touche d'un profil que la personne a donnée à une autre action. Un bouton de la page Raccourcis remet les touches du profil.
+- **Ordre des touches** : défaut du studio, puis profil, puis choix de la personne. Changer de profil n'efface aucun choix, éditeur fermé puis rouvert ou non. Une touche de profil donnée à une autre action manque dans ce profil seul : l'action garde ses touches des autres profils. Un menu n'écrit pas la touche d'un profil que la personne a donnée à une autre action. Un bouton de la page Raccourcis remet les touches du profil.
 - **Écarts voulus avec le web** : dans le profil `walk_and_fly`, les touches volent sous le bouton gauche ou droit, pas sous le droit seul ; Q choisit. Dans `unity`, Alt + Ctrl + gauche fait glisser.
 - **Clavier français** : une touche d'outil d'un profil se lit d'abord par la lettre tapée, puis par sa place. Le W du clavier AZERTY déplace. Les touches du vol se lisent par leur place : Z, Q, S et D volent sur AZERTY.
 - **Vol sans bouton** (`roblox`) : un clic choisit pendant le vol. Le vol s'arrête quand une autre fenêtre prend le clavier.

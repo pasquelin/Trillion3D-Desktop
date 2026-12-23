@@ -1282,9 +1282,9 @@ struct Running {
     /// along an axis) moved to since the last image: played as one call when the image is
     /// composed, never one call per move (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md §6, pas 1).
     gesture_to: GestureMoves,
-    /// The lines the wheel turned over the view since the last image, and where the pointer was at
-    /// the last: played once an image, from the camera as the image finds it.
-    wheel_to: Option<((f64, f64), f32)>,
+    /// The lines the wheel turned over the view since the last image, where the pointer was at the
+    /// last, and how many turns they add up: played once an image, from the camera as the image finds it.
+    wheel_to: Option<((f64, f64), f32, u32)>,
     /// The size the handle between two zones being dragged gives them, shown before its command
     /// applies it, and the one not sent yet (one call an image, the last, as the camera's).
     sash_echo: Option<(Edge, f64)>,
@@ -1951,6 +1951,7 @@ impl Running {
             && !action.waits(editor)
             && self.hand.hears(action)
         {
+            self.play_wheel();
             self.call(action, Source::Key);
         }
     }
@@ -2028,9 +2029,13 @@ impl Running {
         }
     }
 
-    /// The wheel turned by `lines` over the view, the pointer at `at`: the camera comes closer to
-    /// what is under the pointer; while the right button holds a flight, its speed changes.
-    fn wheel_view(&mut self, at: (f64, f64), lines: f32) {
+    /// Plays the turns of the wheel over the view since the last image: the camera comes closer to
+    /// what is under the pointer; while the right button holds a flight, its speed changes. At
+    /// each image, and before a gesture or a key that comes after them.
+    fn play_wheel(&mut self) {
+        let Some((at, lines, turns)) = self.wheel_to.take() else {
+            return;
+        };
         use crate::navigation::{wheel_speed, wheel_steps};
         let rules = self.session.settings.followed().navigation.now();
         let camera = &self.session.editor.camera;
@@ -2049,13 +2054,17 @@ impl Running {
         let most = self.travel_most();
         self.call_step(closer, Source::Mouse);
         if let Some(aside) = aside {
-            self.call_step(aside.within_travel(most), Source::Mouse);
+            let (step, times) = aside.in_steps(most, turns);
+            for _ in 0..times {
+                self.call_step(step, Source::Mouse);
+            }
         }
     }
 
     /// A button of the mouse went down in the view at `at`: the gesture of the camera it starts
     /// with the keys held (`navigation.rs`), and the flight on the keys it holds.
     fn start_camera(&mut self, button: ViewButton, at: (f64, f64)) {
+        self.play_wheel();
         let scheme = self.scheme();
         let Some(gesture) = scheme.gesture(button, self.modifiers) else {
             return;
@@ -2098,9 +2107,7 @@ impl Running {
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
             }
         }
-        if let Some((at, lines)) = self.wheel_to.take() {
-            self.wheel_view(at, lines);
-        }
+        self.play_wheel();
         let Some((at, moves)) = self.gesture_to.take() else {
             return;
         };
@@ -11093,8 +11100,8 @@ impl App {
             }
             running.scrolled();
         } else if running.in_scene(cursor) {
-            let before = running.wheel_to.map_or(0.0, |(_, lines)| lines);
-            running.wheel_to = Some((cursor, before + lines));
+            let (_, before, turns) = running.wheel_to.unwrap_or_default();
+            running.wheel_to = Some((cursor, before + lines, turns.saturating_add(1)));
             running.woken = true;
         }
     }

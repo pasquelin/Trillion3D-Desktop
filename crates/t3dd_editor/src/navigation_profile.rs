@@ -950,6 +950,46 @@ mod tests {
         assert_eq!(shortcuts.combinations(Action::ToolMove), [None, None]);
     }
 
+    /// The same after the editor was closed under one profile and opened under another, the key
+    /// free again meanwhile; a place the person emptied stays empty in every profile.
+    #[test]
+    fn keys_lost_come_back_under_another_profile_and_a_place_emptied_stays_empty() {
+        let unity = scheme(NavigationProfile::Unity).keys();
+        let studio = scheme(NavigationProfile::Studio).keys();
+        let reopened = |shortcuts: &Shortcuts, keys| {
+            let Ok((mut read, ..)) = Shortcuts::read(&shortcuts.written(), BoostKey::Shift) else {
+                panic!("the file just written is read");
+            };
+            read.follow_profile(keys);
+            read
+        };
+        let mut shortcuts = Shortcuts::new();
+        shortcuts.follow_profile(unity);
+        assert!(shortcuts.set(Action::CreateBox, 0, letter('w')));
+        assert!(shortcuts.set(Action::CreateBox, 0, letter('x')));
+        assert_eq!(plays(&shortcuts, "w", KeyPlace::KeyW), None, "still empty");
+        let moves = reopened(&shortcuts, studio);
+        assert_eq!(plays(&moves, "g", KeyPlace::KeyG), Some(Action::ToolMove));
+        let back = reopened(&moves, unity);
+        assert_eq!(plays(&back, "w", KeyPlace::KeyW), None, "as it was left");
+        // Emptied by the person, then its key given to another action.
+        assert!(shortcuts.set(Action::ToolMove, 0, Held::Given(None)));
+        assert!(shortcuts.set(Action::CreateBox, 0, letter('w')));
+        let empty = reopened(&shortcuts, studio);
+        assert_eq!(plays(&empty, "g", KeyPlace::KeyG), None);
+    }
+
+    /// On a French keyboard, the key at the place of a key given to another action plays nothing
+    /// the menus do not say.
+    #[test]
+    fn a_key_given_elsewhere_is_lost_at_its_place_too() {
+        let mut shortcuts = Shortcuts::new();
+        assert!(shortcuts.set(Action::CreateBox, 0, letter('w')));
+        shortcuts.follow_profile(scheme(NavigationProfile::Unity).keys());
+        assert_eq!(shortcuts.words(Action::ToolMove), None);
+        assert_eq!(plays(&shortcuts, "z", KeyPlace::KeyW), None);
+    }
+
     /// The file of the shortcuts empties no key of a profile: a combination a person gave plays
     /// first where a profile gives it to another action, whose own key is back with another
     /// profile, the editor closed and opened between the two or not.
