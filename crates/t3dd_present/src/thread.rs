@@ -1062,9 +1062,15 @@ pub(crate) fn present_one(
     let painted = &parts.shared.painted;
     let again = match presented {
         Some(_) => {
-            let begun = [&parts.shared.stage, &parts.shared.image]
-                .map(|word| word.load(core::sync::atomic::Ordering::Relaxed));
-            painted.presented(drawn.texture, [notice.stage, notice.image.0], begun)
+            use core::sync::atomic::Ordering;
+            // The stage first: a new one never comes with a number of the one before.
+            let stage = parts.shared.stage.load(Ordering::Acquire);
+            let image = parts.shared.image.load(Ordering::Relaxed);
+            painted.presented(
+                drawn.texture,
+                (notice.stage, notice.image.0),
+                (stage, image),
+            )
         }
         None => painted.presentation_lost(),
     };
