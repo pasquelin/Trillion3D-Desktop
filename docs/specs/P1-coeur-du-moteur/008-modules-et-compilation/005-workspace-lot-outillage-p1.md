@@ -1096,12 +1096,15 @@ qui lit une source prend un lecteur de ce tableau. Il n'écrit jamais le sien :
 |---|---|---|
 | en arbre (`syn`) | `with_rust_text` et `with_rust_file`, dans `xtask` | `hardcoded`, `math_api`, les réglages de compilation, le graphe des crates |
 | en jetons (`proc-macro2`) | `with_tokens`, dans `conformity-check` | `conformity`, l'emploi des maths dans `xtask` |
-| signe par signe, pour les essais | `comment_end` et `literal_at`, dans `t3dd_base::test_support` | les essais qui lisent des sources : `xtask`, `t3dd_editor`, `t3dd_ecs`, `t3dd_frame` |
+| signe par signe, pour les essais | `comment_end` et `literal_at`, dans `t3dd_base::test_support` ; `without_comments`, `without_items`, `texts_in` et `code_files` en sortent | les essais qui lisent des sources : `xtask`, `t3dd_editor`, `t3dd_ecs`, `t3dd_frame`, `t3dd_engine`, `t3dd_settings`, `t3dd_mcp`, `t3dd_link` |
 
 - `hardcoded` et `math_api` ne prennent pas le lecteur des essais. Elles ont besoin des positions, de
   la documentation et des attributs, que ce lecteur retire.
 - `rust_text::Strings`, dans `xtask`, suit les chaînes d'un attribut. L'outil livré s'en sert, et une
   aide d'essai n'entre pas dans un outil livré.
+- `t3dd_command::test_support` ne lit aucune source elle-même (issue #154). Son option
+  `test-support` n'allume aucune option de `t3dd_base`. L'essai qui appelle `refusals_written_once`
+  lui donne donc le code, lu par `code_files`.
 
 **Un saut dans l'étape `bridge-alloc`** (précision du 2026-12-22, issue #142). L'étape lit la raison
 depuis le premier `skipped:` de la ligne jusqu'à sa fin. Seule la raison « aucune carte au

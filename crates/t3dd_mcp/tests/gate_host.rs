@@ -2668,9 +2668,9 @@ fn an_answer_without_json_is_kept_as_a_short_refusal() -> Outcome {
 /// each is written once: none is written again in the code of this host.
 #[test]
 fn each_refusal_of_a_key_is_written_once() -> Outcome {
-    Ok(t3dd_command::test_support::refusals_written_once(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
-    )?)
+    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let code = t3dd_base::test_support::code_files(&sources)?;
+    Ok(t3dd_command::test_support::refusals_written_once(&code)?)
 }
 
 /// The command a client calls to add a player: a change of players, which the hook of a group

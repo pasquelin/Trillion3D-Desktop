@@ -2392,6 +2392,24 @@ pub(crate) mod tests {
         settle(&mut opened);
     }
 
+    /// The validation of Metal the step `gpu-metal` of `tools/check.sh` asks (`MTL_DEBUG_LAYER=1`) is
+    /// in force on the devices of these tests: each is then the device of the layer of validation,
+    /// told by the name of its class, not that of the driver. Without the variable, nothing is asked.
+    /// Fault seen failing: the variable read, and the layer not put in force.
+    #[test]
+    fn the_validation_is_in_force_when_it_is_asked() {
+        if std::env::var_os("MTL_DEBUG_LAYER").is_none_or(|value| value != "1") {
+            eprintln!("skipped: the validation of Metal is not asked (MTL_DEBUG_LAYER=1)");
+            return;
+        }
+        for (_, api) in paths() {
+            let opened = open_on(api);
+            let device: &objc2::runtime::AnyObject = (*opened.device.native).as_ref();
+            let class = device.class().name().to_string_lossy();
+            assert!(class.contains("Debug"), "{api:?}: {class}");
+        }
+    }
+
     /// `metal3_release_at_value_passes_validation` (§3.11, §3.12; P4, P27): each round, on a device
     /// of its own, a texture cleared by a pass, a buffer written by a copy from a buffer placed in
     /// a heap, and a view in the table on a texture of its own, reached by the table only (no
@@ -2399,9 +2417,10 @@ pub(crate) mod tests {
     /// queue reached its value, every object is retired, then each is given back at the first
     /// service point that lets it go, the heap at the same service point as the buffer placed in
     /// it: a release falls in the moment between the signal and the end of the command buffer.
-    /// Run under the validation of Metal (`MTL_DEBUG_LAYER=1`, posed by the command), which stops
-    /// the process on an object given back while a command buffer still needs it; without it, it
-    /// shows the releases go through. On each path.
+    /// Run under the validation of Metal by the step `gpu-metal` of `tools/check.sh`
+    /// (`MTL_DEBUG_LAYER=1`), which stops the process on an object given back while a command
+    /// buffer still needs it; without it, as the step `test` runs it, it shows the releases go
+    /// through. On each path.
     #[test]
     fn metal3_release_at_value_passes_validation() {
         /// The rounds: enough for a release to fall in that moment, at the rate it did (§12: at
@@ -2623,8 +2642,8 @@ pub(crate) mod tests {
     /// clear), then the pass C that reads what A wrote: C waits for the fence of the queue, which B
     /// updated last; a thousand times, C never reads the data from before A (each round copies the
     /// other of two patterns). It keeps the reading of Apple's page that a wait on a fence covers
-    /// every update before it. Run under the validation of Metal (`MTL_DEBUG_LAYER=1`, posed by the
-    /// command).
+    /// every update before it. Run under the validation of Metal by the step `gpu-metal` of
+    /// `tools/check.sh` (`MTL_DEBUG_LAYER=1`), without it by the step `test`.
     #[test]
     fn metal3_fence_wait_covers_every_earlier_update() {
         /// The rounds of the test.

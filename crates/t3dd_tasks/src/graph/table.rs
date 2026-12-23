@@ -1344,11 +1344,11 @@ pub(crate) fn round_again<A: Atomics>(newest: &A::U64, behind: impl FnOnce(u64) 
     !behind(newest.load(Ordering::Acquire))
 }
 
-/// The name of the task of retirement: the text of its zone and of its window of the probe.
+/// The name of the task of retirement: the text of its zone and of its measure of the probe.
 const RETIREMENT: &str = "task.graph.retire";
 
 /// The arm of the token of the retirement in `run_found`: the task, under the zone `task.run`
-/// and the window of the probe named after it, as a task of the reserve. No context of a task
+/// and the measure of the probe named after it, as a task of the reserve. No context of a task
 /// is made: the retirement reads none.
 pub(crate) fn run_retirement(shared: &Shared) {
     in_task_zone(Some(RETIREMENT), || shared.graphs.retire_now(shared));

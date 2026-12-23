@@ -79,7 +79,8 @@ pub struct NodeActivity {
     /// summed; 0 when it did not run in it (suspended, switched off, absent, its plan
     /// empty); none when `task.node_timing` was off at the start of that run.
     pub last_run_ns: Option<u64>,
-    /// The cost learnt per row, in nanoseconds; 0: not learnt.
+    /// The cost learnt per row, in nanoseconds; 0: not learnt. A batch read as taking no time
+    /// teaches the smallest cost there is, never 0.
     pub cost_per_row_ns: f64,
     /// The batches past their budget.
     pub overruns: u32,

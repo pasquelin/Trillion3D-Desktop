@@ -203,8 +203,9 @@ impl CpuInterpolation {
         self.counted = held;
     }
 
-    /// The steps at most an extrapolation goes past the last state published
-    /// (`frame.interpolation.extrapolate_max_ticks`).
+    /// The steps at most an extrapolation goes past the last state published: those of
+    /// `frame.interpolation.extrapolate_max_ticks`, or, under an `OutputCadence`, what it gives for
+    /// each image (`drawn_ahead_ticks`).
     pub fn set_extrapolate_max_ticks(&mut self, ticks: u32) {
         self.extrapolate_max_ticks = ticks;
     }
@@ -377,8 +378,8 @@ impl CpuInterpolation {
     /// says how (`auto` is the case the cadence chose, and reads as `interpolate` here).
     /// `latest` and `follow_sim` show the last state published; `interpolate`, the states
     /// around the instant; `extrapolate` goes past the last state published along its last
-    /// step, at most `extrapolate_max_ticks` steps. An image whose instant passes every step
-    /// published is counted (`starved`) and shows the last state, or extrapolates.
+    /// step, at most the steps given (`set_extrapolate_max_ticks`). An image whose instant passes
+    /// every step published is counted (`starved`) and shows the last state, or extrapolates.
     pub fn sample(
         &mut self,
         at: DisplayInstant,

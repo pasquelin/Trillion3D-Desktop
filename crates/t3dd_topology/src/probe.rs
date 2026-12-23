@@ -192,9 +192,11 @@ impl ProbeBlocked {
 
 /// The derived length of the loop (`probe_length_rule`, reads `clock.resolution_ns`): the
 /// length is doubled from `least_iterations` until the median of `calibration_runs` runs
-/// lasts at least `min_resolution_multiple` times `resolution`; the ceiling reached without
-/// it, the probe is blocked. Off the frame, at start: it allocates the durations of one
-/// length once.
+/// lasts at least `min_resolution_multiple` times `resolution` and the best of them is no longer
+/// read as nothing by the clock, whatever step it was said to have: a reference of nothing would
+/// make every later run slower than any factor, and the room of a measure without bound. The
+/// ceiling reached without it, the probe is blocked. Off the frame, at start: it allocates the
+/// durations of one length once.
 ///
 /// # Errors
 ///
@@ -220,10 +222,11 @@ pub fn calibrate_probe_length(
         durations.sort_unstable();
         if let (Some(median), Some(best)) = (durations.get(middle), durations.first())
             && median.0 >= wanted
+            && best.0 > 0
         {
             return Ok(ProbeLength {
                 iterations,
-                reference: (*best).max(NanoDuration(1)),
+                reference: *best,
             });
         }
         if iterations >= most {
@@ -278,15 +281,20 @@ impl ProbeReference {
     }
 
     /// Judges `run` against the best seen, then keeps it when it is a whole run faster
-    /// than the best.
+    /// than the best, and not one the clock read as nothing: a reference of nothing would
+    /// make every later run slower than any factor.
     pub fn judge(&mut self, run: &ProbeRun, factor: f64) -> ProbeVerdict {
         let ratio = real(run.duration.0) / real(self.best.0);
         let verdict = ProbeVerdict {
             ratio,
             slower_than_factor: !run.is_whole() || ratio > factor,
         };
-        if run.is_whole() && run.iterations == self.iterations && run.duration < self.best {
-            self.best = run.duration.max(NanoDuration(1));
+        if run.is_whole()
+            && run.iterations == self.iterations
+            && run.duration < self.best
+            && run.duration.0 > 0
+        {
+            self.best = run.duration;
         }
         verdict
     }

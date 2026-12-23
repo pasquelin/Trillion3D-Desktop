@@ -102,9 +102,9 @@ pub use preparation::{
     WindowKind,
 };
 pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, PrimingState};
-#[cfg(feature = "allocation-probe")]
-pub use probe::install_allocation_probe;
 pub use probe::{ProbeStatus, ProbedTask};
+#[cfg(feature = "allocation-probe")]
+pub use probe::{ThreadMeasure, install_allocation_probe};
 pub use queue::Band;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use sleep::WAKE_CALIBRATION_THREADS;

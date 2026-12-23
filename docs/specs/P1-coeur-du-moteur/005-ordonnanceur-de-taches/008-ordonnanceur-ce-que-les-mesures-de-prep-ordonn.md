@@ -102,8 +102,9 @@ DEC-130 (§12).
      c'est dit. **La boucle s'arrête d'elle-même** dès que sa durée dépasse `task.throttle.slowdown_factor`
      fois la référence : sous bridage, une sonde ne coûte pas plus que ce seuil.
    - **Sa référence, son propre étalonnage** : la **meilleure durée vue** de la boucle depuis le
-     démarrage, qui **ne remonte jamais** ; elle n'a rien à voir avec l'étalonnage de la rotation (point 5),
-     qui mesure un aller et retour de réveil.
+     démarrage, qui **ne remonte jamais** ; un passage lu comme nul ne devient
+     jamais la référence. Elle n'a rien à voir avec l'étalonnage de la rotation (point 5), qui mesure un
+     aller et retour de réveil.
    - **Où et quand elle tourne** (L2) : sur **un worker de frame au repos, juste avant qu'il ne dorme, hors
      de tout lot**, au plus une fois par `task.topology.reread_interval_ms`. Elle ne tourne **jamais chez
      le conducteur**, dont le cycle reste borné à 2 µs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.5, §3.8 ; §3.8 de ce design :
