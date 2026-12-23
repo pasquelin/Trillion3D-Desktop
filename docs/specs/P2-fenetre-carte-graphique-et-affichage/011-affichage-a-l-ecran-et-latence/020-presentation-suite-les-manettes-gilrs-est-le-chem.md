@@ -287,3 +287,57 @@ de texte, et l'enregistrement en porte la position et la longueur ; la saisie de
 éteinte par défaut dans un jeu (`window.ime_default`), allumée par l'interface quand un champ de
 texte prend le focus (P3b).
 
+#### 3.9.1 Ce qu'une interface du moteur reçoit (l'éditeur)
+
+Un jeu lit les anneaux de l'entrée. Une interface du moteur, comme l'éditeur, a besoin de plus : le signe
+d'une touche, la position du pointeur, les fenêtres filles. Elle les reçoit par la même boucle, sans
+employer `winit`.
+
+**La ligne des événements** (`EventLine`). L'interface l'inscrit par `WindowClient::serve_events`. La
+boucle la fabrique sur le fil principal et la garde d'une vie du module à l'autre. Elle lui donne chaque
+événement, une fois la table des fenêtres à jour. À la fin d'un passage, elle la sert une fois, avant
+d'appliquer les demandes : une demande faite là s'applique dans le même passage. La ligne dit par `due`
+quand elle veut le passage suivant. Un autre fil la réveille par `WindowClient::wake_loop`. Sans ligne,
+un événement coûte un test. Avec une ligne, la boucle n'alloue rien, à chaque déplacement du pointeur
+compris.
+
+**Les touches.** Une touche porte deux choses :
+
+| Ce qu'on lit | Type | Pour quoi |
+|---|---|---|
+| sa place sur le clavier | `KeyPlace`, son usage HID | les commandes d'un jeu, les raccourcis de position |
+| son sens selon la disposition | `LogicalKey` : un nom, un signe, une touche morte | les raccourcis écrits par leur signe |
+
+Une touche sans usage HID va à la ligne seule, jamais à l'anneau. Les touches maintenues (Majuscule,
+Contrôle, Alt, Commande) arrivent par `Modifiers`, sans touche au départ du focus.
+
+**Le texte.** Un champ de texte lit `Text`, jamais la touche : lui seul porte un signe composé. Il ouvre la
+méthode de saisie (`WindowChange::Ime`) quand il prend le focus. Sans elle, macOS ne compose pas les
+touches mortes. `Composition` donne le texte en cours, à montrer au curseur ; vide, la composition est
+finie. `WindowChange::CompositionArea` dit où le texte s'écrit, pour y placer la liste des choix. macOS
+donne un texte même quand Commande est maintenue : le champ l'écarte alors.
+
+**Le pointeur.** `PointerMoved` donne sa position en pixels de la fenêtre, depuis le coin haut gauche de
+la zone intérieure. Pendant qu'un bouton est maintenu, elle peut sortir de la fenêtre. Un curseur
+verrouillé n'a pas de position : rien n'est dit. Un jeu tourne sa vue par le mouvement brut, jamais par
+cette position.
+
+**Les fenêtres filles** (`WindowPlacement::child`). Une fille nomme sa mère et son rôle. Elle se ferme avant
+sa mère, sa surface rendue d'abord. Une fille dont la mère est partie est refusée.
+
+| Système | Palette | Menu et bulle d'aide | Au-dessus de la mère par |
+|---|---|---|---|
+| Windows | oui | oui | la fenêtre propriétaire du système |
+| macOS | oui | oui | le niveau de la fenêtre, baissé quand l'application perd le focus |
+| X11 | oui | oui, hors du gestionnaire de fenêtres | le même niveau et le type de la fenêtre |
+| Wayland | oui, placée par le système | non : `window.child_unavailable` | rien |
+| Android, iOS | selon le système | non : `window.child_unavailable` | rien |
+
+Là où le système ne pose pas un menu, l'interface le dessine dans sa fenêtre.
+`WindowClient::floats_children` le dit d'avance. Le lien direct entre deux fenêtres (`with_parent_window`)
+est écarté : `winit` le marque `unsafe`, et sous Windows il coupe la fille au bord de la mère. Un appui
+dans un menu peut lui donner le focus (macOS, Windows) : l'interface le rend par `WindowChange::Focus`.
+
+**La place sur le bureau.** `EventWindows::frame_of` lit la place d'une fenêtre à la fin d'un passage.
+Wayland ne la donne pas : la réponse est vide. La marque « document modifié » existe sous macOS seulement ;
+ailleurs, le titre le dit.

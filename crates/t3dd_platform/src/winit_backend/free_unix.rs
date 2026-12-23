@@ -1,8 +1,19 @@
 //! What winit gives of the free systems of the Unix family (Linux, the BSD): the identity of a
-//! display, and whether the session is Wayland or X11.
+//! display, whether the session is Wayland or X11, and what keeps a child over its parent.
 
-use winit::event_loop::EventLoop;
+use winit::event_loop::{EventLoop, EventLoopBuilder};
 use winit::monitor::MonitorHandle;
+use winit::window::{Window, WindowAttributes};
+
+use crate::client::ChildRole;
+
+/// Whether this system puts a window without a frame where it is asked, over another window: what a
+/// menu or a tooltip needs. X11 does; a session of Wayland is told apart by the loop.
+pub(super) const FLOATS_CHILDREN: bool = true;
+
+/// Whether the level of a child keeps it over its parent, written again by the engine as the focus
+/// comes and goes (X11; Wayland takes no level).
+pub(super) const LEVEL_KEEPS_CHILDREN: bool = true;
 
 /// The identity of `monitor` the system gives: its number, under X11 as under Wayland (the same
 /// call reads either).
@@ -16,3 +27,28 @@ pub(super) fn wayland_session(event_loop: &EventLoop<()>) -> Option<bool> {
     use winit::platform::wayland::EventLoopExtWayland as _;
     Some(event_loop.is_wayland())
 }
+
+/// No application is put before another as the loop starts: nothing to ask.
+pub(super) fn stay_behind(_builder: &mut EventLoopBuilder<()>) {}
+
+/// The attributes of a child under X11, where winit names no parent: its kind told to the manager
+/// of windows; a menu and a tooltip out of its hands, so that it never frames them, moves them, nor
+/// gives them the focus. Wayland reads none of it.
+pub(super) fn under_parent(
+    attributes: WindowAttributes,
+    _parent: Option<&Window>,
+    role: ChildRole,
+) -> WindowAttributes {
+    use winit::platform::x11::{WindowAttributesExtX11 as _, WindowType};
+    let kind = match role {
+        ChildRole::Palette => WindowType::Utility,
+        ChildRole::Menu => WindowType::PopupMenu,
+        ChildRole::Tooltip => WindowType::Tooltip,
+    };
+    attributes
+        .with_x11_window_type(vec![kind])
+        .with_override_redirect(role.floats())
+}
+
+/// No mark of a document not saved on a window of this system: its title says it.
+pub(super) fn document_edited(_window: &Window, _on: bool) {}

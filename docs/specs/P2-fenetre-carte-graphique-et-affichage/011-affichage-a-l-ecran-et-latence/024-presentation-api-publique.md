@@ -55,6 +55,21 @@ pub trait PumpHost {                                           // what the share
     fn take_requests(&mut self, out: &mut dyn NativeWindows);           // create, change, destroy, lend-back of a surface (Apple)
 }
 pub trait NativeWindows { fn create(&mut self, spec: &WindowSpec) -> Result<NativeWindowId, WindowError>; fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError>; fn destroy(&mut self, id: NativeWindowId); }
+// What an interface of the engine receives (§3.9.1); a game reads the rings of the input.
+pub struct WindowPlacement { pub place: Option<WindowPlace>, pub child: Option<ChildWindow>, pub least_size_px: Option<[u32; 2]>, pub resizable: bool,
+                             pub visible: bool, pub transparent: bool, pub active: bool, pub dark: Option<bool> }   // `WindowSpec::placement`
+pub enum WindowPlace { Desktop([i32; 2]), InParent([i32; 2]), CentredOnParent }
+pub struct ChildWindow { pub parent: WindowId, pub role: ChildRole }
+pub enum ChildRole { Palette, Menu, Tooltip }
+// `WindowChange` gains Place(WindowPlace), LeastSize(Option<[u32; 2]>), CompositionArea { position_px, size_px }, DocumentEdited(bool).
+// `PlatformEvent::Key` holds `code: Option<u16>` and `logical: LogicalKey`; the enum gains Modifiers, Composition, PointerMoved, PointerLeft, RedrawRequested, AppearanceChanged.
+pub enum LogicalKey<'a> { Named(NamedKey), Sign(&'a str), Dead(Option<char>), Unknown }
+pub trait EventWindows: LineWindows { fn frame_of(&mut self, window: WindowId) -> Option<WindowFrame>; }
+pub trait EventLine { fn opened(&mut self, window: WindowId, windows: &mut dyn EventWindows);
+                      fn event(&mut self, window: Option<WindowId>, event: &PlatformEvent<'_>, received: Nanos, windows: &mut dyn EventWindows);
+                      fn closed(&mut self, window: WindowId); fn serve(&mut self, windows: &mut dyn EventWindows, now: Nanos);
+                      fn due(&self) -> Option<Nanos>; fn ended(&self) -> bool; }
+// WindowClient::serve_events(EventLineMaker) -> Result<(), WindowError>; WindowClient::floats_children() -> bool
 pub trait DisplaySource { fn read(&mut self, out: &mut DisplayTable) -> DisplayReadOutcome; fn notifies_changes(&self) -> bool; }
 
 // --- t3dd_input (module `input`) ---
