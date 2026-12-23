@@ -812,6 +812,9 @@ pub(crate) struct LaneReserve<T> {
     /// (`LaneFamily::settle_lanes`); and whether they rose since last asked (`take_left_rose`).
     left: u64,
     left_rose: bool,
+    /// The lanes made past the spares for the delays longer than they cover, since the last trim
+    /// (`place_past`): each has its place among the spares.
+    past: usize,
 }
 
 impl<T> Default for LaneReserve<T> {
@@ -842,6 +845,7 @@ impl<T> Default for LaneReserve<T> {
             seen: KeptLanes { width: 0, need: 0 },
             left: 0,
             left_rose: false,
+            past: 0,
         }
     }
 }
@@ -871,9 +875,14 @@ impl<T> LaneReserve<T> {
     pub(crate) fn place_past(&mut self, lanes: usize) {
         let made = lanes.saturating_sub(self.spares.len());
         if made > 0 && self.account.is_some() {
-            let places = self.spares.capacity().saturating_add(made);
-            self.spares
-                .reserve_exact(places.saturating_sub(self.spares.len()));
+            self.past = self.past.saturating_add(made);
+            let places = self.spares_wanted().saturating_add(self.past);
+            if self.spares.capacity() < places {
+                // Doubled, as a growing vector: not made again at each lot of the delay.
+                let places = places.next_power_of_two();
+                self.spares
+                    .reserve_exact(places.saturating_sub(self.spares.len()));
+            }
             let bytes = bytes_of::<T>(made.saturating_mul(self.room));
             self.left = self.left.saturating_add(bytes);
             self.left_rose = true;
@@ -1178,6 +1187,7 @@ impl<T> LaneReserve<T> {
         };
         self.sets = self.sets_asked;
         self.left = 0;
+        self.past = 0;
         self.round = self.round.wrapping_add(1);
         let added = self.slots.saturating_sub(self.covered);
         self.covered = self.slots;
