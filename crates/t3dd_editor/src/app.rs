@@ -2780,7 +2780,7 @@ impl Running {
         self.shown_by = self.shown_by.map(|_| Instant::now());
         self.woken = true;
         self.log.noted(
-            ["engine", Label::EngineStopped.text(self.language), ""],
+            [Label::EngineStopped.text(self.language), "", ""],
             (LogLevel::Error, LogTopic::Shell),
         );
         let Some(link) = self.host_link.as_mut() else {
