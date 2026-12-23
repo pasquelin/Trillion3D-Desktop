@@ -109,6 +109,9 @@ mod layout;
 // How the mouse and the keys drive the camera of the view.
 #[cfg(target_os = "macos")]
 mod navigation;
+// The profiles of the navigation: what each press does, as data.
+#[cfg(target_os = "macos")]
+mod navigation_profile;
 // The few numbers the geometry and the clocks write, each named once.
 #[cfg(target_os = "macos")]
 mod numbers;
