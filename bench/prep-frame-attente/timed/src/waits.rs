@@ -421,6 +421,9 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                 {
                     return 0;
                 }
+                // The launch waits until every sender is gone before it measures, and stops the load
+                // only after: a sender kept while computing would block both for ever.
+                drop(say_born);
                 load::until(stop, p.seed.wrapping_add(k))
             });
         }
@@ -790,6 +793,37 @@ mod tests {
         };
         assert_eq!(made(true), Ok(true));
         assert_eq!(made(false), Ok(false));
+    }
+
+    /// A whole launch under a load: it measures, then its load threads stop. On a thread of its own,
+    /// so that a launch that never ends fails the test and does not block it.
+    #[test]
+    fn a_launch_under_load_ends() {
+        let (say, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let params = json!({
+                fields::LOAD: "A-charge",
+                fields::LOAD_THREADS: 2,
+                fields::LOAD_CLASSES: ["unset"],
+                fields::CONDUCTOR_CLASSES: ["unset"],
+                fields::FORMS: ["W1"],
+                fields::DEADLINES_NS: [1_000_000],
+                fields::WAITS: 2,
+                fields::SERIES_LIMIT_NS: 1_000_000_000,
+                fields::ROUND_WAITS: 1,
+                fields::GRID_HZ: [1000],
+                fields::GRID_RATES_BEFORE: 0,
+                fields::GRID_SECONDS: 1,
+                fields::WARMUP_WAITS: 1,
+                fields::SETTLE_MS: 1,
+                fields::P99_9_LEAST_WAITS: 1000,
+                fields::TICK_CHANGES: 10,
+                fields::SEED: 1,
+            });
+            // Nobody listens any more once the test has failed.
+            let _ = say.send(run(&ParamsReader::new(&params)).map(|_| ()));
+        });
+        assert_eq!(ended.recv_timeout(Duration::from_secs(60)), Ok(Ok(())));
     }
 
     /// The load threads take the classes in turn: one class for all, or a mixed load.
