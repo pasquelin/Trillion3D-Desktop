@@ -26,6 +26,21 @@ const ASKED_MOST: usize = 8;
 /// Fixed (format): the command that shows or hides the measures of the engine.
 const MEASURING: &str = "debug_panel.visibility.set";
 
+/// Fixed (format): the most ranges asked of the timing: all those the engine gives in one answer,
+/// which its own `command.list_limit_max` bounds.
+const RANGES: u32 = u32::MAX;
+
+/// How the reading goes, as the settings say it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pace {
+    /// The time between two readings.
+    pub(crate) period: Duration,
+    /// The time the engine takes to say its figures after an image: the last reading waits for it.
+    pub(crate) figures: Duration,
+    /// The last images whose steps are asked.
+    pub(crate) steps: u32,
+}
+
 /// What an answer is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum For {
@@ -90,6 +105,8 @@ pub(crate) struct Reader {
     untold: bool,
     /// Whether it asked the engine to measure, its measures being hidden.
     measuring: bool,
+    /// Whether that was asked since its measures were last seen shown.
+    asked: bool,
 }
 
 impl Reader {
@@ -105,17 +122,25 @@ impl Reader {
             spent: Duration::ZERO,
             untold: false,
             measuring: false,
+            asked: false,
         }
     }
 
-    /// Asks the engine to measure, once, when its measures are hidden: the panel opened without the
-    /// pill has figures all the same. Read again a `period` later.
+    /// Asks the engine to measure when its measures are hidden, once until they are seen shown
+    /// ([`Self::measured`]): the panel opened without the pill has figures all the same. Read again a
+    /// `period` later.
     pub(crate) fn measure(&mut self, now: Instant, period: Duration) {
-        if !std::mem::replace(&mut self.measuring, true) {
+        if !std::mem::replace(&mut self.asked, true) {
+            self.measuring = true;
             let _queued = self.send(MEASURING, r#"{"visible":true}"#, For::Nothing);
             self.moved = true;
             self.due = Some(now + period);
         }
+    }
+
+    /// The measures of the engine are shown: hidden again, they are asked again.
+    pub(crate) fn measured(&mut self) {
+        self.asked = false;
     }
 
     /// Lets go what it asked to measure, before it is closed.
@@ -125,12 +150,13 @@ impl Reader {
         }
     }
 
-    /// An image was drawn: unless it was asked by what was read alone, a reading is due within
-    /// `period`.
-    pub(crate) fn image(&mut self, now: Instant, period: Duration) {
-        if !std::mem::take(&mut self.own_image) {
+    /// An image was drawn: unless it was asked by what was read alone, or for the readout of the
+    /// header alone (not `counted`), a reading is due within `period`.
+    pub(crate) fn image(&mut self, now: Instant, period: Duration, counted: bool) {
+        if !std::mem::take(&mut self.own_image) && counted {
             self.moved = true;
-            self.due = self.due.or(Some(now + period));
+            let next = now + period;
+            self.due = Some(self.due.map_or(next, |due| due.min(next)));
         }
     }
 
@@ -139,33 +165,25 @@ impl Reader {
         self.own_image = true;
     }
 
-    /// Sends a reading when it is due, `debug` saying what to ask, its steps those of the last
-    /// `images` images: after images, one more a `period` later, then none. What the engine answers
-    /// at once is taken at once.
-    pub(crate) fn read(
-        &mut self,
-        debug: &mut Debug,
-        now: Instant,
-        (period, images): (Duration, u32),
-    ) {
+    /// Sends a reading when it is due, `debug` saying what to ask: after images, one more once the
+    /// engine said the figures of their end, then none. What the engine answers at once is taken at
+    /// once.
+    pub(crate) fn read(&mut self, debug: &mut Debug, now: Instant, pace: Pace) {
         if self.due.is_none_or(|due| due > now) {
             return;
         }
         // Answers of the last reading still to come: the engine is late, never asked more.
         if self.awaited.iter().any(|one| one.what == For::Reading) {
-            self.due = Some(now + period);
+            self.due = Some(now + pace.period);
             return;
         }
         // One reading past the last image, for the figures of its end.
         let moved = std::mem::take(&mut self.moved);
-        self.due = moved.then_some(now + period);
+        self.due = moved.then(|| now + pace.period.max(pace.figures));
         debug.begin(!moved);
         let began = Instant::now();
-        let history = match debug.history_at() {
-            Some(after) => format!(r#"{{"kind":"image","after":{after}}}"#),
-            None => String::from(r#"{"kind":"image"}"#),
-        };
-        let steps = format!(r#"{{"images":{images}}}"#);
+        let history = history_args(debug);
+        let steps = format!(r#"{{"images":{},"limit":{RANGES}}}"#, pace.steps);
         let asked = [
             (rows::MEASURES, NO_ARGS),
             (rows::HISTORY, history.as_str()),
@@ -284,12 +302,19 @@ impl Reader {
         }
     }
 
-    /// Gives `debug` what `envelope` answers of `command`; refused, its lines have no value.
-    fn take(&self, debug: &mut Debug, command: &'static str, envelope: &Envelope) {
+    /// Gives `debug` what `envelope` answers of `command`; refused, its lines have no value. The
+    /// history cut at a page is read on, to its last image.
+    fn take(&mut self, debug: &mut Debug, command: &'static str, envelope: &Envelope) {
         if envelope.error.is_none() {
             debug.take(command, &envelope.json_value(&self.commands)["result"]);
         } else {
             debug.refused(command);
+        }
+        if command == rows::HISTORY && debug.behind {
+            let args = history_args(debug);
+            if let Some(next) = self.send(command, &args, For::Reading) {
+                self.take(debug, command, &next);
+            }
         }
     }
 
@@ -302,6 +327,14 @@ impl Reader {
     /// written again at each image it shows would ask the next.
     pub(crate) fn ended(&mut self) -> Option<Duration> {
         (self.settled() && std::mem::take(&mut self.untold)).then_some(self.spent)
+    }
+}
+
+/// The arguments that read the history past the last image `debug` holds.
+fn history_args(debug: &Debug) -> String {
+    match debug.history_at() {
+        Some(after) => format!(r#"{{"kind":"image","after":{after}}}"#),
+        None => String::from(r#"{"kind":"image"}"#),
     }
 }
 

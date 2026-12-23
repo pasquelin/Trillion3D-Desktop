@@ -75,6 +75,7 @@ garde la sienne tant que l'éditeur est ouvert. Un état a un signe et une coule
 **Une valeur absente** s'écrit « -- ». Son infobulle dit si le moteur ne la donne pas encore, ou si aucune mesure
 n'est arrivée. Elle n'est jamais un zéro. Une commande que le moteur refuse remet ses lignes à « -- ».
 Le panneau ouvert sans la pastille demande au moteur de mesurer, puis le laisse se reposer à sa fermeture.
+Si une commande cache les mesures (`debug_panel.visibility.set`), la pastille disparaît avec elles.
 
 **La console.** Un clic sur une ligne lance la commande de lecture liée. La commande et sa réponse s'écrivent dans le
 journal. Le bouton de réglage ouvre le réglage lié. Un clic sur une ligne ne lance que des commandes de lecture.

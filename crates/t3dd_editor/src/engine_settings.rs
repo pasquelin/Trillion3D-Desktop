@@ -1564,6 +1564,11 @@ impl EngineSettings {
             .is_some_and(|value| *value == SettingValue::Bool(true))
     }
 
+    /// The whole number the setting `name` holds.
+    pub(crate) fn whole(&self, name: &str) -> Option<u64> {
+        self.value(self.key(name)?)?.as_unsigned()
+    }
+
     /// Shows or hides that panel: in force at once, kept for the person in this project, whatever the
     /// target of the window of settings.
     pub(crate) fn toggle_measures(&mut self) -> Result<(), Refusal> {
@@ -1572,9 +1577,7 @@ impl EngineSettings {
         } else {
             "true"
         };
-        self.apply_one(MEASURES, words, Some(Level::Player))?;
-        self.keep_ready();
-        Ok(())
+        self.keep_now(MEASURES, words)
     }
 
     /// Gives the setting `name` the value `words`, kept for the person at once, whatever the target

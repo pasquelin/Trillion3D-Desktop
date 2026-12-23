@@ -54,6 +54,7 @@ mod editor;
 #[cfg(target_os = "macos")]
 mod desk;
 // The debugging of the engine: what it measures, shown by a pill and a panel.
+#[cfg(target_os = "macos")]
 mod debug;
 // The documents of the centre: their tabs, the editor of each, the welcome.
 #[cfg(target_os = "macos")]

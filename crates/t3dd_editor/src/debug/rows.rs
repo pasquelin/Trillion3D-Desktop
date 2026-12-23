@@ -155,21 +155,14 @@ const fn row(
 
 /// A line the engine does not publish yet: its place, held.
 const fn awaited(
-    (row, section, key): (Row, Section, &'static str),
+    id: (Row, Section, &'static str),
     unit: Unit,
-    (name, says): (Label, Label),
+    words: (Label, Label),
     command: &'static str,
 ) -> RowSpec {
     RowSpec {
-        row,
-        section,
-        key,
-        unit,
-        name,
-        says,
-        command,
-        setting: None,
         published: false,
+        ..row(id, unit, words, command, None)
     }
 }
 

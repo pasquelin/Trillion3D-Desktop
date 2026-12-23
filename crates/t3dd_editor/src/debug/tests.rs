@@ -7,9 +7,9 @@ use serde_json::json;
 use t3dd_controls::canvas::{Canvas, rgb};
 use t3dd_controls::widgets::{MeasureState, Rect};
 
-use super::reader::{Reader, Said};
+use super::reader::{Pace, Reader, Said};
 use super::rows::{self, ROWS, Row, Section};
-use super::view::{DebugHit, Pill, paint};
+use super::view::{DebugHit, Dropped, Pill, paint};
 use super::{Cause, Chart, Debug, Focus, Measures, NO_VALUE, Shown};
 use crate::command::{DebugState, Writ};
 use crate::labels::Language;
@@ -19,11 +19,18 @@ use crate::ui::{Hit, Inputs, Paint, Ui};
 
 const MILLI: u64 = 1_000_000;
 
+/// Takes one answer as a whole reading.
+fn take(debug: &mut Debug, command: &str, result: &serde_json::Value) {
+    debug.take(command, result);
+    debug.judge();
+}
+
 /// The answers of the engine for an image of `cpu` and `gpu` milliseconds every `period`, on a
 /// screen of 60 images a second.
 fn read(debug: &mut Debug, (period, cpu, gpu): (u64, u64, u64)) {
     let fps = 1000 / period;
-    debug.take(
+    take(
+        debug,
         rows::MEASURES,
         &json!({"visible": true, "windows": [{
             "fps": fps, "screen_hz": 60.0, "at_screen_rate": fps >= 60,
@@ -42,7 +49,7 @@ fn read(debug: &mut Debug, (period, cpu, gpu): (u64, u64, u64)) {
                 "gpu_ns": gpu * MILLI + hitch * MILLI / 2})
         })
         .collect();
-    debug.take(rows::HISTORY, &json!({"images": images, "last": 90}));
+    take(debug, rows::HISTORY, &json!({"images": images, "last": 90}));
     let steps: Vec<_> = (30..=90_u64)
         .map(|image| {
             let shares = [
@@ -65,31 +72,41 @@ fn read(debug: &mut Debug, (period, cpu, gpu): (u64, u64, u64)) {
             json!({"image": image, "gpu_ns": gpu * MILLI, "ranges": ranges})
         })
         .collect();
-    debug.take(rows::TIMING, &json!({"images": steps}));
-    debug.take(
+    take(debug, rows::TIMING, &json!({"images": steps}));
+    take(
+        debug,
         rows::PRESENT,
         &json!({"outputs": [{"lost": [{"reason": "late", "count": 2}], "in_flight": 2,
             "mode": "fifo"}]}),
     );
-    debug.take(
+    take(
+        debug,
         rows::CARD_MEMORY,
         &json!({"budget_bytes": 11_453_246_122_u64, "used_bytes": 1_503_238_553_u64,
             "textures": 214, "buffers": 96, "pressure": "none"}),
     );
-    debug.take(rows::RENDER, &json!({"instances": 1284, "mesh_pending": 0}));
-    debug.take(
+    take(
+        debug,
+        rows::RENDER,
+        &json!({"instances": 1284, "mesh_pending": 0}),
+    );
+    take(
+        debug,
         rows::MESHES,
         &json!({"meshes": [{"triangles": 12, "users": 1200}, {"triangles": 960, "users": 84}]}),
     );
-    debug.take(
+    take(
+        debug,
         rows::GRAPH,
         &json!({"outputs": [{"counts": {"last_fault_code": ""}}]}),
     );
-    debug.take(
+    take(
+        debug,
         rows::TASKS,
         &json!({"live_workers": 9, "frame_asleep": 4, "service_asleep": 2}),
     );
-    debug.take(
+    take(
+        debug,
         rows::ADAPTERS,
         &json!({"adapters": [{"name": "card", "api": "metal"}]}),
     );
@@ -118,7 +135,7 @@ fn a_value_absent_is_never_a_zero() {
         rows::ADAPTERS,
         rows::MESHES,
     ] {
-        debug.take(command, &json!({"windows": [{}]}));
+        take(&mut debug, command, &json!({"windows": [{}]}));
     }
     assert!(ROWS.iter().all(|spec| !debug.known(spec.row)));
     read(&mut debug, (16, 4, 9));
@@ -133,10 +150,14 @@ fn a_value_absent_is_never_a_zero() {
         );
     }
     assert_eq!(debug.text(Row::Triangles), "95\u{202f}040");
-    assert_eq!(debug.text(Row::Rate), "62\u{a0}img/s");
+    assert_eq!(debug.text(Row::Rate), "62\u{a0}FPS");
     // The view stops: its last measures stay, never turned into nothing.
-    debug.take(rows::MEASURES, &json!({"windows": [{"fps": null}]}));
-    assert_eq!(debug.text(Row::Rate), "62\u{a0}img/s");
+    take(
+        &mut debug,
+        rows::MEASURES,
+        &json!({"windows": [{"fps": null}]}),
+    );
+    assert_eq!(debug.text(Row::Rate), "62\u{a0}FPS");
     assert_eq!(debug.cause, Cause::Unknown, "nothing measured says why");
 }
 
@@ -244,23 +265,23 @@ fn measures_of_different_ages_accuse_nobody() {
             "fps": 40, "screen_hz": 60.0, "at_screen_rate": false, "mean_ns": 24 * MILLI,
             "worst_ns": 33 * MILLI, "cpu_ns": 5 * MILLI, "gpu_ns": gpu}]})
     };
-    debug.take(rows::MEASURES, &window(None));
+    take(&mut debug, rows::MEASURES, &window(None));
     assert_eq!(debug.text(Row::Card), "22,00\u{a0}ms", "its last is kept");
     assert_eq!(debug.cause, Cause::Unknown);
     // One image, three seconds after the last: the window is of the movement before.
     let image =
         |period: u64| json!({"images": [{"image": 91, "period_ns": period * MILLI}], "last": 91});
     debug.begin(false);
-    debug.take(rows::MEASURES, &window(Some(22 * MILLI)));
-    debug.take(rows::HISTORY, &image(3_000));
+    take(&mut debug, rows::MEASURES, &window(Some(22 * MILLI)));
+    take(&mut debug, rows::HISTORY, &image(3_000));
     assert_eq!(debug.cause, Cause::Still);
     debug.begin(false);
-    debug.take(rows::MEASURES, &window(Some(22 * MILLI)));
-    debug.take(rows::HISTORY, &image(24));
+    take(&mut debug, rows::MEASURES, &window(Some(22 * MILLI)));
+    take(&mut debug, rows::HISTORY, &image(24));
     assert_eq!(debug.cause, Cause::Card);
     // The view stops: what limited it is still said, and its section still shown.
     debug.begin(true);
-    debug.take(rows::MEASURES, &window(Some(22 * MILLI)));
+    take(&mut debug, rows::MEASURES, &window(Some(22 * MILLI)));
     assert_eq!(
         (debug.cause, debug.section()),
         (Cause::Still, Section::Steps)
@@ -271,6 +292,7 @@ fn measures_of_different_ages_accuse_nobody() {
         "{said}"
     );
     debug.refused(rows::MEASURES);
+    debug.judge();
     assert_eq!(debug.cause, Cause::Unknown);
     assert_eq!(debug.text(Row::Rate), NO_VALUE);
 }
@@ -300,11 +322,11 @@ fn the_window_measured_is_the_one_captured() {
 fn only_images_lost_since_the_last_reading_are_to_watch() {
     let mut debug = debug();
     let lost = |count: u64| json!({"outputs": [{"lost": [{"count": count}]}]});
-    debug.take(rows::PRESENT, &lost(40));
+    take(&mut debug, rows::PRESENT, &lost(40));
     assert!(!debug.in_trouble(Row::Lost));
-    debug.take(rows::PRESENT, &lost(41));
+    take(&mut debug, rows::PRESENT, &lost(41));
     assert!(debug.in_trouble(Row::Lost));
-    debug.take(rows::PRESENT, &lost(41));
+    take(&mut debug, rows::PRESENT, &lost(41));
     assert!(!debug.in_trouble(Row::Lost));
 }
 
@@ -320,11 +342,11 @@ fn a_step_keeps_its_ink() {
             .collect();
         json!({"images": [{"image": number, "ranges": ranges}]})
     };
-    debug.take(rows::TIMING, &image(1, &[("a", 5), ("b", 2)]));
-    debug.take(rows::TIMING, &image(1, &[("a", 5), ("b", 2)]));
+    take(&mut debug, rows::TIMING, &image(1, &[("a", 5), ("b", 2)]));
+    take(&mut debug, rows::TIMING, &image(1, &[("a", 5), ("b", 2)]));
     assert_eq!(debug.chart(Chart::Steps).len(), 1);
     let more = [("c", 9), ("b", 3), ("d", 4), ("e", 1), ("f", 1)];
-    debug.take(rows::TIMING, &image(2, &more));
+    take(&mut debug, rows::TIMING, &image(2, &more));
     let keys: Vec<&str> = debug.step_list.iter().map(|step| &*step.key).collect();
     assert_eq!(keys, ["a", "b", "c", "d", ""]);
     let others = debug.step(4).map(|step| step.passes.as_str());
@@ -360,7 +382,7 @@ fn the_image_pointed_stays_while_others_come() {
         let images: Vec<_> = (0..count)
             .map(|at| json!({"image": 100 + at, "period_ns": 24 * MILLI}))
             .collect();
-        debug.take(rows::HISTORY, &json!({"images": images, "last": 99}));
+        take(debug, rows::HISTORY, &json!({"images": images, "last": 99}));
     };
     debug.point(Some((Chart::Images, 39)));
     more(&mut debug, 60);
@@ -606,7 +628,7 @@ fn a_line_clicked_gives_the_answer_of_its_command() {
         "said to the person, not read by the panel"
     );
     // Read by the panel, the same command fills its line.
-    reader.read(&mut debug, Instant::now(), (Duration::ZERO, 8));
+    reader.read(&mut debug, Instant::now(), pace(Duration::ZERO));
     assert!(crate::test_kit::until(|| {
         reader.answers(&mut debug, |_| {});
         reader.settled()
@@ -625,7 +647,7 @@ fn a_panel_opened_without_the_pill_is_measured() {
     let mut reader = Reader::new(source);
     let mut debug = debug();
     let hidden = json!({"visible": false, "windows": []});
-    debug.take(rows::MEASURES, &hidden);
+    take(&mut debug, rows::MEASURES, &hidden);
     assert!(debug.unmeasured);
     let now = Instant::now();
     reader.due = None;
@@ -634,9 +656,99 @@ fn a_panel_opened_without_the_pill_is_measured() {
     reader.due = None;
     reader.measure(now, Duration::ZERO);
     assert_eq!(reader.due, None, "asked once");
-    debug.take(rows::MEASURES, &json!({"visible": true, "windows": []}));
+    take(
+        &mut debug,
+        rows::MEASURES,
+        &json!({"visible": true, "windows": []}),
+    );
     assert!(!debug.unmeasured);
+    reader.measured();
+    reader.measure(now, Duration::ZERO);
+    assert_eq!(
+        reader.due,
+        Some(now),
+        "hidden again while it is open: asked again"
+    );
     reader.rest();
+}
+
+/// How a test reads the engine, `period` apart.
+fn pace(period: Duration) -> Pace {
+    Pace {
+        period,
+        figures: Duration::ZERO,
+        steps: 8,
+    }
+}
+
+/// The last reading waits for the figures of the engine, and an image of the readout of the header
+/// alone wakes none. Fault to see failing: the end of a movement never read, or the readout and the
+/// debugging that wake each other without end.
+#[test]
+fn the_last_reading_waits_for_the_figures_and_the_readout_wakes_none() {
+    let (_turn, _host, _session, link) = crate::test_kit::opened_on_host(0);
+    let Ok(source) = link.source_beside() else {
+        panic!("the host gives a source");
+    };
+    let mut reader = Reader::new(source);
+    let (now, period) = (Instant::now(), Duration::from_millis(50));
+    let figures = period * 10;
+    let paced = Pace {
+        figures,
+        ..pace(period)
+    };
+    reader.read(&mut debug(), now, paced);
+    assert_eq!(reader.due, Some(now + figures));
+    reader.image(now, period, true);
+    assert_eq!(reader.due, Some(now + period), "an image is read as soon");
+    reader.due = None;
+    reader.image(now, period, false);
+    assert_eq!(reader.due, None, "the readout alone");
+}
+
+/// The history cut at a page is read on, its pages weighed together, and an image the timing cut is
+/// left out. Fault to see failing: a chart that stays on images seconds old, a step missing drawn as
+/// a step that took no time.
+#[test]
+fn a_page_cut_is_read_on_and_an_image_cut_is_left_out() {
+    let mut debug = debug();
+    debug.page = Some(2);
+    let page = |from: u64, count: u64, period: u64| {
+        let images: Vec<_> = (from..from + count)
+            .map(|at| json!({"image": at, "period_ns": period * MILLI}))
+            .collect();
+        json!({"images": images, "last": from + count})
+    };
+    debug.begin(false);
+    take(&mut debug, rows::HISTORY, &page(1, 2, 10));
+    assert!(debug.behind, "a whole page: more may wait");
+    take(&mut debug, rows::HISTORY, &page(3, 1, 30));
+    assert!(!debug.behind);
+    assert_eq!(debug.fresh, Some(10.0), "both pages weighed");
+    let image = |number: u64, complete: bool| {
+        json!({"image": number, "complete": complete, "ranges": [
+            {"label": "render_shade_plain", "depth": 0, "begin_ns": 0, "end_ns": MILLI}]})
+    };
+    take(
+        &mut debug,
+        rows::TIMING,
+        &json!({"images": [image(1, false), image(2, true)]}),
+    );
+    assert_eq!(debug.chart(Chart::Steps).len(), 1);
+}
+
+/// The pill dropped stays there until its settings hold the place, or another is written. Fault to
+/// see failing: a pill that jumps back to where it was taken.
+#[test]
+fn a_pill_dropped_waits_for_its_settings() {
+    let dropped = Dropped {
+        from: (1.0, 0.0),
+        to: (0.0, 0.5),
+    };
+    assert!(dropped.awaits((1.0, 0.0)));
+    assert!(dropped.awaits((0.0, 0.0)), "one share came");
+    assert!(!dropped.awaits((0.0, 0.5)), "held");
+    assert!(!dropped.awaits((0.3, 0.0)), "written elsewhere");
 }
 
 /// A view at rest is read once more, then never: the image that shows what was read wakes no
@@ -654,7 +766,7 @@ fn a_still_view_is_read_no_more() {
     let mut reads = 0;
     while reader.due.is_some() {
         now += period * 2;
-        reader.read(&mut debug, now, (period, 8));
+        reader.read(&mut debug, now, pace(period));
         assert!(crate::test_kit::until(|| {
             reader.answers(&mut debug, |_| {});
             reader.settled()
@@ -662,10 +774,10 @@ fn a_still_view_is_read_no_more() {
         assert!(reader.ended().is_some(), "its cost, once");
         assert!(reader.ended().is_none(), "never again");
         reader.asks_image();
-        reader.image(now, period);
+        reader.image(now, period, true);
         reads += 1;
         assert!(reads <= 2, "it reads on by itself");
     }
-    reader.image(now, period);
+    reader.image(now, period, true);
     assert!(reader.due.is_some(), "the view moved");
 }

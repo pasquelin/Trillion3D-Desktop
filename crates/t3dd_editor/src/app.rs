@@ -10277,7 +10277,7 @@ impl App {
         }
         // An image asked only to write the readout again is not one the readout counts.
         let counted = !std::mem::take(&mut running.readout.refresh);
-        running.debugging.image(running.debug_period());
+        running.debugging.image(running.debug_period(), counted);
         let began = Instant::now();
         // The moves of a gesture since the last image, played as one call (§6).
         running.play_gesture_moves();

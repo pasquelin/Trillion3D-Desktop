@@ -7,16 +7,17 @@ use t3dd_controls::widgets;
 
 use super::{Drag, Running, within_click};
 use crate::command::{DebugSetArgs, LogLevel, LogTopic, SettingsOpenArgs, Source, commands};
-use crate::debug::reader::{Reader, Said};
+use crate::debug::reader::{Pace, Reader, Said};
 use crate::debug::rows::{self, Row, Section};
-use crate::debug::view::DebugHit;
+use crate::debug::view::{DebugHit, Dropped};
 use crate::debug::{Debug, Shown};
 use crate::session::PanelId;
 use crate::ui::Hit;
+use crate::view_tools::Bar;
 
 /// Fixed (structure): the most pieces that lie over the view beside the pill: its bars, the mark of
 /// the axes and its readout.
-const OVER_VIEW: usize = 8;
+const OVER_VIEW: usize = Bar::ALL.len() + widgets::AxisMark::PARTS;
 
 /// What the window keeps of the debugging.
 #[derive(Debug, Default)]
@@ -29,13 +30,16 @@ pub(super) struct Debugging {
     /// The size it was last shown at, and what of it was last painted.
     shown: Option<Shown>,
     painted: u64,
+    /// The version of its settings last shown.
+    settings: u64,
 }
 
 impl Debugging {
-    /// An image is being drawn: a reading follows it, unless what was read asked it.
-    pub(super) fn image(&mut self, period: Duration) {
+    /// An image is being drawn: a reading follows it, unless what was read asked it, or the readout
+    /// of the header alone (not `counted`).
+    pub(super) fn image(&mut self, period: Duration, counted: bool) {
         if let Some(reader) = self.reader.as_mut() {
-            reader.image(Instant::now(), period);
+            reader.image(Instant::now(), period, counted);
         }
     }
 
@@ -61,11 +65,8 @@ impl Running {
     /// The time between two readings of the engine.
     pub(super) fn debug_period(&self) -> Duration {
         let millis = self.session.settings.followed().debug.now().refresh_ms;
-        Duration::from_secs_f64(millis / f64::from(Self::MILLIS))
+        Duration::from_secs_f64(millis / crate::readout::MILLI)
     }
-
-    /// Fixed (math): the milliseconds of a second.
-    const MILLIS: u16 = 1_000;
 
     /// Follows the size the debugging shows at and sends a reading when one is due; when the loop
     /// wakes for the next. Nothing is read while neither its pill nor its panel shows.
@@ -84,6 +85,12 @@ impl Running {
             }
             return None;
         }
+        let version = self.session.settings.followed().debug.version();
+        if std::mem::replace(&mut self.debugging.settings, version) != version {
+            self.overlays_stale = true;
+            self.woken = true;
+            self.stale_panel(PanelId::Debug);
+        }
         if self.debugging.reader.is_none() && !self.debugging.refused {
             match self.host_link.as_ref()?.source_beside() {
                 Ok(source) => self.debugging.reader = Some(Reader::new(source)),
@@ -99,12 +106,25 @@ impl Running {
         let period = self.debug_period();
         let settings = self.session.settings.followed().debug.now();
         let (images, readings) = (settings.images, settings.readings);
-        let steps = settings.step_images;
+        let millis = self
+            .session
+            .settings
+            .whole(t3dd_debug_panel::DebugPanelSettings::REFRESH_MS_NAME);
+        let pace = Pace {
+            period,
+            figures: Duration::from_millis(millis.unwrap_or_default()),
+            steps: settings.step_images,
+        };
+        self.session.debug.page = self
+            .session
+            .settings
+            .whole(t3dd_frame::settings::FrameHistorySettings::READ_LIMIT_NAME)
+            .and_then(|page| usize::try_from(page).ok());
         self.session.debug.keep(images, readings);
         self.session.debug.speak(self.language);
         self.follow_debug();
         let reader = self.debugging.reader.as_mut()?;
-        reader.read(&mut self.session.debug, Instant::now(), (period, steps));
+        reader.read(&mut self.session.debug, Instant::now(), pace);
         let due = reader.due;
         // What was answered at once is shown with the rest.
         self.debug_answers();
@@ -115,17 +135,22 @@ impl Running {
     /// are drawn again if what they show changed; the answer a person asked is written in the log.
     pub(super) fn debug_answers(&mut self) {
         let period = self.debug_period();
+        let open = self.debug_shown() == Shown::Open;
         let Some(reader) = self.debugging.reader.as_mut() else {
             return;
         };
         let mut told = Vec::new();
         reader.answers(&mut self.session.debug, |said| told.push(said));
         if reader.settled() {
-            // The panel opened without the pill: the engine measures for it all the same.
-            if self.session.debug.unmeasured {
+            // The panel opened without the pill: the engine measures for it all the same. The pill
+            // alone leaves hidden what a command hid, and goes with it.
+            if !self.session.debug.unmeasured {
+                reader.measured();
+            } else if open {
                 reader.measure(Instant::now(), period);
             }
             if let Some(spent) = reader.ended() {
+                self.session.debug.judge();
                 let cost = spent + self.session.debug.drawing;
                 self.session.debug.cost(super::millis(cost));
             }
@@ -250,7 +275,7 @@ impl Running {
     /// Lays the pill over the view, off its bars and off `marks`, `inset` from the edges of the
     /// view; nowhere while it does not show.
     pub(super) fn lay_debug_pill(&mut self, marks: &[widgets::Rect], inset: i64) {
-        if self.debug_shown() != Shown::Pill {
+        if self.debug_shown() != Shown::Pill || self.session.debug.unmeasured {
             self.debugging.pill.parts = None;
             return;
         }
@@ -330,10 +355,15 @@ impl Running {
         }
         let inset = crate::theme::px(crate::theme::chart().inset, self.scale());
         if let Some((x, y)) = self.debugging.pill.shares(self.zones.view, inset) {
+            let kept = self.session.settings.followed().debug.now();
+            let from = (kept.pill_x, kept.pill_y);
+            let mut held = true;
             for (name, share) in [("editor.debug.pill_x", x), ("editor.debug.pill_y", y)] {
                 let sent = self.session.settings.keep_now(name, &share.to_string());
+                held &= sent.is_ok();
                 self.sent_settings(name, sent);
             }
+            self.debugging.pill.dropped = held.then_some(Dropped { from, to: (x, y) });
         }
         self.overlays_stale = true;
         self.woken = true;

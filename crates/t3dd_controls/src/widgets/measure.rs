@@ -135,7 +135,7 @@ impl MeasureLine<'_> {
 /// Draws the square of a series from `x` in the band `y`, `height` high; where what it names starts.
 fn swatch(canvas: &mut Canvas, look: &Look, (x, y, height): (i64, i64, i64), ink: Pixel) -> i64 {
     let side = look.gap.max(1);
-    let at = Rect::new(x, centred_in(y, height, side), side, side);
+    let at = Rect::new(x, y, side, height).square_at_start(side);
     paint::rounded(canvas, at, look.edge, Some(ink), None);
     x + side + look.gap
 }
@@ -291,14 +291,14 @@ pub struct ChartLegend;
 
 impl ChartLegend {
     /// Draws `series` (its ink, its words) in `rect`, from its start.
-    pub fn draw<'a>(
+    pub fn draw(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        series: impl IntoIterator<Item = (Pixel, &'a str)>,
+        series: &[(Pixel, &str)],
     ) {
         let mut x = rect.x;
-        for (ink, words) in series {
+        for &(ink, words) in series {
             if x + look.gap * TWICE >= rect.right() {
                 return;
             }

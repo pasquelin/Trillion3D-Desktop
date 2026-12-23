@@ -221,24 +221,7 @@ fn panel(
 /// The search of the panel with, at its end, the button that keeps the lines to watch alone and the
 /// one that writes the image in a file. The body under them.
 fn head(paint: &mut Paint<'_>, body: Rect, debug: &Debug) -> Rect {
-    let chart = theme::chart();
-    let (inset, control) = (paint.p(chart.inset), paint.p(chart.control));
-    let (bar, rest) = body.split_top(control + inset * crate::numbers::TWICE);
-    let row = Rect {
-        y: bar.y + inset,
-        h: control,
-        ..bar.inset_x(inset)
-    };
-    let look = paint.inputs.look;
-    let capture = Rect::new(row.right() - control, row.y, control, control);
-    let button = Rect {
-        x: capture.x - look.gap - control,
-        ..capture
-    };
-    if let Some(index) = crate::ui::search_of(PanelId::Debug) {
-        let search = Rect::new(row.x, row.y, button.x - look.gap - row.x, row.h);
-        paint.search(search, index);
-    }
+    let (rest, [button, capture]) = crate::panels::search_band(paint, PanelId::Debug, body);
     let state = Tool {
         active: debug.only_problems,
         accented: debug.only_problems,
@@ -254,7 +237,6 @@ fn head(paint: &mut Paint<'_>, body: Rect, debug: &Debug) -> Rect {
         ToolHost::Header,
         Tool::default(),
     );
-    paint.rule(body.x, rest.y - paint.edge(), body.w);
     rest
 }
 
@@ -353,11 +335,9 @@ fn draw_chart(
     if let Some(names) = names
         && let Some(rect) = lines.block(lines.control)
     {
-        let series = names
-            .iter()
-            .zip(inks.work)
-            .map(|(name, ink)| (ink, name.text(paint.language)));
-        ChartLegend::draw(paint.canvas, (paint.text, &look), rect, series);
+        let series: [_; SIDES] =
+            std::array::from_fn(|side| (inks.work[side], names[side].text(paint.language)));
+        ChartLegend::draw(paint.canvas, (paint.text, &look), rect, &series);
     }
     if let Some((rect, seen)) = lines.part(look.control * CHART_CONTROLS) {
         paint.note(seen, Hit::Debug(DebugHit::Chart(chart)));
@@ -394,6 +374,24 @@ fn draw_chart(
     }
 }
 
+/// A drop of the pill the host has not written in its settings yet, its shares of the view.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Dropped {
+    /// What the settings held at the drop.
+    pub(crate) from: (f64, f64),
+    /// What they will hold.
+    pub(crate) to: (f64, f64),
+}
+
+impl Dropped {
+    /// Whether the settings, which hold `kept`, wait for one of its two shares still; not once
+    /// another place was written.
+    pub(crate) fn awaits(&self, kept: (f64, f64)) -> bool {
+        let (from, to) = (self.from, self.to);
+        kept != to && [from.0, to.0].contains(&kept.0) && [from.1, to.1].contains(&kept.1)
+    }
+}
+
 /// The pill over the view: where it was last drawn, the shadow it keeps, and its button.
 #[derive(Debug, Default)]
 pub(crate) struct Pill {
@@ -402,6 +400,8 @@ pub(crate) struct Pill {
     shadow: Shadow,
     /// Where the pointer carries it, the corner of its card, while it is dragged.
     pub(crate) carried: Option<(i64, i64)>,
+    /// Where it was dropped, until its settings hold it.
+    pub(crate) dropped: Option<Dropped>,
 }
 
 impl Pill {
@@ -441,14 +441,17 @@ impl Pill {
             let card = pill.parts((text, look), (0, 0)).card;
             (card.w, card.h)
         };
+        let kept = (settings.pill_x, settings.pill_y);
+        self.dropped = self.dropped.filter(|dropped| dropped.awaits(kept));
+        let (pill_x, pill_y) = self.dropped.map_or(kept, |dropped| dropped.to);
         let at = self.carried.unwrap_or_else(|| {
             let along = |start: i64, room: i64, share: f64| {
                 // A share of the room of the view, in pixels.
                 start + (room.max(0) as f64 * share).round() as i64
             };
             (
-                along(view.x, view.w - size.0, settings.pill_x),
-                along(view.y, view.h - size.1, settings.pill_y),
+                along(view.x, view.w - size.0, pill_x),
+                along(view.y, view.h - size.1, pill_y),
             )
         });
         let at = MeasurePill::place(size, at, view, taken);

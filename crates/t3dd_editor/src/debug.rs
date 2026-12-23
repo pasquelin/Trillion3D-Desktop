@@ -16,7 +16,7 @@ use serde_json::Value;
 use t3dd_controls::widgets::{self, LiveChart, MeasureState};
 
 use crate::labels::{self, Label, Language};
-use crate::readout::{size_shown, write_size};
+use crate::readout::{Budget, MILLI, size_shown, write_size};
 use crate::theme;
 
 pub(crate) mod reader;
@@ -36,11 +36,6 @@ pub(crate) const SIDES: usize = 2;
 
 /// Fixed (structure): the steps of an image with an ink of their own; the others share one.
 pub(crate) const STEPS_NAMED: usize = 4;
-
-/// Fixed (math): the nanoseconds of a millisecond.
-const NANOS_IN_MILLI: f64 = 1.0e6;
-/// Fixed (math): the milliseconds of a second.
-const MILLIS_IN_SECOND: f64 = 1.0e3;
 
 /// Fixed (math): how many times the worst time of the window of measure the images read since may
 /// last: past it they came after a rest, and the measures are of the movement before.
@@ -247,10 +242,13 @@ pub(crate) struct Debug {
     fresh: Option<f64>,
     /// Whether the engine measures nothing: its measures are hidden.
     pub(crate) unmeasured: bool,
+    /// The most images an answer of the history holds; none when unknown.
+    pub(crate) page: Option<usize>,
+    /// Whether the history holds images past its last answer, cut at a page.
+    pub(crate) behind: bool,
     /// The counts of the scene the triangles were last asked for, and whether they are to ask.
     scene: [Option<f64>; SCENE_COUNTS],
     pub(crate) triangles_due: bool,
-    memory_short: bool,
     pub(crate) cause: Cause,
     sentence: String,
     /// What limited the image when the view last moved, and the sentence that said it: a person
@@ -299,9 +297,10 @@ impl Debug {
             work_now: [None; SIDES],
             fresh: None,
             unmeasured: false,
+            page: None,
+            behind: false,
             scene: [None; SCENE_COUNTS],
             triangles_due: true,
-            memory_short: false,
             cause: Cause::Unknown,
             sentence: String::new(),
             last: None,
@@ -395,7 +394,7 @@ impl Debug {
     pub(crate) fn budget(&self) -> Option<f64> {
         self.number(Row::ScreenRate)
             .filter(|rate| *rate > 0.0)
-            .map(|rate| MILLIS_IN_SECOND / rate)
+            .map(|rate| MILLI / rate)
     }
 
     /// What the history of the images is asked from: the last record read.
@@ -492,7 +491,6 @@ impl Debug {
                 self.set(Row::Textures, number_in(result, "textures"));
                 self.set(Row::Buffers, number_in(result, "buffers"));
                 let pressure = result["pressure"].as_str().unwrap_or_default();
-                self.memory_short = pressure == PRESSURE_CRITICAL;
                 self.states[Row::CardMemory.rank()] = match pressure {
                     "" => None,
                     PRESSURE_CRITICAL => Some(MeasureState::Bad),
@@ -551,7 +549,6 @@ impl Debug {
             }
             _ => {}
         }
-        self.judge();
     }
 
     /// A reading begins, `still` when no image but the panel's own was drawn since the one before.
@@ -588,13 +585,14 @@ impl Debug {
         match command {
             rows::MEASURES => self.unmeasured_now(),
             rows::CARD_MEMORY => {
-                self.memory_short = false;
                 self.states[Row::CardMemory.rank()] = None;
             }
-            rows::HISTORY => self.fresh = None,
+            rows::HISTORY => {
+                self.fresh = None;
+                self.behind = false;
+            }
             _ => {}
         }
-        self.judge();
     }
 
     /// Nothing measured by the last reading: what was kept of those before weighs no more.
@@ -606,7 +604,9 @@ impl Debug {
 
     /// Takes what the measures of the window say: the figures of the panel the engine draws.
     fn take_measures(&mut self, result: &Value) {
-        self.unmeasured = result["visible"] == Value::Bool(false);
+        let unmeasured = result["visible"] == Value::Bool(false);
+        self.version += u64::from(unmeasured != self.unmeasured);
+        self.unmeasured = unmeasured;
         let Some(window) = first_of(result, "windows") else {
             self.unmeasured_now();
             return;
@@ -657,11 +657,18 @@ impl Debug {
                 image["image"].as_u64().unwrap_or_default(),
             );
         }
-        self.fresh = images
+        let fresh = images
             .iter()
             .filter_map(|image| millis_in(image, "period_ns"))
             .filter(|period| *period > 0.0)
             .reduce(f64::min);
+        let page = self.page.is_some_and(|page| images.len() >= page.max(1));
+        // The pages of one reading are weighed together.
+        self.fresh = if std::mem::replace(&mut self.behind, page) {
+            fresh.into_iter().chain(self.fresh).reduce(f64::min)
+        } else {
+            fresh
+        };
         if !images.is_empty() {
             self.slide(&[Chart::Images, Chart::Work], held + images.len());
             self.version += 1;
@@ -684,9 +691,11 @@ impl Debug {
         let mut fresh: Vec<&Value> = images
             .iter()
             .filter(|image| {
-                image["image"]
-                    .as_u64()
-                    .is_some_and(|number| self.steps_at.is_none_or(|at| number > at))
+                // An image the answer was cut in has lost its first steps.
+                image["complete"] != Value::Bool(false)
+                    && image["image"]
+                        .as_u64()
+                        .is_some_and(|number| self.steps_at.is_none_or(|at| number > at))
             })
             .collect();
         fresh.sort_by_key(|image| image["image"].as_u64());
@@ -852,17 +861,14 @@ impl Debug {
     }
 
     /// Says how the times stand against what the screen gives an image, and what limits it.
-    fn judge(&mut self) {
+    pub(crate) fn judge(&mut self) {
         let chart = theme::chart();
         let budget = self.budget();
-        let against = |millis: Option<f64>, (watch, bad): (f64, f64)| {
-            let share = millis? / budget?;
-            Some(if share > bad {
-                MeasureState::Bad
-            } else if share >= watch {
-                MeasureState::Watch
-            } else {
-                MeasureState::Good
+        let against = |millis: Option<f64>, bounds| {
+            Some(match Budget::at(millis? / budget?, bounds) {
+                Budget::Within => MeasureState::Good,
+                Budget::Near => MeasureState::Watch,
+                Budget::Over => MeasureState::Bad,
             })
         };
         let work = (chart.readout_near_budget, chart.readout_over_budget);
@@ -892,7 +898,7 @@ impl Debug {
                 processor,
                 card,
                 budget,
-                memory_short: self.memory_short,
+                memory_short: self.state(Row::CardMemory) == Some(MeasureState::Bad),
             },
             chart.readout_over_budget,
         );
@@ -1100,7 +1106,8 @@ fn steps_of(image: &Value) -> Vec<(&str, f64)> {
         at(level)
             .filter_map(|range| {
                 let span = number_in(range, "end_ns")? - number_in(range, "begin_ns")?;
-                let millis = millis_in(range, "gpu_ns").unwrap_or(span / NANOS_IN_MILLI);
+                let millis =
+                    millis_in(range, "gpu_ns").unwrap_or(span / t3dd_base::NS_PER_MS as f64);
                 Some((range["label"].as_str()?, millis))
             })
             .collect()
@@ -1142,7 +1149,7 @@ fn number_in(value: &Value, name: &str) -> Option<f64> {
 
 /// The time `name` of `value`, given in nanoseconds, in milliseconds.
 fn millis_in(value: &Value, name: &str) -> Option<f64> {
-    number_in(value, name).map(|nanos| nanos / NANOS_IN_MILLI)
+    number_in(value, name).map(|nanos| nanos / t3dd_base::NS_PER_MS as f64)
 }
 
 /// A time for a chart: its f32, exact to far below a pixel.
@@ -1174,7 +1181,7 @@ pub(crate) fn write_time(out: &mut String, millis: Option<f32>, language: Langua
 fn write_number(out: &mut String, unit: Unit, number: f64, language: Language) {
     let sign = labels::decimal_sign();
     let (decimals, after) = match unit {
-        Unit::ImagesPerSecond => (0, Label::DebugUnitRate.text(language)),
+        Unit::ImagesPerSecond => (0, Label::PerSecond.text(language)),
         Unit::Hertz => (0, "Hz"),
         Unit::Millis => (TIME_DECIMALS, "ms"),
         Unit::Bytes => {

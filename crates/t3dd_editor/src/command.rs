@@ -4100,7 +4100,10 @@ pub mod commands {
         if let Some(section) = section {
             session.debug.focus = asked.focus;
             session.debug.scroll = crate::panels::Scroll::default();
-            let folds = &mut session.editor.kept_mut(writ()).folds;
+            let kept = session.editor.kept_mut(writ());
+            // From its top: the place it was scrolled to goes with the sections folded.
+            kept.scrolls[panel.rank()] = 0.0;
+            let folds = &mut kept.folds;
             for other in crate::debug::rows::Section::ALL {
                 folds.set(panel.rank(), u32::from(other as u8), other == section);
             }

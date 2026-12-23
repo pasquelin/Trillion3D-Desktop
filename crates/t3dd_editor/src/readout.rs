@@ -220,7 +220,7 @@ fn budget_ms(period_ms: f32, (gapped, seconds): (u32, f64)) -> f64 {
 /// How the work of an image stands against its budget: the colour of the images a second and of
 /// the time of an image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Budget {
+pub(crate) enum Budget {
     /// Under `theme::chart().readout_near_budget` of it: the colour of text.
     #[default]
     Within,
@@ -233,11 +233,18 @@ enum Budget {
 impl Budget {
     /// Where `work` stands against a budget of `budget_ms`, compared unrounded.
     fn of(work: Duration, budget_ms: f64) -> Self {
-        let share = share_of(work, budget_ms);
         let chart = theme::chart();
-        if share > chart.readout_over_budget {
+        Self::at(
+            share_of(work, budget_ms),
+            (chart.readout_near_budget, chart.readout_over_budget),
+        )
+    }
+
+    /// Where a `share` of a budget stands: `near` it, or past `over`.
+    pub(crate) fn at(share: f64, (near, over): (f64, f64)) -> Self {
+        if share > over {
             Self::Over
-        } else if share >= chart.readout_near_budget {
+        } else if share >= near {
             Self::Near
         } else {
             Self::Within

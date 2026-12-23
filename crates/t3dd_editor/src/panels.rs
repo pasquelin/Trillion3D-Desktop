@@ -829,21 +829,31 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
     ),
 ];
 
-/// The search of the properties (§3.1): a line under the title, the search across it; a rule under
-/// it. The body under it.
-fn properties_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
+/// The search of the panel `panel` (§3.1): a line under the title, the search across it, the places
+/// of its `N` buttons after it; a rule under it. The body under it, then those places.
+pub(crate) fn search_band<const N: usize>(
+    paint: &mut Paint<'_>,
+    panel: PanelId,
+    body: Rect,
+) -> (Rect, [Rect; N]) {
     let chart = theme::chart();
     let (inset, control) = (paint.p(chart.inset), paint.p(chart.control));
     let (bar, rest) = body.split_top(control + crate::numbers::TWICE * inset);
-    if let Some(index) = crate::ui::search_of(PanelId::Properties) {
-        let search = Rect {
-            h: control,
-            ..bar.inset(inset)
-        };
+    let mut search = Rect {
+        h: control,
+        ..bar.inset(inset)
+    };
+    let gap = paint.inputs.look.gap;
+    let mut buttons = [Rect::default(); N];
+    for button in buttons.iter_mut().rev() {
+        *button = search.square_at_end(control);
+        search.w -= control + gap;
+    }
+    if let Some(index) = crate::ui::search_of(panel) {
         paint.search(search, index);
     }
     paint.rule(body.x, bar.bottom() - paint.edge(), body.w);
-    rest
+    (rest, buttons)
 }
 
 /// Paints the panel `panel` at `rect` titled `title`, holding only its empty state: `icon` and
@@ -3652,7 +3662,7 @@ pub(crate) fn properties(
         Some(shown),
         None,
     );
-    let body = properties_search(paint, body);
+    let (body, []) = search_band(paint, PanelId::Properties, body);
     let area = lines_area(paint, body);
     texts.scroll.end_seen = false;
     let mut lines = Lines::new(

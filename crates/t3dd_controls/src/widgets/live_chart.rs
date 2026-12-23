@@ -103,12 +103,6 @@ impl LiveChart {
         self.held = (self.held + 1).min(self.room);
     }
 
-    /// Forgets every sample.
-    pub fn clear(&mut self) {
-        self.next = 0;
-        self.held = 0;
-    }
-
     /// The value of the series `series` in the sample `sample` (0: the oldest held), if it has one.
     pub fn value(&self, sample: usize, series: usize) -> Option<f32> {
         if sample >= self.held || series >= self.series {
@@ -333,8 +327,6 @@ mod tests {
         assert_eq!(chart.value(0, 0), Some(2.0));
         assert_eq!(chart.value(0, 1), None);
         assert_eq!((chart.value(2, 0), chart.value(2, 1)), (None, Some(4.0)));
-        chart.clear();
-        assert_eq!(chart.value(0, 0), None);
     }
 
     /// The newest sample ends the box, and the pointer finds the sample drawn under it. Fault to
