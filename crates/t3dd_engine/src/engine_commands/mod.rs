@@ -8,6 +8,7 @@
 pub(crate) mod codes;
 mod forms;
 mod loading;
+pub(crate) mod memory;
 pub(crate) mod tracks;
 
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -328,13 +329,17 @@ mod set {
     use t3dd_alloc::FactOrigin;
     use t3dd_base::{RawHandle, TickIndex};
     use t3dd_command::{
-        CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, codes as command_codes, published,
+        Applied, CommandError, ControlCtx, HandlerResult, JobCtx, JobStep, NoArgs, ObserveCtx,
+        Plan, codes as command_codes, published,
     };
     use t3dd_journal::{
         JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
     };
+    use t3dd_settings::commands::SettingsService;
+    use t3dd_settings::commands::forms::{FactArg, FactSimulateArgs};
     use t3dd_settings::fact_names::{
-        CPU_CACHE_LINE_BYTES, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_TOTAL_BYTES,
+        CPU_CACHE_LINE_BYTES, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_PRESSURE,
+        MEMORY_TOTAL_BYTES,
     };
 
     use super::codes::CodeTable;
@@ -346,6 +351,10 @@ mod set {
         NameEntry, NameGetArgs, NameGetResult, NameStatusResult, ProfilingStatusResult,
     };
     use super::loading::{LoadingOpenArgs, LoadingOpenResult, LoadingStatusResult};
+    use super::memory::{
+        MemoryArenaList, MemoryPoolList, MemoryPoolListArgs, MemoryPressureSimulateArgs,
+        MemoryPressureSimulateResult, MemoryTrimArgs, MemoryTrimResult, TrimWork,
+    };
     use super::{FoundationFacts, MULTIPLAYER_OPTIONS, StopAsk, composition, role_name};
     use t3dd_module::commands::board_of;
 
@@ -789,6 +798,188 @@ mod set {
         })
     }
 
+    /// List the arenas of the workers: for each, its size, its high water, its resets.
+    ///
+    /// Each worker publishes its counts at the end of a stage and at its rest, when one changed:
+    /// the list never waits for a worker.
+    #[command(
+        name = "memory.arena.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(t3dd_command::codes::UNAVAILABLE),
+        example(args = "{}"),
+    )]
+    fn memory_arena_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<MemoryArenaList, CommandError> {
+        super::memory::arena_list(ctx.registry())
+    }
+
+    /// List the pools alive: for each, its capacity, its blocks, its values, its growths.
+    ///
+    /// Also its tag, its generations used up and what it does when full. The values are those of
+    /// the last time its owner published them, at its service point; `tag` keeps one tag.
+    #[command(
+        name = "memory.pool.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn memory_pool_list(
+        args: &MemoryPoolListArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<MemoryPoolList, CommandError> {
+        Ok(super::memory::pool_list(args.tag.as_deref()))
+    }
+
+    /// Give back the memory kept for reuse: bytes given back, owner by owner.
+    ///
+    /// A job: it answers once the trim is done, and no lot of service waits for it. The world and
+    /// the modules are trimmed by the next lots of service; the arenas, by each worker at its next
+    /// stage or rest. No value and no object is lost: only empty blocks, room kept and caches
+    /// their owner makes again. `scope` is `arenas`, `pools`, `buffers`, `all` or `allocator`,
+    /// which adds what the global allocator keeps and is refused while `memory.release.on` is
+    /// `never`. In a host without a track, `parts` says what has no object.
+    #[command(
+        name = "memory.trim",
+        effect = control,
+        phase = background,
+        scope = global,
+        errors(t3dd_alloc::codes::RELEASE_UNAVAILABLE, t3dd_command::codes::UNAVAILABLE),
+        example(args = r#"{"scope": "all"}"#),
+    )]
+    fn memory_trim(
+        args: &MemoryTrimArgs,
+        out: &mut MemoryTrimResult,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        let job = ctx.job();
+        let work = ctx.state(|registry| TrimWork::start(registry, args, job))?;
+        match work.answer()? {
+            Some(result) => {
+                *out = result;
+                Ok(JobStep::Done)
+            }
+            None => {
+                // Woken by the answer: one that came since `answer` is a wake kept.
+                ctx.sleep();
+                Ok(JobStep::Continue)
+            }
+        }
+    }
+
+    /// What `memory.trim` would give back; nothing is freed.
+    #[plan]
+    fn memory_trim_plan(args: &MemoryTrimArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        super::memory::trim_plan(ctx.registry(), args)
+    }
+
+    /// The fact `memory.pressure` at the level asked, as `setting.fact.simulate` takes it; none
+    /// for `none`.
+    fn simulated_fact(args: &MemoryPressureSimulateArgs) -> Result<Option<FactArg>, CommandError> {
+        let level = args
+            .level
+            .ok_or_else(|| invalid("`level` is one of none, normal, warning and critical"))?;
+        Ok(level.level().map(|level| FactArg {
+            name: MEMORY_PRESSURE.to_owned(),
+            value: level.as_str().to_owned(),
+        }))
+    }
+
+    /// Whether the call must be confirmed: the rule of `setting.fact.simulate` and
+    /// `setting.fact.clear` on the same fact.
+    fn pressure_simulate_check(
+        commands: &t3dd_command::Registry,
+        args: &MemoryPressureSimulateArgs,
+        grants: t3dd_command::Grants,
+    ) -> Result<bool, CommandError> {
+        match simulated_fact(args)? {
+            Some(fact) => t3dd_settings::commands::fact_simulate_check(
+                commands,
+                &FactSimulateArgs { facts: vec![fact] },
+                grants,
+            ),
+            None => t3dd_settings::commands::fact_clear_check(
+                commands,
+                &t3dd_settings::commands::forms::FactClearArgs {
+                    names: vec![MEMORY_PRESSURE.to_owned()],
+                },
+                grants,
+            ),
+        }
+    }
+
+    /// Simulate a level of memory pressure, or give the reading back with `none` (development).
+    ///
+    /// `setting.fact.simulate` on the fact `memory.pressure`, by a shorter name: one simulated
+    /// value, which the trims, the modules and the settings all see. `previous` is the level to
+    /// give to come back.
+    #[command(
+        name = "memory.pressure.simulate",
+        effect = control,
+        scope = global,
+        checked_by = pressure_simulate_check,
+        errors(
+            t3dd_settings::codes::FACT_UNKNOWN,
+            t3dd_settings::codes::ARGUMENT_INVALID,
+            t3dd_settings::codes::OUT_OF_RANGE,
+            t3dd_command::codes::UNAVAILABLE,
+        ),
+        example(args = r#"{"level": "warning"}"#),
+    )]
+    fn memory_pressure_simulate(
+        args: &MemoryPressureSimulateArgs,
+        result: &mut MemoryPressureSimulateResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let fact = simulated_fact(args)?;
+        let call = ctx.site().invocation();
+        let (_read, before) = t3dd_alloc::pressure_parts();
+        ctx.with_module_state::<SettingsService, _>(|service| match &fact {
+            Some(fact) => {
+                t3dd_settings::commands::simulate_facts(service, call, core::slice::from_ref(fact))
+            }
+            None => {
+                t3dd_settings::commands::clear_facts(service, call, &[MEMORY_PRESSURE.to_owned()])
+            }
+        })
+        .map_err(|_| {
+            CommandError::new(
+                command_codes::UNAVAILABLE,
+                t3dd_base::message!("the settings service is not lent to this call"),
+            )
+        })??;
+        let (_read, now) = t3dd_alloc::pressure_parts();
+        *result = MemoryPressureSimulateResult {
+            level: t3dd_alloc::pressure().as_str().to_owned(),
+            previous: super::memory::simulated_name(before),
+        };
+        Ok(if before == now {
+            Applied::Unchanged
+        } else {
+            Applied::Done
+        })
+    }
+
+    /// The level simulated, and the settings that read it.
+    #[plan]
+    fn memory_pressure_simulate_plan(
+        args: &MemoryPressureSimulateArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        match simulated_fact(args)? {
+            Some(fact) => {
+                t3dd_settings::commands::simulate_facts_plan(ctx, core::slice::from_ref(&fact))
+            }
+            None => t3dd_settings::commands::clear_facts_plan(ctx, &[MEMORY_PRESSURE.to_owned()]),
+        }
+    }
+
     /// The engine: its version, the host, the platform, the build, the modules, the seed.
     ///
     /// Also the facts the facade publishes: whether a caller may wait, the class of the device,
@@ -975,6 +1166,20 @@ mod set {
     /// Its number; the milliseconds it lasted; then 0.
     #[event_topic(name = "engine.loading_done")]
     pub type LoadingDone;
+
+    /// Memory was given back, asked by `memory.trim` or set off by the memory pressure.
+    ///
+    /// The scope (0 the arenas, 1 the pools, 2 the buffers, 3 all, 4 with the allocator); the
+    /// bytes given back; the owners that answered; then 0.
+    #[event_topic(name = "memory.trimmed")]
+    pub type MemoryTrimmed;
+
+    /// The memory pressure in force changed.
+    ///
+    /// The level now, then the one before (0 normal, 1 warning, 2 critical); 1 when the level is
+    /// simulated; then 0.
+    #[event_topic(name = "memory.pressure.changed")]
+    pub type MemoryPressureChanged;
 }
 
 #[cfg(test)]
@@ -1023,7 +1228,7 @@ mod tests {
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 15] = [
+    const NAMES: [&str; 19] = [
         "engine.info",
         "engine.loading.open",
         "engine.loading.status",
@@ -1032,10 +1237,14 @@ mod declared_names {
         "journal.channel.list",
         "journal.clear",
         "journal.read",
+        "memory.arena.list",
         "memory.info",
+        "memory.pool.list",
         "memory.pressure.get",
+        "memory.pressure.simulate",
         "memory.status",
         "memory.tag.list",
+        "memory.trim",
         "name.get",
         "name.status",
         "profiling.status",

@@ -37,7 +37,8 @@ use t3dd_engine::test_support::{
 use t3dd_engine::{
     EngineInfoCommand, EngineLoadingOpenCommand, EngineLoadingStatusCommand, EngineStopCommand,
     ErrorListCommand, JournalChannelListCommand, JournalClearCommand, JournalReadCommand,
-    MemoryInfoCommand, MemoryPressureGetCommand, MemoryStatusCommand, MemoryTagListCommand,
+    MemoryArenaListCommand, MemoryInfoCommand, MemoryPoolListCommand, MemoryPressureGetCommand,
+    MemoryPressureSimulateCommand, MemoryStatusCommand, MemoryTagListCommand, MemoryTrimCommand,
     NameGetCommand, NameStatusCommand, ProfilingStatusCommand,
 };
 use t3dd_frame::commands::FrameStatusCommand;
@@ -45,7 +46,7 @@ use t3dd_module::commands::{
     ModuleDisableCommand, ModuleEnableCommand, ModuleListCommand, ModuleStatusCommand,
 };
 use t3dd_settings::commands::commands::{
-    FactSimulateCommand, GetCommand, ProjectSetCommand, SetCommand,
+    FactClearCommand, FactSimulateCommand, GetCommand, ProjectSetCommand, SetCommand,
 };
 use t3dd_tasks::{
     TaskStatusCommand, TaskThreadListCommand, TaskTimerListCommand, TaskTopologyRereadCommand,
@@ -326,7 +327,7 @@ fn answer(registry: &Registry, name: &str, args: &str) -> Option<serde_json::Val
 }
 
 /// The commands of the foundation that answer at once, with their arguments.
-const AT_ONCE: [(&str, &str); 12] = [
+const AT_ONCE: [(&str, &str); 14] = [
     (JournalReadCommand::NAME, r#"{"limit": 4}"#),
     (JournalChannelListCommand::NAME, "{}"),
     (JournalClearCommand::NAME, "{}"),
@@ -334,12 +335,67 @@ const AT_ONCE: [(&str, &str); 12] = [
     (MemoryInfoCommand::NAME, "{}"),
     (MemoryTagListCommand::NAME, "{}"),
     (MemoryPressureGetCommand::NAME, "{}"),
+    (MemoryArenaListCommand::NAME, "{}"),
+    (MemoryPoolListCommand::NAME, "{}"),
     (ErrorListCommand::NAME, r#"{"domain": "engine"}"#),
     (NameStatusCommand::NAME, "{}"),
     (NameGetCommand::NAME, r#"{"texts": ["main"]}"#),
     (ProfilingStatusCommand::NAME, "{}"),
     (EngineInfoCommand::NAME, "{}"),
 ];
+
+/// The commands of the memory a lot answers, with their arguments: the level simulated is given
+/// back last.
+const IN_A_LOT: [(&str, &str); 3] = [
+    (MemoryTrimCommand::NAME, "{}"),
+    (
+        MemoryPressureSimulateCommand::NAME,
+        r#"{"level": "warning"}"#,
+    ),
+    (MemoryPressureSimulateCommand::NAME, r#"{"level": "none"}"#),
+];
+
+/// The final envelope of `name` called with `args` on `registry`, or of its plan under `dry_run`,
+/// as JSON; `lot` runs between two looks, for a host whose lots the test plays.
+fn final_answer(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+    dry_run: bool,
+    lot: &mut dyn FnMut(),
+) -> Result<serde_json::Value, String> {
+    let request = CallRequest::json(name, args);
+    let request = if dry_run { request.dry_run() } else { request };
+    let invocation = match registry.call(&mut interface_person(), request) {
+        CallTicket::Ready(envelope) if envelope.status != t3dd_command::Status::Pending => {
+            return Ok(envelope_json(registry, &envelope));
+        }
+        CallTicket::Ready(envelope) => envelope.invocation,
+        CallTicket::Queued(invocation) => invocation,
+    };
+    final_of(registry, name, invocation, lot)
+}
+
+/// The final envelope of the call `invocation` of `name`, as JSON; `lot` as in `final_answer`.
+fn final_of(
+    registry: &Registry,
+    name: &str,
+    invocation: t3dd_command::InvocationId,
+    lot: &mut dyn FnMut(),
+) -> Result<serde_json::Value, String> {
+    let mut answers = KeptAnswers::default();
+    let mut patience = Patience::new();
+    loop {
+        if let Some(envelope) = answers.take_final(registry, invocation) {
+            return Ok(envelope_json(registry, &envelope));
+        }
+        if patience.spent(registry) {
+            return Err(format!("{name}: not answered within {}", patience.said()));
+        }
+        lot();
+        std::thread::sleep(DRIVER_LOOK);
+    }
+}
 
 /// Each command of the foundation that answers at once answers in `registry`, without a
 /// refusal.
@@ -377,6 +433,15 @@ fn the_foundation_commands_answer_in_every_host() {
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);
     foundation_answers(host.commands(), "a host without a track");
+    let commands = Arc::clone(host.commands());
+    for (name, args) in IN_A_LOT {
+        let said = final_answer(&commands, name, args, false, &mut || {
+            let _report = host.service_loop().lot();
+        })
+        .unwrap_or_else(|said| panic!("{said}"));
+        assert_eq!(said["status"], "done", "{name} without a track: {said}");
+    }
+    drop(commands);
     // No module runs there: no window of loading.
     let status = answer(host.commands(), EngineLoadingStatusCommand::NAME, "{}")
         .unwrap_or_else(|| panic!("engine.loading.status answers at once"));
@@ -407,11 +472,18 @@ fn the_foundation_commands_answer_in_every_host() {
         patience.borrow().said()
     );
     drop(host);
-    let (mut engine, lent, _declared) = watched(&project, &[]);
+    let (engine, lent, _declared) = watched(&project, &[]);
     foundation_answers(&lent, "a host with a conductor");
-    assert!(answer(&lent, EngineStopCommand::NAME, "{}").is_none());
-    drop(lent);
-    let run = ran(&mut engine);
+    let (said, run, engine) = run_driven(engine, lent, |lent| {
+        for (name, args) in IN_A_LOT {
+            let said = final_answer(lent, name, args, false, &mut || ())?;
+            if said["status"] != "done" {
+                return Err(format!("{name} with a conductor: {said}"));
+            }
+        }
+        Ok(())
+    });
+    said.unwrap_or_else(|said| panic!("{said}"));
     assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     assert!(engine.stop().stop.is_some());
 }
@@ -4581,4 +4653,538 @@ fn the_window_of_loading_goes_by_its_commands_and_topics() {
     })
     .unwrap_or_else(|said| panic!("{said}"));
     drop(HOLDER_OPENER.locked().take());
+}
+
+/// Fixed (test): the values a hoarder keeps between two trims.
+const HOARD: usize = 4_096;
+
+/// Fixed (test): longer than the budget of a lot of service, so that a trim stops between the two
+/// hoarders.
+const SLOW_TRIM: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// What a hoarder saw at each of its trims: the scope, and the owners the lot had already
+/// recorded.
+static TRIMS_SEEN: [Mutex<Vec<(t3dd_alloc::TrimScope, usize)>>; 2] =
+    [Mutex::new(Vec::new()), Mutex::new(Vec::new())];
+
+/// Whether the trim of a hoarder lasts `SLOW_TRIM`.
+static TRIM_SLOWLY: AtomicBool = AtomicBool::new(false);
+
+/// The tags of the hoarders, the owners they record.
+const HOARDS: [&str; 2] = ["hoarder_a.kept", "hoarder_b.kept"];
+
+/// A module of the tests that keeps a buffer until a trim, by its place.
+struct Hoarder(usize);
+
+/// The hoarder on: its buffer, counted under its tag.
+struct Hoarding {
+    place: usize,
+    kept: t3dd_alloc::FrameBuffer<u64>,
+    account: t3dd_alloc::MemoryAccount,
+}
+
+impl ModuleDefinition for Hoarder {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        *LENT.locked() = Some(context.shared_commands());
+        TRIMS_SEEN[self.0].locked().clear();
+        let account = t3dd_alloc::declare_account(HOARDS[self.0])
+            .unwrap_or_else(|_| panic!("the tag of the hoarder is declared"));
+        Ok(Box::new(Hoarding {
+            place: self.0,
+            kept: t3dd_alloc::FrameBuffer::new(account, HOARD),
+            account,
+        }))
+    }
+}
+
+impl PreparedModule for Hoarding {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for Hoarding {
+    fn trim(
+        &mut self,
+        scope: t3dd_alloc::TrimScope,
+        report: &mut t3dd_alloc::TrimReport,
+        _gone: &mut t3dd_ecs::RoomToFree,
+    ) {
+        TRIMS_SEEN[self.place]
+            .locked()
+            .push((scope, report.given_back().len()));
+        if TRIM_SLOWLY.load(Ordering::Relaxed) {
+            std::thread::sleep(SLOW_TRIM);
+        }
+        if scope.covers_buffers() {
+            let held = self.account.stats().reserved_bytes;
+            self.kept = t3dd_alloc::FrameBuffer::new(self.account, 0);
+            let left = self.account.stats().reserved_bytes;
+            report.record(HOARDS[self.place], held - left);
+        }
+    }
+
+    t3dd_module::stops_nothing!();
+}
+
+static HOARDER_A: PresentModule = PresentModule::new(
+    ModuleName("hoarder_a"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &Hoarder(0),
+);
+static HOARDER_B: PresentModule = PresentModule::new(
+    ModuleName("hoarder_b"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &Hoarder(1),
+);
+
+/// The modules of a program of the tests of the trims.
+static HOARDERS: [&PresentModule; 2] = [&HOARDER_A, &HOARDER_B];
+
+/// Fixed (test): the bytes a hoarder keeps.
+fn hoard_bytes() -> u64 {
+    u64::try_from(HOARD * size_of::<u64>()).unwrap_or(u64::MAX)
+}
+
+/// Runs an engine of the two hoarders, `more` in its arguments, while `drive` works on it.
+fn with_hoarders(
+    more: &[&str],
+    drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
+) {
+    let _alone = alone();
+    TRIM_SLOWLY.store(false, Ordering::Relaxed);
+    let project = Project::new(None);
+    let (engine, lent) = started_with(builder(&project, more), &HOARDERS);
+    driven(engine, lent, |lent| {
+        wait_until(lent, "the hoarders are on", |lent| {
+            HOARDS
+                .iter()
+                .all(|tag| tag_bytes(lent, tag) == hoard_bytes())
+        })?;
+        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        drive(lent)
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// The bytes the tag `name` holds, as `memory.tag.list` shows them.
+fn tag_bytes(registry: &Registry, name: &str) -> u64 {
+    let said = answer(registry, MemoryTagListCommand::NAME, "{}").unwrap_or_default();
+    said["result"]["tags"]
+        .as_array()
+        .and_then(|tags| tags.iter().find(|tag| tag["name"] == name))
+        .and_then(|tag| count_of(&tag["reserved_bytes"]))
+        .unwrap_or(0)
+}
+
+/// The final answer of `memory.trim` with `args`, played by the run of the engine.
+fn trimmed(registry: &Registry, args: &str) -> Result<serde_json::Value, String> {
+    final_answer(registry, MemoryTrimCommand::NAME, args, false, &mut || ())
+}
+
+/// The bytes the owner `name` gave back in the answer `said` of `memory.trim`; none when it is
+/// not named.
+fn given_by(said: &serde_json::Value, name: &str) -> Option<u64> {
+    said["result"]["owners"]
+        .as_array()?
+        .iter()
+        .find(|owner| owner["owner"] == name)
+        .and_then(|owner| count_of(&owner["bytes"]))
+}
+
+/// The state of the part `name` in the answer `said` of `memory.trim`.
+fn part_of(said: &serde_json::Value, name: &str) -> Option<String> {
+    said["result"]["parts"]
+        .as_array()?
+        .iter()
+        .find(|part| part["part"] == name)
+        .and_then(|part| part["state"].as_str())
+        .map(str::to_owned)
+}
+
+/// The scopes the hoarder `place` was trimmed with.
+fn scopes_seen(place: usize) -> Vec<t3dd_alloc::TrimScope> {
+    TRIMS_SEEN[place]
+        .locked()
+        .iter()
+        .map(|(scope, _)| *scope)
+        .collect()
+}
+
+/// `memory.trim` answers once the trim is done, with what each owner gave back, and the memory
+/// read after shows it gone.
+#[test]
+fn memory_trim_then_status_shows_what_each_owner_gave_back() {
+    with_hoarders(&[], |lent| {
+        let said = trimmed(lent, "{}")?;
+        assert_eq!(said["status"], "done", "{said}");
+        assert_eq!(said["result"]["scope"], "all", "{said}");
+        for tag in HOARDS {
+            assert_eq!(given_by(&said, tag), Some(hoard_bytes()), "{said}");
+            assert_eq!(tag_bytes(lent, tag), 0, "{tag} after the answer");
+        }
+        let owners = said["result"]["owners"].as_array().cloned();
+        let sum: u64 = owners
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|owner| count_of(&owner["bytes"]))
+            .sum();
+        assert_eq!(
+            count_of(&said["result"]["total_bytes"]),
+            Some(sum),
+            "{said}"
+        );
+        for (part, state) in [("arenas", "asked"), ("pools", "done"), ("buffers", "done")] {
+            assert_eq!(part_of(&said, part).as_deref(), Some(state), "{said}");
+        }
+        let status = answer(lent, MemoryStatusCommand::NAME, "{}").unwrap_or_default();
+        assert!(status["result"]["tagged_bytes"].is_string(), "{status}");
+        Ok(())
+    });
+}
+
+/// A trim the budget of the lot cuts between two modules goes on at the next lot: the answer
+/// waits for its end, and counts each module once.
+#[test]
+fn memory_trim_over_several_lots_counts_each_owner_once() {
+    with_hoarders(&[], |lent| {
+        TRIM_SLOWLY.store(true, Ordering::Relaxed);
+        let said = trimmed(lent, "{}")?;
+        for (place, tag) in HOARDS.iter().enumerate() {
+            assert_eq!(given_by(&said, tag), Some(hoard_bytes()), "{said}");
+            assert_eq!(
+                *TRIMS_SEEN[place].locked(),
+                [(t3dd_alloc::TrimScope::All, 0)],
+                "{tag}: once, in a lot where no other module had recorded"
+            );
+        }
+        Ok(())
+    });
+}
+
+/// Two trims of different scopes asked one after the other, neither awaited, each get the answer
+/// of their own scope.
+#[test]
+fn two_trims_asked_together_each_get_their_own_answer() {
+    with_hoarders(&[], |lent| {
+        let ask = |args: &str| match lent.call(
+            &mut interface_person(),
+            CallRequest::json(MemoryTrimCommand::NAME, args),
+        ) {
+            CallTicket::Ready(envelope) => envelope.invocation,
+            CallTicket::Queued(invocation) => invocation,
+        };
+        let asked = [
+            ("pools", ask(r#"{"scope": "pools"}"#)),
+            ("buffers", ask(r#"{"scope": "buffers"}"#)),
+        ];
+        // One reader for both: an answer met while looking for the other is kept.
+        let mut answers = KeptAnswers::default();
+        for (scope, invocation) in asked {
+            let mut said = None;
+            wait_until(lent, "the trim answers", |lent| {
+                said = answers.take_final(lent, invocation);
+                said.is_some()
+            })?;
+            let said = said.map_or_else(serde_json::Value::default, |envelope| {
+                envelope_json(lent, &envelope)
+            });
+            assert_eq!(said["status"], "done", "{said}");
+            assert_eq!(said["result"]["scope"], scope, "{said}");
+            let buffers = (scope == "buffers").then(hoard_bytes);
+            assert_eq!(given_by(&said, HOARDS[0]), buffers, "{said}");
+        }
+        let mut seen = scopes_seen(0);
+        seen.sort_by_key(|scope| scope.as_str());
+        assert_eq!(
+            seen,
+            [t3dd_alloc::TrimScope::Buffers, t3dd_alloc::TrimScope::Pools]
+        );
+        Ok(())
+    });
+}
+
+/// A trim asked just before the stop is answered: done, or cancelled by the stop, never left.
+#[test]
+fn a_trim_asked_before_the_stop_is_answered() {
+    let _alone = alone();
+    TRIM_SLOWLY.store(false, Ordering::Relaxed);
+    let project = Project::new(None);
+    let (engine, lent) = started_with(builder(&project, &[]), &HOARDERS);
+    let kept = Arc::clone(&lent);
+    let (asked, _run, engine) = run_driven(engine, lent, |lent| {
+        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        match lent.call(
+            &mut interface_person(),
+            CallRequest::json(MemoryTrimCommand::NAME, "{}"),
+        ) {
+            CallTicket::Ready(envelope) => Ok(envelope.invocation),
+            CallTicket::Queued(invocation) => Ok(invocation),
+        }
+    });
+    let _report = engine.stop();
+    let invocation = asked.unwrap_or_else(|said| panic!("{said}"));
+    let said = KeptAnswers::default()
+        .take_final(&kept, invocation)
+        .unwrap_or_else(|| panic!("the trim is left without an answer"));
+    assert_ne!(said.status, t3dd_command::Status::Pending);
+}
+
+/// A simulated pressure trims every running module, once for a pressure that lasts, again when it
+/// rises.
+#[test]
+fn a_simulated_pressure_trims_every_running_module() {
+    with_hoarders(&[], |lent| {
+        let simulate = |level: &str| {
+            written_asleep(
+                lent,
+                MemoryPressureSimulateCommand::NAME,
+                &format!(r#"{{"level": "{level}"}}"#),
+            )
+        };
+        let trimmed = |times: usize| {
+            wait_until(lent, "every module is trimmed", |_| {
+                (0..HOARDS.len()).all(|place| scopes_seen(place).len() == times)
+            })
+        };
+        simulate("warning")?;
+        trimmed(1)?;
+        // Lots go on under the same pressure: it trims no more.
+        for workers in ["1", "2"] {
+            written_asleep(
+                lent,
+                SetCommand::NAME,
+                &format!(r#"{{"name":"task.service_workers","value":"{workers}"}}"#),
+            )?;
+        }
+        trimmed(1)?;
+        simulate("critical")?;
+        trimmed(2)?;
+        simulate("none")
+    });
+}
+
+/// `memory.trim.on_pressure` at `never`: no pressure trims.
+#[test]
+fn a_pressure_trims_nothing_when_the_setting_is_off() {
+    with_hoarders(&["--set=memory.trim.on_pressure=never"], |lent| {
+        for level in ["warning", "critical", "none"] {
+            written_asleep(
+                lent,
+                MemoryPressureSimulateCommand::NAME,
+                &format!(r#"{{"level": "{level}"}}"#),
+            )?;
+        }
+        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        assert_eq!(scopes_seen(0), []);
+        assert_eq!(tag_bytes(lent, HOARDS[0]), hoard_bytes());
+        Ok(())
+    });
+}
+
+/// The level `memory.pressure.get` says: in force, then simulated.
+fn pressure_said(registry: &Registry) -> (String, String) {
+    let said = answer(registry, MemoryPressureGetCommand::NAME, "{}").unwrap_or_default();
+    let text = |field: &str| {
+        said["result"][field]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    (text("level"), text("simulated"))
+}
+
+/// `memory.pressure.simulate` and `setting.fact.simulate` write one value, which either gives
+/// back.
+#[test]
+fn pressure_simulate_is_fact_simulate() {
+    with_hoarders(&["--set=memory.trim.on_pressure=never"], |lent| {
+        let read = pressure_said(lent).0;
+        let simulate = |args: &str| {
+            final_answer(
+                lent,
+                MemoryPressureSimulateCommand::NAME,
+                args,
+                false,
+                &mut || (),
+            )
+        };
+        let critical = (String::from("critical"), String::from("critical"));
+        let said = simulate(r#"{"level": "critical"}"#)?;
+        assert_eq!(said["result"]["previous"], "none", "{said}");
+        assert_eq!(pressure_said(lent), critical);
+        // Given back by the other command: the fact was the settings' own.
+        written_asleep(
+            lent,
+            FactClearCommand::NAME,
+            r#"{"names":["memory.pressure"]}"#,
+        )?;
+        assert_eq!(pressure_said(lent), (read.clone(), String::new()));
+        written_asleep(
+            lent,
+            FactSimulateCommand::NAME,
+            r#"{"facts":[{"name":"memory.pressure","value":"warning"}]}"#,
+        )?;
+        let said = simulate(r#"{"level": "critical"}"#)?;
+        assert_eq!(said["result"]["previous"], "warning", "{said}");
+        let _back = simulate(r#"{"level": "none"}"#)?;
+        assert_eq!(pressure_said(lent), (read, String::new()));
+        let refused = simulate("{}")?;
+        assert_eq!(
+            refused["error"]["code"], "command.invalid_arguments",
+            "{refused}"
+        );
+        Ok(())
+    });
+}
+
+/// `none` gives the reading of the machine back, to the memory and to the settings.
+#[test]
+fn pressure_simulate_none_gives_the_reading_back() {
+    with_hoarders(&["--set=memory.trim.on_pressure=never"], |lent| {
+        let read = pressure_said(lent);
+        for level in ["critical", "none"] {
+            written_asleep(
+                lent,
+                MemoryPressureSimulateCommand::NAME,
+                &format!(r#"{{"level": "{level}"}}"#),
+            )?;
+        }
+        assert_eq!(pressure_said(lent), read);
+        Ok(())
+    });
+}
+
+/// The scope `allocator` is refused while `memory.release.on` is `never`, its default, with the
+/// reason; nothing is trimmed.
+#[test]
+fn memory_trim_allocator_is_refused_while_release_is_never() {
+    with_hoarders(&["--set=memory.release.on=never"], |lent| {
+        let said = trimmed(lent, r#"{"scope": "allocator"}"#)?;
+        assert_eq!(
+            said["error"]["code"], "memory.release_unavailable",
+            "{said}"
+        );
+        assert!(
+            said["error"].to_string().contains("memory.release.on"),
+            "the refusal names the setting: {said}"
+        );
+        assert_eq!(scopes_seen(0), []);
+        Ok(())
+    });
+}
+
+/// With `memory.release.on` at `trim`, the scope `allocator` answers after the nudge of the
+/// global allocator, the other scopes first.
+#[test]
+fn memory_trim_allocator_answers_after_the_nudge() {
+    with_hoarders(&["--set=memory.release.on=trim"], |lent| {
+        let said = trimmed(lent, r#"{"scope": "allocator"}"#)?;
+        assert_eq!(said["status"], "done", "{said}");
+        assert_eq!(given_by(&said, HOARDS[0]), Some(hoard_bytes()), "{said}");
+        assert_eq!(
+            part_of(&said, "allocator").as_deref(),
+            Some("done"),
+            "{said}"
+        );
+        Ok(())
+    });
+}
+
+/// A dry run of `memory.trim` frees nothing and says so.
+#[test]
+fn memory_trim_dry_run_frees_nothing() {
+    with_hoarders(&[], |lent| {
+        let said = final_answer(lent, MemoryTrimCommand::NAME, "{}", true, &mut || ())?;
+        assert!(
+            said.get("error").is_none_or(serde_json::Value::is_null),
+            "{said}"
+        );
+        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        for (place, tag) in HOARDS.iter().enumerate() {
+            assert_eq!(scopes_seen(place), [], "{said}");
+            assert_eq!(tag_bytes(lent, tag), hoard_bytes(), "{said}");
+        }
+        Ok(())
+    });
+}
+
+/// In a host without a track, `memory.trim` answers and says each part: the arenas are asked of
+/// their workers, the pools and the buffers have no world.
+#[test]
+fn memory_trim_in_a_host_without_a_track_says_each_scope() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let commands = Arc::clone(host.commands());
+    let mut trim = |args: &str| {
+        final_answer(&commands, MemoryTrimCommand::NAME, args, false, &mut || {
+            let _report = host.service_loop().lot();
+        })
+        .unwrap_or_else(|said| panic!("{said}"))
+    };
+    let all = trim("{}");
+    for (part, state) in [
+        ("arenas", "asked"),
+        ("pools", "without_object"),
+        ("buffers", "without_object"),
+    ] {
+        assert_eq!(part_of(&all, part).as_deref(), Some(state), "{all}");
+    }
+    let arenas = trim(r#"{"scope": "arenas"}"#);
+    assert_eq!(part_of(&arenas, "arenas").as_deref(), Some("asked"));
+    assert_eq!(part_of(&arenas, "pools"), None, "{arenas}");
+}
+
+/// `memory.pool.list` names each pool alive by its tag, keeps one tag when asked, and forgets a
+/// pool gone.
+#[test]
+fn pool_list_names_every_pool_by_tag() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    let pool = |tag: &'static str| {
+        let account = t3dd_alloc::declare_account(tag)
+            .unwrap_or_else(|_| panic!("the tag {tag} is declared"));
+        t3dd_alloc::Pool::<u64>::new(
+            account,
+            t3dd_alloc::PoolLimits {
+                layout: t3dd_alloc::PoolLayout::Blocks,
+                slots_per_block: 16,
+                initial_blocks: 1,
+                max_blocks: 4,
+                overflow: t3dd_alloc::PoolOverflow::Refuse,
+            },
+        )
+        .unwrap_or_else(|_| panic!("the pool of {tag} is made"))
+    };
+    let tags = |args: &str| {
+        let said = answer(host.commands(), MemoryPoolListCommand::NAME, args).unwrap_or_default();
+        said["result"]["pools"]
+            .as_array()
+            .map(|pools| {
+                pools
+                    .iter()
+                    .filter_map(|pool| pool["tag"].as_str().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| panic!("the pools are listed: {said}"))
+    };
+    let (first, second) = (pool("test.pool_list.first"), pool("test.pool_list.second"));
+    let every = tags("{}");
+    for tag in ["test.pool_list.first", "test.pool_list.second"] {
+        assert!(every.iter().any(|listed| listed == tag), "{every:?}");
+    }
+    let one = r#"{"tag": "test.pool_list.first"}"#;
+    assert_eq!(tags(one), ["test.pool_list.first"]);
+    drop(first);
+    assert_eq!(tags(one), Vec::<String>::new());
+    drop(second);
 }

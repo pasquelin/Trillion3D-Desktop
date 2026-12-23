@@ -23,13 +23,14 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::Thread;
 
+use t3dd_alloc::TrimReport;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, name_head};
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
 use t3dd_frame::conductor::{
-    OutputBoard, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange,
+    LotTrim, OutputBoard, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange,
 };
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
 use t3dd_frame::step::{OwnedStepTarget, StepSettings, StepTarget, StepTemplate};
@@ -46,6 +47,7 @@ use super::costs::{PropagationMeasure, TopologyFollow};
 use super::pressure::PressureTimer;
 use super::sink::TaskValues;
 use super::world::MAIN_BOUNDARY;
+use crate::engine_commands::memory::{TrimAsks, TrimTicket};
 use crate::engine_commands::{
     PANIC_OF_THE_APPLICATION, PANIC_OF_THE_ENGINE, PANIC_WORDS, PanicSource, stop_on_panic,
 };
@@ -703,6 +705,9 @@ pub(crate) struct FacadeServices {
     retry: Arc<RetryMark>,
     /// The last timer of the post again armed: only for its disarm at the stop.
     retry_timer: Option<TimerHandle>,
+    /// The trims asked, served one by one by the lots of the main track; none when the host
+    /// publishes none.
+    trims: Option<TrimService>,
     /// `engine.post_retry_us`, in nanoseconds, as the sink of the foundation deposits it.
     retry_delay: Arc<AtomicU64>,
     /// The timers of the post again refused since the last post accepted.
@@ -756,6 +761,7 @@ impl FacadeServices {
             );
             *cell = Some(Arc::clone(&retry));
         }
+        let trims = TrimService::of(&recipes.commands);
         Self {
             panics,
             board,
@@ -776,6 +782,7 @@ impl FacadeServices {
             retry_timer: None,
             retry_delay,
             timers_refused: 0,
+            trims,
             upkeep: None,
             wait: None,
             measure: None,
@@ -801,6 +808,9 @@ impl FacadeServices {
         self.stopping = true;
         self.pressure.stop();
         self.stop_retry();
+        if let Some(trims) = &self.trims {
+            trims.asks.close();
+        }
         if played {
             self.applying.stop(help);
         } else if self.applying.stop_unplayed() {
@@ -1259,6 +1269,74 @@ impl FacadeServices {
 /// refused what the lot asked.
 const BINDING_REFUSED: ErrorCode = t3dd_frame::conductor::codes::SCHEDULER_REFUSED;
 
+/// Fixed (structure): the lots in a row that may come back without the trim they carried — failed
+/// or refused before it — before it is answered as lost.
+const TRIM_LOTS_LOST: u32 = 8;
+
+/// The trims asked of the host, served one at a time, so that each gets the answer of its own
+/// scope.
+struct TrimService {
+    asks: Arc<TrimAsks>,
+    serving: Option<ServedTrim>,
+}
+
+/// The trim the lots serve.
+struct ServedTrim {
+    ticket: Arc<TrimTicket>,
+    /// What the lots that served it gave back so far, each lot once.
+    report: TrimReport,
+    /// The lots in a row that came back without it.
+    lost: u32,
+}
+
+impl TrimService {
+    /// The trims `commands` publishes, whose jobs it wakes.
+    fn of(commands: &Arc<Registry>) -> Option<Self> {
+        let asks = Arc::clone(t3dd_command::published::<Arc<TrimAsks>>(commands)?);
+        asks.follow_registry(commands);
+        Some(Self {
+            asks,
+            serving: None,
+        })
+    }
+
+    /// The trim a lot that trims carries: the one in service, else the next that waits; none
+    /// when nobody asked one.
+    fn carry(&mut self) -> Option<Box<LotTrim>> {
+        if self.serving.is_none() {
+            self.serving = self.asks.next().map(|ticket| ServedTrim {
+                ticket,
+                report: TrimReport::new(),
+                lost: 0,
+            });
+        }
+        let served = self.serving.as_ref()?;
+        Some(Box::new(LotTrim::new(served.ticket.scope())))
+    }
+
+    /// A lot of the main track came back with `trim`: its bytes are added, the ticket answered
+    /// when it is done, and the demand raised again while a trim goes on or waits.
+    fn back(&mut self, trim: Option<Box<LotTrim>>, commands: &Registry, board: &ModuleBoard) {
+        if let (Some(trim), Some(mut served)) = (trim, self.serving.take()) {
+            for (owner, bytes) in trim.report().given_back() {
+                served.report.record(owner, *bytes);
+            }
+            served.lost = if trim.served() { 0 } else { served.lost + 1 };
+            if trim.finished() {
+                self.asks
+                    .finish(commands, &served.ticket, Some(served.report), true);
+            } else if served.lost >= TRIM_LOTS_LOST {
+                self.asks.finish(commands, &served.ticket, None, true);
+            } else {
+                self.serving = Some(served);
+            }
+        }
+        if self.serving.is_some() || self.asks.waits() {
+            board.raise(ModuleDemand::TRIM_LEFT);
+        }
+    }
+}
+
 impl ServiceSource for FacadeServices {
     fn pending(&self, track: TrackId) -> ServiceDemand {
         // Graphs kept after a binding refused ask a lot; those kept for a mode of authority go
@@ -1326,6 +1404,11 @@ impl ServiceSource for FacadeServices {
         if let Some(births) = self.births.as_mut() {
             births.take(&self.board, &self.recipes.commands, &mut bundle);
         }
+        if demand.contains(ServiceDemand::TRIM)
+            && let Some(trims) = self.trims.as_mut()
+        {
+            bundle.trim = trims.carry();
+        }
         // The host leaves: lent until the return that takes it back. Only the main track takes
         // it.
         bundle.load = self.host.take().map(|host| {
@@ -1371,6 +1454,14 @@ impl ServiceSource for FacadeServices {
             self.pressure.follow(false);
             if main_back && let Some(measure) = &self.measure {
                 measure.post_due(&self.scheduler);
+            }
+        }
+        // Before the end of the loan: a trim that goes on, that waits, or that the pressure asks
+        // now, is read by the cycle that follows this return. Atomic reads when none is asked.
+        if main_back && let Some(trims) = self.trims.as_mut() {
+            trims.back(bundle.trim.take(), &self.recipes.commands, &self.board);
+            if !self.stopping {
+                trims.asks.follow_pressure(&self.recipes.commands);
             }
         }
         // At the very end of the return of the main lot: a bit raised from now on wakes the
@@ -1585,6 +1676,7 @@ mod tests {
     use super::super::world::{
         WorldFacts, main_rate, main_rules, main_types, main_world, world_declarations,
     };
+    use super::TrimAsks;
     use super::{
         ApplyJob, CompileEnd, CompileJob, FacadeServices, FacadeSorter, Fate, IDLE, NodeOrigin,
         RecipeCompiler, RunOutcome, apply_body, compile_body,
@@ -3763,6 +3855,40 @@ mod tests {
             returns += 1;
         }
         assert_eq!(allocated, 0, "the return that posts the pump allocated");
+    }
+
+    /// The return of a main lot while nobody asked a trim and the pressure does not change reads
+    /// atomics alone: it allocates nothing, and does not wait for the lock of the values of the
+    /// memory, held here.
+    #[test]
+    fn a_main_lot_back_without_a_trim_allocates_and_locks_nothing() {
+        let mut harness = harness();
+        let commands = Arc::clone(&harness.sink.commands);
+        let asks = t3dd_command::published::<Arc<TrimAsks>>(&commands)
+            .unwrap_or_else(|| panic!("the trims are published"));
+        asks.follow_pressure(&commands);
+        let board = Arc::clone(&harness.services.board);
+        let Some(trims) = harness.services.trims.as_mut() else {
+            panic!("the facade holds the trims");
+        };
+        let held = asks.hold_values();
+        let allocated = t3dd_base::test_support::allocations_of!(|| {
+            for _ in 0..100 {
+                trims.back(None, &commands, &board);
+                trims.asks.follow_pressure(&commands);
+            }
+        });
+        drop(held);
+        assert_eq!(allocated, 0);
+        assert!(!board.demand().contains(ModuleDemand::TRIM_LEFT));
+        assert!(
+            harness
+                .services
+                .take(TrackId::MAIN, ServiceDemand::TRIM)
+                .trim
+                .is_none(),
+            "a trim nobody asked answers nobody"
+        );
     }
 
     /// The topic `name` of `commands`, and what hears it: the events the host numbers.

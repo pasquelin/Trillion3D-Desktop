@@ -1399,6 +1399,9 @@ fn common_start(
             },
         }),
         Box::new(StopAsk::default()),
+        Box::new(Arc::new(
+            crate::engine_commands::memory::TrimAsks::of_a_new_host(memory_values),
+        )),
     ];
     if let Some(place) = place {
         published.push(Box::new(place));
