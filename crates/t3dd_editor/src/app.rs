@@ -1305,6 +1305,9 @@ struct Running {
     scene_ask: Option<Pending<asks::Keep>>,
     /// The question of a rescue copy shown, and the file of that copy.
     rescue_ask: Option<(Pending<asks::Keep>, std::path::PathBuf)>,
+    /// What an AI asks the person, once the host is there ([`Self::follow_consent`]); none when
+    /// the host gave no source for it.
+    consent: std::cell::OnceCell<Option<consent::Consent>>,
     /// The box of the system that names the file a scene is saved to asked, until it is shown
     /// (with what closes the scene once written, if anything); then the box shown.
     save_box_due: Option<Option<Leaving>>,
@@ -3905,6 +3908,7 @@ impl Running {
             || self.save_box.is_some()
             || self.scene_ask.is_some()
             || self.rescue_ask.is_some()
+            || self.consent_shown()
     }
 
     /// Reads the folder the system's box answered, if it did: chosen, it is opened by
@@ -8856,7 +8860,7 @@ impl Running {
                 .map_or(Cursor::Default, widgets::Select::cursor),
             Hit::Inert(_) | Hit::Unbuilt(..) | Hit::Refused(_) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
-            Hit::Name(_) | Hit::Scene | Hit::Head(_) => Cursor::Default,
+            Hit::Name(_) | Hit::Scene | Hit::Head(_) | Hit::Accord => Cursor::Default,
             Hit::Act(_)
             | Hit::Readout
             | Hit::Rail(_)
@@ -9211,6 +9215,7 @@ impl Running {
             scene: &self.session.editor.scene.name,
             counts: &texts.counts,
             link_open: self.link_open,
+            accord: self.accord_given(),
         };
         let mut paint = Paint {
             canvas: &mut self.layer,
@@ -10070,6 +10075,7 @@ impl App {
             leaves: Leaves::default(),
             scene_ask: None,
             rescue_ask: None,
+            consent: std::cell::OnceCell::new(),
             save_box_due: None,
             save_box: None,
             launch_project: Some(project.display().to_string()),
@@ -10304,6 +10310,8 @@ impl App {
             handles: (handles, lit.filter(|_| handles)),
         };
         let scene = running.inputs.documents.scene_shown();
+        let side_most = running.session.settings.editor().capture_side_most;
+        crate::display::say_capture(view, side_most);
         let moving = running.session.swarm.moving();
         // The engine draws the view once it has an image of it. The processor draws it before; past
         // the entities it draws as boxes, for the engine is given each of them; and in the
@@ -12311,6 +12319,8 @@ impl App {
         // step 3); then it is closed, before the host is told to stop.
         let left = || limits.files.saturating_duration_since(Instant::now());
         let host_wait = self.options.host_wait().min(left());
+        // Nobody answers an AI any more: its requests are refused at once from now on.
+        let _shown = running.consent.take();
         let host_link = &mut running.host_link;
         let bound = running
             .host
@@ -13049,6 +13059,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Scene
         | Hit::Head(_)
         | Hit::Name(_) => {}
+        Hit::Accord => running.end_accords(),
         // A click on the readout switches its way of counting, by its command.
         Hit::Readout => {
             let next = running.session.editor.kept().readout.other();
@@ -13602,6 +13613,7 @@ impl App {
             running.read_save_box();
             running.follow_rescue_ask();
             running.read_rescue_ask();
+            running.follow_consent();
         }
         // What the controls open over the content follows them, in windows of its own; the
         // picker of a colour too, in a window of the editor.
@@ -14622,6 +14634,7 @@ mod self_test_loop;
 
 // What a turn of the loop plays of a close on the window.
 mod closing_turn;
+mod consent;
 mod engine_window;
 pub(crate) mod hosted;
 

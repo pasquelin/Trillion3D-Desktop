@@ -74,6 +74,7 @@ static MAIN: MainOutput = MainOutput {
     undrawn: ArcSwapOption::const_empty(),
     wake: ArcSwapOption::const_empty(),
     view_came: AtomicBool::new(false),
+    capture: ArcSwapOption::const_empty(),
 };
 
 /// What the module and the window share.
@@ -89,6 +90,36 @@ struct MainOutput {
     wake: ArcSwapOption<WakeSender>,
     /// Raised when the window has an image to compose for the view; lowered by its loop.
     view_came: AtomicBool,
+    /// What a capture of the window takes, as the last image was laid out.
+    capture: ArcSwapOption<CaptureShape>,
+}
+
+/// What a capture of the main window takes: said by its loop, read by the job of
+/// `editor.capture`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CaptureShape {
+    /// The pane of the scene, its corner then its width and height, in the pixels of the window.
+    pub(crate) view: ([u32; 2], [u32; 2]),
+    /// The longest side of the image answered (`editor.capture_side_most`).
+    pub(crate) side_most: u32,
+}
+
+/// Says where the pane of the scene is in the main window, and the longest side of a capture:
+/// kept only when one of them changed.
+pub(crate) fn say_capture(view: Rect, side_most: u32) {
+    let area = area_of(view);
+    let shape = CaptureShape {
+        view: ([area.x, area.y], [area.w, area.h]),
+        side_most,
+    };
+    if MAIN.capture.load().as_deref() != Some(&shape) {
+        MAIN.capture.store(Some(Arc::new(shape)));
+    }
+}
+
+/// What a capture of the main window takes; `None` before its first image.
+pub(crate) fn capture_shape() -> Option<CaptureShape> {
+    MAIN.capture.load().as_deref().copied()
 }
 
 /// Where the view of the window is opened, and who is asked once its entities changed.

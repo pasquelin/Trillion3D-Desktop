@@ -103,6 +103,8 @@ pub(crate) enum Hit {
     /// A face of the status bar that opens its flyout, by its place ([`STATUS_JOBS`],
     /// [`STATUS_ACTIVITY`]).
     Status(u8),
+    /// The accord an AI has for the session, said by the status bar: a click takes it back.
+    Accord,
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),

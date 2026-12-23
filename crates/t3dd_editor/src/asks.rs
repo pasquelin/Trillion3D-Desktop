@@ -72,16 +72,11 @@ pub(crate) fn answered_now<T: Send + 'static>(answer: T) -> Pending<T> {
 /// Enter plays, keeps; its second acts. Answers `true` when the second was pressed.
 pub(crate) fn alert(question: &Question, parent: &SystemWindow) -> Pending<bool> {
     let confirm = question.confirm;
-    let shown = AsyncMessageDialog::new()
-        .set_level(MessageLevel::Warning)
-        .set_title(question.title.as_str())
-        .set_description(question.message.as_str())
-        .set_buttons(MessageButtons::OkCancelCustom(
-            question.cancel.to_owned(),
-            confirm.to_owned(),
-        ))
-        .set_parent(parent)
-        .show();
+    let shown = warning(
+        (&question.title, &question.message),
+        MessageButtons::OkCancelCustom(question.cancel.to_owned(), confirm.to_owned()),
+        parent,
+    );
     Pending(Box::pin(async move { acts(&shown.await, confirm) }))
 }
 
@@ -112,22 +107,86 @@ pub(crate) struct SaveQuestion {
     pub(crate) stay: &'static str,
 }
 
+/// What the person answers to what an AI asks to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// It is not done.
+    Refuse,
+    /// It is done.
+    Accept,
+    /// It is done, and what the same AI asks next in the project too, until the editor closes.
+    AcceptSession,
+}
+
+/// The question of what an AI asks to do: its title and its message (names in them), the words of
+/// its buttons; that of the accord for the session only when the request takes it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AnswerQuestion {
+    pub(crate) title: String,
+    pub(crate) message: String,
+    pub(crate) refuse: &'static str,
+    pub(crate) accept: &'static str,
+    pub(crate) session: Option<&'static str>,
+}
+
+/// Shows `question` as an alert of the system attached to `parent`: its first button, the one
+/// Enter plays, refuses; closed by other means, it refuses too.
+pub(crate) fn answer_alert(question: &AnswerQuestion, parent: &SystemWindow) -> Pending<Answer> {
+    let (accept, session) = (question.accept, question.session);
+    let refuse = question.refuse.to_owned();
+    let buttons = match session {
+        Some(session) => {
+            MessageButtons::YesNoCancelCustom(refuse, accept.to_owned(), session.to_owned())
+        }
+        None => MessageButtons::OkCancelCustom(refuse, accept.to_owned()),
+    };
+    let shown = warning((&question.title, &question.message), buttons, parent);
+    Pending(Box::pin(async move {
+        answered_by(&shown.await, (accept, session))
+    }))
+}
+
+/// What `answer` gives, `accept` and `session` the words of the buttons that accept: any other
+/// answer refuses.
+fn answered_by(answer: &MessageDialogResult, (accept, session): (&str, Option<&str>)) -> Answer {
+    match answer {
+        MessageDialogResult::Custom(pressed) if pressed == accept => Answer::Accept,
+        MessageDialogResult::Custom(pressed) if Some(pressed.as_str()) == session => {
+            Answer::AcceptSession
+        }
+        _ => Answer::Refuse,
+    }
+}
+
+/// Shows an alert of the system of `title` and `message` with `buttons`, attached to `parent`.
+fn warning(
+    (title, message): (&str, &str),
+    buttons: MessageButtons,
+    parent: &SystemWindow,
+) -> impl Future<Output = MessageDialogResult> + Send + use<> {
+    AsyncMessageDialog::new()
+        .set_level(MessageLevel::Warning)
+        .set_title(title)
+        .set_description(message)
+        .set_buttons(buttons)
+        .set_parent(parent)
+        .show()
+}
+
 /// Shows `question` as an alert of the system attached to `parent`, its three buttons in the
 /// order the systems give them (Save, Don't Save, Cancel): the first, the one Enter plays, saves
 /// and loses nothing; closed by other means, it stays.
 pub(crate) fn save_alert(question: &SaveQuestion, parent: &SystemWindow) -> Pending<Keep> {
     let (save, discard) = (question.save, question.discard);
-    let shown = AsyncMessageDialog::new()
-        .set_level(MessageLevel::Warning)
-        .set_title(question.title.as_str())
-        .set_description(question.message.as_str())
-        .set_buttons(MessageButtons::YesNoCancelCustom(
+    let shown = warning(
+        (&question.title, &question.message),
+        MessageButtons::YesNoCancelCustom(
             save.to_owned(),
             discard.to_owned(),
             question.stay.to_owned(),
-        ))
-        .set_parent(parent)
-        .show();
+        ),
+        parent,
+    );
     Pending(Box::pin(
         async move { kept_by(&shown.await, (save, discard)) },
     ))
@@ -237,6 +296,27 @@ mod tests {
         assert_eq!(kept_by(&pressed(words.1), words), Keep::Discard);
         assert_eq!(kept_by(&pressed("Annuler"), words), Keep::Stay);
         assert_eq!(kept_by(&MessageDialogResult::Cancel, words), Keep::Stay);
+    }
+
+    /// What an AI asks is done only by a button that accepts: the box closed by other means, its
+    /// first button, or the word of an accord that was not offered refuse.
+    #[test]
+    fn only_a_button_that_accepts_accepts() {
+        let (accept, session) = ("Accepter", "Accepter pour cette session");
+        let pressed = |text: &str| MessageDialogResult::Custom(text.to_owned());
+        let offered = (accept, Some(session));
+        assert_eq!(answered_by(&pressed(accept), offered), Answer::Accept);
+        assert_eq!(
+            answered_by(&pressed(session), offered),
+            Answer::AcceptSession
+        );
+        for other in [pressed("Refuser"), MessageDialogResult::Cancel] {
+            assert_eq!(answered_by(&other, offered), Answer::Refuse);
+        }
+        assert_eq!(
+            answered_by(&pressed(session), (accept, None)),
+            Answer::Refuse
+        );
     }
 
     #[test]

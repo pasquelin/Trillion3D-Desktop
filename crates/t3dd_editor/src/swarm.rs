@@ -126,11 +126,14 @@ pub(crate) struct Kind {
 }
 
 /// The kinds of entities.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum EntityKind {
+#[t3dd_command::command_args]
+#[reflect(name = "editor.entity_kind", default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum EntityKind {
     /// A flat box the others rest on.
     Plane,
     /// A box.
+    #[default]
     Cube,
     /// The light from infinity that shades the boxes: it shines from its position towards
     /// the origin.
@@ -386,6 +389,24 @@ impl EntityValues {
         EntityKind::of(self.kind).is_light()
     }
 
+    /// The values of an object of `kind` made by a command: a box as [`Self::newborn`] makes it,
+    /// any other as the scene of example holds its own.
+    pub(crate) fn newborn_of(kind: EntityKind, number: u32, id: StableId) -> Self {
+        let born = Self::newborn(number, id);
+        let example = SCENE.iter().zip(0..).find(|((of, ..), _)| *of == kind);
+        match example {
+            Some(((_, at, half, tint), name)) if kind != EntityKind::Cube => Self {
+                position: Position { at: *at },
+                tint: *tint,
+                kind: kind.component(),
+                extent: Extent { half: *half },
+                naming: Naming { name, number },
+                ..born
+            },
+            _ => born,
+        }
+    }
+
     /// The values of a box made by a command: still, over the middle of the floor, numbered
     /// `number` after the box of the scene, the object `id` of the scene.
     pub(crate) fn newborn(number: u32, id: StableId) -> Self {
@@ -490,6 +511,9 @@ pub(crate) struct Swarm {
     lights: u64,
     /// The boxes of the swarm, which move: none in the scene of the opening.
     swarm: u64,
+    /// The entities that do not move, in the order they were made: what a name is sought among,
+    /// by a reading that writes nothing.
+    objects: Vec<EntityHandle>,
     /// Whether the world stands still: drawn, not stepped.
     paused: bool,
     /// The time of the steps and of the drawings over the whole life of the world, and their
@@ -623,6 +647,7 @@ impl Swarm {
                 entities: still + swarm,
                 lights: kept.iter().filter(|values| values.is_light()).count() as u64,
                 swarm,
+                objects: handles.clone(),
                 paused: false,
                 all_step_time: Duration::ZERO,
                 all_draw_time: Duration::ZERO,
@@ -958,6 +983,46 @@ impl Swarm {
         })
     }
 
+    /// The components of `entity`, if it lives, read without the queries of the world: for a
+    /// command that only reads. Eight reads by reflection: never for a walk of the swarm.
+    pub(crate) fn look(&self, entity: EntityHandle) -> Option<EntityValues> {
+        Some(EntityValues {
+            position: self.component(entity)?,
+            velocity: self.component(entity)?,
+            tint: self.component(entity)?,
+            kind: self.component(entity)?,
+            extent: self.component(entity)?,
+            naming: self.component(entity)?,
+            visibility: self.component(entity)?,
+            identity: self.component(entity)?,
+        })
+    }
+
+    /// The component of type `T` of `entity`, if it has one.
+    fn component<T: Component + Reflect + Copy>(&self, entity: EntityHandle) -> Option<T> {
+        let key = self.world.types().key_of::<T>()?;
+        let value = self.world.read_reflected(entity, key).ok()?;
+        value.as_any().downcast_ref::<T>().copied()
+    }
+
+    /// The entities that do not move and are named `name` as the tree writes it, `given` the
+    /// names given by a rename.
+    pub(crate) fn named(&self, name: &str, given: &[String]) -> Vec<EntityHandle> {
+        let mut words = String::new();
+        let mut wears = |entity: EntityHandle| {
+            let Some(naming) = self.component::<Naming>(entity) else {
+                return false;
+            };
+            crate::panels::write_name(&mut words, naming, given);
+            words == name
+        };
+        self.objects
+            .iter()
+            .copied()
+            .filter(|entity| wears(*entity))
+            .collect()
+    }
+
     /// Puts `entity` at `at`; whether it lives. A box of the swarm is kept within the walls it
     /// bounces on.
     pub(crate) fn place(&mut self, entity: EntityHandle, at: Vec3) -> bool {
@@ -1029,7 +1094,11 @@ impl Swarm {
         self.entities += 1;
         self.lights += u64::from(values.is_light());
         // One with a speed is a box of the swarm: it moves at each step.
-        self.swarm += u64::from(values.velocity.per_step != Vec3::ZERO);
+        if values.velocity.per_step == Vec3::ZERO {
+            self.objects.push(entity);
+        } else {
+            self.swarm += 1;
+        }
         self.changed(true, values.is_sun());
         Ok(entity)
     }
@@ -1044,9 +1113,11 @@ impl Swarm {
             .map_err(|error| format!("an entity removed: {error:?}"))?;
         self.entities = self.entities.saturating_sub(1);
         self.lights = self.lights.saturating_sub(u64::from(values.is_light()));
-        self.swarm = self
-            .swarm
-            .saturating_sub(u64::from(values.velocity.per_step != Vec3::ZERO));
+        if values.velocity.per_step == Vec3::ZERO {
+            self.objects.retain(|object| *object != entity);
+        } else {
+            self.swarm = self.swarm.saturating_sub(1);
+        }
         self.changed(true, values.is_sun());
         Ok(Some(values))
     }

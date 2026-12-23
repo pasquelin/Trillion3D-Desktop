@@ -10,7 +10,9 @@ le même lot, aucun alias). Les noms ci-dessous sont ceux d'après le pas 2.
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
 | `editor.selection.set`, `.clear` | entité | — | choisit, ou vide le choix | non | (pas 3) `editor.selection.changed` |
-| `editor.entity.create`, `.remove` | sorte ; entité | l'entité | fait ou retire une entité, un pas d'annulation | `remove` : oui, annulable, essai à blanc | (pas 3) `editor.scene.changed` |
+| `editor.entity.create`, `.remove` | sorte, place et nom facultatifs ; entité ou nom, sinon l'objet choisi | `create` : l'objet fait et son entité ; `remove` : — | fait ou retire une entité, un pas d'annulation | `remove` : oui, annulable, essai à blanc | (pas 3) `editor.scene.changed` |
+| `editor.entity.get` | entité ou nom ; rien : l'objet choisi | nom, forme, place, taille, couleur, visibilité | lit un objet de la scène de l'éditeur | non | — |
+| `editor.mcp_config.copy` | — | la configuration, en JSON | met au presse-papiers ce qui relie une IA à l'éditeur, trouvé par son projet (« Connecter une IA (MCP)… ») | non | — |
 | `editor.position.set`, `editor.entity.move` | entité, position ; phase du geste | — | place, un pas par geste ; `editor.entity.move` seule suffit à un programme (la place de départ, facultative, se lit dans le monde ; donnée fausse : `command.conflict`) ; un geste jamais fini reste un pas annulable et marque la scène modifiée | non | idem |
 | `editor.colour.set`, `editor.colour_shown.set`, `editor.visibility.set`, `editor.entity_name.set` | entité, valeur | — | une propriété, un pas | non | idem |
 | `editor.edit.undo`, `.redo`, `editor.history.clear` | — | le pas joué | annule, rétablit ; vide l'historique (grisée et dit pourquoi s'il est vide) | `clear` : oui, classe `destroy`, accord demandé, « ne peut pas être annulée » avant et après | idem |
@@ -78,7 +80,9 @@ rougit si une donnée gardée change sans qu'un appel figure au journal des appe
 **Ce que le pas 3 ajoute** (EX-6, EX-25, règle 09), lectures sans effet : `editor.state.get` (sélection,
 outil, document, mode du compteur, la fenêtre Réglages ouverte, sa page et sa ligne), `editor.window.list` (fenêtres, place, taille, écran, état),
 `editor.layout.get` et `editor.layout.apply`, `editor.history.list` (titres, taille, ce qui n'est pas
-annulable et pourquoi), `editor.capture` (l'image d'une fenêtre ou de la vue, sans fenêtre comprise) et
+annulable et pourquoi), `editor.capture` (l'image d'une fenêtre ou de la vue, sans fenêtre comprise ;
+faite : la dernière image présentée de la fenêtre principale, en PNG, bornée par `editor.capture_side_most` ;
+les autres fenêtres, la vue seule et le mode sans fenêtre restent à faire) et
 `editor.session.export` (la session en script de commandes rejouable, PIL-8). Les commandes du calibreur
 (`editor.calibrator.*`) sont celles de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.6 sous ce préfixe. **Rien n'est accessible par la
 seule interface après le pas 2** : la garde des données gardées, l'essai de l'auto-essai et la parité du

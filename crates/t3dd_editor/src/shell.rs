@@ -341,7 +341,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             inert(Label::MenuStop, ""),
             inert(Label::CheckScripts, ""),
             RULE,
-            inert(Label::MenuMcp, ""),
+            act(Action::ConnectAi, Label::MenuMcp),
             inert(Label::MenuListActions, ""),
             RULE,
             does(Row::Debug, Label::MenuDebug, ""),
@@ -440,6 +440,8 @@ pub(crate) struct FrameState<'a> {
     pub(crate) counts: &'a str,
     /// Whether the entry point of the host serves: what the status bar says of the bridge.
     pub(crate) link_open: bool,
+    /// Whether an AI has the accord of the person for the session.
+    pub(crate) accord: bool,
 }
 
 /// Fixed (structure): the lines of the menu of the chooser of the project.
@@ -1236,13 +1238,25 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         );
         right = face.x - between;
     }
-    let (said, ink) = bridge_words(state.link_open);
+    // An accord given for the session is said in its place, as long as it holds: a click on it
+    // takes it back.
+    let (said, ink) = if state.accord {
+        (Label::BridgeAccord, theme::chart().warning)
+    } else {
+        bridge_words(state.link_open)
+    };
     let bridge = t3dd_controls::widgets::Tagged {
         glyph: (BRIDGE_GLYPH, ink),
         words: (paint.word(said), Style::Label, ink),
         sizes: (small, glyph_gap),
     };
     let icon_x = paint.tagged_right(&bridge, (right, line.y, line.h));
+    if state.accord {
+        paint.note(
+            status_button(line, (icon_x, right - icon_x), control),
+            Hit::Accord,
+        );
+    }
     right = icon_x - between;
     paint.write_right(
         (right, line.y, line.h),

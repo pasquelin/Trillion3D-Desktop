@@ -19,6 +19,7 @@ answer. A host that was killed leaves its file behind: it is listed, `reachable:
 When exactly one host answers, every call goes to it. When several answer, name one:
 
 ```
+t3dd --attach my-game session info       # by its project, its editor first
 t3dd --attach 4242 session info          # by the number of its process
 t3dd --attach /path/to/h4242.json …      # by the file of its announcement
 ```
@@ -192,6 +193,7 @@ as the delay.
 
 ```
 t3dd mcp                                   # relay to the host that answers
+t3dd mcp --attach my-game                  # relay to the host of this project, its editor first
 t3dd mcp --attach 4242                     # relay to this host
 t3dd mcp --launch path/to/host -- --set …  # launch a host for the agent, stop it when it leaves
 ```
@@ -199,7 +201,8 @@ t3dd mcp --launch path/to/host -- --set …  # launch a host for the agent, stop
 makes the standard input and output of the tool a channel of MCP. Configure your agent to run
 it as a local server: `t3dd call mcp.get_client_config` gives the entry of its configuration
 (`mcpServers`, a server of the type `stdio`), with the words of your private folder, and
-`--attach <pid>` when a host answers; `--args '{"launch_program": "path/to/host"}'` gives the
+`--attach <project>` when a host answers, so that the entry still holds after the host starts
+again (`--attach <pid>` for a host without a project); `--args '{"launch_program": "path/to/host"}'` gives the
 entry that launches that host for the agent instead, and stops it when the agent leaves. The agent sees the catalogue merged: the commands of the host and those of
 the tool.
 
@@ -213,9 +216,20 @@ these scopes, and so is every command a call holds: the command a `command.call`
 of a `command.run_batch`, each line of a script given to `script.run` in its text. A class not
 granted is refused `command.permission_denied`; a class under confirmation (`mcp.confirm_classes`)
 answers `command.needs_confirmation`, never an effect. Grant more by `mcp.grants`, or by `--grant`
-at the launch of the tool. For a command of the host, nothing is sent: the link carries no
-confirmation of the agent yet, so a person runs that command from a terminal attached to the host
-(`t3dd --attach <pid> call <command>`), which asks the confirmation there. A command the
+at the launch of the tool.
+
+When the host is an editor, a command of the host under confirmation is asked to the person in
+front of it: an alert says in plain words what the agent wants to do, and the call waits for the
+answer. « Accept » runs this call. « Accept for this session » runs it, and lets the same agent
+change the project without asking again until the editor closes; the status bar then says so, and a
+click on it takes that approval back. « Refuse », the first button, answers `command.cancelled`.
+Without an answer within `command.confirmation_ttl_ms`, the agent reads
+`command.confirmation_expired`. The approval of a session never covers the classes `destroy` and
+`external`, a command that needs `admin`, or a path outside the project: these ask each time. An
+agent never gives itself an approval: `confirmation.approve`, `confirmation.reject` and
+`confirmation.session.revoke` are refused to it. A host without a person in front of it answers
+`command.needs_confirmation` at once; a person then runs the command from a terminal attached to
+the host (`t3dd --attach <pid> call <command>`), which asks the confirmation there. A command the
 catalogue does not know (its class is not known) is refused, and so is a script named by its path
 (`path`), whose calls the tool cannot read: give its text in `script`; a script the tool cannot
 read is refused too (`command.invalid_arguments`).

@@ -208,7 +208,10 @@ of the host (see « From a terminal » below).
 | Command | Plays |
 |---|---|
 | `editor.selection.set`, `.clear` | a click in the view or on a row of the tree; Escape |
-| `editor.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete, « Supprimer » of the menu of a row of the tree |
+| `editor.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete, « Supprimer » of the menu of a row of the tree. A program may give the first `kind`, `position` and `name`, and reads the object made with its `entity`; it names the object to remove by `entity` or by `name`, else the one chosen goes |
+| `editor.entity.get` | no button: gives a program the name, shape, place, size, colour and visibility of an object, named by `entity` or by `name`, else of the one chosen |
+| `editor.capture` | no button: gives a program the last image of the main window as a PNG, its longest side at most `editor.capture_side_most` pixels; an agent of MCP receives it as an image |
+| `editor.mcp_config.copy` | « Connecter une IA (MCP)… » of the menu of tools: puts on the clipboard the entry an agent of MCP takes to reach this editor by its project |
 | `editor.position.set`, `editor.entity.move` | a drag on an axis of the entity chosen (its moves, then one step of undo). A program sends `editor.entity.move` alone, with the new place: where the entity starts is read in the scene, and the move is one step of undo. A drag nobody ends is a step of undo too, and marks the scene changed |
 | `editor.colour.set`, `editor.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
 | `editor.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
@@ -294,7 +297,8 @@ point serves: « AI: bridge on » while a terminal or an agent can reach the edi
 off » otherwise (no host, the host still starting, its entry point switched off or stopped).
 
 Not yet: the events of the editor (a choice, the scene, the layout, the document changed), the list
-of the windows, the layout read and applied, the history listed, a capture and the export of a
+of the windows, the layout read and applied, the history listed, a capture of another window than the
+main one and the export of a
 session come in later steps; the log of the engine does not yet write who called each command.
 
 ## The file of a scene

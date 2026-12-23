@@ -183,6 +183,14 @@ pub(crate) struct EditorSettings {
               scope = user, sources = "user, session", writer = author)]
     pub(crate) lock_pause_ms: u32,
 
+    /// The longest side of the image `editor.capture` answers; a larger one is made smaller by
+    /// whole steps.
+    #[reflect(range(64..=16_384), unit = "px", editor(title = "Longest side of a capture", category = "general"))]
+    #[setting(default = 1568, machine = none,
+              origin = "reasoning: the side past which the models of vision in use make an image smaller themselves; a larger one costs a longer message and shows them no more",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) capture_side_most: u32,
+
     /// The language of the window, by its code (`fr`, `en`…); empty, the language of the system.
     /// `--language` writes it for the session.
     #[reflect(editor(title = "Language", category = "general"))]

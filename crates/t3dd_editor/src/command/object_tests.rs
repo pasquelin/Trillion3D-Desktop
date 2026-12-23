@@ -43,9 +43,8 @@ fn with_a_box() -> (Host, Session, Vec3) {
 #[test]
 fn a_move_reads_where_the_entity_starts_in_the_world() {
     let (mut host, mut session, start) = with_a_box();
-    let mut call = |session: &mut Session, name: &str, json: &str| {
-        code_of((&mut host, session), name, json)
-    };
+    let mut call =
+        |session: &mut Session, name: &str, json: &str| code_of((&mut host, session), name, json);
     let to = r#", "to_x": 3.0, "to_y": 1.0, "to_z": -2.0"#;
     let wrong = on_chosen(&session, &format!(r#", "from_x": 40.0{to}"#));
     assert_eq!(
@@ -69,9 +68,8 @@ fn a_move_reads_where_the_entity_starts_in_the_world() {
 #[test]
 fn a_gesture_never_ended_is_undone_and_said_not_saved() {
     let (mut host, mut session, start) = with_a_box();
-    let mut call = |session: &mut Session, name: &str, json: &str| {
-        code_of((&mut host, session), name, json)
-    };
+    let mut call =
+        |session: &mut Session, name: &str, json: &str| code_of((&mut host, session), name, json);
     let steps = session.editor.history.depths().0;
     for x in ["1.0", "2.0"] {
         let json = on_chosen(&session, &format!(r#", "x": {x}, "y": 2.0, "z": 0.0"#));
@@ -87,4 +85,98 @@ fn a_gesture_never_ended_is_undone_and_said_not_saved() {
     assert_eq!(session.editor.history.depths(), (steps + 1, 0), "one step");
     assert_eq!(call(&mut session, "editor.edit.undo", "{}"), None);
     assert_eq!(place(&mut session), start);
+}
+
+/// The code of the refusal of `name`, called with `json`.
+fn called(
+    (host, session): &mut (Host, Session),
+    name: &str,
+    json: &str,
+) -> Option<t3dd_base::ErrorCode> {
+    code_of((host, session), name, json)
+}
+
+/// What an object asked by `args` is, or the code of the refusal.
+fn read_object(
+    session: &Session,
+    entity: Option<super::EntityArgs>,
+    name: Option<&str>,
+) -> Result<super::ObjectState, t3dd_base::ErrorCode> {
+    let args = super::ObjectArgs {
+        entity,
+        name: name.map(str::to_owned),
+    };
+    super::commands::object_named(session, &args)
+        .and_then(|entity| super::commands::object_state(session, entity))
+        .map_err(|refused| refused.code())
+}
+
+/// Made with a shape, a place and a name, an object reads back so, by its name, by its handle and
+/// as the one chosen; made with nothing said, it is a cube, as the button makes it.
+/// Fault seen failing: the shape asked left out, a cube made.
+#[test]
+fn an_object_made_reads_back_as_asked() {
+    let (host, session, _) = with_a_box();
+    let mut both = (host, session);
+    let button = read_object(&both.1, None, None);
+    assert_eq!(
+        button.map(|object| object.kind),
+        Ok(crate::swarm::EntityKind::Cube)
+    );
+    let json = r#"{"kind": "sphere", "position": {"x": 2.0, "y": 1.5, "z": -3.0}, "name": "Lamp"}"#;
+    assert_eq!(called(&mut both, "editor.entity.create", json), None);
+    let session = &both.1;
+    let Ok(lamp) = read_object(session, None, Some("Lamp")) else {
+        panic!("the object reads by its name");
+    };
+    assert_eq!(lamp.kind, crate::swarm::EntityKind::Sphere);
+    let at = lamp.position;
+    assert_eq!((at.x, at.y, at.z), (2.0, 1.5, -3.0));
+    assert!(lamp.visible && lamp.chosen);
+    assert_eq!(read_object(session, None, None), Ok(lamp.clone()));
+    assert_eq!(read_object(session, Some(lamp.entity), None), Ok(lamp));
+}
+
+/// An object is named one way, and by a name that says which: a name unknown, a name two objects
+/// have, and a handle given with a name are refused, nothing removed.
+/// Fault seen failing: the first of two objects of the same name removed.
+#[test]
+fn a_name_that_does_not_say_which_object_is_refused() {
+    let (host, session, _) = with_a_box();
+    let mut both = (host, session);
+    for _ in 0..2 {
+        let made = called(&mut both, "editor.entity.create", r#"{"name": "Twin"}"#);
+        assert_eq!(made, None);
+    }
+    let count = both.1.swarm.objects().count();
+    let conflict = Some(t3dd_command::codes::CONFLICT);
+    let twin = called(&mut both, "editor.entity.remove", r#"{"name": "Twin"}"#);
+    assert_eq!(twin, conflict);
+    let nobody = called(&mut both, "editor.entity.remove", r#"{"name": "Nobody"}"#);
+    assert_eq!(nobody, Some(super::codes::UNKNOWN_NAME));
+    let two_ways = on_chosen(&both.1, r#", "name": "Twin""#);
+    let refused = called(&mut both, "editor.entity.remove", &two_ways);
+    assert_eq!(refused, Some(t3dd_command::codes::INVALID_ARGUMENTS));
+    assert_eq!(both.1.swarm.objects().count(), count);
+}
+
+/// An object not chosen is removed by its name, the one chosen left there and chosen, and one
+/// undo gives it back.
+/// Fault seen failing: the one chosen removed in its place.
+#[test]
+fn an_object_is_removed_by_its_name() {
+    let (host, session, _) = with_a_box();
+    let mut both = (host, session);
+    for name in ["Table", "Chair"] {
+        let json = format!(r#"{{"name": "{name}"}}"#);
+        assert_eq!(called(&mut both, "editor.entity.create", &json), None);
+    }
+    let chair = chosen(&both.1);
+    let removed = called(&mut both, "editor.entity.remove", r#"{"name": "Table"}"#);
+    assert_eq!(removed, None);
+    assert_eq!(chosen(&both.1), chair);
+    let gone = read_object(&both.1, None, Some("Table"));
+    assert_eq!(gone, Err(super::codes::UNKNOWN_NAME));
+    assert_eq!(called(&mut both, "editor.edit.undo", "{}"), None);
+    assert!(read_object(&both.1, None, Some("Table")).is_ok());
 }

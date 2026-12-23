@@ -63,6 +63,114 @@ pub struct EntityArgs {
     pub generation: u32,
 }
 
+/// An object of the scene, by its handle or by its name as the tree of the scene shows it; the
+/// one chosen when neither is given.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.object_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjectArgs {
+    pub entity: Option<EntityArgs>,
+    pub name: Option<String>,
+}
+
+/// A point, in metres: x across, y up, z towards the viewer at the start.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.point_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PointArgs {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+/// An object to make: its shape (a cube when none is said), where (over the middle of the floor)
+/// and its name (that of its shape, with a number).
+#[t3dd_command::command_args]
+#[reflect(name = "editor.object_make_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjectMakeArgs {
+    pub kind: crate::swarm::EntityKind,
+    pub position: Option<PointArgs>,
+    pub name: Option<String>,
+}
+
+/// What `editor.mcp_config.copy` put on the clipboard.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.mcp_config", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct McpConfigState {
+    /// The configuration, as JSON.
+    #[reflect(trusted)]
+    pub config: String,
+}
+
+/// The words of the tool of the terminal that serve MCP to the host of a project.
+///
+/// Fixed (format): its program, the mode that serves MCP, the option that names the host.
+const MCP_TOOL: (&str, &str, &str) = ("t3dd", "mcp", "--attach");
+
+/// The configuration that connects a client of MCP to the editor of `project`: the tool beside
+/// the program of the editor when it is there (read once), else the one of the search path.
+fn mcp_config(project: &str) -> String {
+    static TOOL: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
+        let beside = std::env::current_exe().ok()?.with_file_name(MCP_TOOL.0);
+        beside
+            .is_file()
+            .then(|| beside.to_string_lossy().into_owned())
+    });
+    let (tool, mode, attach) = MCP_TOOL;
+    let mut words = vec![mode.to_owned()];
+    // Without a project, the only host that answers is taken.
+    if !project.is_empty() {
+        words.extend([attach.to_owned(), project.to_owned()]);
+    }
+    t3dd_mcp::client_config("", TOOL.as_deref().unwrap_or(tool), &words)
+}
+
+/// An object of the scene as it stands: `entity` names it in the other commands.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.object", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjectState {
+    pub entity: EntityArgs,
+    /// Its name, as the tree of the scene shows it.
+    #[reflect(untrusted)]
+    pub name: String,
+    pub kind: crate::swarm::EntityKind,
+    /// Where its centre is, in metres.
+    pub position: PointArgs,
+    /// Its whole size on each axis, in metres; zero for a light or a camera.
+    pub size: PointArgs,
+    /// Its colour, 0 to 255.
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+    /// Whether the view shows it.
+    pub shown: bool,
+    /// Whether it is the one chosen.
+    pub chosen: bool,
+}
+
+/// What an image of the editor shows.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.capture_what", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptureWhat {
+    /// The view of the scene alone.
+    #[default]
+    View,
+    /// The whole main window, its panels included.
+    Window,
+}
+
+/// The image asked: the view of the scene, unless `what` says the window.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.capture_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CaptureArgs {
+    pub what: CaptureWhat,
+}
+
 /// An entity and a point, in metres.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.place_args", default)]
@@ -899,16 +1007,17 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
 #[t3dd_command::command_set(module = "editor")]
 pub mod commands {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, DestroyCtx, HandlerResult, NoArgs, NoResult, ObserveCtx,
-        Plan, WorldAccess,
+        Applied, CommandError, ControlCtx, DestroyCtx, HandlerResult, ImageAnswer, JobCtx, JobStep,
+        NoArgs, NoResult, ObserveCtx, Plan, Prepared, WorldAccess,
     };
     use t3dd_ecs::EntityHandle;
     use t3dd_math::Vec3;
 
     use super::{
-        BranchArgs, CameraArgs, ColourArgs, DocumentArgs, EditorState, EntityArgs, FilterArgs,
-        FlyArgs, FoldArgs, LayoutSizeArgs, LogFilterArgs, LookArgs, ModuleArgs, MoveArgs, NameArgs,
-        PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
+        BranchArgs, CameraArgs, CaptureArgs, CaptureWhat, ColourArgs, DocumentArgs, EditorState,
+        EntityArgs, FilterArgs, FlyArgs, FoldArgs, LayoutSizeArgs, LogFilterArgs, LookArgs,
+        ModuleArgs, MoveArgs, NameArgs, ObjectArgs, ObjectMakeArgs, ObjectState, PanelArgs,
+        PanelMoveArgs, PartArgs, PlaceArgs, PointArgs, RowArgs, ScrollArgs, SettingArgs,
         SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs,
         UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
     };
@@ -2018,17 +2127,148 @@ pub mod commands {
         nothing(args)
     }
 
-    /// Make a box over the middle of the floor, and choose it.
-    #[command(name = "editor.entity.create", effect = control, errors(codes::MAKING),
-              example(args = "{}"))]
-    pub(crate) fn entity_create(
-        _args: &NoArgs,
+    /// Take an image of the editor, to see what it shows now: a PNG.
+    ///
+    /// The view of the scene, or the whole main window. Its longest side holds at most
+    /// `editor.capture_side_most` pixels. Taken from the last image the engine showed, read off
+    /// the images: it never slows the window.
+    #[command(
+        name = "editor.capture",
+        effect = observe,
+        phase = background,
+        scope = global,
+        priority = interactive,
+        requires(gpu),
+        prepared_at_boundary = capture_prepare,
+        example(args = "{}"),
+        example(args = r#"{"what": "window"}"#),
+    )]
+    pub(crate) fn capture(
+        args: &CaptureArgs,
+        result: &mut ImageAnswer,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        let shape = crate::display::capture_shape().ok_or_else(session_missing)?;
+        let area = match args.what {
+            CaptureWhat::View => Some(shape.view),
+            CaptureWhat::Window => None,
+        };
+        let taken = t3dd_gpu::last_image(ctx, area, shape.side_most)?;
+        *result = ImageAnswer::png(&taken.png, taken.width, taken.height);
+        Ok(JobStep::Done)
+    }
+
+    fn capture_prepare(
+        _args: &CaptureArgs,
+        _result: &mut ImageAnswer,
         ctx: &mut ControlCtx<'_>,
-    ) -> Result<NoResult, CommandError> {
+    ) -> Result<Prepared, CommandError> {
+        t3dd_gpu::prepare_last_image(ctx)
+    }
+
+    /// The object `args` names: the entity given, the one object of that name, or the one chosen.
+    /// Refused for both a handle and a name, for a name no object has, or that several have.
+    fn object_named(session: &Session, args: &ObjectArgs) -> Result<EntityHandle, CommandError> {
+        let name = match (&args.entity, &args.name) {
+            (Some(entity), None) => return handle(entity),
+            (None, None) => return chosen_or_refused(&session.editor),
+            (None, Some(name)) => name,
+            (Some(_), Some(_)) => {
+                return Err(refuse(
+                    &t3dd_command::codes::INVALID_ARGUMENTS,
+                    t3dd_base::message!("name the object by its entity or by its name, not both"),
+                ));
+            }
+        };
+        match session.swarm.named(name, session.names.all()).as_slice() {
+            [] => Err(unknown_name("object of the scene", name)),
+            [one] => Ok(*one),
+            several => {
+                let handles: Vec<String> = several
+                    .iter()
+                    .map(|entity| {
+                        let EntityArgs { index, generation } = super::entity_args(*entity);
+                        format!("{{index: {index}, generation: {generation}}}")
+                    })
+                    .collect();
+                Err(refuse(
+                    &t3dd_command::codes::CONFLICT,
+                    t3dd_base::message!(
+                        "several objects are named {name}: give one as entity, among {handles}",
+                        name = name,
+                        handles = handles.join(", ")
+                    ),
+                ))
+            }
+        }
+    }
+
+    /// The object `entity` as it stands; refused for one gone.
+    fn object_state(session: &Session, entity: EntityHandle) -> Result<ObjectState, CommandError> {
+        let values = session.swarm.look(entity).ok_or_else(entity_gone)?;
+        let point = |at: Vec3| PointArgs {
+            x: at.x,
+            y: at.y,
+            z: at.z,
+        };
+        let mut name = String::new();
+        crate::panels::write_name(&mut name, values.naming, session.names.all());
+        Ok(ObjectState {
+            entity: super::entity_args(entity),
+            name,
+            kind: EntityKind::of(values.kind),
+            position: point(values.position.at),
+            size: point(values.extent.half + values.extent.half),
+            red: values.tint.red,
+            green: values.tint.green,
+            blue: values.tint.blue,
+            shown: values.visibility.shown,
+            chosen: session.editor.kept().chosen == Some(entity),
+        })
+    }
+
+    /// Read an object of the scene: its name, shape, place, size, colour and visibility.
+    ///
+    /// The one named by `entity` or by `name`, else the one chosen. `entity` of the answer names it
+    /// in the other commands.
+    #[command(name = "editor.entity.get", effect = observe,
+              errors(codes::NONE_CHOSEN, codes::GONE, codes::UNKNOWN_NAME, t3dd_command::codes::CONFLICT),
+              example(args = r#"{"name": "Box"}"#))]
+    pub(crate) fn entity_get(
+        args: &ObjectArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ObjectState, CommandError> {
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        object_state(session, object_named(session, args)?)
+    }
+
+    /// Make an object of the scene and choose it: one step of undo.
+    ///
+    /// A cube over the middle of the floor, unless `kind`, `position` or `name` say otherwise.
+    /// Answers the object made: its `entity` names it in the other commands.
+    #[command(name = "editor.entity.create", effect = control,
+              errors(codes::MAKING, codes::NO_NAME),
+              example(args = r#"{"kind": "cube", "position": {"x": 0.0, "y": 0.5, "z": 0.0}, "name": "Table"}"#))]
+    pub(crate) fn entity_create(
+        args: &ObjectMakeArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<ObjectState, CommandError> {
         let session = session(ctx)?;
         not_making(&session.editor)?;
+        let naming = args
+            .name
+            .as_deref()
+            .map(|name| naming_of(session, name))
+            .transpose()?;
         session.editor.made += 1;
-        let values = EntityValues::newborn(session.editor.made + 1, session.ids.next());
+        let number = session.editor.made + 1;
+        let mut values = EntityValues::newborn_of(args.kind, number, session.ids.next());
+        if let Some(PointArgs { x, y, z }) = args.position {
+            values.position.at = Vec3::new(x, y, z);
+        }
+        if let Some(naming) = naming {
+            values.naming = naming;
+        }
         let entity = session.swarm.create(&values).map_err(|_| {
             refuse(
                 &t3dd_command::codes::INTERNAL,
@@ -2041,10 +2281,13 @@ pub mod commands {
             .history
             .record(Edit::Made(values, entity, none));
         session.editor.kept_mut(writ()).chosen = Some(entity);
-        Ok(NoResult::default())
+        object_state(session, entity)
     }
     #[plan]
-    fn entity_create_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    fn entity_create_plan(
+        args: &ObjectMakeArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
@@ -2075,17 +2318,20 @@ pub mod commands {
         axes.unwrap_or_default()
     }
 
-    /// Remove the entity chosen.
+    /// Remove an object of the scene: one step of undo.
+    ///
+    /// The one named by `entity` or by `name`, else the one chosen.
     #[command(name = "editor.entity.remove", effect = control,
-              errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
-              example(args = "{}"))]
+              errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE, codes::UNKNOWN_NAME,
+                     t3dd_command::codes::CONFLICT),
+              example(args = r#"{"name": "Table"}"#))]
     pub(crate) fn entity_remove(
-        _args: &NoArgs,
+        args: &ObjectArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         not_making(&session.editor)?;
-        let entity = chosen_or_refused(&session.editor)?;
+        let entity = object_named(session, args)?;
         let values = session
             .swarm
             .remove(entity)
@@ -2100,7 +2346,7 @@ pub mod commands {
         Ok(NoResult::default())
     }
     #[plan]
-    fn entity_remove_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    fn entity_remove_plan(args: &ObjectArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
@@ -2384,24 +2630,12 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let (entity, session) = editable(&args.entity, ctx)?;
-        let words = cut_name(args.name.trim());
-        if words.is_empty() {
-            return Err(refuse(
-                &codes::NO_NAME,
-                t3dd_base::message!("a name is needed"),
-            ));
-        }
         let from = session
             .swarm
             .read(entity)
             .map(|values| values.naming)
             .ok_or_else(entity_gone)?;
-        let Some(to) = session.names.naming(words) else {
-            return Err(refuse(
-                &codes::NO_NAME,
-                t3dd_base::message!("no more names can be kept"),
-            ));
-        };
+        let to = naming_of(session, &args.name)?;
         if to != from {
             session.swarm.name(entity, to);
             session
@@ -2414,6 +2648,24 @@ pub mod commands {
     #[plan]
     fn entity_name_set_plan(args: &NameArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         nothing(args)
+    }
+
+    /// The naming of the name `given`, its spaces at both ends left out, cut past the longest name;
+    /// refused for an empty one, or once no more names can be kept.
+    fn naming_of(session: &mut Session, given: &str) -> Result<crate::swarm::Naming, CommandError> {
+        let words = cut_name(given.trim());
+        if words.is_empty() {
+            return Err(refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!("a name is needed"),
+            ));
+        }
+        session.names.naming(words).ok_or_else(|| {
+            refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!("no more names can be kept"),
+            )
+        })
     }
 
     /// `words` within the longest name, cut on a letter.
@@ -4233,6 +4485,29 @@ pub mod commands {
         nothing(args)
     }
 
+    /// Put on the clipboard of the system what connects an AI to this editor.
+    ///
+    /// The configuration a client of MCP takes, as JSON: it starts the tool of the terminal, which
+    /// finds the editor by its project, so that it holds after a restart of the editor. The client
+    /// then reads, and asks the person before each change. What « Connect an AI (MCP) » of the
+    /// menu of tools plays.
+    #[command(name = "editor.mcp_config.copy", effect = control, example(args = "{}"))]
+    pub(crate) fn mcp_config_copy(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<McpConfigState, CommandError> {
+        let config = mcp_config(ctx.registry().project());
+        // Put on the clipboard by the editor once the command is played, off the images.
+        session(ctx)?.editor.copied = Some(config.clone());
+        Ok(McpConfigState { config })
+    }
+    #[plan]
+    fn mcp_config_copy_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(plan_of(
+            "the configuration that connects an AI goes on the clipboard".to_owned(),
+        ))
+    }
+
     /// Put the name of a setting on the clipboard of the system.
     ///
     /// Its technical name, as a terminal types it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.5): what
@@ -4566,6 +4841,8 @@ pub(crate) enum Action {
     CalibratorChoose(u32),
     /// Every panel back where it lay at the opening.
     ResetLayout,
+    /// What connects an AI goes on the clipboard.
+    ConnectAi,
     /// Every panel of the main window hidden for the view, or given back.
     Maximize(bool),
     /// The key and the row of the menu of [`Self::Maximize`]: played as the other state of what
@@ -4695,8 +4972,14 @@ impl Action {
             Self::Quit => visit(commands::AppCloseCommand::REF.name, &CloseArgs::default()),
             Self::Undo => visit(commands::EditUndoCommand::REF.name, &none),
             Self::Redo => visit(commands::EditRedoCommand::REF.name, &none),
-            Self::CreateBox => visit(commands::EntityCreateCommand::REF.name, &none),
-            Self::Remove => visit(commands::EntityRemoveCommand::REF.name, &none),
+            Self::CreateBox => visit(
+                commands::EntityCreateCommand::REF.name,
+                &ObjectMakeArgs::default(),
+            ),
+            Self::Remove => visit(
+                commands::EntityRemoveCommand::REF.name,
+                &ObjectArgs::default(),
+            ),
             Self::Colour(entity, colour) => visit(
                 commands::ColourSetCommand::REF.name,
                 &colour_args(entity, colour),
@@ -4784,6 +5067,7 @@ impl Action {
                 &panel_args(panel, true),
             ),
             Self::ResetLayout => visit(commands::LayoutResetCommand::REF.name, &none),
+            Self::ConnectAi => visit(commands::McpConfigCopyCommand::REF.name, &none),
             Self::ViewTool(list, line) => visit(
                 commands::ViewToolSetCommand::REF.name,
                 &ViewToolArgs { list, line },
@@ -5012,6 +5296,7 @@ impl Action {
             | Self::PanelShow(panel)
             | Self::PanelDetach(panel, _) => panel_title(panel),
             Self::ResetLayout | Self::LayoutSize(..) => Label::MenuResetLayout,
+            Self::ConnectAi => Label::MenuMcp,
             Self::Fold(..) => Label::FoldAll,
             Self::ViewTool(..) => Label::MenuGrid,
             Self::FilesView(..) => Label::PanelFiles,
@@ -7130,11 +7415,12 @@ mod tests {
             Action::CalibratorShare(..) => 65,
             Action::CalibratorChoose(_) => 66,
             Action::CalibratorToPane(_) => 67,
+            Action::ConnectAi => 68,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 68;
+    const ACTION_KINDS: usize = 69;
 
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
@@ -7215,6 +7501,7 @@ mod tests {
             Action::CalibratorShare(t3dd_controls::widgets::SplitEdge::Down, 0.25),
             Action::CalibratorChoose(1),
             Action::CalibratorToPane(1),
+            Action::ConnectAi,
         ]
     }
 
