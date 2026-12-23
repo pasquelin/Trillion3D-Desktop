@@ -2171,7 +2171,11 @@ fn a_bar_of_tools_wears_its_frame_and_its_tool_on_in_the_accent() {
 /// Faults to be seen: the shadow left out of the rectangle; a colour not multiplied.
 #[test]
 fn a_bar_over_clear_pixels_keeps_its_corners_and_its_shadow_clear() {
-    let (look, text) = look_and_text();
+    let (mut look, text) = look_and_text();
+    // Bright: a dark colour not multiplied stays under most opacities.
+    let bright = [u8::MAX; 4];
+    (look.surface, look.border) = (bright, bright);
+    look.furniture_shadow.0[..3].fill(u8::MAX);
     let bar = Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Row);
     let (wide, high) = (400, 100);
     let mut canvas = filled_canvas(400, 100, Pixel::default());

@@ -919,6 +919,7 @@ impl PaintedWords {
             core::num::NonZeroU32::MIN,
         )));
         packet.view = Some(ViewPlace::new(area));
+        packet.placed = self.next.fetch_add(1, Ordering::Relaxed);
         self.taken.store(Some(Arc::new(packet)));
     }
 
@@ -1807,6 +1808,32 @@ mod tests {
         let _ = painted(&mut layer, &ChangedAreas::none(), None);
         assert!(!image(&shared, true));
         assert_eq!(held(), NO_FORM, "no view");
+    }
+
+    /// A cover that changes its width alone is sent; the bar beside it, in the texture already, is not.
+    /// Fault to be seen: every cover sent again as one moves.
+    #[test]
+    fn a_cover_that_moves_sends_no_other() {
+        let (shared, mut layer) = painter();
+        let bar = Area::new(20, 20, 10, 10);
+        let over = |line: Area| {
+            let mut view = ViewPlace::new(Area::new(10, 10, 50, 40));
+            assert!(view.cover(bar) && view.cover(line));
+            view
+        };
+        let _ = painted(
+            &mut layer,
+            &ChangedAreas::whole(),
+            Some(&over(Area::new(40, 40, 8, 2))),
+        );
+        assert!(!image(&shared, true));
+        let line = Area::new(40, 40, 6, 2);
+        let given = painted(&mut layer, &ChangedAreas::none(), Some(&over(line)));
+        assert_eq!(
+            given,
+            [line, bar, line],
+            "what is sent, then the covers kept"
+        );
     }
 
     /// A packet whose covers found no room is not in the output, though the rest of it is: it is sent

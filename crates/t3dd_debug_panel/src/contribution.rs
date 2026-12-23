@@ -339,7 +339,7 @@ pub(crate) mod tests {
             format: FORMAT,
             row_bytes: 400,
         };
-        let shared = OutputShared::new(WindowId::from_raw(handle_at(0)));
+        let shared = Arc::new(OutputShared::new(WindowId::from_raw(handle_at(0))));
         let place = |extent, format| {
             let window = CurrentTexture {
                 texture: TextureId::from_raw(handle_at(1)),
@@ -352,6 +352,10 @@ pub(crate) mod tests {
         assert_eq!(place([80, 500], FORMAT), Some(Area::new(10, 10, 70, 50)));
         assert_eq!(place([10, 500], FORMAT), None, "no room");
         assert_eq!(place([500, 500], TextureFormat::Rgba8Unorm), None);
+        // An interface painted there, without a view: never on it.
+        let painter = t3dd_present::PaintedLayer::open(&shared, Box::new(|| {}));
+        assert!(painter.is_some());
+        assert_eq!(place([500, 500], FORMAT), None, "on the interface");
         // The view of an editor, under its interface.
         t3dd_present::test_support::place_view(&shared, Area::new(200, 100, 250, 300));
         assert_eq!(

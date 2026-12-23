@@ -498,3 +498,53 @@ impl PassRecord for FinalPass {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::{handle_at, name_key};
+    use t3dd_platform::WindowId;
+    use t3dd_render_graph::ContributionId;
+
+    use super::*;
+
+    /// A view that moves, or a cover of it, has its pass recorded again, whatever its covers hold: the
+    /// rectangles laid are in its commands. Fault to be seen: the place left out of the stamp, a bar
+    /// that closes still drawn.
+    #[test]
+    fn a_view_placed_again_is_drawn_again() {
+        let shared = Arc::new(OutputShared::new(WindowId::from_raw(handle_at(0))));
+        let mut set = PassSetBuilder::new(ContributionId(1), 1);
+        let texture = set.import_texture(
+            name_key("test_source"),
+            ImportedTexture::Current(shared.output_cell().clone()),
+            Use::CopySource,
+            Use::CopySource,
+        );
+        let mut pass = set.pass(FINAL_PASS);
+        let token = pass.sample(texture, ReadStage::Fragment, None).token();
+        let pipeline = PipelineId::from_raw(handle_at(1));
+        let space = SourceSpace::of(ColorSpace::LinearSrgb)
+            .unwrap_or_else(|error| panic!("a linear space: {error}"));
+        let drawn = FinalPass {
+            shared: Arc::clone(&shared),
+            format: TextureFormat::Bgra8Unorm,
+            pipeline,
+            sampler: SamplerIndex(0),
+            space,
+            extent: SourceExtent::Output,
+            output: None,
+            covers: Some(Covers {
+                pipeline,
+                read: token,
+            }),
+            read: token,
+            written: token,
+        };
+        let stamp = || drawn.stamp(&ImageFacts::default());
+        t3dd_present::test_support::place_view(&shared, Area::new(0, 0, 8, 8));
+        let first = stamp();
+        assert_eq!(stamp(), first, "nothing moved");
+        t3dd_present::test_support::place_view(&shared, Area::new(2, 0, 8, 8));
+        assert_ne!(stamp(), first, "moved");
+    }
+}
