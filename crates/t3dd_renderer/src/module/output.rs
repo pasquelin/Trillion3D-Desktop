@@ -113,7 +113,7 @@ struct OutputWorld {
     images: Arc<ImagesMade>,
     /// The consumer of its images; none until the conductor has a place for it.
     lease: Option<ConsumerLease>,
-    /// Whether the conductor has not answered `lease` yet, as last read.
+    /// Whether the answer to `lease` is still to be read, and said to the scene.
     unanswered: bool,
     /// Why its consumer was refused: asked again with another stage only.
     refused: Option<ErrorCode>,
@@ -429,7 +429,7 @@ impl DrawnOutput {
     }
 
     /// Inscribes the consumers that miss, one per world, and says to its scene each one the conductor
-    /// took since: the complete publication it asked then comes with a step. Whether to come back: the
+    /// took since, once it has slots: the complete publication asked then comes with a step. Whether to come back: the
     /// queue of the conductor is full, or it has not answered, which wakes nobody.
     pub(super) fn inscribe(
         &mut self,
@@ -453,8 +453,11 @@ impl DrawnOutput {
                             continue;
                         }
                         ConsumerState::Added => {
-                            if let Some(scene) = scene {
-                                scene.note_publication_asked();
+                            if let Some(scene) = scene
+                                && !scene.note_publication_asked()
+                            {
+                                // Said at the point of service that gives it its first slots.
+                                continue;
                             }
                         }
                         ConsumerState::Refused(code) => {

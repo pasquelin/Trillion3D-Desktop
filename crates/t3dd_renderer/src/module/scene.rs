@@ -152,9 +152,17 @@ impl WorldScene {
         }
     }
 
-    /// The conductor took a consumer of it, and asks a complete publication for it.
-    pub(super) fn note_publication_asked(&mut self) {
+    /// The conductor took a consumer of it, and asks a complete publication for it. `false` while the
+    /// scene has no slot, nothing noted: read then, it would be asked a second time.
+    pub(super) fn note_publication_asked(&mut self) -> bool {
+        let shared = &self.shared;
+        // Held by the head of an image, which asks another point of service.
+        let slots = shared.scene.with(|scene| scene.model.capacity());
+        if slots.is_none_or(|slots| slots == 0) {
+            return false;
+        }
         self.publication_asked = PUBLICATIONS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        true
     }
 
     /// The point of service, at `now`, the card done with the images up to `done`; `before` changes the scene

@@ -16,6 +16,11 @@ La règle est au §3.10 de l'architecture de l'éditeur et au §3.20 du rendu de
 3. La piste principale est en pause. `editor_display` lui fait jouer un pas après un changement, un seul à la
    fois. Un pas refusé parce qu'un autre contrôle tient la piste est redemandé. Au repos, il n'en demande
    aucun.
+   Une scène du rendu ne lit le monde que par un pas joué après l'inscription de son consommateur. Le rendu
+   donne donc un numéro à chaque publication complète qu'il attend (`SceneReport::publication_asked`).
+   `editor_display` doit un seul pas à chaque numéro. La règle vaut pour une vue rouverte, une sortie refaite
+   et des enregistrements perdus. Un objet refusé ou une carte pleine ne donne aucun numéro à chaque image.
+   Le rendu relit la fin de l'image qui porte la scène, car personne ne la lui dit.
 4. Le processeur dessine la vue jusqu'à l'image du moteur qui a tous les objets. Le passage ne montre donc
    aucune image vide.
 5. Pendant un changement de taille, la vue est dessinée à la taille de sa place, dans la même image.
@@ -32,6 +37,9 @@ Ces promesses restent dues. Aucune n'est retirée.
 - **`--self-test` et `--snapshot`** : ils lisent l'image de l'interface, donc encore la vue du processeur.
 - **L'ombre et les coins arrondis des barres posées sur la vue** : une couverture est opaque (lot 359). L'ombre
   se perd sous la vue.
+- **La mémoire rendue à la fermeture** : une image compilée remplacée reste tenue par la boucle d'image, donc ses
+  tableaux aussi. Le rendu les redemande de plus en plus rarement (`render.scene.retry_least_ms` à
+  `retry_most_ms`).
 - **Le retrait de la vue provisoire** (§3.10) : elle attend les trois points ci-dessus.
 - **L'essai « aucune allocation » sur l'image complète de l'éditeur** : seuls ses morceaux ont leur essai (la
   caméra tenue et ses images, la liste des objets, leur suivi).
