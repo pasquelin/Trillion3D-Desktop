@@ -120,6 +120,8 @@ pub struct SceneCounts {
     pub sources_kept: u64,
     /// Growths the budget refused.
     pub growths_refused: u64,
+    /// The changes applied: instances added, changed or removed.
+    pub changes: u64,
 }
 
 /// What a point of service did.
@@ -399,7 +401,10 @@ impl SceneModel {
         for delta in lane {
             match delta.kind() {
                 Some(DeltaKind::Header) if delta.is_complete() => self.open_complete(),
-                Some(DeltaKind::Remove) => self.mark_leaving(delta),
+                Some(DeltaKind::Remove) => {
+                    self.counts.changes = self.counts.changes.saturating_add(1);
+                    self.mark_leaving(delta);
+                }
                 _ => {}
             }
         }
@@ -409,6 +414,7 @@ impl SceneModel {
     pub fn take_rows(&mut self, lane: &[DrawDelta]) {
         for delta in lane {
             if matches!(delta.kind(), Some(DeltaKind::Add | DeltaKind::Changed)) {
+                self.counts.changes = self.counts.changes.saturating_add(1);
                 self.take_row(delta);
             }
         }
@@ -546,15 +552,17 @@ impl SceneModel {
         served
     }
 
+    /// The instances of the world, those without a slot too.
+    pub(crate) fn instances_named(&self) -> u64 {
+        // An instance lost is counted each time a row names it: never more than there are indices.
+        (u64::from(self.slots.held()) + u64::from(self.cases.held()) + u64::from(self.slots_lost))
+            .min(u64::from(self.indices))
+    }
+
     /// The least slots the scene should have: those held, resting, waiting and lost, and the
     /// margin.
     fn slots_wanted(&self) -> u64 {
-        // An instance lost is counted each time a row names it: never more than there are indices.
-        let instances = (u64::from(self.slots.held())
-            + u64::from(self.cases.held())
-            + u64::from(self.slots_lost))
-        .min(u64::from(self.indices));
-        let live = instances + u64::from(self.slots.resting());
+        let live = self.instances_named() + u64::from(self.slots.resting());
         let margin = headroom(live, self.setup.headroom_permille);
         live + margin.max(u64::from(self.setup.block_slots))
     }

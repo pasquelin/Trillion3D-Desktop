@@ -12,7 +12,7 @@
 use t3dd_base::Nanos;
 use t3dd_frame::publish::TransformRecord;
 
-use crate::scene::retry::Retry;
+use crate::scene::retry::{Retry, RetryWaits};
 use crate::scene::{at, headroom};
 
 /// One unit: some records of one step, which follow one another in its lanes.
@@ -249,16 +249,21 @@ impl StepRoom {
     /// Whether a publication may repair at `now` what the ring refused, its regions holding
     /// `region_bytes`: once they have grown; else, when they hold the `whole_bytes` of such a
     /// publication, further and further apart, the geometry sent before the steps having filled them.
-    pub fn is_ring_repaired(&mut self, region_bytes: u64, whole_bytes: u64, now: Nanos) -> bool {
+    pub fn is_ring_repaired(
+        &mut self,
+        region_bytes: u64,
+        whole_bytes: u64,
+        (now, waits): (Nanos, &RetryWaits),
+    ) -> bool {
         let Some(short) = self.ring_short else {
-            if self.ring_again.is_over(now) {
+            if self.ring_again.is_over(now, waits) {
                 self.ring_again = Retry::default();
             }
             return false;
         };
         let fits = whole_bytes <= region_bytes;
         if fits && !self.ring_waits {
-            self.ring_again.put_off(now);
+            self.ring_again.put_off(now, waits);
         }
         self.ring_waits = fits;
         if region_bytes <= short && !(fits && self.ring_again.is_due(now)) {
@@ -328,6 +333,10 @@ mod tests {
             Quat::IDENTITY,
             Vec3::ONE,
         )
+    }
+
+    fn waits() -> RetryWaits {
+        RetryWaits::new(100, 4_000)
     }
 
     fn lanes(counts: &[u32]) -> Vec<Vec<TransformRecord>> {
@@ -421,14 +430,15 @@ mod tests {
     /// Fault to see failing: a publication asked at each image, refused again by the same ring.
     #[test]
     fn a_full_ring_asks_a_publication_once_it_has_grown() {
+        let waits = waits();
         let start = Nanos(0);
         let mut room = StepRoom::default();
-        assert!(!room.is_ring_repaired(64, 128, start));
+        assert!(!room.is_ring_repaired(64, 128, (start, &waits)));
         room.note_refused(3, 64);
-        assert!(!room.is_ring_repaired(64, 128, start));
+        assert!(!room.is_ring_repaired(64, 128, (start, &waits)));
         room.note_refused(3, 128);
-        assert!(room.is_ring_repaired(128, 128, start));
-        assert!(!room.is_ring_repaired(256, 128, start));
+        assert!(room.is_ring_repaired(128, 128, (start, &waits)));
+        assert!(!room.is_ring_repaired(256, 128, (start, &waits)));
         assert_eq!((room.lost, room.republished), (6, 1));
     }
 
@@ -436,22 +446,23 @@ mod tests {
     /// may have left. Fault to see failing: the growth of its regions awaited alone.
     #[test]
     fn a_ring_that_does_not_grow_is_asked_again() {
+        let rules = waits();
         let mut room = StepRoom::default();
         let mut now = Nanos(0);
         let mut waits = Vec::new();
         for _ in 0..3 {
             room.note_refused(1, 64);
-            assert!(!room.is_ring_repaired(64, 64, now));
+            assert!(!room.is_ring_repaired(64, 64, (now, &rules)));
             let due = room.ring_due().unwrap_or(now);
             waits.push(due.0 - now.0);
             now = due;
-            assert!(room.is_ring_repaired(64, 64, now));
+            assert!(room.is_ring_repaired(64, 64, (now, &rules)));
             assert_eq!(room.ring_due(), None);
         }
         assert_eq!([waits[1], waits[2]], [waits[0] * 2, waits[0] * 4]);
         // A publication the regions do not hold is not asked: they would refuse it again.
         room.note_refused(1, 64);
-        assert!(!room.is_ring_repaired(64, 65, Nanos(u64::MAX)));
+        assert!(!room.is_ring_repaired(64, 65, (Nanos(u64::MAX), &rules)));
         assert_eq!(room.ring_due(), None);
     }
 

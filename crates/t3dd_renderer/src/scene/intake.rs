@@ -30,7 +30,9 @@ use crate::scene::lent::Lent;
 use crate::scene::lot::{ImageLot, SceneLink};
 use crate::scene::meshes::MeshWork;
 use crate::scene::model::{SceneModel, SceneSetup, Served};
+use crate::scene::retry::RetryWaits;
 use crate::scene::step_records::StepRoom;
+use crate::settings::RenderSceneSettings;
 use crate::shaders::generated::DrawDelta;
 use crate::view::head::{HeadViews, WatchedCameras};
 
@@ -50,6 +52,28 @@ pub struct SceneChannels {
     pub added: PublishChannel<TransformRecord>,
 }
 
+/// The settings of a scene taken without making it again.
+#[derive(Clone, Copy, Debug)]
+pub struct SceneRules {
+    /// `render.scene.upload_unit_slots`.
+    upload_unit: u32,
+    /// `render.scene.headroom_permille`.
+    headroom_permille: u32,
+    /// When what was refused is asked again.
+    pub(crate) waits: RetryWaits,
+}
+
+impl SceneRules {
+    /// Those of `settings`.
+    pub fn of(settings: &RenderSceneSettings) -> Self {
+        Self {
+            upload_unit: settings.upload_unit_slots.max(1),
+            headroom_permille: settings.headroom_permille,
+            waits: RetryWaits::new(settings.retry_least_ms, settings.retry_most_ms),
+        }
+    }
+}
+
 /// One world shown on one device: the model the processor keeps, and the arrays of the card.
 #[derive(Debug)]
 pub struct DeviceScene {
@@ -59,14 +83,13 @@ pub struct DeviceScene {
     pub card: CardScene,
     /// The room of the records of an image.
     pub room: StepRoom,
-    /// `render.scene.upload_unit_slots`.
-    upload_unit: u32,
-    /// `render.scene.headroom_permille`.
-    headroom_permille: u32,
+    rules: SceneRules,
+    /// The changes the model had taken before the last image.
+    changes_before: u64,
     /// `render.scene.waiting_capacity`.
     waiting_capacity: u32,
-    /// How the last image that carried the scene ended, and the images its output had begun before.
-    maker: Option<(OutputOutcome, u64)>,
+    /// The last image that carried the scene.
+    maker: Option<Maker>,
     /// What the model was when the arrays were last written whole: what changed since did not leave.
     written: Option<u64>,
     /// A larger lot, taken by the head of the next image when it is ready; then the lot it
@@ -77,6 +100,8 @@ pub struct DeviceScene {
     region_bytes: u64,
     /// The first image whose content the card may not have; `None` when it has everything.
     carried_from: Option<u64>,
+    /// The records of the last complete publication that place no instance: a camera, a light.
+    placed_apart: u64,
     /// Whether steps were left out, the card having no array yet: they are published again.
     left_out: bool,
     /// Where the cameras of its views are.
@@ -126,15 +151,21 @@ pub(crate) fn ran(end: ImageEnd) -> bool {
     end.lost.is_none_or(|lost| lost == ImageLoss::PathBlocked)
 }
 
+/// The number of the image that ended so, among those of its output, if the card ran it; else zero,
+/// which numbers none.
+fn left(end: ImageEnd) -> u64 {
+    if ran(end) { end.begun } else { 0 }
+}
+
 impl DeviceScene {
     /// A scene the card holds nothing of yet.
-    pub fn new(setup: SceneSetup, card: CardScene, upload_unit: u32) -> Self {
+    pub fn new(setup: SceneSetup, card: CardScene, rules: SceneRules) -> Self {
         Self {
             model: SceneModel::new(setup),
             card,
             room: StepRoom::default(),
-            upload_unit: upload_unit.max(1),
-            headroom_permille: setup.headroom_permille,
+            rules,
+            changes_before: 0,
             waiting_capacity: setup.waiting_capacity,
             maker: None,
             written: None,
@@ -142,40 +173,66 @@ impl DeviceScene {
             spare_ready: false,
             region_bytes: 0,
             carried_from: None,
+            placed_apart: 0,
             left_out: false,
             cameras: WatchedCameras::default(),
         }
     }
 
-    /// `render.scene.upload_unit_slots`.
-    pub fn upload_unit(&self) -> u32 {
-        self.upload_unit
+    /// The bytes a complete publication asks of the upload ring: it names every entity with a
+    /// placement, and each instance twice, as moved and as added. The instances are those of now, the
+    /// rest that of the last complete publication.
+    pub(crate) fn whole_bytes(&self) -> u64 {
+        let instances = self.model.instances_named();
+        self.placed_apart
+            .saturating_add(instances)
+            .saturating_add(instances)
+            .saturating_mul(bytes_of::<TransformRecord>())
     }
 
-    /// Takes new values of `render.scene.upload_unit_slots`, for the units of the next steps, and of
-    /// `render.scene.headroom_permille`, for the next growths.
-    pub fn set_rules(&mut self, upload_unit: u32, headroom_permille: u32) {
-        self.upload_unit = upload_unit.max(1);
-        self.headroom_permille = headroom_permille;
-        self.model.set_headroom(headroom_permille);
-        self.card.set_headroom(headroom_permille);
+    /// `render.scene.upload_unit_slots`.
+    pub fn upload_unit(&self) -> u32 {
+        self.rules.upload_unit
+    }
+
+    /// The changes the last image applied.
+    pub fn changes_of_the_image(&self) -> u64 {
+        let changes = self.model.counts().changes;
+        changes.saturating_sub(self.changes_before)
+    }
+
+    /// Whether the image that carried the scene last left: what it sent is counted whole.
+    pub(crate) fn last_image_left(&self) -> bool {
+        self.maker.as_ref().is_some_and(Maker::has_left)
+    }
+
+    /// Takes new values of the settings: for the units of the next steps, the next growths, the
+    /// next refusals.
+    pub fn set_rules(&mut self, rules: &SceneRules) {
+        self.rules = *rules;
+        self.model.set_headroom(rules.headroom_permille);
+        self.card.set_rules(rules.headroom_permille, rules.waits);
     }
 
     /// Whether the image that carried `lot` left with everything.
-    fn has_arrived(&self, lot: &ImageLot, link: &SceneLink) -> bool {
-        // The end read is that of the image that carried the lot, not of the one before it.
+    pub(crate) fn has_arrived(&self, lot: &ImageLot, link: &SceneLink) -> bool {
         self.carried_from.is_some()
             && link.applied(lot.serial).is_some()
-            && self.maker.as_ref().is_some_and(|(maker, begun)| {
-                let end = maker.last();
-                end.begun != *begun && ran(end)
-            })
+            && self.maker.as_ref().is_some_and(Maker::has_left)
     }
 
     /// Settles the lot of an image that is over, at the point of service. It is taken alone only
     /// then: a pass under way that finds it taken loses its image. `false` when a pass reads it at
     /// this instant: it is settled at a later point of service.
     pub(crate) fn settle_beside_the_images(&mut self, link: &SceneLink) -> bool {
+        // The image under way did not take the lot, and its passes read it: the next head settles.
+        if self
+            .maker
+            .as_ref()
+            .is_some_and(|maker| maker.images.has_missed())
+        {
+            return true;
+        }
         match link.lots.read(|lot| self.has_arrived(lot, link)) {
             Some(true) => link
                 .lots
@@ -273,6 +330,7 @@ impl DeviceScene {
             lot.move_into(spare);
         }
         lot.plan.begin_image();
+        self.changes_before = self.model.counts().changes;
         let named = self.card.current().map(|current| current.serial);
         let Some(named) = named.filter(|_| self.model.capacity() > 0) else {
             return false;
@@ -307,7 +365,12 @@ impl DeviceScene {
         }
         self.model.end_step();
         let lanes = step.placements.iter().chain(step.added);
-        lot.add_step(lanes.map(|lane| &**lane), self.upload_unit);
+        if step.complete {
+            let placed: usize = step.placements.iter().map(|lane| lane.len()).sum();
+            let added: usize = step.added.iter().map(|lane| lane.len()).sum();
+            self.placed_apart = t3dd_base::saturated_u64(placed.saturating_sub(added));
+        }
+        lot.add_step(lanes.map(|lane| &**lane), self.rules.upload_unit);
     }
 
     /// Closes the image: what the card must be told is written, and the passes know whether they
@@ -357,6 +420,7 @@ impl DeviceScene {
         now: Nanos,
     ) -> SceneServed {
         let mut served = SceneServed::default();
+        let whole = self.whole_bytes();
         served.again |= !self.settle_beside_the_images(link);
         // What an image lost read is read again by the one that carries it: nothing it names is
         // given to another before.
@@ -365,8 +429,8 @@ impl DeviceScene {
             .carried_from
             .map_or(done, |first| done.min(first.saturating_sub(1)));
         let model = &mut self.model;
-        self.card.take_ready(image, &mut |mesh, record| {
-            let taken = model.meshes_mut().built(mesh, Ok(record));
+        self.card.take_ready(image, &mut |mesh, there| {
+            let taken = model.meshes_mut().built(mesh, Ok(there));
             if taken {
                 served.ready.push(mesh);
             }
@@ -384,11 +448,11 @@ impl DeviceScene {
         }
         served.again |= card.serve(device, (done, now), model);
         served.model = model.serve(done, &mut |room| card.growth(room));
-        let least = self.upload_unit.max(model.room().slots);
+        let least = self.rules.upload_unit.max(model.room().slots);
         let refused = card.refused().is_some();
         let repair = self
             .room
-            .serve(least, self.headroom_permille, &mut |_| !refused);
+            .serve(least, self.rules.headroom_permille, &mut |_| !refused);
         served.over_budget = served.model.over_budget || repair.over_budget;
         self.region_bytes = device.upload_ring().region_bytes();
         served.republish = served.model.republish || repair.republish;
@@ -400,12 +464,13 @@ impl DeviceScene {
         if served.republish {
             self.room.forget_ring();
         } else {
-            let whole = u64::from(model.instances()) * bytes_of::<TransformRecord>();
-            served.republish = self.room.is_ring_repaired(self.region_bytes, whole, now);
+            served.republish =
+                self.room
+                    .is_ring_repaired(self.region_bytes, whole, (now, &self.rules.waits));
         }
         served.due = card.due().into_iter().chain(self.room.ring_due()).min();
         let records = self.room.records();
-        let units = records.div_ceil(self.upload_unit) + PARTIAL_UNITS;
+        let units = records.div_ceil(self.rules.upload_unit) + PARTIAL_UNITS;
         let moves = at(model.room().slots).saturating_add(at(self.waiting_capacity));
         // Made here, taken by the head of the next image: the passes of this one read the lot.
         let holds = |lot: &ImageLot| lot.holds(records, at(units), moves);
@@ -440,6 +505,32 @@ pub struct SharedScene {
     pub link: Arc<SceneLink>,
 }
 
+/// The image that carried a scene last.
+#[derive(Debug)]
+struct Maker {
+    /// How the images of its output end.
+    outcome: OutputOutcome,
+    /// Which of them reached the scene.
+    images: Arc<ImagesMade>,
+    /// The images its output had begun before.
+    begun: u64,
+}
+
+impl Maker {
+    /// Whether it left with everything. The end read is its own alone: not that of the image before
+    /// it, nor that of one after it, whose head missed the scene or did not read it.
+    fn has_left(&self) -> bool {
+        // Before the word that says which one it is of: an image begun meanwhile said it first.
+        let last = left(self.outcome.last());
+        let left = if self.images.has_missed() {
+            self.images.reached.load(Ordering::Relaxed)
+        } else {
+            last
+        };
+        left == self.begun.wrapping_add(1)
+    }
+}
+
 /// How far an output is with the images of a scene, by the numbers of its lots: what one still
 /// reads is given to nobody.
 #[derive(Debug, Default)]
@@ -448,9 +539,32 @@ pub struct ImagesMade {
     read: AtomicBool,
     begun: AtomicU64,
     done: AtomicU64,
+    /// Whether the head of the last image reached the scene. Not before the first head: the passes of
+    /// an image without one, or whose head missed it, send none of the arrays.
+    followed: AtomicBool,
+    /// The last image whose head reached it, as `left` says it; written before `followed` falls.
+    reached: AtomicU64,
+    /// The contributions given to the graph of the output.
+    given: AtomicU64,
 }
 
 impl ImagesMade {
+    /// The head of the image to come missed the scene; `end` is how the one before ended. The end of
+    /// an image that reached the scene is kept through all those that miss it.
+    fn note_missed(&self, end: ImageEnd) {
+        if self.followed.load(Ordering::Relaxed) {
+            self.reached.store(left(end), Ordering::Relaxed);
+            // Release: a point of service that reads it missed reads the end kept.
+            self.followed.store(false, Ordering::Release);
+        }
+    }
+
+    /// Whether the head of the image under way missed the scene, or no head came yet: the consumer of
+    /// an output without a window is inscribed after its first images begin.
+    pub(crate) fn has_missed(&self) -> bool {
+        !self.followed.load(Ordering::Acquire)
+    }
+
     /// The image `image` begins. In its head, before it reads anything of the scene.
     fn begin(&self, image: u64) {
         self.begun.store(image, Ordering::Release);
@@ -470,6 +584,17 @@ impl ImagesMade {
     /// of service, before the passes are given.
     pub fn begin_reading(&self) {
         self.read.store(true, Ordering::Release);
+    }
+
+    /// The contributions given to the graph of the output so far: the passes of one know by it
+    /// whether another follows.
+    pub(crate) fn given(&self) -> u64 {
+        self.given.load(Ordering::Relaxed)
+    }
+
+    /// A contribution was given to the graph of the output. At a point of service.
+    pub(crate) fn note_given(&self) {
+        self.given.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The last image the card is done with, when one after it is not.
@@ -553,18 +678,26 @@ impl IntakeOutput {
             let taken = link.lots.change(|lot| {
                 scene.settle(lot, link, true);
                 lot.serial = image;
-                scene.maker = Some((self.outcome.clone(), self.outcome.last().begun));
+                link.count_anew(scene.last_image_left());
+                scene.maker = Some(Maker {
+                    outcome: self.outcome.clone(),
+                    images: Arc::clone(&self.images),
+                    begun: self.outcome.last().begun,
+                });
+                self.images.followed.store(true, Ordering::Release);
                 steps(scene, lot, link);
             });
-            if taken.is_none() {
-                scene.left_out = true;
-            }
+            scene.left_out |= taken.is_none();
             write(Some(&scene.cameras));
+            taken.is_some()
         });
         if written.is_none() {
             // The point of service holds the scene: its steps are published again.
             link.note_missed();
             write(None);
+        }
+        if written != Some(true) {
+            self.images.note_missed(self.outcome.last());
         }
         self.service.request();
     }

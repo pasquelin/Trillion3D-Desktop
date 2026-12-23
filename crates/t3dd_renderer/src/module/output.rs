@@ -1,5 +1,5 @@
-//! One output of a window: its views, what the head of its images writes, the consumers that feed the
-//! scenes it shows, and the contribution given to its graph.
+//! One output, of a window or of none: its views, what the head of its images writes, the consumers
+//! that feed the scenes it shows, and the contribution given to its graph.
 
 use core::num::NonZeroU32;
 use std::sync::{Arc, Weak};
@@ -161,12 +161,23 @@ struct Given {
     screen: bool,
 }
 
+/// What shows an output: how it is told from the others while it is made again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShownBy {
+    /// A window: its output is made again elsewhere with the device.
+    Window(WindowId),
+    /// Nothing: the output is its own name.
+    Nothing(RenderOutputId),
+}
+
 /// Where an output is reached.
 #[derive(Clone)]
 pub(super) struct OutputPlace {
-    pub(super) shared: Arc<OutputShared>,
+    /// What `present` shares of it; none without a window: no final pass is due.
+    pub(super) shared: Option<Arc<OutputShared>>,
     pub(super) graph: RenderOutputId,
-    pub(super) stage: (OutputId, u32),
+    /// Its stage; none while the conductor has not added it.
+    pub(super) stage: Option<(OutputId, u32)>,
     pub(super) extent: OutputExtent,
     pub(super) outcome: OutputOutcome,
 }
@@ -194,9 +205,9 @@ pub(super) struct Made {
     pub(super) again: bool,
 }
 
-/// An output of a window.
+/// An output the views are drawn in.
 pub(super) struct DrawnOutput {
-    pub(super) window: WindowId,
+    pub(super) shown_by: ShownBy,
     pub(super) place: OutputPlace,
     worlds: Vec<OutputWorld>,
     given: Option<Given>,
@@ -206,9 +217,9 @@ pub(super) struct DrawnOutput {
 }
 
 impl DrawnOutput {
-    pub(super) fn new(window: WindowId, place: OutputPlace) -> Self {
+    pub(super) fn new(shown_by: ShownBy, place: OutputPlace) -> Self {
         Self {
-            window,
+            shown_by,
             place,
             worlds: Vec::new(),
             given: None,
@@ -217,8 +228,24 @@ impl DrawnOutput {
         }
     }
 
+    /// Follows the output where it is now, `place`: another graph, or another stage, is an output
+    /// made again. Whether it is.
+    pub(super) fn follow(&mut self, place: OutputPlace, leaving: &mut Vec<LeavingWorld>) -> bool {
+        let same_graph = self.place.graph == place.graph;
+        if same_graph && self.place.stage == place.stage {
+            return false;
+        }
+        if same_graph && self.place.stage.is_none() {
+            // Its stage added: the passes given stay, its consumers are inscribed.
+            self.place.stage = place.stage;
+            return false;
+        }
+        self.moved(place, leaving);
+        true
+    }
+
     /// The output was made again elsewhere: its passes and its consumers left with the one before.
-    pub(super) fn moved(&mut self, place: OutputPlace, leaving: &mut Vec<LeavingWorld>) {
+    fn moved(&mut self, place: OutputPlace, leaving: &mut Vec<LeavingWorld>) {
         for world in &mut self.worlds {
             world.lease = None;
             world.refused = None;
@@ -372,6 +399,10 @@ impl DrawnOutput {
         scenes: &[WorldScene],
         service: &ServiceRequester,
     ) -> bool {
+        let Some((stage, generation)) = self.place.stage else {
+            // Asked again as its owner says the stage added.
+            return false;
+        };
         let mut full = false;
         for held in &mut self.worlds {
             if let Some(lease) = &mut held.lease {
@@ -392,7 +423,6 @@ impl DrawnOutput {
                 slots_per_image: SLOTS_PER_IMAGE,
             };
             let output = held.intake(&self.place, service);
-            let (stage, generation) = self.place.stage;
             match SceneIntake::new(&setup, channels, Arc::clone(&scene.shared), output) {
                 Ok(intake) => match board.add_consumer(stage, generation, Box::new(intake)) {
                     Ok(lease) => held.lease = Some(lease),
@@ -433,7 +463,8 @@ impl DrawnOutput {
             }
             return made;
         };
-        let mut plan = || making.screen?.plan(&self.place.shared).ok();
+        let shared = self.place.shared.as_ref();
+        let mut plan = || making.screen?.plan(shared?).ok();
         let given = Given {
             worlds: shapes
                 .iter()
@@ -449,7 +480,7 @@ impl DrawnOutput {
                 .collect(),
             hooks: making.hooks.version(),
             pipelines,
-            format: self.place.shared.output_format(),
+            format: shared.and_then(|shared| shared.output_format()),
             screen: plan().is_some(),
         };
         if self.given.as_ref() == Some(&given) {
@@ -484,6 +515,9 @@ impl DrawnOutput {
         if making.sink.deposit(self.place.graph, set).is_err() {
             made.again = true;
             return made;
+        }
+        for world in &self.worlds {
+            world.images.note_given();
         }
         self.deposited = true;
         self.given = Some(given);
@@ -566,6 +600,7 @@ fn shown_worlds(
             cull,
             generation,
             link,
+            images: Arc::clone(&world.images),
             reader,
             views: views.collect(),
         });

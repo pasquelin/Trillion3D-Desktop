@@ -12,7 +12,7 @@ use t3dd_gpu::{DeviceId, GpuDevice};
 use crate::cull::{MOST_VISIBLE, visible_capacity};
 use crate::module::output::scene_key;
 use crate::scene::card::{ArrayName, CardScene, CardSetup, Generation};
-use crate::scene::intake::{DeviceScene, SceneServed, SharedScene};
+use crate::scene::intake::{DeviceScene, SceneRules, SceneServed, SharedScene};
 use crate::scene::lent::Lent;
 use crate::scene::lot::SceneLink;
 use crate::scene::model::SceneSetup;
@@ -69,11 +69,14 @@ pub(super) struct WorldScene {
     /// The records an image may hold, and those of a unit of the upload.
     step_records: u32,
     unit_records: u32,
-    /// The room of the list of the visible meshlets.
+    /// The room of the list of the visible meshlets, by its rule.
     visible: u32,
+    /// `render.cull.visible_capacity`, which takes the place of the rule.
+    visible_given: Option<u32>,
     /// The version of the scene `meshes` and `meshlets` were read at.
     seen: Option<(u64, u64)>,
     meshlets: u64,
+    triangles: u64,
     meshes: Vec<MeshReport>,
     report: Option<SceneReport>,
 }
@@ -110,6 +113,7 @@ impl WorldScene {
             records: accounts.records,
             sources: accounts.sources,
         };
+        let rules = SceneRules::of(settings);
         let card = CardScene::new(CardSetup {
             scene: accounts.card,
             geometry: accounts.geometry,
@@ -117,21 +121,24 @@ impl WorldScene {
             block_slots: settings.block_slots,
             waiting_capacity: settings.waiting_capacity,
             headroom_permille: settings.headroom_permille,
+            waits: rules.waits,
         });
         let link = SceneLink::new(making.readers, making.images);
         Self {
             world,
             key: scene_key(world),
             shared: Arc::new(SharedScene {
-                scene: Lent::new(DeviceScene::new(setup, card, settings.upload_unit_slots)),
+                scene: Lent::new(DeviceScene::new(setup, card, rules)),
                 link: Arc::new(link),
             }),
             declared: None,
             step_records: 0,
             unit_records: settings.upload_unit_slots,
             visible: 0,
+            visible_given: None,
             seen: None,
             meshlets: 0,
+            triangles: 0,
             meshes: Vec::new(),
             report: None,
         }
@@ -179,12 +186,23 @@ impl WorldScene {
                 .iter()
                 .map(|held| u64::from(held.meshlets))
                 .sum();
+            self.triangles = self
+                .meshes
+                .iter()
+                .map(|held| u64::from(held.triangles))
+                .sum();
             self.visible = visible_room(self.visible, visible_capacity(&scene.model));
         }
         self.declared = scene.card.declared().map(Arc::clone);
         self.step_records = scene.room.records();
         self.unit_records = scene.upload_unit();
-        self.report = Some(SceneReport::of(device, self.world, scene, self.meshlets));
+        self.report = Some(SceneReport {
+            meshlets: self.meshlets,
+            triangles: self.triangles,
+            visible_capacity: self.visible_capacity(),
+            sent_bytes: self.shared.link.sent(scene.last_image_left()),
+            ..SceneReport::of(device, self.world, scene)
+        });
     }
 
     /// What an output that shows it in its rank `rank` declares; `None` before the card has its
@@ -199,7 +217,7 @@ impl WorldScene {
         let cull = CullShape {
             world: rank,
             slots: generation.room.slots,
-            visible_meshlets: self.visible,
+            visible_meshlets: self.visible_capacity(),
             max_triangles,
         };
         let scene = SceneShape {
@@ -211,16 +229,20 @@ impl WorldScene {
         Some((generation, scene, cull))
     }
 
-    /// Keeps room for `room` visible meshlets, however many the scene has.
-    #[cfg(test)]
-    pub(super) fn limit_visible(&mut self, room: u32) {
-        self.visible = room;
+    /// Takes `render.cull.visible_capacity`: its rule when it is empty.
+    pub(super) fn set_visible_capacity(&mut self, given: Option<u32>) {
+        self.visible_given = given;
+    }
+
+    /// The room of the list of the visible meshlets.
+    fn visible_capacity(&self) -> u32 {
+        self.visible_given.unwrap_or(self.visible)
     }
 
     /// The slots and the visible meshlets a view of it keeps room for.
     pub(super) fn view_room(&self) -> (u32, u32) {
         let slots = self.declared.as_ref().map_or(0, |held| held.room.slots);
-        (slots, self.visible)
+        (slots, self.visible_capacity())
     }
 
     /// The number of its last image.

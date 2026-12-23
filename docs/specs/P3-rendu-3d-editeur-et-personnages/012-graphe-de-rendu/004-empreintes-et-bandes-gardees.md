@@ -268,7 +268,8 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     dernière bonne image. Si la fin de l'image d'avant n'est pas prouvée (la soumission a paniqué), la
     perte est `ImageLoss::Interrupted` : elle compte contre la borne. Une carte qui échoue à chaque
     soumission fait donc échouer la sortie, et le dit. Le rythme des images en vol attend déjà la fin de l'image d'avant : cette perte
-    n'arrive pas en régime établi.
+    n'arrive pas en régime établi avec une fenêtre. Ce rythme est par fenêtre et les régions sont à l'appareil : des
+    fenêtres qui ont ensemble plus d'images en vol que de régions perdent des images, comptées de même.
 
 **R1.17** **Le nombre d'unités au plus d'une passe longue** est le plus petit de ses éléments et des
     participants de la machine, lus à l'ouverture des sorties (`available_parallelism`) : il fixe

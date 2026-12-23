@@ -33,7 +33,7 @@ pub use view::desc::{
 };
 pub use view::hooks::{HookId, SectionHook, ViewFacts, ViewSection};
 pub use view::resources::ViewResources;
-pub use view::table::{RenderViews, ViewImage};
+pub use view::table::{OffscreenOutput, RenderViews, ViewImage};
 
 /// The structures shared with the shaders, mirrors of their Slang source.
 pub mod shaders {

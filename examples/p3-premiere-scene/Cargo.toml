@@ -43,6 +43,8 @@ t3dd_renderer = { path = "../../crates/t3dd_renderer" }
 t3dd_screen_pass = { path = "../../crates/t3dd_screen_pass" }
 t3dd_settings = { path = "../../crates/t3dd_settings" }
 t3dd_shader = { path = "../../crates/t3dd_shader" }
+# The head of the images of the output no window shows.
+t3dd_tasks = { path = "../../crates/t3dd_tasks" }
 
 # For the tests only: a world of the systems of the camera.
 [dev-dependencies]

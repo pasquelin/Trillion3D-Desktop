@@ -725,6 +725,10 @@ Les précisions sont rangées en sections amendement [`001-les-neuf-reponses-du-
 | Fichier | Sections | Lignes |
 |---|---|---|
 
+## Choix du mainteneur
+
+- « Oui, même règle » (questionnaire, 2026-12-22) : « Seule la zone d'envoi commune n'est pas annoncée. Le contrôle reste entier pour toutes les autres zones. » La zone d'envoi commune est l'anneau d'envoi (partie 005, §3.9).
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
@@ -820,7 +824,7 @@ Précisions écrites par les lots (amendement `001-les-neuf-reponses-du-maintene
 
 ## Amendements
 
-Les anciens amendements de cette spec (DEC-365) ne sont plus dans le dépôt. L'historique de git garde leur texte (commit `6e98e0341`). Leurs titres :
+Les anciens amendements de cette spec (DEC-365) ne sont plus dans le dépôt. Le commit `6e98e0341` les supprime ; son parent garde leur texte (`6e98e0341~1`). Leurs titres :
 
 - `001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`
 - `002-ce-que-la-premiere-partie-de-metal-pont-l1`

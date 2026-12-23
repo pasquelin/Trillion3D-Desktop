@@ -10,6 +10,7 @@ use t3dd_math::{Quat, Vec3, WorldPosition};
 
 use super::*;
 use crate::component::{MeshShape, MeshSource, RenderedMesh};
+use crate::scene::meshes::MeshOnCard;
 
 /// The slots of a block of these tests.
 const BLOCK: u32 = 8;
@@ -119,7 +120,7 @@ fn an_added_instance_sends_its_record_once() {
 /// One instance moved among 100 000: the scene sends nothing for it but its 64 bytes of
 /// placement. Fault to see failing: the records of the scene listed again at each image.
 #[test]
-fn one_moved_instance_among_100k_sends_one_record() {
+fn one_moved_instance_changes_nothing_of_the_scene() {
     use crate::scene::step_records::StepPlan;
 
     const COUNT: u32 = 100_000;
@@ -468,7 +469,7 @@ fn a_growth_on_its_way_waits_without_a_word() {
 /// An instance whose mesh is not on the card draws nothing, and is counted. Fault to see failing:
 /// the count of the meshes given for that of the instances.
 #[test]
-fn mesh_pending_draws_nothing_and_counts() {
+fn a_mesh_on_its_way_is_counted_by_instance() {
     use crate::shaders::generated::MeshRecord;
 
     let mut scene = scene();
@@ -482,7 +483,13 @@ fn mesh_pending_draws_nothing_and_counts() {
         ..MeshRecord::default()
     };
     for mesh in built {
-        assert!(scene.meshes_mut().built(mesh, Ok(record)));
+        assert!(scene.meshes_mut().built(
+            mesh,
+            Ok(MeshOnCard {
+                record,
+                triangles: 0
+            })
+        ));
     }
     assert_eq!(scene.mesh_pending(), 0);
 }
@@ -502,10 +509,11 @@ fn scene_memory_is_its_arrays() {
     assert_eq!(memory.sources, slots * 16);
 }
 
-/// Once warm, an image allocates nothing: instances added, changed, removed and moved, in the
-/// margin. Fault to see failing: the list of the leaving instances without its room.
+/// Once warm, the model allocates nothing: instances added, changed, removed and moved, in the
+/// margin. The whole image is counted by `image_allocates_nothing_once_warm`. Fault to see failing:
+/// the list of the leaving instances without its room.
 #[test]
-fn image_allocates_nothing_once_warm() {
+fn the_model_allocates_nothing_once_warm() {
     let mut scene = scene_with(4_000, 16);
     let base: Vec<DrawDelta> = (0..64).map(add).collect();
     for number in 1..=3 {

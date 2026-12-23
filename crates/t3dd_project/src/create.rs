@@ -316,10 +316,11 @@ fn open_lock_file(lock_path: &Path) -> Result<Opening, ClaimError> {
     }
 }
 
-/// What a lock file asks of each system, isolated here by system: the errors of its opening and how
-/// it is let go. How it is shared, whether a path still names it and whether a lock refused says
-/// that the disk keeps none are the foundation's (`t3dd_base::share_lock_file`,
-/// `t3dd_base::still_names`, `t3dd_base::keeps_no_lock`), written once for every lock file.
+/// What a lock file asks of each system, isolated here by system: the errors of its opening and
+/// whether its removal is tried again. How it is shared, whether a path still names it, in which
+/// order it is let go and removed, and whether a lock refused says that the disk keeps none are the
+/// foundation's (`t3dd_base::share_lock_file`, `t3dd_base::still_names`,
+/// `t3dd_base::let_go_lock_file`, `t3dd_base::keeps_no_lock`), written once for every lock file.
 mod lock_system {
     /// A lock file on Windows: opened without letting it be removed, so that it is never
     /// removed while a creation holds it open.
@@ -358,8 +359,9 @@ mod lock_system {
         /// creation holds it open, or another program (an antivirus reads a new file): it is
         /// tried again as `again` says, then the file stays, theirs.
         pub(in crate::create) fn let_go(lock: File, lock_path: &Path, again: Again) {
-            drop(lock);
-            remove_again(again, &mut || std::fs::remove_file(lock_path));
+            t3dd_base::let_go_lock_file(lock, &mut || {
+                remove_again(again, &mut || std::fs::remove_file(lock_path));
+            });
         }
     }
 
@@ -391,9 +393,10 @@ mod lock_system {
         /// this one, held by a child process started at that moment, may still keep. Nothing is
         /// tried again: an open file never refuses its removal here.
         pub(in crate::create) fn let_go(lock: File, lock_path: &Path, _again: Again) {
-            // A lock file left behind is the worst that happens; the next creation takes it.
-            let _ = std::fs::remove_file(lock_path);
-            drop(lock);
+            t3dd_base::let_go_lock_file(lock, &mut || {
+                // A lock file left behind is the worst that happens; the next creation takes it.
+                let _ = std::fs::remove_file(lock_path);
+            });
         }
     }
 

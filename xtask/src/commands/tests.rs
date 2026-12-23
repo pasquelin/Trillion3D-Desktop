@@ -13,6 +13,7 @@ use crate::build_time::series::{SeriesOptions, replay_arguments as series_replay
 use crate::build_time::{CargoColor, Measure, Options, replay_arguments};
 use crate::error::{Error, Result};
 use crate::settings::{MachineWaitArgs, MachineWatchArgs};
+#[cfg(unix)]
 use crate::words::action;
 
 /// An error stream of a test: what is written stays readable by the test once the process

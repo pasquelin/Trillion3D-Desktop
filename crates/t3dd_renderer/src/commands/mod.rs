@@ -126,6 +126,12 @@ mod set {
         pub meshes: u32,
         /// The meshlets of the meshes on the card.
         pub meshlets: u64,
+        /// The triangles of the meshes on the card, each mesh once.
+        pub triangles: u64,
+        /// The visible meshlets a view has room for (`render.cull.visible_capacity`, or its rule).
+        pub visible_capacity: u32,
+        /// The bytes the last image that left sent to the card for the scene.
+        pub sent_bytes: u64,
         /// The version of the scene: raised by an instance added, changed or removed.
         pub scene_version: u64,
         /// The last step in which an instance moved.
@@ -171,6 +177,9 @@ mod set {
                 capacity: report.capacity,
                 meshes: report.meshes,
                 meshlets: report.meshlets,
+                triangles: report.triangles,
+                visible_capacity: report.visible_capacity,
+                sent_bytes: report.sent_bytes,
                 scene_version: report.facts.scene_version,
                 last_move_step: report.facts.last_render_move_step,
                 card_records_bytes: report.memory.card_records,
@@ -224,6 +233,10 @@ mod set {
         /// The view, by its identifier; every view when absent.
         #[reflect(length(1..=ID_BYTES))]
         pub view: Option<String>,
+        /// The last images to give of each view, the newest first, as many as
+        /// `render.stats.history_ms` keeps; the last one alone when absent.
+        #[reflect(range(1..=65_536))]
+        pub images: Option<u32>,
     }
 
     /// What the culling of a view kept and left out, in one image.
@@ -298,20 +311,19 @@ mod set {
     #[reflect(name = "render.cull_read_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct CullReadResult {
-        /// One per view that drew an image.
+        /// One per image of each view that drew some, the newest first.
         pub views: Vec<CullEntry>,
     }
 
-    /// What the graphics card kept and left out of the last image it is done with, by view.
-    #[command(name = "render.cull.read", effect = observe, scope = global, idempotent, errors(UNKNOWN_VIEW), example(args = "{}"), example(args = "{\"view\":\"0v1\"}"))]
+    /// What the graphics card kept and left out of the last images it is done with, by view.
+    #[command(name = "render.cull.read", effect = observe, scope = global, idempotent, errors(UNKNOWN_VIEW), example(args = "{}"), example(args = "{\"view\":\"0v1\",\"images\":8}"))]
     fn render_cull_read(
         args: &CullReadArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<CullReadResult, CommandError> {
         ctx.with_module_state::<RenderModule, _>(|state| {
             let views: Vec<CullEntry> = state
-                .counts()
-                .iter()
+                .last_counts(args.images.map_or(1, at))
                 .filter(|held| args.view.as_ref().is_none_or(|view| *view == held.view.to_string()))
                 .map(CullEntry::of)
                 .collect();
@@ -351,10 +363,10 @@ mod set {
                 instances: sum(|scene| scene.instances.into()),
                 waiting: sum(|scene| scene.waiting.into()),
                 mesh_pending: sum(|scene| scene.mesh_pending.into()),
+                changes_applied: sum(|scene| scene.changes_applied),
                 meshes_building: report.meshes_building,
                 overflow: render
                     .counts()
-                    .iter()
                     .map(|held| u64::from(held.counts.meshlets_overflow))
                     .sum(),
                 sections_failed: report.sections_failed,
@@ -391,15 +403,16 @@ mod set {
     /// The entry of `view`.
     fn entry(render: &RenderModule, view: ViewOutputId) -> Result<ViewEntry, CommandError> {
         let views = render.views();
-        let desc = views
+        let (desc, sizes) = views
             .board()
-            .with(|table| table.get(view).copied())
+            .with(|table| table.get(view).map(|desc| (*desc, table.sizes(desc))))
             .map_err(refusal)?;
+        let scene = render.scenes().iter().find(|held| held.world == desc.world);
         Ok(ViewEntry::of(
-            view,
-            &desc,
+            (view, &desc),
             (views.image(view), views.texture(view)),
             render.hooks(),
+            (sizes, scene),
         ))
     }
 
@@ -430,7 +443,7 @@ mod set {
         })?
     }
 
-    /// A view: how it is seen, its rules, its sections and who fills them, its last image.
+    /// A view: how it is seen, its rules, its sections, what it draws in, its last image.
     #[command(name = "render.view.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_VIEW), example(args = "{\"view\":\"0v1\"}"))]
     fn render_view_get(args: &ViewArgs, ctx: &ObserveCtx<'_>) -> Result<ViewEntry, CommandError> {
         let view = view_of(&args.view)?;

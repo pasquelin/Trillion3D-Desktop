@@ -437,6 +437,7 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `hyper` | 1.13.1 | sans défaut ; `server`, `http1` | MIT | idem | admise | `t3dd_cli` (serveur HTTP de l'outil) |
 | `hyper-util` | 0.1.22 | sans défaut ; `tokio`, `server`, `http1` | MIT | idem | admise | idem |
 | `rustix` | clé existante de `[workspace.dependencies]` ; **Unix seulement** | sans défaut ; `process` | MIT OR Apache-2.0 | admise | `t3dd_cli` seulement : lire le groupe d'un processus et arrêter un groupe sans `unsafe` (§3.12.1). N'entre pas pour `persist.sync` (§3.4.1) |
+| `filedescriptor` | 0.8.3 (clé neuve ; un paquet de plus dans `Cargo.lock`) ; **Windows seulement** | défaut | MIT | `libc`, `winapi` 0.3, `thiserror` 1 (déjà dans `Cargo.lock`) | admise | `t3dd_cli` : garder ses flux hors des programmes lancés (dossier plus bas) |
 | `signal-hook` | clé existante de `[workspace.dependencies]` ; **Unix seulement** | défaut | MIT OR Apache-2.0 | admise | `t3dd_cli` : lire les signaux d'arrêt à côté de la façade (§3.12.1) |
 | `clap` | 4.6.8 | sans défaut ; `std`, `help`, `usage`, `error-context`, `suggestions` (construction dynamique, pas de `derive`) | MIT OR Apache-2.0 | idem | admise | `t3dd_cli` |
 | `getrandom` | 0.4.3 (déjà dans l'arbre par `uuid` ; clé déclarée une seule fois dans `[workspace.dependencies]`, par la section « Foundation » de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, et reprise ici par `workspace = true`) | défaut | MIT OR Apache-2.0 | idem | admise | `t3dd_link` (jeton) |
@@ -483,6 +484,55 @@ réveil par `mio::Waker` (forme B retenue ; son chemin lu par le banc : un `keve
 `serde_json` (éprouvée), `rmcp` (une occurrence relevée dans son source ; SDK officiel,
 suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube nommé réservé
 à l'utilisateur sous Windows aurait demandé un appel non sûr ; il est écarté (§3.9.1).
+
+**Dossier : `t3dd launch` lu par un tuyau sous Windows** (2026-12-22, issue #160 ; corrigé par
+la voie sûre, `crates/t3dd_cli/src/own_streams.rs`).
+
+- **Le défaut, prouvé sous Windows.** `t3dd launch` écrit dans un fichier : l'essai passe en 1,1 s.
+  Dans un tuyau : il ne finit pas. Windows donne au programme lancé tous les descripteurs
+  transmissibles de celui qui le lance. L'hôte garde donc le tuyau de `t3dd`, même si
+  `Launching::start` lui donne une autre sortie. Qui lit ce tuyau attend la fin de l'hôte.
+- **La recherche** (bibliothèque standard, crates.io, GitHub, 2026-12-22).
+
+| Piste | Verdict |
+|-------|---------|
+| `filedescriptor` 0.8.3 (MIT), `FileDescriptor::redirect_stdio` | **voie sûre, retenue** : voir plus bas |
+| `CommandExt::inherit_handles` (bibliothèque standard) | instable dans Rust 1.100, stable à partir de 1.101.0 (rust-lang/rust#146407) ; à faux, elle retire aussi la sortie d'erreur donnée à l'hôte |
+| La liste des descripteurs à transmettre (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) | instable dans la bibliothèque standard, et `unsafe` |
+| `process-wrap` 11.1.0, déjà employée | elle lance par la bibliothèque standard, qui transmet tout |
+| `SetHandleInformation` par la crate `windows` 0.62, déjà employée | l'appel est `unsafe` : une crate-frontière serait nécessaire |
+| `subprocess` (Apache-2.0) | son appel sûr est interne, elle ne l'offre pas |
+| Un programme entre les deux | il hérite du tuyau et le transmet à son tour |
+| Lancer par PowerShell | perd la sortie d'erreur, dépend des règles de la machine, démarre lentement |
+
+- **La voie sûre.** `redirect_stdio(&flux, …)` fait une copie non transmissible du flux, met la copie
+  à la place du flux de `t3dd`, puis rend l'original. Quand l'original est fermé, l'hôte n'a plus de
+  tuyau à recevoir. La bibliothèque standard relit le flux à chaque écriture : `t3dd` écrit donc dans
+  la copie. L'hôte reçoit toujours la sortie d'erreur, dont la bibliothèque standard fait une copie
+  transmissible au lancement.
+- **Quand.** `t3dd` remplace ses trois flux une seule fois, avant tout le reste (`run`). Aucun thread
+  ne lit ni n'écrit alors un flux. Au moment d'un lancement, le pont MCP lit déjà son entrée : la
+  fermer sous cette lecture ne serait pas sûr. Un lancement par MCP est donc couvert aussi.
+- **Les pièges, et ce que fait le code.**
+  1. Deux flux peuvent être un seul descripteur. `t3dd` remplace tous les flux d'abord, ferme les
+     originaux ensuite, et ferme chaque descripteur une fois.
+  2. `redirect_stdio` ferme le flux d'origine quand sa copie échoue. `t3dd` fait d'abord une copie par
+     la bibliothèque standard. Si elle échoue, le flux reste en place et `t3dd` continue. Si le
+     remplacement échoue ensuite, `t3dd` le dit sur sa sortie d'erreur et finit avec le statut 1.
+     Si le flux perdu est la sortie d'erreur, ce message peut se perdre ; le statut 1 reste.
+  3. Pour fermer un original, la crate demande aux sockets du système s'il en est un. Avant le premier
+     socket du programme, cette question échoue. Un tube que la crate ne reconnaît pas passe alors pour
+     un socket et reste ouvert. `t3dd` ouvre donc d'abord un socket local, qu'il referme.
+     Aucun essai ne voit ce cas : il est lu dans le source de la crate. L'essai passe aussi sans ce
+     socket (Windows, 2026-12-22), car la crate reconnaît seule un tube de `CreatePipe`.
+- **Ce qui reste vrai.** L'hôte garde la sortie d'erreur de `t3dd`. Un tuyau qui lit aussi cette sortie
+  (`2>&1`) finit avec l'hôte, comme sous Unix. Un descripteur transmissible que `t3dd` a reçu en dehors
+  de ses trois flux passe encore à l'hôte : `t3dd` ne le connaît pas.
+- **La crate.** Elle dépend de `libc`, de `winapi` 0.3 et de `thiserror` 1, déjà dans `Cargo.lock`. Sa
+  dernière version date de février 2025. Aucune crate-frontière n'est nécessaire. Son temps de
+  compilation n'est pas mesuré.
+- **L'essai.** `a_host_launched_by_the_terminal_announces_itself_through_a_job` lit `t3dd launch` par un
+  tuyau du système (`CreatePipe` sous Windows, comme un interpréteur de commandes).
 
 ## 11. Alternatives rejetées
 

@@ -1333,7 +1333,7 @@ impl OutputImage {
     /// anything of it was submitted: kept, a loss at each image would hold every region, and the ring
     /// would never grow for the upload a pass was refused. Asks the point of service, which opens it
     /// again.
-    fn give_region_back(&self) {
+    pub(crate) fn give_region_back(&self) {
         if let Some(device) = self.access.enter() {
             device.abandon_upload_region(self.region.load(Ordering::Acquire));
         }
@@ -1343,7 +1343,8 @@ impl OutputImage {
     }
 
     /// Why an image is lost once a pass on which it depends failed: the device that ends; its
-    /// passes, when one of its faults `blames` them; a texture replaced meanwhile otherwise.
+    /// passes, when one of its faults `blames` them; what they read, replaced or not there yet,
+    /// otherwise.
     fn fault_loss(&self, blames: bool) -> ImageLoss {
         if self.access.enter().is_none() {
             ImageLoss::DeviceEnded
@@ -1518,7 +1519,8 @@ impl OutputImage {
                     // again at the next image.
                     if !broken {
                         self.note_fault(pass.name, refused);
-                        blames |= !self.failed_for_a_replacement(position, refused);
+                        blames |= pass.record.blames(refused)
+                            && !self.failed_for_a_replacement(position, refused);
                     }
                     state.plan.forget(&self.form, position);
                     if let Some(flag) = state.broken.get_mut(position) {

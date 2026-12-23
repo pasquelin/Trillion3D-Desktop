@@ -20,12 +20,17 @@
 //!   input and output of the process its channel of MCP; `t3dd serve` keeps the tool alive as a
 //!   server of HTTP; `--help` and `--version`.
 
+// A line for the person goes by `t3dd_base::say!` and `say_error!`, which no closed stream stops.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 mod codes;
 mod commands;
 mod entry;
 mod hosts;
 mod http;
 mod local_gate;
+#[cfg(windows)]
+mod own_streams;
 mod relay;
 mod remote;
 mod settings;

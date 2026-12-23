@@ -273,11 +273,50 @@ impl Shared {
     }
 }
 
+/// Where the windows are known from.
+#[derive(Clone, Debug)]
+pub(crate) enum Windows {
+    /// The module `window`, whose loop turns them.
+    Module(WindowClient),
+    /// The one window of a program that turns its loop itself, whose header is its interface's: it
+    /// serves the header at each turn, so nothing wakes it.
+    #[cfg(any(target_os = "macos", test))]
+    Sole(WindowId),
+}
+
+impl Windows {
+    /// Has the loop serve the headers at its next turn.
+    fn wake_loop(&self) {
+        match self {
+            Self::Module(client) => client.wake_loop(),
+            #[cfg(any(target_os = "macos", test))]
+            Self::Sole(_) => {}
+        }
+    }
+
+    /// Who draws the header of `window`; refused when it does not exist.
+    fn header(&self, window: WindowId) -> Result<WindowHeader, EngineError> {
+        match self {
+            Self::Module(client) => client
+                .window(window)
+                .map(|view| view.header)
+                .map_err(|error| error.0),
+            #[cfg(any(target_os = "macos", test))]
+            Self::Sole(sole) if *sole == window => Ok(WindowHeader::Own),
+            #[cfg(any(target_os = "macos", test))]
+            Self::Sole(_) => Err(EngineError::new(
+                t3dd_platform::codes::STALE_HANDLE,
+                t3dd_base::message!("this program has one window, and this is not it"),
+            )),
+        }
+    }
+}
+
 /// The headers of the windows, as the interface asks them from any thread.
 #[derive(Clone, Debug)]
 pub struct SystemUi {
     pub(crate) shared: Arc<Shared>,
-    pub(crate) client: WindowClient,
+    pub(crate) windows: Windows,
     pub(crate) available: bool,
 }
 
@@ -318,7 +357,7 @@ impl SystemUi {
         self.checked_row(window, row)?;
         let before = self.shared.ask_row(window, row);
         if before != row {
-            self.client.wake_loop();
+            self.windows.wake_loop();
         }
         Ok(before)
     }
@@ -359,10 +398,7 @@ impl SystemUi {
 
     /// Whether `window` exists.
     pub(crate) fn known(&self, window: WindowId) -> Result<(), EngineError> {
-        self.client
-            .window(window)
-            .map(drop)
-            .map_err(|error| error.0)
+        self.windows.header(window).map(drop)
     }
 
     /// Whether the header of `window` is ours, on a system served.
@@ -381,8 +417,7 @@ impl SystemUi {
                     hint = "switch it on, then ask for its service again"),
             ));
         }
-        let view = self.client.window(window).map_err(|error| error.0)?;
-        if view.header == WindowHeader::Own {
+        if self.windows.header(window)? == WindowHeader::Own {
             return Ok(());
         }
         Err(EngineError::new(

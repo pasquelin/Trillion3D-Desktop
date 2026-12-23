@@ -68,12 +68,10 @@ use super::{
     StepTemplate,
 };
 use crate::clock::{RateAnchor, SimClock, SimStep};
-use crate::conductor::{LotKind, TrackLot};
+use crate::conductor::TrackLot;
 use crate::family::{Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota};
-use crate::ring::FrameSlot;
 use crate::settings::{FrameFamilyBudgets, FrameFamilySettings};
 use crate::test_support::declare_test_family;
-use crate::track::DatedQueue;
 
 /// A value the system of the test reads.
 #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, Component)]
@@ -143,34 +141,7 @@ pub(crate) fn play(
     )?)
 }
 
-/// The lot of steps of the track of the tests in `world`, at 120 steps a second, with a slot,
-/// and the dated queue the conductor gives a lot of steps: the queue of the track, reserved at
-/// its birth to the room of its list of returns.
-pub(crate) fn step_lot(world: World) -> TrackLot {
-    let rate = Rate::whole(120);
-    let track = TrackId::MAIN;
-    let mut lot = TrackLot::new(
-        track,
-        world,
-        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock),
-        RateAnchor::at_birth(rate),
-        SimStep::of_rate(rate),
-        8,
-    );
-    lot.queue = DatedQueue::with_capacity(lot.returns.free());
-    lot.slot = Some(FrameSlot::new(track, 64));
-    lot
-}
-
-/// Arms `lot` for `ticks` steps from `first`, as the conductor does at a launch.
-pub(crate) fn arm(lot: &mut TrackLot, first: TickIndex, ticks: u32) {
-    lot.prepare(LotKind::Step, true);
-    lot.plan.first = first;
-    lot.plan.ticks = ticks;
-    if let Some(slot) = lot.slot.as_mut() {
-        slot.restart(first);
-    }
-}
+pub(crate) use crate::test_support::{arm, step_lot};
 
 /// The lot of a track, in an input.
 pub(crate) fn lot_in(input: &mut dyn RunInput) -> Outcome<&mut TrackLot> {

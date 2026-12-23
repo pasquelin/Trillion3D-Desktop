@@ -314,8 +314,9 @@ pub trait ObjectBackend: Send + Sync {
     /// Opens `region` of the upload ring once `after` is reached (`None`: a region never
     /// submitted) and no slice of its turn before is alive, its position back at zero;
     /// otherwise `NotYet`, nothing changed, nothing waited. With `None`, a region already open
-    /// gives `Opened`, its position and its slices kept. At the service point only, by one
-    /// thread; the realization stays sound whoever calls it.
+    /// gives `Opened`, its position and its slices kept. At the service point, or by the thread
+    /// of the image that holds `region`: two threads never open one region at once, but may open two
+    /// different ones; the realization stays sound whoever calls it.
     ///
     /// # Errors
     ///
@@ -348,7 +349,7 @@ pub trait ObjectBackend: Send + Sync {
     ) -> Result<u64, GpuError>;
 
     /// The bytes taken in the current turn of `region`, padding included: one atomic load. At
-    /// the service point.
+    /// the service point, or by the thread of the image that opens `region`.
     ///
     /// # Errors
     ///

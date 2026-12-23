@@ -19,10 +19,11 @@ use t3dd_geometry::BuiltMesh;
 use t3dd_gpu::{GpuDevice, GpuError};
 
 use crate::scene::array::{ArrayTag, ArrayWriter, CardArray, Cut, Lost, Taken};
+use crate::scene::meshes::MeshOnCard;
 use crate::scene::model::{
     Growth, POSITION_BYTES, ROTATION_SCALE_BYTES, SceneModel, SceneRoom, WORD_BYTES,
 };
-use crate::scene::retry::Retry;
+use crate::scene::retry::{Retry, RetryWaits};
 use crate::scene::{at, headroom};
 use crate::shaders::generated::{InstanceRecord, MeshRecord, SceneTable};
 
@@ -46,6 +47,8 @@ pub struct CardSetup {
     pub waiting_capacity: u32,
     /// `render.scene.headroom_permille`.
     pub headroom_permille: u32,
+    /// When a growth refused is tried again.
+    pub waits: RetryWaits,
 }
 
 /// The arrays of the scene, by what they hold.
@@ -161,6 +164,11 @@ impl Generation {
         self.written().all(|array| array.landed())
     }
 
+    /// Whether the card had the first content of every array the steps or the elimination read.
+    pub(crate) fn is_readable(&self) -> bool {
+        self.scene().all(|array| array.landed())
+    }
+
     /// Whether an array the steps or the elimination read waits to be sent.
     pub fn waits(&self) -> bool {
         self.scene().any(|array| array.waits())
@@ -235,7 +243,7 @@ struct Tries {
 impl Tries {
     /// Whether the growth `asked` is tried now: at once when it is another one, or when the last one
     /// was not refused; else after twice as long as the last time.
-    fn is_due(&mut self, asked: &Asked, refused: bool, now: Nanos) -> bool {
+    fn is_due(&mut self, asked: &Asked, refused: bool, (now, waits): (Nanos, &RetryWaits)) -> bool {
         if !refused || self.last != *asked {
             *self = Self {
                 last: *asked,
@@ -244,7 +252,7 @@ impl Tries {
         } else if !self.again.is_due(now) {
             return false;
         }
-        self.again.put_off(now);
+        self.again.put_off(now, waits);
         true
     }
 }
@@ -281,19 +289,21 @@ fn mesh_bytes(built: &BuiltMesh) -> u64 {
 }
 
 /// What the card reads of `built`, its parts one after the other from the byte `first` of the
-/// buffer `buffer`. Its finest level: the choice of a level comes with the levels of detail.
-fn mesh_record(built: &BuiltMesh, buffer: u32, first: u64) -> MeshRecord {
+/// buffer `buffer`, and its triangles. Its finest level: the choice of a level comes with the
+/// levels of detail.
+fn mesh_on_card(built: &BuiltMesh, buffer: u32, first: u64) -> MeshOnCard {
     let sphere = built.bounding_sphere();
     let [headers, vertices, _] = mesh_parts(built).map(|part| t3dd_base::saturated_u64(part.len()));
     let word = |byte: u64| t3dd_base::saturated_u32_of(byte / WORD_BYTES);
-    MeshRecord {
+    let (meshlet_count, triangles) = built
+        .levels()
+        .first()
+        .map_or((0, 0), |level| (level.meshlet_count, level.triangle_count));
+    let record = MeshRecord {
         sphere_center: sphere.center.to_array(),
         sphere_radius: sphere.radius,
         grid_step: GRID_BASE.powi(built.grid_exponent()),
-        meshlet_count: built
-            .levels()
-            .first()
-            .map_or(0, |level| level.meshlet_count),
+        meshlet_count,
         headers_buffer: buffer,
         headers_word: word(first),
         vertices_buffer: buffer,
@@ -302,7 +312,8 @@ fn mesh_record(built: &BuiltMesh, buffer: u32, first: u64) -> MeshRecord {
         triangles_word: word(first + headers + vertices),
         vertex_words: built.attributes().layout().words,
         ..MeshRecord::default()
-    }
+    };
+    MeshOnCard { record, triangles }
 }
 
 /// Writes `built` in the range `rank`.
@@ -336,9 +347,10 @@ impl CardScene {
         }
     }
 
-    /// Takes a new value of `render.scene.headroom_permille`.
-    pub fn set_headroom(&mut self, permille: u32) {
-        self.setup.headroom_permille = permille;
+    /// Takes new values of `render.scene.headroom_permille` and of the waits after a refusal.
+    pub fn set_rules(&mut self, headroom_permille: u32, waits: RetryWaits) {
+        self.setup.headroom_permille = headroom_permille;
+        self.setup.waits = waits;
     }
 
     /// The arrays the scene is written for; `None` before the first ones are on the card.
@@ -432,7 +444,7 @@ impl CardScene {
     /// The meshes whose geometry the card has now and did not have before, each told to `ready`
     /// with its record: an older geometry of the same mesh leaves. One it refuses, another build of
     /// the mesh being there already, leaves itself: no record names it. Off the image.
-    pub fn take_ready(&mut self, image: u64, ready: &mut dyn FnMut(u32, MeshRecord) -> bool) {
+    pub fn take_ready(&mut self, image: u64, ready: &mut dyn FnMut(u32, MeshOnCard) -> bool) {
         for rank in 0..self.places.len() {
             let Some(place) = self.places.get_mut(rank) else {
                 break;
@@ -444,7 +456,7 @@ impl CardScene {
                 continue;
             }
             let mesh = place.mesh;
-            let taken = ready(mesh, mesh_record(built, held.array.bind().0, held.first));
+            let taken = ready(mesh, mesh_on_card(built, held.array.bind().0, held.first));
             place.built = None;
             if !taken {
                 if let Some(held) = place.held.take() {
@@ -502,7 +514,10 @@ impl CardScene {
                 .is_some_and(|current| current.room.holds(&asked.room));
             if fits && asked.homeless == 0 {
                 self.refused = None;
-            } else if self.tries.is_due(&asked, self.refused.is_some(), now) {
+            } else if self
+                .tries
+                .is_due(&asked, self.refused.is_some(), (now, &self.setup.waits))
+            {
                 self.refused = self.grow(device, &asked.room, asked.homeless, model).err();
                 found = self.place_meshes();
             }
@@ -940,12 +955,13 @@ mod tests {
             ..Asked::default()
         };
         let at = |tenths: u64| Nanos(0).saturating_add(NanoDuration::from_millis(tenths * 100));
+        let waits = RetryWaits::new(100, 4_000);
         let mut tries = Tries::default();
         let tried: Vec<u64> = (0..16)
-            .filter(|tenths| tries.is_due(&asked(8), true, at(*tenths)))
+            .filter(|tenths| tries.is_due(&asked(8), true, (at(*tenths), &waits)))
             .collect();
         assert_eq!(tried, [0, 1, 3, 7, 15]);
-        assert!(tries.is_due(&asked(9), true, at(15)));
-        assert!(tries.is_due(&asked(9), false, at(15)));
+        assert!(tries.is_due(&asked(9), true, (at(15), &waits)));
+        assert!(tries.is_due(&asked(9), false, (at(15), &waits)));
     }
 }

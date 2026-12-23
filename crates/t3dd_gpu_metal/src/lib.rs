@@ -25,6 +25,7 @@ mod surface;
 mod table;
 #[cfg(test)]
 mod tests;
+mod timing;
 mod watch;
 
 /// The realization of Metal, as the module `gpu` lists it for its platform.

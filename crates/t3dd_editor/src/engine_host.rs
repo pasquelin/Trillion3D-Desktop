@@ -163,12 +163,20 @@ static LINK: PresentModule = PresentModule {
     )
 };
 
+pub(crate) static SYSTEM_UI: PresentModule = PresentModule::new(
+    t3dd_system_ui::MODULE_NAME,
+    &[t3dd_platform::MODULE_NAME.0],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_system_ui::MODULE,
+);
+
 /// Fixed (structure): the modules of the engine the editor links, in the order of their
 /// requirements, declared to its host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): their sets, their keys, the
 /// channels of their journal, their codes. The editor opens the entry point of `link` itself
-/// ([`crate::link`]), on the values of its set and its switch as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
+/// ([`crate::link`]) and serves the header of its window by `system_ui` ([`crate::own_header`]),
+/// on the values of their sets and their switches as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
-pub(crate) static MODULES: [&PresentModule; 9] = [
+pub(crate) static MODULES: [&PresentModule; 10] = [
     &GPU,
     &INPUT,
     &WINDOW,
@@ -178,6 +186,7 @@ pub(crate) static MODULES: [&PresentModule; 9] = [
     &SCREEN_PASS,
     &RENDER,
     &LINK,
+    &SYSTEM_UI,
 ];
 
 /// The directory of the modules of the engine the editor knows: none beyond those it links.
@@ -453,6 +462,8 @@ pub(crate) struct Served {
     /// What opens the main track, when the editor holds it: taken by the session of the window
     /// ([`crate::session::Host::open`]); none when the facade holds it.
     pub(crate) track: Option<TrackOpener>,
+    /// Whether the module `system_ui` is on: the window then has its header served.
+    pub(crate) system_ui_on: bool,
 }
 
 /// A host started on its thread, not yet joined. Dropped unjoined (a launch that stops early), its
@@ -522,7 +533,7 @@ impl HostEnd {
             let _ = thread.join();
             true
         } else {
-            eprintln!(
+            t3dd_base::say_error!(
                 "t3dd-editor: the host of the engine did not end within {} ms: left to the end of the program",
                 self.bound.as_millis()
             );
@@ -651,7 +662,7 @@ impl HostStart {
                         if entry.is_none() {
                             entry = crate::link::LinkServing::open(&served, &woken).unwrap_or_else(
                                 |why| {
-                                    eprintln!(
+                                    t3dd_base::say_error!(
                                         "t3dd-editor: the host of the engine opens no entry \
                                          point: {why}"
                                     );
@@ -787,6 +798,7 @@ fn serve_the_editor(
         follows,
         schema: Some(schema),
         track,
+        system_ui_on: served.module_initially_on(t3dd_system_ui::MODULE_NAME),
     }));
     // The schema (some hundreds of kilobytes) read and its lines made here, after the editor was
     // told the host serves: never on the way to its first image.

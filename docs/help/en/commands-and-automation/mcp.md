@@ -139,7 +139,9 @@ A subscription belongs to the connection of the server to the engine. It lasts u
 `event.unsubscribe`, or until that connection ends, which is when the server ends. Over HTTP,
 the clients of one server share its connection, and so its subscriptions. A read by the number of
 a subscription answers at once; a read of topics with `wait_ms` is answered as soon as an event
-comes, at the latest after `wait_ms` (at most `event.read_wait_max_ms`). The number of a
+comes, at the latest after `wait_ms` (at most `event.read_wait_max_ms`), whether or not anyone
+subscribed to them. An event nobody reads is not kept: subscribe first when none may be lost
+between two reads. The number of a
 subscription that ended, or of another connection, answers `command.not_found`.
 
 A subscription names one topic at least (`topics: []` is refused `command.invalid_arguments`); a

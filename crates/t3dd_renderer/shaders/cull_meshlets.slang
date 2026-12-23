@@ -28,10 +28,6 @@ struct CullMeshletsPush
 
 // Fixed (format): the threads of a group, one per meshlet.
 static const uint GROUP_THREADS = 64;
-// Fixed (platform): the most groups on one axis of a dispatch, on every card: the width of the grid
-// `write_meshlet_dispatch` wrote.
-static const uint AXIS_GROUPS = 65535;
-
 // Fixed (platform): the words of the record of an indirect draw.
 static const uint DRAW_WORDS = 4;
 
@@ -43,6 +39,7 @@ groupshared uint group_rejected;
 void cull_meshlets(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
     Words counts = counts_at(push.counts, group.z);
+    // The width of the grid `write_meshlet_dispatch` wrote.
     uint rank = rank_of(group, AXIS_GROUPS);
     if (rank >= counts[COUNT_INSTANCES_KEPT])
     {

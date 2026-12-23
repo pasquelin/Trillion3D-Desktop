@@ -38,7 +38,7 @@ mod world;
 use core::any::{Any, TypeId};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, OnceLock};
-use std::task::Wake;
+use std::task::{Wake, Waker};
 use std::thread::Thread;
 use std::time::Duration;
 
@@ -54,8 +54,8 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 use t3dd_settings::{FactSet, FactValue, SettingSetDecl, SettingsEntry};
 use t3dd_tasks::{
-    Band, Family, LoopPlayer, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskKind,
-    TaskPayload,
+    Band, Family, LoopPlayer, LoopSleep, Scheduler, SchedulerHandle, TaskContext, TaskError,
+    TaskKind, TaskPayload,
 };
 
 pub use world::ServiceOnlyWorld;
@@ -153,6 +153,21 @@ impl LoopWaker {
     /// Whether a wake came since the last look, and forgets it.
     pub(crate) fn take(&self) -> bool {
         self.woken.swap(false, Ordering::AcqRel)
+    }
+}
+
+/// The waker of the player of the loop: a task of the service another thread posts, or a timer it
+/// arms, while the service has no worker, or a setting that takes its last worker away, unparks the
+/// loop, no mark raised, so that the loop runs no lot and counts no sleep: it decides its sleep
+/// again, and plays.
+pub(crate) struct PlayerWaker(pub(crate) Arc<LoopWaker>);
+
+impl Wake for PlayerWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
     }
 }
 
@@ -309,11 +324,11 @@ impl Drop for DisarmOnExit {
 }
 
 /// Fixed (structure): the name of the participant the thread of the loop attaches as, to play the
-/// work of the service itself while it has no worker; named for the diagnostics.
+/// work of a family itself while it has no worker; named for the diagnostics.
 const PLAYER_NAME: &str = "service-loop-player";
 
-/// What plays the work of the service on the thread of the loop while the service has no worker:
-/// made at each run of the loop, on its thread, and attached only once there is no worker.
+/// What plays the work of a family without a worker on the thread of the loop: made at each run of
+/// the loop, on its thread, and attached only once a family has no worker.
 struct ServicePlayer {
     player: LoopPlayer,
     /// A refusal of the scheduler was said: once per run of the loop.
@@ -321,20 +336,23 @@ struct ServicePlayer {
 }
 
 impl ServicePlayer {
-    /// The player of a run of the loop, not attached yet.
-    fn new() -> Self {
+    /// The player on `scheduler` of a run of the loop `waker` wakes, not attached yet.
+    fn new(scheduler: &Scheduler, waker: Waker) -> Self {
         Self {
-            player: LoopPlayer::new(PLAYER_NAME, Family::Service),
+            player: LoopPlayer::new(scheduler, PLAYER_NAME, Family::Service, waker),
             refusal_told: false,
         }
     }
 
-    /// Without a worker of service in `scheduler`, plays one slice of at most `slice` of its work —
-    /// a drain of the journal, the write of a file of the player —; with one, reads the counts and
-    /// nothing else. Whether it played anything, a task that panicked included. Refused, the work
-    /// waits, and that is said.
+    /// While a family of `scheduler` has no worker, plays one slice of at most `slice` of its work
+    /// — a drain of the journal, the write of a file of the player, a task of a frame another
+    /// thread posts —; with a worker in both, reads the counts and gives back the place it may
+    /// hold. Whether it played anything, a task that panicked included. Refused, the work waits,
+    /// and that is said.
     fn play(&mut self, scheduler: &Scheduler, slice: NanoDuration) -> bool {
-        if scheduler.worker_counts().service != 0 {
+        let workers = scheduler.worker_counts();
+        if workers.frame != 0 && workers.service != 0 {
+            self.player.leave();
             return false;
         }
         match self.player.pump(scheduler, slice) {
@@ -345,13 +363,18 @@ impl ServicePlayer {
                     t3dd_journal::journal!(
                         warn,
                         crate::CHANNEL,
-                        "the loop does not play the work of the service, which has no worker: {}",
+                        "the loop does not play the work of a family without a worker: {}",
                         refused.to_string()
                     );
                 }
                 false
             }
         }
+    }
+
+    /// The loop is about to sleep until `until` at most (`LoopPlayer::falls_asleep`).
+    fn falls_asleep(&self, until: Option<Nanos>) -> Option<LoopSleep<'_>> {
+        self.player.falls_asleep(until)
     }
 }
 
@@ -477,6 +500,8 @@ pub struct ServiceOnlyLoop {
     pub(crate) stopped_by: Option<crate::ExitCause>,
     pub(crate) clock: MonotonicClock,
     pub(crate) waker: Arc<LoopWaker>,
+    /// What wakes the loop for its player (`PlayerWaker`), made once: a run allocates none.
+    pub(crate) player_waker: Waker,
     pub(crate) upkeep: crate::tasks::upkeep::SchedulerUpkeep,
     /// The panics of the workers this loop read, at each lot.
     pub(crate) panics: crate::tasks::upkeep::WorkerPanicWatch,
@@ -957,14 +982,14 @@ impl ServiceOnlyLoop {
         // The sorter sorts here from now on: an emitter of the lots of this thread wakes
         // nothing, one of another thread wakes the loop.
         self.commands.sort_on_this_thread();
-        let mut player = ServicePlayer::new();
+        let mut player = ServicePlayer::new(&self.scheduler, self.player_waker.clone());
         loop {
             self.lot();
             // A stop asked is taken first: what ended the loop decides the code of the host.
             if (takes_stop && self.stop_taken()) || done(self) {
                 return;
             }
-            // After each lot, so that lots in a row never keep the work of the service waiting.
+            // After each lot, so that lots in a row never keep work without a worker waiting.
             let _played = player.play(&self.scheduler, self.lot_budget);
             while !self.has_work() {
                 self.sort_at_rest();
@@ -976,7 +1001,7 @@ impl ServiceOnlyLoop {
                 // wakes the loop, or its drain is posted here.
                 t3dd_journal::arm_idle_wake();
                 self.post_drain_at_rest();
-                // It played: what it played may have left work, or work of the service still waits.
+                // It played: what it played may have left work, or more of it still waits.
                 // It decides again, and sleeps only once nothing is left for it to play.
                 if player.play(&self.scheduler, self.lot_budget) {
                     continue;
@@ -991,8 +1016,14 @@ impl ServiceOnlyLoop {
                 if self.event_sort_due() {
                     continue;
                 }
+                // A task of a family without a worker posted from here on unparks the loop, and,
+                // without a worker of service, the deadline of the timers bounds its sleep; one
+                // posted since it played is played first.
+                let Some(asleep) = player.falls_asleep(self.sleep_due()) else {
+                    continue;
+                };
                 self.state.asleep.store(true, Ordering::Release);
-                match self.sleep_due() {
+                match asleep.until() {
                     Some(due) => {
                         let wait = due.0.saturating_sub(self.clock.now().0);
                         std::thread::park_timeout(Duration::from_nanos(wait));
@@ -1000,6 +1031,7 @@ impl ServiceOnlyLoop {
                     None => std::thread::park(),
                 }
                 self.state.asleep.store(false, Ordering::Release);
+                drop(asleep);
                 if self.has_work() {
                     // Release: who reads this count (in acquire) reads the loop awake.
                     self.state.sleeps.fetch_add(1, Ordering::Release);

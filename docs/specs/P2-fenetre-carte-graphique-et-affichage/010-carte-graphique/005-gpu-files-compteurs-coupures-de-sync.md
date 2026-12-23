@@ -349,7 +349,7 @@ natif respecte une règle de l'API.
   commande, la réalisation la saute et la dit. *(précision du 2026-12-22, trouvée par la première image,
   spec `014-rendu-de-la-scene`)* : la lecture de l'**anneau d'envoi** ne se déclare pas et n'est pas
   refusée. Une passe n'y lit que ce qu'elle a écrit, dans la région que nomme son en-tête, avant le
-  départ de son lot.
+  départ de son lot. Le mainteneur a fait ce choix : [« Choix du mainteneur »](001-gpu-sommaire-et-validation.md).
   *(précision du 2026-12-22)* : une passe longue peut tenir en plusieurs bandes. Chaque bande après la
   première le dit (`PassRecorder::continues_pass`). La passe est jugée une fois, contre les coupures de
   sa première bande. Rien n'ordonne deux bandes d'une même passe : elles ne dépendent pas l'une de l'autre.
@@ -357,9 +357,7 @@ natif respecte une règle de l'API.
   coupure `Alias` fait attendre la passe qui prend la plage. Elle attend tout ce qui précède, car les usages d'avant
   sont inconnus. Le contrôle des accès déclarés la compte comme telle. Plusieurs coupures `Alias` d'une même
   passe donnent une seule barrière.
-  *(précision du 2026-12-22)* : sous Metal 4, une barrière demande `MTL4VisibilityOptionDevice` seule. L'option
-  `MTL4VisibilityOptionResourceAlias` a été essayée contre des carreaux de l'image d'avant, vus quand la caméra
-  tourne. Une comparaison avec et sans elle ne montre plus aucun carreau, d'aucun côté : elle est retirée.
+  *(précision du 2026-12-22)* : sous Metal 4, une barrière demande `MTL4VisibilityOptionDevice` seule.
 - **Son refus** : `gpu.cut_missing { pass, resource, last, declared }`. Le lot est refusé avant
   tout appel natif, comme pour `gpu.layout_mismatch`.
 - **Ce qu'il ne voit pas**, limite connue du mainteneur à la validation :

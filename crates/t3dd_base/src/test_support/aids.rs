@@ -365,6 +365,14 @@ pub fn codes_are_distinct_in(codes: &[&crate::ErrorCode], domain: &str) {
     }
 }
 
+/// Checks the numbers the codes of `list` have in an event ([`crate::CodeList::number_of`]) against
+/// `published`, the texts of the codes in the order of their numbers: a code moved, removed or put
+/// before another changes a number a reader of the events knows. A new code goes to the end of both.
+pub fn codes_keep_their_numbers(list: &crate::CodeList, published: &[&str]) {
+    let known: Vec<&str> = list.codes.iter().map(|code| code.as_str()).collect();
+    assert_eq!(known, published, "a number published moved");
+}
+
 /// What `program` run with `arguments` prints, trimmed; `None` when it cannot run or fails: a
 /// trait of the machine a test reads from the system to compare with its own reading.
 pub fn printed(program: &str, arguments: &[&str]) -> Option<String> {

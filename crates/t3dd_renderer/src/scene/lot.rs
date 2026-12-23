@@ -142,6 +142,10 @@ pub struct SceneLink {
     uploads: AtomicBool,
     /// The records the upload ring had no room for, in the image under way.
     refused: AtomicU32,
+    /// The bytes the passes of the image under way put in the upload ring.
+    sent: AtomicU64,
+    /// Those of the last image that left before it.
+    sent_before: AtomicU64,
     /// Whether the head of an image did not reach the scene: its steps are published again.
     missed: AtomicBool,
     /// The number of the last image of the scene.
@@ -159,6 +163,8 @@ impl SceneLink {
             over: AtomicU64::new(0),
             uploads: AtomicBool::new(false),
             refused: AtomicU32::new(0),
+            sent: AtomicU64::new(0),
+            sent_before: AtomicU64::new(0),
             missed: AtomicBool::new(false),
             images: AtomicU64::new(images),
         }
@@ -210,6 +216,27 @@ impl SceneLink {
     /// Counts `records` records the upload ring had no room for.
     pub fn note_refused(&self, records: u32) {
         self.refused.fetch_add(records, Ordering::Relaxed);
+    }
+
+    /// Counts `bytes` bytes put in the upload ring.
+    pub fn note_sent(&self, bytes: u64) {
+        self.sent.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Counts what a new image sends alone; the count of the one before is kept if it `left`. In a
+    /// head that holds the scene: a point of service reads the count with the image it is of.
+    pub fn count_anew(&self, left: bool) {
+        let sent = self.sent.swap(0, Ordering::Relaxed);
+        if left {
+            self.sent_before.store(sent, Ordering::Relaxed);
+        }
+    }
+
+    /// The bytes the last image sent, once it `left`; else those of the last one that did: a point of
+    /// service comes while the passes still count.
+    pub fn sent(&self, left: bool) -> u64 {
+        let sent = if left { &self.sent } else { &self.sent_before };
+        sent.load(Ordering::Relaxed)
     }
 
     /// The records refused since the last call.

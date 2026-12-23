@@ -19,6 +19,7 @@ use t3dd_render_graph::{
 
 use crate::codes::SCENE_NOT_THERE;
 use crate::scene::at;
+use crate::scene::card::bytes_of;
 use crate::scene::lot::SceneLink;
 use crate::shaders::generated::CullCounts;
 use crate::view::desc::ViewOutputId;
@@ -119,7 +120,7 @@ impl CountsReader {
 
 /// The bytes of the counts of `views` views.
 fn counts_bytes(views: usize) -> u64 {
-    saturated_u64(views.max(1)) * saturated_u64(size_of::<CullCounts>())
+    saturated_u64(views.max(1)) * bytes_of::<CullCounts>()
 }
 
 /// The colour the passes of a view write, `C` naming it in the graph, and the place that says which

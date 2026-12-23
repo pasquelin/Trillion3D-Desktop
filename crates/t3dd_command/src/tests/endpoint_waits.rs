@@ -479,6 +479,42 @@ fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_end
     Ok(())
 }
 
+/// A read that waits gets the event it waits for when no one subscribed to its topic, and leaves no
+/// reader behind it. Fault seen failing: the wait counted for the wake of the endpoint and not among
+/// the readers of its topic, the event never written, the wait asleep until its deadline (#151).
+#[test]
+fn a_read_that_waits_is_a_reader_of_its_topics() -> Outcome {
+    let registry = registry()?;
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut source = linked_agent(19);
+    let emitted = |word: u64| {
+        registry.emit(
+            finished,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [word; 6],
+        )
+    };
+    assert!(!emitted(1), "nobody reads the topic");
+    let read = read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert_eq!(read.status, Status::Pending, "the read waits");
+    assert!(emitted(2), "the read that waits is a reader");
+    registry.sort_events(&mut sorter);
+    let answered = registry.service_waits(&mut source);
+    let [envelope] = answered.as_slice() else {
+        return Err(format!("one answer: {answered:?}").into());
+    };
+    let page = envelope
+        .result_as::<crate::commands::EventPage>()
+        .ok_or("a page")?;
+    let words: Vec<u64> = page.events.iter().map(|event| event.payload[0]).collect();
+    assert_eq!(words, [2]);
+    assert!(!emitted(3), "the wait answered is a reader no more");
+    Ok(())
+}
+
 #[test]
 fn a_wait_of_events_that_registers_keeps_the_level_it_read() -> Outcome {
     let registry = registry()?;

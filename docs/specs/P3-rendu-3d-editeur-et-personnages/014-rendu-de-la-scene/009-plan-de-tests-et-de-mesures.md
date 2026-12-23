@@ -51,7 +51,7 @@ Index : [Sommaire et validation](001-renderer-sommaire-et-validation.md)
   `one_moved_instance_among_100k_sends_one_record` (octets écrits dans l'anneau d'envoi),
   `image_allocates_nothing_once_warm`, `burst_beyond_headroom_loses_nothing`,
   `add_and_remove_in_one_step_never_enters`, `slot_is_not_reused_while_the_gpu_reads_it`,
-  `mesh_pending_draws_nothing_and_counts`, `two_instances_share_one_mesh`, `failed_section_hook_keeps_the_view`,
+  `two_instances_share_one_mesh`, `failed_section_hook_keeps_the_view`,
   `stale_view_id_is_refused`, `render_image_never_waits_on_the_gpu`, `transform_record_layout_matches_its_shader_mirror`,
   `shared_structs_match_their_slang_source`, `render_creates_no_pipeline_after_load` (compte des
   créations), `extent_change_under_capacity_recompiles_nothing`,
@@ -64,7 +64,8 @@ Index : [Sommaire et validation](001-renderer-sommaire-et-validation.md)
   `relative_position_is_millimetric_at_1e7_m`, `camera_is_read_by_address_in_every_pass` (le bloc relu
   par chaque passe), `double_sided_surface_draws_one_sided_and_counts`,
   `two_outputs_at_different_instants_each_show_their_own`, `vanished_instance_stops_drawing`,
-  `complete_publication_replaces_without_interpolating`, `visible_overflow_is_counted_and_said`. La
+  `complete_publication_replaces_without_interpolating`, `visible_overflow_is_counted_and_said`,
+  `mesh_pending_draws_nothing_and_counts` (aucun dessin). La
   même règle vaut pour les lots suivants : un essai qui lit une image est marqué « carte » et ne tourne
   que sur une réalisation.
 - `rendu-L2` (le socle complet) : `still_view_submits_none_of_its_passes` ;
@@ -130,5 +131,15 @@ essais seulement**. **Bancs** :
   rayons du processeur, qui ne partage aucun code avec le rendu.
 - **Essais ajoutés** : `the_image_is_the_same_far_from_the_origin` (carte ; dix mille kilomètres) et
   `a_step_of_a_lost_image_is_carried_by_the_next_one` (l'image d'un emplacement prêté est perdue).
+- **Zéro allocation, en deux essais.** `image_allocates_nothing_once_warm` compte une image entière sur
+  l'appareil de référence : têtes, copie du lot, enregistrement des passes. `extraction_allocates_nothing_once_warm`
+  compte le pas qui l'alimente : déplacement, extraction, publication. Les deux jouent 10⁴ mouvements et
+  10³ ajouts sur le fil de l'essai, le seul que le compteur suit. Le premier montre quatre vues.
+- `one_moved_instance_among_100k_sends_one_record` lit les octets mis dans l'anneau d'envoi, avec et sans
+  mémoire partagée. `relative_position_is_millimetric_at_1e7_m` relit la position que la carte a calculée.
+- `mesh_pending_draws_nothing_and_counts` se joue sur la carte : il prouve qu'aucun dessin ne part.
+  `a_mesh_on_its_way_is_counted_by_instance` garde le compte du processeur.
+- `a_long_compilation_after_two_growths_gives_no_form_up` garde la précision 24 de la partie 003.
+  `an_image_before_the_first_head_sends_nothing` garde la précision 23 pour une image sans tête.
 - Au premier lot, un mobile n'est pas interpolé. `two_outputs_at_different_instants_each_show_their_own`
   vérifie donc que chaque sortie montre l'état lu par sa propre image, et qu'un pas s'applique une fois.

@@ -429,7 +429,7 @@ pub struct OutputBoardSettings {
     /// keeps the declared value.
     #[reflect(range(1..=256), unit = "count(requests)")]
     #[setting(default = 16, machine = none,
-              origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 39 point 8)",
+              origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/010-reglages.md point A39.8)",
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its queue reserved when it is made"))]
     pub stage_requests_max: u32,
@@ -489,7 +489,7 @@ pub struct FrameWaitSettings {
     /// wait again.
     #[reflect(range(50..=50000), unit = "us")]
     #[setting(default = 500, machine = none,
-              origin = "to_measure: the loop without a worker, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 34; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
+              origin = "to_measure: the loop without a worker, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/010-reglages.md point A34.11; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
               sources = "project, platform", writer = author,
               takes_effect = next_boundary)]
     pub play_slice_us: u32,

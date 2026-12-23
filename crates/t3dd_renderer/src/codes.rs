@@ -36,6 +36,9 @@ t3dd_base::error_codes! {
     pub MESH_BUILD_LOST = "render.mesh_build_lost";
     /// Another name registered has the same fingerprint: choose another one.
     pub MESH_NAME_FINGERPRINT = "render.mesh_name_fingerprint";
+    /// The head of an image missed the scene while the card is not known to have its arrays yet: the
+    /// output shows the image before, and the next head that reaches the scene sends them.
+    pub SCENE_NOT_ARRIVED = "render.scene_not_arrived";
 }
 
 /// The number of `code` in the events of the module: its place in the list plus one, 0 for a code of

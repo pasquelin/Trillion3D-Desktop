@@ -592,6 +592,51 @@ fn a_pass_reads_its_own_uploads_undeclared() {
     }
 }
 
+/// The upload ring alone is read without being declared, on each path, as on the reference: the
+/// same copy, from a buffer the pass does not declare, is refused and names that buffer. Fault to
+/// see failing: every read let through as those of the ring, nothing is skipped.
+#[test]
+fn only_the_upload_ring_is_read_undeclared() {
+    for api in paths() {
+        let Some(mut card) = Card::with(&DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        }) else {
+            continue;
+        };
+        let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let [source, target] = [(); 2].map(|()| card.buffer(both));
+        card.settle();
+        let [_, written] = copy_declared(target, target);
+        let accesses = [written];
+        let header = PassHeader {
+            accesses: &accesses,
+            ..PassHeader::main(2, PassRegion::without())
+        };
+        let mut pass = card
+            .device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.copy_buffer(&BufferCopy {
+            from: range(source, 0, 16),
+            to: target,
+            to_offset: 0,
+        });
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        let report = encode_alone(&card.device, &[&tape]);
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{api:?}");
+        assert_eq!(
+            report.first_skip,
+            Some(GpuError::AccessUndeclared {
+                resource: Some(DeviceObject::Buffer(source))
+            }),
+            "{api:?}"
+        );
+    }
+}
+
 /// `a_draw_without_a_pipeline_is_skipped` on Metal (spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 12), as on the reference: every draw in a
 /// render pass with no pipeline posed, and every draw outside a render pass, is skipped and
@@ -1231,12 +1276,14 @@ fn pushed_data_takes_its_slice_as_an_upload() {
 /// read after is its own. Its pipelines are made before the count opens, from the package verified for real
 /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7). On each path. As the other tests of the
 /// allocations of this crate, it runs without the debug assertions, in the step `bridge-alloc`,
-/// where `objc2` checks no message; run with them, it falls rather than count nothing.
+/// where `objc2` checks no message; run with them, it falls rather than count nothing. Both passes
+/// are timed (§3.21): the marks of timing allocate nothing either.
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
 fn encoding_draws_allocates_nothing_once_warm() {
     /// Fixed (test): the texel of [`SECOND`] in [`COLOUR`].
     const SECOND_TEXEL: [u8; 4] = [0, 255, 0, 255];
+    let label = t3dd_gpu::TimingLabel(name());
     if cfg!(debug_assertions) {
         panic!(
             "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
@@ -1260,6 +1307,7 @@ fn encoding_draws_allocates_nothing_once_warm() {
         );
         let record = |draw: &DrawCard, region: PassRegion| -> [CommandTape; 2] {
             let compute = draw.compute(region, |pass| {
+                pass.begin_timing(label);
                 assert_eq!(pass.set_pipeline(write_args), Ok(()));
                 assert_eq!(
                     pass.push_data(&kernel_bytes([3, 1, 1, 0], args_case)),
@@ -1274,15 +1322,18 @@ fn encoding_draws_allocates_nothing_once_warm() {
                     Ok(())
                 );
                 pass.dispatch_indirect(range(args, 0, DISPATCH_BYTES));
+                pass.end_timing();
                 // At the end of the pass: the boundary writes it at the start of the render pass
                 // that reads the arguments, never inside a pass of drawing.
                 pass.cuts(&[COMPUTE_TO_INDIRECT]);
             });
             let render = draw.render(region, (&[cleared(target, BLACK.0)], None), |pass| {
+                pass.begin_timing(label);
                 assert_eq!(pass.set_pipeline(triangle), Ok(()));
                 assert_eq!(pass.push_data(&float_bytes(TRIANGLE.0)), Ok(()));
                 pass.draw(&ONE_TRIANGLE);
                 pass.draw_one_indirect(range(args, 0, DRAW_ARGS_BYTES));
+                pass.end_timing();
             });
             [compute, render]
         };

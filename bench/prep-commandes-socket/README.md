@@ -8,7 +8,7 @@ crate.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; choix de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §3.1.1 et §12 : forme du point d'entrée (avec `prep-commandes-reveil` et `prep-commandes-compilation`), socket de domaine Unix ou TCP, relais dans un processus à part |
+| **Critères couverts** | aucun critère chiffré ; choix de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` §3.1.1, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §12 : forme du point d'entrée (avec `prep-commandes-reveil` et `prep-commandes-compilation`), socket de domaine Unix ou TCP, relais dans un processus à part |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant ; la remesure de la troisième passe : « Remesure » |
 | **Sortie** | `bench/resultats/P1/prep-commandes-socket.json` quand les trois formes sont mesurées ; une partie des formes prend un autre nom (« Format du résultat ») ; sorties brutes (log du build, un JSON et un log par lancement, toutes les séries fusionnées avec leurs échantillons, `timed-merged.json`) dans `bench/resultats/brut/prep-commandes-socket/<date>/`, ignoré par git |

@@ -26,6 +26,8 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
+use t3dd_platform::{HeaderMoment, HeaderPress};
+use t3dd_system_ui::BandFill;
 
 use crate::args::{self, Options, Parsed};
 use crate::asks::{self, Pending, Question};
@@ -42,6 +44,7 @@ use crate::kept_files::{KeptEnd, KeptFiles, Locking, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::opening::{self, Opening};
+use crate::own_header::{self, MainWindow, OwnHeader};
 use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
@@ -57,7 +60,6 @@ use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
 use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
-use crate::system_buttons::{self, SystemButtons};
 use crate::theme;
 use crate::ui::{Edge, Hit, Inputs, Paint, Rect, Ui};
 use crate::view_tools::{self, ToolAsk, ViewTools};
@@ -353,7 +355,7 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     let options = match args::parse(arguments) {
         Ok(Parsed::Run(options)) => *options,
         Ok(Parsed::Help) => {
-            println!("{}", args::usage());
+            t3dd_base::say!("{}", args::usage());
             return ExitCode::SUCCESS;
         }
         Ok(Parsed::Bundle(folder)) => {
@@ -362,22 +364,24 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
                 .and_then(|program| crate::bundle::make(&folder, &program));
             return match made {
                 Ok(bundle) => {
-                    println!("t3dd-editor: the application is {}", bundle.display());
+                    t3dd_base::say!("t3dd-editor: the application is {}", bundle.display());
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
-                    eprintln!("t3dd-editor: {message}");
+                    t3dd_base::say_error!("t3dd-editor: {message}");
                     ExitCode::FAILURE
                 }
             };
         }
         Err(message) => {
-            eprintln!("t3dd-editor: {message}");
+            t3dd_base::say_error!("t3dd-editor: {message}");
             return ExitCode::FAILURE;
         }
     };
     // Before the first thread and the first event: none of them pays for the start.
     t3dd_profiling::start_client();
+    // Before the host, whose scheduler puts its own hook of the panics: the two never at once.
+    let mut errors = crate::errors_out::ErrorsOut::start();
     // The host of the engine, started first, on its thread: it reads the machine and the files of
     // the project while the loop, the journal and the window open; joined before the first image
     // (`009-editeur`). The command line is one of the
@@ -410,7 +414,8 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     let event_loop = match builder.build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
-            eprintln!("t3dd-editor: the loop of events: {error}");
+            t3dd_base::say_error!("t3dd-editor: the loop of events: {error}");
+            errors.close(declared_end());
             return ExitCode::FAILURE;
         }
     };
@@ -420,7 +425,8 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     let events = match EventsLog::open(options.events_log.as_deref(), Instant::now()) {
         Ok(events) => events,
         Err(message) => {
-            eprintln!("t3dd-editor: {message}");
+            t3dd_base::say_error!("t3dd-editor: {message}");
+            errors.close(declared_end());
             return ExitCode::FAILURE;
         }
     };
@@ -435,16 +441,25 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         tap.row_given(&event.id.0);
         let _ = menu_proxy.send_event(Wake::Menu(event));
     }));
-    let mut app = App::new(options, host, proxy, events);
+    let mut app = App::new(options, host, proxy, (events, errors));
     #[cfg(feature = "self-test")]
     {
         app.person = person;
     }
     if let Err(error) = event_loop.run_app(&mut app) {
-        eprintln!("t3dd-editor: the loop of events: {error}");
+        t3dd_base::say_error!("t3dd-editor: the loop of events: {error}");
+        // Nothing when the end was written before.
+        app.errors.close(declared_end());
         return ExitCode::FAILURE;
     }
     app.exit_code()
+}
+
+/// Until when the last lines are waited for without a session, whose settings say it: the declared
+/// default of the last part of a close.
+fn declared_end() -> Instant {
+    let most = crate::settings::SceneFileSettings::default().rescue_wait_most_ms;
+    Instant::now() + Duration::from_millis(most.into())
 }
 
 /// Starts the host of the engine on the project of the launch (`--project`, else the sample;
@@ -497,11 +512,12 @@ pub(crate) fn join_host(
             let track = served.track.take();
             // What came before the loop is read once the session holds the main track
             // ([`App::start`]): its first page asked then crosses the track.
-            let settings = crate::engine_settings::EngineSettings::of_host(served.follows);
+            let mut settings = crate::engine_settings::EngineSettings::of_host(served.follows);
+            settings.system_ui_on = served.system_ui_on;
             (settings, Some(link), None, track)
         }
         Err(absent) => {
-            eprintln!(
+            t3dd_base::say_error!(
                 "t3dd-editor: the editor opens without the host of the engine: {}",
                 absent.why
             );
@@ -1149,8 +1165,8 @@ impl core::fmt::Display for SentAreas {
 struct Running {
     presenter: Presenter,
     window: Window,
-    /// The three buttons of the system of the window, on the line of its header.
-    system_buttons: SystemButtons,
+    /// The header of the window, the three buttons of the system on its line.
+    own_header: OwnHeader,
     adapter_name: String,
     /// The layer the images are copied from: the frame and the panels, painted again when what
     /// they show changed.
@@ -2331,7 +2347,7 @@ impl Running {
         });
         self.follow_picked(window.owner, intent);
         if let Err(message) = window.pane.close(&mut self.gpu) {
-            eprintln!("t3dd-editor: {message}");
+            t3dd_base::say_error!("t3dd-editor: {message}");
         }
     }
 
@@ -2610,22 +2626,22 @@ impl Running {
         self.repaint_shown(&ShownChange::of(&before, &after));
         let editor = &mut self.session.editor;
         // Only what the command asked: the window may fill the screen by its own button too. The
-        // exit goes by the message of the system's menu, with the animation of the system, kept
-        // during an entry and sent again while the system does not take it (16.17 (d), (n)); an
-        // entry drops the exit asked.
+        // module of the header sees to the exit, kept during an entry and sent again while the
+        // system does not take it; what it leaves is asked of the window. An entry drops the exit
+        // asked.
         if editor.kept().fullscreen != self.fullscreen_asked {
             self.fullscreen_asked = editor.kept().fullscreen;
             if editor.kept().fullscreen {
-                self.system_buttons.entry_asked(&mut self.events);
                 self.window
                     .set_fullscreen(Some(Fullscreen::Borderless(None)));
-            } else if self.system_buttons.leave_asked(
-                &self.window,
-                Instant::now(),
-                &mut self.events,
-            ) {
-                // Refused: the window keeps the full screen, and so does the flag.
-                self.fullscreen_from_window();
+                self.header_moment(HeaderMoment::FullScreenAsked);
+            } else if !self
+                .own_header
+                .leave_full_screen(&MainWindow(&self.window), Instant::now())
+                && self.window.fullscreen().is_some()
+            {
+                self.window.set_fullscreen(None);
+                self.header_moment(HeaderMoment::FullScreenLeft);
             }
         }
         self.follow_settings(event_loop);
@@ -2736,6 +2752,36 @@ impl Running {
         put_back
     }
 
+    /// The moment `moment` of the window, told to its header.
+    fn header_moment(&mut self, moment: HeaderMoment) {
+        self.own_header.moment(
+            moment,
+            &MainWindow(&self.window),
+            Instant::now(),
+            &mut self.events,
+        );
+    }
+
+    /// The main button went down over the main window: whether its header took the press, and what
+    /// it asked done. A system that refuses leaves the window where it is.
+    fn header_pressed(&mut self) -> bool {
+        match self.own_header.pressed(&MainWindow(&self.window)) {
+            HeaderPress::Passed => return false,
+            HeaderPress::Taken => {}
+            HeaderPress::Drag => {
+                if let Err(refused) = self.window.drag_window() {
+                    self.events
+                        .fact(format_args!("header: the window not dragged: {refused}"));
+                }
+            }
+            HeaderPress::ToggleMaximized => {
+                self.window.set_maximized(!self.window.is_maximized());
+            }
+            HeaderPress::Minimize => self.window.set_minimized(true),
+        }
+        true
+    }
+
     /// The editor's flag of the full screen, and the one last asked, as the window says it: the
     /// window may fill the screen by its own button, or keep it when an exit fails.
     fn fullscreen_from_window(&mut self) {
@@ -2781,7 +2827,7 @@ impl Running {
                     self.config = Some(config);
                 }
                 Err(message) => {
-                    eprintln!("t3dd-editor: {message}");
+                    t3dd_base::say_error!("t3dd-editor: {message}");
                     // Not open: what is kept says so, by the command that closes it.
                     self.call(Action::Settings(false), Source::Button);
                 }
@@ -2803,7 +2849,7 @@ impl Running {
                 if let Some(pane) = self.settings_pane.take()
                     && let Err(message) = pane.close(&mut self.gpu)
                 {
-                    eprintln!("t3dd-editor: {message}");
+                    t3dd_base::say_error!("t3dd-editor: {message}");
                 }
             }
             // Read again and drawn only when a value was written: other commands (a camera
@@ -2841,7 +2887,7 @@ impl Running {
         self.follow_navigation();
         self.follow_calibrator_settings();
         self.follow_look_values();
-        self.follow_readout_and_full_screen();
+        self.follow_readout_and_header();
         self.follow_history_and_rate();
         self.follow_last_files();
     }
@@ -2891,9 +2937,9 @@ impl Running {
         }
     }
 
-    /// The period of the readout (`editor.readout.period_ms`) and the head of the window in full
-    /// screen (`system_ui.full_screen.*`) follow their settings when one changed, at once.
-    fn follow_readout_and_full_screen(&mut self) {
+    /// The period of the readout (`editor.readout.period_ms`) and the header of the window
+    /// (`system_ui.*`) follow their settings when one changed, at once.
+    fn follow_readout_and_header(&mut self) {
         let followed = self.session.settings.followed();
         let versions = live_versions(followed);
         if versions == self.live_versions {
@@ -2902,13 +2948,12 @@ impl Running {
         self.live_versions = versions;
         self.readout.period =
             Duration::from_secs_f64(followed.readout.now().period_ms / crate::readout::MILLI);
-        self.system_buttons
-            .follow_settings(system_buttons::FullScreenSettings::of(
-                followed.full_screen.now(),
-                followed.system_buttons.now(),
-            ));
-        // The head held and the band kept are read when the buttons are placed: placed again now.
-        self.system_buttons.place(&self.window, &mut self.events);
+        self.own_header.follow(
+            self.session.settings.system_ui(),
+            &MainWindow(&self.window),
+            Instant::now(),
+            &mut self.events,
+        );
         self.woken = true;
     }
 
@@ -3164,7 +3209,9 @@ impl Running {
         });
         for (id, why) in failed {
             let (route, name) = (self.route(id), self.window_name(id));
-            eprintln!("t3dd-editor: the {name} window is closed, its display failed: {why}");
+            t3dd_base::say_error!(
+                "t3dd-editor: the {name} window is closed, its display failed: {why}"
+            );
             self.events
                 .fact(format_args!("{name}: closed, its display failed: {why}"));
             self.log.noted(
@@ -3195,7 +3242,7 @@ impl Running {
                 _ => Ok(()),
             };
             if let Err(message) = closed {
-                eprintln!("t3dd-editor: {message}");
+                t3dd_base::say_error!("t3dd-editor: {message}");
             }
         }
     }
@@ -3621,7 +3668,7 @@ impl Running {
             return;
         };
         let Ok((folder, found, gone)) = answer else {
-            eprintln!("t3dd-editor: the reader of the project stopped");
+            t3dd_base::say_error!("t3dd-editor: the reader of the project stopped");
             self.log_project_refused("");
             self.woken = true;
             self.follow_project();
@@ -4346,7 +4393,7 @@ impl Running {
             self.session.editor.making = None;
         }
         self.moved_outside = true;
-        eprintln!("t3dd-editor: the thread of the files of the scenes stopped");
+        t3dd_base::say_error!("t3dd-editor: the thread of the files of the scenes stopped");
         // A saving it held is never written: the log says it, as of a saving refused.
         if unwritten {
             self.session.editor.save_refused();
@@ -4552,7 +4599,7 @@ impl Running {
         let Some(why) = newly_failed(&mut self.view_failed, shown) else {
             return;
         };
-        eprintln!("t3dd-editor: {why}");
+        t3dd_base::say_error!("t3dd-editor: {why}");
         self.log_scene_refused(Label::SectionWorld, &why);
         self.view_kept.forget();
         self.moved_outside = true;
@@ -6372,7 +6419,7 @@ impl Running {
                     match opened {
                         Ok(window) => self.windows.push(window),
                         Err(message) => {
-                            eprintln!("t3dd-editor: {message}");
+                            t3dd_base::say_error!("t3dd-editor: {message}");
                             // Not open: what is kept says so, by the command that closes it.
                             self.call(Action::Window(kind, false), Source::Button);
                         }
@@ -6381,7 +6428,7 @@ impl Running {
                 (Some(index), false) => {
                     let window = self.windows.swap_remove(index);
                     if let Err(message) = window.pane.close(&mut self.gpu) {
-                        eprintln!("t3dd-editor: {message}");
+                        t3dd_base::say_error!("t3dd-editor: {message}");
                     }
                 }
                 (Some(index), true) => {
@@ -6473,7 +6520,7 @@ impl Running {
                             });
                         }
                         Err(message) => {
-                            eprintln!("t3dd-editor: {message}");
+                            t3dd_base::say_error!("t3dd-editor: {message}");
                             self.call(Action::Panel(panel, false), Source::Button);
                         }
                     }
@@ -6481,7 +6528,7 @@ impl Running {
                 (Some(index), None) => {
                     let detached = self.detached.swap_remove(index);
                     if let Err(message) = detached.pane.close(&mut self.gpu) {
-                        eprintln!("t3dd-editor: {message}");
+                        t3dd_base::say_error!("t3dd-editor: {message}");
                     }
                     self.forget_densities();
                 }
@@ -6728,7 +6775,7 @@ impl Running {
             scale: self.window.scale_factor(),
         }) {
             Ok(menu) => self.system_menu = menu,
-            Err(message) => eprintln!("t3dd-editor: {message}"),
+            Err(message) => t3dd_base::say_error!("t3dd-editor: {message}"),
         }
     }
 
@@ -7255,7 +7302,7 @@ impl Running {
         let mut still = match self.session.swarm.still() {
             Ok(still) => still,
             Err(message) => {
-                eprintln!("t3dd-editor: {message}");
+                t3dd_base::say_error!("t3dd-editor: {message}");
                 self.log_scene_refused(Label::SectionWorld, &message);
                 return;
             }
@@ -7273,7 +7320,7 @@ impl Running {
         let receiver = match started {
             Ok(receiver) => receiver,
             Err(error) => {
-                eprintln!("t3dd-editor: a world of {boxes} boxes: {error}");
+                t3dd_base::say_error!("t3dd-editor: a world of {boxes} boxes: {error}");
                 self.log_scene_refused(Label::SectionWorld, &error.to_string());
                 return;
             }
@@ -7311,7 +7358,7 @@ impl Running {
             match crate::world_swap::world_made(&mut self.session, made, &old, rate_hz) {
                 Ok(taken) => taken,
                 Err(why) => {
-                    eprintln!("t3dd-editor: {why}");
+                    t3dd_base::say_error!("t3dd-editor: {why}");
                     self.log_scene_refused(Label::SectionWorld, &why);
                     return;
                 }
@@ -7321,7 +7368,9 @@ impl Running {
             self.world_made = true;
         }
         if forgotten > 0 {
-            eprintln!("t3dd-editor: {forgotten} edits of boxes no longer there forgotten");
+            t3dd_base::say_error!(
+                "t3dd-editor: {forgotten} edits of boxes no longer there forgotten"
+            );
         }
         self.view_kept.forget();
         end_world(before);
@@ -7342,7 +7391,7 @@ impl Running {
             }
         });
         if let Err(message) = walked {
-            eprintln!("t3dd-editor: {message}");
+            t3dd_base::say_error!("t3dd-editor: {message}");
         }
         nearest.map(|(_, entity)| entity)
     }
@@ -8705,7 +8754,7 @@ impl Running {
     /// The band kept free at the top of the window in pixels: the band of the menu bar in the
     /// full screen of the system (none out of it).
     fn top_band(&self) -> u32 {
-        (self.system_buttons.band_pt() * self.scale()).round() as u32
+        (self.own_header.band_pt() * self.scale()).round() as u32
     }
 
     /// Places the zones for an image of `width` by `height` pixels, under the band kept free at
@@ -8959,9 +9008,9 @@ impl Running {
             });
             // In full screen, the band kept free over the header, black or of its ground.
             if zones.header.y > 0 {
-                let fill = match self.system_buttons.settings().band_fill {
-                    system_buttons::BandFill::Black => theme::chart().menu_band,
-                    system_buttons::BandFill::Header => paint.inputs.look.chassis,
+                let fill = match self.own_header.band_fill() {
+                    BandFill::Black => theme::chart().menu_band,
+                    BandFill::Header => paint.inputs.look.chassis,
                 };
                 widgets::Ground::flat(
                     paint.canvas,
@@ -9320,6 +9369,8 @@ struct App {
     self_test_passed: bool,
     /// The journal of the events, until the window opens: then the window's.
     events: EventsLog,
+    /// The stream of errors, held from the launch to the close.
+    errors: crate::errors_out::ErrorsOut,
 }
 
 impl App {
@@ -9327,10 +9378,11 @@ impl App {
         options: Options,
         host: crate::engine_host::HostStart,
         proxy: EventLoopProxy<Wake>,
-        events: EventsLog,
+        (events, errors): (EventsLog, crate::errors_out::ErrorsOut),
     ) -> Self {
         Self {
             events,
+            errors,
             options,
             host: Some(host),
             #[cfg(feature = "self-test")]
@@ -9359,7 +9411,7 @@ impl App {
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, message: String) {
-        eprintln!("t3dd-editor: {message}");
+        t3dd_base::say_error!("t3dd-editor: {message}");
         self.failure.get_or_insert(message);
         event_loop.exit();
     }
@@ -9437,7 +9489,7 @@ impl App {
                 });
                 opened
                     .map_err(|why| {
-                        eprintln!(
+                        t3dd_base::say_error!(
                             "t3dd-editor: the window does not hold the main track of the first \
                              host while it waits for its end: {why}"
                         );
@@ -9462,7 +9514,7 @@ impl App {
             if let Some((held, _)) = held {
                 held.close();
             }
-            eprintln!(
+            t3dd_base::say_error!(
                 "t3dd-editor: waiting at most {} ms for the end of the host of the engine before another starts on {}",
                 bound.as_millis(),
                 self.options.project.display()
@@ -9498,7 +9550,9 @@ impl App {
             } else {
                 let language = self.options.language.unwrap_or_else(Language::of_system);
                 let why = Label::EngineHostNotStopped.text(language).to_owned();
-                eprintln!("t3dd-editor: the editor opens without the host of the engine: {why}");
+                t3dd_base::say_error!(
+                    "t3dd-editor: the editor opens without the host of the engine: {why}"
+                );
                 (
                     crate::engine_settings::EngineSettings::without_host_given(
                         why,
@@ -9635,7 +9689,7 @@ impl App {
                 discard: false,
             };
             if let Some(refused) = host.lend(command::commands::SceneOpenCommand::REF.name, &args) {
-                eprintln!("t3dd-editor: the scene {start} is not opened at the launch");
+                t3dd_base::say_error!("t3dd-editor: the scene {start} is not opened at the launch");
                 host.give_back(refused);
             }
         }
@@ -9710,8 +9764,10 @@ impl App {
         })?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
         // The buttons of the system on the line of the header from the start.
-        let mut system_buttons = SystemButtons::new(self.options.full_screen_head);
-        system_buttons.place(&window, &mut self.events);
+        let (now, lent) = (Instant::now(), MainWindow(&window));
+        let mut own_header = OwnHeader::new(now);
+        own_header.follow(session.settings.system_ui(), &lent, now, &mut self.events);
+        own_header.serve(&lent, now, &mut self.events);
         let (made, made_on, waited) = opening.take();
         let (read_in, ready_in, waited) =
             (millis(made.read_in), millis(made.ready_in), millis(waited));
@@ -9727,7 +9783,7 @@ impl App {
             opening::MadeOn::WindowAfterTheThreadFailed
             | opening::MadeOn::WindowAfterTheThreadEnded => {
                 let failed = made_on == opening::MadeOn::WindowAfterTheThreadFailed;
-                eprintln!(
+                t3dd_base::say_error!(
                     "t3dd-editor: the thread of the opening {} without the text; made on the \
                      thread of the window",
                     if failed { "failed" } else { "ended" }
@@ -9743,7 +9799,7 @@ impl App {
         Ok(Running {
             presenter,
             window,
-            system_buttons,
+            own_header,
             system,
             look_version,
             system_dark: (system_dark, system_dark),
@@ -10090,6 +10146,14 @@ impl App {
         running.ui.begin_over();
         // Its bubble says where the time of an image goes.
         running.ui.note_over(running.readout.rect(), Hit::Readout);
+        // The window is dragged by its header, but by what is drawn in it.
+        let header = running.zones.header;
+        running
+            .own_header
+            .ask_row(&MainWindow(&running.window), &mut running.events);
+        running
+            .own_header
+            .lay(header, running.ui.pieces_in(header), &mut running.events);
         // The bars of tools over the view, each the component of a bar; what they hold, here.
         if overlays {
             running.overlays_stale = false;
@@ -11520,7 +11584,7 @@ impl App {
         // pressed once the properties show it.
         if name == "colour" {
             if let Err(message) = self.play_open(OpenGesture::ChooseNearest) {
-                eprintln!("t3dd-editor: {message}");
+                t3dd_base::say_error!("t3dd-editor: {message}");
             }
             self.options.open = Some("swatch".to_owned());
             return;
@@ -11528,7 +11592,7 @@ impl App {
         // The calibrator, its views opened by the command each row of Tools › Debug plays.
         if let Some(views) = name.strip_prefix(CALIBRATOR_OPEN) {
             if let Err(message) = self.open_calibrator(views) {
-                eprintln!("t3dd-editor: {message}");
+                t3dd_base::say_error!("t3dd-editor: {message}");
             }
             return;
         }
@@ -11541,7 +11605,7 @@ impl App {
         };
         if then.is_some() {
             if let Err(message) = self.close_tab() {
-                eprintln!("t3dd-editor: {message}");
+                t3dd_base::say_error!("t3dd-editor: {message}");
             }
             self.options.open = then;
             return;
@@ -11583,7 +11647,7 @@ impl App {
                 .and_then(|gesture| self.play_open(gesture)),
         };
         if let Err(message) = played {
-            eprintln!("t3dd-editor: {message}");
+            t3dd_base::say_error!("t3dd-editor: {message}");
         }
     }
 
@@ -11765,14 +11829,17 @@ impl App {
         self.finished = true;
         let Some(mut running) = self.running.take() else {
             // Never opened: no settings of the session to read.
-            let most = crate::settings::SceneFileSettings::default().rescue_wait_most_ms;
-            self.events
-                .close(Instant::now() + Duration::from_millis(most.into()));
+            let until = declared_end();
+            self.events.close(until);
+            self.errors.close(until);
             return;
         };
         // The folder of a project being read is let go, never waited for: its answer finds no one
         // and it ends on its own.
         running.project_reading = None;
+        running
+            .own_header
+            .stop(&MainWindow(&running.window), Instant::now());
         running.events.fact(format_args!("the editor closes"));
         // From here a saving is written before its call is answered: no window is left to say that
         // it was refused.
@@ -11809,7 +11876,9 @@ impl App {
         let refused = ClosingFiles::finish(&mut running.session);
         for refused in &refused {
             let (path, why) = (refused.path.display(), &refused.why);
-            eprintln!("t3dd-editor: the scene is not written as the editor closes: {path} {why}");
+            t3dd_base::say_error!(
+                "t3dd-editor: the scene is not written as the editor closes: {path} {why}"
+            );
             running
                 .events
                 .fact(format_args!("the scene is not written: {path} {why}"));
@@ -11896,7 +11965,7 @@ impl App {
         #[cfg(feature = "self-test")]
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
             let message = "self-test: ended before its last step".to_owned();
-            eprintln!("t3dd-editor: {message}");
+            t3dd_base::say_error!("t3dd-editor: {message}");
             self.failure = Some(message);
         }
         // A measured run fails when the images it asked were not presented, or the loop turned
@@ -11911,7 +11980,7 @@ impl App {
                 &crate::args::CadenceRules::of(running.session.settings.followed().measure.now()),
             )
         {
-            eprintln!("t3dd-editor: {message}");
+            t3dd_base::say_error!("t3dd-editor: {message}");
             self.failure.get_or_insert(message);
         }
         if let Some(path) = &self.options.snapshot {
@@ -11948,9 +12017,11 @@ impl App {
                 .chain(picker);
             for (canvas, path) in shots {
                 match snapshot::write(canvas, &path) {
-                    Ok(()) => println!("t3dd-editor: snapshot written to {}", path.display()),
+                    Ok(()) => {
+                        t3dd_base::say!("t3dd-editor: snapshot written to {}", path.display())
+                    }
                     Err(message) => {
-                        eprintln!("t3dd-editor: {message}");
+                        t3dd_base::say_error!("t3dd-editor: {message}");
                         self.failure.get_or_insert(message);
                     }
                 }
@@ -11960,7 +12031,7 @@ impl App {
         let (world_ms, drawing_ms) = running.session.swarm.mean_times_ms();
         let span = self.stats.span().as_secs_f64();
         let times = running.presenter.times();
-        println!(
+        t3dd_base::say!(
             "t3dd-editor: {} images composed, {} handed over in {span:.2} s ({:.1} per second while \
              they followed one another); frame time mean {:.2} ms, worst {:.2} ms (every image \
              counted, on the main thread); screen period {:.2} ms; image {}x{} pixels; adapter \
@@ -11977,7 +12048,7 @@ impl App {
             api_name(running.gpu.api()),
             running.session.swarm.entities(),
         );
-        println!(
+        t3dd_base::say!(
             "t3dd-editor: the thread of presentation of the main window: {} presented, {} replaced \
              by a newer one, {} of a size passed, {} updates without an image; the wait of an \
              image for the screen mean {:.2} ms, longest {:.2} ms; longest acquisition {:.3} ms; \
@@ -11999,7 +12070,7 @@ impl App {
         );
         let count = running.parts_count.max(1);
         let [layer, copy, view, rest] = running.parts.map(|part| millis(part / count));
-        println!(
+        t3dd_base::say!(
             "t3dd-editor: an image, mean: boundary and panels {layer:.2} ms, copy of the layer \
              {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
         );
@@ -12044,6 +12115,7 @@ impl App {
             Err(message) => tell_end(&message, &mut events),
         }
         events.close(limits.journal);
+        self.errors.close(limits.journal);
         drop(gpu);
     }
 }
@@ -12055,7 +12127,7 @@ const LAST_FILES_SETTINGS: &str =
 /// Says `message`, of something that did not end as it should as the editor closes, on the stream of
 /// errors and in the journal of the events.
 fn tell_end(message: &str, events: &mut EventsLog) {
-    eprintln!("t3dd-editor: {message}");
+    t3dd_base::say_error!("t3dd-editor: {message}");
     events.fact(format_args!("{message}"));
 }
 
@@ -12082,7 +12154,7 @@ fn tell_search(found: &crate::rescue::Found, events: &mut EventsLog) {
 fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
     let mut said = String::new();
     if said_of_rescue(end, &mut said) {
-        eprintln!("t3dd-editor: {said}");
+        t3dd_base::say_error!("t3dd-editor: {said}");
     }
     events.fact(format_args!("{said}"));
     let RescueEnd::Written(rescued) = end else {
@@ -12151,7 +12223,7 @@ fn tell_kept(end: &KeptEnd, events: &mut EventsLog) {
         Some(Err(why)) => why.as_str(),
         None => NO_ANSWER,
     };
-    eprintln!("t3dd-editor: {what} not kept in {path}: {why}");
+    t3dd_base::say_error!("t3dd-editor: {what} not kept in {path}: {why}");
     events.fact(format_args!("{what} not kept in {path}: {why}"));
 }
 
@@ -12234,12 +12306,14 @@ struct TipSources<'a> {
     waiting: Option<(Rect, Label)>,
 }
 
-/// The versions of the settings of the readout and of the full screen (its head declared by the
-/// system's interface, the editor's rules of its buttons): what `Running::live_versions` keeps.
+/// The versions of the settings of the readout and of the header of the window: what
+/// `Running::live_versions` keeps.
 fn live_versions(followed: &crate::engine_settings::FollowedSets) -> (u64, u64) {
     (
         followed.readout.version(),
-        followed.full_screen.version() + followed.system_buttons.version(),
+        followed.header_buttons.version()
+            + followed.header.version()
+            + followed.full_screen.version(),
     )
 }
 
@@ -12729,9 +12803,7 @@ impl ApplicationHandler<Wake> for App {
                 }
                 // Shown only now, everything made: from its first sight it answers its first click.
                 running.window.set_visible(true);
-                running
-                    .system_buttons
-                    .place(&running.window, &mut running.events);
+                running.header_moment(HeaderMoment::Changed);
                 // The panels the layout kept in windows of their own open in them, on a screen.
                 running.follow_detached(event_loop);
                 self.running = Some(running);
@@ -12898,32 +12970,23 @@ impl ApplicationHandler<Wake> for App {
         {
             running.woken = true;
         }
-        // The system puts its buttons back at its own place at these: they go back on the line.
-        if system_buttons::asks_placement(&event)
-            && let Some(running) = self.running.as_mut()
-        {
-            running
-                .system_buttons
-                .place(&running.window, &mut running.events);
-        }
-        // In full screen, the signs of the buttons follow the pointer over them, put out with the
-        // focus; the head held is given back as the window closes (16.6).
+        // The header follows the pointer, and the moments the system puts its buttons back at its
+        // own place.
         if let Some(running) = self.running.as_mut() {
-            let (buttons, window, events) = (
-                &mut running.system_buttons,
-                &running.window,
-                &mut running.events,
-            );
             match &event {
-                WindowEvent::CursorMoved { position, .. } => {
-                    buttons.pointer(window, Some((position.x, position.y)), events);
+                WindowEvent::CursorMoved { position, .. } => running
+                    .own_header
+                    .pointer(Some((position.x, position.y)), &MainWindow(&running.window)),
+                WindowEvent::CursorLeft { .. } => {
+                    running
+                        .own_header
+                        .pointer(None, &MainWindow(&running.window));
                 }
-                WindowEvent::CursorLeft { .. } => buttons.pointer(window, None, events),
-                WindowEvent::Focused(false) => buttons.leave(window, events),
-                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
-                    buttons.closed(window, events);
+                _ => {
+                    if let Some(moment) = own_header::moment_of(&event) {
+                        running.header_moment(moment);
+                    }
                 }
-                _ => {}
             }
         }
         match event {
@@ -12972,6 +13035,24 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             WindowEvent::CursorLeft { .. } => self.cursor_moved(None),
+            // A press the header takes is a whole click on its ground for the editor (it closes a
+            // menu, ends an edit): the system keeps the release of the button that drags a window.
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } if self.running.as_mut().is_some_and(Running::header_pressed) => {
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } if self
+                .running
+                .as_mut()
+                .is_some_and(|running| running.own_header.released()) => {}
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
                     MouseButton::Left => Some(ViewButton::Left),
@@ -13053,25 +13134,22 @@ impl ApplicationHandler<Wake> for App {
             running.menu_due
         });
         // The full screen entered or left by the system ends with no event of the window: its
-        // flag, compared at each wait, and the looks over the system's animation hold or give
-        // back the head; the editor says it and paints again only when it changed. The turn of
-        // an exit sent is made here, before the loop reads when to wake (16.17 (n) (3)).
+        // header, served at each wait, follows it; the editor says it and paints again only when
+        // it changed. Served before the loop reads when to wake.
         if let Some(running) = self.running.as_mut()
             && running
-                .system_buttons
-                .settle(&running.window, now, &mut running.events)
+                .own_header
+                .serve(&MainWindow(&running.window), now, &mut running.events)
         {
             running.fullscreen_from_window();
             running.layer_stale = true;
             running.woken = true;
         }
-        let (settle, exit) = self.running.as_ref().map_or((None, None), |running| {
-            (
-                running.system_buttons.settle_due(),
-                running.system_buttons.exit_due(),
-            )
-        });
-        let wake = [wake, settings_due, bars, submenu, settle, exit]
+        let header = self
+            .running
+            .as_mut()
+            .and_then(|running| running.own_header.due());
+        let wake = [wake, settings_due, bars, submenu, header]
             .into_iter()
             .flatten()
             .min();
@@ -13146,7 +13224,7 @@ impl ApplicationHandler<Wake> for App {
                 .follow_picker(event_loop)
                 .and_then(|()| running.follow_surfaces(event_loop))
         {
-            eprintln!("t3dd-editor: {message}");
+            t3dd_base::say_error!("t3dd-editor: {message}");
         }
         // The threads of presentation of every window: a failure ends the editor; a surface
         // lent is set to its size and sent back. Never a wait.
@@ -13513,7 +13591,7 @@ fn surfaces_hold_focus(list: bool, sub: bool) -> bool {
 /// which is closed alone at the same turn of the loop ([`Running::close_failed`]).
 fn window_drawn(came: Result<(), String>) {
     if let Err(message) = came {
-        eprintln!("t3dd-editor: a window is not drawn: {message}");
+        t3dd_base::say_error!("t3dd-editor: a window is not drawn: {message}");
     }
 }
 
@@ -13857,7 +13935,7 @@ fn end_world(world: Swarm) {
         .name("world-ender".to_owned())
         .spawn(move || drop(world));
     if let Err(error) = ended {
-        eprintln!("t3dd-editor: the end of a world: {error}");
+        t3dd_base::say_error!("t3dd-editor: the end of a world: {error}");
     }
 }
 
@@ -13933,7 +14011,7 @@ fn read_kept<T>(
                     aside.as_path()
                 }
                 Err(error) => {
-                    eprintln!("t3dd-editor: {what} not put aside: {error}");
+                    t3dd_base::say_error!("t3dd-editor: {what} not put aside: {error}");
                     path
                 }
             };

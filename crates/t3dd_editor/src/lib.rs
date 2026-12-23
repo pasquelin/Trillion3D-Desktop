@@ -8,6 +8,9 @@
 //! It runs on macOS alone while its presentation goes through the bridge to Metal (§3.16):
 //! elsewhere [`run_windowed`] says that it has no display yet, and stops.
 
+// A line for the person goes by `t3dd_base::say!` and `say_error!`, which no closed stream stops.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 // The threads that answer the loop once.
 #[cfg(target_os = "macos")]
 mod answering;
@@ -68,6 +71,9 @@ mod settings_target;
 // Where the value of a line of the window of settings comes from, and what holds it.
 #[cfg(target_os = "macos")]
 mod settings_origin;
+// The stream of errors, written by a thread of its own.
+#[cfg(target_os = "macos")]
+mod errors_out;
 // The journal of the events, written when `--events-log` asks it.
 #[cfg(target_os = "macos")]
 mod events_log;
@@ -100,6 +106,9 @@ mod numbers;
 // What the first image needs, made at the opening on a thread of its own.
 #[cfg(target_os = "macos")]
 mod opening;
+// The header of the main window, with the buttons of the system on its line.
+#[cfg(target_os = "macos")]
+mod own_header;
 #[cfg(target_os = "macos")]
 mod panel_menu;
 #[cfg(target_os = "macos")]
@@ -152,9 +161,6 @@ mod surfaces;
 mod swarm;
 #[cfg(target_os = "macos")]
 mod sysmenu;
-// The three buttons of the system of the main window, on the line of the header.
-#[cfg(target_os = "macos")]
-mod system_buttons;
 // What the tests of the editor share.
 #[cfg(all(test, target_os = "macos"))]
 mod test_kit;
@@ -205,7 +211,7 @@ pub fn run_windowed(options: EditorOptions) -> ExitCode {
 /// to Metal, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.16): it says so, and stops.
 #[cfg(not(target_os = "macos"))]
 pub fn run_windowed(_options: EditorOptions) -> ExitCode {
-    eprintln!(
+    t3dd_base::say_error!(
         "t3dd-editor: no display yet on this system: the editor presents its images through the \
          bridge to Metal, on macOS alone, until the presentation of the engine serves it here"
     );

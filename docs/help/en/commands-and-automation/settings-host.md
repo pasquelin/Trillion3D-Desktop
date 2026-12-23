@@ -154,7 +154,7 @@ a person, never from the engine itself.
 | Settings | In this host |
 |----------|--------------|
 | the settings of `memory.*`, `journal.*`, `name.*`, of the commands and `setting.*` that take effect at once (`setting.describe` says it of each) | at the lot of the loop that applies the write: the call wakes the loop, which runs that lot at once; `name.max_bytes` holds for the names interned after it |
-| `engine.service_only.lot_budget_us`, `event.sort_interval_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.undo_wait_permille`, `command.play.*` | at the same lot: the budget of a lot — and, with `task.service_workers = 0`, of each slice of the service the loop plays —, the interval between two numberings of events at rest, the budget of the boundary and the bounds of the main track of this host |
+| `engine.service_only.lot_budget_us`, `event.sort_interval_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.undo_wait_permille`, `command.play.*` | at the same lot: the budget of a lot — and, with `task.service_workers = 0` or `task.frame_workers = 0`, of each slice of the tasks the loop plays for them —, the interval between two numberings of events at rest, the budget of the boundary and the bounds of the main track of this host |
 | `engine.post_retry_us` (formerly `engine.service_only.drain_retry_us`, a name still read: a value written under it, in a file, a session or a `setting.set`, goes to the new one) | at the next refusal: the delay after which work the scheduler refused is posted again — in this host, a drain of the journal, read the next time the loop goes to sleep; in a host with a simulation, a compilation of the graphs of the modules or an application of `task.*`. By default it follows the budget of a lot, never under 100 µs |
 | `memory.pressure.*` | at the same lot; turning the reading on (`memory.pressure.poll_interval_ms` from 0) reads the pressure at once. A critical threshold above the threshold of the warning, however it comes (written, or by a rule that follows a share, a ceiling or the memory allowed), is refused at the write |
 | `task.*` that take effect at once | at the same lot, by the scheduler |
@@ -290,9 +290,9 @@ has begun — means "now": if the stop has not ended `engine.stop.second_signal_
 (2000 ms by default; at 0, at once), the journal says so and the process ends, its stop not done,
 with the code a terminal gives a process ended by that signal (143 for `SIGTERM`, 130 for
 `SIGINT`; `0xC000013A` under Windows). Before it ends, it waits up to `engine.stop.last_drain_ms`
-(200 ms by default) for the last lines of the journal to be written and its file closed; at 0, it
-does not wait, and the lines not yet written are lost. `engine.stop.system_signals` off (on by
-default) leaves the signals to the program that holds the engine: the system's default then
+(200 ms by default) for the last lines of the journal and of the stream of errors to be written and
+the file of the journal closed; at 0, it does not wait, and the lines not yet written are lost.
+`engine.stop.system_signals` off (on by default) leaves the signals to the program that holds the engine: the system's default then
 ends the process. All three are read when the host starts.
 
 ```sh
