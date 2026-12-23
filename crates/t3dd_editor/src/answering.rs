@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use t3dd_base::sync::MutexThroughPoison as _;
 use t3dd_command::{JobPriority, JobStep};
@@ -24,6 +24,8 @@ thread_local! {
     /// What opens the tasks of the scheduler of the host, on the thread of the loop, which alone
     /// starts works: none without a host.
     static TASKS: RefCell<Option<TaskOpener>> = const { RefCell::new(None) };
+    /// Held by the last task started, until the scheduler lets go of it.
+    static LAST: RefCell<Weak<()>> = const { RefCell::new(Weak::new()) };
 }
 
 /// The works the calling thread starts from now on are tasks of the scheduler `tasks` opens.
@@ -53,6 +55,8 @@ impl<T, F: FnOnce() -> T, W: FnMut()> Work<T, F, W> {
 struct Task<T, F, W: FnMut()> {
     name: &'static str,
     held: Arc<Mutex<Option<Work<T, F, W>>>>,
+    /// Read by [`LAST`] alone.
+    _under_way: Arc<()>,
 }
 
 impl<T, F, W> SteppedJob for Task<T, F, W>
@@ -87,9 +91,11 @@ const TRAITS: JobTraits = JobTraits {
 
 /// Starts the work `name`, which answers once with what `work` gives, then wakes the loop with
 /// `wake`; a panic of `work`, or a scheduler that stops before it, wakes it too, and its end is then
-/// read ([`answer_of`]). A task of the scheduler of the host; without a host, or when the scheduler
-/// refuses it (no worker of service, its table full), a thread of that name, never joined: its
-/// answer is the last thing it does but the wake.
+/// read ([`answer_of`]). A task of the scheduler of the host; without a host, when the scheduler
+/// refuses it (no worker of service, its table full), or while the task before still works, a thread
+/// of that name, never joined: its answer is the last thing it does but the wake. One task at once:
+/// the scheduler plays few that block, one on a small machine, and a disk that does not answer would
+/// hold the opening of a scene.
 pub(crate) fn start<T: Send + 'static>(
     name: &'static str,
     wake: impl FnMut() + Send + 'static,
@@ -101,14 +107,18 @@ pub(crate) fn start<T: Send + 'static>(
         body: Some((work, answer)),
         _woken: WakeAtEnd(wake),
     };
-    let tasks = TASKS.with_borrow(Clone::clone);
+    let free = LAST.with_borrow(|last| last.strong_count() == 0);
+    let tasks = TASKS.with_borrow(Clone::clone).filter(|_| free);
     let Some(tasks) = tasks else {
         return on_a_thread(work).map(|()| answered);
     };
     let held = Arc::new(Mutex::new(Some(work)));
+    let under_way = Arc::new(());
+    LAST.set(Arc::downgrade(&under_way));
     let task = Task {
         name,
         held: Arc::clone(&held),
+        _under_way: under_way,
     };
     if tasks.spawn_job(Box::new(task), TRAITS).is_err() {
         let refused = held.locked().take();
@@ -153,7 +163,7 @@ pub(crate) fn taken<T, U>(slot: &mut Option<(Receiver<T>, U)>) -> Option<(Result
 mod tests {
     use super::*;
     use crate::engine_host::{EDITOR_PROGRAM, HostStart, HostWake, arguments};
-    use crate::test_kit::host_turn;
+    use crate::test_kit::{host_turn, until};
 
     /// A thread that panics before its answer, as the reader of a project or the maker of a world
     /// may, wakes the loop once its way is gone: its end is read at that wake, and the slot is
@@ -239,6 +249,21 @@ mod tests {
         let on_its_thread = given(start("answering-test", wake.clone(), named));
         assert_eq!(on_its_thread, Ok(false), "a worker runs it");
         assert!(wakes.recv_timeout(limit).is_ok(), "the loop is woken");
+        // A task that waits (a disk that does not answer) holds none of the works after it.
+        let let_go = until(|| LAST.with_borrow(|last| last.strong_count() == 0));
+        assert!(let_go, "the scheduler lets go of a task done");
+        let (go, gone) = channel::<()>();
+        let slow = start("answering-test", wake.clone(), move || {
+            let _ = gone.recv();
+            named()
+        });
+        let on_its_thread = given(start("answering-test", wake.clone(), named));
+        assert_eq!(on_its_thread, Ok(true), "a thread beside the task");
+        assert!(go.send(()).is_ok());
+        assert_eq!(given(slow), Ok(false), "a worker ran the slow one");
+        for _ in 0..2 {
+            assert!(wakes.recv_timeout(limit).is_ok(), "the loop is woken");
+        }
         drop(served);
         assert!(link.stop_within(limit), "the host ends");
         let on_its_thread = given(start("answering-test", wake, named));

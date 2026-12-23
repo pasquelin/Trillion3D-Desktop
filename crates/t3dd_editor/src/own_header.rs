@@ -240,6 +240,20 @@ impl OwnHeader {
         };
     }
 
+    /// Whether a press at `at` drags the window while no service says it (no host, its modules off,
+    /// the engine stopped): on the header, on none of its pieces.
+    pub(crate) fn drags_alone(&self, at: (f64, f64)) -> bool {
+        let lies = |part| {
+            self.parts.iter().any(|zone| {
+                let rect = &zone.rect_px;
+                zone.part == part
+                    && (rect.left..rect.left + rect.width).contains(&at.0)
+                    && (rect.top..rect.top + rect.height).contains(&at.1)
+            })
+        };
+        self.served.is_none() && lies(WindowPart::Drag) && !lies(WindowPart::Content)
+    }
+
     /// Asks the window entered in the full screen of the system, or left out of it, of the module,
     /// which sees to the exit: kept during an entry, sent again while the system does not take it.
     /// Whether the module serves; else the window is to be asked.
@@ -530,6 +544,22 @@ mod tests {
         let corner = moved(line, -100.0);
         assert_eq!((corner.top_pt, corner.left_pt), (0.0, 0.0));
         assert_eq!(corner.height_pt, line.height_pt);
+    }
+
+    /// Without a service, the window is dragged by its header, but not by a piece drawn in it.
+    /// Fault posed: the pieces not looked at → a press on a button of the header drags the window.
+    #[test]
+    fn the_header_drags_the_window_without_a_service() {
+        let zone = |x, w| widgets::Rect { x, y: 0, w, h: 40 };
+        let mut header = OwnHeader::new();
+        assert!(!header.drags_alone((5.0, 5.0)), "nothing laid yet");
+        header.lay(
+            zone(0, 800),
+            [zone(100, 50)].into_iter(),
+            &mut EventsLog::off(),
+        );
+        let taken = [(5.0, 5.0), (120.0, 5.0), (5.0, 60.0)].map(|at| header.drags_alone(at));
+        assert_eq!(taken, [true, false, false]);
     }
 
     /// The first button goes as far from the side as the buttons are from the top, once their

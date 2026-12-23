@@ -401,7 +401,11 @@ The host reads the machine, the files of settings of the project, the file of th
 project and the command line; it knows the settings of every module the editor links (the GPU, the
 input, the window, the presentation, the link), which it declares without running them. The editor
 waits for it before its first image, at most `editor.engine_host.start_wait_ms` (`--host-wait <ms>`,
-default 10 000). At its close, the editor waits for the stop of its host at most the budget the
+default 10 000). The same wait holds for the buttons of its window: past it, the window shows
+without them and the journal of the events says so. When the engine stops while the editor is open
+(`engine.stop` from a terminal, a fault), the editor goes on without it and its log says so: you can
+save your scene and close the window; the settings of the engine no longer change, and a terminal no
+longer reaches the editor. At its close, the editor waits for the stop of its host at most the budget the
 host keeps for the files of the person (`engine.stop.user_files_budget_ms`) and a margin
 (`editor.engine_host.stop_margin_ms`, `--host-stop-margin <ms>`, default 2 000), both as the host
 holds them when the editor waits: a value the person's file or the window gives counts, the command

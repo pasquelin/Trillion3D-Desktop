@@ -23,7 +23,6 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{
     ArgValue, EngineError, HostKind, HostProfile, KnownModule, NO_MODULES, Nanos, SessionSeed,
     TrackId,
@@ -50,7 +49,10 @@ use crate::boot::files::host_storage;
 use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, StartParts, start_parts};
 use crate::engine_commands::StopAsk;
 use crate::host::{ServedBy, SetsOfProgram};
-use crate::stop::{LotsAtTheStop, StopReport, every_save_tried, finish, serve_the_stop};
+use crate::stop::{
+    LotsAtTheStop, StopReport, ask_threads_to_end, every_save_tried, finish, serve_the_stop,
+    threads_running,
+};
 
 /// Puts `value` in the passage of one place `queue`, in place of a value not taken yet: the
 /// last wins.
@@ -220,8 +222,7 @@ impl EngineBuilder {
     /// inscribed after those of the foundation and before those of the modules, its codes in the
     /// table of the host. The start refuses `MainTrackHolder::Program` (`engine.main_track_held`),
     /// before any thread: a conductor holds the main track. `MainTrackHolder::Beside` gives the
-    /// program a track of its own ([`Engine::served`]). `ProgramCommands::NONE` by
-    /// default.
+    /// program a track of its own ([`Engine::served`]). `ProgramCommands::NONE` by default.
     #[must_use]
     pub fn program(mut self, program: ProgramCommands) -> Self {
         self.launch.program = program;
@@ -405,10 +406,13 @@ impl Engine {
     /// track, the values and the changes of its sets and of those of its modules, and dedicated
     /// threads, which the stop asks to end. Its follower of a set is called where the conductor
     /// passes the settings, off the steps: it posts and wakes, never more. The thread that holds
-    /// the track plays its boundary at its own turn while the conductor runs. The stop of the host closes the track:
-    /// the calls of its queue are answered `command.unavailable`, those its guard holds when its
-    /// holder lets it go; no lot, no image and no stop waits for that thread. `None`: the program
-    /// asked for no track of its own, it was given already, or the conductor ran.
+    /// the track plays its boundary at its own turn while the conductor runs. The stop of the host
+    /// closes the track: the calls of its queue are answered `command.unavailable`, those its guard
+    /// holds when its holder lets it go; no lot, no image and no stop waits for that thread.
+    /// Until the run begins, nothing plays the main track nor the global commands: a call of one of
+    /// them (`setting.list`) gets no answer, and is not waited for.
+    /// `None`: the program asked for no track of its own, it was given already, or the conductor
+    /// ran.
     pub fn served(&mut self) -> Option<ServedBy> {
         self.served.take().map(|served| *served)
     }
@@ -592,16 +596,13 @@ impl LocalEngine {
         else {
             return (report, None);
         };
-        // The threads of the program asked to end first, as those of a server are.
-        let threads: Vec<DedicatedThread> = self.threads.locked().drain(..).collect();
-        for thread in &threads {
-            thread.request_stop();
-        }
         // The track of the program closed, whether a job goes on or not: the calls of its queue are
-        // answered, no boundary of a thread this stop does not wait for would.
+        // answered, no boundary of a thread this stop does not wait for would. Before its threads
+        // are asked to end: none starts any more once it is closed.
         if let Some(track) = commands.program_track() {
             let _closed = commands.close_track(track);
         }
+        let mut threads = ask_threads_to_end(&self.threads);
         // One due for the waits of the stop, all together, from here.
         let clock = commands.clock();
         let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));
@@ -717,10 +718,9 @@ impl LocalEngine {
         ) {
             self.cause = ExitCause::StoppedOnPanic;
         }
-        report.threads_left = threads
-            .iter()
-            .filter(|thread| !thread.is_finished())
-            .count();
+        // One that found the track open just before it closed is asked too.
+        threads.append(&mut ask_threads_to_end(&self.threads));
+        report.threads_left = threads_running(&threads);
         (report, status)
     }
 }

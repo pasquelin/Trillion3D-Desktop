@@ -1952,6 +1952,9 @@ impl ScriptRun {
             return None;
         }
         self.now = tick.0;
+        if self.start.is_none() {
+            name_program_track(registry, &mut self.script);
+        }
         if self.start.is_none() && !self.asap {
             // Its first step, at its recorded steps: the lines of end it will read. As soon as
             // possible, it reads none.
@@ -2457,6 +2460,39 @@ fn pace_of(registry: &Registry, call: &ScriptCall) -> TrackId {
         .and_then(|id| registry.decl(id))
         .is_some_and(|decl| decl.scope == crate::decl::Scope::Global);
     if global { TrackId::MAIN } else { track }
+}
+
+/// Names the track of the program on the lines of the main track the gate gives to it
+/// (`Registry::track_of_call`), the batches that hold one of its commands comprised: they are paced
+/// by the steps of the track that plays them. Once, before the first line; nothing in a host whose
+/// program holds no track beside the main one.
+fn name_program_track(registry: &Registry, script: &mut Script) {
+    let Some(program) = registry.program_track() else {
+        return;
+    };
+    for line in &mut script.lines {
+        if let ScriptLine::Call(call) = line
+            && call.track == TrackId::MAIN.to_raw()
+            && (registry.is_of_program(registry.find(&call.name))
+                || call.name == crate::batch::RUN_BATCH && batch_of_program(registry, &call.args))
+        {
+            call.track = program.to_raw();
+        }
+    }
+}
+
+/// Whether the batch of arguments `args` holds a command of the program: the gate gives it whole to
+/// the track of the program (`crate::batch::holds_a_program_step`).
+fn batch_of_program(registry: &Registry, args: &str) -> bool {
+    let Ok(args) = serde_json::from_str::<Value>(args) else {
+        return false;
+    };
+    args.get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step.get("name")?.as_str())
+        .any(|name| registry.is_of_program(registry.find(name)))
 }
 
 /// The call lines of `script` a line of end names, by rank, in that order, none of their ends

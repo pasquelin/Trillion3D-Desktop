@@ -32,6 +32,10 @@ pub use settings::{
 };
 pub use state::{ButtonsPlace, FullScreenBar, SystemButtonsState, SystemUi};
 
+/// Fixed (format): the topic of an exit from the full screen given up; its words: the slot and the
+/// generation of the window, then how many times it was sent.
+pub const EXIT_GIVEN_UP_TOPIC: &str = commands::EXIT_GIVEN_UP.name;
+
 /// The error codes of the domain `system_ui`.
 pub mod codes {
     t3dd_base::error_codes! {

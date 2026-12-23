@@ -6,10 +6,10 @@
 
 ## Ce que la spec 357 laisse à celle-ci
 
-L'éditeur sert lui-même son en-tête par `t3dd_system_ui::SoleHeader`, parce qu'il tient encore sa propre boucle. Ce pas doit :
+La spec 357 servait l'en-tête par `t3dd_system_ui::SoleHeader`, dans la boucle de l'éditeur. Ce pas doit :
 
-1. Donner l'en-tête à la boucle du module `window`, et retirer `SoleHeader`.
-2. Inscrire dans l'éditeur les commandes `system_ui.status`, `system_ui.buttons.*` et `system_ui.header.get`, promises par la spec 403.
+1. Donner l'en-tête à la boucle du module `window`, et retirer `SoleHeader`. **Fait.**
+2. Inscrire dans l'éditeur les commandes `system_ui.status`, `system_ui.buttons.*` et `system_ui.header.get`, promises par la spec 403. **Fait.**
 
 
 ## Précision : l'éditeur et le conducteur dans le même hôte
@@ -28,11 +28,15 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - Le monde du moteur commence en pause (`EngineBuilder::paused`). Raison : l'éditeur au repos ne calcule rien.
 - Les modules `input`, `window` et `system_ui` tournent. Les autres sont seulement déclarés, jusqu'à la présentation par le moteur (pas 9).
 - Si le module `window` est éteint au démarrage, l'hôte sert seulement les réglages. L'éditeur fait alors tourner sa boucle seul.
-- Si le moteur s'arrête, l'éditeur reste ouvert et le dit.
-- La fenêtre principale se montre quand ses boutons sont sur la ligne de l'en-tête. L'attente ne dépasse pas `editor.engine_host.start_wait_ms`.
+- Si le moteur s'arrête, l'éditeur reste ouvert et le dit dans son journal. Le registre du moteur refuse alors tout appel : l'éditeur continue sur son propre registre, comme sans hôte. La personne peut donc enregistrer sa scène et fermer la fenêtre.
+- La fenêtre principale se montre quand ses boutons sont sur la ligne de l'en-tête. L'attente de l'hôte et celle des boutons, ensemble, ne dépassent pas `editor.engine_host.start_wait_ms`. Après ce délai, la fenêtre se montre et le journal des événements le dit.
 - Le module `system_ui` donne son service à l'éditeur (`SystemUiModule::new`). Raison : l'éditeur dessine hors du monde du moteur.
-- Sans le module `window` ou sans `system_ui`, les boutons restent là où le système les met.
-- Le travail qui fait un monde, celui qui lâche l'ancien, la lecture d'un projet et la lecture d'un dossier sont des tâches de l'ordonnanceur de l'hôte. Sans hôte, ou si l'ordonnanceur refuse, un fil nommé fait le travail.
+- Sans le module `window` ou sans `system_ui`, les boutons restent là où le système les met. L'en-tête déplace quand même la fenêtre. Si `system_ui` s'allume après le départ, il sert l'en-tête à l'ouverture suivante de l'éditeur.
+- Le module `window` reçoit la fenêtre principale par la seule demande de l'éditeur. S'il la lâche, l'éditeur la redemande aussitôt.
+- Les panneaux détachés s'ouvrent après la fenêtre principale.
+- Le travail qui fait un monde, celui qui lâche l'ancien, la lecture d'un projet et la lecture d'un dossier sont des tâches de l'ordonnanceur de l'hôte. Sans hôte, si l'ordonnanceur refuse, ou si la tâche d'avant travaille encore, un fil nommé fait le travail. Raison : un disque muet ne retient pas l'ouverture d'une scène.
+- À la fermeture, l'éditeur attend la fin du moteur au plus le délai d'arrêt de l'hôte (`engine.stop.user_files_budget_ms` et `editor.engine_host.stop_margin_ms`). Après ce délai, le programme finit et le dit : un disque muet ne le garde pas ouvert sans fenêtre.
+- Un hôte démarré sur un autre projet que celui de l'éditeur s'arrête avant le suivant. Son moteur ne tourne pas encore : l'éditeur ne lui demande rien et n'attend aucune réponse.
 - L'éditeur entend chaque événement de sa boucle avant le module `window`. Il ne donne au module que l'état de la fenêtre prêtée : taille, échelle, place, focus, visibilité.
 - L'éditeur ne lit pas ses événements par la ligne du module (`EventLine`). Raison : cette ligne se ferme avec le moteur, et l'éditeur reste ouvert sans lui.
 - Une fenêtre se fait ou se ferme à la fin d'un tour de la boucle, jamais pendant un événement.
@@ -43,6 +47,13 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - Une palette se cache avec la fenêtre d'où elle s'ouvre, quand la personne la réduit. Elle revient avec elle.
 - Une palette qui ne change pas de taille n'a que le bouton qui ferme.
 - Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
+
+## Pas encore fait
+
+Le pas 8 n'est pas fini. Il reste, chacun sur sa branche :
+
+1. Mettre les bandes de la vue et les autres fils dédiés du §5 sur l'ordonnanceur.
+2. Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
 
 ## Rapport
 

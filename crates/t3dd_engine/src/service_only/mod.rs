@@ -536,8 +536,7 @@ const NO_CALL: u32 = 0;
 const FIRST_READ: u32 = 0;
 
 /// One boundary « commands only » of `track` — the main track, or that a program holds beside
-/// it — and the reads of node 2, whoever holds the
-/// track: the facade at each lot, the program on its own thread (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
+/// it — and the reads of node 2, whoever holds the track: the facade at each lot, the program on its own thread (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
 /// 68). Each boundary opens a step of the commands of the track: the ranks of its calls start
 /// again at each. Every read that waits in the table is played — those a former boundary left at
 /// the end of its budget with those of this one — until `reads_deadline`, or, `None`, the end the
