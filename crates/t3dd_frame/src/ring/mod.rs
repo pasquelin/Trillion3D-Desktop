@@ -557,7 +557,8 @@ impl FrameSlot {
     #[cold]
     #[inline(never)]
     fn give_room_back(&mut self, room: &mut JoinRoom, make: bool) {
-        let own = give_room_back(&mut self.steps, self.own_index(), &mut room.steps, make);
+        let kept = self.own_index();
+        let own = give_room_back(&mut self.steps, kept, &mut room.steps, make);
         let own = self.publication.give_room_back(&mut room.publication, make) || own;
         if self.roomy() {
             // Held back by its own lanes, it tries again at its next restart; by the room, once
@@ -3568,7 +3569,8 @@ mod tests {
             slot
         };
         let mut slot = take(&mut ring);
-        slot.steps.reserve_exact(4 * slot.own_index());
+        let own = slot.own_index();
+        slot.steps.reserve_exact(4 * own);
         let (large, slot_index) = (slot.steps.capacity(), slot.own_index());
         ring.free.push(slot);
         let slot = take(&mut ring);
