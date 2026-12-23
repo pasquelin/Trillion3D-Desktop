@@ -3502,6 +3502,8 @@ fn a_compilation_without_a_form_is_said_to_the_owner() {
     opened.interrupt(&mut poster, ticket, 0);
     assert!(owner.asked(), "its owner asked");
     assert_eq!(opened.graphs.failure(opened.id), Some(error));
+    assert_eq!(opened.post(1, &mut poster).posted, 0, "not tried again");
+    assert!(opened.outcome().next_form_refused());
     let said: Vec<_> = opened.graphs.take_said().collect();
     assert_eq!(
         said,
@@ -3510,8 +3512,12 @@ fn a_compilation_without_a_form_is_said_to_the_owner() {
             error
         }]
     );
+    // On its way again: no longer refused, whatever stands of the one before.
     opened.deposit(500);
-    assert_eq!(opened.serve(1).compiled, 1);
+    assert_eq!(opened.post(2, &mut poster).posted, 1);
+    assert_eq!(opened.graphs.failure(opened.id), Some(error));
+    assert!(!opened.outcome().next_form_refused());
+    assert_eq!(opened.end_last(&mut poster, 3).compiled, 1);
     assert_eq!(opened.graphs.failure(opened.id), None);
 }
 

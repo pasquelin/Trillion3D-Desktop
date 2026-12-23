@@ -16,8 +16,8 @@ use t3dd_gpu::{
 };
 use t3dd_render_graph::{
     BufferRead, BufferReadWrite, DeclaredBuffer, DeclaredBufferDesc, DeclaredResource, ImageFacts,
-    ImportedBuffer, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp, Use,
-    UseToken,
+    ImportedBuffer, OutputOutcome, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault,
+    Stamp, Use, UseToken,
 };
 
 use crate::codes::{SCENE_NOT_ARRIVED, SCENE_NOT_THERE, SCENE_REPLACED};
@@ -97,23 +97,26 @@ struct Rank {
     images: Arc<ImagesMade>,
     /// Its number, from one.
     own: u64,
+    /// Whether the form that follows is refused.
+    outcome: OutputOutcome,
 }
 
 impl Rank {
     /// The one being declared, which follows those given.
-    fn next(images: &Arc<ImagesMade>) -> Self {
+    fn next(images: &Arc<ImagesMade>, outcome: &OutputOutcome) -> Self {
         Self {
             images: Arc::clone(images),
             own: images.given().saturating_add(1),
+            outcome: outcome.clone(),
         }
     }
 
     /// Whether the fault `code` counts against the graph. Not arrays the card does not have yet:
-    /// the next head that reaches the scene sends them. Nor arrays newer than the graph once the
-    /// contribution that knows them is given: it compiles, however long that takes, and the graph
-    /// itself says a compilation it refuses. Without one, only a blame ends it.
+    /// the next head that reaches the scene sends them. Nor arrays newer than the graph while the
+    /// contribution that knows them, given, is on its way, however long it compiles. Without one,
+    /// or once it is refused, only a blame ends it.
     fn blames(&self, code: ErrorCode) -> bool {
-        let followed = self.images.given() > self.own;
+        let followed = self.images.given() > self.own && !self.outcome.next_form_refused();
         code != SCENE_NOT_ARRIVED && !(code == SCENE_REPLACED && followed)
     }
 }
@@ -402,7 +405,7 @@ pub fn declare_scene(
     set: &mut PassSetBuilder,
     shape: &SceneShape,
     generation: &Arc<Generation>,
-    (link, images): (&Arc<SceneLink>, &Arc<ImagesMade>),
+    (link, images, outcome): (&Arc<SceneLink>, &Arc<ImagesMade>, &OutputOutcome),
     pipelines: &ScenePipelines,
 ) -> DeclaredBuffer {
     const COMPUTE: ReadStage = ReadStage::Compute;
@@ -455,7 +458,7 @@ pub fn declare_scene(
     pass.splittable(count + written.map_or(0, |(units, _)| units));
     pass.record(Box::new(UploadPass {
         link: Arc::clone(link),
-        rank: Rank::next(images),
+        rank: Rank::next(images, outcome),
         generation: Arc::clone(generation),
         arrays,
         records: written,
@@ -473,7 +476,7 @@ pub fn declare_scene(
     let records = records.map(|records| pass.storage_read_buffer(records, COMPUTE));
     pass.record(Box::new(ApplyPass {
         link: Arc::clone(link),
-        rank: Rank::next(images),
+        rank: Rank::next(images, outcome),
         generation: Arc::clone(generation),
         pipelines: *pipelines,
         units,
@@ -494,6 +497,7 @@ mod tests {
         BufferDesc, BufferUsage, DeviceOptions, GpuDevice, MemoryKind, Opcode, PassHeader,
         PassRegion, RegionOutcome,
     };
+    use t3dd_render_graph::test_support::outcome_by_hand;
 
     use super::*;
 
@@ -521,19 +525,24 @@ mod tests {
         assert_eq!(read(GENERATION, None), Ok(()));
     }
 
-    /// Arrays not there yet blame no graph; a graph older than them is blamed until the
-    /// contribution that follows is given, or a window nothing follows would stay still without a
-    /// word. Fault to see failing: the graph excused though nothing follows it.
+    /// Arrays not there yet blame no graph; a graph older than them is blamed unless
+    /// the contribution that follows, given, is on its way, or a window nothing follows would stay
+    /// still without a word. Fault to see failing: the graph excused though nothing follows
+    /// it, or though what follows is refused.
     #[test]
     fn a_graph_older_than_its_arrays_is_blamed() {
         let images = Arc::new(ImagesMade::default());
-        let rank = Rank::next(&images);
+        let [coming, refused] = [false, true].map(outcome_by_hand);
+        let ranks = [&coming, &refused].map(|outcome| Rank::next(&images, outcome));
         for followed in [false, true] {
             // Its own contribution, then the next one.
             images.note_given();
-            assert!(!rank.blames(SCENE_NOT_ARRIVED));
-            assert_eq!(rank.blames(SCENE_REPLACED), !followed);
-            assert!(rank.blames(SCENE_NOT_THERE));
+            for rank in &ranks {
+                assert!(!rank.blames(SCENE_NOT_ARRIVED));
+                assert!(rank.blames(SCENE_NOT_THERE));
+            }
+            let blamed = ranks.each_ref().map(|rank| rank.blames(SCENE_REPLACED));
+            assert_eq!(blamed, [!followed, true]);
         }
     }
 

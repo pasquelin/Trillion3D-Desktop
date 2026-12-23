@@ -148,8 +148,9 @@ jamais un plantage, jamais une image à moitié faite présentée.
 
 **Une faute passagère** (2026-12-22). Une passe peut dire qu'une de ses fautes n'accuse pas la forme
 (`PassRecord::blames`), dans deux cas. Dans le premier, ce qu'elle lit n'est pas encore là : une image suivante
-le trouvera. Dans le second, la forme est plus ancienne que ce qu'elle lit, et sa suite est déjà déposée
-(spec `014-rendu-de-la-scene`, partie 003, précision 24). L'image se perd seule, comme pour une texture
+le trouvera. Dans le second, la forme est plus ancienne que ce qu'elle lit, et sa suite, déjà déposée,
+compile ou attend (spec `014-rendu-de-la-scene`, partie 003, précision 24). Le graphe dit une suite refusée
+par `OutputOutcome::next_form_refused`. L'image se perd seule, comme pour une texture
 remplacée. Sans mot de la passe, toute faute accuse la forme.
 
 **Ce que la passe en faute dit** (2026-12-20). L'enregistrement rend le code de ce qui l'arrête : la

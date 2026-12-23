@@ -12,7 +12,6 @@
 | 238 | [Rendu : première image 3D](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) |
 | 240 | [Rendu de base, deuxième partie](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) |
 | 405 | [Fenêtre : en-tête et boutons du système](P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete) |
-| 286 | [Boucle d'image : accroche des entrées](P2-fenetre-carte-graphique-et-affichage/290-boucle-d-image-accroche-des-entrees) |
 | 242 | [Éditeur : fenêtre principale](P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale) |
 | 406 | [Fenêtre : menu natif](P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif) |
 | 407 | [Fenêtre : alertes et notifications](P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications) |
@@ -62,7 +61,6 @@
 | 282 | [Monde : clé de cellule sur 128 bits](P1-coeur-du-moteur/255-monde-cle-de-cellule-sur-128-bits) |
 | 283 | [Affichage : calibreur réglages appliqués aussitôt](P2-fenetre-carte-graphique-et-affichage/287-affichage-calibreur-reglages-appliques-aussitot) |
 | 287 | [Boucle d'image : présentation tardive](P2-fenetre-carte-graphique-et-affichage/291-boucle-d-image-presentation-tardive) |
-| 290 | [Commandes : puits d'actions](P2-fenetre-carte-graphique-et-affichage/318-commandes-puits-d-actions) |
 | 291 | [Affichage : entrées carte et échantillonnage](P2-fenetre-carte-graphique-et-affichage/302-affichage-entrees-carte-et-echantillonnage) |
 | 294 | [Affichage : exemple caméra lue au début de l'image](P2-fenetre-carte-graphique-et-affichage/306-affichage-exemple-camera-lue-au-debut-de-l-image) |
 | 295 | [Affichage : bancs latence garde contre sans garde](P2-fenetre-carte-graphique-et-affichage/315-affichage-bancs-latence-garde-contre-sans-garde) |

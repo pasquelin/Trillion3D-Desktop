@@ -772,6 +772,8 @@ pub(crate) struct JobTable {
     thermal: AtomicU8,
     respect_energy: AtomicBool,
     pause_at_thermal: AtomicU8,
+    /// The host stops: the energy pauses nothing any more (`lift_pause_for_the_stop`).
+    host_stops: AtomicBool,
     overruns_before_demotion: AtomicU32,
     /// The lists of resumes.
     resumes: Resumes,
@@ -821,6 +823,7 @@ impl JobTable {
             thermal: AtomicU8::new(0),
             respect_energy: AtomicBool::new(config.respect_energy),
             pause_at_thermal: AtomicU8::new(thermal_code(Some(config.pause_at_thermal))),
+            host_stops: AtomicBool::new(false),
             overruns_before_demotion: AtomicU32::new(config.step_overruns_before_demotion),
             resumes: Resumes::new(total as usize + lanes as usize + RETIREMENT_TOKENS),
             overflowed: AtomicU64::new(0),
@@ -938,9 +941,17 @@ const PERMILLE_DONE: f32 = {
 };
 
 /// Whether the energy asks the jobs of priority `Background` to pause, by the facts and the
-/// settings: an absent fact pauses nothing.
+/// settings: an absent fact pauses nothing, nor does any fact once the host stops.
 fn pause_wanted(table: &JobTable) -> bool {
-    table.respect_energy.load(Ordering::Relaxed) && (low_power(table) || hot(table))
+    !table.host_stops.load(Ordering::Relaxed)
+        && table.respect_energy.load(Ordering::Relaxed)
+        && (low_power(table) || hot(table))
+}
+
+/// The host stops: the pause of the energy is lifted, and none comes any more.
+pub(crate) fn lift_pause_for_the_stop(shared: &Shared) {
+    shared.jobs.host_stops.store(true, Ordering::Relaxed);
+    refresh_pause(shared);
 }
 
 /// Whether the low power mode of the system is on.
@@ -1230,13 +1241,20 @@ fn claim<'a>(
 /// left. A job holds what may hold the scheduler — the registry of the commands, whose runner
 /// holds the shared state —, so it never falls with the table: it falls here, and what it
 /// guards gives its outcome as it drops. A step that still runs keeps its job, which it puts
-/// back; a token posted for a job taken out finds its place empty and ends it. At the stop
-/// only: one walk of the places of the jobs in steps.
+/// back; a token posted for a job taken out finds its place empty and ends it. The job of a
+/// command goes back to its registry, as one the runner refused because it stops: the host has
+/// its end told there (`Registry::end_jobs_left`); its registry gone, it falls. At the stop only:
+/// one walk of the places.
 pub(crate) fn drop_left(shared: &Shared) {
-    let table = &shared.jobs;
-    let commands = usize::try_from(table.command_places).unwrap_or(usize::MAX);
-    for held in table.places.iter().skip(commands) {
-        drop(held.work.pop());
+    for held in &shared.jobs.places {
+        match held.work.pop() {
+            Some(Work::Command { task, registry }) => {
+                if let Some(registry) = registry.upgrade() {
+                    registry.keep_job_of_a_stopped_runner(task, refusal(&TaskError::Stopping));
+                }
+            }
+            left => drop(left),
+        }
     }
 }
 

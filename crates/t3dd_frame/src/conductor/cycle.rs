@@ -14,7 +14,7 @@ use t3dd_command::InvocationId;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_profiling::{CpuZone, ZoneSite};
-use t3dd_settings::commands::SettingsService;
+use t3dd_settings::commands::{SettingsService, UserSave};
 use t3dd_settings::{
     Address, Lookup, PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry,
 };
@@ -1005,6 +1005,9 @@ pub struct FrameConductor {
     /// Whether a lot of steps of the main track left at this cycle: its `SimStart` is set
     /// once the images of the cycle left, with the image that shows it.
     sim_started: bool,
+    /// Whether a lot of steps whose boundaries sample the inputs left at this cycle, with
+    /// markers placed.
+    inputs_sampled: bool,
     /// Whether `close` ran: dropped without it, the conductor says so in the journal.
     closed: bool,
     /// The order of the stages in the rings: the phase master first,
@@ -1756,6 +1759,7 @@ impl FrameConductor {
             service_held: false,
             main_steps_held: false,
             sim_started: false,
+            inputs_sampled: false,
             closed: false,
             ring_order: RingOrder::default(),
             master_kept: false,
@@ -4976,6 +4980,86 @@ impl FrameConductor {
         .map_err(|refused| errors::scheduler(&refused))
     }
 
+    /// Applies, at the stop of the host, the calls of the main track, the global commands and the
+    /// ends of jobs that wait, on this thread and without a step, until `ended`, given the settings
+    /// service when it is at home, says that nothing is left to wait for or until `until` (§3.7.1
+    /// of the commands, « L'arrêt de l'hôte dit la fin de chaque travail »). With `starts_saves`,
+    /// each pass first starts the write of every file of the player that waits, its delay ended.
+    /// It looks at least once, and sleeps between two looks: the registry wakes it when work
+    /// comes. Without a worker of the service it plays the tasks of the service itself. Off the
+    /// frame, once the loop ended; a main track not at home applies nothing.
+    ///
+    /// # Errors
+    ///
+    /// Those of `play_alone`.
+    pub fn end_global_work(
+        &mut self,
+        scheduler: &Scheduler,
+        commands: &t3dd_command::Registry,
+        until: Nanos,
+        starts_saves: bool,
+        ended: &mut dyn FnMut(Option<&SettingsService>) -> bool,
+    ) -> Result<(), FrameError> {
+        loop {
+            let served = self.global_pass_at_the_stop(commands, until, starts_saves);
+            let load = self.main_load.as_deref();
+            let service = load.and_then(|load| load.settings.as_deref());
+            if ended(service) || self.clock.now() >= until {
+                return Ok(());
+            }
+            let saves = service.map_or(&[][..], SettingsService::user_saves);
+            let to_write = starts_saves && saves.iter().any(UserSave::waits_for_the_stop);
+            if scheduler.worker_counts().service == 0 && self.play_alone(scheduler, Some(until))? {
+                continue;
+            }
+            // What the pass left within its budget goes on now, as a file of the player it changed
+            // once the writes had started: nothing wakes this thread for them.
+            if served
+                && (to_write || commands.calls_waiting(TrackId::MAIN) || commands.global_work())
+            {
+                continue;
+            }
+            let _woken = self.waiter.wait_until(Some(until));
+        }
+    }
+
+    /// One pass of `end_global_work`, the main track and its load at home; whether it served them.
+    fn global_pass_at_the_stop(
+        &mut self,
+        commands: &t3dd_command::Registry,
+        until: Nanos,
+        starts_saves: bool,
+    ) -> bool {
+        let Some(main) = self.main_track else {
+            return false;
+        };
+        let now = self.clock.now();
+        let plan = self
+            .tracks
+            .get(main)
+            .map(|sim| LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step()));
+        let Some(mut load) = self.main_load.take() else {
+            return false;
+        };
+        let mut served = false;
+        if let Some(lot) = self.lot_home(main) {
+            // The boundary of a lot without a step: it carries the step still to open.
+            if let Some(plan) = plan {
+                lot.plan = plan;
+            }
+            let span = (now, until);
+            served = crate::service::global_pass_at_the_stop(
+                &mut load,
+                lot,
+                commands,
+                span,
+                starts_saves,
+            );
+        }
+        self.main_load = Some(load);
+        served
+    }
+
     /// Plays, without a worker of the service, every task left until none is (`play_alone`
     /// without a deadline, slice after slice): what a host does before a stop that awaits a task
     /// of the service it posted, which no other thread would play (§3.5 amendment 34). Between
@@ -5296,6 +5380,10 @@ impl FrameConductor {
             // steps launched at this cycle.
             let image = self.next_shown();
             self.mark(PacingMarker::SimStart, image);
+        }
+        if core::mem::take(&mut self.inputs_sampled) {
+            let image = self.next_shown();
+            self.mark(PacingMarker::InputSample, image);
         }
         // Where the conductor decides to sleep, once every lot of the cycle left: the facade's
         // work that asks no lot, and the instant it wants the next cycle by.
@@ -8323,6 +8411,7 @@ impl FrameConductor {
         }
         lot.plan = plan;
         lot.slot = slot;
+        let samples = markers && plan.ticks > 0 && lot.boundary.samples();
         // What a view has not read yet keeps its lanes: those of this lot are made here, off the
         // steps, and the room of their index.
         lot.set_rejoin(lot_rejoin);
@@ -8402,6 +8491,7 @@ impl FrameConductor {
                 if markers && is_main && plan.ticks > 0 {
                     self.sim_started = true;
                 }
+                self.inputs_sampled |= samples;
                 StepsLaunch::Left
             }
             Err(refused) => {

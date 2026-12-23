@@ -60,4 +60,5 @@ Lot `present-passe-finale`, fusionné le 2026-12-22.
 - **Relecture complète et conformité** : faites par un relecteur neuf ; ses corrections sont dans le lot. Les derniers textes et trois essais du calcul de référence n'ont pas eu de second relecteur.
 - **Essais** : sous Linux, 1817 essais sur 1836 passent ; les 19 échecs sont ceux de l'issue #119. Sous macOS, une tête précédente n'avait que les échecs de l'issue #120, corrigés depuis.
 - **Suite, le 2026-12-22** : la source étirée est essayée sur la carte (issue #130). Un jeu livré crée deux pipelines, et non six (issue #129). Le détail est en PF.23.
+- **Aides d'essai, le 2026-12-22** : les essais scellés prennent `SealedPackage` et `ServedCard` de `t3dd_gpu::conformance` (issue #109). Le détail est dans la spec 333, « Essais du lot ».
 - **Reste** : la passe n'a pas encore dessiné dans une fenêtre sous Metal. Aucun producteur ne la déclare avant la spec 336.

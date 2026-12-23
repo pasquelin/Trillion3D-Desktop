@@ -1526,11 +1526,11 @@ mod measure_tests {
         );
         {
             let mut state = throttle.state.locked();
-            let Some(reference) = state.reference else {
-                panic!("the probe is calibrated");
-            };
+            assert!(state.reference.is_some(), "the probe is calibrated");
+            // The longest loop: the default says a clock step of 1 ns, and the loop calibrated
+            // on it may measure 0 on a coarser clock (100 ns under Windows).
             state.reference = Some(super::ProbeReference::new(super::ProbeLength {
-                iterations: reference.iterations(),
+                iterations: config.throttle.most_iterations,
                 reference: NanoDuration(1),
             }));
         }

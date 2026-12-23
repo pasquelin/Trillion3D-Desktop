@@ -214,6 +214,24 @@ again. Elsewhere the system has no such slack: a value other than 0 is not posed
 says so, and the slack in force stays the system's: a slack the system refused is never said in
 force. When the loop goes away, its thread gets back the slack of its process.
 
+## Sampling the inputs
+
+The track of the inputs samples them at the start of each of its steps, so that an input acts on
+the step that opens next. A module places its sampler (`t3dd_frame::input::BoundarySampler`) on
+that track with `TrackBoundary::set_sampler`. The step calls it before any other work, and gives it
+a sink: `t3dd_command::PlayActionSink`.
+
+- `push` takes a game command (`play = input`), the source of the input, and one of four values:
+  `InputPress`, `InputScalar`, `InputPlanar`, `InputMotion`.
+- The action plays in the same step, under the quota of its player (`command.play.max_per_tick`).
+- `TrackBoundary::action_sources` binds a source to a player. A source not bound plays for the
+  first local player.
+- No answer goes out: `push` tells a refusal at once, and `last_sample` gives the counts of the last
+  step.
+
+A paused track samples nothing. A track without a sampler pays one test a step. The pacing marker
+`InputSample` follows `SimStart` for each lot of steps that samples.
+
 ## Images the system asks for
 
 Some images are needed although no step changed anything: a window shown again, resized,

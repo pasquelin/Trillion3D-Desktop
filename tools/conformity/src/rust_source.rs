@@ -188,10 +188,11 @@ pub fn read(text: &str) -> Result<Reading, Unreadable> {
     })
 }
 
-/// What `read` draws from `text`, read as tokens of Rust; `Err` as [`read`](self::read) says. The
-/// tokens are let go before this returns, read or not, and so are the positions this thread kept
-/// for them: whatever `read` keeps holds no position, and a thread that reads many files does not
-/// keep them all. The one reading of a source as tokens, for this check and for `xtask`.
+/// What `read` draws from `text`, read as tokens of Rust; `Err` as the function `read` of this
+/// module says. The tokens are let go before this returns, read or not, and so are the positions
+/// this thread kept for them: whatever `read` keeps holds no position, and a thread that reads many
+/// files does not keep them all. The one reading of a source as tokens, for this check and for
+/// `xtask`.
 pub fn with_tokens<T>(text: &str, read: impl FnOnce(TokenStream) -> T) -> Result<T, Unreadable> {
     let drawn = TokenStream::from_str(text)
         .map_err(|error| Unreadable {
