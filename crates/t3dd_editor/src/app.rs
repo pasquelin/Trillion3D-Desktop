@@ -1282,6 +1282,9 @@ struct Running {
     /// along an axis) moved to since the last image: played as one call when the image is
     /// composed, never one call per move (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md §6, pas 1).
     gesture_to: GestureMoves,
+    /// The lines the wheel turned over the view since the last image, where the pointer was at the
+    /// last, and how many turns they add up: played once an image, from the camera as the image finds it.
+    wheel_to: Option<((f64, f64), f32, u32)>,
     /// The size the handle between two zones being dragged gives them, shown before its command
     /// applies it, and the one not sent yet (one call an image, the last, as the camera's).
     sash_echo: Option<(Edge, f64)>,
@@ -1948,6 +1951,7 @@ impl Running {
             && !action.waits(editor)
             && self.hand.hears(action)
         {
+            self.play_wheel();
             self.call(action, Source::Key);
         }
     }
@@ -1974,18 +1978,98 @@ impl Running {
         let most = self.travel_most();
         if let Some(step) = self.flight.step(Instant::now(), (speed, faster), rules) {
             let step = step.within_travel(most);
-            self.camera_moved = true;
+            // With no button held, a click made while the keys fly still chooses.
+            self.camera_moved |= self.flight.held();
             self.call_step(step, Source::Key);
+        }
+    }
+
+    /// What the mouse and the keys of movement do in the view (`editor.navigation.profile`).
+    fn scheme(&self) -> crate::navigation_profile::Scheme {
+        crate::navigation_profile::Scheme::of(self.session.settings.followed().navigation.now())
+    }
+
+    /// `button` let go of the flight ([`crate::navigation::Flight::let_go`]).
+    fn end_flight(&mut self, button: ViewButton) {
+        let always = self.scheme().fly == crate::navigation_profile::FlyMode::Always;
+        self.flight.let_go(button, always);
+    }
+
+    /// The key at `physical` (`logical` as it types) flies the camera with no button held, where
+    /// the profile says so: after the commands, which have it first, while the view has the keys
+    /// and no control has them. The arrows fly under a button alone.
+    fn fly_free(&mut self, logical: &LogicalKey<'_>, physical: Option<KeyPlace>) {
+        use t3dd_platform::NamedKey;
+        let forward = Action::Fly(1.0, 0.0, 0.0, 0.0);
+        let editor = &self.session.editor;
+        let arrow = matches!(
+            logical,
+            LogicalKey::Named(
+                NamedKey::ArrowUp
+                    | NamedKey::ArrowDown
+                    | NamedKey::ArrowLeft
+                    | NamedKey::ArrowRight
+            )
+        );
+        if self.scheme().fly != crate::navigation_profile::FlyMode::Always
+            || arrow
+            || self.focus.is_some()
+            || !self.hand.hears(forward)
+            || !forward.key_heard(editor.history.in_front(), false)
+        {
+            return;
+        }
+        let boost = self.session.settings.followed().navigation.now().boost_key;
+        if let Some(code) = physical
+            && let Some(way) =
+                (self.session.shortcuts).way_of((physical, logical), self.modifiers, boost)
+        {
+            self.flight.free();
+            self.woken |= self.flight.key_down(way, code, Instant::now());
+        }
+    }
+
+    /// Plays the turns of the wheel over the view since the last image: the camera comes closer to
+    /// what is under the pointer; while the right button holds a flight, its speed changes. At
+    /// each image, and before a gesture or a key that comes after them.
+    fn play_wheel(&mut self) {
+        let Some((at, lines, turns)) = self.wheel_to.take() else {
+            return;
+        };
+        use crate::navigation::{wheel_speed, wheel_steps};
+        let rules = self.session.settings.followed().navigation.now();
+        let camera = &self.session.editor.camera;
+        if self.flight.held_by_the_right() {
+            let speed = wheel_speed(camera.speed(), lines, rules);
+            self.call_step(Action::CameraSpeed(speed), Source::Mouse);
+            return;
+        }
+        let view = self.zones.view;
+        let half = |size: i64| size as f64 / crate::numbers::TWICE_F64;
+        let from_middle = (
+            at.0 - view.x as f64 - half(view.w),
+            at.1 - view.y as f64 - half(view.h),
+        );
+        let (closer, aside) = wheel_steps(lines, (from_middle, view.h as f64), camera, rules);
+        let most = self.travel_most();
+        self.call_step(closer, Source::Mouse);
+        if let Some(aside) = aside {
+            let (step, times) = aside.in_steps(most, turns);
+            for _ in 0..times {
+                self.call_step(step, Source::Mouse);
+            }
         }
     }
 
     /// A button of the mouse went down in the view at `at`: the gesture of the camera it starts
     /// with the keys held (`navigation.rs`), and the flight on the keys it holds.
     fn start_camera(&mut self, button: ViewButton, at: (f64, f64)) {
-        let Some(gesture) = CameraGesture::of(button, self.modifiers) else {
+        self.play_wheel();
+        let scheme = self.scheme();
+        let Some(gesture) = scheme.gesture(button, self.modifiers) else {
             return;
         };
-        if gesture.flies(button) {
+        if scheme.flies(gesture, button) {
             self.flight.hold(button);
         }
         // A gesture of its own: no move of one before is played for it.
@@ -2023,6 +2107,7 @@ impl Running {
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
             }
         }
+        self.play_wheel();
         let Some((at, moves)) = self.gesture_to.take() else {
             return;
         };
@@ -2060,7 +2145,7 @@ impl Running {
     /// moves of the pointer played first.
     fn end_camera(&mut self, button: ViewButton) {
         self.play_gesture_moves();
-        self.flight.let_go(button);
+        self.end_flight(button);
         if matches!(self.drag, Some(Drag::Camera(held, ..)) if held == button) {
             self.drag = None;
         }
@@ -3249,6 +3334,10 @@ impl Running {
             return;
         }
         self.navigation_version = followed.version();
+        // The keys of the profile at once; a flight under way ends, what holds it may differ.
+        let keys = self.scheme().keys();
+        self.session.shortcuts.follow_profile(keys);
+        self.flight.end();
         self.take_speeds();
         self.layer_stale = true;
         self.woken = true;
@@ -6322,8 +6411,14 @@ impl Running {
 
     /// Plays what a press in the bars of tools asked; the bars are drawn again with the view.
     fn play_tools(&mut self, ask: ToolAsk) {
-        if let ToolAsk::Play(action) = ask {
-            self.call(action, Source::Button);
+        match ask {
+            ToolAsk::Play(action) => self.call(action, Source::Button),
+            // Kept from one opening to the next, where the window of the settings keeps it.
+            ToolAsk::Profile(profile) => {
+                let name = crate::settings::NavigationSettings::PROFILE_NAME.to_owned();
+                self.apply_settings(&[(name, profile.rank().to_string())]);
+            }
+            ToolAsk::None => {}
         }
         self.woken = true;
     }
@@ -9987,6 +10082,10 @@ impl App {
                 &mut self.events,
             );
         }
+        // Those of the profile of the navigation under them, a file kept or not.
+        let rules = session.settings.followed().navigation.now();
+        let scheme = crate::navigation_profile::Scheme::of(rules);
+        session.shortcuts.follow_profile(scheme.keys());
         // The projects opened, beside them: File › Recent projects lists them.
         if let Some(path) = self.preferences_file(crate::session::RECENT_PROJECTS_FILE) {
             let most = session.recent_projects_most();
@@ -10076,6 +10175,7 @@ impl App {
             overlays_stale: true,
             overlays_key: None,
             gesture_to: GestureMoves::default(),
+            wheel_to: None,
             sash_echo: None,
             sash_to: None,
             files_tile_to: None,
@@ -10740,8 +10840,10 @@ impl App {
         let action = running
             .session
             .key_action(logical, physical, running.modifiers);
-        if let Some(action) = action {
-            running.call_key(action);
+        match action {
+            Some(action) => running.call_key(action),
+            None if to == KeysTo::Main => running.fly_free(logical, physical),
+            None => {}
         }
     }
 
@@ -10762,10 +10864,10 @@ impl App {
         // The clock first: a menu the pointer leaves closes from now.
         running.clock_menus();
         match (running.drag, cursor) {
-            (Some(Drag::Camera(_, gesture, from)), Some(at)) => {
+            (Some(Drag::Camera(button, gesture, from)), Some(at)) => {
                 // A walk waits for the pointer to leave the reach of a click: a hand that shakes
                 // on a click still chooses; its first step covers the whole way from the press.
-                if gesture.waits_for_a_drag()
+                if gesture.waits_for_a_drag(button, running.modifiers)
                     && !running.camera_moved
                     && running
                         .pressed_at
@@ -10998,7 +11100,9 @@ impl App {
             }
             running.scrolled();
         } else if running.in_scene(cursor) {
-            running.call_step(Action::Camera(0.0, 0.0, lines), Source::Mouse);
+            let (_, before, turns) = running.wheel_to.unwrap_or_default();
+            running.wheel_to = Some((cursor, before + lines, turns.saturating_add(1)));
+            running.woken = true;
         }
     }
 
@@ -11141,7 +11245,7 @@ impl App {
                     Some(Drag::Camera(button, ..)) if button != ViewButton::Left => None,
                     _ => running.drag.take(),
                 };
-                running.flight.let_go(ViewButton::Left);
+                running.end_flight(ViewButton::Left);
                 // The icon held is let go: a click, or carried, it lands where it is aimed.
                 if let Some(Drag::Rail(panel, held)) = drag {
                     running.drop_rail(panel, held);
@@ -13424,6 +13528,18 @@ impl App {
             PlatformEvent::Key {
                 code, down: false, ..
             } => self.key_up(code.and_then(KeyPlace::of_usage)),
+            // Another window has the keys now, one of the editor's too: the keys held come up
+            // there, and a flight they go on for would never end. Not while the self-test runs: it
+            // plays that loss itself.
+            PlatformEvent::Focus { focused: false, .. } => {
+                #[cfg(feature = "self-test")]
+                if self.self_test.is_some() {
+                    return;
+                }
+                if let Some(running) = self.running.as_mut() {
+                    running.flight.lose_keys();
+                }
+            }
             PlatformEvent::PointerMoved { position_px, .. } => {
                 let at = input::cursor_in_image(*position_px);
                 // Over a window not in front, the pointer only goes: its controls are told once
@@ -15325,6 +15441,65 @@ mod tests {
             &mut events,
         );
         assert_eq!(log.version, quiet + 1);
+    }
+
+    /// A profile of the navigation chosen as the list of the view chooses it, and a shortcut given,
+    /// are kept by the files of the person: the editor closed and opened again, both are in force,
+    /// the keys of the profile with them.
+    #[test]
+    fn the_navigation_profile_and_the_shortcuts_are_in_force_at_the_next_opening() {
+        use crate::navigation_profile::{NavigationProfile, Scheme};
+        use crate::settings::NavigationSettings;
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let open = || match folder.start(&[]) {
+            Ok((link, served)) => (
+                link,
+                crate::engine_settings::EngineSettings::of_host(served.follows),
+            ),
+            Err(why) => panic!("the host starts: {why}"),
+        };
+        let path = folder.user().join(command::SHORTCUTS_FILE);
+        let chosen = NavigationProfile::WalkAndFly;
+        let pause_j = (widgets::Key::Letter('j'), widgets::Mods::NONE);
+
+        let (mut link, mut settings) = open();
+        let opened = settings.followed().navigation.now().profile;
+        assert_eq!(opened, NavigationProfile::Studio);
+        assert!(settings.serve_until(&mut link, |settings| {
+            !settings.schema_pending() && !settings.waits()
+        }));
+        let rank = chosen.rank().to_string();
+        let sent = settings.apply(&[(NavigationSettings::PROFILE_NAME, &rank)]);
+        assert!(sent.iter().all(Result::is_ok), "{sent:?}");
+        assert!(settings.serve_until(&mut link, |settings| {
+            !settings.waits() && settings.followed().navigation.now().profile == chosen
+        }));
+        let mut shortcuts = command::Shortcuts::new();
+        shortcuts.follow_profile(Scheme::of(settings.followed().navigation.now()).keys());
+        let given = command::Held::Given(Some(pause_j));
+        assert!(shortcuts.set(Action::TogglePause, 0, given));
+        assert!(crate::kept_files::write_whole(&path, &shortcuts.written(), true).is_ok());
+        link.stop();
+
+        let (link, settings) = open();
+        let rules = settings.followed().navigation.now();
+        assert_eq!(rules.profile, chosen, "kept in the file of the person");
+        let mut shortcuts = command::Shortcuts::new();
+        let mut log = Log::new(command::LOG_ROOM);
+        restore_shortcuts(
+            (&path, rules.boost_key),
+            &mut shortcuts,
+            (&mut log, Language::French),
+            &mut EventsLog::default(),
+        );
+        shortcuts.follow_profile(Scheme::of(rules).keys());
+        assert_eq!(
+            shortcuts.combinations(Action::TogglePause)[0],
+            Some(pause_j)
+        );
+        assert_eq!(shortcuts.words(Action::ToolMove), Some("W"));
+        link.stop();
     }
 
     /// A world begun lets go of the focus of the controls whose edit it gives up (the name, the

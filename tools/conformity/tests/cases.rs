@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bench_runner::test_support::TestFolder;
-use conformity_check::vocabulary_patterns::pattern;
+use conformity_check::vocabulary_patterns::{SHOWN_NAME_LINE, pattern};
 use conformity_check::{Section, Settings, Severity, check, check_with};
 use corpus::{Action, Case, cases, make};
 
@@ -162,6 +162,31 @@ fn every_report_is_covered_by_a_case() -> Result<(), String> {
                 case.name
             );
         }
+    }
+    Ok(())
+}
+
+/// The one name shown granted passes once, at its line of its file: elsewhere, twice, or in
+/// another line of that file, it is refused.
+#[test]
+fn the_shown_name_granted_passes_at_its_one_line() -> Result<(), String> {
+    let (path, line) = SHOWN_NAME_LINE;
+    let name = pattern("root", 0).unwrap_or("absent");
+    let elsewhere = "crates/t3dd_editor/src/navigation.rs";
+    let once = format!("//! A file.\n{line}\n");
+    let twice = format!("{line}\n{line}\n");
+    let beside = format!("{line} // {name}\n");
+    let commented = format!("{line}\n// {name}\n");
+    let refused = |at: &str, line| vec![("refused-name", at.to_owned(), line)];
+    for (label, at, text, expected) in [
+        ("shown-once", path, &once, Vec::new()),
+        ("shown-elsewhere", elsewhere, &once, refused(elsewhere, 2)),
+        ("shown-twice", path, &twice, refused(path, 2)),
+        ("shown-beside", path, &beside, refused(path, 1)),
+        ("shown-commented", path, &commented, refused(path, 2)),
+    ] {
+        let errors = errors_of(label, &[(at, text)], Section::Vocabulary)?;
+        assert_eq!(errors, expected, "{label}");
     }
     Ok(())
 }

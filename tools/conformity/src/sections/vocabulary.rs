@@ -23,7 +23,7 @@ use crate::text::numbered_lines;
 use crate::toml_document::{Document, Value};
 use crate::vocabulary_patterns::{
     CONTAINED_ROOTS, LEADING_ROOTS, PATTERNS_FILE, REFUSED_NAME, SHARED_UNIT, SHARED_UNIT_PLURAL,
-    SHARED_UNIT_SYSTEM_WORDS,
+    SHARED_UNIT_SYSTEM_WORDS, SHOWN_NAME_LINE,
 };
 use crate::words::{Words, identifiers};
 
@@ -107,7 +107,14 @@ fn text_of_file(file: &File, text: &str, found: &mut Found, words: &mut Words) {
     if !may_hold_a_name(text) {
         return;
     }
+    let (granted_path, granted_line) = SHOWN_NAME_LINE;
+    let mut granted = file.path == granted_path;
     for (number, line) in numbered_lines(text) {
+        // The one line granted passes once.
+        if granted && line == granted_line {
+            granted = false;
+            continue;
+        }
         if let Some(word) = refused(line, Reading::Text, words) {
             found.error(
                 "refused-name",
