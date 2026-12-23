@@ -981,6 +981,7 @@ setting present.output.healthy_run_ms
 setting present.output.max_restarts
 setting present.painted.changed_rects_most
 setting present.painted.retries_most
+setting present.queue_retry_periods
 setting present.rest_wake_ms
 setting present.thread_class
 setting profiling.instrumentation

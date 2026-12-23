@@ -30,7 +30,9 @@ Le module `present` est servi par le conducteur, comme dans un jeu : il n'y a pa
    cette image. Une passe du graphe, `present_painted`, y copie les rectangles par l'anneau d'envoi.
 3. **Rien n'est perdu.** Une image envoie tout ce qui a changé depuis la dernière image connue dans la sortie
    (la méthode de l'âge d'un tampon, Khronos, `EGL_EXT_buffer_age`). Une image remplacée ou perdue ne coûte
-   que ses rectangles, renvoyés. Une présentation perdue redemande une image, dans la même borne.
+   que ses rectangles, renvoyés. Une présentation perdue redemande une image, comme
+   pour toute fenêtre (spec `011-affichage-a-l-ecran-et-latence`) : une seule règle, espacée quand les pertes durent.
+   Hors de vue, rien n'est dessiné : l'image tendue attend le retour de la fenêtre, et le peintre avec elle.
 4. **Une sortie refaite ne contient rien** (taille, format, appareil) : `PaintTarget::fresh` le dit, le peintre
    est réveillé, et l'image suivante part entière. Une image d'une autre taille est refusée (`OtherSize`).
 5. **Aucune attente, aucune allocation** en régime établi : deux paquets tournent entre le peintre et l'image,

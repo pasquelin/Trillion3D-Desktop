@@ -269,6 +269,8 @@ impl WindowPump {
         let link = Arc::clone(&core.shared.link);
         link.no_floating
             .store(!backend.floats_children(), Ordering::Release);
+        link.no_hiding
+            .store(!backend.hides_windows(), Ordering::Release);
         // The waker set, a fence, then the request to leave read: one of the two sides sees the
         // other (`LoopLink::ask_leave` stores, fences, then reads the waker).
         let _set = link.waker.set(backend.waker());
@@ -540,6 +542,15 @@ impl PumpCore {
     /// Gives `notice` to each line.
     fn notify_lines(&mut self, notice: WindowNotice) {
         self.with_lines(None, |line, view| line.notice(notice, view));
+    }
+
+    /// Tells the facts and the lines whether the window `id` is hidden from sight now.
+    fn tell_hidden(&mut self, id: WindowId, hidden: bool) {
+        self.tell(facts::Topic::OcclusionChanged, id, u64::from(hidden));
+        self.notify_lines(WindowNotice::Occluded {
+            id,
+            occluded: hidden,
+        });
     }
 
     /// Calls `call` for the line of the events, when there is one, the loop's state lent through a
@@ -828,22 +839,33 @@ impl PumpCore {
                     at,
                 );
             }
-            PlatformEvent::Focus { window, focused } => self.focus(window, focused, at),
+            PlatformEvent::Focus {
+                window,
+                focused,
+                minimized,
+            } => self.focus(window, focused && minimized != Some(true), focused, at),
             PlatformEvent::Resized {
                 window,
                 size_px,
                 minimized,
             } => {
+                let (mut was_hidden, mut hidden) = (false, false);
                 if let Some((slot, id)) = self.describe(window, |described| {
+                    was_hidden = flag::hidden(described.flags);
                     described.size_px = size_px;
                     // The state the system gives; a size of nothing where it gives none.
                     let minimized = minimized.unwrap_or(size_px == [0, 0]);
                     set_flag(&mut described.flags, flag::MINIMIZED, minimized);
+                    hidden = flag::hidden(described.flags);
                 }) {
                     self.tell(facts::Topic::Resized, id, t3dd_base::word_of_pair(size_px));
                     self.note_place(slot);
                     let scale = self.table.scale_of(slot);
                     self.notify_lines(WindowNotice::Resized { id, size_px, scale });
+                    // Windows says a window minimised, then given back, by its size alone.
+                    if hidden != was_hidden {
+                        self.tell_hidden(id, hidden);
+                    }
                 }
             }
             PlatformEvent::ScaleChanged { window, scale } => {
@@ -876,15 +898,16 @@ impl PumpCore {
                 occluded,
                 minimized,
             } => {
+                let mut hidden = occluded;
                 if let Some((_, id)) = self.describe(window, |described| {
                     set_flag(&mut described.flags, flag::OCCLUDED, occluded);
-                    // Minimised only: an occlusion that ends says nothing of the state.
-                    if minimized == Some(true) {
-                        described.flags |= flag::MINIMIZED;
+                    // Kept where the system does not say it: an occlusion alone says nothing of it.
+                    if let Some(minimized) = minimized {
+                        set_flag(&mut described.flags, flag::MINIMIZED, minimized);
                     }
+                    hidden = flag::hidden(described.flags);
                 }) {
-                    self.tell(facts::Topic::OcclusionChanged, id, u64::from(occluded));
-                    self.notify_lines(WindowNotice::Occluded { id, occluded });
+                    self.tell_hidden(id, hidden);
                 }
                 if !occluded {
                     self.displays_dirty = true;
@@ -968,18 +991,30 @@ impl PumpCore {
 
     /// A window took or lost the focus (amendment 8 point 44): its table updated, then the bit of
     /// the focus of the process written, then, for a loss, `focus_lost`.
-    fn focus(&mut self, native: NativeWindowId, focused: bool, at: Nanos) {
+    /// A window that has the focus, and that the system does not say minimised, is `given_back`: its
+    /// lines are told it is in sight when it was not. Wayland says neither that a window is minimised
+    /// nor its return, and X11 may say the return late: the focus alone tells it.
+    fn focus(&mut self, native: NativeWindowId, given_back: bool, focused: bool, at: Nanos) {
         let Some((slot, id)) = self.table.find(native) else {
             return;
         };
         let any = self.table.set_focus(slot, focused);
+        let mut in_sight = false;
         if let Some(described) = self.table.described_mut(slot) {
+            if given_back {
+                let was_hidden = flag::hidden(described.flags);
+                set_flag(&mut described.flags, flag::MINIMIZED, false);
+                in_sight = was_hidden && !flag::hidden(described.flags);
+            }
             self.shared.board.describe(slot, described, None);
         }
         let lost = (!focused).then(|| compact(id));
         self.translator.focus(self.producers.ring(), any, lost, at);
         self.tell(facts::Topic::FocusChanged, id, u64::from(focused));
         self.notify_lines(WindowNotice::Focus { id, focused });
+        if in_sight {
+            self.tell_hidden(id, false);
+        }
     }
 
     /// The next life first, then the requests of the other threads, then (a) and (b) of the order
@@ -1283,6 +1318,7 @@ impl PumpCore {
         // Every change applied to one description, written to the board once when the system
         // took one, then told.
         let own_header = described.flags & flag::OWN_HEADER != 0;
+        let was_hidden = flag::hidden(described.flags);
         let mut applied = false;
         let mut title = None;
         let mut visible = None;
@@ -1339,8 +1375,12 @@ impl PumpCore {
                     set_flag(&mut described.flags, flag::DECORATED, *on);
                 }
                 WindowChange::Visible(on) => {
-                    set_flag(&mut described.flags, flag::VISIBLE, *on);
-                    visible = Some(*on);
+                    // What the system shows, never what was asked.
+                    let shown = *on
+                        || (described.flags & flag::VISIBLE != 0
+                            && self.shared.link.no_hiding.load(Ordering::Acquire));
+                    set_flag(&mut described.flags, flag::VISIBLE, shown);
+                    visible = Some(shown);
                 }
                 WindowChange::Minimized(on) => {
                     set_flag(&mut described.flags, flag::MINIMIZED, *on);
@@ -1362,6 +1402,7 @@ impl PumpCore {
                 | WindowChange::DocumentEdited(_) => {}
             }
         }
+        let hidden = flag::hidden(described.flags);
         if applied {
             self.shared.board.describe(slot, described, title);
         }
@@ -1371,6 +1412,10 @@ impl PumpCore {
         }
         if let Some(on) = visible {
             self.tell(facts::Topic::VisibilityChanged, id, u64::from(on));
+        }
+        // Told here, never left to the system, which may have nothing to say (`flag::hidden`).
+        if hidden != was_hidden {
+            self.tell_hidden(id, hidden);
         }
         if mode_changed {
             self.tell(facts::Topic::ModeChanged, id, 0);
@@ -1668,7 +1713,7 @@ impl LineWindows for LineView<'_, '_> {
     fn hidden_of(&self, window: WindowId) -> Option<bool> {
         let (slot, _) = self.table.native_of(window)?;
         let flags = self.table.described(slot)?.flags;
-        Some(flags & (flag::OCCLUDED | flag::MINIMIZED) != 0)
+        Some(flag::hidden(flags))
     }
 
     fn set_surface(&mut self, window: WindowId, state: SurfaceState) {

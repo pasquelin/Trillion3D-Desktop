@@ -209,11 +209,11 @@ impl Hosted<'_> {
     /// Tells the module what `event` changes of the window it holds, and its header the moment, the
     /// pointer or the press it is; the editor is told whether the header took the press.
     fn tell(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: &WindowEvent) {
-        if self.lent.as_ref().is_none_or(|lent| lent.0.id() != id) {
+        let Some(lent) = self.lent.as_ref().filter(|lent| lent.0.id() == id) else {
             return;
-        }
+        };
         let window = native(id);
-        if let Some(event) = state_of(window, event) {
+        if let Some(event) = state_of(window, event, || lent.0.is_minimized()) {
             let now = self.host.now();
             self.host.on_event(&event, now);
         }
@@ -345,8 +345,13 @@ fn native(id: WindowId) -> NativeWindowId {
 }
 
 /// What `event` changes of the state of `window`, as the module reads it: its size, its scale, its
-/// place, its focus, whether it is seen. Its keys, its pointer and its closing stay the editor's.
-fn state_of(window: NativeWindowId, event: &WindowEvent) -> Option<PlatformEvent<'static>> {
+/// place, its focus, whether it is seen, minimised as `minimized` reads it of the system. Its keys,
+/// its pointer and its closing stay the editor's.
+fn state_of(
+    window: NativeWindowId,
+    event: &WindowEvent,
+    minimized: impl FnOnce() -> Option<bool>,
+) -> Option<PlatformEvent<'static>> {
     Some(match event {
         WindowEvent::Resized(size) => PlatformEvent::Resized {
             window,
@@ -364,11 +369,12 @@ fn state_of(window: NativeWindowId, event: &WindowEvent) -> Option<PlatformEvent
         WindowEvent::Focused(focused) => PlatformEvent::Focus {
             window,
             focused: *focused,
+            minimized: minimized(),
         },
         WindowEvent::Occluded(occluded) => PlatformEvent::Occluded {
             window,
             occluded: *occluded,
-            minimized: None,
+            minimized: minimized(),
         },
         _ => return None,
     })
@@ -827,13 +833,12 @@ pub(crate) mod tests {
     }
 
     /// The module is told the state of the window, never the closing of it, which the editor may
-    /// refuse. Fault posed: `CloseRequested` told → the module closes a window that asks to save.
+    /// refuse. Faults posed: `CloseRequested` told → the module closes a window that asks to save;
+    /// the minimising not read as it comes back in sight → it stays hidden, and draws nothing.
     #[test]
     fn the_module_reads_the_state_of_the_window_alone() {
-        let resized = state_of(
-            WINDOW_ID,
-            &WindowEvent::Resized(PhysicalSize::new(640, 480)),
-        );
+        let state_of = |event: WindowEvent| super::state_of(WINDOW_ID, &event, || Some(false));
+        let resized = state_of(WindowEvent::Resized(PhysicalSize::new(640, 480)));
         assert_eq!(
             resized,
             Some(PlatformEvent::Resized {
@@ -842,7 +847,7 @@ pub(crate) mod tests {
                 minimized: Some(false),
             })
         );
-        let moved = state_of(WINDOW_ID, &WindowEvent::Moved(PhysicalPosition::new(-3, 5)));
+        let moved = state_of(WindowEvent::Moved(PhysicalPosition::new(-3, 5)));
         assert_eq!(
             moved,
             Some(PlatformEvent::Moved {
@@ -850,7 +855,15 @@ pub(crate) mod tests {
                 position_px: [-3, 5],
             })
         );
-        assert_eq!(state_of(WINDOW_ID, &WindowEvent::CloseRequested), None);
-        assert_eq!(state_of(WINDOW_ID, &WindowEvent::RedrawRequested), None);
+        assert_eq!(
+            state_of(WindowEvent::Occluded(false)),
+            Some(PlatformEvent::Occluded {
+                window: WINDOW_ID,
+                occluded: false,
+                minimized: Some(false),
+            })
+        );
+        assert_eq!(state_of(WindowEvent::CloseRequested), None);
+        assert_eq!(state_of(WindowEvent::RedrawRequested), None);
     }
 }
