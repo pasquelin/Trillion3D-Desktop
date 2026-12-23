@@ -769,9 +769,11 @@ mod tests {
         let language = Language::French;
         scheme(NavigationProfile::Blender).write_words(&mut words, language);
         let middle = Label::OrbitMiddle.text(language);
-        let turns = format!("{middle}: {}.", Label::GestureOrbit.text(language));
-        let slides = format!("⇧ {middle}: {}.", Label::GesturePan.text(language));
-        assert!(words.contains(&turns) && words.contains(&slides), "{words}");
+        let turns = format!("{middle}: {}", Label::GestureOrbit.text(language));
+        let slides = format!("⇧ {middle}: {}", Label::GesturePan.text(language));
+        for wanted in [turns, slides] {
+            assert!(words.split(". ").any(|said| said == wanted), "{words}");
+        }
         assert!(!words.starts_with("before"));
         assert!(
             words.contains(Label::FlyAnyButton.text(language)),
