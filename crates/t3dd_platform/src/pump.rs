@@ -542,6 +542,15 @@ impl PumpCore {
         self.with_lines(None, |line, view| line.notice(notice, view));
     }
 
+    /// Tells the facts and the lines whether the window `id` is hidden from sight now.
+    fn tell_hidden(&mut self, id: WindowId, hidden: bool) {
+        self.tell(facts::Topic::OcclusionChanged, id, u64::from(hidden));
+        self.notify_lines(WindowNotice::Occluded {
+            id,
+            occluded: hidden,
+        });
+    }
+
     /// Calls `call` for the line of the events, when there is one, the loop's state lent through a
     /// view. Nothing allocated: the line taken out and put back.
     fn with_events(
@@ -876,15 +885,16 @@ impl PumpCore {
                 occluded,
                 minimized,
             } => {
+                let mut hidden = occluded;
                 if let Some((_, id)) = self.describe(window, |described| {
                     set_flag(&mut described.flags, flag::OCCLUDED, occluded);
-                    // Minimised only: an occlusion that ends says nothing of the state.
-                    if minimized == Some(true) {
-                        described.flags |= flag::MINIMIZED;
+                    // Kept where the system does not say it: an occlusion alone says nothing of it.
+                    if let Some(minimized) = minimized {
+                        set_flag(&mut described.flags, flag::MINIMIZED, minimized);
                     }
+                    hidden = flag::hidden(described.flags);
                 }) {
-                    self.tell(facts::Topic::OcclusionChanged, id, u64::from(occluded));
-                    self.notify_lines(WindowNotice::Occluded { id, occluded });
+                    self.tell_hidden(id, hidden);
                 }
                 if !occluded {
                     self.displays_dirty = true;
@@ -1283,6 +1293,7 @@ impl PumpCore {
         // Every change applied to one description, written to the board once when the system
         // took one, then told.
         let own_header = described.flags & flag::OWN_HEADER != 0;
+        let was_hidden = flag::hidden(described.flags);
         let mut applied = false;
         let mut title = None;
         let mut visible = None;
@@ -1362,6 +1373,7 @@ impl PumpCore {
                 | WindowChange::DocumentEdited(_) => {}
             }
         }
+        let hidden = flag::hidden(described.flags);
         if applied {
             self.shared.board.describe(slot, described, title);
         }
@@ -1371,6 +1383,10 @@ impl PumpCore {
         }
         if let Some(on) = visible {
             self.tell(facts::Topic::VisibilityChanged, id, u64::from(on));
+        }
+        // Told here, never left to the system, which may have nothing to say (`flag::hidden`).
+        if hidden != was_hidden {
+            self.tell_hidden(id, hidden);
         }
         if mode_changed {
             self.tell(facts::Topic::ModeChanged, id, 0);
@@ -1668,7 +1684,7 @@ impl LineWindows for LineView<'_, '_> {
     fn hidden_of(&self, window: WindowId) -> Option<bool> {
         let (slot, _) = self.table.native_of(window)?;
         let flags = self.table.described(slot)?.flags;
-        Some(flags & (flag::OCCLUDED | flag::MINIMIZED) != 0)
+        Some(flag::hidden(flags))
     }
 
     fn set_surface(&mut self, window: WindowId, state: SurfaceState) {

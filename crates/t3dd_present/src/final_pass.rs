@@ -142,16 +142,19 @@ impl OutputShared {
     }
 
     /// Applies the settings of the final pass. Changed under an output a pass draws, they ask an
-    /// image: a view that does not move shows them at once.
-    pub(crate) fn apply_final(&self, settings: &PresentFinalSettings) {
+    /// image: a view that does not move shows them at once. Whether one is asked, for the caller to
+    /// take its stage out of its rest (`Handoff::ask_image_of`).
+    pub(crate) fn apply_final(&self, settings: &PresentFinalSettings) -> bool {
         let words = &self.final_pass;
         let curve = settings.tone_curve.byte();
         let curve_changed = words.curve.swap(curve, Ordering::Relaxed) != curve;
         let dither_changed =
             words.dither.swap(settings.dither, Ordering::Relaxed) != settings.dither;
-        if (curve_changed || dither_changed) && self.drawn_by_a_pass() {
+        let asked = (curve_changed || dither_changed) && self.drawn_by_a_pass();
+        if asked {
             self.ask_image();
         }
+        asked
     }
 
     /// Whether the form of the current image is filled by a pass: the copy of the image shown is

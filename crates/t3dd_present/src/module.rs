@@ -557,7 +557,9 @@ impl RunningModule for Running {
         } else if let Some(final_pass) = value_as::<PresentFinalSettings>(values) {
             self.life.final_pass = final_pass.clone();
             for output in &self.life.outputs {
-                output.shared.apply_final(final_pass);
+                if output.shared.apply_final(final_pass) {
+                    self.life.shared.handoff.ask_image_of(&output.entry);
+                }
             }
         } else if let Some(in_flight) = value_as::<PresentInFlightSettings>(values) {
             self.life.in_flight = in_flight.clone();
@@ -1110,9 +1112,7 @@ impl Life {
                 let entry = self.shared.handoff.entry(window, &|| {
                     client
                         .window(window)
-                        .map_or(view.occluded || view.minimized, |now| {
-                            now.occluded || now.minimized
-                        })
+                        .map_or(view.occluded, |now| now.occluded)
                 });
                 self.outputs.push(Output {
                     window,

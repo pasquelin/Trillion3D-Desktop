@@ -173,6 +173,14 @@ pub struct PresentBaseSettings {
               sources = "project, platform, user, session", writer = author)]
     pub acquire_timeout_periods: u32,
 
+    /// The periods of the display a presentation is tried again for at most, while another thread
+    /// submits on the queue of the images; past them its image is lost and another one asked.
+    #[reflect(range(1..=1_000), unit = "count(periods)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: as an acquisition, never more than two images late; a queue is held for the time of one submission",
+              sources = "project, platform, user, session", writer = author)]
+    pub queue_retry_periods: u32,
+
     /// What an output whose window is hidden or minimised does.
     #[setting(default = OccludedPolicy::Pause, machine = none,
               origin = "reasoning: nothing is drawn that nobody sees (D16)",

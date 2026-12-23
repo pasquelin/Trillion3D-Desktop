@@ -58,7 +58,11 @@ presents only where the module `window` runs and the host has a conductor; other
   its displays answers from that list.
 - **A window is hidden or minimised**: no image is due (`present.occluded_policy = pause`); shown
   again, its next image is asked at once. A new graph is put in place meanwhile, and tried when the
-  window comes back.
+  window comes back. A window is hidden as soon as `window.set` hides or minimises it, whether or not
+  the system says so.
+- **An image is lost on its way to the screen**: another one is asked by itself, so that a window at
+  rest never keeps what it showed before a change. A queue another thread submits on is no loss at
+  first: the presentation is tried again for `present.queue_retry_periods` periods.
 - **The graph of a window changes** (a module adds, changes or takes back its passes): the new form
   compiles in the background while the one in place draws, then replaces it between two images. It
   is on trial until its first image leaves. If its images are lost by a fault of a pass,
@@ -185,6 +189,7 @@ a code of another domain; `present.status` names it.
 | `present.layer_images` | `auto`, `two` or `three`: images of the layer under Metal |
 | `present.thread_class` | the class of the threads of presentation |
 | `present.acquire_timeout_periods` | how many periods an acquisition may wait |
+| `present.queue_retry_periods` | how many periods a presentation is tried again while another thread submits on the queue of the images; past them the image is lost and another one asked |
 | `present.occluded_policy` | `pause` or `keep`: whether a hidden window still gets images |
 | `present.fallback_refresh_hz` | the cadence of the timer when no display says its own |
 | `present.rest_wake_ms` | the longest a thread of presentation sleeps, every cause of work waking it sooner; and the least time between two tries of a read of the capabilities a change of the displays caused and the system refused |

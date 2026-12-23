@@ -9,6 +9,7 @@ use t3dd_gpu::{GpuDevice, GpuSurface, OutputLastWrite, TextureFormat, TextureId}
 use crate::counters::{LostReason, OutputCounters};
 use crate::settings::{PresentFinalSettings, ToneCurve};
 use crate::stage::{DrawnOutput, OutputShared};
+use crate::thread::PresentBounds;
 
 /// Fixed (structure): the format of the standard range an output prefers, which a test makes its
 /// surface and its output with.
@@ -36,7 +37,11 @@ impl OutputPresenter {
             texture: output,
             left: OutputLastWrite::COPY_WRITE,
         };
-        crate::thread::present_output(surface, device, frame, output, timeout, &self.counters)
+        let bounds = PresentBounds {
+            acquire: timeout,
+            queue: NanoDuration(0),
+        };
+        crate::thread::present_output(surface, device, frame, output, bounds, &self.counters)
     }
 
     /// The images of the layer let go as no longer fitting it.

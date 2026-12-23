@@ -386,6 +386,35 @@ fn a_long_compilation_after_two_growths_gives_no_form_up() {
     });
 }
 
+/// A scene grows, then rests, while something still holds the passes before the growth, and with
+/// them the arrays they name: the scheduler keeps a graph replaced until every worker rested, however
+/// long. The point of service is not asked again for them, and the program sleeps; the next service
+/// after the last holder gives them back. Fault seen failing: an array still held taken as work
+/// left, a turn asked every millisecond for ever (#237).
+#[test]
+fn an_array_held_by_a_replaced_graph_asks_no_service() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let before = rig
+            .with_scene(|scene| scene.card.current().map(Arc::clone))
+            .unwrap_or_else(|| panic!("the arrays of the scene"));
+        let table = Arc::downgrade(&before.table);
+        fill(&mut rig, 2_000);
+        let whole = rig.whole();
+        let _ = rig.image(0, &[whole]);
+        rig.settle();
+        rig.serve();
+        assert!(!rig.asks_again, "nothing left to do, no image to come");
+        assert!(table.upgrade().is_some(), "kept while it is held");
+        drop(before);
+        rig.serve();
+        assert!(table.upgrade().is_none(), "given back at the next service");
+    });
+}
+
 /// The room of an image grows, and the card refuses the passes that know it: those in force, older
 /// than what the images bring, are to be given up after `render_graph.trial.lost_images` images. Once
 /// the card takes passes again, the next growth draws. Fault to see failing: the passes excused for

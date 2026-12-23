@@ -844,9 +844,61 @@ fn an_output_made_again_after_the_notice_is_never_presented() {
     assert_eq!(presented_and_lost(&shared.counters), (0, 1));
     let recreating = crate::counters::LostReason::Recreating;
     assert_eq!(shared.counters.lost(recreating), 1);
+    assert!(shared.image_asked(), "another asked in its place");
     let drawn = image_submitted(&shared, 2);
     assert!(crate::thread::present_one(&parts, &mut surface, drawn).is_some());
     assert_eq!(presented_and_lost(&shared.counters), (1, 1));
+}
+
+/// A presentation refused because another thread submits on the queue of the images is tried again,
+/// the image of the layer kept: presented once the queue is let go, no image lost. Past
+/// `present.queue_retry_periods` it is lost, and another image is asked in its place. Faults seen
+/// failing: the first refusal taken as an image lost; no image asked for the one lost (#189, #197).
+#[test]
+fn a_presentation_on_a_queue_held_is_tried_again() {
+    /// The periods waited: far past the time the queue is held.
+    const PATIENT: u32 = 1_000;
+    /// The time the queue is held: many tries.
+    const HELD: Duration = Duration::from_millis(5);
+    let rig = Rig::new();
+    let (_, shared, parts) = rig.output_parts();
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let mut surface = rig.offscreen_surface(&device);
+    let mut output = None;
+    crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
+    let reference = device
+        .realization()
+        .downcast_ref::<t3dd_gpu::reference::ReferenceDevice>()
+        .unwrap_or_else(|| panic!("the reference device"));
+    let main = device.queues().native(t3dd_gpu::QueueRole::Main);
+    let hold = |held| reference.hold_token(main, held);
+    let mut base = PresentBaseSettings {
+        queue_retry_periods: PATIENT,
+        ..PresentBaseSettings::default()
+    };
+    shared.apply(&base);
+    hold(true);
+    let presented = thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(HELD);
+            hold(false);
+        });
+        crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, 1))
+    });
+    assert!(presented.is_some(), "presented once the queue is free");
+    assert_eq!(presented_and_lost(&shared.counters), (1, 0));
+    assert!(!shared.image_asked(), "none lost, none asked");
+
+    base.queue_retry_periods = 1;
+    shared.apply(&base);
+    hold(true);
+    let presented = crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, 2));
+    hold(false);
+    assert_eq!(presented, None, "the bound reached");
+    assert_eq!(presented_and_lost(&shared.counters), (1, 1));
+    assert!(shared.image_asked(), "another asked in its place");
+    let presented = crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, 3));
+    assert!(presented.is_some(), "the layer kept its image");
 }
 
 /// Makes the output of `shared` at `size` before its surface follows, so that an image drawn into

@@ -140,7 +140,8 @@ the last place it was seen inside. The engine holds the cursor only while the wi
 focus; when the window takes the focus again, the cursor comes back inside.
 
 A window is minimised when the system says so; where the system does not say it, a window of no
-size is taken as minimised.
+size is taken as minimised. `window.get` says a window `occluded` when the system says it out of
+sight, when it is minimised, or when it is not shown.
 
 The buttons of the mouse past the five the library names (left, right, middle, back, forward) are
 numbered from 5, in the order the system gives them, on every system.

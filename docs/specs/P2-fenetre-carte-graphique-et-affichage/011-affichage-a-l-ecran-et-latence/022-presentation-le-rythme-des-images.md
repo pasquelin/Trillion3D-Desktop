@@ -412,6 +412,14 @@ montrée (MAILBOX, ou attente de présentation de Vulkan qui le dit, K2), affich
 étudié (CL-15) : une image qui ne peut pas être présentée n'est pas rendue (sautée au début, faute
 d'image à venir) ou l'est et se compte.
 
+**Une présentation refusée se refait ; une image perdue se redemande** (#189, #197). Un refus par
+`gpu.queue_busy` laisse son image à la surface : le fil de présentation l'acquiert de nouveau et refait
+`present`, pendant `present.queue_retry_periods` périodes au plus. Il dort un court instant entre deux
+essais, sans attendre un verrou. Passé cette borne, l'image est perdue et comptée. Une image perdue sur
+ce fil (acquisition expirée, refus de l'API, surface en recréation) en demande une autre à l'étage de sa
+fenêtre, qui sort alors de son repos ; une fenêtre au repos ne garde donc jamais l'ancien contenu. La
+demande suit le rythme de la fenêtre, et une fenêtre cachée n'en dessine aucune.
+
 **L'occultation.** winit la signale sous macOS et iOS (W5) ; sous Windows, la réduction donne une
 taille nulle (non vérifié, §3.7), l'horloge du compositeur rend « occultée » quand l'écran est éteint
 (M4), et le statut d'une présentation de DXGI peut le dire (`gpu.md` §3.20, demande 3 acceptée, non vérifié) ;

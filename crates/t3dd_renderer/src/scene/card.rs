@@ -499,8 +499,19 @@ impl CardScene {
             // Being sent at this instant: given at a later point of service.
             !gone.held.array.give(gone.held.rank)
         });
-        self.retired
-            .retain(|array| Arc::strong_count(array) > 1 || !array.destroy(device));
+        // One still held is no reason to come back: the scheduler keeps a graph replaced, and with it
+        // the contribution that names the array, until every worker rested, however long. Each image
+        // asks this point of service, which gives it back then; asked again at every turn, it would
+        // keep a scene at rest awake.
+        let mut refused = false;
+        self.retired.retain(|array| {
+            if Arc::strong_count(array) > 1 {
+                return true;
+            }
+            let kept = !array.destroy(device);
+            refused |= kept;
+            kept
+        });
         let mut found = self.place_meshes();
         if self.next.is_none() {
             let asked = Asked {
@@ -525,7 +536,7 @@ impl CardScene {
         self.name_next(device);
         found.busy
             || !self.leaving.is_empty()
-            || !self.retired.is_empty()
+            || refused
             || (self.next.is_some() && !self.next_named)
     }
 

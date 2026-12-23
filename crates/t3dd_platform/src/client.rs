@@ -885,7 +885,7 @@ pub struct WindowView {
     pub scale: f64,
     /// Whether it has the focus.
     pub focused: bool,
-    /// Whether it is hidden from sight.
+    /// Whether it is hidden from sight: the system says it, or it is minimised, or not shown.
     pub occluded: bool,
     /// Whether it is minimised.
     pub minimized: bool,

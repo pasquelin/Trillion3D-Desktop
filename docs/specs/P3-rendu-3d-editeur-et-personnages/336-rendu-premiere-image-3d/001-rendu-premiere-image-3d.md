@@ -39,7 +39,7 @@ ligne `rendu-L1`, et [R2.11 à R2.20](../014-rendu-de-la-scene/003-architecture.
 - **La reprise** : une tête d'image manquée ou une croissance refusée se redemandent. Un pas perdu se redemande aussi, sauf si l'anneau d'envoi ne peut pas grandir pour une publication complète (#196). Rien n'attend la carte.
 - **Le changement d'appareil** : les vues suivent la sortie de leur fenêtre. Les anciennes images sont oubliées.
 - **Le pilotage** : commandes `render.*`, réglages `render.*`, page `Rendering` de l'éditeur, page d'aide en anglais.
-- **L'exemple** `examples/p3-premiere-scene` : un sol, vingt et une formes, une caméra qui tourne, une capture en PNG. Il se lance aussi sans fenêtre, sans surface d'affichage.
+- **L'exemple** `examples/p3-premiere-scene` : un sol, vingt et une formes, une caméra qui tourne, une capture en PNG. La caméra immobile (`first_scene.turn_s` à 0), la simulation dort et aucune image n'est dessinée ; un réglage ou une taille changés redessinent. Il se lance aussi sans fenêtre, sans surface d'affichage.
 
 ### Comment c'est prouvé
 

@@ -1744,9 +1744,8 @@ mod tests {
         assert_eq!(restored.load(Ordering::Relaxed), 1, "given back once");
     }
 
-    /// A line that keeps the notices of creation and of a surface taken back or given back it is
-    /// told, and,
-    /// when `holds`, says a surface of its own still holds each window it is asked to release.
+    /// A line that keeps the notices it is told of a creation, of a hiding and of a surface taken
+    /// back or given back, and, when `holds`, says a surface of its own still holds each window it is asked to release.
     struct HearsWindows {
         heard: Arc<Mutex<Vec<WindowNotice>>>,
         holds: bool,
@@ -1770,6 +1769,7 @@ mod tests {
             if matches!(
                 notice,
                 WindowNotice::Created { .. }
+                    | WindowNotice::Occluded { .. }
                     | WindowNotice::SurfaceRevoked { .. }
                     | WindowNotice::SurfaceRestored { .. }
             ) {
@@ -1975,6 +1975,42 @@ mod tests {
             panic!("the window is read");
         };
         assert!(view.visible && view.minimized && view.maximized);
+    }
+
+    /// A window the engine hides or minimises is hidden from sight at once, and its lines are told,
+    /// the system saying nothing: a window made behind a locked screen is out of sight for the
+    /// system from its start, which then has no change to say. Shown again, its lines are told too.
+    /// Fault seen failing: the hiding read from the events of the system alone (the lines hear
+    /// nothing, the window is said in sight, and its output goes on drawing every image).
+    #[test]
+    fn a_window_hidden_by_a_command_is_out_of_sight_without_the_system() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let _created = heard_of(&heard);
+        let mut asks = |change: WindowChange, hidden: bool, told: bool| {
+            let asked = format!("{change:?}");
+            assert!(driven.client.request_changes(id, &[change]).is_ok());
+            driven.turn();
+            assert!(
+                driven
+                    .client
+                    .window(id)
+                    .is_ok_and(|view| view.occluded == hidden),
+                "{asked}"
+            );
+            let notices = told.then_some(WindowNotice::Occluded {
+                id,
+                occluded: hidden,
+            });
+            assert_eq!(heard_of(&heard), Vec::from_iter(notices), "{asked}");
+        };
+        asks(WindowChange::Visible(false), true, true);
+        // Out of sight already: nothing more to say, and still hidden while one reason holds.
+        asks(WindowChange::Minimized(true), true, false);
+        asks(WindowChange::Visible(true), true, false);
+        asks(WindowChange::Minimized(false), false, true);
     }
 
     #[test]
@@ -2190,13 +2226,22 @@ mod tests {
             minimized: Some(true),
         });
         assert!(minimized(&driven));
-        // An occlusion that ends says nothing of the state: still minimised.
+        // An occlusion that ends where the system does not say the state: still minimised.
+        driven.event(&PlatformEvent::Occluded {
+            window,
+            occluded: false,
+            minimized: None,
+        });
+        assert!(minimized(&driven));
+        // Given back by the person, its size kept: the system says it in sight and not minimised.
+        // Fault seen failing: minimised never cleared by an occlusion (the window stays said
+        // hidden, and its output draws nothing until its size changes).
         driven.event(&PlatformEvent::Occluded {
             window,
             occluded: false,
             minimized: Some(false),
         });
-        assert!(minimized(&driven));
+        assert!(!minimized(&driven));
     }
 
     #[test]

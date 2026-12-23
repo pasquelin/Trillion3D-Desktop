@@ -7,7 +7,8 @@
 //! `render_graph`, `present`, `shader`, `screen_pass` and `render`, `link` in a build for
 //! development, and the module of the example, `first_scene`. It creates the entities of the scene
 //! and the one of the camera, opens a window by the command `window.create`, and asks `render` for
-//! a view of the first output there is. The systems of the module place the camera at each step.
+//! a view of the first output there is. The system of the module places the camera, at each step
+//! while it turns.
 //!
 //! The example is driven by commands, as every host is, by the terminal through the module `link` in
 //! a build for development:
@@ -70,10 +71,9 @@ use t3dd_ecs::query::With;
 use t3dd_ecs::spatial::Placement;
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, Resource,
-    ResourceRead, ResourceSet, World, component_set, system,
+    ResourceRead, ResourceSet, WakeAt, World, component_set, system,
 };
 use t3dd_engine::EngineBuilder;
-use t3dd_frame::clock::SimClock;
 use t3dd_gpu::{EXTENT_AXES, TextureId};
 use t3dd_journal::JournalLevel;
 use t3dd_module::{
@@ -248,8 +248,8 @@ pub struct FirstSceneSettings {
 #[component(predicted)]
 pub struct OnOrbit;
 
-/// Where the camera goes, as the system reads it: the settings of the world, and the version of its
-/// copy they were taken at.
+/// Where the camera goes, as the system reads it: the settings of the world, written as they change
+/// alone, so that a camera held still lets its track sleep.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Resource)]
 #[reflect(name = "first_scene.path", version = 1, default)]
 #[resource(predicted)]
@@ -262,20 +262,16 @@ pub struct CameraPath {
     pub angle_deg: f32,
     /// A whole turn, in seconds; zero holds it still.
     pub turn_s: f32,
-    /// The version of the copy; `None` before any was read.
-    #[reflect(read_only)]
-    pub taken_at: Option<u64>,
 }
 
 impl CameraPath {
-    /// The path `settings` ask, taken at the version `taken_at` of their copy.
-    fn of(settings: &FirstSceneSettings, taken_at: Option<u64>) -> Self {
+    /// The path `settings` ask.
+    fn of(settings: &FirstSceneSettings) -> Self {
         Self {
             radius_m: settings.radius_m,
             height_m: settings.height_m,
             angle_deg: settings.angle_deg,
             turn_s: settings.turn_s,
-            taken_at,
         }
     }
 
@@ -308,35 +304,19 @@ static RESOURCES: ResourceSet = ResourceSet {
 /// The name of the path of the camera, as the installation registers it.
 const PATH_RESOURCE: &str = <CameraPath as Resource>::DECL.desc.stable_name;
 
-/// Takes the path from the copy of the settings of the world when its version moved.
-#[system(module = "first_scene", exclusive, predicted)]
-fn take_path(world: &mut World) -> Result<(), EcsError> {
-    let Some(version) = world.settings_version(FirstSceneSettings::DECL)? else {
-        return Ok(());
-    };
-    if world.resource::<CameraPath>()?.taken_at == Some(version.0) {
-        return Ok(());
-    }
-    let mut path = None;
-    world.with_settings(FirstSceneSettings::DECL, &mut |copy, _| {
-        path = value_as::<FirstSceneSettings>(copy)
-            .map(|settings| CameraPath::of(settings, Some(version.0)));
-    })?;
-    if let Some(path) = path {
-        *world.resource_mut::<CameraPath>()? = path;
-    }
-    Ok(())
-}
-
-/// Places the camera for the step. A camera held still keeps its bits: nothing is marked changed,
-/// and no image is drawn for it.
-#[system(module = "first_scene", predicted, after = "first_scene.take_path")]
+/// Places the camera for the step, and asks the next step while it turns. A camera held still asks
+/// none and keeps its bits: nothing is marked changed, its track sleeps, and no image is drawn for
+/// it until its path changes.
+#[system(module = "first_scene", predicted)]
 fn turn_camera(
     mut cameras: Query<'_, &mut Placement, With<OnOrbit>>,
     path: ResourceRead<'_, CameraPath>,
-    clock: ResourceRead<'_, SimClock>,
+    mut wake: WakeAt<'_>,
 ) -> Result<(), EcsError> {
-    let place = path.placement(t3dd_base::seconds_from_nanoseconds(clock.end.0));
+    if path.turn_s > 0.0 {
+        wake.after(1);
+    }
+    let place = path.placement(t3dd_base::seconds_from_nanoseconds(wake.start().0));
     cameras.for_each_chunk(|view| view.split().write_tracked(|_| place))
 }
 
@@ -377,7 +357,6 @@ impl ModuleDefinition for FirstSceneModule {
         declared.components(&COMPONENTS);
         declared.resources(&RESOURCES);
         declared.journal_channel(CHANNEL, t3dd_module::channel_level!(CHANNEL_LEVEL));
-        declared.system(&TAKE_PATH);
         declared.system(&TURN_CAMERA);
         Ok(declared)
     }
@@ -422,8 +401,7 @@ impl PreparedModule for Prepared {
         ctx: &mut ServiceContext<'_>,
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        // Taken again by the system at the first step, from the copy of the world.
-        let path = CameraPath::of(&self.settings, None);
+        let path = CameraPath::of(&self.settings);
         ctx.world
             .insert_resource(path)
             .map_err(|error| refused("place the path of its camera", &error))?;
@@ -798,11 +776,24 @@ impl RunningModule for Running {
         _set: &'static SettingSetDecl,
         _changed: &FieldBits,
         values: &dyn SettingSetValue,
-        _ctx: &mut ServiceContext<'_>,
+        ctx: &mut ServiceContext<'_>,
     ) {
-        // The camera follows the copy of the world at the next step; the rest is read at the start.
-        if let Some(settings) = value_as::<FirstSceneSettings>(values) {
-            self.settings.look_ms = settings.look_ms;
+        // The camera follows its path at the next step; the rest is read at the start.
+        let Some(settings) = value_as::<FirstSceneSettings>(values) else {
+            return;
+        };
+        self.settings.look_ms = settings.look_ms;
+        let path = CameraPath::of(settings);
+        match ctx.world.resource_mut::<CameraPath>() {
+            // Written only when it moved: a write wakes the system that reads it.
+            Ok(mut held) if *held != path => *held = path,
+            Ok(_) => {}
+            Err(refused) => t3dd_journal::journal!(
+                warn,
+                CHANNEL,
+                "the camera does not follow its settings: {}",
+                refused.to_string()
+            ),
         }
     }
 
@@ -988,10 +979,12 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use t3dd_base::{Rate, TickIndex};
-    use t3dd_ecs::TestWorld;
-    use t3dd_ecs::test_support::test_rules;
+    use t3dd_ecs::change::VersionRange;
+    use t3dd_ecs::test_support::{close_step, test_rules};
+    use t3dd_ecs::{Activation, GraphSlot, StepTime, SystemSetup, TestWorld};
     use t3dd_frame::clock::RateAnchor;
     use t3dd_frame::step::STEP_RESOURCES;
+    use t3dd_tasks::NodeRank;
 
     use super::*;
 
@@ -1003,8 +996,14 @@ mod tests {
     /// The camera of `world` after the step `tick`, along the path `path`.
     fn placed(world: &mut TestWorld, path: CameraPath, tick: u64) -> Result<Placement, EcsError> {
         world.insert_resource(path)?;
-        let anchor = RateAnchor::at_birth(Rate::whole(RATE));
-        world.insert_resource(SimClock::of_tick(anchor, TickIndex(tick)))?;
+        let step = VersionRange::after(world.version(), 1);
+        let time = StepTime {
+            tick: TickIndex(tick),
+            anchor: RateAnchor::at_birth(Rate::whole(RATE)),
+            variable_step: false,
+        };
+        world.open_step(step, time)?;
+        let _wrote = close_step(world, step);
         let _report = world.run(&TURN_CAMERA)?;
         let mut state =
             t3dd_ecs::query::QueryState::<&Placement, With<OnOrbit>>::new(world.types())?;
@@ -1019,8 +1018,9 @@ mod tests {
         Ok(found)
     }
 
-    /// The camera stays where its angle says until a turn is asked, then moves with the steps. Fault
-    /// to see failing: a turn of zero seconds that divides the time.
+    /// The camera stays where its angle says and asks no step until a turn is asked, then moves with
+    /// the steps, each one asked. Faults to see failing: a turn of zero seconds that divides the
+    /// time; the next step asked by a camera held still.
     #[test]
     fn the_camera_turns_when_it_is_asked() -> Outcome {
         let mut world = TestWorld::new(
@@ -1028,24 +1028,53 @@ mod tests {
             &[&RESOURCES, &STEP_RESOURCES],
             &test_rules(),
         )?;
-        let still = CameraPath::of(&FirstSceneSettings::default(), None);
+        let still = CameraPath::of(&FirstSceneSettings::default());
         let _camera = world.create_now(&mut ReflectedValues(&[
             (Placement::DECL, &Placement::default()),
             (OnOrbit::DECL, &OnOrbit),
         ]))?;
-        let start = placed(&mut world, still, 0)?;
+        let start = placed(&mut world, still, 1)?;
         assert_eq!(start, still.placement(0.0));
         assert_eq!(placed(&mut world, still, 600)?, start);
+        assert_eq!(world.next_deadline(GraphSlot::TESTS), None);
         let turning = CameraPath {
             turn_s: 20.0,
             ..still
         };
-        let moved = placed(&mut world, turning, 600)?;
+        let moved = placed(&mut world, turning, 660)?;
         assert!(moved != start);
+        let next = Some(TickIndex(661));
+        assert_eq!(world.next_deadline(GraphSlot::TESTS), next);
         // Always as far, always as high.
         let [x, y, z] = moved.position.to_array();
         assert!((x.hypot(z) - f64::from(still.radius_m)).abs() < 1.0e-6);
         assert_eq!(y, f64::from(still.height_m));
+        Ok(())
+    }
+
+    /// No system of the example keeps its track awake while the camera is still: none runs at each
+    /// step by itself, and the one that turns asks its next step only while a turn is asked. Fault
+    /// seen failing: a system that reads the clock of the steps, or an exclusive one (the
+    /// simulation never sleeps, and the window draws every image of a scene that does not move).
+    #[test]
+    fn a_still_camera_lets_its_track_sleep() -> Outcome {
+        let world = TestWorld::new(
+            &[&COMPONENTS],
+            &[&RESOURCES, &STEP_RESOURCES],
+            &test_rules(),
+        )?;
+        for system in FIRST_SCENE.declare()?.systems() {
+            let built =
+                system.build_for(&SystemSetup::new(world.id(), world.types(), NodeRank(0)))?;
+            assert!(
+                matches!(
+                    built.activation,
+                    Activation::OnChange | Activation::AtDeadline
+                ),
+                "{} runs at each step",
+                built.name
+            );
+        }
         Ok(())
     }
 

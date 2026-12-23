@@ -269,6 +269,8 @@ pub(super) struct Rig {
     pub(super) compilations_held: bool,
     /// The complete publications the scene asked.
     pub(super) republished: u32,
+    /// Whether a scene asked the last point of service to come back.
+    pub(super) asks_again: bool,
     /// The records of placement the last complete publication sent, and those it had no room for.
     pub(super) whole_sent: Option<(u32, u64)>,
     /// The last counts read of each view, by the number of their image.
@@ -422,6 +424,7 @@ impl Rig {
             left_out: Vec::new(),
             given: 0,
             republished: 0,
+            asks_again: false,
             card_held: false,
             compilations_held: false,
             whole_sent: None,
@@ -635,6 +638,7 @@ impl Rig {
             &RenderMeshletSettings::default(),
             &RenderMeshSettings::default(),
         );
+        self.asks_again = false;
         for scene in &mut self.scenes {
             let images: Vec<&ImagesMade> = self
                 .outputs
@@ -652,6 +656,7 @@ impl Rig {
             let did = served
                 .scene
                 .unwrap_or_else(|| panic!("no head holds the scene at a point of service"));
+            self.asks_again |= did.again;
             assert!(!did.over_budget, "the memory of the tests is never short");
             for work in &did.wanted {
                 let built = build_shape(&work.shape.desc(), &params)

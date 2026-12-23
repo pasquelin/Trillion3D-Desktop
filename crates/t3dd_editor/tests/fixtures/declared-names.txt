@@ -969,6 +969,7 @@ setting present.occluded_policy
 setting present.output.failure_policy
 setting present.output.healthy_run_ms
 setting present.output.max_restarts
+setting present.queue_retry_periods
 setting present.rest_wake_ms
 setting present.thread_class
 setting profiling.instrumentation

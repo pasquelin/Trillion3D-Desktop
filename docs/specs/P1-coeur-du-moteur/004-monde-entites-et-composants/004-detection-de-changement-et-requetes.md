@@ -144,7 +144,7 @@ déduite de ce qu'il déclare :
 |------------|--------------------------|----------------------|
 | **sur changement** (défaut) | le système ne lit que des données dont le monde suit les versions | zéro plage si aucun type lu n'a bougé depuis sa dernière exécution |
 | **à chaque pas** | le système lit une ressource déclarée `changes_every_step` — l'horloge du pas de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`SimClock`) l'est ; le monde ne connaît que la propriété, pas la crate qui la définit | ses plages, à chaque pas |
-| **à une échéance** | le système reçoit le paramètre `WakeAt`, où il pose le pas où il veut être rappelé ; la plus proche échéance de tous les systèmes est réduite en fin de pas pour `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | zéro plage avant l'échéance, sauf si un type lu a bougé |
+| **à une échéance** | le système reçoit le paramètre `WakeAt`, où il pose le pas où il veut être rappelé, et où il lit l'instant de début du pas (`start`) sans rester actif à chaque pas ; la plus proche échéance de tous les systèmes est réduite en fin de pas pour `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | zéro plage avant l'échéance, sauf si un type lu a bougé |
 | `always` (déclaré) | un système sans entrée qui doit tourner à chaque passage | ses plages, toujours ; il garde la piste éveillée |
 
 **« Le pas a-t-il écrit ? » sans compteur partagé** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10). La première passe

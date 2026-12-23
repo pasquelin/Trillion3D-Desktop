@@ -410,6 +410,16 @@ impl core::fmt::Debug for Caller {
 }
 
 impl Handoff {
+    /// Asks an image of the stage of the window of `entry`, out of its rest: whether one was asked,
+    /// a window without a stage having none to ask. From any thread, off the image.
+    pub(crate) fn ask_image_of(&self, entry: &WindowEntry) -> bool {
+        let (Some(requests), Some(stage)) = (self.requests.get(), entry.stage()) else {
+            return false;
+        };
+        requests.request(stage);
+        true
+    }
+
     /// The handoff of the module, its surfaces named `name`, on the thread of the target.
     pub fn new(name: NameId) -> Self {
         Self::with_surface_thread(name, SurfaceThread::OF_THE_TARGET)
@@ -915,10 +925,8 @@ impl SurfaceLine for PresentLine {
             | WindowNotice::SurfaceRestored { .. } => true,
             _ => false,
         };
-        if asks_image
-            && let (Some(requests), Some(stage)) = (self.handoff.requests.get(), entry.stage())
-        {
-            requests.request(stage);
+        if asks_image {
+            self.handoff.ask_image_of(&entry);
         }
         // A window gone, a surface given back, another display, whose cadence the period of its
         // output takes at the next point of service, or a window hidden or shown again, whose share

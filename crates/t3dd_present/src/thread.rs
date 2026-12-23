@@ -129,18 +129,50 @@ impl PresentThreadParts {
     /// The bound of one acquisition: `present.acquire_timeout_periods` periods of the display, at
     /// least one, both read at each use.
     pub(crate) fn acquire_bound(&self) -> NanoDuration {
-        NanoDuration(
-            self.shared
-                .period()
-                .0
-                .saturating_mul(u64::from(self.shared.acquire_periods())),
-        )
+        self.periods(self.shared.acquire_periods())
+    }
+
+    /// The time of `count` periods of the display, read at each use.
+    fn periods(&self, count: u32) -> NanoDuration {
+        NanoDuration(self.shared.period().0.saturating_mul(u64::from(count)))
+    }
+
+    /// What a presentation waits at most: its acquisition (`acquire_bound`), and a queue held
+    /// (`present.queue_retry_periods` periods of the display), read at each use.
+    fn bounds(&self) -> PresentBounds {
+        PresentBounds {
+            acquire: self.acquire_bound(),
+            queue: self.periods(self.shared.queue_retry_periods()),
+        }
+    }
+
+    /// Asks another image in place of one lost on this thread: at rest, nothing else would, and
+    /// the window would keep what it showed. At the pace of the window: its stage asks it at its
+    /// next refresh, and none while it is hidden.
+    fn ask_again(&self) {
+        if !self.handoff.ask_image_of(&self.entry) {
+            // Its stage not known yet: its first image due draws.
+            self.shared.ask_image();
+        }
     }
 
     /// The longest the thread sleeps: `present.rest_wake_ms`, read at each turn.
     fn rest_bound(&self) -> Duration {
         Duration::from_millis(u64::from(self.shared.rest_wake_ms()))
     }
+}
+
+/// Fixed (structure): the pause between two tries on a queue held, short before the time a
+/// submission holds it: nothing says the queue free, and a turn without a pause would take a core.
+const QUEUE_RETRY_PAUSE: Duration = Duration::from_micros(100);
+
+/// What a presentation waits at most.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PresentBounds {
+    /// Its acquisition of an image of the layer.
+    pub acquire: NanoDuration,
+    /// A queue another thread submits on, tried again.
+    pub queue: NanoDuration,
 }
 
 /// How a thread of presentation ended.
@@ -1037,22 +1069,27 @@ pub(crate) fn present_one(
     };
     // Made again since (a resize, another format): the output there now has received nothing, and
     // the one drawn into does not have the size of the surface.
-    if parts.shared.output().map(|(output, _)| output) != Some(drawn.texture) {
+    let presented = if parts.shared.output().map(|(output, _)| output) != Some(drawn.texture) {
         counters.lose(LostReason::Recreating);
-        return None;
+        None
+    } else {
+        present_output(
+            surface,
+            &device,
+            notice.image,
+            drawn,
+            parts.bounds(),
+            counters,
+        )
+    };
+    if presented.is_none() {
+        parts.ask_again();
     }
-    present_output(
-        surface,
-        &device,
-        notice.image,
-        drawn,
-        parts.acquire_bound(),
-        counters,
-    )
+    presented
 }
 
 /// Presents `output` on `surface` of `device` for the image `frame`, by a copy at the last
-/// moment that starts from what its graph left it in, an acquisition bounded by `timeout`: the
+/// moment that starts from what its graph left it in, its waits bounded by `bounds`: the
 /// value of the main queue its presentation signals, or `None` when it was not presented, counted
 /// in `counters`
 /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md`
@@ -1060,18 +1097,22 @@ pub(crate) fn present_one(
 /// from before a change of the layer, or made before it and delivered after it) is let go by the
 /// card, counted `stale_images`, and replaced once in the same turn, by one bounded acquisition:
 /// never twice; a replacement that does not fit either is the image lost `Recreating`, the turn
-/// after the surface made again presenting. No allocation.
+/// after the surface made again presenting. A queue another thread submits on refuses the
+/// presentation, and the surface keeps the image: acquired again at once and tried again, until
+/// the bound of the queue. No allocation.
 pub fn present_output(
     surface: &mut GpuSurface,
     device: &GpuDevice,
     frame: FrameIndex,
     output: DrawnOutput,
-    timeout: NanoDuration,
+    bounds: PresentBounds,
     counters: &OutputCounters,
 ) -> Option<u64> {
     let mut replaced = false;
+    let mut held_since: Option<Instant> = None;
+    let queue_bound = Duration::from_nanos(bounds.queue.0);
     loop {
-        let image = match surface.acquire(device, timeout) {
+        let image = match surface.acquire(device, bounds.acquire) {
             Ok(Some(image)) => image,
             Ok(None) => {
                 counters.lose(LostReason::AcquireTimeout);
@@ -1103,6 +1144,12 @@ pub fn present_output(
                     return None;
                 }
                 replaced = true;
+            }
+            Err(GpuError::QueueBusy)
+                if held_since.get_or_insert_with(Instant::now).elapsed() < queue_bound =>
+            {
+                // A sleep, never a park: a park would take the wake of a stop or of a notice.
+                thread::sleep(QUEUE_RETRY_PAUSE);
             }
             Err(_) => {
                 counters.lose(LostReason::RejectedByApi);

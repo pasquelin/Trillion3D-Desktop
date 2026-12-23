@@ -291,6 +291,8 @@ impl NoticeTask {
             shared.wake();
         } else {
             shared.counters.lose(LostReason::NoticeRingFull);
+            // Its stage, which this image has not left yet, asks another at its next refresh.
+            shared.ask_image();
         }
     }
 }
