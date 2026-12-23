@@ -41,8 +41,8 @@ pub struct RenderSceneSettings {
               sources = "project", writer = author)]
     pub waiting_capacity: u32,
 
-    /// The first wait before what the memory of the card or the upload ring refused is asked again:
-    /// each one lasts twice the one before.
+    /// The first wait before what the memory of the card or the upload ring refused is asked again,
+    /// and before arrays the graph still holds are looked at again: each one lasts twice the one before.
     #[reflect(range(1..=60_000), unit = "ms")]
     #[setting(default = 100, machine = none,
               origin = "reasoning: a few images, so that a passing refusal is not seen",

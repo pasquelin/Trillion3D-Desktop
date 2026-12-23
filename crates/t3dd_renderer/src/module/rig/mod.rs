@@ -27,14 +27,14 @@ use t3dd_gpu::{
     DeviceOptions, EXTENT_AXES, GpuDevice, GpuError, PipelineId, RegionOutcome, TextureFormat,
 };
 use t3dd_math::{Quat, Vec3, WorldPosition};
-use t3dd_module::{BackgroundTicket, JobTraits};
+use t3dd_module::{BackgroundTicket, JobTraits, ServiceRequester};
 use t3dd_platform::WindowId;
 use t3dd_present::OutputShared;
 use t3dd_render_graph::test_support::{compiled_by_hand, play_by_hand};
 use t3dd_render_graph::{
     CompilePoster, CompileWork, Footprint, FootprintSource, GraphSettings, ImageEnd, OrderMode,
     OutputDesc, OutputHooks, OutputImage, PassDecision, PlanSwitches, RenderGraphError,
-    RenderGraphs, ResourceShape, open_upload_regions,
+    RenderGraphs, RenderOutputId, ResourceShape, open_upload_regions,
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, GraphSlot, NodeSpec, RunWait, Scheduler,
@@ -72,7 +72,7 @@ use crate::view::head::HeadView;
 use crate::view::hooks::SectionHooks;
 use crate::view::light::plain_light;
 use crate::view::passes::ViewPipelines;
-use crate::view::table::ViewBoard;
+use crate::view::table::{RenderViews, ViewBoard};
 
 /// Fixed (test): no pause between two looks of a wait: the thread yields.
 pub(super) const NO_PAUSE: Duration = Duration::ZERO;
@@ -255,7 +255,7 @@ pub(super) struct Rig {
     pub(super) rules: Rules,
     /// The world the main track publishes, by the index of the entities.
     pub(super) objects: BTreeMap<u32, Object>,
-    pub(super) board: ViewBoard,
+    pub(super) board: Arc<ViewBoard>,
     pub(super) hooks: SectionHooks,
     /// The place of the camera of each view that names no entity.
     pub(super) cameras: BTreeMap<u64, CameraPlace>,
@@ -269,6 +269,10 @@ pub(super) struct Rig {
     pub(super) compilations_held: bool,
     /// The complete publications the scene asked.
     pub(super) republished: u32,
+    /// Whether the last point of service asked another by itself.
+    pub(super) comes_back: bool,
+    /// Whether a scene asked an image at the last point of service.
+    pub(super) wants_image: bool,
     /// The records of placement the last complete publication sent, and those it had no room for.
     pub(super) whole_sent: Option<(u32, u64)>,
     /// The last counts read of each view, by the number of their image.
@@ -281,7 +285,7 @@ pub(super) struct Rig {
     pub(super) probe: Arc<Probe>,
     republish: bool,
     step: u64,
-    now_ns: u64,
+    pub(super) now_ns: u64,
     pipelines: Pipelines,
     accounts: Accounts,
     names: [NameId; crate::scene::card::ArrayName::ALL.len()],
@@ -411,7 +415,7 @@ impl Rig {
             .unwrap_or_else(|error| panic!("the thread of the test: {error}"));
         let probe = Arc::new(Probe::new(&device, rules.extent));
         let pipelines = pipes(&device);
-        let board = ViewBoard::new();
+        let board = Arc::new(ViewBoard::new());
         board.set_most(crate::view::table::VIEW_PLACES);
         Some(Self {
             rules,
@@ -422,6 +426,8 @@ impl Rig {
             left_out: Vec::new(),
             given: 0,
             republished: 0,
+            comes_back: false,
+            wants_image: false,
             card_held: false,
             compilations_held: false,
             whole_sent: None,
@@ -481,6 +487,22 @@ impl Rig {
             .unwrap_or_else(|error| panic!("a view: {error}"));
         self.cameras.insert(view.raw().to_word(), place);
         view
+    }
+
+    /// The views, as another module asks them.
+    pub(super) fn views(&self) -> RenderViews {
+        RenderViews::new(Arc::clone(&self.board), self.owner.service.clone())
+    }
+
+    /// What `present` shares of the window of the output `rank`.
+    pub(super) fn window_of(&self, rank: usize) -> Arc<OutputShared> {
+        let shared = self.outputs[rank].drawn.place.shared.clone();
+        shared.unwrap_or_else(|| panic!("the output of a window"))
+    }
+
+    /// The output `rank`, as the graph names it.
+    pub(super) fn graph_of(&self, rank: usize) -> RenderOutputId {
+        self.outputs[rank].drawn.place.graph
     }
 
     /// Puts `object` in the world as the entity `index`, and gives the step that says it.
@@ -552,6 +574,12 @@ impl Rig {
     /// One point of service, in the order of that of the module, then that of the graph.
     pub(super) fn serve(&mut self) {
         let _ = service_point(&self.device);
+        let sizes = self
+            .outputs
+            .iter()
+            .map(|output| (output.drawn.place.graph, output.drawn.place.extent.clone()))
+            .collect();
+        self.board.with(|table| table.set_outputs(sizes));
         let open: Vec<(ViewOutputId, ViewDesc)> = self
             .board
             .with(|table| table.iter().map(|(view, desc)| (view, *desc)).collect());
@@ -573,14 +601,7 @@ impl Rig {
             .iter()
             .any(|held| held.drawn.worlds().next().is_some());
         if shown && self.scenes.is_empty() {
-            let making = SceneMaking {
-                settings: &self.rules.scene,
-                accounts: &self.accounts,
-                names: self.names,
-                readers: NonZeroUsize::new(usize::from(TEST_CORES)).unwrap_or(NonZeroUsize::MIN),
-                images: 0,
-            };
-            self.scenes.push(WorldScene::new(TrackId::MAIN, &making));
+            self.scenes.push(self.scene_of(TrackId::MAIN));
             // A consumer inscribed receives a complete publication first.
             self.republish = true;
         }
@@ -614,14 +635,21 @@ impl Rig {
             let missed = output.drawn.write_heads(
                 &mut |view, parts| {
                     let (_, desc) = open.iter().find(|(held, _)| *held == view)?;
+                    let held = self.board.with(|table| table.held(view));
+                    let place = self.cameras.get(&view.raw().to_word()).copied();
                     Some(HeadView {
                         entity: None,
-                        place: self.cameras.get(&view.raw().to_word()).copied()?,
+                        place: match held {
+                            Some(_) => place.unwrap_or_default(),
+                            None => place?,
+                        },
+                        held,
                         projection: desc.projection.with_near(near_m),
                         layers: desc.layers,
                         size: desc.extent,
                         values: parts.values,
                         extent: parts.extent,
+                        window: parts.window,
                     })
                 },
                 &self.light,
@@ -635,6 +663,8 @@ impl Rig {
             &RenderMeshletSettings::default(),
             &RenderMeshSettings::default(),
         );
+        self.comes_back = false;
+        self.wants_image = false;
         for scene in &mut self.scenes {
             let images: Vec<&ImagesMade> = self
                 .outputs
@@ -661,6 +691,8 @@ impl Rig {
                     .scene
                     .with(|scene| scene.built(work, Ok(built)));
             }
+            self.comes_back |= did.again || did.under_way;
+            self.wants_image |= did.wants_image;
             if did.republish {
                 self.republish = true;
                 self.republished += 1;
@@ -774,6 +806,41 @@ impl Rig {
             left = play_by_hand(&image, &self.device);
         });
         (left, made)
+    }
+
+    /// A scene of `world` that no point of service knows.
+    fn scene_of(&self, world: TrackId) -> WorldScene {
+        let making = SceneMaking {
+            settings: &self.rules.scene,
+            accounts: &self.accounts,
+            names: self.names,
+            readers: NonZeroUsize::new(usize::from(TEST_CORES)).unwrap_or(NonZeroUsize::MIN),
+            images: 0,
+        };
+        WorldScene::new(world, &making)
+    }
+
+    /// An output with the views open, all of `world`, the scene of that world, and who their images
+    /// ask: for a conductor that feeds them.
+    pub(super) fn output_and_scene(
+        &self,
+        world: TrackId,
+    ) -> (DrawnOutput, WorldScene, ServiceRequester) {
+        let of_rig = &self.outputs[0].drawn;
+        let mut drawn = DrawnOutput::new(of_rig.shown_by, of_rig.place.clone());
+        let open: Vec<(ViewOutputId, ViewDesc)> = self.board.with(|table| {
+            let views = table.iter();
+            views
+                .map(|(view, desc)| (view, ViewDesc { world, ..*desc }))
+                .collect()
+        });
+        drawn.set_views(&open, &mut Vec::new());
+        let mut scene = self.scene_of(world);
+        if let Some(settled) = self.scenes.first() {
+            // Its arrays are on the card: an image takes the steps.
+            scene.shared = Arc::clone(&settled.shared);
+        }
+        (drawn, scene, self.owner.service.clone())
     }
 
     /// What makes the consumer of the first world of the output `rank`, given the channels and the

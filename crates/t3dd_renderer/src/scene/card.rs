@@ -217,6 +217,9 @@ pub struct CardScene {
     leaving: Vec<Leaving>,
     /// The arrays no generation names any more, given back once no contribution holds them.
     retired: Vec<Arc<CardArray>>,
+    /// When they are looked at again; none without one.
+    retired_due: Option<Nanos>,
+    retired_again: Retry,
     /// Why the card refused the last growth.
     refused: Option<GpuError>,
     /// The last growth tried.
@@ -342,6 +345,8 @@ impl CardScene {
             places: Vec::new(),
             leaving: Vec::new(),
             retired: Vec::new(),
+            retired_due: None,
+            retired_again: Retry::default(),
             refused: None,
             tries: Tries::default(),
         }
@@ -376,9 +381,12 @@ impl CardScene {
         self.refused.as_ref()
     }
 
-    /// When the growth refused is tried again, for a scene at rest.
+    /// When the growth refused is tried again, or the arrays a contribution still holds looked at
+    /// again, for a scene at rest.
     pub fn due(&self) -> Option<Nanos> {
-        (self.refused.is_some() && self.next.is_none()).then(|| self.tries.again.due())
+        let growth = self.refused.is_some() && self.next.is_none();
+        let growth = growth.then(|| self.tries.again.due());
+        growth.into_iter().chain(self.retired_due).min()
     }
 
     /// The bytes of the geometry on the card.
@@ -523,10 +531,9 @@ impl CardScene {
             }
         }
         self.name_next(device);
-        found.busy
-            || !self.leaving.is_empty()
-            || !self.retired.is_empty()
-            || (self.next.is_some() && !self.next_named)
+        let held = !self.retired.is_empty();
+        self.retired_due = self.retired_again.look_again(held, now, &self.setup.waits);
+        found.busy || !self.leaving.is_empty() || (self.next.is_some() && !self.next_named)
     }
 
     /// Gives a range to each mesh without one, in the arrays there are, and writes it there. What
