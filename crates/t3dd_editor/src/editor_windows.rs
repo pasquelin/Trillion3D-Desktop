@@ -33,7 +33,7 @@ use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
     self, AboutCard, AboutWords, Button, ButtonKind, ButtonState, Cells, Column, Cursor,
     EmptyState, Event, FieldFace, FieldKind, FileNameField, FolderColumns, FolderTree, Intent, Key,
-    Look, NavList, Order, RadioList, Round, ScrollBar, Table, TableIntent, TextField, TileIntent,
+    Look, NavList, Order, RadioList, Round, Scroller, Table, TableIntent, TextField, TileIntent,
     TileLay, TileSpec, Tiles, Toggle, WindowHead,
 };
 
@@ -384,8 +384,8 @@ enum Content {
         switches: Vec<Toggle>,
         /// What each module requires and what requires it, in words.
         captions: Vec<(String, String)>,
-        offset: i64,
-        bar: ScrollBar,
+        /// How far its list is scrolled, and its bar.
+        scroll: Scroller,
     },
     NewDocument {
         nav: NavList,
@@ -428,8 +428,7 @@ enum Face {
         search: FieldFace,
         switches: [Toggle; MODULE_COUNT],
         /// The scroll of the list: a thumb dragged moves it, the bar's face unchanged.
-        offset: i64,
-        bar: ScrollBar,
+        scroll: Scroller,
     },
     NewDocument {
         nav: NavList,
@@ -457,16 +456,14 @@ impl Content {
             Self::Modules {
                 search,
                 switches,
-                offset,
-                bar,
+                scroll,
                 ..
             } => Face::Modules {
                 search: search.face(),
                 switches: std::array::from_fn(|place| {
                     switches.get(place).copied().unwrap_or_default()
                 }),
-                offset: *offset,
-                bar: *bar,
+                scroll: *scroll,
             },
             Self::NewDocument {
                 nav,
@@ -511,13 +508,13 @@ impl Content {
                 captions: kept,
                 search,
                 shown,
-                offset,
+                scroll,
                 ..
             } => {
                 *kept = captions(language);
                 // Other modules found: the list back at its top, as when the search is typed.
                 find_modules(shown, search.text(), language);
-                *offset = 0;
+                scroll.offset = 0;
             }
             Self::NewDocument { .. } => {
                 self.scene_named(language, scene);
@@ -916,8 +913,7 @@ impl EditorWindow {
                 shown: (0..MODULES.len()).collect(),
                 switches: vec![Toggle::default(); MODULES.len()],
                 captions: captions(language),
-                offset: 0,
-                bar: ScrollBar::default(),
+                scroll: Scroller::default(),
             },
             WindowKind::NewDocument => {
                 // It lands on the first kind, its first template chosen.
@@ -990,7 +986,7 @@ impl EditorWindow {
     /// hiding.
     pub(crate) fn bars_linger(&self) -> bool {
         match &self.content {
-            Content::Modules { bar, .. } => bar.lingers(),
+            Content::Modules { scroll, .. } => scroll.lingers(),
             Content::NewDocument { nav, .. } => nav.lingers(),
             Content::Licences { table, .. } => table.lingers(),
             Content::About { .. } => false,
@@ -1252,20 +1248,19 @@ impl EditorWindow {
                 search,
                 shown,
                 switches,
-                offset,
-                bar,
+                scroll,
                 ..
             } => {
                 if field_takes(event)
                     && search.event(event, layout.field, look, text) == Intent::Edited
                 {
                     find_modules(shown, search.text(), language);
-                    *offset = 0;
+                    scroll.offset = 0;
                 }
                 let content: i64 = shown.iter().map(|place| heights[*place]).sum();
                 let view = layout.list;
-                scroll_list(event, look, (view, content), (offset, bar));
-                for (place, row) in module_rows(view, *offset, shown, &heights) {
+                scroll.event(event, look, view, content);
+                for (place, row) in module_rows(view, scroll.offset, shown, &heights) {
                     let rect = Toggle::at_end(look, row, look.scroll_room);
                     let on = modules.get(place).copied().unwrap_or_default();
                     let Some(switch) = switches.get_mut(place) else {
@@ -1391,16 +1386,11 @@ impl EditorWindow {
         };
         let (layout, heights) = self.laid(text, look);
         let view = layout.list;
-        if let Content::Modules { shown, offset, .. } = &mut self.content {
+        if let Content::Modules { shown, scroll, .. } = &mut self.content {
             let mut top = 0;
             for one in shown.iter().copied() {
                 if one == place {
-                    let bottom = top + heights[one];
-                    if top < *offset {
-                        *offset = top;
-                    } else if bottom > *offset + view.h {
-                        *offset = bottom - view.h;
-                    }
+                    scroll.offset = widgets::revealed((top, heights[one]), scroll.offset, view.h);
                     self.pane.stale = true;
                     return;
                 }
@@ -1414,8 +1404,8 @@ impl EditorWindow {
     pub(crate) fn middle_of(&self, (text, look): (&Text, &Look), part: Part) -> Option<(f32, f32)> {
         let (layout, heights) = self.laid(text, look);
         let rect = match (part, &self.content) {
-            (Part::Switch(place), Content::Modules { shown, offset, .. }) => {
-                let (_, row) = module_rows(layout.list, *offset, shown, &heights)
+            (Part::Switch(place), Content::Modules { shown, scroll, .. }) => {
+                let (_, row) = module_rows(layout.list, scroll.offset, shown, &heights)
                     .find(|(one, _)| *one == place)?;
                 Toggle::at_end(look, row, look.scroll_room)
             }
@@ -1444,7 +1434,7 @@ impl EditorWindow {
                 search,
                 shown,
                 switches,
-                offset,
+                scroll,
                 ..
             } => {
                 if layout.field.contains(point) {
@@ -1453,7 +1443,7 @@ impl EditorWindow {
                 if !layout.list.contains(point) {
                     return Cursor::Default;
                 }
-                for (place, row) in module_rows(layout.list, *offset, shown, &heights) {
+                for (place, row) in module_rows(layout.list, scroll.offset, shown, &heights) {
                     if Toggle::at_end(look, row, look.scroll_room).contains(point) {
                         return switches.get(place).map_or(Cursor::Default, Toggle::cursor);
                     }
@@ -1571,8 +1561,7 @@ impl EditorWindow {
                 shown,
                 switches,
                 captions,
-                offset,
-                bar,
+                scroll,
             } => {
                 let mut y = layout.body.y;
                 for words in [Label::ModulesIntro, Label::ModulesKeeps] {
@@ -1605,7 +1594,7 @@ impl EditorWindow {
                 }
                 let before = canvas.clip_to((view.x, view.y, view.w, view.h));
                 // The rows go down: those over the view are passed, the first under it ends.
-                for (place, row) in module_rows(view, *offset, shown, &heights) {
+                for (place, row) in module_rows(view, scroll.offset, shown, &heights) {
                     if row.y > view.bottom() {
                         break;
                     }
@@ -1620,7 +1609,7 @@ impl EditorWindow {
                 }
                 canvas.restore(before);
                 let content: i64 = shown.iter().map(|place| heights[*place]).sum();
-                bar.draw(canvas, look, view, (content as f64, *offset as f64));
+                scroll.draw(canvas, look, view, content);
             }
             Content::NewDocument {
                 nav,
@@ -1862,21 +1851,6 @@ fn module_rows<'a>(
     })
 }
 
-/// Takes `event` for a list at `view` of `content` pixels, scrolled by `offset` and its `bar`: the
-/// wheel over it and the thumb of its bar, pressed or dragged, move `offset`.
-fn scroll_list(
-    event: Event<'_>,
-    look: &Look,
-    (view, content): (Rect, i64),
-    (offset, bar): (&mut i64, &mut ScrollBar),
-) {
-    // The wheel too goes through the bar, which bounds the place and shows a moment after.
-    if let Intent::Scrolled(place) = bar.event(event, look, view, (content as f64, *offset as f64))
-    {
-        *offset = place as i64;
-    }
-}
-
 /// The words of the line of the module at `place` in `language`: its name, its sentence, what it
 /// requires and what requires it (`captions`); `None` past the modules.
 fn module_words(
@@ -1905,30 +1879,31 @@ mod tests {
     /// The window of the modules, its `search` and the places it shows, scrolled by `offset`: one
     /// switch, no caption.
     fn modules_window(search: super::TextField, shown: Vec<usize>, offset: i64) -> super::Content {
+        let mut scroll = super::Scroller::default();
+        scroll.offset = offset;
         super::Content::Modules {
             search,
             shown,
             switches: vec![super::Toggle::default(); 1],
             captions: Vec::new(),
-            offset,
-            bar: super::ScrollBar::default(),
+            scroll,
         }
     }
 
     #[test]
     fn the_wheel_over_the_list_of_the_modules_shows_its_bar() {
-        use super::{Event, Rect, ScrollBar, scroll_list};
+        use super::{Event, Rect, Scroller};
         let look = crate::test_kit::look(1.0);
         let view = Rect::new(0, 0, 300, 100);
-        let (mut offset, mut bar) = (0, ScrollBar::default());
-        scroll_list(Event::Tick(0), &look, (view, 1000), (&mut offset, &mut bar));
+        let mut scroll = Scroller::default();
+        scroll.event(Event::Tick(0), &look, view, 1000);
         let wheel = Event::Wheel((50.0, 50.0), 30.0);
-        scroll_list(wheel, &look, (view, 1000), (&mut offset, &mut bar));
-        assert_eq!(offset, 30);
-        assert!(bar.lingers(), "its bar shows a moment after the wheel");
+        scroll.event(wheel, &look, view, 1000);
+        assert_eq!(scroll.offset, 30);
+        assert!(scroll.lingers(), "its bar shows a moment after the wheel");
         let far = Event::Wheel((50.0, 50.0), 1_000_000.0);
-        scroll_list(far, &look, (view, 1000), (&mut offset, &mut bar));
-        assert_eq!(offset, 900, "kept within its content");
+        scroll.event(far, &look, view, 1000);
+        assert_eq!(scroll.offset, 900, "kept within its content");
     }
 
     #[test]
@@ -2421,7 +2396,7 @@ mod tests {
     /// scrolls draws the window again, before the button is let go.
     #[test]
     fn the_list_of_the_modules_follows_the_thumb_of_its_bar_while_it_is_dragged() {
-        use super::{Content, Event, Rect, draws_again, scroll_list};
+        use super::{Content, Event, Rect, draws_again};
         use t3dd_controls::widgets::Mods;
         let look = crate::test_kit::look(1.0);
         let view = Rect::new(0, 0, 300, 200);
@@ -2436,12 +2411,12 @@ mod tests {
         let top = (view.y + look.scroll_inset) as f32;
         let mut moved = |event: Event<'_>| {
             let before = window.face();
-            let Content::Modules { offset, bar, .. } = &mut window else {
+            let Content::Modules { scroll, .. } = &mut window else {
                 panic!("the modules")
             };
-            let from = *offset;
-            scroll_list(event, &look, (view, content), (offset, bar));
-            let scrolled = *offset != from;
+            let from = scroll.offset;
+            scroll.event(event, &look, view, content);
+            let scrolled = scroll.offset != from;
             (scrolled, draws_again(event, before, window.face()))
         };
         let _ = moved(Event::Down((x, top + 2.0), Mods::NONE));
@@ -2522,14 +2497,14 @@ mod tests {
         search.set("paysage");
         let mut content = modules_window(search, shown, 120);
         content.set_language(Language::English, crate::panels::SCENE_NAME);
-        let Content::Modules { shown, offset, .. } = &content else {
+        let Content::Modules { shown, scroll, .. } = &content else {
             panic!("the modules")
         };
         let mut english = Vec::new();
         find_modules(&mut english, "paysage", Language::English);
         assert_eq!(*shown, english, "found in English");
         assert!(shown.is_empty());
-        assert_eq!(*offset, 0, "the list back at its top");
+        assert_eq!(scroll.offset, 0, "the list back at its top");
     }
 
     /// At every zoom, a window opens at a size no smaller than the least it is resized to, and

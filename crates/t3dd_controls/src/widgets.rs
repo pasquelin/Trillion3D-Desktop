@@ -213,7 +213,10 @@ pub use property::{
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};
 pub use sash::{Sash, SashAxis, SashSpec};
-pub use scroll::{ScrollBar, ScrollShown, bounded as scroll_bounded, most as scroll_most};
+pub use scroll::{
+    Rows, ScrollBar, ScrollShown, Scroller, bounded as scroll_bounded, most as scroll_most,
+    revealed,
+};
 pub use section::{FoldShown, SectionHead, SectionSpec};
 pub use segmented::{Segment, SegmentPlaces, Segmented};
 pub use select::Select;

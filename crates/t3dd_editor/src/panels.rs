@@ -26,8 +26,8 @@ use t3dd_controls::widgets::holds;
 use t3dd_controls::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
     ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
-    FormValue, Intent, LogWords, Look, Models, Order, ScrolledTree, Small, TileIntent, TileLay,
-    TileSpec, ToolHost, TreeSpec,
+    FormValue, Intent, LogWords, Look, Models, Order, Rows, ScrolledTree, Scroller, Small,
+    TileIntent, TileLay, TileSpec, ToolHost, TreeSpec,
 };
 
 /// What a library keeps: the kind it looks at, or, for the welcome, its recent documents in front;
@@ -895,7 +895,6 @@ pub(crate) fn quality(
     let body = paint.panel(rect, (panel, Label::PanelQuality), Some(shown), None);
     let area = lines_area(paint, body);
     let QualityTexts { scroll, value } = texts;
-    scroll.end_seen = false;
     let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
     for (section, title) in (0..).zip(QUALITY_SECTIONS) {
         let open = folds.open(panel, section);
@@ -948,7 +947,7 @@ pub(crate) fn quality(
             return;
         }
     }
-    lines.finish(scroll, &mut paint.inputs.scroll_ends);
+    lines.finish(&mut paint.inputs.scroll_ends);
 }
 
 /// Writes in `out` what the field of the mode of the resolution reads: the mode chosen and its
@@ -1043,7 +1042,6 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     }
     let row = paint.p(theme::chart().control);
     let area = lines_area(paint, body);
-    let shown = usize::try_from((area.h / row).max(0)).unwrap_or(0);
     // The first row, before every edit: the scene as it opened, or, once older steps were
     // forgotten, the oldest step kept, as the web editor says it.
     let first = if history.trimmed() {
@@ -1065,13 +1063,14 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     // Scrolled back from its end by the lines kept (`editor.scroll.move`), no further than its
     // first row.
     let back = editor.kept().scrolls[PanelId::History.rank()].round() as usize;
-    let most = (done + undone + 1).saturating_sub(shown);
+    let lines = lines_of(area, row, done + undone + 1);
+    let most = lines.last_first();
     paint.inputs.scroll_ends[PanelId::History.rank()] = most as f32;
-    let skip = most.saturating_sub(back);
+    let lines = lines.whole_from(most.saturating_sub(back));
+    let seen = lines.seen();
     let look = paint.inputs.look;
-    for (rank, (label, is_done)) in (0..).zip(rows.skip(skip)) {
-        // The row of the edits done that many: the scene stands on the row of all of them.
-        let step = skip + usize::try_from(rank).unwrap_or(0);
+    // The row of the edits done that many: the scene stands on the row of all of them.
+    for (step, (label, is_done)) in seen.clone().zip(rows.skip(seen.start)) {
         let spec = TreeSpec {
             depth: 0,
             branch: None,
@@ -1082,7 +1081,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
             shown: None,
             greyed: !is_done,
         };
-        let line = Rect::new(area.x, area.y + rank * row, area.w, row);
+        let line = lines.place(step);
         // A click on a row brings the scene back, or forward, to it; not while a world is being
         // made, which its command refuses.
         if let Some(why) = editor.edits_refused() {
@@ -1097,6 +1096,16 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
             (&spec, None),
             None,
         );
+    }
+}
+
+/// The `count` lines of a panel laid in `area`, each `pitch` high, from their top.
+fn lines_of(area: Rect, pitch: i64, count: usize) -> Rows {
+    Rows {
+        view: area,
+        pitch,
+        count,
+        offset: 0,
     }
 }
 
@@ -2251,7 +2260,7 @@ const GENERATION_SECTIONS: [Label; 2] = [Label::GenModel, Label::GenParameters];
 /// schema declares, here of example), the generation launched from the panel and how far it has
 /// got; at the foot, the button that generates. The engine generates nothing yet: the lists, the
 /// model and the button do nothing, and their tooltips say so.
-pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
+pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &Scroller) {
     let panel = PanelId::Generation;
     // Without a key in use, what stands in the way is said first, and nothing else is drawn.
     if !crate::sample_data::ACCOUNTS
@@ -2274,7 +2283,6 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
     // The foot keeps the button in view under the sections (§3.1, rule 7).
     let foot_height = control + crate::numbers::TWICE * inset;
     let (area, foot) = body.split_bottom(foot_height);
-    scroll.end_seen = false;
     let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
     for (section, title) in (0..).zip(GENERATION_SECTIONS) {
         let open = folds.open(panel, section);
@@ -2314,7 +2322,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
             );
         }
     }
-    lines.finish(scroll, &mut paint.inputs.scroll_ends);
+    lines.finish(&mut paint.inputs.scroll_ends);
     // The button that generates fills the foot, as the web editor's.
     let words = paint.word(Label::Generate);
     let button = Rect {
@@ -2408,35 +2416,13 @@ fn greyed() -> ButtonState {
     state
 }
 
-/// How far a panel that scrolls is scrolled down, in pixels, and whether its end was in view when
-/// it was last painted (it scrolls no further down).
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Scroll {
-    pub(crate) offset: i64,
-    pub(crate) end_seen: bool,
-}
-
 /// What the quality keeps from one painting to the next: how far it is scrolled, and the room of
 /// the words of a value it writes (the mode of the resolution, the size drawn), written again at
 /// each painting without an allocation once grown.
 #[derive(Debug, Default)]
 pub(crate) struct QualityTexts {
-    pub(crate) scroll: Scroll,
+    pub(crate) scroll: Scroller,
     value: String,
-}
-
-impl Scroll {
-    /// Scrolls by `step` pixels (up when positive), no further down than its end; whether it
-    /// moved.
-    pub(crate) fn by(&mut self, step: i64) -> bool {
-        if step > 0 || !self.end_seen {
-            let offset = (self.offset - step).max(0);
-            let moved = offset != self.offset;
-            self.offset = offset;
-            return moved;
-        }
-        false
-    }
 }
 
 /// Paints the panel of the game setup at `rect` (§7.5): what every scene of the project plays
@@ -2450,13 +2436,12 @@ pub(crate) fn game_setup(
     paint: &mut Paint<'_>,
     rect: Rect,
     (folds, scene): (&Folds, &str),
-    scroll: &mut Scroll,
+    scroll: &Scroller,
 ) {
     let panel = PanelId::GameSetup;
     let shown = folds.shown(panel, sections_of(panel, false));
     let body = paint.panel(rect, (panel, Label::PanelGameSetup), Some(shown), None);
     let area = lines_area(paint, body);
-    scroll.end_seen = false;
     let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
     if !lines.head(
         paint,
@@ -2538,7 +2523,7 @@ pub(crate) fn game_setup(
         lines.asset(paint, Label::SetupInterface, ASSET_SCENE_INTERFACE);
         lines.asset(paint, Label::SetupControls, ASSET_SCENE_CONTROLS);
     }
-    lines.finish(scroll, &mut paint.inputs.scroll_ends);
+    lines.finish(&mut paint.inputs.scroll_ends);
 }
 
 /// The section of the panel of the game setup that names the sequence the game starts with: after
@@ -3512,7 +3497,7 @@ pub(crate) struct PropertyTexts {
     /// entity chosen.
     values: [String; ENTITY_TEXTS],
     /// How far the properties are scrolled down.
-    pub(crate) scroll: Scroll,
+    pub(crate) scroll: Scroller,
 }
 
 /// Fixed (structure): the room of a value, in bytes.
@@ -3522,10 +3507,7 @@ impl PropertyTexts {
     pub(crate) fn new() -> Self {
         Self {
             values: std::array::from_fn(|_| String::with_capacity(VALUE_BYTES)),
-            scroll: Scroll {
-                offset: 0,
-                end_seen: true,
-            },
+            scroll: Scroller::default(),
         }
     }
 }
@@ -3645,7 +3627,6 @@ pub(crate) fn properties(
     );
     let body = properties_search(paint, body);
     let area = lines_area(paint, body);
-    texts.scroll.end_seen = false;
     let mut lines = Lines::new(
         paint,
         (PanelId::Properties, area),
@@ -3659,7 +3640,7 @@ pub(crate) fn properties(
     {
         let open = folds.open(PanelId::Properties, TEST_SCENE_SECTION);
         test_scene_details(paint, &mut lines, view.subject, open);
-        lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
+        lines.finish(&mut paint.inputs.scroll_ends);
         return;
     }
     let chosen = session
@@ -3735,7 +3716,7 @@ pub(crate) fn properties(
                 _ => {}
             }
         }
-        lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
+        lines.finish(&mut paint.inputs.scroll_ends);
         return;
     };
     let [name, hex] = &mut texts.values;
@@ -3802,7 +3783,7 @@ pub(crate) fn properties(
             }
         }
     }
-    lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
+    lines.finish(&mut paint.inputs.scroll_ends);
 }
 
 /// Fixed (structure): the places of the vectors of the entity chosen in
@@ -3947,6 +3928,8 @@ struct Lines<'f> {
     /// The panel whose sections fold.
     panel: PanelId,
     area: Rect,
+    /// The pixels the panel is scrolled down.
+    offset: i64,
     y: i64,
     control: i64,
     inset: i64,
@@ -4003,6 +3986,7 @@ impl<'f> Lines<'f> {
         Self {
             panel,
             area,
+            offset,
             y: area.y + paint.p(theme::chart().lines_top) - offset,
             control: paint.p(theme::chart().control),
             inset: paint.p(theme::chart().inset),
@@ -4032,15 +4016,11 @@ impl Lines<'_> {
     /// The end is where the last line stands at the foot of the area, above the offset when the
     /// lines laid end higher than that foot (a section folded): the window then shows the panel at
     /// its end ([`crate::session::scroll_shown`]).
-    fn finish(&self, scroll: &mut Scroll, ends: &mut [f32; crate::session::SCROLL_PLACES]) {
-        scroll.end_seen = !self.cut;
+    fn finish(&self, ends: &mut [f32; crate::session::SCROLL_PLACES]) {
         ends[self.panel.rank()] = if self.cut {
             f32::INFINITY
         } else {
-            crate::session::pixels_to_lines(
-                scroll.offset + self.y - self.area.bottom(),
-                self.control,
-            )
+            crate::session::pixels_to_lines(self.offset + self.y - self.area.bottom(), self.control)
         };
     }
 
@@ -5622,16 +5602,17 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         return;
     }
     // The newest first, as many as the panel holds.
-    let shown = usize::try_from((area.h / row).max(0)).unwrap_or(0);
     let glyph = look.glyph_row;
     let newest = log.lines().rev().filter(|line| line.shown(filter, search));
     // Scrolled down to older lines by the lines kept (`editor.scroll.move`), the oldest last,
     // no further than its end (the oldest at the foot).
-    let most = kept.saturating_sub(shown);
-    paint.inputs.scroll_ends[PanelId::Log.rank()] = most as f32;
-    let down = (editor.kept().scrolls[PanelId::Log.rank()].round() as usize).min(most);
-    for (rank, line) in (0..).zip(newest.skip(down).take(shown)) {
-        let y = area.y + rank * row;
+    let lines = lines_of(area, row, kept);
+    paint.inputs.scroll_ends[PanelId::Log.rank()] = lines.last_first() as f32;
+    let down = editor.kept().scrolls[PanelId::Log.rank()].round() as usize;
+    let lines = lines.whole_from(down);
+    let seen = lines.seen();
+    for (index, line) in seen.clone().zip(newest.skip(seen.start)) {
+        let y = lines.place(index).y;
         let x = area.x + inset;
         let tagged = t3dd_controls::widgets::Tagged {
             glyph: (level_glyph(line.level), level_ink(&look, line.level)),
@@ -6445,7 +6426,7 @@ mod tests {
         drawn: Option<(i64, i64)>,
         /// The project the file browser shows, its rows, and the words of its count.
         files: (Project, FileRows, String),
-        scroll: Scroll,
+        scroll: Scroller,
         rows: TreeRows,
         /// The width of the panel, in pixels (the room's, unless a test narrows it).
         width: i64,
@@ -6485,7 +6466,7 @@ mod tests {
                     FileRows::default(),
                     String::new(),
                 ),
-                scroll: Scroll::default(),
+                scroll: Scroller::default(),
                 rows: TreeRows::new(),
                 width: i64::from(BENCH.0),
                 height: i64::from(BENCH.1),
@@ -6493,7 +6474,7 @@ mod tests {
         }
 
         /// How far `panel` is scrolled.
-        fn scroll_of(&mut self, panel: PanelId) -> &mut Scroll {
+        fn scroll_of(&mut self, panel: PanelId) -> &mut Scroller {
             match panel {
                 PanelId::Properties => &mut self.texts.scroll,
                 PanelId::Quality => &mut self.quality.scroll,
@@ -6559,17 +6540,14 @@ mod tests {
                     let state = (&self.session.samples, &self.folds, &mut self.quality);
                     quality(&mut paint, rect, state, self.drawn);
                 }
-                PanelId::Generation => generation(&mut paint, rect, &self.folds, &mut self.scroll),
+                PanelId::Generation => generation(&mut paint, rect, &self.folds, &self.scroll),
                 PanelId::Files => {
                     let (project, rows, count) = &mut self.files;
                     files(&mut paint, rect, (project, rows), &self.session, count);
                 }
-                PanelId::GameSetup => game_setup(
-                    &mut paint,
-                    rect,
-                    (&self.folds, SCENE_NAME),
-                    &mut self.scroll,
-                ),
+                PanelId::GameSetup => {
+                    game_setup(&mut paint, rect, (&self.folds, SCENE_NAME), &self.scroll)
+                }
                 PanelId::History => history(&mut paint, rect, &self.session.editor),
                 _ => properties(
                     &mut paint,
@@ -7026,18 +7004,6 @@ mod tests {
             );
         }
         assert!(!folds.open(PanelId::Properties, 2));
-    }
-
-    #[test]
-    fn a_panel_scrolls_no_higher_than_its_top_and_no_lower_than_its_end() {
-        let mut scroll = Scroll::default();
-        assert!(scroll.by(-30));
-        assert_eq!(scroll.offset, 30);
-        scroll.end_seen = true;
-        assert!(!scroll.by(-30));
-        assert!(scroll.by(100));
-        assert_eq!(scroll.offset, 0);
-        assert!(!scroll.by(10));
     }
 
     /// In every panel with lists, each list starts and ends where the others do and, in a panel
@@ -8234,7 +8200,11 @@ mod tests {
             let mut steps = 0;
             loop {
                 bench.paint(panel);
-                if !bench.scroll_of(panel).by(-step) {
+                let most = crate::session::lines_to_pixels(
+                    bench.inputs.scroll_ends[panel.rank()],
+                    bench.inputs.look.control,
+                );
+                if !bench.scroll_of(panel).by(-step, most) {
                     break;
                 }
                 steps += 1;

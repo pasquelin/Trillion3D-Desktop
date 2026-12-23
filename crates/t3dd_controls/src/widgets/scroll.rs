@@ -307,6 +307,21 @@ impl Rows {
         self.top(self.count)
     }
 
+    /// The same lines from the line `first`, only those that hold whole in the view shown, the last
+    /// one at the foot when `first` is past it: a list scrolled by whole lines (a log, a history).
+    pub fn whole_from(mut self, first: usize) -> Self {
+        self.view.h = self.view.h.max(0) / self.step() * self.step();
+        self.offset = self.top(first.min(self.last_first()));
+        self
+    }
+
+    /// The first line shown at the end of a list scrolled by whole lines: the lines above it are
+    /// those it scrolls.
+    pub fn last_first(&self) -> usize {
+        let held = usize::try_from(self.view.h.max(0) / self.step()).unwrap_or(usize::MAX);
+        self.count.saturating_sub(held)
+    }
+
     /// The most pixels the view scrolls down ([`most`]).
     pub fn most(&self) -> i64 {
         most(self.content(), self.view.h)
@@ -339,7 +354,7 @@ pub fn revealed((top, size): (i64, i64), offset: i64, height: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Look, Rect, ScrollBar, Scroller, revealed};
+    use super::{Look, Rect, Rows, ScrollBar, Scroller, revealed};
     use crate::widgets::{Event, Intent, Mods};
 
     #[test]
@@ -528,6 +543,46 @@ mod tests {
         assert!(ScrollBar::thumb(&look, high, 1000.0, 0.0).is_some());
     }
 
+    /// A view scrolled by steps stops at its top and at its end; past its end (its content shrank)
+    /// a step down leaves it there; while its end is not known, it goes on. Fault posed: `before`
+    /// not read beside `most` → a step down jumps it up to its end.
+    #[test]
+    fn a_view_scrolls_no_higher_than_its_top_and_no_lower_than_its_end() {
+        let mut scroller = Scroller::default();
+        assert!(scroller.by(-30, i64::MAX));
+        assert_eq!(scroller.offset, 30);
+        assert!(!scroller.by(-30, 30), "at its end");
+        assert!(!scroller.by(-30, 10), "past its end, it stays");
+        assert_eq!(scroller.offset, 30);
+        assert!(scroller.by(-30, 40));
+        assert_eq!(scroller.offset, 40, "no lower than its end");
+        assert!(scroller.by(100, 40));
+        assert_eq!(scroller.offset, 0);
+        assert!(!scroller.by(10, 40), "at its top");
+    }
+
+    /// Lines scrolled whole: only those that hold whole are shown, and the last lies at the foot.
+    /// Fault posed: the view not cut to whole lines → a line drawn under the view.
+    #[test]
+    fn lines_scrolled_whole_show_none_under_their_view() {
+        let rows = Rows {
+            view: Rect::new(0, 5, 40, 35),
+            pitch: 10,
+            count: 8,
+            offset: 0,
+        };
+        assert_eq!(rows.last_first(), 5);
+        let top = rows.whole_from(0);
+        assert_eq!(top.seen(), 0..3);
+        assert_eq!(top.place(2), Rect::new(0, 25, 40, 10));
+        let end = rows.whole_from(99);
+        assert_eq!(end.seen(), 5..8);
+        assert_eq!(end.place(5).y, 5);
+        let mut low = rows;
+        low.view.h = 9;
+        assert!(low.whole_from(3).seen().is_empty(), "no line holds");
+    }
+
     #[test]
     fn bringing_a_line_into_view_moves_the_least() {
         // A view 100 high scrolled by 50 shows 50 to 150.
@@ -595,6 +650,16 @@ impl Scroller {
             _ => {}
         }
         taken
+    }
+
+    /// Scrolls by `step` pixels (up when positive), no higher than its top and no further down than
+    /// `most` ([`most`]; `i64::MAX` while the end is not known), nor back up when it is past it;
+    /// whether it moved.
+    pub fn by(&mut self, step: i64, most: i64) -> bool {
+        let before = self.offset;
+        let to = before.saturating_sub(step);
+        self.offset = to.min(most.max(before)).max(0);
+        self.offset != before
     }
 
     /// Time passed, to `now` on the clock of the caller ([`ScrollBar::tick`]).

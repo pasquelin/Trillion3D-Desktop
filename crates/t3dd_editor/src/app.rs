@@ -1459,9 +1459,9 @@ struct Running {
     file_rows: panels::FileRows,
     properties: PropertyTexts,
     /// How far the panel of the game setup is scrolled down.
-    game_scroll: panels::Scroll,
+    game_scroll: widgets::Scroller,
     /// How far the panel of the generation is scrolled down.
-    generation_scroll: panels::Scroll,
+    generation_scroll: widgets::Scroller,
     /// How far the panel of the quality of the rendering is scrolled, and the room of its words.
     quality: panels::QualityTexts,
     texts: Texts,
@@ -1621,8 +1621,8 @@ macro_rules! panel_sources {
             properties: &mut $running.properties,
             scrolls: (
                 &mut $running.quality,
-                &mut $running.game_scroll,
-                &mut $running.generation_scroll,
+                &$running.game_scroll,
+                &$running.generation_scroll,
             ),
             items: $items,
             view: $view,
@@ -3726,7 +3726,7 @@ impl Running {
 
     /// The scroll of the panel `panel` that keeps its own offset and scrolls by the wheel no
     /// further down than its end (the properties, the game setup, the quality, the generation).
-    fn panel_scroll(&mut self, panel: PanelId) -> Option<&mut panels::Scroll> {
+    fn panel_scroll(&mut self, panel: PanelId) -> Option<&mut widgets::Scroller> {
         match panel {
             PanelId::Properties => Some(&mut self.properties.scroll),
             PanelId::GameSetup => Some(&mut self.game_scroll),
@@ -9460,8 +9460,8 @@ struct PanelSources<'a> {
     /// How far the quality (with the room of its words) and the game setup are scrolled.
     scrolls: (
         &'a mut panels::QualityTexts,
-        &'a mut panels::Scroll,
-        &'a mut panels::Scroll,
+        &'a widgets::Scroller,
+        &'a widgets::Scroller,
     ),
     items: &'a mut String,
     /// The size of the view, in pixels.
@@ -10144,8 +10144,8 @@ impl App {
             tree_rows: TreeRows::new(),
             file_rows: panels::FileRows::default(),
             properties: PropertyTexts::new(),
-            game_scroll: panels::Scroll::default(),
-            generation_scroll: panels::Scroll::default(),
+            game_scroll: widgets::Scroller::default(),
+            generation_scroll: widgets::Scroller::default(),
             quality: panels::QualityTexts::default(),
             texts: Texts {
                 readout: readout::Words::with_room(READOUT_BYTES),
@@ -10907,9 +10907,11 @@ impl App {
         {
             // The properties, the game setup, the quality or the generation scroll, no further
             // down than their end.
+            let end = running.inputs.scroll_ends[panel.rank()];
+            let most = crate::session::lines_to_pixels(end, running.inputs.look.control);
             let moved = running.panel_scroll(panel).and_then(|scroll| {
                 let before = scroll.offset;
-                scroll.by(step).then_some((before, scroll.offset))
+                scroll.by(step, most).then_some((before, scroll.offset))
             });
             if let Some(moved) = moved {
                 running.stale_panel(panel);
