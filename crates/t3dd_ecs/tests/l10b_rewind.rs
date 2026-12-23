@@ -32,7 +32,7 @@ use t3dd_ecs::{
     BatchOrigin, Component, ComponentSet, CreationBatch, DeferredWriter, EcsError, EntityHandle,
     Event, EventInbox, EventOutbox, PresentationKey, Query, ReflectedValues, Resource,
     ResourceRead, ResourceSet, ResourceWrite, StableIdentity, SystemId, TypeRegistry, World,
-    component_set, system,
+    WriterId, component_set, system,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -62,7 +62,7 @@ pub struct Click(pub u32);
 #[derive(Clone, PartialEq, Eq, Debug, Default, Reflect, Resource)]
 #[reflect(name = "keys.heard")]
 pub struct Heard {
-    /// The sources.
+    /// The sources, `UNSAID` for an event sent without one.
     pub sources: Vec<StableId>,
     /// The steps.
     pub steps: Vec<u64>,
@@ -105,12 +105,10 @@ pub fn hear(
     let mut foreign = false;
     bursts.for_each_keyed(|key: PresentationKey, burst| {
         foreign |= key.event != "keys.burst";
-        if let Some(source) = key.source {
-            heard.sources.push(source);
-            heard.steps.push(key.step.0);
-            heard.ranks.push(key.rank);
-            heard.values.push(burst.0);
-        }
+        heard.sources.push(key.source.unwrap_or(UNSAID));
+        heard.steps.push(key.step.0);
+        heard.ranks.push(key.rank);
+        heard.values.push(burst.0);
     })?;
     if foreign {
         return Err(EcsError::WrongType);
@@ -118,11 +116,22 @@ pub fn hear(
     Ok(())
 }
 
-/// Asks the key of an event that has none.
+/// Asks the key of an event that has none, then hears it without: the refusal read nothing.
+/// `Busy`: it was not refused.
 #[system(module = "keys", always)]
-pub fn hear_click(mut clicks: EventInbox<'_, Click>) -> Result<(), EcsError> {
-    clicks.for_each_keyed(|_, _| {}).map(|_| ())
+pub fn hear_click(
+    mut clicks: EventInbox<'_, Click>,
+    mut heard: ResourceWrite<'_, Heard>,
+) -> Result<(), EcsError> {
+    if clicks.for_each_keyed(|_, _| {}) != Err(EcsError::WrongType) {
+        return Err(EcsError::Busy);
+    }
+    clicks.for_each(|click| heard.values.push(click.0));
+    Ok(())
 }
+
+/// Fixed (test): what `Heard` writes for an event sent without a source.
+const UNSAID: StableId = StableId::from_bits(0);
 
 /// Fixed (test): the identity of the fuse the systems below make.
 const LIT: StableId = StableId::from_bits(0x117);
@@ -316,10 +325,49 @@ fn presentation_event_same_key_after_resim() -> Outcome {
 #[test]
 fn an_event_not_of_presentation_has_no_key() -> Outcome {
     let mut world = keys_world()?;
-    assert_eq!(
-        world.run_system_alone(&HEAR_CLICK).err(),
-        Some(EcsError::WrongType)
-    );
+    // The reader is placed before the event: it reads from there on.
+    world.run_system_alone(&HEAR_CLICK)?;
+    let click = world.types().events().key_of::<Click>().ok_or("click")?;
+    world.add_event(click, &Click(3))?;
+    world.run_system_alone(&HEAR_CLICK)?;
+    assert_eq!(world.resource::<Heard>()?.values, [3]);
+    Ok(())
+}
+
+/// Sends a burst of the value `value` without a source, by the writer `writer`.
+fn burst_unsaid(world: &mut World, writer: WriterId, value: u32) -> Result<(), EcsError> {
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| deferred.emit(Burst(value)))
+}
+
+/// What a command of node 1 ranges, before its step opens, is of that step: no key of the step
+/// before given twice, and the same key when the command is played again.
+#[test]
+fn an_event_of_the_boundary_is_of_the_step_that_opens() -> Outcome {
+    let mut world = keys_world()?;
+    open_window(&mut world, 8, RollbackScope::All)?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    let burst = world.types().events().key_of::<Burst>().ok_or("burst")?;
+    heard(&mut world)?;
+    step(&mut world, 1, |world| burst_unsaid(world, writer, 4))?;
+    let first = heard(&mut world)?;
+    assert_eq!((first.steps, first.ranks), (vec![1], vec![0]));
+    // Read before any step opens: after the ranks of the step before, no key twice.
+    world.add_event(burst, &Burst(8))?;
+    let early = heard(&mut world)?;
+    assert_eq!((early.steps, early.ranks), (vec![1], vec![1]));
+    let mut played = Vec::new();
+    for _ in 0..2 {
+        world.add_event(burst, &Burst(9))?;
+        step(&mut world, 2, |world| burst_unsaid(world, writer, 5))?;
+        played.push(heard(&mut world)?);
+        world.rollback_to(TickIndex(1))?;
+    }
+    let again = played.pop().ok_or("played twice")?;
+    assert_eq!(again.steps, [2, 2]);
+    assert_eq!(again.ranks, [0, 1]);
+    assert_eq!(again.values, [9, 5]);
+    assert_eq!(played, [again]);
     Ok(())
 }
 

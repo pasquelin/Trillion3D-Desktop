@@ -8,8 +8,11 @@
 //! moves the ranks of its own source only.
 //!
 //! The rank is counted when the event enters the ring, in one table of counts by source, emptied
-//! (its room kept) when another step is opened: one read of a table per event, and no walk of
-//! the events before it. Every part here holds nothing and does nothing for an event that is
+//! (its room kept) when a track opens another step: one read of a table per event, and no walk of
+//! the events before it. An event ranged at the boundary (a command of node 1, played before its
+//! step opens) is of the step that opens next: its key is made again then, before those of the
+//! systems (`SourceRanks::key_boundary`), so that a command played again gives it the same.
+//! Until then, or read before, it goes on from the ranks of the step before: never a key twice. Every part here holds nothing and does nothing for an event that is
 //! not of presentation, and without the option `rollback`.
 
 use t3dd_base::StableId;
@@ -39,27 +42,31 @@ pub struct PresentationKey {
     pub rank: u32,
 }
 
-/// The step an event is ranged in: the one of the track, and the opening of the step in this
-/// world, which no other step ever shares.
+/// The step an event is ranged in: the last one the track opened, and that opening in this
+/// world, which no other ever shares.
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct RangedAt {
     #[cfg(feature = "rollback")]
     tick: TickIndex,
     #[cfg(feature = "rollback")]
     opened: u64,
+    /// Whether a step is open: an event ranged out of one is of the next.
+    #[cfg(feature = "rollback")]
+    in_step: bool,
 }
 
 impl RangedAt {
-    /// The step `versions` is in, or the last one opened.
-    pub(crate) fn of(versions: &RunVersions) -> Self {
+    /// The last step the track opened in `versions`; `in_step` says whether a step is open.
+    pub(crate) fn of(versions: &RunVersions, in_step: bool) -> Self {
         #[cfg(feature = "rollback")]
         let at = Self {
             tick: versions.tick(),
-            opened: versions.step_start(),
+            opened: versions.track_opening(),
+            in_step,
         };
         #[cfg(not(feature = "rollback"))]
         let at = {
-            let _ = versions;
+            let _ = (versions, in_step);
             Self {}
         };
         at
@@ -184,6 +191,9 @@ impl QueueKeys {
         #[cfg(feature = "rollback")]
         if let Some(counted) = &mut ranks.counted {
             let source = sources.and_then(|(sources, at)| sources.get(at));
+            if !ranged.in_step && counted.boundary.is_none() {
+                counted.boundary = Some(self.kept.len());
+            }
             self.kept.push(KeptKey {
                 source,
                 step: ranged.tick,
@@ -238,17 +248,20 @@ pub(crate) struct SourceRanks {
     counted: Option<Counted>,
 }
 
-/// The next rank of each source in the step of the opening `opened`.
+/// The next rank of each source since the opening `opened` of a step.
 #[cfg(feature = "rollback")]
 #[derive(Default)]
 struct Counted {
     opened: Option<u64>,
     next: FastMap<Option<StableId>, u32>,
+    /// The rank, in the queue being built, of the first event ranged at the boundary: those from
+    /// it on are given their keys when the step opens.
+    boundary: Option<usize>,
 }
 
 #[cfg(feature = "rollback")]
 impl Counted {
-    /// The rank of one more event of `source` in the step of the opening `opened`.
+    /// The rank of one more event of `source` since the opening `opened`.
     #[inline]
     fn next(&mut self, source: Option<StableId>, opened: u64) -> u32 {
         if self.opened != Some(opened) {
@@ -275,6 +288,30 @@ impl SourceRanks {
             Self {}
         };
         ranks
+    }
+
+    /// The step `at` opens: the events of `keys`, the queue being built, ranged at the boundary
+    /// take their keys in it, in their order. One read when there is none.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn key_boundary(&mut self, keys: &mut QueueKeys, at: RangedAt) {
+        let Some(counted) = &mut self.counted else {
+            return;
+        };
+        let Some(first) = counted.boundary.take() else {
+            return;
+        };
+        for kept in keys.kept.iter_mut().skip(first) {
+            kept.step = at.tick;
+            kept.rank = counted.next(kept.source, at.opened);
+        }
+    }
+
+    /// The queues turn: what the queue left had from the boundary keeps its keys.
+    pub(crate) fn turn(&mut self) {
+        #[cfg(feature = "rollback")]
+        if let Some(counted) = &mut self.counted {
+            counted.boundary = None;
+        }
     }
 
     /// `WrongType` for a ring that keeps no key: its events are not of presentation.

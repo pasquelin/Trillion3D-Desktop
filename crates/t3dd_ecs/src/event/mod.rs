@@ -274,6 +274,10 @@ pub(crate) trait EventRing: Any + Send + Sync {
     /// Returns whether a turn to come still moves something: false once every queue is empty
     /// and starts at the next number, a ring a turn leaves as it is.
     fn next_step(&mut self) -> bool;
+    /// The step `at` opens: the events ranged at the boundary take their keys in it
+    /// (`SourceRanks::key_boundary`).
+    #[cfg(feature = "rollback")]
+    fn key_boundary(&mut self, at: RangedAt);
     /// Adds a reader owned by `owner`, in a place given back if there is one; returns its rank
     /// and its generation.
     fn add_reader(
@@ -331,6 +335,9 @@ impl EventRing for KeptPlace {
     fn next_step(&mut self) -> bool {
         false
     }
+
+    #[cfg(feature = "rollback")]
+    fn key_boundary(&mut self, _at: RangedAt) {}
 
     fn add_reader(
         &mut self,
@@ -594,8 +601,16 @@ impl<E: Reflected> EventRing for Ring<E> {
             queue.keys.clear();
             queue.first = next;
         }
+        self.ranks.turn();
         self.turns_left = self.turns_left.saturating_sub(1);
         self.turns_left > 0
+    }
+
+    #[cfg(feature = "rollback")]
+    fn key_boundary(&mut self, at: RangedAt) {
+        if let Some(queue) = self.queues.get_mut(self.head) {
+            self.ranks.key_boundary(&mut queue.keys, at);
+        }
     }
 
     fn add_reader(
@@ -834,6 +849,22 @@ impl EventCells {
             }
             if done != 0 {
                 word.lower(done, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The track opens the step `at`: the events of presentation ranged at the boundary take
+    /// their keys in it. The rings marked alone are read, none when no event is kept.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn key_boundary(&self, at: RangedAt) {
+        for (word, bits) in self.turning.words().iter().enumerate() {
+            for index in WordOnes::new(bits.load(Ordering::Relaxed), word * WORD_BITS) {
+                // No system runs as a step opens: no ring is borrowed.
+                if let Some(ring) = self.rings.get(index)
+                    && let Ok(mut ring) = ring.try_borrow_mut()
+                {
+                    ring.key_boundary(at);
+                }
             }
         }
     }
@@ -1189,7 +1220,7 @@ impl World {
     /// checked; nothing is ranged on a refusal.
     pub fn add_event(&mut self, event: EventKey, value: &dyn Reflect) -> Result<u64, EcsError> {
         let events = &self.cells.events;
-        let at = RangedAt::of(&self.cells.run_versions);
+        let at = RangedAt::of(&self.cells.run_versions, self.step.is_some());
         let number = events.ring_mut(event)?.add_reflected(value, at)?;
         events.ranged.fetch_max(self.version, Ordering::AcqRel);
         events.mark_turning(event);

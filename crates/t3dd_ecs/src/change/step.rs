@@ -475,6 +475,11 @@ pub(crate) struct RunVersions {
     /// instant it starts at: written at such a step only, nothing at a fixed step.
     /// `NO_VARIABLE_STEP` before the first, and from the first fixed step after one.
     variable_tick: AtomicU64,
+    /// The first version of the last step a track opened (`set_time`): what tells two openings of
+    /// one step of the track apart, the second a resimulation. The boundary after the step and
+    /// a system run alone keep it.
+    #[cfg(feature = "rollback")]
+    track_opening: AtomicU64,
     variable_start: AtomicU64,
     /// The nodes of systems bound to the world, told when the step of their plan is abandoned.
     /// Written when a node is bound, out of a frame; read by `abandon_step`.
@@ -492,6 +497,8 @@ impl RunVersions {
             anchor_instant: AtomicU64::new(0),
             anchor_rate: AtomicRate::empty(),
             variable_tick: AtomicU64::new(NO_VARIABLE_STEP),
+            #[cfg(feature = "rollback")]
+            track_opening: AtomicU64::new(0),
             variable_start: AtomicU64::new(0),
             rewinds: AtomicRefCell::new(Vec::new()),
         }
@@ -590,6 +597,9 @@ impl RunVersions {
     /// changed.
     fn set_time(&self, time: StepTime) -> Option<StepMode> {
         self.tick.store(time.tick.0, Ordering::Release);
+        #[cfg(feature = "rollback")]
+        self.track_opening
+            .store(self.start.load(Ordering::Relaxed), Ordering::Release);
         let anchor = time.anchor;
         if time.variable_step {
             let start = tick_start(anchor, time.tick);
@@ -620,6 +630,12 @@ impl RunVersions {
     fn set(&self, range: VersionRange) {
         self.start.store(range.start.0, Ordering::Release);
         self.end.store(range.end.0, Ordering::Release);
+    }
+
+    /// The opening of the last step of the track (`track_opening`): no other opening shares it.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn track_opening(&self) -> u64 {
+        self.track_opening.load(Ordering::Acquire)
     }
 
     /// The first version of the step open: what every node of the step shares, whatever its
@@ -764,6 +780,13 @@ impl World {
         if let Some(mode) = self.cells.run_versions.set_time(time) {
             self.node_writes.settle_deadlines(mode);
         }
+        #[cfg(feature = "rollback")]
+        self.cells
+            .events
+            .key_boundary(crate::event::presentation::RangedAt::of(
+                &self.cells.run_versions,
+                true,
+            ));
         Ok(())
     }
 

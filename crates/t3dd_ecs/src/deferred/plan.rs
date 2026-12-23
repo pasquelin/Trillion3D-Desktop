@@ -779,6 +779,8 @@ struct Planner<'a> {
     /// Whether the records are checked against what their system says it reaches
     /// (`World::checks_reach`): read once.
     checks_reach: bool,
+    /// Whether a step is open: an event ranged at the boundary is of the next one.
+    in_step: bool,
     /// What the system of the writer being planned says it reaches, when it is checked.
     reach: Option<Arc<Reach>>,
 }
@@ -906,6 +908,7 @@ impl World {
             refusing: false,
             writer_name: "",
             checks_reach,
+            in_step: step_start.is_some(),
             reach: None,
         };
         let planned = planner.plan_writers(&table);
@@ -1460,7 +1463,7 @@ impl Planner<'_> {
         match queue.as_deref_mut() {
             Some(queue) => {
                 let version = self.change.version();
-                let at = RangedAt::of(&self.cells.run_versions);
+                let at = RangedAt::of(&self.cells.run_versions, self.in_step);
                 let events = &self.cells.events;
                 events.take_group(event, queue, group, version, at)
             }

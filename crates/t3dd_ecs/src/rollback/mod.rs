@@ -1020,7 +1020,8 @@ impl World {
 
     /// Whether the live entity `entity` is followed now: in the scope `all`, when its archetype
     /// carries a type `predicted` or a system `predicted` made it (`BornPredicted`); in the scope
-    /// `marked`, when its switch `Predicted` is on, or it was on at the last photo, or turned off in the window.
+    /// `marked`, when its switch `Predicted` is on, or it was on at the last photo, or turned off
+    /// in the window.
     pub(crate) fn followed_now(&self, entity: EntityHandle) -> bool {
         let cells = &self.cells;
         let Ok(location) = cells

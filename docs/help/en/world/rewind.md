@@ -109,7 +109,7 @@ journal with the system and the component. The components the engine sets itself
 identity, the placement in the world, the links and the depth of the hierarchy) need no name in
 `destroys_with(…)`; nor do those of the network, except for a system `cosmetic` or `derived`,
 which never destroys an entity of the simulation. What an exclusive system changes at once
-(`create_now`, `insert_now`) is not checked. A world that keeps its own authority and no window
+(`create_now`, `insert_now`, `destroy_now`) is not checked. A world that keeps its own authority and no window
 checks nothing and pays nothing.
 
 ## Playing an effect once
@@ -127,7 +127,8 @@ bursts.for_each_keyed(|key, burst| {                // in the system that plays 
 
 `DeferredWriter::emit_from` does the same by the deferred writer. An event sent without a source
 has a key too, ranked among those of its type sent without a source in the step: a single event
-that vanishes moves the ranks of all of them, so say the source when you can. An event that is
+that vanishes moves the ranks of all of them, so say the source when you can. An event a command
+adds between two steps (`world.event.add`) is of the step that opens next. An event that is
 not `#[event(presentation)]` has no key: `for_each_keyed` refuses it (`ecs.wrong_type`).
 
 ## The order of the siblings
