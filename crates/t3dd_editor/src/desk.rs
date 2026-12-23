@@ -195,10 +195,12 @@ impl Desk {
                 known.moved.set(true);
             }
             PlatformEvent::Focus { focused, .. } => known.focused.set(focused),
+            // One in sight is not minimised, though the system may say so as it opens.
             PlatformEvent::Occluded {
+                occluded,
                 minimized: Some(minimized),
                 ..
-            } => known.minimized.set(minimized),
+            } => known.minimized.set(minimized && occluded),
             _ => {}
         }
     }

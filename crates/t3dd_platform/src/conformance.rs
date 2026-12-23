@@ -2190,13 +2190,38 @@ mod tests {
             minimized: Some(true),
         });
         assert!(minimized(&driven));
-        // An occlusion that ends says nothing of the state: still minimised.
+        // Given back at the size it had, no change of size comes: this alone says it.
         driven.event(&PlatformEvent::Occluded {
             window,
             occluded: false,
             minimized: Some(false),
         });
-        assert!(minimized(&driven));
+        assert!(!minimized(&driven));
+    }
+
+    /// Fault seen by reading, not run: the flag kept, the output of the window waits for ever.
+    #[test]
+    fn a_window_in_sight_is_not_minimised_though_the_system_still_says_it() {
+        let mut driven = Driven::new(1);
+        let window = Driven::native(0);
+        let mut told = |occluded, minimized| {
+            driven.event(&PlatformEvent::Occluded {
+                window,
+                occluded,
+                minimized,
+            });
+            driven
+                .client
+                .window(driven.ids[0])
+                .is_ok_and(|view| view.minimized)
+        };
+        assert!(told(true, Some(true)));
+        // A system that says nothing changes nothing.
+        assert!(told(false, None));
+        // As it opens again.
+        assert!(!told(false, Some(true)));
+        // Covered by another window, never minimised.
+        assert!(!told(true, Some(false)));
     }
 
     #[test]
