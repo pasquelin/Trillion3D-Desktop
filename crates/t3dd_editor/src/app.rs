@@ -8849,7 +8849,7 @@ impl Running {
                 .lists
                 .get(usize::from(place))
                 .map_or(Cursor::Default, widgets::Select::cursor),
-            Hit::Inert(_) | Hit::Unbuilt(..) | Hit::Refused(_) => Cursor::NotAllowed,
+            Hit::Inert(_) | Hit::Unbuilt(..) | Hit::Refused(..) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
             Hit::Name(_) | Hit::Scene | Hit::Head(_) => Cursor::Default,
             Hit::Act(_)
@@ -12406,7 +12406,7 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
             Some(panels::FoldRows::of(panel).hint(folding)),
         ),
         // A control greyed for now: why.
-        Hit::Refused(why) => (why, None, None),
+        Hit::Refused(_, why) => (why, None, None),
         // A name cut in its column: its whole name.
         Hit::Name(name) => (name, None, None),
         Hit::Search(_) => (Label::Search, None, None),
@@ -12472,7 +12472,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Status(_)
         | Hit::Inert(_)
         | Hit::Unbuilt(..)
-        | Hit::Refused(_)
+        | Hit::Refused(..)
         | Hit::Scene
         | Hit::Head(_)
         | Hit::Name(_) => {}
@@ -15358,7 +15358,7 @@ mod tests {
             Some((Label::HistoryClear, None, Some(Label::HistoryClearHelp)))
         );
         assert_eq!(
-            tip_of(Hit::Refused(Label::HistoryClearNone)),
+            tip_of(Hit::Refused(0, Label::HistoryClearNone)),
             Some((Label::HistoryClearNone, None, None))
         );
         // A row of the history says what it did itself: no bubble over it.

@@ -119,8 +119,9 @@ pub(crate) enum Hit {
     /// of an image goes.
     Readout,
     /// A control that cannot be played now, though the engine has it (nothing to clear): it does
-    /// nothing; its tooltip says why.
-    Refused(Label),
+    /// nothing; its tooltip says why. Its number tells it from the others refused for the same
+    /// reason: the tooltip lies beside the one under the pointer ([`Ui::rect_of`]).
+    Refused(u32, Label),
 }
 
 /// Fixed (structure): the faces of the status bar that open a flyout: the jobs, the activity.
@@ -191,8 +192,14 @@ t3dd_base::define_choice_table!(pub(crate) Edge {
 impl Hit {
     /// Whether the piece cannot be played now: the engine has not what it plays yet, or refuses it.
     pub(crate) fn waits(self) -> bool {
-        matches!(self, Self::Inert(_) | Self::Refused(_))
+        matches!(self, Self::Inert(_) | Self::Refused(..))
     }
+}
+
+/// The number of a piece that plays nothing, drawn at `rect`: two of them are told apart by where
+/// they lie.
+fn number_at(rect: Rect) -> u32 {
+    u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default()
 }
 
 /// How a button looks.
@@ -261,6 +268,18 @@ impl Ui {
     /// Notes `rect` as the piece `hit` of the layer.
     pub(crate) fn note(&mut self, rect: Rect, hit: Hit) {
         self.under.push((rect, hit));
+    }
+
+    /// Notes `rect` as a control that cannot be played now, `why` its reason.
+    pub(crate) fn note_refused(&mut self, rect: Rect, why: Label) {
+        self.note(rect, Hit::Refused(number_at(rect), why));
+    }
+
+    /// Whether a control refused for `why` is drawn.
+    #[cfg(test)]
+    pub(crate) fn refuses(&self, why: Label) -> bool {
+        let refused = |hit: &Hit| matches!(hit, Hit::Refused(_, said) if *said == why);
+        self.under.iter().any(|(_, hit)| refused(hit))
     }
 
     /// The layer is painted again: its pieces are noted again.
@@ -747,15 +766,13 @@ impl Paint<'_> {
 
     /// Notes `rect` as a control the engine has not yet.
     pub(crate) fn note_inert(&mut self, rect: Rect) {
-        let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
-        self.note(rect, Hit::Inert(number));
+        self.note(rect, Hit::Inert(number_at(rect)));
     }
 
     /// Notes the whole line at `rect` as one the editor cannot apply yet (`unbuilt`), `help` what
     /// the setting does: greyed by its caller, it still takes the pointer for its tooltip.
     pub(crate) fn note_unbuilt(&mut self, rect: Rect, help: Option<Label>) {
-        let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
-        self.note(rect, Hit::Unbuilt(number, help));
+        self.note(rect, Hit::Unbuilt(number_at(rect), help));
     }
 
     /// The ground of the frame at `rect` (a bar, a rail): the component of a ground.
@@ -981,7 +998,7 @@ impl Paint<'_> {
                     disabled: true,
                     ..widgets::Tool::new(Icon::Collapse)
                 },
-                Hit::Refused(why),
+                Hit::Refused(t3dd_base::saturated_u32(panel.rank()), why),
             ),
             // All folded, or nothing that folds in a panel whose button is never greyed.
             (widgets::FoldShown::Folded | widgets::FoldShown::Bare, _) => {
@@ -1047,7 +1064,7 @@ impl Paint<'_> {
             if tool.disabled {
                 // Greyed for now: why, if its hit says it; else the engine has it not yet.
                 match hit {
-                    Hit::Refused(_) => self.note(place, *hit),
+                    Hit::Refused(..) => self.note(place, *hit),
                     _ => self.note_inert(place),
                 }
             } else {
@@ -1074,7 +1091,10 @@ impl Paint<'_> {
     /// a field of text, its name typed kept by Enter, Tab or a press elsewhere; greyed while it is
     /// `refused` for now (why), an edit under way undone.
     pub(crate) fn entity_name(&mut self, rect: Rect, name: &str, refused: Option<Label>) {
-        self.note(rect, refused.map_or(Hit::EntityName, Hit::Refused));
+        match refused {
+            Some(why) => self.ui.note_refused(rect, why),
+            None => self.note(rect, Hit::EntityName),
+        }
         let field = &mut self.inputs.entity_name;
         field.disabled = refused.is_some();
         field.set(name);
@@ -1090,7 +1110,7 @@ impl Paint<'_> {
         };
         match (field.disabled, refused) {
             (false, _) => self.note(rect, Hit::Colour(place)),
-            (true, Some(why)) => self.note(rect, Hit::Refused(why)),
+            (true, Some(why)) => self.ui.note_refused(rect, why),
             (true, None) => self.note_inert(rect),
         }
         let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {

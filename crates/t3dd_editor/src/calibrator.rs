@@ -1179,7 +1179,7 @@ fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
         // Greyed while the four panes are taken, its bubble saying why; its command refuses too.
         let full = kept.room_for(Some(Place::Pane)).is_err();
         let hit = if full {
-            Hit::Refused(Label::PanesTakenHint)
+            Hit::Refused(0, Label::PanesTakenHint)
         } else {
             Hit::Act(Action::CalibratorToPane(first))
         };

@@ -1016,7 +1016,7 @@ const FOLD_WAITS: (Icon, Hit) = (Icon::Collapse, Hit::Inert(0));
 /// is greyed and says so.
 fn history_clear(empty: bool) -> (Icon, Hit) {
     let hit = if empty {
-        Hit::Refused(Label::HistoryClearNone)
+        Hit::Refused(0, Label::HistoryClearNone)
     } else {
         Hit::Act(Action::ClearHistory)
     };
@@ -1088,7 +1088,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
         // A click on a row brings the scene back, or forward, to it; not while a world is being
         // made, which its command refuses.
         if let Some(why) = editor.edits_refused() {
-            paint.note(line, Hit::Refused(why));
+            paint.ui.note_refused(line, why);
         } else if let Ok(step) = u32::try_from(step) {
             paint.note(line, Hit::Act(Action::HistoryGo(step)));
         }
@@ -3389,7 +3389,7 @@ pub(crate) fn tree(
         Some(why) => {
             let ui = &mut *paint.ui;
             let mut tell = |eye: Rect| {
-                ui.note(eye, Hit::Refused(why));
+                ui.note_refused(eye, why);
             };
             let source: (_, &dyn t3dd_controls::widgets::Branches) = (list, &branches);
             inputs
@@ -3615,7 +3615,10 @@ pub(crate) fn properties(
             // its command refuses (`editor.scene_part.set`).
             let switch = switch.map(|_| {
                 let on = session.editor.kept().parts & (1 << section) != 0;
-                (on, Hit::Refused(Label::RefusedPartAbsent))
+                (
+                    on,
+                    Hit::Refused(u32::from(section), Label::RefusedPartAbsent),
+                )
             });
             if !lines.head(paint, (section, title, ""), open, switch) {
                 return;
@@ -4399,7 +4402,7 @@ impl Lines<'_> {
         let controls = Rect::new(control, block.y, block.right() - control, block.h);
         match (live, refused) {
             (false, _) => paint.note_inert(controls),
-            (true, Some(why)) => paint.note(controls, Hit::Refused(why)),
+            (true, Some(why)) => paint.ui.note_refused(controls, why),
             (true, None) => {}
         }
         let spec = position_spec(decimals);
@@ -5670,7 +5673,7 @@ mod tests {
         );
         assert_eq!(
             history_clear(true),
-            (Icon::Sweep, Hit::Refused(Label::HistoryClearNone))
+            (Icon::Sweep, Hit::Refused(0, Label::HistoryClearNone))
         );
         assert_eq!(
             Action::ClearHistory.label().text(Language::French),
@@ -7085,7 +7088,8 @@ mod tests {
 
     /// The switch of a part of the scene (its sun, its light of the sky, its fog…) says why it
     /// turns nothing yet, never folding its section; the rest of its head folds or unfolds it.
-    /// Fault posed: the switch noted as its action → it seems to play.
+    /// Faults posed: the switch noted as its action → it seems to play; the five noted alike → the
+    /// bubble of the last lies beside the first.
     #[test]
     fn the_switch_of_a_part_says_why_it_waits_and_the_rest_of_its_head_folds_it() {
         let mut bench = FoldBench::new();
@@ -7115,8 +7119,13 @@ mod tests {
                 }
                 parts += 1;
                 let at = t3dd_controls::widgets::SectionHead::switch(&bench.inputs.look, head);
-                let why = Hit::Refused(Label::RefusedPartAbsent);
+                let why = Hit::Refused(u32::from(section), Label::RefusedPartAbsent);
                 assert_eq!(bench.ui.at(at.centre()), Some(why), "{title:?}");
+                assert_eq!(
+                    bench.ui.rect_of(why),
+                    Some(at),
+                    "its bubble beside {title:?}"
+                );
             }
         }
         assert_eq!(parts, 2 * 5, "the five parts of the sky, twice");
@@ -8047,7 +8056,7 @@ mod tests {
             .editor
             .history
             .record(crate::history::Edit::Shown(entity, true));
-        let refused = Hit::Refused(Label::RefusedMaking);
+        let refused = Label::RefusedMaking;
         for making in [Some(1), None] {
             bench.session.editor.making = making;
             bench.paint(PanelId::Properties);
@@ -8057,17 +8066,17 @@ mod tests {
                 bench.ui.rect_of(Hit::Colour(ENTITY_COLOUR)).is_none(),
                 waits
             );
-            assert_eq!(bench.ui.rect_of(refused).is_some(), waits);
+            assert_eq!(bench.ui.refuses(refused), waits);
             assert_eq!(bench.inputs.can_type(Hit::EntityName), !waits);
             assert_eq!(bench.inputs.can_type(Hit::Colour(ENTITY_COLOUR)), !waits);
             assert_eq!(bench.inputs.vector_live(VECTOR_POSITION), !waits);
             bench.paint(PanelId::History);
             let go = Hit::Act(Action::HistoryGo(0));
             assert_eq!(bench.ui.rect_of(go).is_none(), waits, "{making:?}");
-            assert_eq!(bench.ui.rect_of(refused).is_some(), waits);
+            assert_eq!(bench.ui.refuses(refused), waits);
             // The eyes of the tree say why over them.
             bench.paint(PanelId::SceneTree);
-            assert_eq!(bench.ui.rect_of(refused).is_some(), waits, "an eye");
+            assert_eq!(bench.ui.refuses(refused), waits, "an eye");
         }
     }
 
