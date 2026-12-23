@@ -30,6 +30,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Fullscreen, Window, WindowId};
 
 use super::{App, EngineWindow, JoinedHost, Wake};
+use crate::labels::{Label, Language};
 use crate::own_header::{self, MainWindow};
 
 /// The module `window` of the host of the editor: its realisation is the loop of the editor.
@@ -106,9 +107,10 @@ pub(super) fn run(
         Some((event_loop, mut app)) => {
             app.lends_its_window = false;
             // Its registry and its track ended with it: opened as without a host.
+            let language = app.options.language.unwrap_or_else(Language::of_system);
             let why = ran
                 .err()
-                .unwrap_or_else(|| "the engine stopped before the editor opened".to_owned());
+                .unwrap_or_else(|| Label::EngineStopped.text(language).to_owned());
             app.joined = Some(JoinedHost::without_host(why, &app.options));
             alone(app, event_loop)
         }
