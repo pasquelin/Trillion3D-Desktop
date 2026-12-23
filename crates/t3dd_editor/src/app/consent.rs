@@ -219,8 +219,8 @@ fn shorten_texts(value: &mut Value) {
 }
 
 /// The commands of the steps of the batch `args`, once each, one that forgets changes not saved
-/// marked by the name of that argument. A call by name is asked under the
-/// name of the command it holds, and no step holds another call: a batch alone holds commands.
+/// marked by the name of that argument. A call by name is asked under the name of the command it
+/// holds, and no step holds another call: a batch alone holds commands.
 fn commands_of_steps(args: &Value) -> Vec<String> {
     let mut held = Vec::new();
     for step in args["steps"].as_array().into_iter().flatten() {
@@ -236,25 +236,24 @@ fn commands_of_steps(args: &Value) -> Vec<String> {
     held
 }
 
-/// The object `entry` acts on: the one it gives, else the one chosen. `None` for a command of no
-/// object, or an object gone.
+/// The object `entry` acts on: the entity it gives; for the removal, which takes a name or nothing
+/// too, the one of that name, else the one chosen. `None` for a command of no object, or an object
+/// gone.
 fn object_of(session: &Session, entry: &ConfirmationEntry) -> Option<EntityHandle> {
-    let acts_on_one = [
-        commands::EntityRemoveCommand::REF.name,
-        commands::EntityMoveCommand::REF.name,
-        commands::ColourSetCommand::REF.name,
-    ];
-    if !acts_on_one.contains(&entry.command.as_str()) {
-        return None;
-    }
     let args: Value = serde_json::from_str(&entry.args).ok()?;
     let part = |name: &str| args["entity"][name].as_u64()?.try_into().ok();
-    let entity = match (part("index"), part("generation")) {
-        (Some(index), Some(generation)) => Some(EntityArgs { index, generation }),
-        _ => None,
+    let named = match (part("index"), part("generation")) {
+        (Some(index), Some(generation)) => ObjectArgs {
+            entity: Some(EntityArgs { index, generation }),
+            name: None,
+        },
+        _ if entry.command == commands::EntityRemoveCommand::REF.name => ObjectArgs {
+            entity: None,
+            name: args["name"].as_str().map(str::to_owned),
+        },
+        _ => return None,
     };
-    let name = args["name"].as_str().map(str::to_owned);
-    commands::object_named(session, &ObjectArgs { entity, name }).ok()
+    commands::object_named(session, &named).ok()
 }
 
 /// The name of `object` in the tree of the scene, as the alert says it.
@@ -378,8 +377,7 @@ impl Running {
         if let Some((answer, Shown { entry, object })) = super::answered(&mut consent.shown) {
             self.woken = true;
             // What is chosen may have changed under the alert: she accepted for the object she
-            // read,
-            // never for another.
+            // read, never for another.
             let same = object == object_of(&self.session, &entry);
             let told = if same { answer } else { Answer::Refuse };
             if !consent.give(told, entry.token) || told != answer {
