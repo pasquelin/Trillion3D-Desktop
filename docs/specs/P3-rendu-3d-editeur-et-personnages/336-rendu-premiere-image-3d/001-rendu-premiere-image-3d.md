@@ -1,7 +1,7 @@
 # 336 — `rendu-L1`
 
 - **Famille** : P3
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-23)
 - **Ce que c'est** : ce design
 
 ## La ligne du plan, telle qu'écrite
@@ -51,9 +51,11 @@ ligne `rendu-L1`, et [R2.11 à R2.20](../014-rendu-de-la-scene/003-architecture.
 
 - Étape `sealed-draw` : 127 essais réussis sur la vraie carte, aucun échec, le 2026-12-22, sur `cee175d1f`.
 - Images enregistrées de la première scène : 25 avec une image en vol, 25 avec deux. Aucune n'est noire.
-- Tête finale du lot : à compléter (tête, date, nombre d'essais de `sealed-draw`, capture sans fenêtre).
+- Tête finale du lot : `3279d4d72`, le 2026-12-23. Sur la vraie carte : `sealed-draw` 129 essais, `gpu-metal` 430, `bridge-alloc` 22,
+  aucun échec. Les comptes de la carte avancent à chacune de huit ouvertures (#236).
 - La capture n'égalait pas la référence : le PNG contenait la marge de la texture (#176). La capture écrit
-  maintenant la seule partie dessinée (`region` de `gpu.texture.export`). La comparaison sur la carte reste à refaire.
+  maintenant la seule partie dessinée (`region` de `gpu.texture.export`). Refait sur la carte le
+  2026-12-23 : avec et sans fenêtre, à 1280 × 720, les deux fichiers sont identiques à l'octet, entiers et sans marge.
 
 ### Ce qui reste
 
