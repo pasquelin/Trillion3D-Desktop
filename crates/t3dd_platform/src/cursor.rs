@@ -80,6 +80,10 @@ pub enum CursorIcon {
     NeswResize,
     /// A resize along the diagonal from the top left.
     NwseResize,
+    /// The edge between two columns, moved left and right.
+    ColResize,
+    /// The edge between two rows, moved up and down.
+    RowResize,
 }
 
 t3dd_base::define_choice_table!(pub(crate) CursorIcon {
@@ -97,7 +101,9 @@ t3dd_base::define_choice_table!(pub(crate) CursorIcon {
     EwResize,
     NsResize,
     NeswResize,
-    NwseResize
+    NwseResize,
+    ColResize,
+    RowResize
 } read byte);
 
 impl CursorIcon {
@@ -119,6 +125,8 @@ impl CursorIcon {
             Self::NsResize => "ns-resize",
             Self::NeswResize => "nesw-resize",
             Self::NwseResize => "nwse-resize",
+            Self::ColResize => "col-resize",
+            Self::RowResize => "row-resize",
         }
     }
 

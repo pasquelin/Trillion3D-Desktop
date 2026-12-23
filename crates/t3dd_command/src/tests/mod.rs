@@ -27,6 +27,7 @@ mod local;
 mod local_source;
 mod lot;
 mod play;
+mod play_sink;
 mod replay_confirmation;
 mod replay_ends;
 mod replay_hold;

@@ -46,7 +46,7 @@ pub struct SceneReport {
     pub visible_capacity: u32,
     /// The changes the last image applied: instances added, changed or removed.
     pub changes_applied: u64,
-    /// The bytes the last image put in the upload ring for the scene.
+    /// The bytes the last image that left put in the upload ring for the scene.
     pub sent_bytes: u64,
     /// The bytes, by array.
     pub memory: SceneMemory,

@@ -130,7 +130,7 @@ mod set {
         pub triangles: u64,
         /// The visible meshlets a view has room for (`render.cull.visible_capacity`, or its rule).
         pub visible_capacity: u32,
-        /// The bytes the last image sent to the card for the scene.
+        /// The bytes the last image that left sent to the card for the scene.
         pub sent_bytes: u64,
         /// The version of the scene: raised by an instance added, changed or removed.
         pub scene_version: u64,

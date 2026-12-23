@@ -976,6 +976,11 @@ impl Output {
         self.forms.latest().is_some_and(HeldForm::on_device_arena)
     }
 
+    /// Whether a form of it compiles, or waits to.
+    fn compiles(&self) -> bool {
+        self.in_flight.is_some() || self.waiting.is_some()
+    }
+
     /// Whether its newest form is the form of the words `words`.
     fn holds_form_for(&self, words: [u64; SHAPE_WORDS]) -> bool {
         self.forms.latest().is_some_and(|held| held.words == words)
@@ -1714,8 +1719,7 @@ impl RenderGraphs {
     /// Whether a form of the output `id` compiles, or waits to: a refusal that stands is then that
     /// of a form before it.
     pub fn compiles(&self, id: RenderOutputId) -> bool {
-        self.output(id)
-            .is_ok_and(|output| output.in_flight.is_some() || output.waiting.is_some())
+        self.output(id).is_ok_and(Output::compiles)
     }
 
     /// The table of policy of the device of `group`.
@@ -1765,7 +1769,7 @@ impl RenderGraphs {
             .outputs
             .iter()
             .flatten()
-            .filter(|output| output.in_flight.is_some() || output.waiting.is_some())
+            .filter(|output| output.compiles())
             .count();
         t3dd_base::saturated_u32(compiling)
     }
@@ -1834,6 +1838,10 @@ impl RenderGraphs {
             self.serve_output(slot, compiler, poster, &mut report);
         }
         self.post_waiting(poster, &mut report);
+        for output in self.outputs.iter().flatten() {
+            let refused = output.failed.is_some() && !output.compiles();
+            output.outcome.set_next_refused(refused);
+        }
         self.open_regions();
         for arena in &mut self.arenas {
             arena.fill_neutral();
@@ -2508,6 +2516,11 @@ impl RenderGraphs {
             self.ended_without_form(slot, flight, false);
             return report;
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        let made = self
+            .faults
+            .refused
+            .map_or(made, |code| Err(RenderGraphError::Refused { code }));
         // The shape went back to the form in place during the flight: what arrives — a form or
         // its refusal — answers words no one asks any more; let go, counted, its words not noted.
         let stale = self

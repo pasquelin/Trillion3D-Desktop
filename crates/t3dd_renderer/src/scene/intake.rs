@@ -201,6 +201,11 @@ impl DeviceScene {
         changes.saturating_sub(self.changes_before)
     }
 
+    /// Whether the image that carried the scene last left: what it sent is counted whole.
+    pub(crate) fn last_image_left(&self) -> bool {
+        self.maker.as_ref().is_some_and(Maker::has_left)
+    }
+
     /// Takes new values of the settings: for the units of the next steps, the next growths, the
     /// next refusals.
     pub fn set_rules(&mut self, rules: &SceneRules) {
@@ -534,9 +539,10 @@ pub struct ImagesMade {
     read: AtomicBool,
     begun: AtomicU64,
     done: AtomicU64,
-    /// Whether the head of the last image missed the scene: its passes send none of the arrays.
-    missed: AtomicBool,
-    /// The last image whose head reached it, as `left` says it; written before `missed`.
+    /// Whether the head of the last image reached the scene. Not before the first head: the passes of
+    /// an image without one, or whose head missed it, send none of the arrays.
+    followed: AtomicBool,
+    /// The last image whose head reached it, as `left` says it; written before `followed` falls.
     reached: AtomicU64,
     /// The contributions given to the graph of the output.
     given: AtomicU64,
@@ -546,16 +552,17 @@ impl ImagesMade {
     /// The head of the image to come missed the scene; `end` is how the one before ended. The end of
     /// an image that reached the scene is kept through all those that miss it.
     fn note_missed(&self, end: ImageEnd) {
-        if !self.missed.load(Ordering::Relaxed) {
+        if self.followed.load(Ordering::Relaxed) {
             self.reached.store(left(end), Ordering::Relaxed);
             // Release: a point of service that reads it missed reads the end kept.
-            self.missed.store(true, Ordering::Release);
+            self.followed.store(false, Ordering::Release);
         }
     }
 
-    /// Whether the head of the image under way missed the scene.
+    /// Whether the head of the image under way missed the scene, or no head came yet: the consumer of
+    /// an output without a window is inscribed after its first images begin.
     pub(crate) fn has_missed(&self) -> bool {
-        self.missed.load(Ordering::Acquire)
+        !self.followed.load(Ordering::Acquire)
     }
 
     /// The image `image` begins. In its head, before it reads anything of the scene.
@@ -671,12 +678,13 @@ impl IntakeOutput {
             let taken = link.lots.change(|lot| {
                 scene.settle(lot, link, true);
                 lot.serial = image;
+                link.count_anew(scene.last_image_left());
                 scene.maker = Some(Maker {
                     outcome: self.outcome.clone(),
                     images: Arc::clone(&self.images),
                     begun: self.outcome.last().begun,
                 });
-                self.images.missed.store(false, Ordering::Release);
+                self.images.followed.store(true, Ordering::Release);
                 steps(scene, lot, link);
             });
             scene.left_out |= taken.is_none();

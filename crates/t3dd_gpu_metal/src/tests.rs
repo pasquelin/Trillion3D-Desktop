@@ -1059,9 +1059,9 @@ fn a_read_of_a_buffer_without_copy_source_is_skipped_as_on_the_reference() {
 /// `331-carte-graphique-metal-dessin-et-calcul` point 10), as the reference marks it: a ring of one
 /// case; a read encoded into a batch not yet thrown away, then given up, its case back to the layer
 /// while its writer still holds it at the boundary; the next read of that case, skipped by its own
-/// checks, encoded meanwhile. Once the old writer lets the case go, its ticket is refused as never
-/// asked (`gpu.readback_not_requested`), as on the reference, never read `Unwritten`. Fault seen
-/// failing: the mark set whatever holds the case, the ticket read `Unwritten`.
+/// checks, encoded meanwhile. Once the old writer lets the case go, its ticket waits for the end of
+/// its tape, as on the reference, and reads `Unwritten` only then. Fault seen failing: the mark set
+/// whatever holds the case, the ticket read `Unwritten` at once.
 #[test]
 fn a_skipped_read_leaves_a_case_its_old_writer_holds_unmarked() {
     // One batch of the background more, open with the first, and its places on each queue.
@@ -1128,11 +1128,15 @@ fn a_skipped_read_leaves_a_case_its_old_writer_holds_unmarked() {
         Some(COPY_WITHOUT_SOURCE_USE),
         "{report:?}"
     );
-    let answer = ring
-        .try_take(&card.device, ticket, &mut |_| {})
-        .map_err(|refused| refused.error);
-    assert_eq!(answer, Err(GpuError::ReadbackNotRequested));
+    // Not marked: the ticket waits for the end of its tape, then reads as never written.
+    let Ok(ReadOutcome::NotYet(ticket)) = ring.try_take(&card.device, ticket, &mut |_| {}) else {
+        panic!("a case without a mark waits for the end of its tape");
+    };
     drop(second);
+    assert_eq!(
+        ring.try_take(&card.device, ticket, &mut |_| {}),
+        Ok(ReadOutcome::Unwritten)
+    );
 }
 
 /// A copy between buffers is checked before the boundary, by the checks of the reference and in

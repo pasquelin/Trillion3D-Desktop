@@ -144,6 +144,8 @@ pub struct SceneLink {
     refused: AtomicU32,
     /// The bytes the passes of the image under way put in the upload ring.
     sent: AtomicU64,
+    /// Those of the last image that left before it.
+    sent_before: AtomicU64,
     /// Whether the head of an image did not reach the scene: its steps are published again.
     missed: AtomicBool,
     /// The number of the last image of the scene.
@@ -162,14 +164,14 @@ impl SceneLink {
             uploads: AtomicBool::new(false),
             refused: AtomicU32::new(0),
             sent: AtomicU64::new(0),
+            sent_before: AtomicU64::new(0),
             missed: AtomicBool::new(false),
             images: AtomicU64::new(images),
         }
     }
 
-    /// The number of a new image of the scene, whatever its output: what it sends is counted alone.
+    /// The number of a new image of the scene, whatever its output.
     pub fn next_image(&self) -> u64 {
-        self.sent.store(0, Ordering::Relaxed);
         self.images.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
     }
 
@@ -221,9 +223,20 @@ impl SceneLink {
         self.sent.fetch_add(bytes, Ordering::Relaxed);
     }
 
-    /// The bytes the last image sent; those sent so far while it is being made.
-    pub fn sent(&self) -> u64 {
-        self.sent.load(Ordering::Relaxed)
+    /// Counts what a new image sends alone; the count of the one before is kept if it `left`. In a
+    /// head that holds the scene: a point of service reads the count with the image it is of.
+    pub fn count_anew(&self, left: bool) {
+        let sent = self.sent.swap(0, Ordering::Relaxed);
+        if left {
+            self.sent_before.store(sent, Ordering::Relaxed);
+        }
+    }
+
+    /// The bytes the last image sent, once it `left`; else those of the last one that did: a point of
+    /// service comes while the passes still count.
+    pub fn sent(&self, left: bool) -> u64 {
+        let sent = if left { &self.sent } else { &self.sent_before };
+        sent.load(Ordering::Relaxed)
     }
 
     /// The records refused since the last call.

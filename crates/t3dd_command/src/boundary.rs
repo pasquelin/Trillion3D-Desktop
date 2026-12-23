@@ -352,6 +352,9 @@ pub struct TrackCommands {
     /// The spare envelopes its boundary hands the calls it holds over to (`SpareEnvelopes`): its
     /// own, which no other table takes from; none for a table without a place for an answer held.
     pub(crate) spares: Option<std::sync::Arc<SpareEnvelopes>>,
+    /// The reserve of the actions sampled from the inputs (`TrackCommands::reserve_actions`);
+    /// none for a track no input is sampled on.
+    pub(crate) sampled: Option<Box<crate::play_sink::ActionReserve>>,
 }
 
 /// The calls that wait, in the boundary under way, for an undo or a redo cut between two
@@ -1456,9 +1459,15 @@ impl TrackCommands {
 
     /// Puts `envelope` out at the boundary of its track, the one way an envelope leaves it: the
     /// place of answer held its handler took and did not hand over is given back first
-    /// (`release_place`).
+    /// (`release_place`). That of an action sampled goes back to its reserve.
     fn out(&mut self, registry: &Registry, mut envelope: Box<Envelope>, woke: &mut bool) {
         self.release_place(&mut envelope);
+        if envelope.kind == CallKind::Sampled {
+            if let Some(reserve) = self.sampled.as_deref_mut() {
+                reserve.give_back(envelope);
+            }
+            return;
+        }
         put_out(registry, &mut self.waiting, envelope, woke);
     }
 
@@ -1507,8 +1516,23 @@ impl TrackCommands {
         envelope.applied_at_tick = None;
     }
 
+    /// The track it was opened for.
+    pub(crate) fn track(&self) -> TrackId {
+        self.track
+    }
+
+    /// The game actions one step may play: the places of the table of their order.
+    pub(crate) fn actions_of_a_step(&self) -> usize {
+        self.order.capacity()
+    }
+
+    /// Whether the table of dated actions has a place left.
+    pub(crate) fn has_place_for_an_action(&self) -> bool {
+        self.dated.len() < self.dated.capacity()
+    }
+
     /// Puts a game action in the table of dated actions, its date noted.
-    fn date(&mut self, envelope: Box<Envelope>) {
+    pub(crate) fn date(&mut self, envelope: Box<Envelope>) {
         note_date(
             &mut self.dated_steps,
             &mut self.dated_by_instant,
@@ -1801,6 +1825,7 @@ impl Registry {
             },
             held_answers: HeldAnswers::new(held_places),
             spares,
+            sampled: None,
         })
     }
 
@@ -1816,6 +1841,8 @@ impl Registry {
         }
         // The calls still in its queue answer that it closed (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
         self.answer_left(inbound, &crate::gate::track_closed(track));
+        // The ends of jobs that wait for room in it: no boundary makes any for them now.
+        self.wake_every_end_waiting_room(inbound);
         self.wake_replays_asleep_on(track);
         self.closed_main_wakes_the_service(track);
         true
@@ -1933,7 +1960,9 @@ impl Registry {
             .into_iter()
             .chain(again)
             .chain(dated)
-            .chain(order.into_iter().map(|(_, envelope)| envelope));
+            .chain(order.into_iter().map(|(_, envelope)| envelope))
+            // An action sampled answers nobody.
+            .filter(|envelope| envelope.kind != CallKind::Sampled);
         for envelope in held {
             self.answer_gone(envelope, &gone);
         }
@@ -1992,9 +2021,12 @@ impl Registry {
         }
     }
 
-    /// Answers `envelope` with `gone`: the track it was sent to is no more.
-    fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
-        self.fail_and_finish(&mut envelope, gone.clone());
+    /// Answers `envelope` with `gone`: the track it was sent to is no more. The end of a job that
+    /// failed keeps its own error.
+    pub(crate) fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
+        let own = envelope.error.take();
+        let own = own.filter(|_| envelope.kind == CallKind::JobEnd);
+        self.fail_and_finish(&mut envelope, own.unwrap_or_else(|| gone.clone()));
         self.send_out(envelope);
     }
 

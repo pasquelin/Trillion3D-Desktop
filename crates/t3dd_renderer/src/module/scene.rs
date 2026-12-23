@@ -200,7 +200,7 @@ impl WorldScene {
             meshlets: self.meshlets,
             triangles: self.triangles,
             visible_capacity: self.visible_capacity(),
-            sent_bytes: self.shared.link.sent(),
+            sent_bytes: self.shared.link.sent(scene.last_image_left()),
             ..SceneReport::of(device, self.world, scene)
         });
     }

@@ -32,6 +32,7 @@ mod cuts;
 mod indirect;
 mod no_adapter;
 mod opening;
+mod package;
 mod readback;
 mod residency;
 mod retire;
@@ -44,10 +45,11 @@ mod unrun;
 pub use card::{COPY_TO_COMPUTE, ServedCard};
 pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
 pub use opening::{auto_adapter, open_auto_device};
+pub use package::{NO_TEST_SHADERS, PackageFault, SealedPackage, TEST_SHADERS_VARIABLE};
 pub use retire::distinct_samplers;
 pub use sealed::{
-    KERNEL_PUSH_BYTES, NO_TEST_SHADERS, SealedKernel, SealedRead, SealedShaders,
-    TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES, WRITE_ID_PUSH_BYTES,
+    KERNEL_PUSH_BYTES, SealedKernel, SealedRead, SealedShaders, TRIANGLE_PUSH_BYTES,
+    WRITE_ID_PUSH_BYTES,
 };
 pub use service::service_point;
 pub use unrun::{unrun_kernel, unrun_pipeline};

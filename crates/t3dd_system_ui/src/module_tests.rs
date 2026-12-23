@@ -81,6 +81,7 @@ fn assert_own_refused(hosted: &Hosted, code: ErrorCode) {
         decorations: false,
         header: WindowHeader::Own,
         ime: false,
+        placement: t3dd_platform::WindowPlacement::default(),
     };
     let answer = hosted.client.request_create(&spec);
     assert_eq!(answer.map_err(|error| error.code()), Err(code));

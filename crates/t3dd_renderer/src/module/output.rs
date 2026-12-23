@@ -486,7 +486,12 @@ impl DrawnOutput {
         if self.given.as_ref() == Some(&given) {
             return made;
         }
-        let worlds = match shown_worlds(&mut self.worlds, shapes, scenes, making) {
+        let worlds = match shown_worlds(
+            (&mut self.worlds, &self.place.outcome),
+            shapes,
+            scenes,
+            making,
+        ) {
             Ok(worlds) => worlds,
             Err(error) => {
                 // The memory of a moment: asked again, nothing given being noted.
@@ -562,7 +567,7 @@ pub(super) struct HeadParts {
 /// The worlds of an output as its contribution takes them, a reader of the counts made for those
 /// without one.
 fn shown_worlds(
-    worlds: &mut [OutputWorld],
+    (worlds, outcome): (&mut [OutputWorld], &OutputOutcome),
     shapes: Vec<(Arc<Generation>, SceneShape, CullShape)>,
     scenes: &[WorldScene],
     making: &Making<'_>,
@@ -601,6 +606,7 @@ fn shown_worlds(
             generation,
             link,
             images: Arc::clone(&world.images),
+            outcome: outcome.clone(),
             reader,
             views: views.collect(),
         });

@@ -83,7 +83,7 @@ couche ne déclare pas encore, `gpu.cut_missing`, `gpu.access_undeclared`, `gpu.
 | `gpu.readback_marks_full` | — | **retiré** : les cases d'un lot se chaînent dans les cases elles-mêmes (§3.13), sans capacité ni refus |
 | `gpu.watch_thread` | — | **renommé** `gpu.not_watch_thread`, sur le modèle de `gpu.not_main_thread` ; variante `NotWatchThread` |
 | `gpu.waits_full` | — | **retiré** : les attentes se donnent à `submit` (§3.11), aucune place n'est réservée dans le lot |
-| `gpu.readback_not_requested` | — | **découpé** : indice hors de l'anneau, `gpu.out_of_bounds` ; anneau sans mémoire (d'un autre appareil, ou rendu), `gpu.readback_unavailable` ; case libre (rien de demandé, emprunt ou abandon), `gpu.readback_not_requested` ; case abandonnée pendant un emprunt, `gpu.readback_abandoned` |
+| `gpu.readback_not_requested` | — | **découpé** : indice hors de l'anneau, `gpu.out_of_bounds` ; anneau sans mémoire (d'un autre appareil, ou rendu), `gpu.readback_unavailable` ; case libre (rien de demandé, emprunt ou abandon), `gpu.readback_not_requested` (la réalisation ; pour `ReadbackRing::try_take`, §3.13) ; case abandonnée pendant un emprunt, `gpu.readback_abandoned` |
 
 Codes neufs du amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md) : `gpu.pool_mismatch` (un lot rendu à une autre réserve que la
 sienne, §3.10), `gpu.readback_unavailable`, `gpu.readback_abandoned` (le découpage ci-dessus),

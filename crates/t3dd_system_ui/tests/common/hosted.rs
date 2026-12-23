@@ -194,6 +194,7 @@ impl Hosted {
                 decorations: header == WindowHeader::System,
                 header,
                 ime: false,
+                placement: t3dd_platform::WindowPlacement::default(),
             })
             .unwrap_or_else(|error| panic!("the window: {error:?}"));
         let client = self.client.clone();

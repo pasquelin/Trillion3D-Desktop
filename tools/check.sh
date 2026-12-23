@@ -21,9 +21,9 @@
 #     that bound a duration of real time, played on a machine at rest (`002-boucle-d-image` A9,
 #     point 34); a loaded machine would fail them for no fault of the code;
 #   - `gpu-metal` runs only when named, never in the CI: the conformance suite and the tests on
-#     the card of the realization of Metal, under the validation of Metal (`MTL_DEBUG_LAYER=1`,
-#     set by its command), which slows every call; on a machine without an adapter at the floor
-#     each test says "skipped", and off Apple's systems the crate is empty
+#     the card of the realization of Metal, and those of its boundary, under the validation of
+#     Metal (`MTL_DEBUG_LAYER=1`, set by its command), which slows every call; on a machine without
+#     an adapter at the floor each test says "skipped", and off Apple's systems the crates are empty
 #     (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 21 line 8 (a));
 #   - `build-settings` runs only when named, in a job of its own in the CI: it builds the
 #     crates that read a numeric build setting twice more, with what their tests take, in a
@@ -884,8 +884,8 @@ step() {
             shown="for each of $sealed_crates: cargo test -p <crate> --lib -- --ignored --list sealed_tests:: (N), then MTL_DEBUG_LAYER=1 cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::, which must say \"N passed\" and no line skipped:"
             set -- sealed_draw ;;
         gpu-metal)
-            description="the conformance suite and the tests on the card of the realization of Metal, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"
-            set -- env MTL_DEBUG_LAYER=1 cargo test -p t3dd_gpu_metal ;;
+            description="the conformance suite and the tests on the card of the realization of Metal, and those of its boundary, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"
+            set -- env MTL_DEBUG_LAYER=1 cargo test -p t3dd_gpu_metal -p t3dd_metal_bridge ;;
         release)
             description="the release profile compiles, the bench targets of the crates linked too, without the key of development of the test shaders"
             shown="env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo build --workspace --release; then the same with --bench '*' when a crate has a bench target"

@@ -12214,17 +12214,16 @@ fn said_of_rescue(end: &RescueEnd, said: &mut String) -> bool {
 /// Says in the journal of the events what came of a file of the preferences as the editor closed;
 /// one not written, on the stream of errors too.
 fn tell_kept(end: &KeptEnd, events: &mut EventsLog) {
-    let (what, path) = (end.what, end.path.display());
     let why = match &end.written {
         Some(Ok(())) => {
-            events.fact(format_args!("{what} kept in {path}"));
+            events.fact(format_args!("{} kept in {}", end.what, end.path.display()));
             return;
         }
         Some(Err(why)) => why.as_str(),
         None => NO_ANSWER,
     };
-    t3dd_base::say_error!("t3dd-editor: {what} not kept in {path}: {why}");
-    events.fact(format_args!("{what} not kept in {path}: {why}"));
+    let said = crate::kept_files::not_kept(end.what, &end.path, why);
+    tell_end(&said, events);
 }
 
 /// Fixed (structure): the steps of `--sweep` come back every two: a row of the tree and the next,
@@ -14255,6 +14254,32 @@ mod tests {
             let (held, _) = said(Ok(Locking::Held), partial);
             assert!(!held.contains("without a lock"), "{held}");
         }
+    }
+
+    /// A rescue copy refused by the disk is said with its path once, then the cause. The fault: the
+    /// cause named the copy a second time.
+    #[test]
+    fn a_rescue_copy_refused_is_said_with_its_path_once() {
+        let folder = t3dd_base::test_support::TestFolder::new("rescue-copy-refused");
+        // Its folder is a file: no disk writes it.
+        let file = folder.path().join("a-file");
+        assert!(std::fs::write(&file, "").is_ok());
+        let copy = file.join("a.rescue");
+        let written = crate::rescue::write(&copy, (folder.path(), None), "a scene");
+        assert!(written.is_err(), "{written:?}");
+        let named = copy.display().to_string();
+        let end = RescueEnd::Written(crate::scene_file::Rescued {
+            copy,
+            partial: None,
+            written,
+            restored: None,
+        });
+        let mut said = String::new();
+        assert!(
+            said_of_rescue(&end, &mut said),
+            "on the stream of errors too"
+        );
+        assert_eq!(said.matches(&named).count(), 1, "named once: {said}");
     }
 
     /// The journal says why the copy a scene was restored from is not removed, or was not read, as

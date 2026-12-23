@@ -97,6 +97,7 @@ mod ids;
 mod jobs;
 pub mod persist;
 mod play;
+mod play_sink;
 mod record;
 mod registry;
 mod schema;
@@ -199,6 +200,10 @@ pub use play::{
 };
 #[cfg(feature = "rollback")]
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};
+pub use play_sink::{
+    ActionSources, InputMotion, InputPlanar, InputPress, InputScalar, PlayActionSink, PlayRefusal,
+    StepActions,
+};
 pub use record::{
     CallRecordEntry, CallsPage, LineResult, SCRIPT_FORMAT, Script, ScriptCall, ScriptCheckpoint,
     ScriptHeader, ScriptJobEnd, ScriptLine, ScriptRun,

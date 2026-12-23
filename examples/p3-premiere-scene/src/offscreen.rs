@@ -5,10 +5,10 @@
 //! Its follow-up runs at the point of service of the module, off the image. The first graph goes
 //! with the stage, each one after it replaces the one in place between two images. A form that
 //! loses its images gives way to the last one that drew; without one the output fails, and is not
-//! opened again.
+//! opened again. An output whose device ends is opened again on the next one.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use t3dd_base::{ErrorCode, HasErrorCode, NameKey, NanoDuration, Nanos, Rate};
 use t3dd_ecs::World;
@@ -52,6 +52,18 @@ struct Shared {
     proved: AtomicU64,
     /// The form given up, until it is read.
     given_up: AtomicU64,
+    /// Whether the output is to open again, whatever its forms.
+    lost: AtomicBool,
+}
+
+impl Shared {
+    /// An image of the form `form` left: the word of those it lost before, not read yet, falls. Read
+    /// first: no write at each image.
+    fn note_drawn(&self, form: u64) {
+        if self.given_up.load(Ordering::Acquire) == form {
+            self.given_up.store(NO_FORM, Ordering::Release);
+        }
+    }
 }
 
 /// The head of the graph of an image: its settings applied, its instant placed, its consumers fed.
@@ -130,38 +142,21 @@ enum Next {
     Proved,
     /// It was lost: another one is asked.
     Again,
-    /// Its form lost as many images in a row as it may.
+    /// Its form lost as many images as it may.
     GiveUp,
+    /// The device ends, or its tapes are lost: the output opens again, no form is at fault.
+    Reopen,
 }
 
-/// The images a form lost in a row.
-#[derive(Debug, Default)]
-struct LostRow {
-    form: u64,
-    lost: u32,
-}
-
-impl LostRow {
-    /// Judges an image of the form `form` that ended as `lost` says, a form losing at most `most`
-    /// in a row. What the card had no room for at that instant blames no form.
-    fn judge(&mut self, form: u64, lost: Option<ImageLoss>, most: u32) -> Next {
-        if self.form != form {
-            *self = Self { form, lost: 0 };
-        }
+impl Next {
+    /// After an image that ended as `lost` says, whose run `failed` or not; `gives_up`: whether its
+    /// form lost as many as it may.
+    fn after(lost: Option<ImageLoss>, failed: bool, gives_up: bool) -> Self {
         match lost {
-            None => {
-                self.lost = 0;
-                Next::Proved
-            }
-            Some(ImageLoss::NoReserve | ImageLoss::LendRefused | ImageLoss::Retaken) => Next::Again,
-            Some(_) => {
-                self.lost = self.lost.saturating_add(1);
-                if self.lost >= most {
-                    Next::GiveUp
-                } else {
-                    Next::Again
-                }
-            }
+            Some(ImageLoss::DeviceEnded | ImageLoss::TapesLost) => Self::Reopen,
+            None if !failed => Self::Proved,
+            _ if gives_up => Self::GiveUp,
+            _ => Self::Again,
         }
     }
 }
@@ -172,9 +167,11 @@ struct OffscreenStage {
     outcome: OutputOutcome,
     service: ServiceRequester,
     clock: ImageClock,
-    row: LostRow,
     /// The images begun when the last one was judged.
     begun: u64,
+    /// The form of the last image, and its images in a row whose run failed.
+    form: u64,
+    failed_runs: u32,
     proved: u64,
     group: ImageGroup,
 }
@@ -197,9 +194,20 @@ impl OutputStage for OffscreenStage {
         // An image that ended before its plan, or whose run failed, left no word of its loss.
         let failed = end.begun == self.begun || report.failed;
         self.begun = end.begun;
-        let lost = end.lost.or(failed.then_some(ImageLoss::Interrupted));
-        match self.row.judge(end.form, lost, self.outcome.bound()) {
+        if self.form != end.form {
+            self.form = end.form;
+            self.failed_runs = 0;
+        }
+        self.failed_runs = if failed {
+            self.failed_runs.saturating_add(1)
+        } else {
+            0
+        };
+        let gives_up = self.outcome.gives_up_after(end.form, self.failed_runs)
+            || (self.proved != end.form && self.outcome.names_gone_objects());
+        match Next::after(end.lost, failed, gives_up) {
             Next::Proved => {
+                self.shared.note_drawn(end.form);
                 if self.proved != end.form {
                     self.proved = end.form;
                     self.shared.proved.store(end.form, Ordering::Release);
@@ -209,6 +217,12 @@ impl OutputStage for OffscreenStage {
             Next::Again => self.clock.asked = true,
             Next::GiveUp => {
                 self.shared.given_up.store(end.form, Ordering::Release);
+                self.service.request();
+            }
+            Next::Reopen => {
+                // Asked at each image lost so: the next device is not there at once.
+                self.clock.asked = true;
+                self.shared.lost.store(true, Ordering::Release);
                 self.service.request();
             }
         }
@@ -288,6 +302,13 @@ impl Opened {
                 stage: None,
             },
         })
+    }
+
+    /// Whether it serves on `device`: not on another one, nor once lost while the device goes on.
+    /// Lost with its device, it waits for the next one.
+    fn serves_on(&self, device: &Arc<GpuDevice>) -> bool {
+        self.access.same_device(&Arc::downgrade(device))
+            && !(self.shared.lost.load(Ordering::Acquire) && self.access.enter().is_some())
     }
 
     /// Brings its graphs forward. Whether an answer of the conductor is awaited.
@@ -384,8 +405,9 @@ impl Opened {
                         outcome,
                         service: desk.service.clone(),
                         clock: ImageClock::new(self.period),
-                        row: LostRow::default(),
                         begun: 0,
+                        form: NO_FORM,
+                        failed_runs: 0,
                         proved: NO_FORM,
                         group: ImageGroup(self.access.group()),
                     }),
@@ -415,8 +437,8 @@ impl Opened {
 }
 
 /// The output of the example without a window, followed from a point of service to the next.
-#[derive(Default)]
 pub struct Offscreen {
+    rules: OffscreenRules,
     opened: Option<Opened>,
     failed: bool,
 }
@@ -433,21 +455,25 @@ pub struct OffscreenServed {
 }
 
 impl Offscreen {
-    /// Opens the output once the device is there, opens it again on another device, and follows its
-    /// graphs.
+    /// An output not open yet, opened with `rules`.
+    pub fn new(rules: OffscreenRules) -> Self {
+        Self {
+            rules,
+            opened: None,
+            failed: false,
+        }
+    }
+
+    /// Opens the output once the device is there, opens it again on another device or once lost, and
+    /// follows its graphs.
     pub fn serve(
         &mut self,
         ctx: &mut ServiceContext<'_>,
-        rules: &OffscreenRules,
         service: &ServiceRequester,
     ) -> OffscreenServed {
         let device = t3dd_gpu::module_device(ctx.world).and_then(|device| device.upgrade());
-        let same = |opened: &Opened| {
-            device
-                .as_ref()
-                .is_some_and(|device| opened.access.same_device(&Arc::downgrade(device)))
-        };
-        if let Some(opened) = self.opened.take_if(|opened| !same(opened)) {
+        let serves = |opened: &Opened| device.as_ref().is_some_and(|held| opened.serves_on(held));
+        if let Some(opened) = self.opened.take_if(|opened| !serves(opened)) {
             opened.close(ctx.world);
         }
         let mut served = OffscreenServed {
@@ -458,7 +484,7 @@ impl Offscreen {
         let (Some(device), false) = (&device, self.failed) else {
             return served;
         };
-        match self.follow(ctx, device, rules, service) {
+        match self.follow(ctx, device, service) {
             Ok(awaits) => served.awaits = awaits,
             Err(code) => {
                 self.failed = true;
@@ -475,7 +501,6 @@ impl Offscreen {
         &mut self,
         ctx: &mut ServiceContext<'_>,
         device: &Arc<GpuDevice>,
-        rules: &OffscreenRules,
         service: &ServiceRequester,
     ) -> Result<bool, ErrorCode> {
         let Some((board, compiler)) = ctx
@@ -495,7 +520,12 @@ impl Offscreen {
         let opening = self.opened.is_none();
         let opened = match &mut self.opened {
             Some(opened) => opened,
-            none => none.insert(Opened::open(&mut state.graphs, device, rules, service)?),
+            none => none.insert(Opened::open(
+                &mut state.graphs,
+                device,
+                &self.rules,
+                service,
+            )?),
         };
         let before = opened.said;
         let followed = opened.follow(&mut state.graphs, &desk);
@@ -535,19 +565,30 @@ mod tests {
         assert_eq!(due(&mut clock, 35), Some(false));
     }
 
-    /// A form is given up after the images it lost in a row, never for a card without room, and an
-    /// image that left ends the row. Fault to see failing: every loss counted.
+    /// A form that draws again is not given up for the images it lost before. Fault to see failing: the
+    /// word kept, which ends for ever an output that draws.
     #[test]
-    fn a_form_that_loses_its_images_is_given_up() {
-        let mut row = LostRow::default();
-        let fault = Some(ImageLoss::PassFault);
-        assert_eq!(row.judge(1, fault, 2), Next::Again);
-        for _ in 0..4 {
-            assert_eq!(row.judge(1, Some(ImageLoss::NoReserve), 2), Next::Again);
+    fn a_form_that_draws_again_is_not_given_up() {
+        let shared = Shared::default();
+        shared.given_up.store(3, Ordering::Release);
+        shared.note_drawn(2);
+        assert_eq!(shared.given_up.load(Ordering::Acquire), 3, "another form");
+        shared.note_drawn(3);
+        assert_eq!(shared.given_up.load(Ordering::Acquire), NO_FORM);
+    }
+
+    /// The end of the device accuses no form, however many images it loses: the output opens again.
+    /// A form is given up for what counts against it alone. Fault to see failing: every loss judged
+    /// by the count of its form, which ends the output for ever with the device.
+    #[test]
+    fn the_end_of_the_device_gives_no_form_up() {
+        for lost in [ImageLoss::DeviceEnded, ImageLoss::TapesLost] {
+            assert_eq!(Next::after(Some(lost), true, true), Next::Reopen);
         }
-        assert_eq!(row.judge(1, None, 2), Next::Proved);
-        assert_eq!(row.judge(1, fault, 2), Next::Again);
-        assert_eq!(row.judge(2, fault, 2), Next::Again, "another form");
-        assert_eq!(row.judge(2, fault, 2), Next::GiveUp);
+        let fault = Some(ImageLoss::PassFault);
+        assert_eq!(Next::after(fault, false, false), Next::Again);
+        assert_eq!(Next::after(fault, false, true), Next::GiveUp);
+        assert_eq!(Next::after(None, false, false), Next::Proved);
+        assert_eq!(Next::after(None, true, false), Next::Again);
     }
 }

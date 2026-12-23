@@ -43,6 +43,9 @@ pub trait PresentationClock: Send {
 /// A point of the life of an image that the pacing markers carry.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PacingMarker {
+    /// A lot of steps whose boundaries sample the inputs leaves for the workers: its first node
+    /// samples them. Set after `SimStart`; never set while no sampler is placed.
+    InputSample,
     /// A lot of steps leaves for the workers.
     SimStart,
     /// A lot of steps came back.

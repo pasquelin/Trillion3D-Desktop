@@ -16,8 +16,8 @@ use t3dd_gpu::{
 };
 use t3dd_render_graph::{
     BufferRead, BufferReadWrite, DeclaredBuffer, DeclaredBufferDesc, DeclaredResource, ImageFacts,
-    ImportedBuffer, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp, Use,
-    UseToken,
+    ImportedBuffer, OutputOutcome, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault,
+    Stamp, Use, UseToken,
 };
 
 use crate::codes::{SCENE_NOT_ARRIVED, SCENE_NOT_THERE, SCENE_REPLACED};
@@ -97,23 +97,26 @@ struct Rank {
     images: Arc<ImagesMade>,
     /// Its number, from one.
     own: u64,
+    /// Whether the form that follows is refused.
+    outcome: OutputOutcome,
 }
 
 impl Rank {
     /// The one being declared, which follows those given.
-    fn next(images: &Arc<ImagesMade>) -> Self {
+    fn next(images: &Arc<ImagesMade>, outcome: &OutputOutcome) -> Self {
         Self {
             images: Arc::clone(images),
             own: images.given().saturating_add(1),
+            outcome: outcome.clone(),
         }
     }
 
     /// Whether the fault `code` counts against the graph. Not arrays the card does not have yet:
-    /// the next head that reaches the scene sends them. Nor arrays newer than the graph once the
-    /// contribution that knows them is given: it compiles, however long that takes, and the graph
-    /// itself says a compilation it refuses. Without one, only a blame ends it.
+    /// the next head that reaches the scene sends them. Nor arrays newer than the graph while the
+    /// contribution that knows them, given, is on its way, however long it compiles. Without one,
+    /// or once it is refused, only a blame ends it.
     fn blames(&self, code: ErrorCode) -> bool {
-        let followed = self.images.given() > self.own;
+        let followed = self.images.given() > self.own && !self.outcome.next_form_refused();
         code != SCENE_NOT_ARRIVED && !(code == SCENE_REPLACED && followed)
     }
 }
@@ -137,14 +140,10 @@ fn with_lot(
     done.unwrap_or(Err(refusal(SCENE_NOT_THERE)))
 }
 
-/// Counts in `link` the bytes put in the upload ring.
-fn note_sent(link: &SceneLink, bytes: usize) {
-    link.note_sent(t3dd_base::saturated_u64(bytes));
-}
-
-/// `bytes` put in the upload ring; `None` when it has no room left.
+/// `bytes` put in the upload ring, counted in `link`; `None` when it has no room left.
 fn put_in_ring(
     recorder: &mut PassRecorder<'_>,
+    link: &SceneLink,
     bytes: &[u8],
 ) -> Result<Option<BufferRange>, RecordFault> {
     let mut written = Ok(());
@@ -154,6 +153,7 @@ fn put_in_ring(
     match range {
         Ok(range) => {
             written.map_err(fault)?;
+            link.note_sent(t3dd_base::saturated_u64(bytes.len()));
             Ok(Some(range))
         }
         Err(GpuError::UploadFull { .. }) => Ok(None),
@@ -165,10 +165,11 @@ fn put_in_ring(
 /// has no room left: applied all the same, their place names no entity, not those of an image before.
 fn send_unit(
     recorder: &mut PassRecorder<'_>,
+    link: &SceneLink,
     bytes: &[u8],
     (to, to_offset): (BufferId, u64),
 ) -> Result<bool, RecordFault> {
-    if let Some(from) = put_in_ring(recorder, bytes)? {
+    if let Some(from) = put_in_ring(recorder, link, bytes)? {
         recorder.copy_buffer(&BufferCopy {
             from,
             to,
@@ -215,9 +216,7 @@ impl UploadPass {
                 let bytes = bytemuck::cast_slice(lot.records_of(unit));
                 let to_offset =
                     u64::from(unit.first) * t3dd_base::saturated_u64(TRANSFORM_RECORD_BYTES);
-                if send_unit(ctx.recorder(), bytes, (to, to_offset))? {
-                    note_sent(&self.link, bytes.len());
-                } else {
+                if !send_unit(ctx.recorder(), &self.link, bytes, (to, to_offset))? {
                     self.link.note_refused(unit.count);
                 }
             }
@@ -327,9 +326,8 @@ impl ApplyPass {
             return Ok(());
         }
         // Without them an instance would show where another one was: the image is given up rather.
-        let range = put_in_ring(ctx.recorder(), bytemuck::cast_slice(moves))?
+        let range = put_in_ring(ctx.recorder(), &self.link, bytemuck::cast_slice(moves))?
             .ok_or_else(|| refusal(t3dd_gpu::codes::UPLOAD_FULL))?;
-        note_sent(&self.link, size_of_val(moves));
         let span = Self::in_ring(ctx, &range)?;
         let count = t3dd_base::saturated_u32(moves.len());
         self.dispatch(ctx, self.pipelines.apply_moves, span, count)
@@ -347,11 +345,8 @@ impl ApplyPass {
                 let words = t3dd_base::saturated_u32(TRANSFORM_RECORD_BYTES) / WORD_BYTES;
                 [ctx.bind(buffer.token()).0, unit.first * words]
             }
-            None => match put_in_ring(ctx.recorder(), bytemuck::cast_slice(records))? {
-                Some(range) => {
-                    note_sent(&self.link, size_of_val(records));
-                    Self::in_ring(ctx, &range)?
-                }
+            None => match put_in_ring(ctx.recorder(), &self.link, bytemuck::cast_slice(records))? {
+                Some(range) => Self::in_ring(ctx, &range)?,
                 None => {
                     self.link.note_refused(unit.count);
                     return Ok(());
@@ -410,7 +405,7 @@ pub fn declare_scene(
     set: &mut PassSetBuilder,
     shape: &SceneShape,
     generation: &Arc<Generation>,
-    (link, images): (&Arc<SceneLink>, &Arc<ImagesMade>),
+    (link, images, outcome): (&Arc<SceneLink>, &Arc<ImagesMade>, &OutputOutcome),
     pipelines: &ScenePipelines,
 ) -> DeclaredBuffer {
     const COMPUTE: ReadStage = ReadStage::Compute;
@@ -463,7 +458,7 @@ pub fn declare_scene(
     pass.splittable(count + written.map_or(0, |(units, _)| units));
     pass.record(Box::new(UploadPass {
         link: Arc::clone(link),
-        rank: Rank::next(images),
+        rank: Rank::next(images, outcome),
         generation: Arc::clone(generation),
         arrays,
         records: written,
@@ -481,7 +476,7 @@ pub fn declare_scene(
     let records = records.map(|records| pass.storage_read_buffer(records, COMPUTE));
     pass.record(Box::new(ApplyPass {
         link: Arc::clone(link),
-        rank: Rank::next(images),
+        rank: Rank::next(images, outcome),
         generation: Arc::clone(generation),
         pipelines: *pipelines,
         units,
@@ -502,6 +497,7 @@ mod tests {
         BufferDesc, BufferUsage, DeviceOptions, GpuDevice, MemoryKind, Opcode, PassHeader,
         PassRegion, RegionOutcome,
     };
+    use t3dd_render_graph::test_support::outcome_by_hand;
 
     use super::*;
 
@@ -529,19 +525,24 @@ mod tests {
         assert_eq!(read(GENERATION, None), Ok(()));
     }
 
-    /// Arrays not there yet blame no graph; a graph older than them is blamed until the
-    /// contribution that follows is given, or a window nothing follows would stay still without a
-    /// word. Fault to see failing: the graph excused though nothing follows it.
+    /// Arrays not there yet blame no graph; a graph older than them is blamed unless
+    /// the contribution that follows, given, is on its way, or a window nothing follows would stay
+    /// still without a word. Fault to see failing: the graph excused though nothing follows
+    /// it, or though what follows is refused.
     #[test]
     fn a_graph_older_than_its_arrays_is_blamed() {
         let images = Arc::new(ImagesMade::default());
-        let rank = Rank::next(&images);
+        let [coming, refused] = [false, true].map(outcome_by_hand);
+        let ranks = [&coming, &refused].map(|outcome| Rank::next(&images, outcome));
         for followed in [false, true] {
             // Its own contribution, then the next one.
             images.note_given();
-            assert!(!rank.blames(SCENE_NOT_ARRIVED));
-            assert_eq!(rank.blames(SCENE_REPLACED), !followed);
-            assert!(rank.blames(SCENE_NOT_THERE));
+            for rank in &ranks {
+                assert!(!rank.blames(SCENE_NOT_ARRIVED));
+                assert!(rank.blames(SCENE_NOT_THERE));
+            }
+            let blamed = ranks.each_ref().map(|rank| rank.blames(SCENE_REPLACED));
+            assert_eq!(blamed, [!followed, true]);
         }
     }
 
@@ -577,8 +578,11 @@ mod tests {
             .begin_copy(&PassHeader::main(1, PassRegion::image(0)))
             .unwrap_or_else(|error| panic!("a pass: {error}"));
         let small = &bytes[..size_of::<TransformRecord>()];
-        assert_eq!(send_unit(&mut pass, small, (records, 0)), Ok(true));
-        assert_eq!(send_unit(&mut pass, &bytes, (records, PLACE)), Ok(false));
+        let link = SceneLink::new(NonZeroUsize::MIN, 0);
+        let sent = send_unit(&mut pass, &link, small, (records, 0));
+        assert_eq!(sent, Ok(true));
+        let sent = send_unit(&mut pass, &link, &bytes, (records, PLACE));
+        assert_eq!(sent, Ok(false));
         let tape = pass
             .finish()
             .unwrap_or_else(|error| panic!("the tape: {error}"));

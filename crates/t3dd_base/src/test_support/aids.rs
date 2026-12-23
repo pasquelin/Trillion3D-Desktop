@@ -670,6 +670,38 @@ pub fn without_comments(source: &str) -> String {
     kept
 }
 
+/// The contents of the texts of the Rust source `source`, in their order, as written (escapes
+/// kept): never one a comment holds.
+pub fn texts_in(source: &str) -> Vec<&str> {
+    let mut texts = Vec::new();
+    let mut at = 0;
+    while at < source.len() {
+        if let Some(end) = comment_end(source, at) {
+            at = end;
+        } else if let Some(literal) = literal_at(source, at) {
+            texts.extend(literal.text.and_then(|text| source.get(text)));
+            at = literal.end;
+        } else {
+            at += 1;
+        }
+    }
+    texts
+}
+
+/// Every Rust file under `folder` out of its folders `tests`, sorted, each with its code without
+/// its comments ([`without_comments`]): what a guard reads of a crate, from its `src`.
+pub fn code_files(folder: &Path) -> std::io::Result<Vec<(PathBuf, String)>> {
+    let mut read = Vec::new();
+    for path in rust_files(folder)? {
+        let inside = path.strip_prefix(folder).unwrap_or(&path);
+        if inside.iter().all(|part| part != "tests") {
+            let code = without_comments(&std::fs::read_to_string(&path)?);
+            read.push((path, code));
+        }
+    }
+    Ok(read)
+}
+
 /// Fixed (format, the language): what opens a module of tests, as the guards that read a source
 /// look for it.
 pub const TEST_MODULE_START: &str = "#[cfg(test)]\nmod ";
@@ -733,7 +765,8 @@ fn item_end(item: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        bare_code, comment_end, is_comment_line, literal_at, without_comments, without_line_comment,
+        TestFolder, bare_code, code_files, comment_end, is_comment_line, literal_at, texts_in,
+        without_comments, without_line_comment, write_file,
     };
 
     /// The code after a module of tests in the middle of a file is read; the module, its
@@ -793,6 +826,38 @@ mod tests {
         assert_eq!(comment_end("// a\nb", 0), Some(4));
         assert_eq!(comment_end("/* a", 0), Some(4));
         assert_eq!(comment_end("a / b", 2), None);
+    }
+
+    /// The texts of a source are read as written, raw ones too, never one a comment holds, nor a
+    /// quote alone.
+    #[test]
+    fn the_texts_of_a_source_are_read_out_of_its_comments() {
+        let source = "let a = \"b\\\"c\"; // \"no\"\n/* \"no\" */ f('\"', r#\"d\"e\"#);";
+        assert_eq!(texts_in(source), ["b\\\"c", "d\"e"]);
+    }
+
+    /// The code of a crate is read whole, its folders of tests and its comments left out; a folder
+    /// `tests` above it leaves nothing out.
+    #[test]
+    fn the_code_of_a_crate_leaves_out_its_folders_of_tests() {
+        let base = TestFolder::new("code-files");
+        let folder = base.path().join("tests");
+        for (file, text) in [
+            ("a.rs", "a // no"),
+            ("in/tests.rs", "b"),
+            ("in/tests/c.rs", "no"),
+            ("d.txt", "no"),
+        ] {
+            write_file(&folder.join(file), text);
+        }
+        let read = code_files(&folder).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            read,
+            [
+                (folder.join("a.rs"), "a ".to_owned()),
+                (folder.join("in/tests.rs"), "b".to_owned()),
+            ]
+        );
     }
 
     /// The counter sees an allocation: a count of zero in a test of allocations means something.

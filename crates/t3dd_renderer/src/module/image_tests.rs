@@ -315,6 +315,28 @@ fn arrays_the_card_never_had_are_not_read() {
     });
 }
 
+/// The stage of an output without a window plays its first image before the consumer of the scene is
+/// inscribed: without a head, it sends none of the arrays, which nobody would know sent; then the
+/// whole world shows. Fault to see failing: the head taken for one that reached the
+/// scene before any came, the scene stays empty for ever.
+#[test]
+fn an_image_before_the_first_head_sends_nothing() {
+    within_limit(|| {
+        // Fixed (test): the arrays asked, made, declared, their graph compiled.
+        const SERVICES: u32 = 8;
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        let end = (0..SERVICES).find_map(|_| {
+            rig.serve();
+            rig.passes(0)
+        });
+        let lost = end.map(|end| end.lost);
+        assert_eq!(lost, Some(Some(ImageLoss::Retaken)));
+        rig.settle();
+    });
+}
+
 /// A step of `count` entities the scene does not hold, a light or a camera each: records for the
 /// room of an image, nothing for the scene.
 fn crowd(count: u32) -> Step {
@@ -361,6 +383,42 @@ fn a_long_compilation_after_two_growths_gives_no_form_up() {
         rig.compilations_held = false;
         rig.settle();
         assert!(rig.compiled(0) > compiled + 1);
+    });
+}
+
+/// The room of an image grows, and the card refuses the passes that know it: those in force, older
+/// than what the images bring, are to be given up after `render_graph.trial.lost_images` images. Once
+/// the card takes passes again, the next growth draws. Fault to see failing: the passes excused for
+/// ever once others are given, the image still without a word.
+#[test]
+fn passes_whose_next_ones_are_refused_are_given_up() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules {
+            // The records go through a buffer of the declared room.
+            unified: Some(false),
+            ..Rules::default()
+        });
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let (given, compiled) = (rig.given, rig.compiled(0));
+        rig.graphs.faults.refused = Some(t3dd_render_graph::codes::MEMORY_OVER_BUDGET);
+        rig.head(0, &[crowd(200)]);
+        rig.serve();
+        assert_eq!((rig.given, rig.compiled(0)), (given + 1, compiled));
+        for _ in 0..LOST_IMAGES {
+            assert!(!rig.gives_up(0));
+            rig.head(0, &[crowd(200)]);
+            let lost = rig.passes(0).and_then(|end| end.lost);
+            assert_eq!(lost, Some(ImageLoss::PassFault));
+        }
+        assert!(rig.gives_up(0), "nothing follows them");
+        // The memory is free again: the passes of the next growth are taken.
+        rig.graphs.faults.refused = None;
+        rig.head(0, &[crowd(800)]);
+        rig.settle();
+        assert!(rig.compiled(0) > compiled);
+        assert!(!rig.gives_up(0));
     });
 }
 
@@ -822,7 +880,7 @@ fn image_allocates_nothing_once_warm() {
 
 /// One object that moves among a hundred thousand sends one record of 64 bytes, and nothing else of
 /// the scene, whether the ring is read by the card or copied from. Fault to see failing: the block
-/// of the object sent again with its record.
+/// of the object sent again with its record; the count emptied as the next image begins.
 #[test]
 fn one_moved_instance_among_100k_sends_one_record() {
     within_limit(|| {
@@ -841,8 +899,12 @@ fn one_moved_instance_among_100k_sends_one_record() {
             rig.head(0, &[moved]);
             assert_eq!(carried(&rig), 1);
             assert!(rig.passes(0).is_some_and(ran));
-            let sent = rig.shared().link.sent();
-            assert_eq!(sent, 64, "unified {unified}");
+            let sent =
+                |rig: &Rig| rig.with_scene(|scene| rig.shared().link.sent(scene.last_image_left()));
+            assert_eq!(sent(&rig), 64, "unified {unified}");
+            // The next image begins: what it sends is not known yet, the last count stays.
+            rig.head(0, &[]);
+            assert_eq!(sent(&rig), 64, "unified {unified}, an image under way");
         }
     });
 }

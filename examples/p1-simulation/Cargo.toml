@@ -62,6 +62,9 @@ t3dd_ecs = { path = "../../crates/t3dd_ecs", features = ["test-support"] }
 t3dd_command = { path = "../../crates/t3dd_command", features = ["test-support"] }
 t3dd_settings = { path = "../../crates/t3dd_settings", features = ["test-support"] }
 t3dd_tasks = { path = "../../crates/t3dd_tasks", features = ["allocation-probe"] }
+# The measure by thread the programs of the probe give it (`alloc_per_task`, `world_demo`): it is the
+# global allocator of a program that names it, so those that install the one of `t3dd_alloc` never do.
+allocation-counter = { workspace = true }
 
 # For the test of the stop on a signal only (`tests/stop_on_signal.rs`, Unix): the number of
 # `SIGTERM`, which the code of a process forced out by it is made of.
