@@ -289,6 +289,9 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         status_board,
         pressure,
         signals,
+        state,
+        threads,
+        followed,
         ..
     } = parts;
     // Declared before the host of the modules and every part made below, so that a start refused
@@ -438,6 +441,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             },
             Arc::clone(&wait_out),
         ),
+        followed: followed.map(|sets| (sets, state)),
     }));
     // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
     let registry = service.registry();
@@ -519,6 +523,17 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             more: Vec::new(),
         },
     )?;
+    // The number of the track of the program, when it asked for one: kept before any other track
+    // can be born, so that no track of the conductor ever takes it.
+    if let Some(program) = commands.program_track() {
+        let aside = conductor.set_aside_track()?;
+        if aside != program {
+            return Err(error::part(
+                "the track of the program",
+                &format!("the conductor kept the number {aside}, the commands go to {program}"),
+            ));
+        }
+    }
     // Born with the graphs of generation 1 bound: in force at once (point 146).
     host.graphs_in_force(generation);
     let key =
@@ -592,6 +607,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             commands,
         }),
         main,
+        threads,
         journal_file,
         stop_limit,
         journal_closed_by: None,

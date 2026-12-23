@@ -1816,6 +1816,8 @@ impl Registry {
         }
         // The calls still in its queue answer that it closed (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
         self.answer_left(inbound, &crate::gate::track_closed(track));
+        // The ends of jobs that wait for room in it: no boundary makes any for them now.
+        self.wake_every_end_waiting_room(inbound);
         self.wake_replays_asleep_on(track);
         self.closed_main_wakes_the_service(track);
         true
@@ -1992,9 +1994,12 @@ impl Registry {
         }
     }
 
-    /// Answers `envelope` with `gone`: the track it was sent to is no more.
-    fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
-        self.fail_and_finish(&mut envelope, gone.clone());
+    /// Answers `envelope` with `gone`: the track it was sent to is no more. The end of a job that
+    /// failed keeps its own error.
+    pub(crate) fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
+        let own = envelope.error.take();
+        let own = own.filter(|_| envelope.kind == CallKind::JobEnd);
+        self.fail_and_finish(&mut envelope, own.unwrap_or_else(|| gone.clone()));
         self.send_out(envelope);
     }
 

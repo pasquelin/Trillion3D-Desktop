@@ -200,7 +200,9 @@ pub struct CommandSettings {
     /// How long the calls asked before `engine.stop` may stay stuck for want of room, none of
     /// them moving on, before the stop passes ahead of them; 0: at the first look. A reader
     /// that only reads slowly moves them on, and the stop waits its turn; answers read that
-    /// leave them stuck (those of other tracks) do not hold the stop back.
+    /// leave them stuck (those of other tracks) do not hold the stop back. It also bounds the
+    /// time the HTTP server of the tool gives, at its stop, to the answers of the calls it
+    /// accepted.
     #[reflect(range(b::STOP_WAIT_MAX_MS_LEAST..=b::STOP_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = d::STOP_WAIT_MAX_MS, machine = none,
               origin = "reasoning: calls that do not move for a second are held by a reader that reads no more; a person who asked the stop waits no longer than that for it",

@@ -49,6 +49,7 @@ mod tests;
 
 pub(crate) use birth::errors::not_prepared as birth_not_prepared;
 pub use birth::{BornTrack, CompiledTrackGraphs, TrackBirth};
+pub(crate) use nodes::global_pass_at_the_stop;
 pub use swap::{CodeSwap, ServiceContext, ServiceHook, SwapReport};
 pub use template::{
     CompiledService, GROUP_CHECK_NODE, ServiceBindRefused, ServicePlace, ServiceTemplate,

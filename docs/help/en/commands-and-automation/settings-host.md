@@ -231,7 +231,9 @@ lets its registry go.
   host (`ProgramCommands::NONE`), whereas a program that brings its own commands and holds that
   track on a thread of its own (`MainTrackHolder::Program`, as the editor will once it serves its
   own commands through the host) opens it before any server and has its calls applied there,
-  without waking this loop.
+  without waking this loop. In a host that runs a simulation, the main track belongs to its
+  conductor: the program asks for a track of its own beside it (`MainTrackHolder::Beside`), where
+  the calls of its commands go by default; no step and no image waits for it.
 - **The workers of the service** of this host take the class `economy` where the machine has
   slower cores: a host that draws no image has no image to keep fast. Under Windows they take
   `prompt`, where a thread below the normal priority waits while other programs fill the cores.
@@ -251,12 +253,12 @@ lets its registry go.
 ## Its stop
 
 When the input ends, the server answers the calls on their way and its threads are asked to
-stop; then the player's files that wait are written. The stop waits for them no longer than
+stop; then the player's files that wait are written, and the jobs that go on are ended. The stop waits for them no longer than
 `engine.stop.user_files_budget_ms`: past it — a frozen network folder, a disk that no longer
 answers — each file not written is named in the journal, its former file stays whole, and the
 stop goes on. The scheduler stops. The stacks of panics that still wait are then written to
 the journal: a thread stuck in the middle of a panic holds them no longer than what the
-player's files left of `engine.stop.user_files_budget_ms`, the limit of the two waits together,
+player's files and the jobs left of `engine.stop.user_files_budget_ms`, the limit of these waits together,
 and the journal says how many were not written. The registry of the commands ends (its folder
 of checkpoints, locked while the program runs, is let go: nothing is left behind), and the
 file of the journal the host opened is closed.
@@ -267,6 +269,13 @@ asked before it are served first; it goes ahead of them only when they stay stuc
 moving on, for `command.stop_wait_max_ms` (one second by default; 0 lets it pass at once). The host
 sleeps meanwhile: it wakes when an answer is read, or when that time is up, never to look in a
 loop. The frame loop page, [frame.md](../frame/frame.md), says more.
+
+The stop tells the end of every job, once, by `job.finished`. A job already done is told
+finished, one that failed is told failed. When its end can no longer be applied — a track other
+than the main one, closed by the stop — a job done is told failed, its track closed; past the time
+of the stop, it is told cancelled. A job still going on is cancelled: the stop waits for it within what the files of the
+player left of `engine.stop.user_files_budget_ms`, and past that time it is told cancelled all
+the same. The checkpoints of a cancelled job stay, to resume it.
 
 What ended the host decides its exit code: stopped by `engine.stop`, it ends in success,
 whatever its server says as it stops; stopped on a panic, in failure; ended by its input, in

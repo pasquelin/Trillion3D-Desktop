@@ -60,11 +60,10 @@ use t3dd_tasks::{
 
 pub use world::ServiceOnlyWorld;
 
-use crate::boot::MainTrackHolder;
 use crate::boot::limits::MemoryWatcher;
 use crate::engine_commands::StopAsk;
 use crate::events::{HostSorter, RestPass};
-use crate::host::{HostState, ProgramStep, rank_of};
+use crate::host::{HostState, ProgramStep};
 use crate::settings::apply::{ChangedParts, FoundationInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
@@ -515,9 +514,9 @@ pub struct ServiceOnlyLoop {
     pub(crate) host_sets: Arc<[&'static SettingSetDecl]>,
     /// The facts a lot gathers for the registry: none when nothing changed.
     pub(crate) pending_facts: Option<FactSet>,
-    /// Whether the files of the player that wait are written now, their delay ended: the
-    /// stop.
-    pub(crate) flush: bool,
+    /// Whether the lots start the write of every file of the player that waits, whatever its
+    /// delay: the stop.
+    pub(crate) writes_saves: bool,
     /// The end of the wait of the stop for the files of the player
     /// (`engine.stop.user_files_budget_ms`): a due of the loop, which sleeps until it.
     pub(crate) stop_due: Option<Nanos>,
@@ -536,14 +535,16 @@ const NO_CALL: u32 = 0;
 /// Fixed (structure): the reads of a boundary are played from the first.
 const FIRST_READ: u32 = 0;
 
-/// One boundary « commands only » of the main track and the reads of node 2, whoever holds the
+/// One boundary « commands only » of `track` — the main track, or that a program holds beside
+/// it — and the reads of node 2, whoever holds the
 /// track: the facade at each lot, the program on its own thread (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
-/// 68). Each boundary opens a step of the commands of the main track: the ranks of its calls start
+/// 68). Each boundary opens a step of the commands of the track: the ranks of its calls start
 /// again at each. Every read that waits in the table is played — those a former boundary left at
 /// the end of its budget with those of this one — until `reads_deadline`, or, `None`, the end the
 /// boundary leaves them. Nothing allocates when nothing comes.
-pub(crate) fn play_main_boundary(
+pub(crate) fn play_commands_boundary(
     registry: &Registry,
+    track: TrackId,
     world: &mut dyn WorldAccess,
     commands: &mut TrackCommands,
     step: ProgramStep<'_>,
@@ -556,7 +557,7 @@ pub(crate) fn play_main_boundary(
             steps: step.steps,
             tick: step.tick,
             opens_step: true,
-            track: TrackId::MAIN,
+            track,
             budget: step.budget,
             play_limits: step.limits,
             commands,
@@ -593,14 +594,18 @@ impl ServiceOnlyLoop {
         let service = &mut self.lent.service;
         service.begin_lot(now, &self.commands);
         service.apply_waiting();
-        let saves_due = if self.flush { Nanos(u64::MAX) } else { now };
-        service.start_due_saves(&self.commands, &mut self.saves, saves_due);
+        if self.writes_saves {
+            service.start_saves_at_the_stop(&self.commands, &mut self.saves);
+        } else {
+            service.start_due_saves(&self.commands, &mut self.saves, now);
+        }
         // The boundary of the main track and its reads, when the facade holds it; the program
         // that holds it plays them on its own thread.
         let boundary_applied = match &mut self.facade_track {
             Some(track) => {
-                let (boundary, reads) = play_main_boundary(
+                let (boundary, reads) = play_commands_boundary(
                     &self.commands,
+                    TrackId::MAIN,
                     &mut track.world,
                     &mut track.commands,
                     ProgramStep {
@@ -678,11 +683,7 @@ impl ServiceOnlyLoop {
             parts.mark(set);
         }
         for (set, _fields, values) in registry.changed_sets() {
-            if let Some(rank) = rank_of(&self.host_sets, set)
-                && let Some(follower) = self.state.followers.get(rank).and_then(|slot| slot.get())
-            {
-                follower(values);
-            }
+            self.state.tell_follower(&self.host_sets, set, values);
         }
         let mut memory = None;
         // The configuration given now holds the topology read again once its facts are
@@ -893,12 +894,12 @@ impl ServiceOnlyLoop {
         .min()
     }
 
-    /// Who holds the main track (amendment 68 point 5): the facade when its loop plays it.
-    pub(crate) fn main_track_holder(&self) -> MainTrackHolder {
-        if self.facade_track.is_some() {
-            MainTrackHolder::Facade
-        } else {
-            MainTrackHolder::Program
+    /// The track the program holds, if any (amendment 68 point 5): the main one when the facade
+    /// does not play it, or the one beside it.
+    pub(crate) fn track_of_program(&self) -> Option<TrackId> {
+        match self.facade_track {
+            Some(_) => self.commands.program_track(),
+            None => Some(TrackId::MAIN),
         }
     }
 
@@ -914,6 +915,7 @@ impl ServiceOnlyLoop {
             || self.pending_facts.is_some()
             || self.upkeep.topology_waits == TopologyWait::Pass
             || self.upkeep.reread_ended()
+            || (self.writes_saves && crate::stop::a_save_waits(self.lent.service.user_saves()))
             || self.next_due().is_some_and(|due| due <= self.clock.now())
     }
 
@@ -1077,7 +1079,8 @@ impl ServiceOnlyLoop {
     /// From now on, the files of the player that wait are written at once, and the loop has a
     /// due at `deadline`, the end of the wait of the stop.
     pub fn flush_saves(&mut self, deadline: Nanos) {
-        self.flush = true;
+        self.lent.service.hold_user_saves();
+        self.writes_saves = true;
         self.stop_due = Some(deadline);
         self.waker.wake();
     }
@@ -1090,16 +1093,6 @@ impl ServiceOnlyLoop {
     /// The clock of the loop.
     pub fn now(&self) -> Nanos {
         self.clock.now()
-    }
-
-    /// Whether no file of the player is being written, and none waits that a flush has not
-    /// tried once: written, or its write ended in failure.
-    pub fn saves_settled(&self) -> bool {
-        self.lent
-            .service
-            .user_saves()
-            .iter()
-            .all(|save| !save.writing && (!self.flush || save.due > self.clock.now()))
     }
 
     /// The waker of the loop.

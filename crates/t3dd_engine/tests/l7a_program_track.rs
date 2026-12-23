@@ -26,13 +26,15 @@ use t3dd_engine::{EngineBuilder, MainTrackHolder, ProgramCommands, start};
 use self::calls::{call, json};
 use self::common::{Project, alone, look_for, started};
 use self::program::{
-    ADD_ONE, PROGRAM, Plays, WindowEnd, answer_of, open_window, program_host, program_launch,
-    serve_program, serve_program_window, serve_program_window_in,
+    ADD_ONE, PROGRAM, Plays, Window, WindowEnd, answer_of, open_window, program_host,
+    program_launch, serve_program, serve_program_window, serve_program_window_in,
 };
 use program::counter_commands::{AddCommand, FillCommand, GetCommand, RunCommand};
 use t3dd_command::COMMAND_LIST;
 use t3dd_engine::{EngineStopCommand, ErrorListCommand};
+use t3dd_reflect::Reflect;
 use t3dd_settings::commands::commands::SetCommand;
+use t3dd_settings::{SettingSetDecl, Settings};
 
 /// Calls `name` with `args` as a person, through the outbound queue, and waits for its final
 /// answer: its status and its code of error, if any.
@@ -276,7 +278,8 @@ fn a_program_code_is_in_the_code_table() {
     assert!(text.contains("the program editor"), "{text}");
 }
 
-/// A host with a conductor given `MainTrackHolder::Program` is refused at its start,
+/// A host with a conductor given `MainTrackHolder::Program`, which asks for the main track
+/// itself, is refused at its start,
 /// `engine.main_track_held`, before any thread. Fault posed: the refusal forgotten → two holders
 /// of the main track.
 #[test]
@@ -302,6 +305,202 @@ fn a_program_track_in_a_host_with_a_conductor_is_refused() {
             ..PROGRAM
         },
     ))));
+}
+
+/// A set of settings of the program itself.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "probe.settings", version = 1, default)]
+#[settings(domain = "probe", group = none)]
+pub struct ProbeSettings {
+    /// A count.
+    #[reflect(range(0..=64), unit = "count(probes)")]
+    #[setting(default = 3, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author)]
+    pub count: u32,
+}
+
+/// The sets of the program beside a conductor.
+static PROBE_SETS: [&SettingSetDecl; 1] = [ProbeSettings::DECL];
+
+/// The program of the tests beside a conductor: its commands on a track of its own.
+const BESIDE: ProgramCommands = ProgramCommands {
+    main_track: MainTrackHolder::Beside,
+    ..PROGRAM
+};
+
+/// An engine with a conductor whose program holds a track beside the main one, and the window that
+/// holds that track, which plays as `plays` says; with what the program serves with.
+fn beside_a_conductor(
+    project: &Project,
+    plays: Plays,
+) -> (t3dd_engine::Engine, Window, t3dd_engine::ServedBy) {
+    let mut engine = EngineBuilder::new(
+        t3dd_base::HostKind::Editor,
+        t3dd_base::HostProfile::Headless,
+    )
+    .arguments(project.arguments(&[]))
+    .program(BESIDE)
+    .sets(&PROBE_SETS)
+    .start()
+    .unwrap_or_else(|error| panic!("the engine starts: {}", t3dd_engine::error_text(&error)));
+    let served = engine
+        .served()
+        .unwrap_or_else(|| panic!("a program beside the conductor is served"));
+    assert!(engine.served().is_none(), "given once");
+    let opener = served
+        .program_track_opener()
+        .unwrap_or_else(|error| panic!("the opener: {}", t3dd_engine::error_text(&error)));
+    let again = served.program_track_opener().err();
+    assert!(
+        again.is_some_and(|refused| refused.code.as_str() == "engine.main_track_held"),
+        "the opener is given once"
+    );
+    let registry = served.commands();
+    let boundary = (
+        t3dd_command::BoundaryBudget::with_defaults(
+            t3dd_base::NS_PER_SECOND / u64::from(WINDOW_HZ.get()),
+        ),
+        t3dd_command::PlayLimits::with_rules(WINDOW_HZ),
+    );
+    let window = Window::open(registry, opener, boundary, plays)
+        .unwrap_or_else(|error| panic!("the window opens: {error}"));
+    (engine, window, served)
+}
+
+/// Fixed (test): the steps per second the bounds of the window are counted at.
+const WINDOW_HZ: core::num::NonZeroU32 = match core::num::NonZeroU32::new(60) {
+    Some(rate) => rate,
+    None => panic!("a rate of steps is at least one a second"),
+};
+
+/// A conductor and a program in one host: the conductor plays the main track, and the commands of
+/// the program, alone or in a batch, are applied on the thread of the window, on the track beside
+/// it; a command of the engine is answered by the conductor meanwhile. Fault posed: the commands of
+/// the program sent to the main track → refused by a world without the counter.
+#[test]
+fn a_program_holds_a_track_beside_a_conductor() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (mut engine, window, served) = beside_a_conductor(&project, Plays::OfItself);
+    let registry = served.commands();
+    let caller = std::thread::spawn(move || {
+        let said = (|| {
+            let added = called(&registry, AddCommand::NAME, r#"{"by": 3}"#)?;
+            let batch = format!(
+                r#"{{"steps":[{{"name":"{0}","args":{ADD_ONE}}},{{"name":"{0}","args":{ADD_ONE}}}]}}"#,
+                AddCommand::NAME
+            );
+            let batched = called(&registry, t3dd_command::RUN_BATCH, &batch)?;
+            let listed = called(&registry, "setting.list", r#"{"limit":1}"#)?;
+            Ok::<_, String>([added, batched, listed])
+        })();
+        let total = window.seen.total.load(std::sync::atomic::Ordering::SeqCst);
+        // Whatever the calls gave, the run ends.
+        let _stop = registry.call(
+            &mut interface_person(),
+            CallRequest::json(EngineStopCommand::NAME, "{}"),
+        );
+        (said, total, window)
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    let (said, total, window) = caller
+        .join()
+        .unwrap_or_else(|_| panic!("the thread that calls ends"));
+    assert_eq!(said, Ok([(Status::Done, None); 3]));
+    assert_eq!(total, 5, "applied by the window");
+    let _report = engine.stop();
+    drop(window);
+}
+
+/// A program beside a conductor reads the values of its own set as the start resolved them, and
+/// hears a change of it while the conductor runs; the thread it asked of the host ends with the
+/// stop. Fault posed: the pass of the settings of the conductor tells no program → the change never
+/// heard.
+#[test]
+fn a_program_beside_a_conductor_follows_its_settings() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (mut engine, window, served) = beside_a_conductor(&project, Plays::OfItself);
+    let count_of = |values: &dyn Reflect| {
+        t3dd_reflect::value_as::<ProbeSettings>(values).map(|probe| probe.count)
+    };
+    assert_eq!(
+        served.resolved(ProbeSettings::DECL).and_then(count_of),
+        Some(3)
+    );
+    let (tell, heard) = std::sync::mpsc::channel();
+    assert!(served.follow(
+        ProbeSettings::DECL,
+        Box::new(move |values| {
+            let _told = tell.send(count_of(values));
+        }),
+    ));
+    let caller = std::thread::spawn(move || {
+        let registry = served.commands();
+        let (ran, runs) = std::sync::mpsc::channel();
+        let started = served.spawn_dedicated(
+            "t3dd-test-server",
+            Box::new(move || {
+                let _ran = ran.send(());
+            }),
+        );
+        let ran = started.is_ok() && runs.recv_timeout(PROGRAM_WAIT).is_ok();
+        let set = called(
+            &registry,
+            SetCommand::NAME,
+            r#"{"name":"probe.count","value":"7"}"#,
+        );
+        let count = heard.recv_timeout(PROGRAM_WAIT);
+        let _stop = registry.call(
+            &mut interface_person(),
+            CallRequest::json(EngineStopCommand::NAME, "{}"),
+        );
+        (ran, set, count)
+    });
+    let _run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let (ran, set, count) = caller
+        .join()
+        .unwrap_or_else(|_| panic!("the thread that calls ends"));
+    assert!(ran, "a dedicated thread of the program runs");
+    assert_eq!(set, Ok((Status::Done, None)));
+    assert_eq!(count, Ok(Some(7)));
+    let report = engine.stop();
+    assert_eq!(report.stop.map(|stop| stop.threads_left), Some(0));
+    drop(window);
+}
+
+/// Fixed (test): the longest a test waits for what the host tells the program.
+const PROGRAM_WAIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
+
+/// A program that no longer plays its track holds back neither the conductor nor its stop, and its
+/// calls are answered as the host stops. Fault posed: the track of the program left open by the
+/// stop → its call never answered.
+#[test]
+fn the_stop_of_a_conductor_answers_the_calls_of_the_program() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, window, served) = beside_a_conductor(&project, Plays::WhenTold);
+    let registry = served.commands();
+    let CallTicket::Queued(waiting) = registry.call(
+        &mut interface_person(),
+        CallRequest::json(AddCommand::NAME, ADD_ONE),
+    ) else {
+        panic!("a call of the program is queued on its track");
+    };
+    let _report = engine.stop();
+    let answer = answer_of(&registry, &mut KeptAnswers::default(), waiting)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        answer.error_code(),
+        Some(t3dd_command::codes::UNAVAILABLE),
+        "{answer:?}"
+    );
+    drop(window);
 }
 
 /// The window deposits calls and lets its boundary cut some by its budget, then panics: every

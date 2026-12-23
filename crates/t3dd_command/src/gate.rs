@@ -717,10 +717,10 @@ impl Registry {
             return self.call_by_name(source, &request);
         }
         let invocation = source.next_invocation();
-        let track = request.track.unwrap_or(TrackId::MAIN);
         // 1. The name, looked up in the index before the envelope is born: an envelope its
         // source keeps for that command, made new, or a new one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
         let found = self.find(request.name);
+        let track = self.track_of_call(request.track, found);
         // A name the host does not know, looked up among the commands its providers inscribed,
         // under the option and once a provider is declared only: a call of a command of the host
         // reads nothing more (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
@@ -813,6 +813,14 @@ impl Registry {
             // The steps of a batch are available or not on its own track, which no check of a
             // declaration is given.
             if decl.name == crate::batch::RUN_BATCH {
+                // A batch applies on one track, whole: that of the program when it holds one of
+                // its commands.
+                if let Some(program) = self.program_track
+                    && envelope.track == TrackId::MAIN
+                    && crate::batch::holds_a_program_step(self, args)?
+                {
+                    envelope.track = program;
+                }
                 crate::batch::check_steps_available(self, args, envelope.track)?;
             }
         }
