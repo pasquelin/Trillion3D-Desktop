@@ -81,6 +81,8 @@ pub(crate) enum PanelId {
     Problems,
     /// The steps of undo, in turn with the log.
     History,
+    /// The debugging of the engine, in turn with the properties.
+    Debug,
 }
 
 /// Fixed (structure): the count of the panels.
@@ -101,7 +103,8 @@ t3dd_base::define_choice_table!(pub(crate) PanelId {
     Quality,
     GameSetup,
     Problems,
-    History
+    History,
+    Debug
 } read);
 
 impl PanelId {
@@ -118,6 +121,7 @@ impl PanelId {
         "game_setup",
         "problems",
         "history",
+        "debug",
     ];
 
     /// The panel named `name` on the command line.
@@ -132,7 +136,9 @@ impl PanelId {
         match self {
             Self::Palette | Self::Generation => PanelZone::Left,
             Self::SceneTree => PanelZone::RightTop,
-            Self::Properties | Self::Quality | Self::GameSetup => PanelZone::RightBottom,
+            Self::Properties | Self::Quality | Self::GameSetup | Self::Debug => {
+                PanelZone::RightBottom
+            }
             Self::Files | Self::Library => PanelZone::LowStart,
             Self::Log | Self::Problems | Self::History => PanelZone::LowEnd,
         }
@@ -671,14 +677,14 @@ pub(crate) const WELCOME_SCROLL: usize = PANEL_COUNT + 1;
 /// The panels open at the opening, by [`PanelId::rank`]: the palette, the tree, the properties
 /// and the files; not the log.
 pub(crate) const OPENING_PANELS: [bool; PANEL_COUNT] = [
-    true, true, true, true, false, false, false, false, false, false, false,
+    true, true, true, true, false, false, false, false, false, false, false, false,
 ];
 
 /// Fixed (structure): the first room of the words of a search, in bytes: it grows past it.
 const FILTER_BYTES: usize = 64;
 
 /// Fixed (structure): the count of the panels that have a search.
-pub(crate) const SEARCH_COUNT: usize = 6;
+pub(crate) const SEARCH_COUNT: usize = 7;
 
 impl Editor {
     /// Why what edits the world is refused for now, if it is: a world being made, or one asked
@@ -1020,6 +1026,8 @@ pub(crate) struct Session {
     pub(crate) samples: Samples,
     /// The keys of each action a key plays, as the person set them.
     pub(crate) shortcuts: command::Shortcuts,
+    /// What the debugging read of the engine, and how it shows.
+    pub(crate) debug: crate::debug::Debug,
     /// The reads of the main track of the registry the editor made without a host; none on the
     /// host, whose track owns its reads and lends them at its boundary.
     reads: Option<BoundaryReads>,
@@ -1048,6 +1056,15 @@ impl Session {
         {
             history.drag(entity, values.position.at, values.position.at);
         }
+    }
+
+    /// The size the debugging of the engine shows at: its panel open, else its pill while the
+    /// switch of the measures is on.
+    pub(crate) fn debug_shown(&self) -> crate::debug::Shown {
+        crate::debug::Shown::of(
+            self.settings.measures_shown(),
+            self.editor.open(PanelId::Debug),
+        )
     }
 
     /// How many projects opened are kept (`editor.recent_projects_most`), as a count: the one
@@ -1332,6 +1349,10 @@ impl Host {
         // The lines that write a setting show what it holds from the opening.
         let mut samples = Samples::new();
         samples.mirror(&engine_settings);
+        let debug = {
+            let settings = engine_settings.followed().debug.now();
+            crate::debug::Debug::new(settings.images, settings.readings)
+        };
         let session = Session {
             swarm,
             names: crate::swarm::GivenNames::default(),
@@ -1340,6 +1361,7 @@ impl Host {
             settings: engine_settings,
             samples,
             shortcuts: command::Shortcuts::new(),
+            debug,
             reads,
             players,
             documents: OpenDocuments::default(),

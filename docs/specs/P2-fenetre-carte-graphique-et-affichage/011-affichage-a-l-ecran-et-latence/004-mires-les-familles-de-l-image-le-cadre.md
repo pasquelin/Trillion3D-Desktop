@@ -224,6 +224,9 @@ posé sur la sortie de la fenêtre seulement.
 **Montrer, cacher** : le réglage `debug_panel.visible`, et la commande `debug_panel.visibility.set`, qui tient jusqu'au prochain changement du
 réglage. `debug_panel.status` rend les mêmes chiffres. Aide : `docs/help/en/tools/debug-panel.md`.
 
+**Mesurer sans dessiner** : un programme qui a sa propre interface prend la variante `MEASURING`. Elle fait les mêmes mesures et ne
+dessine rien. L'éditeur la prend, et montre ces chiffres avec ses composants (spec 360).
+
 **Précision (dans l'éditeur, lot `editeur-vue-finitions`).** Le panneau se pose dans la vue 3D, en haut à droite, et
 non au coin de la fenêtre. La spec 359 dit sa place, sa ligne de menu et pourquoi il ne laisse aucun reste.
 

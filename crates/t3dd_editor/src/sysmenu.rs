@@ -932,6 +932,7 @@ mod tests {
             "☐ Organiseur",
             "☐ Qualité du rendu",
             "☐ Mode de jeu",
+            "☐ Débogage du moteur",
             "☐ Navigateur de contenu",
             "☐ Bibliothèque",
             "☐ Journal de sortie",

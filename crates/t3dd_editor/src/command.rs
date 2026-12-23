@@ -725,6 +725,91 @@ pub struct SettingsOpenArgs {
     pub in_place: bool,
 }
 
+/// How the debugging of the engine shows: its size (`closed`, `pill`: the pill over the view,
+/// `open`: the panel), the section it opens on alone, the line it points out, by their names as
+/// `editor.debug.get` gives them, and whether it shows the lines to watch alone. None: as it is; a
+/// section, a line or the lines to watch open the panel.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.debug_set_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugSetArgs {
+    pub size: Option<String>,
+    pub section: Option<String>,
+    pub line: Option<String>,
+    pub only_problems: Option<bool>,
+}
+
+/// A line of the debugging of the engine.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.debug_line", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugLine {
+    /// Its name, which `editor.debug.set` takes.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its section, which `editor.debug.set` takes.
+    #[reflect(trusted)]
+    pub section: String,
+    /// Its name as the panel shows it.
+    #[reflect(trusted)]
+    pub label: String,
+    /// What the panel reads: its value and its unit, `--` when it has none.
+    pub text: String,
+    /// Its number (milliseconds, bytes, a count), none for words or when it was not measured.
+    pub value: Option<f64>,
+    /// `good`, `watch` or `bad`; empty when that is not said of it.
+    #[reflect(trusted)]
+    pub state: String,
+    /// Whether the engine publishes it: else it has no value yet, whatever the scene.
+    pub published: bool,
+    /// The command that reads its detail.
+    #[reflect(trusted)]
+    pub command: String,
+    /// The arguments of that command, in JSON.
+    #[reflect(trusted)]
+    pub args: String,
+    /// The setting it hangs on; empty: none.
+    #[reflect(trusted)]
+    pub setting: String,
+}
+
+/// A step of the last image the graphics card timed, as the panel shows it.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.debug_step", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugStep {
+    /// Its name as the panel shows it.
+    pub label: String,
+    /// The passes of the engine it is made of, as `gpu.timing.get` names them.
+    pub passes: String,
+    /// Its time in milliseconds; none when the last image had not this step.
+    pub value: Option<f64>,
+}
+
+/// The debugging of the engine as the panel shows it.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.debug_state", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugState {
+    /// `closed`, `pill` or `open`; closed, nothing is read: its lines are those last read.
+    #[reflect(trusted)]
+    pub size: String,
+    /// What limits the image: `cpu`, `gpu`, `both` (both are late, either may wait for the other),
+    /// `display`, `memory`, `nothing`, `still` (the view is still, the measures are of its last
+    /// images: the sentence says what limited them) or `unknown` (not enough measures to say).
+    #[reflect(trusted)]
+    pub limited_by: String,
+    /// The same in a sentence, with its value.
+    pub sentence: String,
+    pub only_problems: bool,
+    /// The line pointed out; empty: none.
+    #[reflect(trusted)]
+    pub line: String,
+    pub lines: Vec<DebugLine>,
+    /// The steps of the last image: those with an ink of their own, then the others together.
+    pub steps: Vec<DebugStep>,
+}
+
 /// A folder, by its path.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.folder_args", default)]
@@ -1132,6 +1217,7 @@ pub mod commands {
         CloseArgs, RescueArgs, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState,
         TabCloseArgs,
     };
+    use super::{DebugLine, DebugSetArgs, DebugState, DebugStep};
     use super::{
         FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
         ViewToolArgs,
@@ -4363,6 +4449,170 @@ pub mod commands {
         nothing(args)
     }
 
+    /// Show the debugging of the engine as a pill, open its panel, or close it.
+    ///
+    /// A section named opens alone and a line named is pointed out; `editor.debug.get` gives their
+    /// names and says the effect.
+    #[command(name = "editor.debug.set", effect = control,
+              errors(codes::UNKNOWN_NAME, codes::SETTING_REFUSED, codes::SETTING_UNKNOWN),
+              example(args = r#"{"size": "open", "section": "steps"}"#))]
+    pub(crate) fn debug_set(
+        args: &DebugSetArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        use crate::debug::{Focus, Shown};
+        let session = session(ctx)?;
+        let asked = debug_asked(session, args)?;
+        let shown = asked.shown;
+        // The setting the menu writes too: one switch for the pill, the menu and the commands. The
+        // panel opens whatever it says; closed, it gives way to the pill if it is on.
+        if shown != Shown::Open && session.settings.measures_shown() != (shown == Shown::Pill) {
+            session
+                .settings
+                .toggle_measures()
+                .map_err(setting_refused)?;
+        }
+        let panel = PanelId::Debug;
+        let open = shown == Shown::Open;
+        if open {
+            session
+                .editor
+                .kept_mut(writ())
+                .layout
+                .set_railed(panel, true);
+        }
+        if session.editor.open(panel) != open {
+            session.editor.set_open(writ(), panel, open);
+        }
+        if shown == Shown::Pill {
+            session.debug.want();
+        }
+        if !open {
+            // What was pointed out is put away with the panel.
+            session.debug.focus = None;
+        }
+        if let Some(only) = args.only_problems {
+            session.debug.only_problems = only;
+        }
+        let section = match asked.focus {
+            Some(Focus::Section(section)) => Some(section),
+            Some(Focus::Line(row)) => {
+                crate::debug::rows::Row::of_rank(row).map(|spec| spec.section)
+            }
+            None => None,
+        };
+        if let Some(section) = section {
+            session.debug.focus = asked.focus;
+            session.debug.scroll = t3dd_controls::widgets::Scroller::default();
+            let kept = session.editor.kept_mut(writ());
+            // From its top: the place it was scrolled to goes with the sections folded.
+            kept.scrolls[panel.rank()] = 0.0;
+            let folds = &mut kept.folds;
+            for other in crate::debug::rows::Section::ALL {
+                folds.set(panel.rank(), u32::from(other as u8), other == section);
+            }
+        }
+        session.debug.version += 1;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn debug_set_plan(args: &DebugSetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        let shown = debug_asked(session, args)?.shown;
+        Ok(plan_of(format!("debugging shown: {}", shown.key())))
+    }
+
+    /// What `editor.debug.set` is asked, its names read.
+    struct DebugAsked {
+        shown: crate::debug::Shown,
+        focus: Option<crate::debug::Focus>,
+    }
+
+    /// Reads `args` for `session`: refused for a size, a section or a line of no such name.
+    fn debug_asked(session: &Session, args: &DebugSetArgs) -> Result<DebugAsked, CommandError> {
+        use crate::debug::{Focus, Shown, rows};
+        let section = args.section.as_deref().map(|name| {
+            rows::Section::ALL
+                .into_iter()
+                .find(|section| section.key() == name)
+                .map(Focus::Section)
+                .ok_or_else(|| unknown_name("section", name))
+        });
+        let line = args.line.as_deref().map(|name| {
+            rows::ROWS
+                .iter()
+                .find(|spec| spec.key == name)
+                .map(|spec| Focus::Line(spec.row as u8))
+                .ok_or_else(|| unknown_name("line", name))
+        });
+        let focus = line.or(section).transpose()?;
+        let shown = match args.size.as_deref() {
+            Some(name) => Shown::NAMED
+                .iter()
+                .find(|(_, known)| *known == name)
+                .map(|(shown, _)| *shown)
+                .ok_or_else(|| unknown_name("size", name))?,
+            None if focus.is_some() || args.only_problems == Some(true) => Shown::Open,
+            None => session.debug_shown(),
+        };
+        Ok(DebugAsked { shown, focus })
+    }
+
+    /// The debugging of the engine: what limits the image, and every line of its panel.
+    ///
+    /// The values are those the panel and the pill show, read again every
+    /// `editor.debug.refresh_ms` while one of them shows and images are drawn.
+    #[command(name = "editor.debug.get", effect = observe, example(args = "{}"))]
+    pub(crate) fn debug_get(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<DebugState, CommandError> {
+        use crate::debug::{Focus, rows};
+        use t3dd_controls::widgets::MeasureState;
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        let debug = &session.debug;
+        let line = match debug.focus {
+            Some(Focus::Line(row)) => rows::Row::of_rank(row).map_or("", |spec| spec.key),
+            Some(Focus::Section(_)) | None => "",
+        };
+        Ok(DebugState {
+            size: session.debug_shown().key().to_owned(),
+            limited_by: debug.cause.key().to_owned(),
+            sentence: debug.sentence().to_owned(),
+            only_problems: debug.only_problems,
+            line: line.to_owned(),
+            lines: rows::ROWS
+                .iter()
+                .map(|spec| DebugLine {
+                    name: spec.key.to_owned(),
+                    section: spec.section.key().to_owned(),
+                    label: spec.name.text(debug.language()).to_owned(),
+                    text: debug.text(spec.row).to_owned(),
+                    value: debug.number(spec.row),
+                    state: match debug.state(spec.row) {
+                        Some(MeasureState::Good) => "good",
+                        Some(MeasureState::Watch) => "watch",
+                        Some(MeasureState::Bad) => "bad",
+                        None => "",
+                    }
+                    .to_owned(),
+                    published: spec.published,
+                    command: spec.command.to_owned(),
+                    args: rows::args_of(spec.command, debug.history_at()),
+                    setting: spec.setting.unwrap_or_default().to_owned(),
+                })
+                .collect(),
+            steps: debug
+                .steps_shown()
+                .map(|(_, step, millis)| DebugStep {
+                    label: step.name.clone(),
+                    passes: step.passes.clone(),
+                    value: millis.map(f64::from),
+                })
+                .collect(),
+        })
+    }
+
     /// Open the window of settings.
     #[command(name = "editor.settings.open", effect = control, errors(codes::UNKNOWN_NAME),
               example(args = r#"{"name": "general.autosave"}"#))]
@@ -5618,6 +5868,7 @@ pub(crate) const fn panel_title(panel: PanelId) -> Label {
         PanelId::GameSetup => Label::PanelGameSetup,
         PanelId::Problems => Label::PanelProblems,
         PanelId::History => Label::PanelHistory,
+        PanelId::Debug => Label::PanelDebug,
     }
 }
 

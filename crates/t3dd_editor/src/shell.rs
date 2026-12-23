@@ -309,6 +309,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             panel(PanelId::SceneTree),
             panel(PanelId::Quality),
             panel(PanelId::GameSetup),
+            panel(PanelId::Debug),
             panel(PanelId::Files),
             panel(PanelId::Library),
             panel(PanelId::Log),
@@ -763,6 +764,7 @@ pub(crate) const fn panel_icon(panel: PanelId) -> Icon {
         PanelId::Log => Icon::Log,
         PanelId::Problems => Icon::Alert,
         PanelId::History => Icon::History,
+        PanelId::Debug => Icon::Effects,
     }
 }
 
@@ -1437,12 +1439,12 @@ mod tests {
         let rail = Rect::new(0, 40, 48, 832);
         let layout = Layout::opening();
         let places: Vec<(RailItem, Rect)> = rail_places(lay, (rail, true), &layout, None).collect();
-        let tops: Vec<(i64, i64)> = places[..5]
+        let tops: Vec<(i64, i64)> = places[..6]
             .iter()
             .filter(|(item, _)| *item != RailItem::Rule)
             .map(|(_, button)| (button.x, button.y))
             .collect();
-        assert_eq!(tops, [(6, 40), (6, 101), (6, 145), (6, 189)]);
+        assert_eq!(tops, [(6, 40), (6, 101), (6, 145), (6, 189), (6, 233)]);
         assert_eq!(
             places[0],
             (
@@ -1451,7 +1453,7 @@ mod tests {
             )
         );
         assert_eq!(places[1], (RailItem::Rule, Rect::new(9, 88, 29, 1)));
-        let bottoms: Vec<i64> = places[5..].iter().map(|(_, button)| button.y).collect();
+        let bottoms: Vec<i64> = places[6..].iter().map(|(_, button)| button.y).collect();
         assert_eq!(
             bottoms,
             [
@@ -1716,7 +1718,7 @@ mod tests {
             &layout,
             (right, true),
             None,
-            RailItem::Panel(PanelId::GameSetup),
+            RailItem::Panel(PanelId::Debug),
         );
         let log = middle_of(&layout, (right, true), None, RailItem::Panel(PanelId::Log));
         assert!(
@@ -1726,11 +1728,11 @@ mod tests {
         // Halfway between, on the rail, far from every place: nothing is aimed at.
         let between = (properties.0, (properties.1 + log.1) / 2.0);
         assert_eq!(rail_aim(&layout, rails, PanelId::Palette, between), None);
-        // Just within the reach of the place after the game setup: aimed at.
+        // Just within the reach of the place after the last icon: aimed at.
         let near = (properties.0, properties.1 + reach);
         assert_eq!(
             rail_aim(&layout, rails, PanelId::Palette, near),
-            Some((PanelZone::RightBottom, 3))
+            Some((PanelZone::RightBottom, 4))
         );
         // The left column's second half holds nothing: an empty place shows while an icon is
         // carried, never at rest, and never in a column holding nothing but the icon carried,
