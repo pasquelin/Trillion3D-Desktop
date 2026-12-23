@@ -2999,13 +2999,15 @@ fn the_chips_of_a_row_share_its_end_and_give_the_one_pressed() {
     use crate::widgets::ChipRow;
     let (text, look) = (test_kit::text(1.0), test_kit::look(1.0));
     let line = Rect::new(10, 20, 400, 40);
-    let places = ChipRow::places(&text, &look, line, [Some("One"), Some("Two"), None]);
+    let mut places = [Rect::default(); 3];
+    let labels = [Some("One"), Some("Two"), None];
+    ChipRow::place((&text, &look), line, &labels, &mut places);
     assert_eq!(places[2].w, 0, "not shown");
     assert_eq!(places[1].right(), line.right(), "the last shown at the end");
     let gap = look.gap / crate::numbers::HALVES;
     assert_eq!(places[0].right() + gap, places[1].x);
     assert_eq!(places[0].centre().1, line.centre().1);
-    let mut row = ChipRow::<3>::default();
+    let mut row = ChipRow::new(places.len());
     let mut pressed = Vec::new();
     for event in test_kit::click(places[0].middle()) {
         pressed.extend(row.event(event, &places));
@@ -3034,11 +3036,11 @@ fn an_item_of_the_status_bar_lies_the_same_from_both_ends() {
     let words = text.width(Style::Label, "Journal");
     assert_eq!((from.x, from.w, from.h), (30, 12 + 6 + words, look.control));
     let mut other = test_kit::canvas(400, 60);
-    let to = item.draw_right(&mut other, (&text, &look), line, from.right());
+    let to = item.draw_ending(&mut other, (&text, &look), line, from.right());
     assert_eq!(from, to);
     assert!(canvas.bytes() == other.bytes(), "the same image");
     item.words = None;
-    let bare = item.draw_right(&mut canvas, (&text, &look), line, 300);
+    let bare = item.draw_ending(&mut canvas, (&text, &look), line, 300);
     assert_eq!((bare.right(), bare.w), (300, look.control));
 }
 

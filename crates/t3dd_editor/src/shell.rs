@@ -1187,7 +1187,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         ink: theme::chart().muted,
         sizes,
     };
-    let button = activity.draw_right(paint.canvas, (paint.text, &look), line, right);
+    let button = activity.draw_ending(paint.canvas, (paint.text, &look), line, right);
     paint.note(button, Hit::Status(crate::ui::STATUS_ACTIVITY));
     right = button.x - between;
     // The tasks under way, shown only while one runs (a world being made).
@@ -1198,7 +1198,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             ink: theme::chart().text,
             sizes,
         };
-        let button = task.draw_right(paint.canvas, (paint.text, &look), line, right);
+        let button = task.draw_ending(paint.canvas, (paint.text, &look), line, right);
         paint.note_inert(button);
         right = button.x - between;
     }
@@ -1239,7 +1239,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         ink,
         sizes,
     };
-    let place = bridge.draw_right(paint.canvas, (paint.text, &look), line, right);
+    let place = bridge.draw_ending(paint.canvas, (paint.text, &look), line, right);
     right = place.x - between;
     paint.write_right(
         (right, line.y, line.h),

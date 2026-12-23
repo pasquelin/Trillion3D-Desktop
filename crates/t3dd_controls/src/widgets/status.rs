@@ -76,7 +76,7 @@ impl StatusItem<'_> {
     }
 
     /// Draws it ending at `right` on `line`; its button.
-    pub fn draw_right(
+    pub fn draw_ending(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),

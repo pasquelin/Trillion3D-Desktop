@@ -4096,26 +4096,26 @@ pub mod commands {
         args: &ModuleArgs,
         _ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        Err(module_refused(args.module))
+        module_refused(args.module)
     }
     #[plan]
     fn module_set_plan(args: &ModuleArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Err(module_refused(args.module))
+        module_refused(args.module)
     }
 
     /// Why the switch of the module `number` turns nothing, and what to do.
-    fn module_refused(number: u32) -> CommandError {
+    fn module_refused<T>(number: u32) -> Result<T, CommandError> {
         let place = usize::try_from(number).unwrap_or(usize::MAX);
         if crate::sample_data::MODULES.get(place).is_none() {
-            return unknown("module", number);
+            return Err(unknown("module", number));
         }
-        refuse(
+        Err(refuse(
             &codes::MODULE_ABSENT,
             t3dd_base::message!(
                 "the engine has not this module yet, nothing was switched: `module.list` gives \
                  the modules it has, `module.enable` and `module.disable` switch them"
             ),
-        )
+        ))
     }
 
     /// Switch a part of the scene on or off.
@@ -4130,25 +4130,25 @@ pub mod commands {
         args: &PartArgs,
         _ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        Err(part_refused(args.part))
+        part_refused(args.part)
     }
     #[plan]
     fn scene_part_set_plan(args: &PartArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Err(part_refused(args.part))
+        part_refused(args.part)
     }
 
     /// Why the switch of the part `number` of the scene turns nothing, and what to do.
-    fn part_refused(number: u32) -> CommandError {
+    fn part_refused<T>(number: u32) -> Result<T, CommandError> {
         if crate::panels::part_title(number).is_none() {
-            return unknown("part of the scene", number);
+            return Err(unknown("part of the scene", number));
         }
-        refuse(
+        Err(refuse(
             &codes::PART_ABSENT,
             t3dd_base::message!(
                 "the engine does not draw this part of the scene yet, nothing was switched: the \
                  lights of the scene light it"
             ),
-        )
+        ))
     }
 
     /// Give a line of example of the window of settings a value.

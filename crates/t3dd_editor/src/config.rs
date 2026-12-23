@@ -785,7 +785,7 @@ pub(crate) struct Config {
     target: WindowTarget,
     all_projects: bool,
     hosted: bool,
-    target_chips: ChipRow<TARGET_COUNT>,
+    target_chips: ChipRow,
     target_words: [(&'static str, &'static str); TARGET_COUNT],
     /// The words of the tooltip of what the pointer is over, when they are composed (where a value
     /// goes, what a button takes back): written in place.
@@ -1012,7 +1012,7 @@ impl Config {
             target: WindowTarget::Auto,
             all_projects: false,
             hosted: session.settings.absent().is_none(),
-            target_chips: ChipRow::default(),
+            target_chips: ChipRow::new(TARGET_COUNT),
             target_words: TARGETS.map(|target| target_label(target, language)),
             tip_words: (String::new(), String::new()),
             dry_runs: Vec::new(),
@@ -1834,11 +1834,13 @@ impl Config {
     /// The targets of where the values are kept, at the end of the line of the title of the page,
     /// `line`, centred on it; a target not shown has no width, where the next one starts.
     fn target_rects(&self, text: &Text, look: &Look, line: Rect) -> [Rect; TARGET_COUNT] {
-        let labels = std::array::from_fn(|index| {
+        let labels: [_; TARGET_COUNT] = std::array::from_fn(|index| {
             self.target_shown(index)
                 .then_some(self.target_words[index].0)
         });
-        ChipRow::places(text, look, line, labels)
+        let mut places = [Rect::default(); TARGET_COUNT];
+        ChipRow::place((text, look), line, &labels, &mut places);
+        places
     }
 
     /// Shows the page `page`, as its line of the list chosen would.
@@ -3753,10 +3755,10 @@ impl Config {
             Label::SetTitle.text(self.language),
         );
         if let Some(rects) = layout.targets {
-            let labels = std::array::from_fn(|index| self.target_words[index].0);
+            let labels: [_; TARGET_COUNT] = std::array::from_fn(|index| self.target_words[index].0);
             let on = TARGETS.iter().position(|target| *target == self.target);
             self.target_chips
-                .draw(canvas, (text, look), &rects, (labels, on));
+                .draw(canvas, (text, look), &rects, (&labels, on));
         }
         let placeholder = self.words[3];
         self.search
