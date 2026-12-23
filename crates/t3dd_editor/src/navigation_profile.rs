@@ -268,6 +268,11 @@ static PROFILES: [Profile; NavigationProfile::ALL.len()] = [
     as_studio(NavigationProfile::Custom),
 ];
 
+/// Every key a profile gives in the place of the studio's.
+pub(crate) fn keys_of_every_profile() -> impl Iterator<Item = &'static ProfileKey> {
+    PROFILES.iter().flat_map(|says| says.keys)
+}
+
 /// What the mouse and the keys of movement do in the view: the profile chosen, over `studio`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Scheme {
@@ -977,6 +982,26 @@ mod tests {
         assert!(shortcuts.set(Action::CreateBox, 0, letter('w')));
         let empty = reopened(&shortcuts, studio);
         assert_eq!(plays(&empty, "g", KeyPlace::KeyG), None);
+    }
+
+    /// A file of the version before wrote a place whose keys another action took as an emptied one:
+    /// read, it lost those keys alone, and another profile gives it its own.
+    #[test]
+    fn a_place_a_file_of_the_version_before_emptied_has_its_keys_in_another_profile() {
+        let (Some(moves), Some(creates)) = (
+            crate::command::binding_of(Action::ToolMove),
+            crate::command::binding_of(Action::CreateBox),
+        ) else {
+            panic!("a key plays both");
+        };
+        let file =
+            format!("trillion3d-editor-shortcuts 2\nplace {moves} 0 \nplace {creates} 0 G\n");
+        let Ok((mut read, ..)) = Shortcuts::read(&file, BoostKey::Shift) else {
+            panic!("the file is read");
+        };
+        assert_eq!(read.combinations(Action::ToolMove), [None, None]);
+        read.follow_profile(scheme(NavigationProfile::Unity).keys());
+        assert_eq!(plays(&read, "w", KeyPlace::KeyW), Some(Action::ToolMove));
     }
 
     /// On a French keyboard, the key at the place of a key given to another action plays nothing

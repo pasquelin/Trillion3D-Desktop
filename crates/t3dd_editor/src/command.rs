@@ -4394,7 +4394,8 @@ pub mod commands {
     /// alone, a letter or a key of a name: keys held with it, or a sign Shift makes another, are
     /// refused. Keys given with `default` are refused too: one or the other. `taken` says the
     /// place lost these keys by default to another action, which giving them there does already:
-    /// refused without keys. Unchanged when no place changes.
+    /// refused without keys, or with keys the place has by default in no profile. Unchanged when
+    /// no place changes.
     #[command(name = "editor.shortcut.set", effect = control, errors(codes::BAD_KEYS, codes::UNKNOWN_NAME),
               example(args = r#"{"action": "editor.edit.undo", "slot": 0, "keys": "⌘U"}"#))]
     pub(crate) fn shortcut_set(
@@ -4478,6 +4479,12 @@ pub mod commands {
         })?;
         // The place plays none of them: nothing else to judge.
         if args.taken {
+            if !super::by_default(action, args.slot, combination) {
+                return Err(refuse(
+                    &codes::BAD_KEYS,
+                    t3dd_base::message!("the place holds these keys by default in no profile"),
+                ));
+            }
             return Ok((action, super::Held::Taken(combination)));
         }
         // A row of the menus of the system plays them first: the place would never play.
@@ -5514,6 +5521,18 @@ fn first_combinations<Keys: Iterator<Item = &'static ProfileKey>>(
     })
 }
 
+/// Whether `keys` are those the place `slot` of the shortcut of `action` holds by default, in the
+/// editor's own keys or in a profile of the navigation.
+fn by_default(action: Action, slot: u32, keys: Combination) -> bool {
+    crate::navigation_profile::keys_of_every_profile()
+        .chain(KEYS)
+        .any(|(key, known, place)| {
+            *known == action
+                && t3dd_base::saturated_u32(*place) == slot
+                && key.combination() == Some(keys)
+        })
+}
+
 /// The combination of each place of `places`, those at their default reading `defaults`.
 pub(crate) fn held_combinations(
     places: [Held; SLOTS],
@@ -5575,7 +5594,11 @@ impl Held {
 
 /// The first line of the file of the shortcuts: what it is and the version of its writing. A file
 /// of another version is not read.
-const SHORTCUTS_HEAD: &str = "trillion3d-editor-shortcuts 2";
+const SHORTCUTS_HEAD: &str = "trillion3d-editor-shortcuts 3";
+
+/// The first line of the file of the shortcuts of the version that wrote a place whose keys another
+/// action took as one a person emptied ([`Held::Taken`]): still read.
+const SHORTCUTS_HEAD_EMPTIED: &str = "trillion3d-editor-shortcuts 2";
 
 /// Fixed (format): what the file of the shortcuts writes before the keys a place lost
 /// ([`Held::Taken`]).
@@ -5784,7 +5807,7 @@ impl Shortcuts {
         let mut lines = text.lines();
         // The version before named an action by its number, which never changed.
         let numbered = match lines.next() {
-            Some(SHORTCUTS_HEAD) => false,
+            Some(SHORTCUTS_HEAD | SHORTCUTS_HEAD_EMPTIED) => false,
             Some(SHORTCUTS_HEAD_NUMBERED) => true,
             _ => return Err(format!("its first line is not « {SHORTCUTS_HEAD} »")),
         };
@@ -5847,6 +5870,20 @@ impl Shortcuts {
                     && matches!(combination.0, t3dd_controls::widgets::Key::Letter(_));
             }
             shortcuts.held[rank][slot] = Held::Given(combination);
+        }
+        // A place emptied in a file of a version before, its keys by default given to another
+        // action, lost those alone.
+        if !text.starts_with(SHORTCUTS_HEAD) {
+            for (rank, action) in BOUND.into_iter().enumerate() {
+                for (slot, default) in shortcuts.defaults(action).into_iter().enumerate() {
+                    if shortcuts.held[rank][slot] == Held::Given(None)
+                        && let Some(keys) = default
+                        && shortcuts.given_elsewhere(action, keys)
+                    {
+                        shortcuts.held[rank][slot] = Held::Taken(keys);
+                    }
+                }
+            }
         }
         // Every place put: a combination still held twice is taken from the other place.
         for rank in 0..BOUND_COUNT {
@@ -8744,6 +8781,9 @@ mod tests {
             json(back, "⌘↑", false),
             json(back, "⇧↑", false),
             json(back, ".", false),
+            // Keys taken from a place that holds them by default in no profile, or none said.
+            format!(r#"{{"action": "{undo}", "slot": 0, "keys": "⌘U", "taken": true}}"#),
+            format!(r#"{{"action": "{undo}", "slot": 0, "taken": true}}"#),
         ] {
             let planned = dry_code_of((&mut host, &mut session), name, &refused);
             assert_eq!(planned, Some(codes::BAD_KEYS), "{refused}, planned");
@@ -10230,7 +10270,7 @@ mod capture_tests {
             assert_eq!(read.words(action), shortcuts.words(action), "{action:?}");
         }
         for wrong in [
-            words.replacen("shortcuts 2", "shortcuts 9", 1),
+            words.replacen("shortcuts 3", "shortcuts 9", 1),
             format!("{words}place {BOUND_COUNT} 0 P\n"),
             format!(
                 "{words}place {} {SLOTS} P\n",
