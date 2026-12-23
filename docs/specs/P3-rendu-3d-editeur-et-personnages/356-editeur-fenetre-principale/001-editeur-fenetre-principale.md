@@ -32,6 +32,8 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - La fenêtre principale se montre quand ses boutons sont sur la ligne de l'en-tête. L'attente ne dépasse pas `editor.engine_host.start_wait_ms`.
 - Le module `system_ui` donne son service à l'éditeur (`SystemUiModule::new`). Raison : l'éditeur dessine hors du monde du moteur.
 - Sans le module `window` ou sans `system_ui`, les boutons restent là où le système les met.
+- Le travail qui fait un monde, celui qui lâche l'ancien, la lecture d'un projet et la lecture d'un dossier sont des tâches de l'ordonnanceur de l'hôte. Sans hôte, ou si l'ordonnanceur refuse, un fil nommé fait le travail.
+- Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
 
 ## Rapport
 
