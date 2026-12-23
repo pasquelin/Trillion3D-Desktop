@@ -167,6 +167,48 @@ pub struct PresentBounds {
     pub queue: NanoDuration,
 }
 
+/// When another image is asked for one lost on its way to the screen: at once at first, so that a
+/// window at rest shows its change at its next refresh; once the losses in a row lasted the longest
+/// sleep of the thread (`present.rest_wake_ms`), one per such sleep. A card that refuses every image
+/// never has a scene at rest drawn at each refresh for nothing.
+#[derive(Default, Debug)]
+pub(crate) struct LostImages {
+    /// When the first and the last of the losses in a row came; `None` once an image is presented.
+    row: Option<(Instant, Instant)>,
+    /// When the next image is asked, the losses having lasted.
+    ask_at: Option<Instant>,
+}
+
+/// Fixed (structure): the sleeps without a loss that end a row of losses. The next image of a row put
+/// off comes within two: the one it waits, and the one the thread may be in as it ends.
+const QUIET_RESTS: u32 = 3;
+
+impl LostImages {
+    /// An image lost at `now`: whether another is asked at once, else at the end of `rest`.
+    pub(crate) fn lost(&mut self, now: Instant, rest: Duration) -> bool {
+        let since = match self.row {
+            Some((since, last)) if now.duration_since(last) < rest * QUIET_RESTS => since,
+            _ => now,
+        };
+        self.row = Some((since, now));
+        if now.duration_since(since) < rest {
+            return true;
+        }
+        self.ask_at = Some(now + rest);
+        false
+    }
+
+    /// An image presented: the losses are over.
+    pub(crate) fn presented(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether the image put off is asked now, once; `now` read only when one is.
+    pub(crate) fn due(&mut self, now: impl FnOnce() -> Instant) -> bool {
+        self.ask_at.take_if(|at| *at <= now()).is_some()
+    }
+}
+
 /// How a thread of presentation ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThreadEnd {
@@ -251,6 +293,7 @@ pub fn run(
     // The mode `present.mode` named when it was last set on the surface: set again when the
     // setting changes, and on each surface taken.
     let mut mode_set: Option<ModeChoice> = None;
+    let mut lost = LostImages::default();
     shared.set_alive(true);
     let end = loop {
         #[cfg(test)]
@@ -371,7 +414,7 @@ pub fn run(
             }
             while let Some(notice) = shared.next_notice() {
                 let image = notice.image.0;
-                let presented = present_one(parts, surface, notice);
+                let presented = present_one(parts, surface, notice, &mut lost);
                 if presented.is_some() {
                     shared.events.note_presented(image, &parts.clock);
                     if lent_while_waiting {
@@ -401,6 +444,9 @@ pub fn run(
             continue;
         }
         class_due(parts, pose_class);
+        if lost.due(Instant::now) {
+            shared.ask_image();
+        }
         thread::park_timeout(parts.rest_bound());
     };
     ending.end = end;
@@ -693,6 +739,8 @@ fn settle(
             }
         }
     }
+    // Made, or made again: it shows nothing drawn for it, and at rest nothing else asks an image.
+    shared.ask_image();
     shared.set_state(OutputState::Running);
     Ok(())
 }
@@ -994,6 +1042,8 @@ pub(crate) fn reread(
     }
     reference.take_from(scratch);
     say_hdr_changed(parts, reference);
+    // Configured again, it shows nothing drawn for it (`settle`).
+    parts.shared.ask_image();
     Ok(ReadEnd::Configured)
 }
 
@@ -1047,11 +1097,13 @@ pub(crate) fn make_output_for_tests(
 }
 
 /// Presents the image of `notice` on `surface`: the value of the main queue its presentation
-/// signals, or `None` when it was not presented, counted.
+/// signals, or `None` when it was not presented, counted; another image is then asked in its place,
+/// as `lost` says.
 pub(crate) fn present_one(
     parts: &PresentThreadParts,
     surface: &mut GpuSurface,
     notice: ImageSubmitted,
+    lost: &mut LostImages,
 ) -> Option<u64> {
     let counters = &parts.shared.counters;
     #[cfg(test)]
@@ -1081,7 +1133,8 @@ pub(crate) fn present_one(
     };
     if presented.is_some() {
         counters.note_presented(notice.stage, notice.image.0);
-    } else {
+        lost.presented();
+    } else if lost.lost(Instant::now(), parts.rest_bound()) {
         // At rest nothing else would, and the window would keep what it showed.
         parts.shared.ask_image();
     }

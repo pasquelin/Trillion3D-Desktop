@@ -1745,7 +1745,8 @@ mod tests {
     }
 
     /// A line that keeps the notices it is told of a creation, of a hiding and of a surface taken
-    /// back or given back, and, when `holds`, says a surface of its own still holds each window it is asked to release.
+    /// back or given back, and, when `holds`, says a surface of its own still holds each window it
+    /// is asked to release.
     struct HearsWindows {
         heard: Arc<Mutex<Vec<WindowNotice>>>,
         holds: bool,
@@ -2011,6 +2012,88 @@ mod tests {
         asks(WindowChange::Minimized(true), true, false);
         asks(WindowChange::Visible(true), true, false);
         asks(WindowChange::Minimized(false), false, true);
+    }
+
+    /// A window minimised by a command, then given back by the person where the system says neither
+    /// (Wayland): the focus it takes says it back in sight, once. A system that answers says it by
+    /// itself. Fault to see failing: the focus saying nothing of it (its output never draws again).
+    #[test]
+    fn a_window_that_takes_the_focus_is_back_in_sight_where_the_system_says_nothing() {
+        let mut driven = Driven::new(1);
+        let (id, window) = (driven.ids[0], Driven::native(0));
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let minimize = [WindowChange::Minimized(true)];
+        assert!(driven.client.request_changes(id, &minimize).is_ok());
+        driven.turn();
+        let _hidden = heard_of(&heard);
+        assert_eq!(PlatformEvent::back_in_sight(window, false, None), None);
+        for minimized in [Some(true), Some(false)] {
+            let told = PlatformEvent::back_in_sight(window, true, minimized);
+            assert_eq!(told, None);
+        }
+        if let Some(back) = PlatformEvent::back_in_sight(window, true, None) {
+            driven.event(&back);
+        }
+        let shown = WindowNotice::Occluded {
+            id,
+            occluded: false,
+        };
+        assert_eq!(heard_of(&heard), vec![shown]);
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| !view.minimized && !view.occluded)
+        );
+    }
+
+    /// Windows says a window minimised by a size of nothing, then given back by its size: its lines
+    /// are told both times, once each. Fault to see failing: only the size told.
+    #[test]
+    fn a_window_minimised_by_its_size_alone_is_told_hidden() {
+        let mut driven = Driven::new(1);
+        let (id, window) = (driven.ids[0], Driven::native(0));
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let _created = heard_of(&heard);
+        for (size_px, occluded) in [([0, 0], true), ([640, 480], false)] {
+            for _ in 0..2 {
+                driven.event(&PlatformEvent::Resized {
+                    window,
+                    size_px,
+                    minimized: None,
+                });
+            }
+            assert_eq!(
+                heard_of(&heard),
+                vec![WindowNotice::Occluded { id, occluded }]
+            );
+        }
+    }
+
+    /// Where the system hides no window (Wayland), one that a request hides stays on the screen: it
+    /// is said shown, and goes on drawing. Fault to see failing: the request alone believed (the
+    /// window stays on the screen, still).
+    #[test]
+    fn a_window_the_system_cannot_hide_stays_in_sight() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        driven
+            .client
+            .shared
+            .link
+            .no_hiding
+            .store(true, Ordering::Release);
+        let hide = [WindowChange::Visible(false)];
+        assert!(driven.client.request_changes(id, &hide).is_ok());
+        driven.turn();
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| view.visible && !view.occluded)
+        );
     }
 
     #[test]

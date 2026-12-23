@@ -419,7 +419,13 @@ essais, sans attendre un verrou. Passé cette borne, l'image est perdue et compt
 ce fil (acquisition expirée, refus de l'API, surface en recréation, avis sans place) en demande une
 autre à l'étage de sa fenêtre, qui la dessine à son rafraîchissement suivant, au repos aussi ; une
 fenêtre au repos ne garde donc jamais l'ancien contenu. Une fenêtre cachée n'en dessine aucune avant
-son retour.
+son retour. Une surface refaite ou reconfigurée (taille, format, images de sa couche) ne montre rien :
+elle demande aussi une image. Une image demandée par l'étage et refusée par l'ordonnanceur reste
+demandée.
+
+**Des pertes sans fin s'espacent.** Quand les pertes de suite durent `present.rest_wake_ms`, le fil ne
+demande plus qu'une image par durée égale. La première image présentée rend le rythme normal. Une
+carte qui refuse tout ne fait donc pas dessiner une scène au repos à chaque rafraîchissement.
 
 **L'occultation.** winit la signale sous macOS et iOS (W5) ; sous Windows, la réduction donne une
 taille nulle (non vérifié, §3.7), l'horloge du compositeur rend « occultée » quand l'écran est éteint

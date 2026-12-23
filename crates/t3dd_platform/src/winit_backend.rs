@@ -248,6 +248,10 @@ impl WindowBackend for WinitBackend {
         system::FLOATS_CHILDREN && self.buttons != ButtonNumbers::Evdev
     }
 
+    fn hides_windows(&self) -> bool {
+        self.buttons != ButtonNumbers::Evdev
+    }
+
     fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
         let mut app = App {
             host,
@@ -720,8 +724,13 @@ impl ApplicationHandler for App<'_> {
             }
             WindowEvent::Focused(focused) => {
                 self.levels.moved = true;
+                let mut back = None;
                 if let Some(entry) = self.windows.get_mut(&id) {
                     entry.focused = focused;
+                    let minimized = entry.window.is_minimized();
+                    back = PlatformEvent::back_in_sight(window, focused, minimized);
+                    // As the loop takes it: the next size starts from it.
+                    entry.minimized &= back.is_none();
                     // Back with the focus, a cursor the engine holds comes back inside.
                     if focused
                         && let Some(target) = left_target(entry.held, entry.size, entry.last_inside)
@@ -730,6 +739,9 @@ impl ApplicationHandler for App<'_> {
                     }
                 }
                 self.hand(&PlatformEvent::Focus { window, focused });
+                if let Some(back) = back {
+                    self.hand(&back);
+                }
                 let moment = if focused {
                     HeaderMoment::Changed
                 } else {

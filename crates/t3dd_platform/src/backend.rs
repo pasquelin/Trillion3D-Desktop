@@ -196,6 +196,23 @@ pub enum PlatformEvent<'a> {
     Resumed,
 }
 
+impl PlatformEvent<'static> {
+    /// What the focus `window` takes says besides itself, where the system says nothing of a window
+    /// minimised (`minimized` as it answers: `None` under Wayland): the person gave it back, and it
+    /// is in sight. Nothing where the system says it by itself.
+    pub fn back_in_sight(
+        window: NativeWindowId,
+        focused: bool,
+        minimized: Option<bool>,
+    ) -> Option<Self> {
+        (focused && minimized.is_none()).then_some(Self::Occluded {
+            window,
+            occluded: false,
+            minimized: Some(false),
+        })
+    }
+}
+
 impl PlatformEvent<'_> {
     /// The window it is of; none for the raw motion of the mouse and for what is of every window.
     pub const fn window(&self) -> Option<NativeWindowId> {
@@ -264,6 +281,12 @@ pub trait WindowBackend {
     /// does not (Wayland, whose windows are placed by the compositor alone, and the telephones),
     /// the interface draws them inside the window (`window.child_unavailable`).
     fn floats_children(&self) -> bool;
+
+    /// Whether its system hides a window that a request hides. Where it does not (Wayland), the
+    /// window stays on the screen, is said shown, and goes on drawing.
+    fn hides_windows(&self) -> bool {
+        true
+    }
 
     /// Runs the loop of the system on the main thread, until `host` asks it to leave
     /// (`PumpHost::leave_asked`, read after each `take_requests`), or the system ends it. At the

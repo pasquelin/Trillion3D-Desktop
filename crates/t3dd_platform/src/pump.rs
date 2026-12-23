@@ -269,6 +269,8 @@ impl WindowPump {
         let link = Arc::clone(&core.shared.link);
         link.no_floating
             .store(!backend.floats_children(), Ordering::Release);
+        link.no_hiding
+            .store(!backend.hides_windows(), Ordering::Release);
         // The waker set, a fence, then the request to leave read: one of the two sides sees the
         // other (`LoopLink::ask_leave` stores, fences, then reads the waker).
         let _set = link.waker.set(backend.waker());
@@ -843,16 +845,23 @@ impl PumpCore {
                 size_px,
                 minimized,
             } => {
+                let (mut was_hidden, mut hidden) = (false, false);
                 if let Some((slot, id)) = self.describe(window, |described| {
+                    was_hidden = flag::hidden(described.flags);
                     described.size_px = size_px;
                     // The state the system gives; a size of nothing where it gives none.
                     let minimized = minimized.unwrap_or(size_px == [0, 0]);
                     set_flag(&mut described.flags, flag::MINIMIZED, minimized);
+                    hidden = flag::hidden(described.flags);
                 }) {
                     self.tell(facts::Topic::Resized, id, t3dd_base::word_of_pair(size_px));
                     self.note_place(slot);
                     let scale = self.table.scale_of(slot);
                     self.notify_lines(WindowNotice::Resized { id, size_px, scale });
+                    // Windows says a window minimised, then given back, by its size alone.
+                    if hidden != was_hidden {
+                        self.tell_hidden(id, hidden);
+                    }
                 }
             }
             PlatformEvent::ScaleChanged { window, scale } => {
@@ -1218,7 +1227,9 @@ impl PumpCore {
                     .move_state(id, SlotState::Asked, SlotState::Open) =>
             {
                 let mut flags = 0;
-                set_flag(&mut flags, flag::VISIBLE, spec.placement.visible);
+                let shown =
+                    spec.placement.visible || self.shared.link.no_hiding.load(Ordering::Acquire);
+                set_flag(&mut flags, flag::VISIBLE, shown);
                 set_flag(&mut flags, flag::IME, spec.ime);
                 let own_header = spec.header == WindowHeader::Own;
                 set_flag(
@@ -1350,8 +1361,10 @@ impl PumpCore {
                     set_flag(&mut described.flags, flag::DECORATED, *on);
                 }
                 WindowChange::Visible(on) => {
-                    set_flag(&mut described.flags, flag::VISIBLE, *on);
-                    visible = Some(*on);
+                    // What the system shows, never what was asked.
+                    let shown = *on || self.shared.link.no_hiding.load(Ordering::Acquire);
+                    set_flag(&mut described.flags, flag::VISIBLE, shown);
+                    visible = Some(shown);
                 }
                 WindowChange::Minimized(on) => {
                     set_flag(&mut described.flags, flag::MINIMIZED, *on);

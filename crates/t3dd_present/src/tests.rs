@@ -39,7 +39,7 @@ use crate::settings::{InFlightChoice, PresentBaseSettings};
 use crate::stage::{
     DrawnOutput, ImageSubmitted, OutputShared, OutputState, PresentStage, ReadFault,
 };
-use crate::thread::{PresentThreadParts, ThreadEnd, run};
+use crate::thread::{LostImages, PresentThreadParts, ThreadEnd, run};
 
 /// Fixed (test): the size of the windows of the tests, in pixels.
 pub(crate) const SIZE: [u32; crate::PAIR] = [64, 48];
@@ -837,11 +837,12 @@ fn an_output_made_again_after_the_notice_is_never_presented() {
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
     let mut surface = rig.offscreen_surface(&device);
     let mut output = None;
+    let mut lost = LostImages::default();
     crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
     let drawn = image_submitted(&shared, 1);
     crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
     drop(device);
-    let presented = crate::thread::present_one(&parts, &mut surface, drawn);
+    let presented = crate::thread::present_one(&parts, &mut surface, drawn, &mut lost);
     assert_eq!(presented, None);
     assert_eq!(presented_and_lost(&shared.counters), (0, 1));
     let recreating = crate::counters::LostReason::Recreating;
@@ -851,7 +852,7 @@ fn an_output_made_again_after_the_notice_is_never_presented() {
         "another asked in its place"
     );
     let drawn = image_submitted(&shared, 2);
-    assert!(crate::thread::present_one(&parts, &mut surface, drawn).is_some());
+    assert!(crate::thread::present_one(&parts, &mut surface, drawn, &mut lost).is_some());
     assert_eq!(presented_and_lost(&shared.counters), (1, 1));
 }
 
@@ -870,6 +871,7 @@ fn a_presentation_on_a_queue_held_is_tried_again() {
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
     let mut surface = rig.offscreen_surface(&device);
     let mut output = None;
+    let mut lost = LostImages::default();
     crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
     let reference = device
         .realization()
@@ -888,7 +890,7 @@ fn a_presentation_on_a_queue_held_is_tried_again() {
             thread::sleep(HELD);
             hold(false);
         });
-        crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, 1))
+        crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, 1), &mut lost)
     });
     assert!(presented.is_some(), "presented once the queue is free");
     assert_eq!(presented_and_lost(&shared.counters), (1, 0));
@@ -900,7 +902,8 @@ fn a_presentation_on_a_queue_held_is_tried_again() {
     base.queue_retry_periods = 1;
     shared.apply(&base);
     hold(true);
-    let presented = crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, 2));
+    let presented =
+        crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, 2), &mut lost);
     hold(false);
     assert_eq!(presented, None, "the bound reached");
     assert_eq!(presented_and_lost(&shared.counters), (1, 1));
@@ -908,8 +911,33 @@ fn a_presentation_on_a_queue_held_is_tried_again() {
         shared.take_image_asked_for_tests(),
         "another asked in its place"
     );
-    let presented = crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, 3));
+    let presented =
+        crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, 3), &mut lost);
     assert!(presented.is_some(), "the layer kept its image");
+}
+
+/// An image lost is asked again at once while the losses are recent; once they lasted
+/// `present.rest_wake_ms`, one image is asked per such sleep, and one presented starts afresh. Fault
+/// to see failing: another image asked at once for each one lost (a card that refuses every image
+/// has a scene at rest drawn whole at each refresh).
+#[test]
+fn images_lost_without_end_are_asked_once_per_rest() {
+    const REST: Duration = Duration::from_secs(1);
+    let start = std::time::Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut lost = LostImages::default();
+    assert!(lost.lost(at(0), REST) && lost.lost(at(999), REST), "recent");
+    assert!(!lost.due(|| at(5_000)), "nothing was put off");
+    assert!(!lost.lost(at(1_000), REST), "they lasted");
+    assert!(!lost.due(|| at(1_999)), "not before the end of the rest");
+    assert!(lost.due(|| at(2_000)), "asked then");
+    assert!(!lost.due(|| at(9_000)), "once");
+    assert!(!lost.lost(at(2_010), REST), "lost again, put off again");
+    lost.presented();
+    assert!(!lost.due(|| at(9_000)), "presented: nothing is owed");
+    assert!(lost.lost(at(9_000), REST), "the next loss is a first one");
+    // A window hidden after its loss: nothing was due for a long time.
+    assert!(lost.lost(at(20_000), REST), "a loss alone, not a row");
 }
 
 /// Makes the output of `shared` at `size` before its surface follows, so that an image drawn into
@@ -1487,16 +1515,26 @@ fn present_loop_allocates_nothing() {
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
     let mut surface = rig.offscreen_surface(&device);
     let mut output = None;
+    let mut lost = LostImages::default();
     crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
     drop(device);
     // Warmed: the first images take what the reference keeps.
     for image in 0..WARMED {
-        let _ = crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, image));
+        let _ = crate::thread::present_one(
+            &parts,
+            &mut surface,
+            image_submitted(&shared, image),
+            &mut lost,
+        );
     }
     let ours = allocations_of!(|| {
         for image in WARMED..MEASURED_FROM {
-            let _ =
-                crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, image));
+            let _ = crate::thread::present_one(
+                &parts,
+                &mut surface,
+                image_submitted(&shared, image),
+                &mut lost,
+            );
         }
     });
     // The same calls of the card alone: what the backend of reference allocates for itself (its
@@ -2194,11 +2232,17 @@ fn more_images_in_flight_make_the_surface_again() {
         1,
         "one under the two images of its layer"
     );
+    let _asked_before = shared.take_image_asked_for_tests();
     shared.wake();
     assert!(
         rig.until(|| entry.made.load(Ordering::Relaxed) == before + 1
             && shared.state() == OutputState::Running),
         "the surface made again"
+    );
+    // At rest nothing else asks one: the window would show nothing.
+    assert!(
+        shared.take_image_asked_for_tests(),
+        "an image asked for the surface made again"
     );
     assert_eq!(shared.in_flight_limit(), 2, "two, on a layer of three");
     let _ = presenting.stopped();

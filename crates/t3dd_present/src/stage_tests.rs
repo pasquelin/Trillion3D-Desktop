@@ -3793,7 +3793,6 @@ fn an_image_lost_at_rest_is_drawn_again() {
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
     bench.producing = false;
-    let rejected = |shared: &OutputShared| shared.counters.lost(LostReason::RejectedByApi);
     assert!(
         bench.comes_to_rest(&shared, false),
         "at rest, no image comes"
@@ -3811,7 +3810,9 @@ fn an_image_lost_at_rest_is_drawn_again() {
         })
     };
     assert!(
-        turn(&mut bench, &|| rejected(&shared) > 0),
+        turn(&mut bench, &|| {
+            shared.counters.lost(LostReason::RejectedByApi) > 0
+        }),
         "the image is lost, its queue held: {}",
         bench.status()
     );
