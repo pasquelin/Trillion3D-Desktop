@@ -15,6 +15,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 mod final_pass;
+mod painted;
 
 use crate::settings::PresentBaseSettings;
 
@@ -301,6 +302,8 @@ struct Setup {
     in_flight_capacity: Option<u32>,
     /// `render_graph.trial.lost_images`; `None`, its default.
     trial_lost_images: Option<u32>,
+    /// `gpu.upload.bytes_per_image`; `None`, the rule of the budget.
+    upload_bytes: Option<u64>,
     /// The modules of the test, beside those of the bench.
     more: &'static [&'static PresentModule],
 }
@@ -315,6 +318,7 @@ impl Setup {
             stage_requests_max: OutputBoardSettings::default().stage_requests_max,
             in_flight_capacity: None,
             trial_lost_images: None,
+            upload_bytes: None,
             more: &[],
         }
     }
@@ -405,6 +409,12 @@ impl Bench {
             settings.push(Box::new(
                 t3dd_render_graph::settings::RenderGraphTrialSettings { lost_images },
             ));
+        }
+        if setup.upload_bytes.is_some() {
+            settings.push(Box::new(t3dd_gpu::GpuUploadSettings {
+                bytes_per_image: setup.upload_bytes,
+                ..t3dd_gpu::GpuUploadSettings::default()
+            }));
         }
         let facts = FactSet::new();
         let given = PrepareGiven {

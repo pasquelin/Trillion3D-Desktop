@@ -46,6 +46,7 @@ use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
 use crate::settings::{
     LayerImagesChoice, PresentBaseSettings, PresentFinalSettings, PresentOutputSettings,
+    PresentPaintedSettings,
 };
 use crate::stage::{OutputShared, OutputState, PresentStage};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
@@ -76,6 +77,7 @@ pub(crate) const SETTING_SETS: &[&SettingSetDecl] = &[
     PresentBaseSettings::DECL,
     PresentOutputSettings::DECL,
     PresentFinalSettings::DECL,
+    PresentPaintedSettings::DECL,
 ];
 
 /// The module `present`, which the generated list of a game names.
@@ -111,6 +113,8 @@ impl ModuleDefinition for PresentModule {
             context.settings_or_default(PresentOutputSettings::DECL);
         let final_pass: PresentFinalSettings =
             context.settings_or_default(PresentFinalSettings::DECL);
+        let painted: PresentPaintedSettings =
+            context.settings_or_default(PresentPaintedSettings::DECL);
         let name = t3dd_collections::intern(OUTPUT_NAME).map_err(|error| refused(error.code()))?;
         // The line and the cases of the loans outlive a life: the first life makes them.
         let handoff = context
@@ -134,6 +138,7 @@ impl ModuleDefinition for PresentModule {
             base,
             output,
             final_pass,
+            painted,
             account,
             name,
             failed,
@@ -365,6 +370,8 @@ struct Life {
     output: PresentOutputSettings,
     /// What the final pass of each output reads (`present.final.*`).
     final_pass: PresentFinalSettings,
+    /// How a painted image reaches each output (`present.painted.*`).
+    painted: PresentPaintedSettings,
     account: MemoryAccount,
     name: NameId,
     failed: TopicEmitter,
@@ -541,6 +548,11 @@ impl RunningModule for Running {
             self.life.final_pass = final_pass.clone();
             for output in &self.life.outputs {
                 output.shared.apply_final(final_pass);
+            }
+        } else if let Some(painted) = value_as::<PresentPaintedSettings>(values) {
+            self.life.painted = painted.clone();
+            for output in &self.life.outputs {
+                output.shared.painted.apply(painted);
             }
         }
     }
@@ -1165,6 +1177,7 @@ impl Life {
             output
                 .shared
                 .set_device_capacity(device.images_in_flight_capacity());
+            output.shared.painted.follow_device(device);
             if output.consumers_failed() {
                 // Its images lost in a row by a consumer: no form is at fault, another graph would
                 // be fed the same way.
@@ -1418,6 +1431,7 @@ impl Life {
             // An output made anew takes the settings of the final pass here; one that holds them
             // already changes nothing and asks nothing.
             output.shared.apply_final(&self.final_pass);
+            output.shared.painted.apply(&self.painted);
         }
         records.clear();
         records.extend(self.outputs.iter().map(|output| OutputRecord {
