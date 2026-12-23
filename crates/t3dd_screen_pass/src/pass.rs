@@ -59,6 +59,9 @@ pub(crate) const RECTANGLE: DrawArgs = DrawArgs {
     ..TRIANGLE
 };
 
+/// Fixed (math): the side of the clip space, from -1 to 1.
+const CLIP_SPAN: f32 = 2.0;
+
 /// Fixed (standard): the light of a white sheet in the standard range.
 const SDR_PAPER_WHITE: f32 = 1.0;
 
@@ -367,7 +370,7 @@ pub(crate) fn cover_push(
 ) -> CoverPush {
     let corner = [view.area().x, view.area().y];
     // From -1 at the first edge of the target to 1 at its last one.
-    let along = |edge: u32, side: u32| 2.0 * edge as f32 / side.max(1) as f32 - 1.0;
+    let along = |edge: u32, side: u32| CLIP_SPAN * edge as f32 / side.max(1) as f32 - 1.0;
     let [left, top] = [part.x - corner[0], part.y - corner[1]];
     CoverPush {
         edges: [

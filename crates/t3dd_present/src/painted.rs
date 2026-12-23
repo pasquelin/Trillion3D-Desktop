@@ -137,12 +137,12 @@ impl Area {
     }
 
     /// Its right edge, outside it.
-    const fn right(&self) -> u32 {
+    pub const fn right(&self) -> u32 {
         self.x.saturating_add(self.w)
     }
 
     /// Its bottom edge, outside it.
-    const fn bottom(&self) -> u32 {
+    pub const fn bottom(&self) -> u32 {
         self.y.saturating_add(self.h)
     }
 
@@ -164,7 +164,7 @@ impl Area {
     }
 
     /// Whether it lies within `outer`.
-    const fn within(&self, outer: &Self) -> bool {
+    pub const fn within(&self, outer: &Self) -> bool {
         self.x >= outer.x
             && self.y >= outer.y
             && self.right() <= outer.right()
@@ -668,14 +668,14 @@ struct Packet {
     placed: u64,
     /// What it changes around the view.
     around: Section,
-    /// What it changes over the view, for a texture that holds the covers of the image before;
-    /// empty when `renewed`.
+    /// What it changes over the view, for a texture that holds the covers of the image before; empty
+    /// when every cover changed, sent from [`Self::covers`] then.
     changed: Section,
     /// The covers whole, for a texture that holds nothing: that of a form just made, without the
     /// painter asked anything.
     covers: Section,
-    /// Whether every cover changed.
-    renewed: bool,
+    /// Whether it changes nothing the interface shows over its view.
+    keeps_covers: bool,
     /// Its texels, those of its sections; past them, the room of a larger one.
     bytes: Vec<u8>,
 }
@@ -691,7 +691,7 @@ impl Packet {
             around: Section::default(),
             changed: Section::default(),
             covers: Section::default(),
-            renewed: false,
+            keeps_covers: false,
             bytes: Vec::new(),
         }
     }
@@ -706,14 +706,12 @@ impl Packet {
         steps: Steps,
     ) {
         let whole = [Area::of(extent)];
-        self.renewed = sent.is_whole();
-        let areas = if self.renewed {
-            &whole[..]
-        } else {
-            sent.areas()
-        };
-        let under = self.view.map(|view| [view.area]);
-        let holes = under.as_ref().map_or(&[][..], |area| &area[..]);
+        let renewed = sent.is_whole();
+        let areas = if renewed { &whole[..] } else { sent.areas() };
+        let holes = self
+            .view
+            .as_ref()
+            .map_or(&[][..], |view| core::slice::from_ref(&view.area));
         self.around.begin(0);
         for area in areas {
             outside(*area, holes, &mut |part| {
@@ -722,12 +720,13 @@ impl Packet {
         }
         self.changed.begin(self.around.end());
         if let Some(view) = &self.view
-            && !self.renewed
+            && !renewed
         {
             for area in areas {
                 view.over_in(*area, &mut |part| self.changed.push(part, texel, steps));
             }
         }
+        self.keeps_covers = self.view.is_some() && !renewed && self.changed.pieces.is_empty();
         self.covers.begin(self.changed.end());
         if let Some(view) = &self.view {
             view.over(&mut |part| self.covers.push(part, texel, steps));
@@ -736,11 +735,6 @@ impl Packet {
         if self.bytes.len() < held {
             self.bytes.resize(held, 0);
         }
-    }
-
-    /// Whether it changes nothing the interface shows over its view.
-    fn keeps_covers(&self) -> bool {
-        self.view.is_some() && !self.renewed && self.changed.pieces.is_empty()
     }
 
     /// Has `paint` write its rectangles.
@@ -1039,7 +1033,7 @@ impl PaintedWords {
                 if !refused {
                     self.applied.store(written, Ordering::Release);
                 }
-                if covers == NO_FORM && !packet.keeps_covers() {
+                if covers == NO_FORM && !packet.keeps_covers {
                     // An image without a view, or refused: the texture is left behind.
                     self.covers_held.store(NO_FORM, Ordering::Release);
                 }
@@ -1214,11 +1208,19 @@ impl PaintedLayer {
         self.changed.clear();
         self.changed.join(changed, extent);
         if moved {
-            if let Some(left) = &self.view {
+            let left = self.view.as_ref();
+            if let Some(left) = left
+                && view.is_none_or(|view| view.area != left.area)
+            {
                 self.changed.add(left.area);
             }
+            // One kept where it was is in the texture of the covers: a line that changes its width
+            // sends no bar again.
+            let known = left.map_or(&[][..], ViewPlace::covers);
             for cover in view.iter().flat_map(ViewPlace::covers) {
-                self.changed.add(*cover);
+                if !known.contains(cover) {
+                    self.changed.add(*cover);
+                }
             }
             self.view = view;
             self.placed = self.ledger.next;
@@ -1448,7 +1450,7 @@ impl PassRecord for CoversSend {
         let taken = words.taken.load();
         taken.as_ref().is_some_and(|packet| {
             packet.view.is_some()
-                && (!self.held(image) || (words.pending() && !packet.keeps_covers()))
+                && (!self.held(image) || (words.pending() && !packet.keeps_covers))
         })
     }
 
@@ -1464,10 +1466,10 @@ impl PassRecord for CoversSend {
         let Some(packet) = taken.as_ref() else {
             return Ok(());
         };
-        let section = if packet.renewed || !self.held(&facts) {
-            &packet.covers
-        } else {
+        let section = if self.held(&facts) && !packet.changed.pieces.is_empty() {
             &packet.changed
+        } else {
+            &packet.covers
         };
         let into = (texture, facts.capacity());
         if section.send(ctx, &self.shared, &packet.bytes, into)? {
@@ -1524,7 +1526,7 @@ impl PassRecord for PaintedSend {
 }
 
 /// The first level of `texture`, from the texel `x`, `y`.
-fn at_corner(texture: TextureId, x: u32, y: u32) -> TextureRegion {
+pub(crate) fn at_corner(texture: TextureId, x: u32, y: u32) -> TextureRegion {
     TextureRegion {
         x,
         y,

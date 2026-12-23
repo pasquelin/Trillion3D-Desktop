@@ -6,7 +6,7 @@ use t3dd_gpu::TextureId;
 use t3dd_render_graph::{ContributionId, DeclaredTexture, DeclaredTextureDesc, Extent};
 
 use super::*;
-use crate::painted::outside;
+use crate::painted::{at_corner, outside};
 use crate::{
     Area, ChangedAreas, Handed, ImageEvent, PaintedLayer, ViewPlace, declare_covers,
     declare_painted,
@@ -149,11 +149,6 @@ impl PassRecord for LaidOver {
             return Ok(());
         };
         let corner = place.area();
-        let at_corner = |texture, x, y| TextureRegion {
-            x,
-            y,
-            ..TextureRegion::corner(texture)
-        };
         let recorder = ctx.recorder();
         let mut copied = |part: Area, from: TextureRegion| {
             recorder.copy_texture(&TextureCopy::TextureToTexture {
@@ -218,11 +213,30 @@ impl Bench {
     /// Waits until the output of `shared` holds what its painter handed last.
     #[track_caller]
     fn settles(&mut self, shared: &OutputShared) {
+        let held = self.until(|_| !shared.painted.awaits());
         assert!(
-            self.until(|_| !shared.painted.awaits()),
-            "the painted image in the output: {}",
-            self.status()
+            held,
+            "the painted image in the output: {} {:?}",
+            self.status(),
+            self.forms()
         );
+    }
+
+    /// What the graph of rendering says of each output: a form refused or given up, and why.
+    fn forms(&mut self) -> Vec<(OutputFacts, Option<t3dd_render_graph::RenderGraphError>)> {
+        let ids: Vec<RenderOutputId> = self
+            .world
+            .resource::<PresentState>()
+            .map(|state| {
+                let outputs = state.shared.outputs();
+                outputs.iter().filter_map(|record| record.graph).collect()
+            })
+            .unwrap_or_default();
+        self.with_graphs(|graphs| {
+            ids.iter()
+                .filter_map(|&id| Some((graphs.output_facts(id)?, graphs.failure(id))))
+                .collect()
+        })
     }
 
     /// Fails unless the output of `shared` holds `texels`.
@@ -416,11 +430,7 @@ impl PassRecord for PanelOver {
         };
         ctx.recorder().copy_texture(&TextureCopy::TextureToTexture {
             from: TextureRegion::corner(from),
-            to: TextureRegion {
-                x: view.x,
-                y: view.y,
-                ..TextureRegion::corner(to)
-            },
+            to: at_corner(to, view.x, view.y),
             extent: [PANEL_SIDE; crate::PAIR],
         });
         Ok(())

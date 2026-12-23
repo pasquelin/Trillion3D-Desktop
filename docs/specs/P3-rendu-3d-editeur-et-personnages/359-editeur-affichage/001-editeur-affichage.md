@@ -86,7 +86,8 @@ pixels ne passe par le processeur.
 1. **Où.** La passe finale (`present_final`) mélange, juste après la vue, dans la même cible. Il n'y a ni
    passe de dessin, ni copie de la vue, ni sortie de plus. Un pixel hors des couvertures ne coûte rien.
 2. **Ce qui part.** La passe `present_covers` envoie les morceaux changés des couvertures dans une texture du
-   graphe, gardée d'une image à l'autre. Une caméra qui tourne sous une barre immobile n'envoie rien de la barre.
+   graphe, gardée d'une image à l'autre. Cette texture a la taille de la fenêtre : 4 octets par pixel de
+   mémoire de la carte, tant qu'une vue est ouverte. Une caméra qui tourne sous une barre immobile n'envoie rien de la barre.
 3. **Le calcul.** `couleur peinte + (1 - opacité) × vue`, sur les couleurs encodées pour l'écran. Le bord d'un
    coin, une ombre et le texte lissé sortent donc comme si le processeur les avait posés sur la vue.
 4. **Une texture refaite.** Le graphe la refait avec sa forme (`ImageFacts::form`). Chaque paquet garde les

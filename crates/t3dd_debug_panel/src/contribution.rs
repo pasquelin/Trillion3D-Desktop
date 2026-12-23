@@ -163,7 +163,7 @@ fn part_in(
 fn place_in_view(size: [u32; EXTENT_AXES], place: &ViewPlace, margin: u32) -> Option<Area> {
     let view = place.area();
     let [w, h] = part_in(size, [view.w, view.h], margin)?;
-    let x = view.x + view.w - w - margin;
+    let x = view.right() - w - margin;
     let top = view.y + margin;
     let mut panel = Area::new(x, top, w, h);
     // Each turn goes below one cover at least, never met again: as many turns as covers.
@@ -172,8 +172,8 @@ fn place_in_view(size: [u32; EXTENT_AXES], place: &ViewPlace, margin: u32) -> Op
         .iter()
         .find(|cover| cover.cut_to(panel).is_some())
     {
-        panel.y = (cover.y + cover.h).saturating_add(margin);
-        if panel.y.saturating_add(h) > view.y + view.h {
+        panel.y = cover.bottom().saturating_add(margin);
+        if panel.bottom() > view.bottom() {
             panel.y = top;
             break;
         }
@@ -193,8 +193,7 @@ fn place_on(
     }
     if let Some(view) = shared.view_place() {
         let whole = Area::of(window.extent);
-        return place_in_view(panel.extent, &view, margin)
-            .filter(|place| place.cut_to(whole) == Some(*place));
+        return place_in_view(panel.extent, &view, margin).filter(|place| place.within(&whole));
     }
     if shared.is_painted() {
         return None;

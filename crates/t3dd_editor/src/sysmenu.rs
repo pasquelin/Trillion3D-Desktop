@@ -141,13 +141,7 @@ pub(crate) struct SystemMenu {
     /// The rows of Tools › Debug that may be greyed, once built: each row, its item and whether it
     /// shows active.
     debug: Vec<(MenuRow, MenuItem, bool)>,
-    /// Window › Show › Engine statistics.
-    measures: Option<Measures>,
 }
-
-/// The row that shows the panel of measures: its item, and its tick as last written; none when not
-/// known, the system having ticked it by itself.
-type Measures = (CheckMenuItem, Option<bool>);
 
 /// File › Recent projects in the bar: its submenu, the place of its row in the table (its menu,
 /// its row), and the folders it lists, the most recent first: its rows are written again only
@@ -497,7 +491,6 @@ struct Kept {
     recent: Option<RecentMenu>,
     projects: Option<ProjectsMenu>,
     debug: Vec<(MenuRow, MenuItem, bool)>,
-    measures: Option<Measures>,
 }
 
 impl Kept {
@@ -604,7 +597,11 @@ fn item_of(
         }
         Row::Measures => {
             let check = CheckMenuItem::with_id(id, words, true, state.measures, fixed);
-            kept.measures = Some((check.clone(), Some(state.measures)));
+            let shown = Shown {
+                tick: Some(state.measures),
+                apart: false,
+            };
+            kept.ticks.push((line, check.clone(), shown));
             (Box::new(check.clone()), RowItem::Check(check))
         }
         _ => {
@@ -662,16 +659,18 @@ impl SystemMenu {
             recent: kept.recent,
             projects: kept.projects,
             debug: kept.debug,
-            measures: kept.measures,
         })
     }
 
-    /// Ticks the row of the panel of measures as it is `shown`: written only when it shows otherwise.
+    /// Ticks the row of the panel of measures as it is `shown`, which the settings say and not the
+    /// editor ([`Self::follow`]): written only when it shows otherwise.
     pub(crate) fn follow_measures(&mut self, shown: bool) {
-        if let Some((check, ticked)) = &mut self.measures
-            && to_write(ticked, Some(shown)).is_some()
-        {
-            check.set_checked(shown);
+        for (line, check, ticked) in &mut self.ticks {
+            if line.row == Row::Measures
+                && let Some(on) = ticked.tick_to_write(shown)
+            {
+                check.set_checked(on);
+            }
         }
     }
 
@@ -783,11 +782,6 @@ impl SystemMenu {
     /// no longer known, and the next [`Self::follow`] writes it as the editor stands.
     pub(crate) fn clicked(&mut self, event: &MenuEvent) {
         if let Some(clicked) = line_of(event) {
-            if clicked.row == Row::Measures
-                && let Some((_, ticked)) = &mut self.measures
-            {
-                *ticked = None;
-            }
             let ticks = self.ticks.iter_mut();
             forget_clicked(ticks.map(|(line, _, shown)| (line.row, shown)), clicked.row);
         }
