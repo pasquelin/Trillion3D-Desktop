@@ -15,11 +15,11 @@ use crate::graph::COPY_PASS;
 const DRAWER_STAMP: Stamp = Stamp(1);
 
 /// A pass that fills the output by its clear, as a final pass fills it by its triangle.
-struct Fills;
+struct Fills(Stamp);
 
 impl PassRecord for Fills {
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        DRAWER_STAMP
+        self.0
     }
 
     fn record(
@@ -57,7 +57,7 @@ fn drawer(shared: &OutputShared, reads: Reads) -> PassSet {
         );
         let mut fill = set.pass(name_key("test_fill"));
         fill.color(source, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-        fill.record(Box::new(Fills));
+        fill.record(Box::new(Fills(DRAWER_STAMP)));
         if reads == Reads::Exported {
             set.export_texture(source, Use::Sampled(ReadStage::Fragment))
                 .unwrap_or_else(|error| panic!("the export: {error}"));
@@ -76,7 +76,13 @@ fn drawer(shared: &OutputShared, reads: Reads) -> PassSet {
     }
     pass.color(output, LoadAction::Clear([0.0; 4]), StoreAction::Store);
     pass.optional().keeps_output();
-    pass.record(Box::new(Fills));
+    // Run at each image for a texture kept: skipped, it would leave that texture where its writer
+    // put it, not in the layout of its use outside (issue 153).
+    pass.record(Box::new(Fills(if reads == Reads::Exported {
+        Stamp::ALWAYS
+    } else {
+        DRAWER_STAMP
+    })));
     set.finish()
         .unwrap_or_else(|error| panic!("the contribution: {error}"))
 }

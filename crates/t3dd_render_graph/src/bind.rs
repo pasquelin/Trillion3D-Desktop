@@ -1011,7 +1011,10 @@ mod tests {
         let Some((stages, layers)) = cuts.split_first() else {
             panic!("the layers laid out");
         };
-        assert_eq!(*stages, waited(StageMask::COMPUTE));
+        let shaders = StageMask::VERTEX
+            .with(StageMask::FRAGMENT)
+            .with(StageMask::COMPUTE);
+        assert_eq!(*stages, waited(shaders), "every reader of a history");
         assert_eq!(layers.len(), 2, "each layer once: {cuts:?}");
         assert_eq!(accesses.len(), 2);
         assert!(layers.iter().all(|cut| matches!(
