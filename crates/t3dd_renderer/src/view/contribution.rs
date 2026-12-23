@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use t3dd_base::{ColorSpace, HasErrorCode};
 use t3dd_present::{OutputShared, declare_painted};
-use t3dd_render_graph::{ContributionId, OutputExtent, PassSet, PassSetBuilder};
+use t3dd_render_graph::{ContributionId, OutputExtent, OutputOutcome, PassSet, PassSetBuilder};
 use t3dd_screen_pass::{ScreenPassPlan, ScreenSource, SourceExtent};
 
 use crate::error::RenderError;
@@ -53,6 +53,8 @@ pub(crate) struct ShownWorld {
     pub(crate) generation: Arc<Generation>,
     pub(crate) link: Arc<SceneLink>,
     pub(crate) images: Arc<ImagesMade>,
+    /// How the images of its output end, and whether the form that follows is refused.
+    pub(crate) outcome: OutputOutcome,
     pub(crate) reader: Arc<CountsReader>,
     pub(crate) views: Vec<ShownPart>,
 }
@@ -155,7 +157,7 @@ impl Contribution<'_> {
                 &mut set,
                 &world.scene,
                 &world.generation,
-                (&world.link, &world.images),
+                (&world.link, &world.images, &world.outcome),
                 &self.pipelines.scene,
             );
             let values: Vec<Arc<ViewValues>> = world

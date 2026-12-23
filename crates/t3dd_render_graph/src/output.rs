@@ -3,7 +3,7 @@
 //! the reprojection, its views — and the nodes of its owner placed around the graph of its image;
 //! how the last image of the output ended, whatever form drew it (R5.4).
 
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{NameKey, PERMILLE, pair_of_word, word_of_pair};
@@ -226,6 +226,8 @@ struct OutcomeWords {
     gone: AtomicU32,
     /// `render_graph.trial.lost_images`, as last applied.
     bound: AtomicU32,
+    /// Whether the form that was to follow is refused, written at the point of service.
+    next_refused: AtomicBool,
 }
 
 /// How the last image of an output ended, shared by every form of it: read by its owner when
@@ -249,6 +251,7 @@ impl OutputOutcome {
                 blamed: AtomicU32::new(0),
                 gone: AtomicU32::new(0),
                 bound: AtomicU32::new(bound),
+                next_refused: AtomicBool::new(false),
             }),
             tapes: ImageTapesReport::default(),
         }
@@ -340,6 +343,17 @@ impl OutputOutcome {
     /// `render_graph.trial.lost_images`, as last applied.
     pub fn bound(&self) -> u32 {
         self.words.bound.load(Ordering::Relaxed)
+    }
+
+    /// Whether the form that was to follow the one that draws is refused, and none compiles nor
+    /// waits to: only another contribution brings one. One atomic load.
+    pub fn next_form_refused(&self) -> bool {
+        self.words.next_refused.load(Ordering::Relaxed)
+    }
+
+    /// Says whether the form that was to follow is refused, and none on its way.
+    pub(crate) fn set_next_refused(&self, refused: bool) {
+        self.words.next_refused.store(refused, Ordering::Relaxed);
     }
 
     /// The images its last form lost before it was given up, whatever for.

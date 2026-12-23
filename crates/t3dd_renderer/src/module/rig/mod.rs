@@ -288,7 +288,7 @@ pub(super) struct Rig {
     outputs: Vec<RigOutput>,
     leaving: Vec<LeavingWorld>,
     scenes: Vec<WorldScene>,
-    graphs: RenderGraphs,
+    pub(super) graphs: RenderGraphs,
     compilations: Compilations,
     me: AttachedThread,
     owner: Owner,
@@ -737,7 +737,10 @@ impl Rig {
         }
         for output in &mut self.outputs {
             let id = output.drawn.place.graph;
-            assert_eq!(self.graphs.failure(id), None, "the passes compile");
+            let refused = self.graphs.faults.refused;
+            let refused = refused.map(|code| RenderGraphError::Refused { code });
+            let failure = self.graphs.failure(id);
+            assert!(failure.is_none() || failure == refused, "{failure:?}");
             let Some(graph) = self.graphs.take_ready_graph(id) else {
                 continue;
             };

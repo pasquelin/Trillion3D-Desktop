@@ -389,6 +389,42 @@ fn a_long_compilation_after_two_growths_gives_no_form_up() {
     });
 }
 
+/// The room of an image grows, and the card refuses the passes that know it: those in force, older
+/// than what the images bring, are to be given up after `render_graph.trial.lost_images` images. Once
+/// the card takes passes again, the next growth draws. Fault to see failing: the passes excused for
+/// ever once others are given, the image still without a word.
+#[test]
+fn passes_whose_next_ones_are_refused_are_given_up() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules {
+            // The records go through a buffer of the declared room.
+            unified: Some(false),
+            ..Rules::default()
+        });
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let (given, compiled) = (rig.given, rig.compiled(0));
+        rig.graphs.faults.refused = Some(t3dd_render_graph::codes::MEMORY_OVER_BUDGET);
+        rig.head(0, &[crowd(200)]);
+        rig.serve();
+        assert_eq!((rig.given, rig.compiled(0)), (given + 1, compiled));
+        for _ in 0..LOST_IMAGES {
+            assert!(!rig.gives_up(0));
+            rig.head(0, &[crowd(200)]);
+            let lost = rig.passes(0).and_then(|end| end.lost);
+            assert_eq!(lost, Some(ImageLoss::PassFault));
+        }
+        assert!(rig.gives_up(0), "nothing follows them");
+        // The memory is free again: the passes of the next growth are taken.
+        rig.graphs.faults.refused = None;
+        rig.head(0, &[crowd(800)]);
+        rig.settle();
+        assert!(rig.compiled(0) > compiled);
+        assert!(!rig.gives_up(0));
+    });
+}
+
 /// The image that carried the arrays lost, one whose head missed the scene reads the same lot: it
 /// sends none of them, and does not make the scene take them for arrived. Fault to see failing: any
 /// image begun since taken for the one that carried the lot, or the arrays sent by an image the
