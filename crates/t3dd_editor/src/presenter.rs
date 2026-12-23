@@ -36,10 +36,9 @@ use t3dd_metal_bridge::{
     TextureDesc, TextureFormat, TextureUsage, UploadRing, Watcher, adapters, create_surface,
     main_thread, open,
 };
-use winit::event_loop::EventLoopProxy;
-use winit::monitor::MonitorHandle;
 
 use crate::app::Wake;
+use crate::desk::{Screen as DisplayScreen, SystemWindow, WakeSender};
 use crate::handoff::{Failure, Handoff, PresentTimes, Screen, Shown};
 use crate::token_wait::TokenWait;
 use t3dd_controls::canvas::{Canvas, pixel_count};
@@ -93,8 +92,8 @@ pub(crate) const fn layer(opaque: bool) -> LayerDesc {
 }
 
 /// The period of the screen of `window`, in milliseconds; `assumed` when it says none.
-pub(crate) fn screen_period_ms(window: &winit::window::Window, assumed: f32) -> f32 {
-    period_of(window.current_monitor().as_ref(), assumed)
+pub(crate) fn screen_period_ms(window: &SystemWindow, assumed: f32) -> f32 {
+    period_of(window.screen(), assumed)
 }
 
 /// The period of a screen at `rate_hz` images a second, in milliseconds: the one assumed from
@@ -103,25 +102,22 @@ pub(crate) fn period_at(rate_hz: u32) -> f32 {
     (MILLI / f64::from(rate_hz.max(1))) as f32
 }
 
-/// The period of `monitor`, in milliseconds; `assumed` when there is none or it says none.
-fn period_of(monitor: Option<&MonitorHandle>, assumed: f32) -> f32 {
-    monitor
-        .and_then(MonitorHandle::refresh_rate_millihertz)
-        .filter(|millihertz| *millihertz > 0)
-        .map_or(assumed, |millihertz| {
-            (MILLI * MILLI / f64::from(millihertz)) as f32
-        })
+/// The period of `screen`, in milliseconds; `assumed` when there is none or it says none.
+fn period_of(screen: Option<DisplayScreen>, assumed: f32) -> f32 {
+    screen
+        .and_then(|screen| screen.rate_hz)
+        .map_or(assumed, |hz| (MILLI / hz) as f32)
 }
 
 /// The screen a window was on last, kept so that a window moved reads the period of its screen
 /// only when it changed screen, not at each step of a drag.
 #[derive(Debug)]
-pub(crate) struct ScreenOf(Option<MonitorHandle>, f32);
+pub(crate) struct ScreenOf(Option<DisplayScreen>, f32);
 
 impl ScreenOf {
     /// The screen `window` is on now; `assumed`, the period when a screen gives none.
-    pub(crate) fn of(window: &winit::window::Window, assumed: f32) -> Self {
-        Self(window.current_monitor(), assumed)
+    pub(crate) fn of(window: &SystemWindow, assumed: f32) -> Self {
+        Self(window.screen(), assumed)
     }
 
     /// Takes `assumed` as the period of a screen that gives none, from now on.
@@ -134,13 +130,14 @@ impl ScreenOf {
     ///
     /// Cost: the screen of the window asked of the system and compared; its period read only on
     /// another screen.
-    pub(crate) fn changed(&mut self, window: &winit::window::Window) -> Option<f32> {
-        let monitor = window.current_monitor();
-        if monitor == self.0 {
+    pub(crate) fn changed(&mut self, window: &SystemWindow) -> Option<f32> {
+        let screen = window.screen();
+        let key = |screen: Option<DisplayScreen>| screen.map(|screen| screen.key);
+        if key(screen) == key(self.0) {
             return None;
         }
-        let period_ms = period_of(monitor.as_ref(), self.1);
-        self.0 = monitor;
+        let period_ms = period_of(screen, self.1);
+        self.0 = screen;
         Some(period_ms)
     }
 }
@@ -667,7 +664,7 @@ pub(crate) struct Gpu {
     retired: Sender<NativeSlot>,
     retired_in: Receiver<NativeSlot>,
     /// What wakes the loop of the main thread.
-    wake: EventLoopProxy<Wake>,
+    wake: WakeSender,
     /// The images in flight of each window (`editor.present.images_in_flight`): as many command
     /// pools and regions of its upload ring.
     images: usize,
@@ -702,7 +699,7 @@ impl Gpu {
     /// `busy_wait_most`. Off the images.
     pub(crate) fn open(
         adapter: &AdapterInfo,
-        wake: EventLoopProxy<Wake>,
+        wake: WakeSender,
         (images, assumed_period_ms, late_retries, changed_most): (usize, f32, u32, usize),
         (display_margin, close_wait, busy_wait_most): (Duration, Duration, Duration),
     ) -> Result<Self, String> {
@@ -906,7 +903,7 @@ impl Presenter {
     /// main thread. Off the images: it makes a thread, a surface, a ring and pools.
     pub(crate) fn new(
         gpu: &mut Gpu,
-        window: &winit::window::Window,
+        window: &SystemWindow,
         (extent, largest_pixels): (LayerExtent, usize),
         layer: &LayerDesc,
         main: MainThreadMarker,
@@ -914,7 +911,7 @@ impl Presenter {
         let proxy = gpu.wake.clone();
         let wake = Box::new(move || {
             // A loop already ended wakes for nothing.
-            let _ = proxy.send_event(Wake::Presentation);
+            proxy.send(Wake::Presentation);
         });
         // The regions of a window alive at once: those of its ring, and as many of the ring before
         // a growth, given back by the thread after it.
@@ -1660,11 +1657,10 @@ fn ring_grown(held_bytes: usize, needed: usize, screen: Option<usize>) -> Option
 }
 
 /// The pixels of the screen `window` is on, if the system says it.
-pub(crate) fn screen_pixels(window: &winit::window::Window) -> Option<usize> {
-    window.current_monitor().map(|monitor| {
-        let size = monitor.size();
-        pixel_count(size.width, size.height)
-    })
+pub(crate) fn screen_pixels(window: &SystemWindow) -> Option<usize> {
+    window
+        .screen()
+        .map(|screen| pixel_count(screen.size.width, screen.size.height))
 }
 
 /// An upload ring of `images` regions of `pixels` pixels each, let go by `retirer`.

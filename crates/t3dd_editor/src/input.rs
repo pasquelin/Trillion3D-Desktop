@@ -2,12 +2,34 @@
 //! without a window nor a system. The keys are read by the table of commands (`command.rs`); what
 //! the system alone tells of a key is read here.
 
-use winit::dpi::PhysicalPosition;
+use t3dd_platform::{KeyModifiers, LogicalKey, NamedKey};
+
+/// Fixed (format): the buttons of the mouse, by their positions, as `t3dd_platform` numbers them.
+pub(crate) const LEFT_BUTTON: u8 = 0;
+pub(crate) const RIGHT_BUTTON: u8 = 1;
+pub(crate) const MIDDLE_BUTTON: u8 = 2;
 
 /// The place in the image of a position of the mouse in the window: both in pixels, from the top
 /// left corner, so one is the other.
-pub(crate) fn cursor_in_image(position: PhysicalPosition<f64>) -> (f64, f64) {
-    (position.x, position.y)
+pub(crate) fn cursor_in_image([x, y]: [f64; t3dd_math::PAIR_PARTS]) -> (f64, f64) {
+    (x, y)
+}
+
+/// The text the key `logical` types with `held`, given to the control that has the focus: its sign,
+/// or that of the space bar; none with Command or Control, which make a shortcut, nor for a key of
+/// a name, which a control reads by its name.
+pub(crate) fn typed_by<'k>(logical: &LogicalKey<'k>, held: KeyModifiers) -> Option<&'k str> {
+    match *logical {
+        _ if makes_shortcut(held) => None,
+        LogicalKey::Sign(sign) => Some(sign),
+        LogicalKey::Named(NamedKey::Space) => Some(" "),
+        _ => None,
+    }
+}
+
+/// Whether a key pressed with `held` is a shortcut and types nothing.
+pub(crate) fn makes_shortcut(held: KeyModifiers) -> bool {
+    held.holds(KeyModifiers::SUPER) || held.holds(KeyModifiers::CONTROL)
 }
 
 /// When the bars of scrolling show, as the computer is set, read once at the opening: always, or
@@ -158,9 +180,22 @@ mod tests {
 
     #[test]
     fn a_position_in_the_window_is_the_same_place_in_the_image() {
-        assert_eq!(
-            cursor_in_image(PhysicalPosition::new(120.5, 80.0)),
-            (120.5, 80.0)
-        );
+        assert_eq!(cursor_in_image([120.5, 80.0]), (120.5, 80.0));
+    }
+
+    /// A key types its sign, Option and Shift held or not. Fault posed: Command or Control not read
+    /// → the letter of a shortcut typed in the field.
+    #[test]
+    fn a_key_types_its_sign_but_in_a_shortcut() {
+        let (sign, space) = (LogicalKey::Sign("é"), LogicalKey::Named(NamedKey::Space));
+        for held in [KeyModifiers::NONE, KeyModifiers::SHIFT, KeyModifiers::ALT] {
+            assert_eq!(typed_by(&sign, held), Some("é"));
+            assert_eq!(typed_by(&space, held), Some(" "));
+        }
+        for held in [KeyModifiers::SUPER, KeyModifiers::CONTROL] {
+            assert_eq!(typed_by(&sign, held), None);
+        }
+        let enter = LogicalKey::Named(NamedKey::Enter);
+        assert_eq!(typed_by(&enter, KeyModifiers::NONE), None);
     }
 }

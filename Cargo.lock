@@ -3534,7 +3534,6 @@ dependencies = [
  "t3dd_system_ui",
  "t3dd_tasks",
  "t3dd_utcp",
- "winit",
 ]
 
 [[package]]

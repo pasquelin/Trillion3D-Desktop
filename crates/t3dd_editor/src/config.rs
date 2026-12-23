@@ -6372,9 +6372,9 @@ mod tests {
         for (action, slot, combination) in places {
             play(&mut session, action, slot, combination);
         }
-        let u = winit::keyboard::Key::Character("u".into());
-        let u_place = winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyU);
-        let held = winit::keyboard::ModifiersState::SUPER;
+        let u = t3dd_platform::LogicalKey::Sign("u");
+        let u_place = Some(t3dd_platform::KeyPlace::KeyU);
+        let held = t3dd_platform::KeyModifiers::SUPER;
         assert_eq!(session.key_action(&u, u_place, held), Some(Action::Undo));
         // Told once: the next event tells nothing.
         let quiet = config.event(Event::FocusLost, setup, &session);

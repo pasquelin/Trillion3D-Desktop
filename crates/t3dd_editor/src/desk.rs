@@ -1,0 +1,686 @@
+//! The windows of the system as the editor holds them, and what a turn of its loop lends it
+//! (docs/specs/P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale/001-editeur-fenetre-principale.md).
+//!
+//! The loop and the windows are those of `t3dd_platform`: it makes them, changes them and says their
+//! events. The editor holds each by a [`SystemWindow`], which reads what the events and the last turn
+//! said of it, and keeps what is asked of it until the end of the turn ([`Desk::apply`]): the windows
+//! of the system are lent for a turn alone ([`LoopTurn`]), never at an event.
+//!
+//! At rest it costs a look at each window per turn.
+
+use std::cell::{Cell, RefCell};
+use std::num::NonZeroUsize;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
+
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+};
+use t3dd_platform::{
+    CursorIcon, DisplayInfo, DisplayKey, DisplayTable, HeaderWindow, LoopWaker, NativeCreated,
+    NativeWindowId, NativeWindows, PlatformEvent, WindowChange, WindowFrame, WindowKeepAlive,
+    WindowMode, WindowPlace, WindowSpec,
+};
+
+use crate::app::Wake;
+
+/// Fixed (structure): the displays the editor reads at most.
+const DISPLAYS_MOST: NonZeroUsize = match NonZeroUsize::new(64) {
+    Some(most) => most,
+    None => NonZeroUsize::MIN,
+};
+
+/// A size in pixels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct PixelSize {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+impl PixelSize {
+    pub(crate) const fn new(width: u32, height: u32) -> Self {
+        Self { width, height }
+    }
+
+    /// The size of `points` at `scale` pixels to the point.
+    pub(crate) fn of_points((width, height): (f64, f64), scale: f64) -> Self {
+        Self::new(
+            (width * scale).round() as u32,
+            (height * scale).round() as u32,
+        )
+    }
+
+    /// It, in points of a screen of `scale` pixels to the point.
+    pub(crate) fn points(self, scale: f64) -> (f64, f64) {
+        (
+            f64::from(self.width) / scale,
+            f64::from(self.height) / scale,
+        )
+    }
+}
+
+/// A point of the desktop, in pixels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct PixelPoint {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+}
+
+impl PixelPoint {
+    pub(crate) const fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+
+    /// It, in points of a screen of `scale` pixels to the point.
+    pub(crate) fn points(self, scale: f64) -> (f64, f64) {
+        (f64::from(self.x) / scale, f64::from(self.y) / scale)
+    }
+}
+
+/// A screen, as the system says it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Screen {
+    pub(crate) key: DisplayKey,
+    /// Its top left corner on the desktop.
+    pub(crate) position: PixelPoint,
+    pub(crate) size: PixelSize,
+    pub(crate) scale: f64,
+    /// Its images a second; none when the system does not say them.
+    pub(crate) rate_hz: Option<f64>,
+}
+
+impl Screen {
+    fn of(display: &DisplayInfo) -> Self {
+        let [x, y] = display.position_px;
+        let [width, height] = display.size_px;
+        Self {
+            key: display.key,
+            position: PixelPoint::new(x, y),
+            size: PixelSize::new(width, height),
+            scale: display.scale,
+            rate_hz: display
+                .nominal
+                .map(|rate| f64::from(rate.num()) / f64::from(rate.den()))
+                .filter(|hz| *hz > 0.0),
+        }
+    }
+}
+
+/// What the editor knows of a window: what the events and the last turn said of it.
+#[derive(Debug)]
+struct Known {
+    id: NativeWindowId,
+    size: Cell<PixelSize>,
+    scale: Cell<f64>,
+    frame: Cell<Option<WindowFrame>>,
+    screen: Cell<Option<Screen>>,
+    focused: Cell<bool>,
+    visible: Cell<bool>,
+    minimized: Cell<bool>,
+    maximized: Cell<bool>,
+    full_screen: Cell<bool>,
+    /// Whether it may be elsewhere, or on another screen, since it was last read.
+    moved: Cell<bool>,
+    /// Whether an image of it is asked.
+    redraw: Cell<bool>,
+}
+
+/// What is asked of a window until the end of the turn.
+#[derive(Debug)]
+enum Ask {
+    Change(WindowChange),
+    Close,
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    windows: RefCell<Vec<Rc<Known>>>,
+    asks: RefCell<Vec<(NativeWindowId, Ask)>>,
+    /// The screens, as last read: at the opening of a window, and once a window is on one that is
+    /// not among them.
+    screens: RefCell<Vec<Screen>>,
+}
+
+/// The windows of the system the editor holds.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Desk(Rc<Shared>);
+
+impl Desk {
+    /// What `event` says of the window it is of; before the editor hears it.
+    pub(crate) fn note(&self, event: &PlatformEvent<'_>) {
+        let Some(known) = event.window().and_then(|id| self.known(id)) else {
+            return;
+        };
+        match *event {
+            PlatformEvent::Resized {
+                size_px: [width, height],
+                minimized,
+                ..
+            } => {
+                known.size.set(PixelSize::new(width, height));
+                known.minimized.set(minimized.unwrap_or(false));
+                known.moved.set(true);
+            }
+            PlatformEvent::ScaleChanged { scale, .. } => {
+                known.scale.set(scale);
+                known.moved.set(true);
+            }
+            PlatformEvent::Moved {
+                position_px: [x, y],
+                ..
+            } => {
+                // Its inner corner goes with the outer one, until both are read.
+                if let Some(mut frame) = known.frame.get() {
+                    let [left, top] = frame.outer_px;
+                    let [inner_left, inner_top] = frame.inner_px;
+                    frame.inner_px = [
+                        inner_left.saturating_add(x.saturating_sub(left)),
+                        inner_top.saturating_add(y.saturating_sub(top)),
+                    ];
+                    frame.outer_px = [x, y];
+                    known.frame.set(Some(frame));
+                }
+                known.moved.set(true);
+            }
+            PlatformEvent::Focus { focused, .. } => known.focused.set(focused),
+            PlatformEvent::Occluded {
+                minimized: Some(minimized),
+                ..
+            } => known.minimized.set(minimized),
+            _ => {}
+        }
+    }
+
+    /// Reads again of the system what no event says: the windows filled the screen or left it, and
+    /// where those that moved are. The ones that moved.
+    pub(crate) fn refresh(&self, natives: &mut dyn NativeWindows) -> Vec<NativeWindowId> {
+        let mut moved = Vec::new();
+        for known in self.0.windows.borrow().iter() {
+            if let Some(window) = natives.header_window(known.id) {
+                known.full_screen.set(window.full_screen());
+            }
+            if known.moved.take() {
+                self.read(known, natives);
+                moved.push(known.id);
+            }
+        }
+        moved
+    }
+
+    /// Puts in `out` the windows an image is asked of, their asking taken.
+    pub(crate) fn take_redraws(&self, out: &mut Vec<NativeWindowId>) {
+        let windows = self.0.windows.borrow();
+        out.extend(
+            windows
+                .iter()
+                .filter(|known| known.redraw.take())
+                .map(|known| known.id),
+        );
+    }
+
+    /// Whether an image of a window is asked.
+    pub(crate) fn redraws(&self) -> bool {
+        self.0
+            .windows
+            .borrow()
+            .iter()
+            .any(|known| known.redraw.get())
+    }
+
+    /// Does what was asked of the windows, in the order it was asked.
+    pub(crate) fn apply(&self, natives: &mut dyn NativeWindows) {
+        for (id, ask) in self.0.asks.take() {
+            match ask {
+                Ask::Change(change) => {
+                    if let Err(refused) = natives.change(id, &change) {
+                        t3dd_base::say_error!("t3dd-editor: a window is not changed: {refused}");
+                    }
+                }
+                Ask::Close => natives.destroy(id),
+            }
+        }
+    }
+
+    /// The window `created` as `spec` asked it, whose hold is `hold`.
+    fn hold(
+        &self,
+        created: &NativeCreated,
+        spec: &WindowSpec,
+        (hold, natives): (WindowKeepAlive, &mut dyn NativeWindows),
+    ) -> SystemWindow {
+        let [width, height] = created.size_px;
+        let known = Rc::new(Known {
+            id: created.id,
+            size: Cell::new(PixelSize::new(width, height)),
+            scale: Cell::new(created.scale),
+            frame: Cell::new(None),
+            screen: Cell::new(None),
+            focused: Cell::new(false),
+            visible: Cell::new(spec.placement.visible),
+            minimized: Cell::new(created.minimized.unwrap_or(false)),
+            maximized: Cell::new(false),
+            full_screen: Cell::new(spec.mode != WindowMode::Windowed),
+            moved: Cell::new(false),
+            redraw: Cell::new(false),
+        });
+        self.read_screens(natives);
+        self.read(&known, natives);
+        self.0.windows.borrow_mut().push(Rc::clone(&known));
+        SystemWindow {
+            known,
+            desk: self.clone(),
+            hold,
+        }
+    }
+
+    fn known(&self, id: NativeWindowId) -> Option<Rc<Known>> {
+        self.0
+            .windows
+            .borrow()
+            .iter()
+            .find(|known| known.id == id)
+            .cloned()
+    }
+
+    /// Reads where `known` is, and its screen.
+    fn read(&self, known: &Known, natives: &mut dyn NativeWindows) {
+        known.frame.set(natives.frame_of(known.id));
+        let Some(key) = natives.display_of(known.id) else {
+            known.screen.set(None);
+            return;
+        };
+        if self.screen_of(key).is_none() {
+            self.read_screens(natives);
+        }
+        known.screen.set(self.screen_of(key));
+    }
+
+    fn screen_of(&self, key: DisplayKey) -> Option<Screen> {
+        self.0
+            .screens
+            .borrow()
+            .iter()
+            .find(|screen| screen.key == key)
+            .copied()
+    }
+
+    /// Where the point `at` of the desktop is, in points: on its screen, or by its pixels at `scale`
+    /// when no screen has it.
+    fn place_at(&self, (x, y): (f64, f64), scale: f64) -> WindowPlace {
+        let pixels = |(across, down): (f64, f64), scale: f64| {
+            [
+                (across * scale).round() as i32,
+                (down * scale).round() as i32,
+            ]
+        };
+        let screens = self.0.screens.borrow();
+        let on_screen = screens.iter().find_map(|screen| {
+            let (left, top) = screen.position.points(screen.scale);
+            let (width, height) = screen.size.points(screen.scale);
+            let (across, down) = (x - left, y - top);
+            let within = (0.0..width).contains(&across) && (0.0..height).contains(&down);
+            within.then(|| WindowPlace::OnDisplay {
+                display: screen.key,
+                at_px: pixels((across, down), screen.scale),
+            })
+        });
+        on_screen.unwrap_or_else(|| WindowPlace::Desktop(pixels((x, y), scale)))
+    }
+
+    /// Reads the screens of the system, and gives each window its own as it is now.
+    fn read_screens(&self, natives: &mut dyn NativeWindows) {
+        let mut read = DisplayTable::new(DISPLAYS_MOST);
+        let _outcome = natives.displays().read(&mut read);
+        let mut screens = self.0.screens.borrow_mut();
+        screens.clear();
+        screens.extend(read.displays().iter().map(Screen::of));
+        for known in self.0.windows.borrow().iter() {
+            if let Some(kept) = known.screen.get()
+                && let Some(now) = screens.iter().find(|screen| screen.key == kept.key)
+            {
+                known.screen.set(Some(*now));
+            }
+        }
+    }
+}
+
+/// A window of the system the editor holds: dropped, it closes at the end of the turn.
+#[derive(Debug)]
+pub(crate) struct SystemWindow {
+    known: Rc<Known>,
+    desk: Desk,
+    hold: WindowKeepAlive,
+}
+
+impl SystemWindow {
+    pub(crate) fn id(&self) -> NativeWindowId {
+        self.known.id
+    }
+
+    /// The size of its content.
+    pub(crate) fn inner_size(&self) -> PixelSize {
+        self.known.size.get()
+    }
+
+    pub(crate) fn scale_factor(&self) -> f64 {
+        self.known.scale.get()
+    }
+
+    /// The top left corner of its content on the desktop, where the system says it.
+    pub(crate) fn inner_position(&self) -> Option<PixelPoint> {
+        self.known.frame.get().map(|frame| {
+            let [x, y] = frame.inner_px;
+            PixelPoint::new(x, y)
+        })
+    }
+
+    /// The top left corner of its frame on the desktop, where the system says it.
+    pub(crate) fn outer_position(&self) -> Option<PixelPoint> {
+        self.known.frame.get().map(|frame| {
+            let [x, y] = frame.outer_px;
+            PixelPoint::new(x, y)
+        })
+    }
+
+    /// The height of the bar the system draws over its content, in pixels.
+    pub(crate) fn bar_height(&self) -> Option<u32> {
+        let [_, outer] = self.known.frame.get()?.outer_size_px;
+        Some(outer.saturating_sub(self.inner_size().height))
+    }
+
+    /// The screen it is on.
+    pub(crate) fn screen(&self) -> Option<Screen> {
+        self.known.screen.get()
+    }
+
+    pub(crate) fn has_focus(&self) -> bool {
+        self.known.focused.get()
+    }
+
+    pub(crate) fn is_visible(&self) -> bool {
+        self.known.visible.get()
+    }
+
+    pub(crate) fn is_minimized(&self) -> bool {
+        self.known.minimized.get()
+    }
+
+    /// Whether it fills the screen, as the system last said it.
+    pub(crate) fn fills_screen(&self) -> bool {
+        self.known.full_screen.get()
+    }
+
+    /// What the module `window` is told of it as it is lent to it.
+    pub(crate) fn created(&self) -> NativeCreated {
+        let PixelSize { width, height } = self.inner_size();
+        let PixelPoint { x, y } = self.outer_position().unwrap_or_default();
+        NativeCreated {
+            id: self.id(),
+            size_px: [width, height],
+            position_px: [x, y],
+            scale: self.scale_factor(),
+            minimized: Some(self.is_minimized()),
+        }
+    }
+
+    /// Asks an image of it: the editor hears `PlatformEvent::RedrawRequested` at the next turn,
+    /// which comes at once.
+    pub(crate) fn request_redraw(&self) {
+        self.known.redraw.set(true);
+    }
+
+    pub(crate) fn set_title(&self, title: &str) {
+        self.ask(WindowChange::Title(title.into()));
+    }
+
+    pub(crate) fn set_visible(&self, visible: bool) {
+        self.known.visible.set(visible);
+        self.ask(WindowChange::Visible(visible));
+    }
+
+    pub(crate) fn set_minimized(&self, minimized: bool) {
+        self.ask(WindowChange::Minimized(minimized));
+    }
+
+    pub(crate) fn set_maximized(&self, maximized: bool) {
+        self.known.maximized.set(maximized);
+        self.ask(WindowChange::Maximized(maximized));
+    }
+
+    pub(crate) fn set_full_screen(&self, on: bool) {
+        self.ask(WindowChange::Mode(if on {
+            WindowMode::Borderless { display: None }
+        } else {
+            WindowMode::Windowed
+        }));
+    }
+
+    pub(crate) fn set_cursor(&self, icon: CursorIcon) {
+        self.ask(WindowChange::CursorIcon(icon));
+    }
+
+    pub(crate) fn set_document_edited(&self, edited: bool) {
+        self.ask(WindowChange::DocumentEdited(edited));
+    }
+
+    /// Brings it to the front with the focus.
+    pub(crate) fn focus_window(&self) {
+        self.ask(WindowChange::Focus);
+    }
+
+    /// Asks its content `size` large: read so at once, and as the system gives it by its event.
+    pub(crate) fn resize(&self, size: PixelSize) {
+        self.known.size.set(size);
+        self.ask(WindowChange::Size([size.width, size.height]));
+    }
+
+    /// Puts the top left corner of its frame at `at` on the desktop.
+    pub(crate) fn set_outer_position(&self, at: PixelPoint) {
+        self.ask(WindowChange::Position([at.x, at.y]));
+    }
+
+    /// Where a window opened over it is put for its corner to be at `at`, in points of the desktop.
+    pub(crate) fn place_at(&self, at: (f64, f64)) -> WindowPlace {
+        self.desk.place_at(at, self.scale_factor())
+    }
+
+    /// Puts the top left corner of its frame at `at`, in points of the desktop.
+    pub(crate) fn set_place(&self, at: (f64, f64)) {
+        self.ask(WindowChange::Place(self.place_at(at)));
+    }
+
+    /// The least size of its content, in points.
+    pub(crate) fn set_least_size(&self, least: (f64, f64)) {
+        let least = PixelSize::of_points(least, self.scale_factor());
+        self.ask(WindowChange::LeastSize(Some([least.width, least.height])));
+    }
+
+    fn ask(&self, change: WindowChange) {
+        self.desk
+            .0
+            .asks
+            .borrow_mut()
+            .push((self.known.id, Ask::Change(change)));
+    }
+}
+
+impl Drop for SystemWindow {
+    fn drop(&mut self) {
+        let id = self.known.id;
+        let shared = &self.desk.0;
+        shared.windows.borrow_mut().retain(|known| known.id != id);
+        shared.asks.borrow_mut().push((id, Ask::Close));
+    }
+}
+
+impl HasWindowHandle for SystemWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        self.hold.window_handle()
+    }
+}
+
+impl HasDisplayHandle for SystemWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        self.hold.display_handle()
+    }
+}
+
+impl HeaderWindow for SystemWindow {
+    fn handle(&self) -> Option<WindowHandle<'_>> {
+        self.window_handle().ok()
+    }
+
+    fn scale(&self) -> f64 {
+        self.scale_factor()
+    }
+
+    fn full_screen(&self) -> bool {
+        self.fills_screen()
+    }
+
+    fn maximized(&self) -> bool {
+        self.known.maximized.get()
+    }
+
+    fn display(&self) -> Option<DisplayKey> {
+        self.screen().map(|screen| screen.key)
+    }
+}
+
+/// What gives the loop a wake from any thread: read at its next turn, which it asks at once.
+#[derive(Clone)]
+pub(crate) struct WakeSender {
+    wakes: Sender<Wake>,
+    waker: Arc<dyn LoopWaker>,
+}
+
+impl std::fmt::Debug for WakeSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WakeSender").finish_non_exhaustive()
+    }
+}
+
+impl WakeSender {
+    /// What gives the wakes to the loop `waker` wakes, and where it reads them.
+    pub(crate) fn new(waker: Arc<dyn LoopWaker>) -> (Self, Receiver<Wake>) {
+        let (wakes, read) = channel();
+        (Self { wakes, waker }, read)
+    }
+
+    /// Gives `wake` to the loop; lost once the loop left, with nothing left to wake.
+    pub(crate) fn send(&self, wake: Wake) {
+        if self.wakes.send(wake).is_ok() {
+            self.waker.wake();
+        }
+    }
+}
+
+/// How the loop waits after a turn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Pace {
+    /// Until an event or a wake.
+    Rest,
+    /// Until then at the latest.
+    Until(Instant),
+    /// Not at all: an image is asked after another.
+    Again,
+}
+
+/// What a turn of the loop lends the editor, and what the editor asks of the loop in it.
+pub(crate) struct LoopTurn<'a> {
+    desk: &'a Desk,
+    /// The windows of the system; none at an event.
+    natives: RefCell<Option<&'a mut (dyn NativeWindows + 'a)>>,
+    pace: Cell<Option<Pace>>,
+    leaves: Cell<bool>,
+}
+
+impl<'a> LoopTurn<'a> {
+    /// A turn that lends the windows of the system.
+    pub(crate) fn lending(desk: &'a Desk, natives: &'a mut (dyn NativeWindows + 'a)) -> Self {
+        Self {
+            natives: RefCell::new(Some(natives)),
+            ..Self::at_event(desk)
+        }
+    }
+
+    /// A turn at an event, where no window is lent.
+    pub(crate) fn at_event(desk: &'a Desk) -> Self {
+        Self {
+            desk,
+            natives: RefCell::new(None),
+            pace: Cell::new(None),
+            leaves: Cell::new(false),
+        }
+    }
+
+    /// Whether the editor leaves its loop, and how the loop waits, when this turn said it.
+    pub(crate) fn end(self) -> (bool, Option<Pace>) {
+        (self.leaves.get(), self.pace.get())
+    }
+
+    /// Leaves the loop at the end of the turn.
+    pub(crate) fn exit(&self) {
+        self.leaves.set(true);
+    }
+
+    pub(crate) fn wait(&self, pace: Pace) {
+        self.pace.set(Some(pace));
+    }
+
+    /// Whether it lends the windows of the system: a window can be made now.
+    pub(crate) fn makes_windows(&self) -> bool {
+        self.natives.borrow().is_some()
+    }
+
+    /// Makes the window `spec` asks, over `parent` when it is a child.
+    pub(crate) fn create(
+        &self,
+        spec: &WindowSpec,
+        parent: Option<&SystemWindow>,
+    ) -> Result<SystemWindow, String> {
+        let mut lent = self.natives.borrow_mut();
+        let natives = lent
+            .as_deref_mut()
+            .ok_or("a window of the system: none is made at an event")?;
+        // What was asked before, first: where its parent goes, a window that closes.
+        self.desk.apply(natives);
+        let refused = |error| format!("a window of the system: {error}");
+        let created = natives
+            .create(spec, parent.map(SystemWindow::id))
+            .map_err(refused)?;
+        let hold = natives
+            .keep_alive(created.id)
+            .ok_or("a window of the system: closed as it opened")?;
+        Ok(self.desk.hold(&created, spec, (hold, natives)))
+    }
+
+    /// Does what was asked of `window` now, and reads the size its frame then gives its content:
+    /// the size a window hidden opens at, before its events say it.
+    pub(crate) fn settle(&self, window: &SystemWindow) {
+        let bar = window.bar_height().unwrap_or(0);
+        let mut lent = self.natives.borrow_mut();
+        let Some(natives) = lent.as_deref_mut() else {
+            return;
+        };
+        self.desk.apply(natives);
+        self.desk.read(&window.known, natives);
+        if let Some(frame) = window.known.frame.get() {
+            let [width, height] = frame.outer_size_px;
+            let size = PixelSize::new(width, height.saturating_sub(bar));
+            window.known.size.set(size);
+        }
+    }
+
+    /// The screens of the system, the first of the system first.
+    pub(crate) fn screens(&self) -> Vec<Screen> {
+        if self.desk.0.screens.borrow().is_empty()
+            && let Some(natives) = self.natives.borrow_mut().as_deref_mut()
+        {
+            self.desk.read_screens(natives);
+        }
+        self.desk.0.screens.borrow().clone()
+    }
+}

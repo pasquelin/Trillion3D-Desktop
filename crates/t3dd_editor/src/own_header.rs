@@ -16,48 +16,16 @@ use arc_swap::ArcSwapOption;
 use t3dd_controls::widgets;
 use t3dd_math::Rect;
 use t3dd_platform::{
-    DisplayKey, HeaderMoment, HeaderWindow, PublishOutcome, ReservedBand, SystemButtonsRow,
-    WindowChange, WindowId, WindowMode, WindowPart, WindowPartWriter, WindowPartZone,
+    HeaderWindow, PublishOutcome, ReservedBand, SystemButtonsRow, WindowChange, WindowId,
+    WindowMode, WindowPart, WindowPartWriter, WindowPartZone,
 };
 use t3dd_system_ui::{BandFill, ButtonsPlace, SystemButtonsState, SystemUi, SystemUiModule};
-use winit::event::WindowEvent;
-use winit::platform::macos::MonitorHandleExtMacOS;
-use winit::window::Window;
 
 use crate::events_log::EventsLog;
 use crate::theme;
 
 /// Fixed (structure): the room of the parts of the header, reserved once.
 const PARTS_ROOM: usize = 32;
-
-/// The main window, lent to the module.
-#[derive(Debug)]
-pub(crate) struct MainWindow<'w>(pub(crate) &'w Window);
-
-impl HeaderWindow for MainWindow<'_> {
-    fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
-        use raw_window_handle::HasWindowHandle as _;
-        self.0.window_handle().ok()
-    }
-
-    fn scale(&self) -> f64 {
-        self.0.scale_factor()
-    }
-
-    fn full_screen(&self) -> bool {
-        self.0.fullscreen().is_some()
-    }
-
-    fn maximized(&self) -> bool {
-        self.0.is_maximized()
-    }
-
-    fn display(&self) -> Option<DisplayKey> {
-        self.0
-            .current_monitor()
-            .map(|monitor| DisplayKey(u64::from(monitor.native_id())))
-    }
-}
 
 /// The row the buttons are centred in at `scale` pixels to the point, in points from the window's
 /// top-left corner: the line of the content of the header, as the header lays it; the first
@@ -88,19 +56,6 @@ fn moved(line: SystemButtonsRow, inset: f64) -> SystemButtonsRow {
 fn even_left(group_pt: Rect, row: &SystemButtonsRow, tolerance_pt: f64) -> Option<f64> {
     let over = group_pt.top;
     ((row.left_pt - over).abs() > tolerance_pt).then_some(over)
-}
-
-/// The moment of the header `event` of the main window is, if it is one: the system may then have
-/// put the buttons back at its own place.
-pub(crate) fn moment_of(event: &WindowEvent) -> Option<HeaderMoment> {
-    match event {
-        WindowEvent::Focused(false) => Some(HeaderMoment::FocusLost),
-        WindowEvent::Resized(_)
-        | WindowEvent::ScaleFactorChanged { .. }
-        | WindowEvent::ThemeChanged(_)
-        | WindowEvent::Focused(true) => Some(HeaderMoment::Changed),
-        _ => None,
-    }
 }
 
 /// The parts of the header `header`, all in pixels: the window is dragged by it but where a piece
@@ -173,8 +128,6 @@ pub(crate) struct OwnHeader {
     seen: Seen,
     /// The buttons as last told in the journal.
     told: Option<SystemButtonsState>,
-    /// The header took the press of the main button now down: its release goes to no one else.
-    press_taken: bool,
 }
 
 impl OwnHeader {
@@ -187,7 +140,6 @@ impl OwnHeader {
             next_parts: Vec::with_capacity(PARTS_ROOM),
             seen: Seen::default(),
             told: None,
-            press_taken: false,
         }
     }
 
@@ -286,22 +238,6 @@ impl OwnHeader {
                 writer.publish(&[]) == PublishOutcome::Published
             }
         };
-    }
-
-    /// The main button went down over the main window: whether the header took the press
-    /// (`taken`), as the loop says it, which did what it asks.
-    pub(crate) fn press(&mut self, taken: bool) {
-        self.press_taken = taken;
-    }
-
-    /// Whether the header took the press now down.
-    pub(crate) fn pressed(&self) -> bool {
-        self.press_taken
-    }
-
-    /// The main button came up: whether the header had taken its press.
-    pub(crate) fn released(&mut self) -> bool {
-        std::mem::take(&mut self.press_taken)
     }
 
     /// Asks the window entered in the full screen of the system, or left out of it, of the module,
@@ -411,6 +347,7 @@ mod tests {
     use crate::app::hosted::tests::beside_the_conductor;
     use crate::engine_host::EngineHostLink;
     use crate::test_kit::until;
+    use t3dd_platform::DisplayKey;
 
     /// A window no system holds: its scale, and whether it is in full screen. The calls to the
     /// system find no handle and do nothing; what the editor asks of the module is read back.
@@ -611,37 +548,6 @@ mod tests {
         assert_eq!(even_left(group(15.0), &even, 0.5), None);
         assert_eq!(even_left(group(15.4), &even, 0.5), None);
         assert_eq!((even.top_pt, even.height_pt), (line.top_pt, line.height_pt));
-    }
-
-    /// The release of a press the header took is its own, and that one alone. Fault caught: the
-    /// release after a press passed kept from the editor.
-    #[test]
-    fn a_press_passed_leaves_its_release_to_the_editor() {
-        let mut header = OwnHeader::new();
-        header.press(false);
-        assert_eq!((header.pressed(), header.released()), (false, false));
-        header.press(true);
-        assert_eq!((header.pressed(), header.released()), (true, true));
-        assert!(!header.released(), "once");
-    }
-
-    /// The moments the system may have put the buttons back at its own place.
-    #[test]
-    fn each_change_the_system_lays_its_buttons_out_at_is_a_moment_of_the_header() {
-        let size = winit::dpi::PhysicalSize::new(800, 600);
-        for (event, moment) in [
-            (WindowEvent::Resized(size), Some(HeaderMoment::Changed)),
-            (
-                WindowEvent::ThemeChanged(winit::window::Theme::Dark),
-                Some(HeaderMoment::Changed),
-            ),
-            (WindowEvent::Focused(true), Some(HeaderMoment::Changed)),
-            (WindowEvent::Focused(false), Some(HeaderMoment::FocusLost)),
-            (WindowEvent::RedrawRequested, None),
-            (WindowEvent::CloseRequested, None),
-        ] {
-            assert_eq!(moment_of(&event), moment, "{event:?}");
-        }
     }
 
     /// At rest, a header laid the same allocates nothing.

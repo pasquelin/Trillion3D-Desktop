@@ -9,10 +9,8 @@
 
 use t3dd_ecs::EntityHandle;
 use t3dd_metal_bridge::MainThreadMarker;
-use winit::dpi::PhysicalPosition;
-use winit::event_loop::ActiveEventLoop;
-use winit::window::{Window, WindowLevel};
 
+use crate::desk::{LoopTurn, SystemWindow};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
 use crate::ui::Rect;
@@ -61,8 +59,6 @@ pub(crate) struct PickerWindow {
     head: WindowHead,
     /// Its content, drawn by the component from its top left, then laid under the head.
     content: Canvas,
-    /// Whether it lies over the windows of the editor: while the application is the active one.
-    over: bool,
 }
 
 impl PickerWindow {
@@ -70,16 +66,14 @@ impl PickerWindow {
     /// the pixels of the window `opener` it lies in), within the screen of that window. Off the
     /// images: it makes a window and its surface.
     pub(crate) fn open(
-        (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
-        (opener, main): (&Window, MainThreadMarker),
+        (event_loop, gpu): (&LoopTurn<'_>, &mut Gpu),
+        (opener, main): (&SystemWindow, MainThreadMarker),
         (owner, title): (PickerOwner, &str),
         (anchor, look): (Rect, &Look),
     ) -> Result<Self, String> {
         let content = ColorField::window_size(look);
         let size = (content.0, content.1 + WindowHead::DIALOG.height(look));
-        let origin = opener
-            .inner_position()
-            .unwrap_or_else(|_| PhysicalPosition::new(0, 0));
+        let origin = opener.inner_position().unwrap_or_default();
         let work = crate::surfaces::work_area(opener, origin);
         let at = beside(anchor, size, look.menu_gap, work);
         let scale = opener.scale_factor();
@@ -87,6 +81,7 @@ impl PickerWindow {
             title: "",
             least: None,
             under: look.system_buttons,
+            over: true,
         };
         let pane = Pane::open(
             (event_loop, gpu),
@@ -96,7 +91,6 @@ impl PickerWindow {
             main,
         )?;
         pane.window.set_title(title);
-        pane.window.set_window_level(WindowLevel::AlwaysOnTop);
         let width = u32::try_from(content.0).unwrap_or(0);
         let height = u32::try_from(content.1).unwrap_or(0);
         Ok(Self {
@@ -105,7 +99,6 @@ impl PickerWindow {
             title: title.to_owned(),
             head: WindowHead::DIALOG,
             content: Canvas::with_capacity(pixel_count(width, height)),
-            over: true,
         })
     }
 
@@ -151,19 +144,6 @@ impl PickerWindow {
                 t3dd_controls::widgets::Cursor::hand(false)
             }
             _ => t3dd_controls::widgets::Cursor::Default,
-        }
-    }
-
-    /// Whether it lies over the windows of the editor: while the application is the active one;
-    /// behind another application's windows when it is not.
-    pub(crate) fn lie_over(&mut self, over: bool) {
-        if self.over != over {
-            self.over = over;
-            self.pane.window.set_window_level(if over {
-                WindowLevel::AlwaysOnTop
-            } else {
-                WindowLevel::Normal
-            });
         }
     }
 

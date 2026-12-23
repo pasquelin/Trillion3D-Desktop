@@ -1058,9 +1058,9 @@ impl Session {
     /// the shortcuts of the session; a step of the camera as its settings make it.
     pub(crate) fn key_action(
         &self,
-        logical: &winit::keyboard::Key,
-        physical: winit::keyboard::PhysicalKey,
-        modifiers: winit::keyboard::ModifiersState,
+        logical: &t3dd_platform::LogicalKey<'_>,
+        physical: Option<t3dd_platform::KeyPlace>,
+        modifiers: t3dd_platform::KeyModifiers,
     ) -> Option<command::Action> {
         let action = self.shortcuts.action_of(logical, physical, modifiers)?;
         Some(action.stepped(self.settings.editor()))

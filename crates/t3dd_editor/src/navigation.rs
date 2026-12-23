@@ -16,7 +16,7 @@
 
 use std::time::Instant;
 
-use winit::keyboard::{KeyCode, ModifiersState};
+use t3dd_platform::{KeyModifiers, KeyPlace};
 
 use crate::command::{Action, SLOTS};
 use crate::settings::NavigationSettings;
@@ -49,8 +49,12 @@ impl Gesture {
     /// What a press of `button` with the keys `held` starts in the view, as the profile `studio`
     /// reads it, the gestures that add a key first: none for Control and Option with the left
     /// button (the rectangle that chooses, not here yet).
-    pub(crate) fn of(button: ViewButton, held: ModifiersState) -> Option<Self> {
-        let (option, shift, control) = (held.alt_key(), held.shift_key(), held.control_key());
+    pub(crate) fn of(button: ViewButton, held: KeyModifiers) -> Option<Self> {
+        let (option, shift, control) = (
+            held.holds(KeyModifiers::ALT),
+            held.holds(KeyModifiers::SHIFT),
+            held.holds(KeyModifiers::CONTROL),
+        );
         Some(match button {
             ViewButton::Left if option && control => return None,
             ViewButton::Left if option && shift => Self::Pan,
@@ -147,7 +151,7 @@ const WAY_COUNT: usize = Way::ALL.len();
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Flight {
     holder: Option<ViewButton>,
-    keys: [[Option<KeyCode>; SLOTS]; WAY_COUNT],
+    keys: [[Option<KeyPlace>; SLOTS]; WAY_COUNT],
     stepped: Option<Instant>,
 }
 
@@ -200,7 +204,7 @@ impl Flight {
     /// it (while a button holds the flight). The way goes on until every key held for it is let
     /// go; a key that repeats is held once. A flight that starts to go somewhere starts its
     /// clock.
-    pub(crate) fn key_down(&mut self, way: Way, code: KeyCode, now: Instant) -> bool {
+    pub(crate) fn key_down(&mut self, way: Way, code: KeyPlace, now: Instant) -> bool {
         if !self.held() {
             return false;
         }
@@ -217,7 +221,7 @@ impl Flight {
 
     /// The key at `code` let go at `now`: the ways no other key holds stop (never taken: the key
     /// let go may come after the flight).
-    pub(crate) fn key_up(&mut self, code: KeyCode, now: Instant) {
+    pub(crate) fn key_up(&mut self, code: KeyPlace, now: Instant) {
         let was = self.flies();
         for key in self.keys.iter_mut().flatten() {
             if *key == Some(code) {
@@ -264,10 +268,10 @@ impl Flight {
 /// Whether the key of the boost `key` (`editor.navigation.boost_key`) is held among `held`: a
 /// flight goes faster while it is. Held during a flight, Option starts no gesture either: a press
 /// during a flight starts none, the gesture under way keeping the mouse.
-pub(crate) fn boost_held(key: crate::settings::BoostKey, held: ModifiersState) -> bool {
+pub(crate) fn boost_held(key: crate::settings::BoostKey, held: KeyModifiers) -> bool {
     match key {
-        crate::settings::BoostKey::Shift => held.shift_key(),
-        crate::settings::BoostKey::Alt => held.alt_key(),
+        crate::settings::BoostKey::Shift => held.holds(KeyModifiers::SHIFT),
+        crate::settings::BoostKey::Alt => held.holds(KeyModifiers::ALT),
     }
 }
 
@@ -282,16 +286,19 @@ mod tests {
     /// alone looks around; Control and Option with the left start nothing here.
     #[test]
     fn each_button_and_its_keys_start_the_gesture_of_the_profile_studio() {
-        let none = ModifiersState::empty();
-        let option = ModifiersState::ALT;
+        let none = KeyModifiers::NONE;
+        let option = KeyModifiers::ALT;
         let left = ViewButton::Left;
         assert_eq!(Gesture::of(left, none), Some(Gesture::Walk));
         assert_eq!(Gesture::of(left, option), Some(Gesture::Orbit));
         assert_eq!(
-            Gesture::of(left, option | ModifiersState::SHIFT),
+            Gesture::of(left, option.with(KeyModifiers::SHIFT, true)),
             Some(Gesture::Pan)
         );
-        assert_eq!(Gesture::of(left, option | ModifiersState::CONTROL), None);
+        assert_eq!(
+            Gesture::of(left, option.with(KeyModifiers::CONTROL, true)),
+            None
+        );
         assert_eq!(Gesture::of(ViewButton::Middle, none), Some(Gesture::Pan));
         assert_eq!(Gesture::of(ViewButton::Middle, option), Some(Gesture::Pan));
         assert_eq!(Gesture::of(ViewButton::Right, option), Some(Gesture::Dolly));
@@ -367,12 +374,12 @@ mod tests {
     fn the_keys_fly_only_while_a_button_holds_the_flight() {
         let (start, later, rules, mut flight) = flight_start();
         assert!(
-            !flight.key_down(Way::Back, KeyCode::KeyS, start),
+            !flight.key_down(Way::Back, KeyPlace::KeyS, start),
             "S is the tool's"
         );
         assert_eq!(flight.step(later(10), (4.0, false), &rules), None);
         flight.hold(ViewButton::Right);
-        assert!(flight.key_down(Way::Forward, KeyCode::KeyW, start));
+        assert!(flight.key_down(Way::Forward, KeyPlace::KeyW, start));
         assert!(flight.flies());
         let Some(Action::Fly(forward, right, rise, metres)) =
             flight.step(later(50), (4.0, false), &rules)
@@ -381,7 +388,7 @@ mod tests {
         };
         assert_eq!((forward, right, rise), (1.0, 0.0, 0.0));
         assert!((metres - 0.2).abs() < 1e-5, "{metres}");
-        assert!(flight.key_down(Way::Down, KeyCode::KeyQ, later(50)));
+        assert!(flight.key_down(Way::Down, KeyPlace::KeyQ, later(50)));
         let Some(Action::Fly(_, _, rise, metres)) = flight.step(later(10_050), (4.0, true), &rules)
         else {
             panic!("a step");
@@ -392,7 +399,7 @@ mod tests {
             rise < 0.0 && (f64::from(metres) - most).abs() < 1e-4,
             "{metres}"
         );
-        flight.key_up(KeyCode::KeyW, later(10_060));
+        flight.key_up(KeyPlace::KeyW, later(10_060));
         // A button that does not hold it let go: nothing ends.
         flight.let_go(ViewButton::Left);
         assert!(flight.flies());
@@ -408,15 +415,15 @@ mod tests {
         let start = Instant::now();
         let mut flight = Flight::default();
         flight.hold(ViewButton::Left);
-        assert!(flight.key_down(Way::Forward, KeyCode::KeyW, start));
+        assert!(flight.key_down(Way::Forward, KeyPlace::KeyW, start));
         assert!(
-            flight.key_down(Way::Forward, KeyCode::KeyW, start),
+            flight.key_down(Way::Forward, KeyPlace::KeyW, start),
             "it repeats"
         );
-        assert!(flight.key_down(Way::Forward, KeyCode::ArrowUp, start));
-        flight.key_up(KeyCode::ArrowUp, start);
+        assert!(flight.key_down(Way::Forward, KeyPlace::ArrowUp, start));
+        flight.key_up(KeyPlace::ArrowUp, start);
         assert!(flight.flies(), "W still holds it");
-        flight.key_up(KeyCode::KeyW, start);
+        flight.key_up(KeyPlace::KeyW, start);
         assert!(!flight.flies());
     }
 
@@ -427,11 +434,11 @@ mod tests {
     fn two_opposite_keys_play_no_step_and_the_flight_starts_when_one_is_let_go() {
         let (start, later, rules, mut flight) = flight_start();
         flight.hold(ViewButton::Left);
-        assert!(flight.key_down(Way::Forward, KeyCode::KeyW, start));
-        assert!(flight.key_down(Way::Back, KeyCode::KeyS, start));
+        assert!(flight.key_down(Way::Forward, KeyPlace::KeyW, start));
+        assert!(flight.key_down(Way::Back, KeyPlace::KeyS, start));
         assert!(!flight.flies(), "forward and back cancel");
         assert_eq!(flight.step(later(500), (4.0, false), &rules), None);
-        flight.key_up(KeyCode::KeyS, later(1_000));
+        flight.key_up(KeyPlace::KeyS, later(1_000));
         let Some(Action::Fly(forward, _, _, metres)) =
             flight.step(later(1_050), (4.0, false), &rules)
         else {
@@ -447,11 +454,11 @@ mod tests {
     #[test]
     fn the_key_of_the_boost_chosen_makes_the_flight_faster() {
         use crate::settings::BoostKey;
-        let (option, shift) = (ModifiersState::ALT, ModifiersState::SHIFT);
+        let (option, shift) = (KeyModifiers::ALT, KeyModifiers::SHIFT);
         assert!(boost_held(BoostKey::Alt, option));
         assert!(!boost_held(BoostKey::Alt, shift));
         assert!(boost_held(BoostKey::Shift, shift));
         assert!(!boost_held(BoostKey::Shift, option));
-        assert!(!boost_held(BoostKey::Alt, ModifiersState::empty()));
+        assert!(!boost_held(BoostKey::Alt, KeyModifiers::NONE));
     }
 }
