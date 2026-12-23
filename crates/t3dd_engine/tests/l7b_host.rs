@@ -4957,7 +4957,7 @@ fn a_simulated_pressure_trims_every_running_module() {
         simulate("warning")?;
         trimmed(1)?;
         // Lots go on under the same pressure: it trims no more.
-        for workers in ["1", "2"] {
+        for workers in ["2", "1"] {
             written_asleep(
                 lent,
                 SetCommand::NAME,

@@ -79,13 +79,26 @@ fn conductor_load() -> Outcome<MainServiceLoad> {
 }
 
 /// `counted_service`, the lots carrying the main service state `load`; the graph compiled for
-/// the world, with the nodes of the trim of its stores, when `for_world`.
+/// the world, with the nodes of the trim of its stores, absent, when `for_world`.
 fn counted_service_of(
+    load: MainServiceLoad,
+    rounds: u32,
+    world: World,
+    settings: SettingsService,
+    for_world: bool,
+    around: (&mut AroundLot<'_>, &mut AroundLot<'_>),
+) -> Outcome<Box<dyn RunInput>> {
+    counted_service_in(load, rounds, world, settings, (for_world, false), around)
+}
+
+/// `counted_service_of`, the nodes of the trim of the stores present when `trims`, as the
+/// conductor makes them for a lot that trims.
+fn counted_service_in(
     mut load: MainServiceLoad,
     rounds: u32,
     mut world: World,
     settings: SettingsService,
-    for_world: bool,
+    (for_world, trims): (bool, bool),
     (before, after): (&mut AroundLot<'_>, &mut AroundLot<'_>),
 ) -> Outcome<Box<dyn RunInput>> {
     let mut test = scheduler()?;
@@ -100,6 +113,13 @@ fn counted_service_of(
         template = template.for_world(&StepTarget::of(&world));
     }
     let bound = template.bound(&test.0, &mut world)?;
+    if trims {
+        bound
+            .trim
+            .as_ref()
+            .ok_or("the nodes of the trim of the stores")?
+            .set_present();
+    }
     let rate = Rate::whole(120);
     let mut lot = TrackLot::new(
         TrackId::MAIN,
@@ -468,14 +488,19 @@ fn a_trim_asked_answers_by_its_scope() -> Outcome {
             assert_eq!(first_lane_room(&mut slot)?, kept, "{scope:?}");
             Ok(())
         };
-        counted_service_of(
+        let mut input = counted_service_in(
             MainServiceLoad::new(2, 1),
             1,
             emptied_world()?,
             settings(),
-            true,
+            (true, true),
             (&mut before, &mut after),
         )?;
+        assert_eq!(
+            still_given_back(&mut lot_in(&mut *input)?.world, TrimScope::Pools) == 0,
+            scope.covers_pools(),
+            "the emptied chunks after {scope:?}"
+        );
     }
     Ok(())
 }

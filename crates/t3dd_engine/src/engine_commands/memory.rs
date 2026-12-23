@@ -627,11 +627,18 @@ impl TrimAsks {
     }
 }
 
+/// The template of the refusals whose text is made off the frame, whole: it names the setting to
+/// change, which an encoded value would cut.
+static REASON: t3dd_base::MessageTemplate =
+    t3dd_base::MessageTemplate::checked("{reason}", &["reason"], None, None);
+
 /// `memory.release_unavailable`, with its reason.
 fn release_refused(refused: &t3dd_alloc::ReleaseUnavailable) -> CommandError {
-    CommandError::new(
+    CommandError::built(
         t3dd_alloc::codes::RELEASE_UNAVAILABLE,
-        t3dd_base::message!("{reason}", reason = refused.to_string()),
+        &REASON,
+        refused.to_string(),
+        Vec::new(),
     )
 }
 
