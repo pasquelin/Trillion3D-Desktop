@@ -188,6 +188,13 @@ t3dd_base::define_choice_table!(pub(crate) Edge {
     LowEndSplit
 } read);
 
+impl Hit {
+    /// Whether the piece cannot be played now: the engine has not what it plays yet, or refuses it.
+    pub(crate) fn waits(self) -> bool {
+        matches!(self, Self::Inert(_) | Self::Refused(_))
+    }
+}
+
 /// How a button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Look {
@@ -197,6 +204,13 @@ pub(crate) enum Look {
     Hovered,
     /// Held down under the mouse.
     Pressed,
+}
+
+impl Look {
+    /// The state its button is drawn in: lit under the mouse, held down or not.
+    pub(crate) fn button(self) -> widgets::ButtonState {
+        widgets::ButtonState::hovering(self != Self::Resting)
+    }
 }
 
 /// The pieces drawn that the mouse can play, the one under it, and the one held.
@@ -836,6 +850,46 @@ impl Paint<'_> {
         }
     }
 
+    /// The state the button that plays `hit` is drawn in: greyed when it waits for the engine or is
+    /// refused ([`Hit::waits`]), else lit under the mouse. The one rule of every button of words.
+    pub(crate) fn button_state(&self, hit: Hit) -> widgets::ButtonState {
+        if hit.waits() {
+            widgets::ButtonState::GREYED
+        } else {
+            self.ui.look(hit).button()
+        }
+    }
+
+    /// Notes the button at `rect` as playing `hit`, or as waiting for the engine: its bubble says
+    /// why.
+    pub(crate) fn note_button(&mut self, rect: Rect, hit: Hit) {
+        if matches!(hit, Hit::Inert(_)) {
+            self.note_inert(rect);
+        } else {
+            self.note(rect, hit);
+        }
+    }
+
+    /// The button of `words`, of `kind`, at `rect`, playing `hit`: the component of a button of
+    /// words, noted and drawn, greyed when it waits.
+    pub(crate) fn button(
+        &mut self,
+        rect: Rect,
+        hit: Hit,
+        (words, kind): (&str, widgets::ButtonKind),
+    ) {
+        self.note_button(rect, hit);
+        let state = self.button_state(hit);
+        widgets::Button::draw(
+            self.canvas,
+            self.text,
+            &self.inputs.look,
+            rect,
+            (words, kind),
+            &state,
+        );
+    }
+
     /// A square button with an icon (§4.1) in the middle of `rect`, at `host`, playing `hit`
     /// unless inert: the component of a button with a glyph, lit under the mouse, in the accent
     /// when accented or held.
@@ -880,7 +934,7 @@ impl Paint<'_> {
         // In the order of the editor of the style: a new folder, then fold all.
         let own = extra.map(|(icon, hit)| {
             let tool = widgets::Tool {
-                disabled: matches!(hit, Hit::Inert(_) | Hit::Refused(_)),
+                disabled: hit.waits(),
                 ..widgets::Tool::new(icon)
             };
             (tool, hit)

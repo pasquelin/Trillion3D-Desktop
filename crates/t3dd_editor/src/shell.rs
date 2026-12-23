@@ -675,13 +675,12 @@ pub(crate) fn draw_readout(
         t3dd_controls::widgets::ToolButton::labelled_width(text, look, (READOUT_STYLE, ""), false)
             + wide;
     let rect = Rect::new(header.right - width, header.y, width, header.height);
-    let state = t3dd_controls::widgets::ButtonState::hovering(shown != crate::ui::Look::Resting);
     t3dd_controls::widgets::ToolButton::draw_labelled(
         canvas,
         (text, look),
         (None, rect),
         (READOUT_STYLE, ""),
-        &state,
+        &shown.button(),
         (shown == crate::ui::Look::Pressed, Some(ink)),
     );
     // Each figure at the end of its room, inside the button's margins, the rule before it.

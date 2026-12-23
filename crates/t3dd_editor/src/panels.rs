@@ -2332,16 +2332,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
         h: control,
         ..foot.inset(inset)
     };
-    paint.note_inert(button);
-    let state = greyed();
-    Button::draw(
-        paint.canvas,
-        paint.text,
-        &look,
-        button,
-        (words, ButtonKind::Primary),
-        &state,
-    );
+    paint.button(button, Hit::Inert(0), (words, ButtonKind::Primary));
 }
 
 /// `offset`, the pixels `count` tiles `side` large laid in `rect` are scrolled down, kept within
@@ -2410,13 +2401,6 @@ fn library_scroll(place: LibraryPlace) -> usize {
         LibraryPlace::Band => PanelId::Library.rank(),
         LibraryPlace::Start => crate::session::WELCOME_SCROLL,
     }
-}
-
-/// The state of a button the engine cannot play yet: greyed, its bubble saying why.
-fn greyed() -> ButtonState {
-    let mut state = ButtonState::default();
-    state.set_disabled(true);
-    state
 }
 
 /// What the quality keeps from one painting to the next: how far it is scrolled, and the room of
@@ -2971,7 +2955,7 @@ pub(crate) fn library_browser(
         (paint.text, &look),
         inner,
         (chosen, kind_name, ""),
-        (words, ButtonKind::Primary, &greyed()),
+        (words, ButtonKind::Primary, &ButtonState::GREYED),
     );
     if let Some(button) = button {
         paint.note_inert(button);
@@ -2988,7 +2972,7 @@ fn recent_card(paint: &mut Paint<'_>, rect: Rect, document: usize) {
     let look = paint.inputs.look;
     let note = paint.word(Label::RecentReopen);
     let words = paint.word(Label::FileToolOpen);
-    let state = ButtonState::hovering(paint.ui.look(Hit::RecentOpen) != crate::ui::Look::Resting);
+    let state = paint.button_state(Hit::RecentOpen);
     let button = t3dd_controls::widgets::TileCard::draw(
         paint.canvas,
         (paint.text, &look),
@@ -4267,16 +4251,7 @@ impl Lines<'_> {
         let look = paint.inputs.look;
         let width = Button::width(paint.text, &look, words).min(row.w);
         let button = Rect::new(row.x, row.y, width, row.h);
-        paint.note_inert(button);
-        let state = greyed();
-        Button::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            button,
-            (words, ButtonKind::Neutral),
-            &state,
-        );
+        paint.button(button, Hit::Inert(0), (words, ButtonKind::Neutral));
         // Listed as not developed yet, the line says so, then what the button does.
         self.grey_unbuilt(paint, row, name);
     }
@@ -5560,17 +5535,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         let words = paint.word(Label::LogShowAll);
         let width = Button::width(paint.text, &look, words);
         let button = Rect::new(area.centred_x(width), under, width, row);
-        paint.note(button, Hit::LogShowAll);
-        let state =
-            ButtonState::hovering(paint.ui.look(Hit::LogShowAll) != crate::ui::Look::Resting);
-        Button::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            button,
-            (words, ButtonKind::Neutral),
-            &state,
-        );
+        paint.button(button, Hit::LogShowAll, (words, ButtonKind::Neutral));
         return;
     }
     // The newest first, as many as the panel holds.
