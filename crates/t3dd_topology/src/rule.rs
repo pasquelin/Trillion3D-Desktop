@@ -1,4 +1,4 @@
-//! The rule of the numbers of workers (docs/design/ordonnanceur.md §3.3): a pure function of
+//! The rule of the numbers of workers (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md §3.3): a pure function of
 //! what the process may use, replayed whenever that changes; with it, the domain of each
 //! worker (§3.23 point 1), the cores kept for the threads that occupy one during the frame
 //! (§3.24 point 2), and how the frame workers are placed (§3.4).
@@ -11,8 +11,8 @@ use crate::topology::CpuTopology;
 use crate::units::UnitSet;
 
 /// The values of the rule (§3.3), each a setting of the scheduler (`task.rule.*`,
-/// `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 4): a rule derived from the facts reads
-/// other settings too (`reglages.md` §3.3). This crate keeps none of them: the scheduler
+/// `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 4): a rule derived from the facts reads
+/// other settings too (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.3). This crate keeps none of them: the scheduler
 /// passes those it resolved, and a test passes others to explore a change of the rule.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WorkerRules {
@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(share_rounded_up(3, 0.0), 0);
         assert_eq!(share_rounded_up(u32::MAX, 2.0), u32::MAX);
         assert_eq!(whole_of(f64::NAN), 0);
-        // A product a hair above a whole number gives that number, both ways (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md`
+        // A product a hair above a whole number gives that number, both ways (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
         // point 19 (e)): 50 × 0.14 is 7.000000000000001 in reals.
         assert_eq!(share_rounded_up(50, 0.14), 7);
         assert_eq!(share_rounded_down(50, 0.14), 7);

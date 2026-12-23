@@ -1,4 +1,4 @@
-//! The preparation of a project for git (docs/design/core.md §3.15, DEC-145). Each test
+//! The preparation of a project for git (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/010-core-le-temps-du-film-et-de-la-video-l.md §3.15, DEC-145). Each test
 //! runs the system's `git` in its own test directory, never in the repository.
 
 use std::path::{Path, PathBuf};

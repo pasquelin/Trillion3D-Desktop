@@ -1,4 +1,4 @@
-//! The one writer of schemas (docs/design/commandes.md §3.3.1): JSON Schema 2020-12 drawn
+//! The one writer of schemas (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.3.1): JSON Schema 2020-12 drawn
 //! from the static descriptors of the reflection, built once when the registry is frozen.
 //! It reads names, kinds, bounds, units and documentation; it writes the rule of the
 //! 64-bit integers (a decimal text unless the declared range fits within ±2⁵³, the same in
@@ -14,6 +14,7 @@ use t3dd_reflect::{
 };
 
 use crate::decl::CommandDecl;
+use crate::value::{PlaceKind, ValueSlots};
 
 /// The dialect of the schemas.
 pub const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -25,12 +26,16 @@ pub const WIDE_INTEGER_PATTERN: &str = "^-?[0-9]{1,19}$";
 pub const WIDE_UNSIGNED_PATTERN: &str = "^[0-9]{1,20}$";
 
 /// The mark of a text field whose value comes from data, never trusted
-/// (docs/design/commandes.md §3.9.4): its writer here, its readers on the surfaces.
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.4): its writer here, its readers on the surfaces.
 pub const UNTRUSTED_MARK: &str = "x-t3dd-untrusted";
 
 /// The mark of the kind of a value a schema writes as a string (a text, a name, a key…), its
 /// label that of `t3dd_reflect::ValueKind::label`: its writer here, its readers in the tools.
 pub const VALUE_KIND_MARK: &str = "x-t3dd-kind";
+
+/// The kind `VALUE_KIND_MARK` gives a place of a value whose type the call names
+/// (`ValueText`): any JSON, read once a sibling argument names its type.
+pub const VALUE_PLACE_KIND: &str = "value";
 
 /// Fixed (format): the depth of the types of the arguments and results of a command, the
 /// deepest the schema and the search for a path go: a recursive type stops there, its deeper
@@ -59,18 +64,22 @@ pub fn schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
     schema
 }
 
-/// The schema of the arguments of `decl`: that of `schema_of`, its nested arguments as
-/// objects, and the `default` of each field that has one, read from the value a call starts
+/// The schema of the arguments of `decl`: that of `schema_of`, and the `default` of each field
+/// that has one, read from the value a call starts
 /// from (a field it does not give keeps its value there). A field a call must give (its
 /// starting value is refused by its own bounds) has none and is listed in `required`; no
 /// `default` contradicts the schema it is written in. A result has no default: it is not read
 /// from a call.
 pub(crate) fn args_schema_of(decl: &'static CommandDecl, style: SchemaStyle) -> Value {
     let mut schema = schema_of(decl.args, style);
-    crate::batch::nested_args_in_schema(decl, &mut schema);
     if let Some(make) = decl.args.default_value
-        && let Ok(starting) = serde_json::to_value(ValueToSerde(make().as_ref()))
+        && let Ok(mut starting) = serde_json::to_value(ValueToSerde(make().as_ref()))
     {
+        // Its places as a client writes them: an absent value, or arguments that give none.
+        // Places out of reach are refused when the set is registered.
+        ValueSlots::of(decl.args)
+            .unwrap_or_default()
+            .as_objects(&mut starting);
         // The whole starting value read once: the reader checks field by field, so each
         // field it takes needs no reading of its own; only a refusal is probed field by
         // field.
@@ -169,7 +178,8 @@ fn collect_unclassified(
     out: &mut Vec<String>,
     depth: usize,
 ) {
-    if depth > TYPE_DEPTH_MAX {
+    // A place of a value is never trusted, whatever its field says.
+    if depth > TYPE_DEPTH_MAX || PlaceKind::of(desc).is_some() {
         return;
     }
     let fields: Vec<&'static FieldDesc> = match desc.kind {
@@ -207,6 +217,9 @@ fn visit_unclassified(
     out: &mut Vec<String>,
     depth: usize,
 ) {
+    if PlaceKind::of(field.type_desc()).is_some() {
+        return;
+    }
     let trust = trust_of(field.flags.with(carried));
     if is_text_kind(field.item_kind) {
         if trust == FieldFlags::NONE {
@@ -274,6 +287,20 @@ impl Writer {
     ) -> Value {
         if depth > TYPE_DEPTH_MAX {
             return json!({});
+        }
+        if let Some(place) = PlaceKind::of(desc) {
+            // A place: any JSON, never trusted (a result says what data holds); or the object
+            // of the arguments of the command a batch or a call names.
+            let mut schema = match place {
+                PlaceKind::Value => {
+                    json!({VALUE_KIND_MARK: VALUE_PLACE_KIND, UNTRUSTED_MARK: true})
+                }
+                PlaceKind::Args => json!({"type": "object"}),
+            };
+            if let (Value::Object(map), Some(field)) = (&mut schema, field) {
+                self.annotate(map, field);
+            }
+            return schema;
         }
         let own_kind = field.map_or(desc.value_kind, |field| field.value_kind);
         let kind = within
@@ -587,14 +614,14 @@ pub fn envelope_schema(result: Value) -> Value {
                 "properties": {
                     (CODE_KEY): {"type": "string"},
                     // The message and the hint may cite a value that comes from data (a line
-                    // of a file, a name in a scene): never trusted (commandes.md, §3.12.2).
+                    // of a file, a name in a scene): never trusted (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.2).
                     (MESSAGE_KEY): {"type": "string", UNTRUSTED_MARK: true},
                     "hint": {"type": "string", UNTRUSTED_MARK: true},
                     "field": {"type": "string"},
                     "hint_command": {"type": "string"},
                     "retryable": {"type": "boolean"},
                     // The end of the error output of a provider outside the host: its own text,
-                    // never trusted (commandes.md §3.14.1).
+                    // never trusted (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
                     "details": {
                         "type": "object",
                         "properties": {
@@ -616,7 +643,7 @@ pub fn envelope_schema(result: Value) -> Value {
             (WARNINGS_DROPPED_KEY): {"type": "integer"},
             "events_after": {"type": "integer"},
             "answer_follows": {"type": "boolean"},
-            // The help of a `pending` whose end is an event (commandes.md §3.7.3): the command
+            // The help of a `pending` whose end is an event (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3): the command
             // that reads the outcome again, and its arguments, the number of the call as text.
             // The registry writes the text from the name the module declares and that number;
             // marked as every hint is, never trusted.

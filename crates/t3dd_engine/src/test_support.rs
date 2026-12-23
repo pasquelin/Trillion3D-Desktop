@@ -1,6 +1,6 @@
 //! What the tests of this crate and of the programs built on the facade share, and nothing the
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
-//! crates; docs/design/core.md amendment 69): the launch of a host of a test, its project and the
+//! crates; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 69): the launch of a host of a test, its project and the
 //! three folders of the user given as facts, so that nothing of the person running the tests is
 //! read or written. The folder itself, removed at the end of the test, is the caller's
 //! (`t3dd_base::test_support::TestFolder`). And what a test reads of a running engine through
@@ -153,6 +153,9 @@ pub struct LoopLook {
     pub conductor: t3dd_frame::commands::ConductorEntry,
     /// Whether its main track sleeps.
     pub asleep: bool,
+    /// The instant the next step of its main track is due, when it is due at one, in
+    /// nanoseconds.
+    pub step_due_ns: Option<u64>,
 }
 
 impl LoopLook {
@@ -182,13 +185,13 @@ pub fn loop_look(registry: &Registry, source: &mut CallSource) -> Result<Option<
         source,
         (t3dd_frame::commands::FrameStatusCommand::NAME, "{}"),
         &[t3dd_command::codes::UNAVAILABLE],
-        |status: &t3dd_frame::commands::FrameStatus| LoopLook {
-            conductor: status.conductor.clone(),
-            asleep: status
-                .tracks
-                .iter()
-                .find(|track| track.main)
-                .is_some_and(|main| main.state == "asleep"),
+        |status: &t3dd_frame::commands::FrameStatus| {
+            let main = status.tracks.iter().find(|track| track.main);
+            LoopLook {
+                conductor: status.conductor.clone(),
+                asleep: main.is_some_and(|main| main.state == "asleep"),
+                step_due_ns: main.and_then(|main| main.due_at_ns),
+            }
         },
     )
 }

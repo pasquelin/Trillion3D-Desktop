@@ -1,4 +1,4 @@
-//! The links applied by the node of plan (docs/design/ecs.md §3.18, §3.22.4): the cleanup of
+//! The links applied by the node of plan (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.18, §3.22.4): the cleanup of
 //! a target destroyed under its three rules, in the order of the names of the types, a cascade
 //! that destroys each entity once, and the siblings of an ordered link kept in the order of
 //! their key.

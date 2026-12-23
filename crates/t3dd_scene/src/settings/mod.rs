@@ -1,5 +1,5 @@
 //! The settings of the scene, each declared once with its default and its bounds, by the
-//! derivation of `t3dd_settings` (docs/design/scene.md §9, `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`).
+//! derivation of `t3dd_settings` (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9, `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`).
 //!
 //! One file per lot that declares (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` point 13): a
 //! declaration is born with its reader, and no file is shared between two lots.

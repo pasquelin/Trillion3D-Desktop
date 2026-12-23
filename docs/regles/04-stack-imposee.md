@@ -108,11 +108,22 @@ se traite à l'export (DEC-122 (4)).
 Le choix se fait calcul par calcul, sur les trois critères de DEC-102 (« Ajouter ou changer une dépendance »,
 point 5) : ce que chaque candidate sait faire face à ce dont le moteur aura besoin, sa
 vitesse, et la liberté d'en changer. Pour la vitesse,
-`core.md` les fait mesurer sur la machine de mesure, boucle chaude par boucle chaude,
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` les fait mesurer sur la machine de mesure, boucle chaude par boucle chaude,
 par un banc préparatoire (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte ») : il
 compare les formes, sans code du moteur. Le design écrit laquelle sert où. Le
 SIMD portable (`wide`) passe lui aussi par `t3dd_math` : les lots de calcul vectorisés y
 vivent (T-CPU-2). Un gain, même petit, compte dès qu'il sort du bruit (DEC-130).
+
+## Outils du contrôle
+
+Ces outils servent `tools/check.sh` et la CI. Aucun n'entre dans le moteur ni dans un jeu.
+La CI épingle leur version dans `.github/workflows/ci.yml` ; `tools/check.sh` la lit à cet endroit.
+
+| Outil | Rôle | Version | Licence |
+|-------|------|---------|---------|
+| `cargo-deny` | licences, sources, interdits et avis des dépendances (étapes `deny` et `advisories`) | `CARGO_DENY_VERSION` ; installation : `tools/check.sh --cargo-deny-install` | MIT OR Apache-2.0 |
+| `cargo-nextest` | lance les essais des étapes `test`, `test-all-features` et `settings-no-default`, chaque essai dans son processus ; signale les essais lents (mainteneur, 2026-12-21). Les essais de la documentation restent à `cargo test --doc` | `CARGO_NEXTEST_VERSION` (0.9.154 le 2026-12-21) ; installation : `tools/check.sh --cargo-nextest-install` | Apache-2.0 OR MIT |
+| `sccache` | cache facultatif des objets compilés, éteint par défaut (`T3DD_CHECK_SCCACHE=1` l'allume). Essai du 2026-12-21 : aucun objet partagé entre deux arbres de travail, car leurs chemins diffèrent ; il faut lancer son serveur avec chaque arbre dans `SCCACHE_BASEDIRS` | non épinglée | Apache-2.0 |
 
 ## Licences admises (DEC-061)
 

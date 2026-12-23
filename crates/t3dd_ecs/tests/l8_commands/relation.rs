@@ -1,4 +1,4 @@
-//! The setting of the links between entities (docs/design/ecs.md amendment 52 point 4,
+//! The setting of the links between entities (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 4,
 //! amendment 79 point 1): its keys follow the types of link, its value is what the plan and the
 //! destruction at once both read, and it takes effect at the boundary its version is applied at.
 

@@ -213,7 +213,7 @@ impl Band {
     /// allocate only past their storage. Its depths are cleared only when a mark wrote one the
     /// image before: a band that holds the floor and the sky alone clears none.
     fn draw(&mut self, sketch: &Sketch, split: Split, band: usize) {
-        // A zone of the profiler per band, on the thread that draws it (docs/design/editeur.md §5).
+        // A zone of the profiler per band, on the thread that draws it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md §5).
         let _zone = t3dd_profiling::cpu_zone!("editor.view.band");
         let pixels = split.pixels();
         // The depths held are those of this image alone: past them, none is kept (the room is), so

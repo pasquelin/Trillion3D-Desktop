@@ -1,4 +1,4 @@
-//! The topics of the domain `setting` (`docs/design/reglages.md` §9; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 14):
+//! The topics of the domain `setting` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 14):
 //! declared here, emitted by `SettingsService` at the end of a pass, put in the set of commands
 //! of the domain with its commands. An event of the engine carries fixed words
 //! (`t3dd_command::EVENT_PAYLOAD_WORDS`), never a text nor a heap: a name of setting travels as
@@ -18,12 +18,23 @@ use crate::registry::types::{Cause, SettingChanged};
 use crate::source::FileLayer;
 use crate::value::SettingValue;
 
-/// A setting changed its effective value: `{name, target?, source, cause, version,
-/// invocation, old?, new?}`, the former and the new value only for a scalar.
+/// A setting changed its effective value: `{name, target?, source, told_by_source, cause,
+/// version, invocation, old?, new?}`, the former and the new value only for a scalar.
 /// `SettingChangedEvent::from_words` reads its words back.
 pub static SETTING_CHANGED: TopicDecl = TopicDecl::of_words(
     "setting.changed",
     "A setting changed its effective value: its key, source, cause and version.",
+);
+
+/// A setting kept its effective value and changed where it comes from (a value written equal to
+/// the default, a source cleared that held the default's value, `auto` over a rule that gives the
+/// same value): the words of `setting.changed` (key, source, cause, version, target, call:
+/// `invocation`), without a former nor a new value. `SettingChangedEvent::from_words` reads them
+/// back. What a window that shows the origin of a value follows besides `setting.changed`, which
+/// a move of the origin alone never emits.
+pub static ORIGIN_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.origin.changed",
+    "A setting kept its value, changed its origin: its key, source, cause, version, target and call.",
 );
 
 /// A value began or ended to wait for the reload of its target: `{name, target, state}`, the
@@ -49,6 +60,7 @@ pub static FACT_CHANGED: TopicDecl = TopicDecl::of_words(
 /// The topics of the domain, in the order the set of commands lists them.
 pub static TOPICS: &[&TopicDecl] = &[
     &SETTING_CHANGED,
+    &ORIGIN_CHANGED,
     &PENDING_CHANGED,
     &FILE_CHANGED,
     &FACT_CHANGED,
@@ -63,6 +75,9 @@ const SOURCE_SHIFT: u32 = CAUSE_SHIFT + u8::BITS;
 const OLD_SHIFT: u32 = SOURCE_SHIFT + u8::BITS;
 /// Fixed (format): where the tag of the new value lies, one byte above the former.
 const NEW_SHIFT: u32 = OLD_SHIFT + u8::BITS;
+/// Fixed (format): the mark, in the highest bit of the byte of the source, of a position the
+/// source alone does not say (`Position::told_by_source`): the sources leave that bit free.
+const POSITION_UNTOLD: u64 = 1 << (OLD_SHIFT - 1);
 /// One byte.
 const BYTE: u64 = u8::MAX as u64;
 
@@ -170,6 +185,10 @@ pub struct SettingChangedEvent {
     pub cause: Cause,
     /// The source of the position that gives the new value.
     pub source: Source,
+    /// Whether that source alone says what gives the value (`Position::told_by_source`). When it
+    /// does not (a profile, a platform, a value imposed), a client that shows where the value
+    /// comes from reads its position by `setting.get`.
+    pub told_by_source: bool,
     /// The version of the pass.
     pub version: u64,
     /// The invocation that caused it (0 for none).
@@ -186,12 +205,15 @@ impl SettingChangedEvent {
         let [head, version, invocation, old, new, target] = *words else {
             return None;
         };
+        let told_by_source = head & POSITION_UNTOLD == 0;
+        let head = head & !POSITION_UNTOLD;
         let byte = |shift: u32| u8::try_from((head >> shift) & BYTE).unwrap_or_default();
         Some(Self {
             key: SettingKey(t3dd_base::low_half(head)),
             target: EventTarget::of_word(target),
             cause: Cause::from_byte(byte(CAUSE_SHIFT))?,
             source: Source::from_byte(byte(SOURCE_SHIFT))?,
+            told_by_source,
             version,
             invocation,
             // A mark no table knows loses its value only: the event stays.
@@ -206,7 +228,13 @@ impl SettingChangedEvent {
 pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> EventPayload {
     let (old_tag, old) = scalar_word(event.old.as_ref());
     let (new_tag, new) = scalar_word(event.new.as_ref());
+    let untold = if event.position.told_by_source() {
+        0
+    } else {
+        POSITION_UNTOLD
+    };
     let head = u64::from(event.key.0)
+        | untold
         | (u64::from(event.cause.byte()) << CAUSE_SHIFT)
         | (u64::from(event.position.source().byte()) << SOURCE_SHIFT)
         | (u64::from(old_tag.byte()) << OLD_SHIFT)
@@ -463,6 +491,53 @@ mod tests {
             let words = file_words(layer, None, 1);
             let named = u8::try_from(words[0]).ok().and_then(Source::from_byte);
             assert_eq!(named, Some(source_of(layer)));
+        }
+    }
+
+    /// An event says whether its source alone says what gives the value, and its source comes back
+    /// whole beside that mark. Fault caught: a value a profile gives read as written in the source
+    /// where its selector is chosen.
+    #[test]
+    fn an_event_says_when_its_source_is_not_the_whole_position() {
+        use crate::registry::types::Position;
+        let selector = SettingKey(5);
+        let authority = TrackId::from_raw(1);
+        let mut cases = vec![
+            (Position::Default { derived: false }, true),
+            (Position::Default { derived: true }, true),
+            (Position::Imposed { authority }, false),
+        ];
+        for source in Source::ALL {
+            cases.push((Position::Profile { source, selector }, false));
+            if source != Source::Declared {
+                cases.push((Position::direct(source, false), source != Source::Platform));
+            }
+        }
+        for (position, told) in cases {
+            let event = SettingChanged {
+                key: SettingKey(u32::MAX),
+                target: None,
+                position,
+                cause: Cause::Imposed,
+                version: 1,
+                invocation: 0,
+                old: Some(SettingValue::Bool(false)),
+                new: Some(SettingValue::Bool(true)),
+            };
+            let Some(read) = SettingChangedEvent::from_words(&setting_changed_words(&event, 0))
+            else {
+                panic!("{position:?}: the event is read back");
+            };
+            assert_eq!(
+                (read.source, read.told_by_source),
+                (position.source(), told),
+                "{position:?}"
+            );
+            assert_eq!(
+                (read.key, read.cause, read.old, read.new),
+                (event.key, event.cause, event.old, event.new),
+                "{position:?}"
+            );
         }
     }
 

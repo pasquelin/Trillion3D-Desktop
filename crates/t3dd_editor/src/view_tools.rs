@@ -1,4 +1,4 @@
-//! The bars of tools over the view of the scene (`docs/references/trillion3d-interface.md`
+//! The bars of tools over the view of the scene (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/032-etudes-trillion3d-interface-composants-partages.md`
 //! §4.11, §7.2): the column of tools at its top left and the bar beside it, each the component of
 //! a bar of tools (`widgets::Toolbar`); here only what they hold. The column: the tools that add
 //! (their kinds a list of modes), choose and move (the one armed in the accent), and those the
@@ -16,6 +16,7 @@ use t3dd_ecs::EntityHandle;
 
 use crate::command::Action;
 use crate::labels::{ENGINE_VIEW_COUNT, ENGINE_VIEW_FAMILY_COUNT, Label, Language};
+use crate::navigation_profile::{NavigationProfile, Scheme};
 use crate::session::Editor;
 use crate::theme;
 use crate::ui::Rect;
@@ -189,6 +190,13 @@ pub(crate) const CHOOSE: usize = 4;
 #[cfg(any(test, feature = "self-test"))]
 pub(crate) const MOVE: usize = 6;
 
+/// Fixed (structure): in the column, an entity chosen or not: the list of the profiles of the
+/// navigation.
+const NAVIGATE: usize = 5;
+/// Fixed (structure): the most lines that list has: the profiles, a rule, and each press the
+/// profile chosen reads (the table of `navigation_profile.rs` has seven at most).
+const SCHEME_LINES: usize = NavigationProfile::ALL.len() + 1 + 8;
+
 /// In the column, an entity `chosen` or not: the menu of the views of the engine, at its foot.
 pub(crate) fn views(chosen: bool) -> usize {
     column(chosen).len() - 1
@@ -360,6 +368,8 @@ struct Words {
     /// The words of the value each list starts on, shown when no line of its list has it.
     starts: [String; NUMBER_LISTS],
     views: [MenuEntry<'static>; ENGINE_VIEW_COUNT],
+    /// Each press the profile of the navigation reads, and what it does.
+    presses: Vec<(String, &'static str)>,
 }
 
 impl Words {
@@ -371,6 +381,7 @@ impl Words {
             numbers: std::array::from_fn(|_| Vec::new()),
             starts: std::array::from_fn(|_| String::new()),
             views: [MenuEntry::Separator; ENGINE_VIEW_COUNT],
+            presses: Vec::new(),
         }
     }
 
@@ -383,6 +394,12 @@ impl Words {
         for (index, slot) in self.views.iter_mut().enumerate() {
             let drawn = index == VIEW_DRAWN;
             *slot = line(Label::EngineView(index).text(language), Some(drawn), !drawn);
+        }
+        self.presses.clear();
+        for (what, chord) in self.speeds.scheme.uses() {
+            let mut press = String::new();
+            chord.write_words(&mut press, language);
+            self.presses.push((press, what.label().text(language)));
         }
         for (list, (words, start_word)) in self.numbers.iter_mut().zip(&mut self.starts).enumerate()
         {
@@ -427,6 +444,8 @@ fn write_value(word: &mut String, value: f64, unit: Unit, language: Language) {
 pub(crate) struct Speeds {
     pub(crate) choices: Vec<f64>,
     pub(crate) start: f64,
+    /// The profile of the navigation, which the list of the column shows.
+    scheme: Scheme,
     /// The other lists of numbers of the bar and the value each starts on, in their order (the
     /// fields of view, the steps of the grid, of an angle, of a scale): the chart's
     /// (`editor.chart.*`).
@@ -441,6 +460,7 @@ impl Speeds {
         Self {
             choices: navigation.speed_choices.iter().collect(),
             start: navigation.fly_speed,
+            scheme: Scheme::of(navigation),
             others: [
                 (chart.fields_of_view.clone(), chart.field_of_view_degrees),
                 (chart.grid_steps.clone(), chart.grid_step),
@@ -493,7 +513,7 @@ fn line(label: &str, tick: Option<bool>, disabled: bool) -> MenuEntry<'_> {
     })
 }
 
-/// What the editor keeps of the lists of the bar over the view (docs/design/editeur.md, amendment
+/// What the editor keeps of the lists of the bar over the view (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, amendment
 /// 16, point 1, line 6): the mode, and the line of each list of numbers but the speeds (the
 /// camera's, by its own command), none while it shows its setting's default. Written by
 /// `editor.view_tool.set` alone; the bar shows a copy ([`ViewTools::follow`]).
@@ -569,6 +589,9 @@ struct Lines<'a> {
     shapes_waiting: [MenuEntry<'a>; SHAPES.len()],
     lights: [MenuEntry<'a>; LIGHTS.len()],
     objects: [MenuEntry<'a>; OBJECTS.len()],
+    /// The profiles of the navigation, the one chosen ticked, then what each press does in it,
+    /// shown only; and their count.
+    schemes: ([MenuEntry<'a>; SCHEME_LINES], usize),
     modes: [MenuEntry<'a>; MODES.len()],
     surfaces: [MenuEntry<'a>; SURFACES.len()],
     numbers: [([MenuEntry<'a>; LINES_MOST], usize); NUMBER_LISTS],
@@ -623,6 +646,23 @@ impl<'a> Lines<'a> {
                 .get(chosen.numbers[list])
                 .map_or(odd, String::as_str)
         };
+        let profiles = NavigationProfile::ALL.into_iter().map(|profile| {
+            let chosen = profile == words.speeds.scheme.profile;
+            line(profile.shown(language), Some(chosen), false)
+        });
+        let presses = words.presses.iter().map(|(press, does)| {
+            MenuEntry::Item(MenuItem {
+                shortcut: press,
+                disabled: true,
+                ..MenuItem::new(does)
+            })
+        });
+        let mut schemes = ([MenuEntry::Separator; SCHEME_LINES], 0);
+        let entries = profiles.chain([MenuEntry::Separator]).chain(presses);
+        for (slot, entry) in schemes.0.iter_mut().zip(entries) {
+            *slot = entry;
+            schemes.1 += 1;
+        }
         let word = |labels: &[Label], at: usize| labels.get(at).map_or("", |l| l.text(language));
         Self {
             shapes: std::array::from_fn(|index| {
@@ -631,6 +671,7 @@ impl<'a> Lines<'a> {
             shapes_waiting: SHAPES.map(|label| line(label.text(language), None, true)),
             lights: LIGHTS.map(|label| line(label.text(language), None, true)),
             objects: OBJECTS.map(|label| line(label.text(language), None, true)),
+            schemes,
             modes: std::array::from_fn(|index| {
                 line(
                     MODES[index].text(language),
@@ -689,7 +730,7 @@ impl<'a> Lines<'a> {
             Slot::AddLight => with_modes(Icon::Bulb, &self.lights),
             Slot::AddObject => with_modes(Icon::PlaceShapes, &self.objects),
             Slot::Choose => ToolItem::button(Icon::Select, !moving, false),
-            Slot::Navigate => off(Icon::ThreeD),
+            Slot::Navigate => with_modes(Icon::ThreeD, &self.schemes.0[..self.schemes.1]),
             Slot::Move => ToolItem::button(Icon::Move, moving, false),
             Slot::Turn => off(Icon::Axes),
             Slot::Size => off(Icon::Scale),
@@ -784,6 +825,8 @@ pub(crate) enum ToolAsk {
     None,
     /// The command of this action.
     Play(Action),
+    /// The profile of the navigation becomes this one (`editor.navigation.profile`).
+    Profile(NavigationProfile),
 }
 
 /// The bars of tools over the view, where they lie, and what their lists chose.
@@ -1068,6 +1111,7 @@ impl ViewTools {
                 Some(Slot::Choose) => return keyed(Label::ToolSelect, Action::ToolSelect),
                 Some(Slot::Move) => return keyed(Label::ToolMove, Action::ToolMove),
                 Some(Slot::Views) => Label::EngineViews,
+                Some(Slot::Navigate) => Label::RowNavPreset,
                 Some(Slot::Duplicate) => {
                     return acts(Label::ToolDuplicate, Label::ToolDuplicateHelp, None);
                 }
@@ -1100,11 +1144,23 @@ impl ViewTools {
         }
     }
 
-    /// Draws the bars over `view` (§4.11): the column at its top left, the bar beside it, each
-    /// within the view (the lists of the bar give way first, the last first, when it is narrow).
-    pub(crate) fn draw(
+    /// What each bar draws where it lies, its shadow with it.
+    pub(crate) fn reaches(&self, look: &Look) -> impl Iterator<Item = Rect> {
+        let frames = self.frames.iter().flatten();
+        frames.map(|frame| Toolbar::reach(look, *frame))
+    }
+
+    /// Whether what a bar draws meets one of `areas`.
+    pub(crate) fn meets(&self, look: &Look, areas: &[Rect]) -> bool {
+        self.reaches(look)
+            .any(|reach| areas.iter().any(|area| reach.overlaps(area)))
+    }
+
+    /// Lays the bars over `view` (§4.11) without drawing them: the column at its top left, the bar
+    /// beside it, each within the view (the lists of the bar give way first, the last first, when it
+    /// is narrow).
+    pub(crate) fn place(
         &mut self,
-        canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         (view, inset): (Rect, i64),
         state: (Held, Language),
@@ -1121,6 +1177,17 @@ impl ViewTools {
             self.lay((text, look), (view, inset), state);
             self.laid_for = Some(key);
         }
+    }
+
+    /// Draws the bars over `view`, where [`Self::place`] lays them.
+    pub(crate) fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (view, inset): (Rect, i64),
+        state: (Held, Language),
+    ) {
+        self.place((text, look), (view, inset), state);
         let (held, language) = state;
         self.words.write(language);
         let Self {
@@ -1224,6 +1291,9 @@ impl ViewTools {
             (Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0)) => {
                 by_rule(Action::CreateBox, Action::CreateBox)
             }
+            (Bar::Column, ToolIntent::Chosen(NAVIGATE, line)) => NavigationProfile::ALL
+                .get(line)
+                .map_or(ToolAsk::None, |profile| ToolAsk::Profile(*profile)),
             // What the lists keep is the editor's: by its command, the bar showing it after.
             (Bar::Row, ToolIntent::Chosen(MODE, line)) => {
                 ToolAsk::Play(Action::ViewTool(saturated_u32(MODE), saturated_u32(line)))
@@ -1244,12 +1314,13 @@ impl ViewTools {
         }
     }
 
-    /// The item of a bar named `name` (`--open view.<name>`): add, light, views, mode, speed,
-    /// field, surface, grid, angle or scale; an entity `chosen` or not.
+    /// The item of a bar named `name` (`--open view.<name>`): add, light, navigation, views, mode,
+    /// speed, field, surface, grid, angle or scale; an entity `chosen` or not.
     pub(crate) fn item_named(name: &str, chosen: bool) -> Option<(Bar, usize)> {
         Some(match name {
             "add" => (Bar::Column, ADD_SHAPE),
             "light" => (Bar::Column, ADD_SHAPE + 1),
+            "navigation" => (Bar::Column, NAVIGATE),
             "views" => (Bar::Column, views(chosen)),
             "mode" => (Bar::Row, MODE),
             "surface" => (Bar::Row, SURFACE),
@@ -1526,7 +1597,7 @@ mod tests {
             on(Icon::PlaceShapes),
             None,
             on(Icon::Select),
-            off(Icon::ThreeD),
+            on(Icon::ThreeD),
             on(Icon::Move),
             off(Icon::Axes),
             off(Icon::Scale),
@@ -1707,6 +1778,37 @@ mod tests {
         }
     }
 
+    /// The list of the navigation in the column gives the profile of its line; the presses the
+    /// profile reads, listed under it, are shown only: chosen, they do nothing.
+    #[test]
+    fn the_list_of_the_navigation_chooses_a_profile_and_says_what_each_press_does() {
+        let mut tools = bars();
+        let words = french_words();
+        let lines = Lines::new(&words, tools.chosen, (Language::French, ""));
+        let (entries, count) = lines.schemes;
+        let profiles = NavigationProfile::ALL.len();
+        assert_eq!(count, profiles + 1 + words.speeds.scheme.uses().count());
+        for (line, entry) in entries[..count].iter().enumerate() {
+            let MenuEntry::Item(item) = entry else {
+                assert_eq!(line, profiles, "one rule, after the profiles");
+                continue;
+            };
+            let asked = tools.chose(Bar::Column, ToolIntent::Chosen(NAVIGATE, line), BARE);
+            match NavigationProfile::ALL.get(line) {
+                Some(profile) => {
+                    assert_eq!(asked, ToolAsk::Profile(*profile));
+                    assert_eq!(item.label, profile.shown(Language::French));
+                    assert!(!item.disabled);
+                    assert_eq!(item.tick, Some(*profile == NavigationProfile::Studio));
+                }
+                None => {
+                    assert_eq!(asked, ToolAsk::None);
+                    assert!(item.disabled && !item.shortcut.is_empty(), "{}", item.label);
+                }
+            }
+        }
+    }
+
     /// The list of the speeds plays the command of the speed of the camera, and shows the speed of
     /// the camera, ticked on its line, or written when no line has it; the lists whose choice
     /// nothing uses yet (how what is moved lies on a surface, the steps of an angle and of a
@@ -1873,6 +1975,40 @@ mod tests {
         tools.relay();
         draw(&mut tools, narrower, (CHOSEN, Language::English));
         assert_eq!(tools.layings, 5, "laid again for another look");
+    }
+
+    /// Laid before they are drawn, the bars say where they will draw: what is under them is cleared
+    /// there, and nowhere else. A view narrowed gives their new places. Fault to be seen: the places
+    /// of the last drawing; the shadow left out.
+    #[test]
+    fn the_bars_placed_say_where_they_will_draw() {
+        let (text, look) = text_and_look();
+        let mut tools = bars();
+        let state = (BARE, Language::French);
+        let mut canvas = sized_canvas(1, 1);
+        tools.draw(
+            &mut canvas,
+            (&text, &look),
+            (Rect::new(0, 0, 1600, 900), 8),
+            state,
+        );
+        let view = (Rect::new(300, 40, 900, 900), 8);
+        tools.place((&text, &look), view, state);
+        let placed: Vec<Rect> = tools.reaches(&look).collect();
+        assert_eq!(placed.len(), Bar::ALL.len());
+        assert!(placed.iter().all(|reach| reach.x >= view.0.x));
+        tools.draw(&mut canvas, (&text, &look), view, state);
+        assert!(
+            tools.reaches(&look).eq(placed.iter().copied()),
+            "drawn where it said"
+        );
+        // The shadow past the frame is of the bar: the pixels right under its frame.
+        let frame = tools
+            .frame(Bar::Column)
+            .unwrap_or_else(|| panic!("the column placed"));
+        let shadow = Rect::new(frame.x + frame.w / 2, frame.y + frame.h, 1, 1);
+        assert!(tools.meets(&look, &[Rect::new(0, 0, 1, 1), shadow]));
+        assert!(!tools.meets(&look, &[Rect::new(0, 0, 1, 1)]));
     }
 
     /// In a bar narrowed so that its lists give way, the items that end it (Play, Stop) say their

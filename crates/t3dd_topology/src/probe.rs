@@ -1,4 +1,4 @@
-//! The speed probe against a bridled process (docs/design/ordonnanceur.md §3.25 point 3):
+//! The speed probe against a bridled process (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md §3.25 point 3):
 //! a loop of integers without memory, timed by the monotonic clock; its length derived from
 //! the resolution of the clock; its reference, the best duration seen; the factor past which
 //! a probe is slow, strictly above the ratio of the levels of cores. This crate gives the
@@ -41,7 +41,7 @@ const PROBE_PIECES_SETTING: BuildSetting = build_setting!(
 );
 
 /// The pieces a run of the loop is cut in, to read the clock between them and stop past the
-/// cut (`task.throttle.probe_pieces`, `005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 16 (e)): a constant compiled in the
+/// cut (`task.throttle.probe_pieces`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 16 (e)): a constant compiled in the
 /// loop, nothing read at run time. A run reads the clock at most this many times, plus once
 /// at its start.
 pub const PROBE_PIECES: u32 = PROBE_PIECES_SETTING.value_u32();
@@ -105,7 +105,7 @@ pub fn run_probe_loop(
 }
 
 /// `run_probe_loop`, cut in `pieces` pieces: the loop shipped passes `PROBE_PIECES`, the value
-/// of the build; a test passes others, to show what the setting changes (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point
+/// of the build; a test passes others, to show what the setting changes (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point
 /// 22 (e)).
 #[inline]
 fn run_in_pieces(
@@ -192,9 +192,11 @@ impl ProbeBlocked {
 
 /// The derived length of the loop (`probe_length_rule`, reads `clock.resolution_ns`): the
 /// length is doubled from `least_iterations` until the median of `calibration_runs` runs
-/// lasts at least `min_resolution_multiple` times `resolution`; the ceiling reached without
-/// it, the probe is blocked. Off the frame, at start: it allocates the durations of one
-/// length once.
+/// lasts at least `min_resolution_multiple` times `resolution` and the best of them is no longer
+/// read as nothing by the clock, whatever step it was said to have: a reference of nothing would
+/// make every later run slower than any factor, and the room of a measure without bound. The
+/// ceiling reached without it, the probe is blocked. Off the frame, at start: it allocates the
+/// durations of one length once.
 ///
 /// # Errors
 ///
@@ -220,10 +222,11 @@ pub fn calibrate_probe_length(
         durations.sort_unstable();
         if let (Some(median), Some(best)) = (durations.get(middle), durations.first())
             && median.0 >= wanted
+            && best.0 > 0
         {
             return Ok(ProbeLength {
                 iterations,
-                reference: (*best).max(NanoDuration(1)),
+                reference: *best,
             });
         }
         if iterations >= most {
@@ -271,22 +274,27 @@ impl ProbeReference {
 
     /// The cut of a run under `factor`: `factor` times the best duration, plus a
     /// nanosecond, so that a run is cut only once it is past the factor. The product is
-    /// rounded down, on purpose, a nanosecond at most from the nearest (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 19
+    /// rounded down, on purpose, a nanosecond at most from the nearest (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 19
     /// (e)).
     pub fn cut(&self, factor: f64) -> NanoDuration {
         NanoDuration(whole_of(real(self.best.0) * factor).saturating_add(1))
     }
 
     /// Judges `run` against the best seen, then keeps it when it is a whole run faster
-    /// than the best.
+    /// than the best, and not one the clock read as nothing: a reference of nothing would
+    /// make every later run slower than any factor.
     pub fn judge(&mut self, run: &ProbeRun, factor: f64) -> ProbeVerdict {
         let ratio = real(run.duration.0) / real(self.best.0);
         let verdict = ProbeVerdict {
             ratio,
             slower_than_factor: !run.is_whole() || ratio > factor,
         };
-        if run.is_whole() && run.iterations == self.iterations && run.duration < self.best {
-            self.best = run.duration.max(NanoDuration(1));
+        if run.is_whole()
+            && run.iterations == self.iterations
+            && run.duration < self.best
+            && run.duration.0 > 0
+        {
+            self.best = run.duration;
         }
         verdict
     }
@@ -405,7 +413,7 @@ mod tests {
         }
     }
 
-    /// `task.throttle.probe_pieces` (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 22 (e)): a run reads the clock at its
+    /// `task.throttle.probe_pieces` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 22 (e)): a run reads the clock at its
     /// start and once per piece, so the pieces of the build change how often it may be cut.
     #[test]
     fn the_pieces_set_the_reads_of_the_clock() {

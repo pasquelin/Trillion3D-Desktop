@@ -1,4 +1,4 @@
-//! The settings of the clock a track reads in its own copies (`docs/design/frame.md` §3.5,
+//! The settings of the clock a track reads in its own copies (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5,
 //! §3.8): the eleven settings `frame.*` of scope `track`, in five sets, its rate and its step
 //! mode among them (amendment 14 point 134). Node 1 reads them only at
 //! a boundary whose step 1c applied a version that changed one of the five sets; node S2 reads

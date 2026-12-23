@@ -26,6 +26,8 @@ permission of the indirect command buffers is asked at its making.
 - **A test of depth needs a format of depth.** On every graphics API, a pipeline that draws with a
   test of depth, on fixed targets without a format of depth, is refused when it is made, with
   `gpu.invalid_description`: no pass could pose it.
+- **An integer target takes no blending.** On every graphics API, a pipeline that blends into a target
+  of `r32_uint` is refused when it is made, with `gpu.invalid_description`.
 - **Sealed artifacts only.** An artifact whose package the boundary did not verify is refused
   with `gpu.artifact_unsealed`. An artifact that needs what the device does not carry is refused
   with `gpu.artifact_needs_unsupported`.
@@ -41,6 +43,12 @@ pass under Metal, and one target of depth. Each target is checked before the pas
 residency. A render pass may be recorded in several tapes: each tape but the last stores its
 targets, and each tape but the first loads them once the one before is done. Each tape more
 therefore costs a store and a load of the targets.
+
+A target of `r32_uint` holds one integer of 32 bits per texel, every bit kept: a number of an object or
+of a triangle, for one. It is cleared to zero alone: the colour of a clear is given in floats, which
+do not hold every integer. A clear to another colour skips the pass, counted with
+`gpu.invalid_description` ("an integer target is cleared to zero alone"), on every graphics API and
+on the reference.
 
 When a render pipeline is posed, the viewport and the scissor cover the whole targets of the
 pass, depths from 0 to 1. A pipeline is posed only in a pass of its sort: a render pipeline
@@ -109,6 +117,41 @@ command:
 
 The reference takes the slice in its own upload ring the same way, with the same refusals.
 
+## Samplers
+
+A sampler says how a shader reads a texture between its texels and past its edges.
+`GpuDevice::create_sampler` makes one from a `SamplerDesc` and gives its owner a `SamplerId`.
+`SamplerId::index()` is the number a shader reads the sampler by. Push that number, with the index
+of the view of the texture:
+
+```rust
+let sampler = device.create_sampler(&SamplerDesc {
+    magnify: SamplerFilter::Linear,
+    minify: SamplerFilter::Linear,
+    ..SamplerDesc::default()
+})?;
+let words = [view.index().0, sampler.index().0];
+// Later, once nothing records it any more.
+device.destroy(DeviceObject::Sampler(sampler))?;
+```
+
+| Field | Values | Default |
+|-------|--------|---------|
+| `magnify`, `minify`, `between_levels` | `Nearest`, `Linear` | `Nearest` |
+| `address_u`, `address_v`, `address_w` | `Clamp`, `Repeat`, `Mirror` | `Clamp` |
+
+- Make a sampler outside an image, once, and keep it. The making of a new description allocates.
+- Two equal descriptions share one sampler: the second request returns the same `SamplerId`, and
+  takes no place in the table and no memory.
+- Call `destroy` once for each request. The sampler stays until the last of them. One `destroy` too
+  many takes the sampler away from another owner.
+- `destroy` may be called while the card still reads the sampler. After the last use, its index
+  stays taken until the card is past every batch that may read it.
+- A new description past `gpu.table.sampler_slots` is refused with `gpu.table_full`. The table never
+  grows while the device is open. By default, it has as many places as the device allows, up to
+  `gpu.table.sampler_slots_ceiling`.
+- A shader that reads an index no sampler holds reads the neutral sampler: nearest, clamped.
+
 ## The indirect draw of one draw
 
 `PassRecorder::draw_one_indirect(args)` draws once with four words that the graphics card reads
@@ -152,8 +195,12 @@ If it refuses the declaration, the command that opens the pass and every command
 the tape are skipped.
 
 A read back skipped in any way reads as never written, when its case was free. If an earlier
-read of the same case was given up while its copy still ran, the case is not free. Its ticket is
-then refused with `gpu.readback_not_requested`, on Metal as on the reference.
+read of the same case was given up while its copy still ran, the case is not free. The ticket
+then waits for the end of its tape.
+
+You can present a ticket as soon as you have it. While its tape lives and the card does not know
+of the read, the ticket says "not yet" and comes back to you: present it again later. Once the
+tape ended, it reads as never written. Metal and the reference do the same.
 
 The realization checks the copies, the fills and the readings back itself, after their checks
 of use. A resource used and not declared for that use skips the command with
@@ -191,6 +238,8 @@ realization says `skipped:`.
 | Setting | What it does |
 |---------|--------------|
 | `gpu.objects.max_pipelines` | the pipelines a device holds at once; read when the device opens |
+| `gpu.table.sampler_slots` | the different samplers a device holds at once; read when the device opens |
+| `gpu.table.sampler_slots_ceiling` | the most places the table takes when `gpu.table.sampler_slots` is empty; read when the device opens |
 | `gpu.validate.declared_accesses` | the check of the declared accesses; takes effect at the reload of the module |
 | `gpu.validate.declared_per_pass` | the accesses per pass that size the declared entry of a list: `gpu.tape.tapes_per_image` times this is the place its passes share, and the room of each batch; only a pass past the whole place is skipped, each command counted `gpu.table_full` |
 
@@ -203,9 +252,12 @@ generated from the registry: see [Settings](../settings/settings.md).
 - `crates/t3dd_gpu_metal/src/encode_draw.rs`: the encoding of the passes of drawing and of
   compute.
 - `crates/t3dd_gpu/src/tape/recorder.rs`: `draw_one_indirect` and `push_data`.
+- `crates/t3dd_gpu_words/src/sampler.rs`: `SamplerDesc`; `crates/t3dd_metal_bridge/src/sampler.rs`:
+  the samplers of Metal.
 - `crates/t3dd_gpu/src/conformance/indirect.rs`: the conformance case
   `one_indirect_draw_reads_its_arguments`.
-- `crates/t3dd_gpu/src/conformance/sealed.rs`: the reading of the sealed test shaders and the
-  pipelines they describe.
+- `crates/t3dd_gpu/src/conformance/package.rs`: the reading of the package of the sealed test
+  shaders.
+- `crates/t3dd_gpu/src/conformance/sealed.rs`: the pipelines these shaders describe.
 - `crates/t3dd_gpu_metal/src/tests/draw.rs` and `src/tests/sealed_tests.rs`: the tests of the
   drawing and of the compute.

@@ -1,6 +1,6 @@
 //! The profiles, compiled when their files are read: each one flattened over its parents,
 //! checked against the group of its selector, its values sorted by setting
-//! (`docs/design/reglages.md` §3.5). A switch of profile then costs the size of the two
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.5). A switch of profile then costs the size of the two
 //! profiles, never the count of the settings.
 
 use t3dd_base::NameKey;

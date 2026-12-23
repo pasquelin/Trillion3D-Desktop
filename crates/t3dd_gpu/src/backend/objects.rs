@@ -111,6 +111,19 @@ pub enum CreateRequest<'a> {
         /// Its case: taken from the free cases, never occupied.
         case: BindIndex,
     },
+    /// A view a shader reads one region of the upload ring by, written by the realization into its
+    /// case of the resource table: never writable, the GPU only reads the ring. It keeps the buffer
+    /// of the ring alive until it is released, in two calls, as any view.
+    UploadView {
+        /// The buffer of the ring, made with the mark of the upload ring and resident.
+        ring: NativeSlot,
+        /// The first byte of the region, a multiple of `GpuLimits::buffer_view_align_bytes`.
+        offset: u64,
+        /// The bytes of the region, at most `GpuLimits::buffer_view_bytes`.
+        bytes: u64,
+        /// Its case: taken from the free cases, never occupied.
+        case: BindIndex,
+    },
     /// A sampler, written by the realization into its case of the sampler table.
     Sampler {
         /// What it is.
@@ -149,8 +162,8 @@ pub struct ServiceNote {
     pub made_ready: bool,
 }
 
-/// The epochs of a realization held back by batches open (`docs/design/gpu.md` §3.12 point 3,
-/// `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2): since `held`, measured by the realization from the instant it saw them
+/// The epochs of a realization held back by batches open (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/008-gpu-duree-de-vie-rendre-apres-le-co.md` §3.12 point 3,
+/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2): since `held`, measured by the realization from the instant it saw them
 /// stop, they have not advanced past `epoch`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EpochHold {
@@ -301,8 +314,9 @@ pub trait ObjectBackend: Send + Sync {
     /// Opens `region` of the upload ring once `after` is reached (`None`: a region never
     /// submitted) and no slice of its turn before is alive, its position back at zero;
     /// otherwise `NotYet`, nothing changed, nothing waited. With `None`, a region already open
-    /// gives `Opened`, its position and its slices kept. At the service point only, by one
-    /// thread; the realization stays sound whoever calls it.
+    /// gives `Opened`, its position and its slices kept. At the service point, or by the thread
+    /// of the image that holds `region`: two threads never open one region at once, but may open two
+    /// different ones; the realization stays sound whoever calls it.
     ///
     /// # Errors
     ///
@@ -335,7 +349,7 @@ pub trait ObjectBackend: Send + Sync {
     ) -> Result<u64, GpuError>;
 
     /// The bytes taken in the current turn of `region`, padding included: one atomic load. At
-    /// the service point.
+    /// the service point, or by the thread of the image that opens `region`.
     ///
     /// # Errors
     ///
@@ -369,7 +383,7 @@ pub trait ObjectBackend: Send + Sync {
     fn native_table(&self) -> NativeTableReading;
 
     /// The word its boundary names the live object `slot` by in a declared entry, resolved once,
-    /// when the entry is filled (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md`): the boundary reads the
+    /// when the entry is filled (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): the boundary reads the
     /// object again by its generation as it judges, so a word of an object gone since is refused
     /// there. 0 for a realization whose boundary judges nothing, or an object it has no word for.
     fn boundary_word(&self, _slot: NativeSlot) -> u64 {

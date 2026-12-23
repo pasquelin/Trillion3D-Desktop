@@ -1,4 +1,4 @@
-//! The conductor and its cycle (`docs/design/frame.md` §3.5): read the clock once, take back
+//! The conductor and its cycle (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5): read the clock once, take back
 //! the lots that came back, launch the lots due, sleep until the next deadline.
 
 use core::num::{NonZeroU64, NonZeroUsize};
@@ -13,16 +13,20 @@ use t3dd_base::{
 use t3dd_command::InvocationId;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
-use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry};
+use t3dd_profiling::{CpuZone, ZoneSite};
+use t3dd_settings::commands::{SettingsService, UserSave};
+use t3dd_settings::{
+    Address, Lookup, PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry,
+};
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot,
+    AttachedRole, AttachedThread, Band, BoundGraph, Family, GraphError, GraphSlot, LoopPlayer,
     ModulePresence, PortId, PumpReport, RunInput, RunOutcome, RunReport, Scheduler, TaskError,
     TaskOwner, TaskTraits, VersionBase,
 };
 
 use super::activity::{
-    ActivityReleaser, OutputActivity, OutputBoard, StageRequest, StageRequestCounts, room,
+    ActivityReleaser, GraphRequest, OutputActivity, OutputBoard, StageRequest, StageRequestCounts,
+    room,
 };
 use super::config::{ConductorDrive, FrameSettings, TrackClockSettings};
 use super::consumers::{
@@ -37,20 +41,21 @@ use super::lot::{
 };
 use super::mail::{RETURNS_PER_MAILBOX_SLOT, RouteEntry, SettingsReturns, reserve_total};
 use super::output::{
-    FrameLoad, FrameLoadCell, ImageGroup, ImageReason, ImageReport, ImageRequest, OutputId,
-    OutputRedraw, OutputStage,
+    FrameLoad, FrameLoadCell, GraphSwap, ImageGroup, ImageReason, ImageReport, ImageRequest,
+    OutputId, OutputRedraw, OutputStage, swap_image_graph,
 };
 use super::peak::PeakWatch;
-use super::port::{FrameCompletionPort, LotKind, LotKinds, Returned, RunEndHook};
+use super::port::{FrameCompletionPort, LotKind, LotKinds, RetiredPort, Returned, RunEndHook};
 use super::request::ImageRequestHandle;
 use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
 use super::waiter_choice::WaitChange;
-use crate::clock::{ClockMode, Due, LotPlan, StepMode};
+use crate::cadence::DELAY_WINDOW;
+use crate::clock::{CatchupLimits, ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::commands::{
-    ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, TouchedMarks, TrackAsked,
-    TrackCounts, count_of,
+    ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, StepSystems, TouchedMarks,
+    TrackAsked, TrackCounts, count_of,
 };
 use crate::commands::{
     ControlAsk, ControlOrder, Fault, StepHold, TrackControl, apply_order, view_of,
@@ -66,17 +71,18 @@ use crate::idle::{
 };
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::publish::{ConsumerTracks, FreeTask, GoneLanes, PublishCursor};
-use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
+use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
-    FrameHistorySettings, FrameOutputSettings, FrameRunSettings, FrameServiceSettings,
-    FrameTimeSettings, OutputBoardSettings, read_copy,
+    FrameHistorySettings, FrameInterpolationSettings, FrameOutputSettings, FrameRunSettings,
+    FrameServiceSettings, FrameSimSettings, FrameTimeSettings, OutputBoardSettings, read_copy,
 };
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, GroupId, SimTrack, TrackGroup, TrackSpec, TrackState, TrackTable};
 use hold::{GroupHold, MemberHold, take_group_lent};
 
 mod hold;
+mod limit;
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
 /// and any other (the graph of resimulation of a predicting track): the conductor installs
@@ -130,7 +136,7 @@ enum Blocked {
 }
 
 /// What a track removed leaves, let go where it is dropped — on a worker of the background, or
-/// on the conductor when the background refuses it (`frame.md` amendment 46): the calls its
+/// on the conductor when the background refuses it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46): the calls its
 /// table of commands holds and the reads of its world are answered first (`close_for_good`, in
 /// the generation of that table only: a track born at its place since keeps its own), then its
 /// graphs bound to its world are dropped (its graph of steps, of service, the one kept for a
@@ -169,10 +175,10 @@ struct TrackEntry {
     variable_image: u64,
     blocked: Blocked,
     left_over_half: bool,
-    /// In lockstep, the raised `max_pending_ticks` and the ring reserved for it when a stage
-    /// was added, off the steady state: it takes the place of the ring once every slot of
-    /// that one is home.
-    pending_raise: Option<(u32, FrameRing)>,
+    /// The bounds of catching up that wait for a ring, and the ring reserved for their
+    /// `max_pending_ticks`, raised by lockstep when a stage was added or read from the settings
+    /// of the track: they take their place together once every slot of the ring is home.
+    pending_raise: Option<(CatchupLimits, FrameRing)>,
     /// The rings it replaced, the one it ran and the one reserved that waited, kept until the
     /// next reload of its clock or the next change off the frame drops them. Its room, the rings
     /// one reload retires, is reserved when the track is added: never grown in a cycle.
@@ -191,6 +197,9 @@ struct TrackEntry {
     /// The sleeps it asked that the loop held awake: in lockstep before a step of its next
     /// turn, or while it owes a stage what it lost.
     sleeps_held: u64,
+    /// The rows its steps published sheared since its birth, as its last lot of steps brought
+    /// them (`TrackLot::sheared_rows`).
+    sheared_rows: u64,
     /// At a variable step, what its deadlines need of the images of the master, from its last
     /// lot of steps (`TrackLot::images_wanted`).
     images_wanted: ImagesWanted,
@@ -199,6 +208,9 @@ struct TrackEntry {
     /// woken meanwhile, whatever woke it. Written for every track as the turn switches to its
     /// image, read by that image as it leaves.
     asleep_at_image: bool,
+    /// The step a replay held it at when it last reached it, and until when it waits there
+    /// (`Registry::plan_steps`); none before.
+    replay_wait: Option<ReplayWait>,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
     /// The flag of presence of the nodes of the trim of the stores of its graph of service
@@ -263,33 +275,24 @@ struct TrackEntry {
     /// cycle only.
     wake_seen: Option<(u64, TickIndex, Nanos)>,
     /// The real instant the end of its last step that changed something is reached at: a stage
-    /// that draws on demand draws until its image shows that instant (`frame.md` amendment 22
+    /// that draws on demand draws until its image shows that instant (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22
     /// point 2 (a)). Read at the publication of each slot, never compared with what it holds.
     changed_until: Option<Nanos>,
     /// Whether an image that came back read a slot of its ring: its slots of nothing held
     /// behind are let pass once, after the image's slots.
     read_back: bool,
-    /// The resume of its run of publications, once (`frame.md` amendment 21 point 4 (c),
+    /// The resume of its run of publications, once (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 4 (c),
     /// amendment 38 point 2 (e)): « never » for a view added or that asks the scene again, the
     /// last `through` for a graph of steps installed. Every merge by `PublishCursor::older`.
     resume: Option<PublishCursor>,
-    /// The oldest `held` of its open runs that owe (amendment 38 point 2 (e)): computed again
-    /// only when a run changes state (`recount_runs`).
-    owed: Option<PublishCursor>,
-    /// `resume` and `owed` merged: the one field the launch of a lot of steps reads, empty in
-    /// an ordinary lot (amendment 38 point 2 (e), S10).
-    carry: Option<PublishCursor>,
-    /// The highest rank in the ring of a view that waits for a complete publication: the complete
-    /// slots that wait for a stage up to it are kept (amendment 38 point 2 (g)).
-    awaiting_last: Option<u16>,
     /// The call that paused the track last, the null invocation for a pause of the host or on
-    /// a fault: what `frame.paused` says (`frame.md` amendment 17 point 161 (b)).
+    /// a fault: what `frame.paused` says (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 161 (b)).
     paused_by: InvocationId,
     /// Where the last steps played under a control ended: its next step when the control ended
     /// them; none while they play, and before any. What `frame.stepped` says (`TrackHold`).
     steps_ended_at: Option<TickIndex>,
     /// The values of the settings of its clock that may be `auto`, as asked: what `frame.status`
-    /// says beside the values in effect (`frame.md` amendment 14 point 137 (b)). Taken at its
+    /// says beside the values in effect (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (b)). Taken at its
     /// birth and each time a lot of steps brings the settings of its clock read again.
     asked: TrackAsked,
     /// The systems present that kept it awake at the last decision of its node 10, as its last
@@ -307,17 +310,17 @@ struct TrackEntry {
     /// The version the last slot back from a lot of steps published through: where the graph of
     /// steps installed next goes on publishing from.
     through: Option<PublishCursor>,
-    /// Whether its removal was accepted (`frame.md` amendment 46): no lot of it leaves any more,
+    /// Whether its removal was accepted (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46): no lot of it leaves any more,
     /// and it is removed once its lot and its slots are home.
     removing: bool,
     /// The room of its graphs other than its graph of steps and of service, made when it is
     /// added: they leave in it when it is removed, nothing allocated then.
     leaving: Vec<BoundGraph>,
-    /// The steps of a `frame.step` it plays, alone (`frame.md` amendment 14 point 124): its lots
+    /// The steps of a `frame.step` it plays, alone (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 124): its lots
     /// capped at their last step, its sleep held.
     hold: Option<StepHold>,
     /// Whether its cell of control holds ends of calls to give back: its next lot opens no step
-    /// (`frame.md` amendment 17 point 156 (c)). Counted in `finishes_due`.
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 156 (c)). Counted in `finishes_due`.
     finish_due: bool,
     /// What a hold of its group asks of it (`hold::MemberHold`); empty without a group.
     group: MemberHold,
@@ -332,6 +335,15 @@ impl TrackEntry {
         self.step_kept.as_ref().map(|(_, code)| *code)
     }
 
+    /// The bounds of catching up its track will run, `running` being those in force: those that
+    /// wait with the ring reserved, when one waits.
+    #[inline]
+    fn limits_to_run(&self, running: CatchupLimits) -> CatchupLimits {
+        self.pending_raise
+            .as_ref()
+            .map_or(running, |(waiting, _)| *waiting)
+    }
+
     /// The graph of steps refused that `lot`, back or not left, was to let go and did not (node S6
     /// not reached): kept again with its refusal, so that the track never loses it. One test of an
     /// `Option` for any other lot.
@@ -344,11 +356,15 @@ impl TrackEntry {
     /// A lot of service that trims leaves with `lot`: the free slots lent to it and, when it trims
     /// the world too (`whole`), the nodes of the trim of the stores present and the request of the
     /// world raised; asked by a peak of publication gone, the lot says so to node S5. On the
-    /// thread of the conductor: exchanges of lists and stores of flags, nothing allocated nor given back.
+    /// thread of the conductor: exchanges of lists and stores of flags, nothing given back. The
+    /// lists of the room of the joins the lot carries grow, and the room of a channel is made,
+    /// only when they hold more than ever before (`FrameRing::lend_room`); never at the return of
+    /// an image.
     fn begin_trim(&mut self, lot: &mut TrackLot, whole: bool) {
         lot.service.after_peak = self.peak.due();
         self.ring
             .lend_free(&mut lot.service.trim_slots, &mut lot.reserves);
+        self.ring.lend_room(&mut lot.service.join_room);
         if let Some(nodes) = self.trim_nodes.as_ref().filter(|_| whole) {
             nodes.set_present();
             lot.world.set_trim_requested(true);
@@ -365,6 +381,7 @@ impl TrackEntry {
             return;
         }
         self.ring.take_back_lent(&mut lot.service.trim_slots);
+        self.ring.take_back_room(&mut lot.service.join_room);
         if let Some(nodes) = self.trim_nodes.as_ref() {
             nodes.set_absent();
         }
@@ -382,13 +399,19 @@ impl TrackEntry {
 struct StageEntry {
     name: NameKey,
     /// The number of its name, interned when it was added (off the frame): what `frame.status`
-    /// says of it (`frame.md` amendment 14 point 137 (c)); none past the names the conductor keeps
+    /// says of it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (c)); none past the names the conductor keeps
     /// (`StageNames`).
     name_number: Option<u32>,
     stage: Box<dyn OutputStage>,
-    /// The slot of the graph of its image, which the conductor reserved and holds (`frame.md`
+    /// The slot of the graph of its image, which the conductor reserved and holds (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 39 point 6).
     graph: GraphSlot,
+    /// The graph a module deposited to take the place of the one in `graph`, taken and not
+    /// exchanged yet, with the rank of its case of answer
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.5).
+    next_graph: Option<(u16, BoundGraph)>,
+    /// The exchanges of its graph done.
+    graphs_replaced: u64,
     /// The generation of its place.
     generation: u32,
     /// Its lease dropped: no image is asked of it any more, and it leaves once its image is
@@ -417,10 +440,12 @@ struct StageEntry {
     /// an image may take: the image that comes back takes it in exchange for its own, so that
     /// nothing is reserved in a cycle.
     spare_taken: Vec<FrameSlot>,
-    /// Whether it must show every step: its slots are never taken back.
+    /// Whether it must show every step: it holds the track rather than skip one.
     every_step: bool,
-    /// The steps it skipped: slots taken back for a track that found no other.
+    /// The steps it skipped: their placements left the slots before it read them.
     skipped: u64,
+    /// Those it had skipped as its last image left: what the history of the next one says.
+    skipped_noted: u64,
     /// Whether the system asked it for an image since its last one left: its next image leaves
     /// with `redraw` set, even without a new step.
     system_asked: bool,
@@ -429,7 +454,7 @@ struct StageEntry {
     /// The delay of display it says (`OutputStage::shown_delay`), read with `redraw`.
     shown_delay: NanoDuration,
     /// Since when the conductor put it at rest, a stage that draws on demand whose due image it
-    /// refused for want of news (`frame.md` amendment 22 point 10 (a)).
+    /// refused for want of news (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 10 (a)).
     rested_at: Option<Nanos>,
     /// The time of display asked of it (`request_at`) that no image that left has served yet:
     /// while it holds one, its `next_due` counts at rest (point 10 (a) (3)).
@@ -438,7 +463,7 @@ struct StageEntry {
     reason: Option<ImageReason>,
     /// When its last image left.
     last_image: Option<Nanos>,
-    /// When it was last shown: added, out of its rest, or by every image launched (`frame.md`
+    /// When it was last shown: added, out of its rest, or by every image launched (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 38 point 2 (i)); what says it hidden, with its rest.
     shown_at: Nanos,
     /// The writer of the history of its images; none when its place's box could not be set.
@@ -456,7 +481,7 @@ struct StageEntry {
 }
 
 impl StageEntry {
-    /// The system, or a forced take back (`frame.md` amendment 38 point 2 (h)), asks the stage
+    /// The system asks the stage
     /// for an image: out of its rest, told, and its next image leaves with `redraw` set. Whether
     /// it left its rest.
     fn ask_image(&mut self, resting: &mut u32, now: Nanos) -> bool {
@@ -480,7 +505,7 @@ impl StageEntry {
     }
 }
 
-/// A group of images as the conductor keeps it (`frame.md` amendment 39 point 7): whether one of
+/// A group of images as the conductor keeps it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 7): whether one of
 /// its images is out, its stages in the order they were added, and which of them left last.
 struct ImageGroupEntry {
     id: ImageGroup,
@@ -512,7 +537,7 @@ impl ImageGroupEntry {
 const LISTS_PER_OWNER: usize = 2;
 
 /// The places of stages given back, by the bound of their table of activity: a stage added
-/// takes one of its bound again, never by a search (`frame.md` amendment 39 point 5). Off the
+/// takes one of its bound again, never by a search (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 5). Off the
 /// frame, by the conductor alone. Each bound keeps room for every place of that bound ever
 /// made, reserved when a place is made: a place given back never allocates, a removal in a
 /// cycle included.
@@ -628,7 +653,7 @@ t3dd_base::define_choice_table!(pub(crate) StageEnd {
 /// The new names of stages a conductor may still put in the table of names of the process
 /// (`frame.output.names_limit`).
 struct StageNames {
-    left: u32,
+    new: t3dd_collections::NewNames,
     /// Whether a name not kept was said in the journal: the first one only.
     said: bool,
 }
@@ -639,23 +664,13 @@ impl StageNames {
     /// Off the frame.
     fn number(&mut self, name: NameKey) -> Option<u32> {
         let text = name.as_str();
-        if let Some(known) = t3dd_collections::find_name(text) {
-            return Some(known.raw());
-        }
-        let Some(left) = self.left.checked_sub(1) else {
-            self.say_not_kept(text, FrameOutputSettings::NAMES_LIMIT_NAME);
-            return None;
+        let why = match self.new.name(text) {
+            Ok(number) => return Some(number.raw()),
+            Err(t3dd_collections::NewNameError::NoneLeft) => FrameOutputSettings::NAMES_LIMIT_NAME,
+            Err(t3dd_collections::NewNameError::Refused(refused)) => refused.code().as_str(),
         };
-        match t3dd_collections::intern(text) {
-            Ok(number) => {
-                self.left = left;
-                Some(number.raw())
-            }
-            Err(refused) => {
-                self.say_not_kept(text, refused.code().as_str());
-                None
-            }
-        }
+        self.say_not_kept(text, why);
+        None
     }
 
     /// Says in the journal, once, that the name `name` is not kept, and why: the setting that
@@ -688,18 +703,18 @@ pub struct OutputDrawing {
     /// The time of display asked of it that no image served yet.
     pub dated: Option<Nanos>,
     /// The instant after which it counts as hidden if no image shows it before, for a stage that
-    /// may skip and does not rest (`frame.md` amendment 38 point 2 (i)); none otherwise.
+    /// may skip and does not rest (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (i)); none otherwise.
     pub hidden_after: Option<Nanos>,
 }
 
-/// The run of publications of a view on a track, as `frame.status` says it (`frame.md`
+/// The run of publications of a view on a track, as `frame.status` says it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 38 point 2 (a), point 15 (e)).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ViewRunState {
-    /// It holds every change of the track up to a version, and owes nothing.
+    /// It holds every change of the track published in the slots it read, and is owed nothing.
     Open,
-    /// It holds every change up to a version, and lost something published after it: every lot
-    /// of steps of the track carries its debt until it reads it.
+    /// It is late: every lot of steps of the track publishes again what changed since the last
+    /// slot it read, until it reads it.
     Owing,
     /// A complete publication is asked for it, or on its way to it.
     Awaiting,
@@ -819,7 +834,7 @@ struct ServiceReasons {
     costs_stale: bool,
     /// The memory of a peak of publication to give back.
     after_peak: bool,
-    /// Rings of the history not of the reserve in force (`docs/design/frame.md` amendment 67
+    /// Rings of the history not of the reserve in force (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67
     /// point 8).
     history_stale: bool,
     /// Entries the full queue of the settings service refused at the lot before.
@@ -828,7 +843,7 @@ struct ServiceReasons {
     /// looked at when another one launched the lot.
     returns_half: bool,
     /// Tracks removed whose values node S2 takes out of the registry, or removals the facade
-    /// asked (`frame.md` amendment 46).
+    /// asked (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
     tracks: bool,
 }
 
@@ -884,6 +899,8 @@ impl LotRead {
 #[derive(Clone, Copy)]
 struct Paced {
     lockstep: bool,
+    /// Whether a track is in lockstep, whether it plays or not.
+    turns: bool,
     beats: bool,
     images: bool,
     images_at: Option<Nanos>,
@@ -905,13 +922,6 @@ struct ImageLead {
     forced: Option<ImageRequest>,
     paced: Paced,
     master: Option<OutputId>,
-}
-
-/// A port of end replaced by a larger one, kept until its lots in flight came back.
-struct RetiredPort {
-    port: Arc<FrameCompletionPort>,
-    id: PortId,
-    flight: usize,
 }
 
 /// Fixed (format): the bit of the word of the requests that asks the loop to stop.
@@ -936,7 +946,7 @@ impl ConductorStop {
 }
 
 /// The request that the loop publish its state, from a wait whose condition was not true when
-/// it counted itself among the readers of its topics (`docs/design/frame.md` amendment 19 point
+/// it counted itself among the readers of its topics (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point
 /// 176): the next cycle says `frame.state_published` after the records of the board, which the
 /// wait judges again. Off any frame: a `fetch_or` and a wake.
 #[derive(Clone, Debug)]
@@ -967,15 +977,23 @@ pub struct FrameConductor {
     wait_asked: Option<(WaitMethod, u32)>,
     attached: AttachedThread,
     /// Its thread attached a second time as a participant, to play its lots itself while the
-    /// frame has no worker (§3.5, amendment 34): made the first time it has none, kept after.
-    player: Option<AttachedThread>,
+    /// frame has no worker (§3.5, amendment 34): attached the first time it has none, kept until a
+    /// panic not taken up.
+    player: LoopPlayer,
     clock: MonotonicClock,
     port: Arc<FrameCompletionPort>,
     port_id: PortId,
     /// The lots in flight that come back through `port`.
     port_flight: usize,
-    /// Ports replaced by a larger one, until their lots came back.
+    /// Ports replaced by another, until their lots came back, then until a lot of service of the
+    /// main track takes them, to be dropped by its node S6.
     retired: Vec<RetiredPort>,
+    /// The ports of `retired` unregistered, which wait for a lot of service of the main track:
+    /// one is given to each, and the lot is asked for while one waits.
+    retired_released: usize,
+    /// The reload of `frame.tracks.limit` under way: the value that waits and the port of end
+    /// ordered for it.
+    limit_reload: limit::LimitReload,
     /// The tracks and stages every container of the main service lot holds, and the slots an
     /// image holds: reserved again when a lot that carries them comes back.
     owners_target: usize,
@@ -987,11 +1005,16 @@ pub struct FrameConductor {
     /// Whether a lot of steps of the main track left at this cycle: its `SimStart` is set
     /// once the images of the cycle left, with the image that shows it.
     sim_started: bool,
+    /// Whether a lot of steps whose boundaries sample the inputs left at this cycle, with
+    /// markers placed.
+    inputs_sampled: bool,
     /// Whether `close` ran: dropped without it, the conductor says so in the journal.
     closed: bool,
     /// The order of the stages in the rings: the phase master first,
     /// then the stages that must show every step, then those that may skip.
     ring_order: RingOrder,
+    /// Whether a track in lockstep keeps the phase master from skipping steps, in that order.
+    master_kept: bool,
     /// The rank in the rings of each stage, by its rank of declaration.
     ring_rank: Vec<u16>,
     /// The stage at each rank of the rings, by its rank of declaration.
@@ -1027,7 +1050,7 @@ pub struct FrameConductor {
     /// images of a stage added is reserved for.
     history_spans: (u32, u32),
     /// The waits of those two values for the reload of the rings (`FRAME_HISTORY`), as the lots
-    /// of service of the main track told them (`docs/design/frame.md` amendment 67 point 8).
+    /// of service of the main track told them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67 point 8).
     history_waits: HistoryWaits,
     /// The reserve of the rings of the history in force: each track and each stage whose rings
     /// are of another reserve has them reserved anew. Zero until the first reload: the copies of
@@ -1053,16 +1076,19 @@ pub struct FrameConductor {
     /// that does is counted, not said again.
     idle_series: bool,
     /// The stages, by their place: a place given back holds none, and is taken again by a stage
-    /// added later (`frame.md` amendment 39 point 5).
+    /// added later (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 5).
     stages: Vec<Option<StageEntry>>,
     /// The stages held: the places of `stages` that hold one.
     held_stages: usize,
     /// The board told news of its stages that the conductor has not applied yet: the load of the
     /// main track was out, or the image of a stage that leaves came back (amendment 39 point 3).
     stage_news: bool,
+    /// The stages that hold a graph taken and not exchanged yet (`StageEntry::next_graph`): none,
+    /// and no stage is looked at for it.
+    graphs_waiting: u32,
     /// News of the consumers of the slots the conductor has not applied yet: a request deposited,
     /// a lease dropped, a reserve found short, a channel presented late that overflowed
-    /// (`frame.md` amendment 55 point 2 (c)). Applied between two cycles, the input of each stage
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 2 (c)). Applied between two cycles, the input of each stage
     /// home.
     consumer_news: bool,
     /// The consumers inscribed, as the conductor judges the conflicts by, and the requests that
@@ -1134,7 +1160,7 @@ pub struct FrameConductor {
     /// (`left_over_half`): what holds the main service lot back, with a route that waits.
     out_over_half: u32,
     /// The tracks whose cell of control holds ends to give back (`TrackEntry::finish_due`): at
-    /// zero, no launch looks at any (`frame.md` amendment 17 point 156 (c)).
+    /// zero, no launch looks at any (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 156 (c)).
     finishes_due: u32,
     /// The holds of the groups under a control (`hold::GroupHold`), at most one per track: room
     /// for one per track reserved when a track is added, never grown in a cycle. Empty, no
@@ -1226,7 +1252,7 @@ pub struct FrameConductor {
     /// The wake of the log armed while no lot is in flight and no track plays.
     rest: Rest,
     /// The tracks whose removal was accepted and that are not removed yet: one comparison per
-    /// cycle while none is (`frame.md` amendment 46).
+    /// cycle while none is (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
     removing: u32,
     /// The tracks removed whose values node S2 of the next lot of the main track takes out of the
     /// registry of the settings: its room reserved when a removal is accepted.
@@ -1235,6 +1261,10 @@ pub struct FrameConductor {
     /// those a lot of service out is taking out included: free for a birth, whose lot takes them
     /// out first, and never given to a track the host adds (`add_track`).
     vacated: Vec<TrackId>,
+    /// The site of the zone of a cycle, built with the conductor: a site allocates when it is
+    /// built, and no cycle of the steady state allocates on the conductor, the first one included.
+    /// Nothing without instrumentation.
+    cycle_zone: ZoneSite,
 }
 
 /// Fixed (structure): the name of the participant the conductor's thread attaches as, to play
@@ -1427,6 +1457,22 @@ enum ImagePass {
     All,
 }
 
+/// A track that reached the step a replay of `script.run` holds it at
+/// (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md, §3.11,
+/// point 379): it plans no step until the replay gives the line of that step, `script.hold_max_ms`
+/// at most.
+#[derive(Clone, Copy, Debug)]
+struct ReplayWait {
+    /// The step it is held at.
+    at: TickIndex,
+    /// When it stops waiting there: its lots then plan their steps whole while the hold stays at
+    /// that step.
+    until: Nanos,
+    /// Whether its last lot of steps was held back at that step: the deadline of the conductor
+    /// is then `until`, not the step due.
+    held: bool,
+}
+
 /// When a lot or an image refused by the scheduler is tried again.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Retry {
@@ -1504,6 +1550,20 @@ fn drop_apart(scheduler: &Scheduler, what: impl Send + 'static) -> Result<(), Ta
     post_apart(scheduler, Box::new(move |_context| drop(what)))
 }
 
+/// Lets `graph`, given up by the stage it was deposited for (refused, superseded, cancelled, or its
+/// stage gone), fall on a worker of the background (`drop_apart`). Off the steady state.
+fn drop_graph_apart(scheduler: &Scheduler, graph: BoundGraph) {
+    if let Err(refused) = drop_apart(scheduler, graph) {
+        // Said, never hidden.
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "a graph deposited for an output stage and given up was freed on the conductor: the background refused it ({})",
+            refused.code().as_str()
+        );
+    }
+}
+
 /// Posts `body`, made already, to the background. Nothing allocated.
 ///
 /// # Errors
@@ -1513,6 +1573,22 @@ fn post_apart(scheduler: &Scheduler, body: FreeTask) -> Result<(), TaskError> {
     scheduler
         .spawn_boxed(Band::Service, TaskTraits::default(), body)
         .map(drop)
+}
+
+/// The graph of steps of `world` is installed in `slot`: its systems take the place of those of
+/// the graph before in the table `system.*` reads (`StepSystems::installed`), which fall apart.
+fn step_systems_installed(scheduler: &Scheduler, world: &mut World, slot: GraphSlot) {
+    if let Some(before) = StepSystems::installed(world, scheduler, slot)
+        && let Err(refused) = drop_apart(scheduler, before)
+    {
+        // Said, never hidden.
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the systems of a graph of steps replaced were let go on the conductor: the background refused it ({})",
+            refused.code().as_str()
+        );
+    }
 }
 
 /// Posts the task `gone` that frees what was given up (`GoneLanes::into_task`); one test when there
@@ -1615,7 +1691,7 @@ impl FrameConductor {
     }
 
     /// The same, on `board`, the board of the outputs the host made before it, on the thread
-    /// that leads it, with the wake of `waiter` (`frame.md` amendment 24 point 4): the modules
+    /// that leads it, with the wake of `waiter` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 24 point 4): the modules
     /// installed before took their handles from it.
     ///
     /// # Errors
@@ -1633,6 +1709,9 @@ impl FrameConductor {
     ) -> Result<Self, FrameError> {
         settings.check()?;
         let wake = waiter.wake_handle();
+        let player = LoopPlayer::new(scheduler, PLAYER_NAME, Family::Frame, wake.to_waker());
+        // Attached as a participant, it plays on its own attachment (`slice_of`).
+        attached.woken_by(wake.to_waker());
         if !board.requests().wakes_through(&wake) {
             return Err(errors::board_of_another_wait());
         }
@@ -1651,7 +1730,7 @@ impl FrameConductor {
         let port_id = scheduler
             .register_port(Arc::clone(&port) as Arc<dyn t3dd_tasks::CompletionPort>)
             .map_err(|error| errors::graph(&error))?;
-        // What the modules compile the graph of a stage they ask with (`frame.md` amendment 39
+        // What the modules compile the graph of a stage they ask with (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39
         // point 2), lent once the last step that can fail is passed: a conductor refused never
         // leaves the board served. Lent meanwhile by another conductor: its port given back.
         if !board.lend_compiler(scheduler.graph_compiler()) {
@@ -1668,19 +1747,22 @@ impl FrameConductor {
             waiter,
             wait_asked: None,
             attached,
-            player: None,
+            player,
             clock,
             port,
             port_id,
             port_flight: 0,
             retired: Vec::new(),
+            retired_released: 0,
             owners_target: owners,
             slots_target: 0,
             service_held: false,
             main_steps_held: false,
             sim_started: false,
+            inputs_sampled: false,
             closed: false,
             ring_order: RingOrder::default(),
+            master_kept: false,
             ring_rank: Vec::new(),
             ring_stages: Vec::new(),
             tracks: TrackTable::new(settings.tracks_initial, settings.tracks_limit),
@@ -1706,6 +1788,7 @@ impl FrameConductor {
             history_generation: 0,
             history_target: None,
             history_owed: (0, 0),
+            limit_reload: limit::LimitReload::default(),
             cycle_times: false,
             cycle_ns: None,
             touched,
@@ -1715,6 +1798,7 @@ impl FrameConductor {
             stages: Vec::new(),
             held_stages: 0,
             stage_news: false,
+            graphs_waiting: 0,
             consumer_news: false,
             consumer_hall: ConsumerHall::default(),
             consumers_account,
@@ -1723,7 +1807,7 @@ impl FrameConductor {
             graphs_to_release: Vec::new(),
             free_places: FreePlaces::default(),
             stage_names: StageNames {
-                left: settings.output_names_limit,
+                new: t3dd_collections::NewNames::at_most(settings.output_names_limit),
                 said: false,
             },
             stage_added: false,
@@ -1787,6 +1871,7 @@ impl FrameConductor {
             removing: 0,
             removed: Vec::with_capacity(settings.tracks_initial),
             vacated: Vec::with_capacity(settings.tracks_initial),
+            cycle_zone: Self::cycle_zone_site(),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
@@ -1914,7 +1999,7 @@ impl FrameConductor {
         self.board.image_requests()
     }
 
-    /// The activity of `module` on `stage` of `generation` (`frame.md` amendment 22 point 3): a
+    /// The activity of `module` on `stage` of `generation` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 3): a
     /// view of its board (`OutputBoard::output_activity`).
     ///
     /// # Errors
@@ -2063,7 +2148,7 @@ impl FrameConductor {
         }
     }
 
-    /// The phase master was named anew (`frame.md` amendment 14 point 135): it is found again,
+    /// The phase master was named anew (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 135): it is found again,
     /// or falls back on `main`, and each track takes its steps per image and the order of the
     /// stages again by the reload of its ring at its next service point, as when a stage is
     /// added. A ring the lockstep could not take is said in the journal, the ring as it was. Off
@@ -2348,18 +2433,31 @@ impl FrameConductor {
     /// resume waiting for its next lot of steps. Read by the tests.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn owes_publication(&self, track: TrackId) -> bool {
-        self.entry(track).is_some_and(|entry| entry.carry.is_some())
+        self.entry(track).is_some_and(|entry| {
+            entry.resume.is_some()
+                || self
+                    .views_of(entry)
+                    .any(|run| run == ViewRun::Open { owes: true })
+        })
     }
 
-    /// Whether a view of `track` waits for a complete publication (`frame.md` amendment 38
+    /// Whether a view of `track` waits for a complete publication (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38
     /// point 2 (a)). Read by the tests.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn awaits_complete(&self, track: TrackId) -> bool {
         self.entry(track)
-            .is_some_and(|entry| entry.awaiting_last.is_some())
+            .is_some_and(|entry| self.views_of(entry).any(|run| run == ViewRun::Awaiting))
     }
 
-    /// The lots the port of end holds: `frame.tracks.limit` plus one per stage.
+    /// The runs of the views on the track of `entry`, in the order of the rings.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    fn views_of(&self, entry: &TrackEntry) -> impl Iterator<Item = ViewRun> {
+        let views = self.skipping_stages().iter();
+        views.filter_map(|&stage| entry.runs.get(usize::from(stage)).copied())
+    }
+
+    /// The lots the port of end holds: `frame.tracks.limit`, or the tracks that live past a limit
+    /// lowered, plus one per stage.
     pub fn port_capacity(&self) -> usize {
         self.port.capacity()
     }
@@ -2468,7 +2566,7 @@ impl FrameConductor {
         Some(held_at(&self.stages, usize::from(output.0))?.skipped)
     }
 
-    /// What `frame.status` says of the drawing of `output` (`frame.md` amendment 22 point 2): why
+    /// What `frame.status` says of the drawing of `output` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 2): why
     /// its last image left and when, and since when it rests, if it does.
     pub fn output_drawing(&self, output: OutputId) -> Option<OutputDrawing> {
         let stage = held_at(&self.stages, usize::from(output.0))?;
@@ -2485,14 +2583,14 @@ impl FrameConductor {
         })
     }
 
-    /// The slot of the graph of the image of `output`, which the conductor holds (`frame.md`
+    /// The slot of the graph of the image of `output`, which the conductor holds (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 39 point 6): what a test empties to have the scheduler refuse its images.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn output_graph(&self, output: OutputId) -> Option<GraphSlot> {
         held_at(&self.stages, usize::from(output.0)).map(|stage| stage.graph)
     }
 
-    /// What `frame.status` says of the life of `output` (`frame.md` amendment 39 point 10): the
+    /// What `frame.status` says of the life of `output` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 10): the
     /// generation of its place, whether it leaves, and its group of images; none for a place no
     /// stage holds.
     pub(crate) fn output_life(&self, output: OutputId) -> Option<(u32, bool, Option<u32>)> {
@@ -2505,7 +2603,7 @@ impl FrameConductor {
     }
 
     /// The number of the name of the stage of `output`, interned when it was added: what
-    /// `frame.status` says of it (`frame.md` amendment 14 point 137 (c)); none for a place no
+    /// `frame.status` says of it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (c)); none for a place no
     /// stage holds, or a name not kept (`StageNames`).
     pub(crate) fn output_name(&self, output: OutputId) -> Option<u32> {
         held_at(&self.stages, usize::from(output.0))?.name_number
@@ -2516,9 +2614,20 @@ impl FrameConductor {
         self.board.stage_request_counts()
     }
 
+    /// What `frame.status` says of the requests that replace the graph of a stage.
+    pub(crate) fn graph_request_counts(&self) -> StageRequestCounts {
+        self.board.graphs().counts()
+    }
+
+    /// The exchanges of the graph of `output` done, and whether a graph taken waits for its own.
+    pub(crate) fn output_graph_swaps(&self, output: OutputId) -> Option<(u64, bool)> {
+        held_at(&self.stages, usize::from(output.0))
+            .map(|stage| (stage.graphs_replaced, stage.next_graph.is_some()))
+    }
+
     /// The run of publications of the view `output` on `track`, and the complete publications it
     /// opened on, as `frame.status` says them; none for a stage that never skips, or a track or
-    /// a stage that does not exist (`frame.md` amendment 38 point 15 (e)). Off the frame: the
+    /// a stage that does not exist (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 15 (e)). Off the frame: the
     /// board reads it for a track marked.
     pub(crate) fn view_run(&self, track: TrackId, output: usize) -> Option<(ViewRunState, u64)> {
         if !self.skips(output) {
@@ -2526,8 +2635,8 @@ impl FrameConductor {
         }
         let entry = self.entry(track)?;
         let state = match *entry.runs.get(output)? {
-            ViewRun::Open { owes: false, .. } => ViewRunState::Open,
-            ViewRun::Open { owes: true, .. } => ViewRunState::Owing,
+            ViewRun::Open { owes: false } => ViewRunState::Open,
+            ViewRun::Open { owes: true } => ViewRunState::Owing,
             ViewRun::Awaiting => ViewRunState::Awaiting,
             ViewRun::Closed => ViewRunState::Closed,
         };
@@ -2552,11 +2661,18 @@ impl FrameConductor {
             .is_some_and(|&rank| self.ring_order.skips(rank))
     }
 
-    /// Orders the stages in the rings: the phase master first, then
-    /// the stages that must show every step, then those that may skip, each in the order they
-    /// were added. The slots waiting in the rings follow: each waits for the same stage at its
-    /// new rank. When a stage is added, off the frame.
+    /// Orders the stages in the rings: the stages that must show every step, then those that may
+    /// skip, the phase master the first of them, each in the order they were added. While a track
+    /// is in lockstep the phase master never skips a step, and comes first of all: each of its
+    /// images shows the steps of its turn. The slots waiting in the rings follow: each waits for the
+    /// first stage that has not read it. When a stage is added, or the first track enters lockstep
+    /// or the last one leaves it; off the steady state.
     fn order_stages(&mut self) {
+        self.master_kept = self
+            .tracks
+            .iter()
+            .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep);
+        let turns = self.master_kept;
         let master = self.master.map(|(master, _)| master.0);
         // The places that hold a stage, in their order.
         let ranks = || {
@@ -2574,9 +2690,11 @@ impl FrameConductor {
         // allocates nothing.
         let mut order = core::mem::take(&mut self.order_spare);
         order.clear();
-        order.extend(master);
-        order.extend(ranks().filter(|&rank| Some(rank) != master && every_step(rank)));
+        let first = master.filter(|&master| turns || every_step(master));
+        order.extend(first);
+        order.extend(ranks().filter(|&rank| Some(rank) != first && every_step(rank)));
         let kept = t3dd_base::saturated_u16(order.len());
+        order.extend(master.filter(|_| first.is_none()));
         order.extend(ranks().filter(|&rank| Some(rank) != master && !every_step(rank)));
         let stages = t3dd_base::saturated_u16(order.len());
         // By place: a place that holds no stage has no rank.
@@ -2588,9 +2706,7 @@ impl FrameConductor {
                 *rank = at;
             }
         }
-        // A slot waiting for the stage at an old rank waits for it at its new rank; one waiting
-        // for a stage removed waits for the first stage after it that stays, or is free when
-        // none does.
+        // The new rank of the stage of each old one; past the stages when it was removed.
         let mut moved = core::mem::take(&mut self.moved_spare);
         moved.clear();
         moved.extend(
@@ -2598,14 +2714,6 @@ impl FrameConductor {
                 .iter()
                 .map(|&stage| rank_of.get(usize::from(stage)).copied().unwrap_or(u16::MAX)),
         );
-        let mut next = stages;
-        for rank in moved.iter_mut().rev() {
-            if *rank == u16::MAX {
-                *rank = next;
-            } else {
-                next = *rank;
-            }
-        }
         self.ring_order = RingOrder::new(stages, kept);
         self.order_spare = core::mem::replace(&mut self.ring_stages, order);
         self.rank_spare = core::mem::replace(&mut self.ring_rank, rank_of);
@@ -2618,8 +2726,6 @@ impl FrameConductor {
             if let Some((_, asked)) = asked_ring(entry) {
                 *asked = ring_order;
             }
-            // The ranks of the views waiting for a complete publication moved with the order.
-            recount_runs(entry, &self.ring_stages, ring_order);
         }
         self.moved_spare = moved;
     }
@@ -2745,9 +2851,12 @@ impl FrameConductor {
     /// lockstep that does not play (paused, asleep without a deadline) paces nothing: with none
     /// playing, the phase master follows its own cadence, and its next image bounds the sleep.
     /// One asleep until a deadline paces as if it played: only the turns, or the images, wake it.
-    fn paced(&self) -> Paced {
+    /// One awake whose systems suspended changed since its last step wants the next image: a system
+    /// resumed runs at the step played there, which decides again.
+    fn paced(&mut self, scheduler: &Scheduler) -> Paced {
         let mut paced = Paced {
             lockstep: false,
+            turns: false,
             beats: false,
             images: false,
             images_at: None,
@@ -2756,6 +2865,7 @@ impl FrameConductor {
             let called_back = matches!(track.state, TrackState::Asleep { until: Some(_), .. });
             match track.clock.mode() {
                 ClockMode::Lockstep => {
+                    paced.turns = true;
                     paced.lockstep |= track.state == TrackState::Awake || called_back;
                 }
                 ClockMode::External => paced.beats = true,
@@ -2768,13 +2878,21 @@ impl FrameConductor {
             // A deadline in simulated time is reached at an instant only in real time; under a
             // source, each variable step lasts the nominal step: each image plays one of the
             // steps before it.
-            match self.entry(id).map(|entry| entry.images_wanted) {
-                Some(ImagesWanted::At(sim)) if track.clock.mode() == ClockMode::Realtime => {
+            let Some(entry) = entry_in(&mut self.entries, id) else {
+                continue;
+            };
+            match entry.images_wanted {
+                ImagesWanted::At(sim) if track.clock.mode() == ClockMode::Realtime => {
                     paced.images_at = earlier(paced.images_at, track.clock.variable_reach(sim));
                 }
-                Some(ImagesWanted::Each | ImagesWanted::At(_)) => paced.images = true,
-                Some(ImagesWanted::None) | None => {}
+                ImagesWanted::Each | ImagesWanted::At(_) => paced.images = true,
+                ImagesWanted::None => {}
             }
+            paced.images = paced.images
+                || (track.state == TrackState::Awake
+                    && track_lot(&mut entry.carrier)
+                        .and_then(|lot| lot.suspensions)
+                        .is_some_and(|seen| scheduler.suspensions_moved(seen)));
         }
         let beating = self
             .source
@@ -2841,6 +2959,17 @@ impl FrameConductor {
     ) -> Result<TrackId, FrameError> {
         let boundary = TrackBoundary::new(self.settings.track_clock);
         self.insert_track(scheduler, None, spec, world, graphs, boundary)
+    }
+
+    /// Keeps the number of a track this conductor does not run: the track a program holds beside
+    /// it and plays on a thread of its own. No track of the conductor takes that number; no lot, no
+    /// stage and no cycle knows it. Off the steady state, at the start.
+    ///
+    /// # Errors
+    ///
+    /// Every number of a track has its place.
+    pub fn set_aside_track(&mut self) -> Result<TrackId, FrameError> {
+        self.tracks.set_aside()
     }
 
     /// The writer of the history of the track `id`, born with `world` at `rate`: its ring holds
@@ -2934,7 +3063,7 @@ impl FrameConductor {
         scheduler: &Scheduler,
         place: Option<TrackId>,
         spec: TrackSpec,
-        world: World,
+        mut world: World,
         graphs: TrackGraphs,
         boundary: TrackBoundary,
     ) -> Result<TrackId, FrameError> {
@@ -3013,6 +3142,7 @@ impl FrameConductor {
                 return Err(error);
             }
         };
+        step_systems_installed(scheduler, &mut world, slots.step);
         let (history, history_steps) = self.step_history(id, &world, spec_rate).unzip();
         let mut lot = TrackLot::new(id, world, boundary, anchor, step, mailbox_slots);
         lot.reserve_writers(writer_nodes);
@@ -3028,7 +3158,7 @@ impl FrameConductor {
             self.costs_measure
         };
         let slots_more = slots.more.len();
-        let mut entry = TrackEntry {
+        let entry = TrackEntry {
             carrier: Some(carrier),
             slots,
             ring,
@@ -3050,8 +3180,10 @@ impl FrameConductor {
             failed: [0; LotKind::TRACK_KINDS],
             steps: 0,
             sleeps_held: 0,
+            sheared_rows: 0,
             images_wanted: ImagesWanted::None,
             asleep_at_image: false,
+            replay_wait: None,
             main_service,
             trim_nodes,
             trimming: false,
@@ -3076,9 +3208,6 @@ impl FrameConductor {
             changed_until: None,
             read_back: false,
             resume: None,
-            owed: None,
-            carry: None,
-            awaiting_last: None,
             through: None,
             paused_by: InvocationId::NONE,
             steps_ended_at: None,
@@ -3094,8 +3223,6 @@ impl FrameConductor {
             group: MemberHold::default(),
             peak: PeakWatch::default(),
         };
-        // The views already there wait for its first, complete, publication: kept for them.
-        recount_runs(&mut entry, &self.ring_stages, self.ring_order);
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
             self.entries.push(None);
@@ -3131,11 +3258,12 @@ impl FrameConductor {
         }
     }
 
-    /// A port of end of `frame.tracks.limit` lots plus one per stage, for `stages` stages:
-    /// when it is smaller, a larger one takes its place; the smaller
-    /// one stays until its lots came back, then is unregistered. Off the steady state.
+    /// A port of end of `frame.tracks.limit` lots, or one per track that lives past a limit
+    /// lowered, plus one per stage, for `stages` stages (`port_room`): when it is smaller, a
+    /// larger one takes its place; the smaller one stays until its lots came back, then is
+    /// unregistered. Off the steady state.
     fn ensure_port(&mut self, scheduler: &Scheduler, stages: usize) -> Result<(), GraphError> {
-        let wanted = self.tracks.limit().saturating_add(stages.max(1));
+        let wanted = self.port_room(self.tracks.limit(), stages);
         if self.port.capacity() >= wanted {
             return Ok(());
         }
@@ -3147,21 +3275,36 @@ impl FrameConductor {
         ));
         let id =
             scheduler.register_port(Arc::clone(&port) as Arc<dyn t3dd_tasks::CompletionPort>)?;
+        if let Err(retired) = self.replace_port(scheduler, port, id) {
+            self.retired.push(retired);
+        }
+        Ok(())
+    }
+
+    /// Puts `port`, registered as `id`, in the place of the port of end. The port before comes
+    /// back when it is unregistered now, nothing able to come back through it any more (a lot
+    /// waiting in it still counts in its flight); otherwise, or while a worker still ends a lot
+    /// through it (`task.graph_busy`), it comes back retired, for the caller to keep until its
+    /// lots are back. No allocation.
+    fn replace_port(
+        &mut self,
+        scheduler: &Scheduler,
+        port: Arc<FrameCompletionPort>,
+        id: PortId,
+    ) -> Result<Arc<FrameCompletionPort>, RetiredPort> {
         let old = core::mem::replace(&mut self.port, port);
         let old_id = core::mem::replace(&mut self.port_id, id);
         let flight = core::mem::take(&mut self.port_flight);
-        // Unregistered now if nothing can come back through it any more (a lot waiting in it
-        // still counts in `flight`); otherwise, or while a worker still ends a lot through it
-        // (`task.graph_busy`), when its lots are back.
-        let free = flight == 0 && scheduler.unregister_port(old_id).is_ok();
-        if !free {
-            self.retired.push(RetiredPort {
+        if flight == 0 && scheduler.unregister_port(old_id).is_ok() {
+            Ok(old)
+        } else {
+            Err(RetiredPort {
                 port: old,
                 id: old_id,
                 flight,
-            });
+                released: false,
+            })
         }
-        Ok(())
     }
 
     /// Reserves slots for `graphs` and installs them; on a refusal, every slot it reserved is
@@ -3280,7 +3423,7 @@ impl FrameConductor {
     }
 
     /// Adds an output stage named `name`, the graph of its image `graph`, bound, installed in a
-    /// slot the conductor reserves and holds while the stage lives (`frame.md` amendment 39 point
+    /// slot the conductor reserves and holds while the stage lives (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point
     /// 6): the copies of the settings of its scope are made now (`output_born`) by the settings
     /// service the conductor holds, if any; its place, its mailbox, its list of returns and its
     /// flag of image requests are reserved. Off the steady state, by whoever holds the conductor;
@@ -3307,7 +3450,7 @@ impl FrameConductor {
     }
 
     /// The one writing of the adding of a stage (`add_output_stage`, and the requests of the board,
-    /// `frame.md` amendment 39 points 3 and 6): the port, the copies, the place, the slot of the
+    /// `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 points 3 and 6): the port, the copies, the place, the slot of the
     /// graph and its installation, each step undone in the reverse order when one after it is
     /// refused, the stage's box falling here, on the thread of the conductor; then the stage in
     /// the rings, its group, the phase master, the cadence in lockstep and the runs of
@@ -3367,7 +3510,7 @@ impl FrameConductor {
         }
         let output = OutputId(place);
         // Its consumers and its channel presented late, reserved now at the settings of its
-        // scope (`frame.md` amendment 55 point 9).
+        // scope (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 9).
         let consumers = consumer_settings(&copies, &self.board.consumers().settings);
         let mut input = ImageInput::new(
             output,
@@ -3395,6 +3538,8 @@ impl FrameConductor {
             name,
             name_number,
             graph: slot,
+            next_graph: None,
+            graphs_replaced: 0,
             generation,
             leaving: false,
             consumers_leaving: false,
@@ -3414,6 +3559,7 @@ impl FrameConductor {
             spare_taken: Vec::new(),
             every_step,
             skipped: 0,
+            skipped_noted: 0,
             system_asked: false,
             redraw,
             shown_delay,
@@ -3540,7 +3686,7 @@ impl FrameConductor {
 
     /// A stage added has received nothing of any track: each track that published opens a run of
     /// publications for it with a complete one at its next lot of steps (a resume « never »),
-    /// and, asleep, is woken for it, its game time unchanged (`frame.md` amendment 21 point 4
+    /// and, asleep, is woken for it, its game time unchanged (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 4
     /// (c) and (e)); a track that never published opens with a complete one anyway. A paused
     /// track keeps its resume until its next step. Each track makes the place of the stage's
     /// run (`TrackEntry::runs`) at `place`, or takes it again after a stage that left, which
@@ -3565,7 +3711,6 @@ impl FrameConductor {
             if published {
                 entry.resume = Some(PublishCursor::NEVER);
             }
-            recount_runs(entry, &self.ring_stages, self.ring_order);
             if published {
                 // Asleep, it wakes; awake, a step the sleep would have skipped ends there.
                 self.rest.wake(track, now);
@@ -3648,11 +3793,12 @@ impl FrameConductor {
         }
     }
 
-    /// Applies the news of the stages the board told (`frame.md` amendment 39 points 3 and 4),
+    /// Applies the news of the stages the board told (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 points 3 and 4),
     /// the load of the main track home: each stage whose lease dropped asks no image any more and
     /// leaves once its image is home; then each request deposited is applied in its order, its
-    /// answer written in its case. Off the steady state: a stage added or removed allocates;
-    /// a cycle without news never comes here.
+    /// answer written in its case; last, each graph that replaces the one of a stage is taken
+    /// (`take_graph`). Off the steady state: a stage added or removed allocates; a cycle without
+    /// news never comes here.
     fn apply_stage_news(&mut self, scheduler: &Scheduler) {
         self.stage_news = false;
         let mut removed = false;
@@ -3695,9 +3841,113 @@ impl FrameConductor {
                 Err(refused) => self.board.answer_refused(case, refused.code()),
             }
         }
+        while let Some((case, request)) = self.board.graphs().next() {
+            self.take_graph(scheduler, case, request);
+        }
     }
 
-    /// Applies the news of the consumers of the slots (`frame.md` amendment 55 points 2 to 4, 7):
+    /// Takes one request that replaces the graph of a stage
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.5): the graph waits in the entry of its
+    /// stage for the exchange (`swap_graphs`). A graph that waited there gives way, answered
+    /// `frame.output_graph_superseded`; a request cancelled by its lease, or whose stage left or
+    /// whose generation is past, gives its graph up. Nothing allocated but for a graph given up.
+    fn take_graph(&mut self, scheduler: &Scheduler, case: u16, request: GraphRequest) {
+        let GraphRequest {
+            output,
+            generation,
+            graph,
+        } = request;
+        let desk = self.board.graphs();
+        if desk.cancelled_given_back(case) {
+            drop_graph_apart(scheduler, graph);
+            return;
+        }
+        let place = usize::from(output.0);
+        let Some(stage) = held_at_mut(&mut self.stages, place)
+            .filter(|stage| stage.generation == generation && !stage.leaving)
+        else {
+            desk.answer_refused(case, super::codes::UNKNOWN_OUTPUT);
+            drop_graph_apart(scheduler, graph);
+            return;
+        };
+        self.touched.stage(place);
+        match stage.next_graph.replace((case, graph)) {
+            None => self.graphs_waiting += 1,
+            Some((before, superseded)) => {
+                desk.answer_refused(before, super::codes::OUTPUT_GRAPH_SUPERSEDED);
+                drop_graph_apart(scheduler, superseded);
+            }
+        }
+    }
+
+    /// Exchanges the graph of each stage that holds a new one and whose image is home
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.5 to F1.8), between two images of the stage: said
+    /// in its case, counted, `frame.output_graph_replaced` emitted, then one image of the stage
+    /// asked by the route of the system, so that a scene at rest shows the new graph. Put off by
+    /// the scheduler, the new graph waits for the next cycle, at the latest after
+    /// `frame.output.graph_retry_ms`; refused, it is given up. The graph before draws in both
+    /// cases. Called only while a graph waits; an exchange allocates nothing and locks nothing.
+    fn swap_graphs(&mut self, scheduler: &Scheduler) {
+        let desk = self.board.graphs();
+        for (place, stage) in self.stages.iter_mut().enumerate() {
+            let Some(stage) = stage else {
+                continue;
+            };
+            // Its image out: exchanged at its return. Leaving: its graph is given up with it.
+            if stage.launched.is_some() || stage.leaving {
+                continue;
+            }
+            let Some((case, graph)) = stage.next_graph.take() else {
+                continue;
+            };
+            if desk.cancelled_given_back(case) {
+                // Let go by its lease, for a graph deposited since: it never draws.
+                drop_graph_apart(scheduler, graph);
+            } else {
+                match swap_image_graph(scheduler, stage.graph, graph) {
+                    GraphSwap::Done => {
+                        let output = t3dd_base::saturated_u16(place);
+                        // Let go by its lease meanwhile: its case is given back, the graph draws
+                        // all the same.
+                        let _ = desk.answer_added(case, output, stage.generation);
+                        stage.graphs_replaced += 1;
+                        self.board.emit(
+                            crate::commands::OUTPUT_GRAPH_REPLACED.name,
+                            [
+                                u64::from(output),
+                                u64::from(stage.generation),
+                                stage.graphs_replaced,
+                                stage.next_image,
+                                0,
+                                0,
+                            ],
+                        );
+                        stage.ask_image(&mut self.resting, self.last_now);
+                    }
+                    GraphSwap::PutOff(graph) => {
+                        stage.next_graph = Some((case, graph));
+                        self.status.events.graph_swaps_put_off += 1;
+                        continue;
+                    }
+                    GraphSwap::Refused(code, graph) => {
+                        desk.answer_refused(case, code);
+                        t3dd_journal::journal!(
+                            warn,
+                            crate::CHANNEL,
+                            "the graph deposited for the output stage {} is refused ({}): the one before goes on drawing",
+                            place,
+                            code.as_str()
+                        );
+                        drop_graph_apart(scheduler, graph);
+                    }
+                }
+            }
+            self.graphs_waiting = self.graphs_waiting.saturating_sub(1);
+            self.touched.stage(place);
+        }
+    }
+
+    /// Applies the news of the consumers of the slots (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 points 2 to 4, 7):
     /// each consumer whose lease dropped leaves, each request that waited for the image of its
     /// stage and each request deposited since is applied in its order, and each reserve found
     /// short and each channel presented late that overflowed grows, for every stage whose image
@@ -3747,7 +3997,7 @@ impl FrameConductor {
             // the inscription, never none to a reserve short), never past its bound; and the
             // steps an image lends with it.
             // A reserve whose packages only want the shape of the family a slot keeps grows by
-            // none (`frame.md` amendment 71).
+            // none (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
             let mut growth = None;
             for entry in &mut input.consumers {
                 let short = entry.short_now();
@@ -3769,6 +4019,11 @@ impl FrameConductor {
             let over = input.late.over();
             if over > 0 {
                 input.late.grow(room(over));
+            }
+            if input.window_moved()
+                && let Some(placing) = input.placing.as_deref_mut()
+            {
+                placing.reload_window();
             }
         }
         let waiting = core::mem::take(&mut self.consumer_hall.waiting);
@@ -3802,6 +4057,8 @@ impl FrameConductor {
         }
         let output = request.stage;
         let place = usize::from(output.0);
+        // One slot per track an image, as the port of end holds them (`port_room`).
+        let tracks_most = self.tracks_room(self.settings.tracks_limit);
         let Some(stage) = held_at_mut(&mut self.stages, place)
             .filter(|stage| stage.generation == request.generation && !stage.leaving)
         else {
@@ -3817,7 +4074,7 @@ impl FrameConductor {
         let stage_of = StageOfRequest {
             input,
             registry: board.channels(),
-            tracks_limit: self.settings.tracks_limit,
+            tracks_most,
             steps,
             settings,
         };
@@ -3835,6 +4092,7 @@ impl FrameConductor {
                     }
                     return;
                 }
+                self.ready_placing(place);
                 self.touched.stage(place);
                 board.emit(
                     crate::commands::CONSUMER_ADDED.name,
@@ -3862,9 +4120,39 @@ impl FrameConductor {
         }
     }
 
+    /// The stage at `place`, its image home, has a consumer: what places its images is made at the
+    /// first one (`ImageInput::ready_placing`), at the rate of the main track, the declared one
+    /// while there is none. Off the image: it allocates.
+    fn ready_placing(&mut self, place: usize) {
+        let steps = self
+            .main_steps()
+            .map_or(FrameSimSettings::RATE_HZ_DEFAULT, |(_, steps)| steps);
+        let Some(input) =
+            held_at_mut(&mut self.stages, place).and_then(|stage| image_input(&mut stage.carrier))
+        else {
+            return;
+        };
+        if let Err(refused) = input.ready_placing(steps) {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the images of the stage {} are not placed between the steps: {}",
+                place,
+                refused.to_string().as_str()
+            );
+        }
+    }
+
+    /// The main track and the rate of its steps: what an image that feeds consumers is placed by.
+    #[inline]
+    fn main_steps(&self) -> Option<(TrackId, Rate)> {
+        let main = self.main_track?;
+        Some((main, self.tracks.get(main)?.clock.rate()))
+    }
+
     /// A consumer inscribed has received nothing of the tracks it follows: each that published
     /// opens a run of publications for it with a complete one at its next lot of steps (a resume
-    /// « never »), and, asleep, is woken for it, its game time unchanged (`frame.md` amendment 55
+    /// « never »), and, asleep, is woken for it, its game time unchanged (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55
     /// point 7, as for a stage added, amendment 21 point 4 (c) and (e)); a track that never
     /// published opens with a complete one anyway. Off the steady state.
     fn resume_for_a_consumer(&mut self, tracks: ConsumerTracks) {
@@ -3880,7 +4168,6 @@ impl FrameConductor {
                 continue;
             }
             entry.resume = Some(PublishCursor::NEVER);
-            refresh_carry(entry);
             self.touched.track(id);
             // Asleep, it wakes; awake, a step the sleep would have skipped ends there.
             self.rest.wake(track, now);
@@ -3896,7 +4183,7 @@ impl FrameConductor {
     }
 
     /// Takes the stage at `place` out, its image home and the load of the main track home
-    /// (`frame.md` amendment 39 point 4): its runs of publications close and their debt with
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 4): its runs of publications close with
     /// them, its copies, its graph and its slot, its lists of returns, its flag of requests and its
     /// places of activity are given back, it leaves its group, its box falls here, the generation
     /// of its place goes up, and `frame.output_removed` says why. The order of the rings, the
@@ -3912,6 +4199,7 @@ impl FrameConductor {
         let StageEntry {
             name,
             graph,
+            next_graph,
             group,
             mut carrier,
             rested_at,
@@ -3986,6 +4274,14 @@ impl FrameConductor {
         }
         drop(carrier);
         self.copies_removed(name);
+        // A graph taken for it and not exchanged yet goes with it; its lease let its case go.
+        if let Some((case, graph)) = next_graph {
+            self.graphs_waiting = self.graphs_waiting.saturating_sub(1);
+            self.board
+                .graphs()
+                .answer_refused(case, super::codes::UNKNOWN_OUTPUT);
+            drop_graph_apart(scheduler, graph);
+        }
         // Its graph emptied and its slot given back; a worker that ended its last image through
         // the port may still hold the slot an instant: given back at the next cycle then.
         match scheduler.clear_graph(graph) {
@@ -3999,7 +4295,7 @@ impl FrameConductor {
         if let Some(group) = group {
             self.leave_group(group, t3dd_base::saturated_u16(place));
         }
-        // Its runs of publications close, and their debt with them (`frame-suite-publication`).
+        // Its runs of publications close (`frame-suite-publication`).
         for entry in self.entries.iter_mut().flatten() {
             if let Some(run) = entry.runs.get_mut(place) {
                 *run = ViewRun::Closed;
@@ -4103,25 +4399,22 @@ impl FrameConductor {
             if dropped {
                 mark_clock_fresh(entry, &mut self.clock_fresh);
             }
-            // The steps pending it will run: those of a ring that waits, when one does.
-            let running = track.clock.limits().max_pending_ticks;
-            let pending = entry
-                .pending_raise
-                .as_ref()
-                .map_or(running, |(raised, _)| *raised);
-            if substeps <= pending {
+            let running = track.clock.limits();
+            let mut limits = entry.limits_to_run(running);
+            if substeps <= limits.max_pending_ticks {
                 continue;
             }
             let raised = usize::try_from(substeps).unwrap_or(usize::MAX);
             // A ring that lives has its slots checked: the same count is never refused.
             let ring = FrameRing::new(id, entry.ring.slots(), raised, order)?;
-            if let Some((_, replaced)) = entry.pending_raise.replace((substeps, ring)) {
+            limits.max_pending_ticks = substeps;
+            if let Some((_, replaced)) = entry.pending_raise.replace((limits, ring)) {
                 entry.old_rings.push(replaced);
             }
             let placed = take_raised_ring(track, entry);
             // Replaced here, off the frame: the old rings go at once.
             entry.old_rings.clear();
-            journal_raise(running, substeps, placed);
+            journal_raise(running.max_pending_ticks, substeps, placed);
             if placed && entry.clock_reload.is_none() {
                 say_reloaded(id, entry, &mut self.reloaded);
             }
@@ -4328,12 +4621,13 @@ impl FrameConductor {
             service_lots_refused: entry
                 .map_or(0, |entry| count_of(&entry.refused, LotKind::Service)),
             dated_entries: narrow(track.queue.len()),
+            sheared_rows: entry.map_or(0, |entry| entry.sheared_rows),
         }
     }
 
     /// The values of the settings of the clock of the track `id` that may be `auto`, as asked,
     /// and the systems present that kept it awake at its last decision, as the board keeps them
-    /// (`frame.md` amendment 14 point 137 (a) and (b)); defaults where it has no entry.
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a) and (b)); defaults where it has no entry.
     pub(crate) fn track_asked(&self, id: TrackId) -> (TrackAsked, AwakeBy) {
         self.entry(id)
             .map_or_else(Default::default, |entry| (entry.asked, entry.awake_by))
@@ -4355,7 +4649,10 @@ impl FrameConductor {
         asked.max(
             1usize
                 .saturating_add(per_image)
-                .saturating_add(self.held_stages),
+                .saturating_add(self.held_stages)
+                // For each stage, one slot in its image and one that waits for it, what waits for
+                // a view being joined: however late a view is, a lot of steps finds a slot.
+                .max(self.held_stages.saturating_mul(SLOTS_PER_STAGE)),
         )
     }
 
@@ -4404,7 +4701,7 @@ impl FrameConductor {
         scheduler: &Scheduler,
         services: &mut dyn ServiceSource,
     ) -> Result<ConductorStatus, FrameError> {
-        // No request of a stage waits from now on (`frame.md` amendment 39 point 4).
+        // No request of a stage waits from now on (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 4).
         self.board.close_requests();
         let drained = self.drain(scheduler, services);
         self.closed = true;
@@ -4418,7 +4715,8 @@ impl FrameConductor {
                 scheduler.release_graph_slot(slot)
             }));
         }
-        for retired in self.retired.drain(..) {
+        // A port already unregistered is not unregistered twice.
+        for retired in self.retired.drain(..).filter(|retired| !retired.released) {
             first = first.and(once_free(|| scheduler.unregister_port(retired.id)));
         }
         first = first.and(once_free(|| scheduler.unregister_port(self.port_id)));
@@ -4431,12 +4729,12 @@ impl FrameConductor {
         first.map(|()| self.status())
     }
 
-    /// At the close, its lots back: each request of a stage still in the queue is refused
+    /// At the close, its lots back: each request of a stage or of a graph still waiting is refused
     /// (`frame.conductor_closed`), and each stage held leaves, with the cause `conductor_closed`
-    /// (`frame.md` amendment 39 point 4). A lease dropped after finds a final case or a place
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 4). A lease dropped after finds a final case or a place
     /// whose generation went up, and does nothing.
     fn end_stages(&mut self, scheduler: &Scheduler) {
-        self.refuse_waiting();
+        self.refuse_waiting(Some(scheduler));
         let mut removed = false;
         for place in 0..self.stages.len() {
             removed |= self.detach_stage(scheduler, place, Some(StageEnd::ConductorClosed));
@@ -4447,8 +4745,10 @@ impl FrameConductor {
     }
 
     /// Refuses each request of a stage still in the queue (`frame.conductor_closed`), the board
-    /// closed before: at the close, and when the conductor is dropped without it.
-    fn refuse_waiting(&mut self) {
+    /// closed before: at the close, and when the conductor is dropped without it. Likewise each
+    /// request of a consumer, and each graph that replaces the one of a stage, in the queue or
+    /// taken: the graphs fall on a worker of the background, here without `scheduler`.
+    fn refuse_waiting(&mut self, scheduler: Option<&Scheduler>) {
         while let Some((case, request)) = self.board.next_stage_request() {
             if !self.board.request_cancelled(case) {
                 self.board
@@ -4457,6 +4757,23 @@ impl FrameConductor {
             // The stage and its graph fall here.
             drop(request);
         }
+        let desk = self.board.graphs();
+        let taken = self
+            .stages
+            .iter_mut()
+            .flatten()
+            .filter_map(|stage| stage.next_graph.take());
+        let queued =
+            core::iter::from_fn(|| desk.next()).map(|(case, request)| (case, request.graph));
+        for (case, graph) in taken.chain(queued) {
+            // A case its lease cancelled is given back.
+            desk.answer_refused(case, super::codes::CONDUCTOR_CLOSED);
+            match scheduler {
+                Some(scheduler) => drop_graph_apart(scheduler, graph),
+                None => drop(graph),
+            }
+        }
+        self.graphs_waiting = 0;
         // The consumers asked, those that waited for an image and those in the queue, likewise.
         let desk = &self.board.consumers().desk;
         let waiting = core::mem::take(&mut self.consumer_hall.waiting);
@@ -4482,19 +4799,25 @@ impl FrameConductor {
         track_lot(&mut entry.carrier)?.boundary.stop_due_or_wake()
     }
 
-    /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one
-    /// in flight would change what it does before then, and looks at the port once more, so
-    /// that a lot that came back meanwhile is never missed. Without a worker of the frame while
-    /// a lot is in flight, or without a worker of the service, it first plays what has no worker
-    /// itself (`play_alone`) — unless a lot already came back, which the next cycle takes first
-    /// —, and sleeps only once nothing is left for it to play. Otherwise one read of the counts
-    /// of the workers. The work of the service a person waits for is never played here: the
-    /// waited workers of the service take it (`ordonnanceur.md` amendment 51), and nothing
-    /// blocks an image.
+    /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one in
+    /// flight would change what it does before then, and looks at the port once more, so that a lot
+    /// that came back meanwhile is never missed. Without a worker of the frame or without a worker
+    /// of the service, it first plays what has no worker itself (`play_alone`) — unless a lot
+    /// already came back, which the next cycle takes first —, and sleeps only once nothing is left
+    /// for it to play. Otherwise one read of the counts of the workers. The work of the service a
+    /// person waits for is never played here: the waited workers of the service take it
+    /// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
+    /// amendment 51), and nothing blocks an image.
     ///
     /// Last, the facade is told the wait (`ServiceSource::before_wait`): what it wants by then —
     /// the events a task it played on this thread emitted, which woke nobody — ends the wait
     /// earlier, or, due already, skips it; told again once the wait ended (`after_wait`).
+    ///
+    /// It sleeps among the sleepers of each family without a worker (`LoopPlayer::falls_asleep`): a
+    /// task of that family another thread posts ends the wait, a lot in flight or not; without a
+    /// worker of the service, so does a timer it arms, and the wait lasts until the deadline of the
+    /// timers at most. With a worker in both, its player, which has nothing left to play, gives its
+    /// place back.
     ///
     /// # Errors
     ///
@@ -4510,7 +4833,7 @@ impl FrameConductor {
             port.set_wake_on_return(wanted);
         }
         let workers = scheduler.worker_counts();
-        if (self.in_flight > 0 && workers.frame == 0) || workers.service == 0 {
+        if workers.frame == 0 || workers.service == 0 {
             if self.ports().any(FrameCompletionPort::has_returned) {
                 self.status.tally.sleeps_skipped += 1;
                 return Ok(());
@@ -4520,6 +4843,8 @@ impl FrameConductor {
                 self.status.tally.sleeps_skipped += 1;
                 return Ok(());
             }
+        } else {
+            self.player.leave();
         }
         if self.ports().any(FrameCompletionPort::has_returned) {
             self.status.tally.sleeps_skipped += 1;
@@ -4556,29 +4881,46 @@ impl FrameConductor {
             }
             until = earlier(until, facade_due);
         }
+        // Last, just before the wait: a task of a family without a worker posted from here on ends
+        // it.
+        let asleep = if matches!(self.attached.role(), AttachedRole::Participant(_)) {
+            self.attached.falls_asleep(until)
+        } else {
+            self.player.falls_asleep(until)
+        };
+        let Some(asleep) = asleep else {
+            // Work without a worker came since it played: the next cycle comes first, then it
+            // plays.
+            services.after_wait();
+            self.status.tally.sleeps_skipped += 1;
+            return Ok(());
+        };
         self.status.waits += 1;
-        match self.waiter.wait_until(until) {
+        match self.waiter.wait_until(asleep.until()) {
             WakeCause::Deadline => self.status.tally.wakes_at_deadline += 1,
             WakeCause::Woken => self.status.tally.wakes_woken += 1,
         }
+        drop(asleep);
         services.after_wait();
         Ok(())
     }
 
     /// Plays on the conductor's own thread what has no worker (§3.5 amendment 34): the lots in
-    /// flight while the frame has none (`task.frame_workers` at 0), the tasks of the service
-    /// between two images while the service has none (`task.service_workers` at 0, "the service
-    /// passes on the caller between two images"). It takes the tasks as a participant — the bands
-    /// of the image, and every band without a worker of the service — by slices of at most
-    /// `frame.wait.play_slice_us`, until none is left, or until `until`, the instant it would wake
-    /// at, so that the next cycle is never later than its sleep would make it: after each slice it
-    /// reads its clock again, and a task that ran past `until` ends the play before another slice.
-    /// Between two slices it looks at its ports and at the stop: a lot that came back, or a stop
-    /// asked, ends the play, even while tasks keep coming. Without `until`, one slice: its budget
-    /// is always bounded. A conductor attached as a participant plays on its own attachment;
-    /// otherwise its thread attaches once more as its player, on the place the scheduler keeps for
-    /// it, the first time, off the frame, and keeps it. Whether work is left: its budget was spent,
-    /// or a lot came back, or the stop was asked, before none was.
+    /// flight and the tasks of a frame another thread posts while the frame has none
+    /// (`task.frame_workers` at 0), the tasks of the service between two images while the service
+    /// has none (`task.service_workers` at 0, "the service passes on the caller between two
+    /// images"). It takes the tasks as a participant — the bands of the image, and every band
+    /// without a worker of the service — by slices of at most `frame.wait.play_slice_us`, until
+    /// none is left, or until `until`, the instant it would wake at, so that the next cycle is
+    /// never later than its sleep would make it: after each slice it reads its clock again, and a
+    /// task that ran past `until` ends the play before another slice. Between two slices it looks
+    /// at its ports and at the stop: a lot that came back, or a stop asked, ends the play, even
+    /// while tasks keep coming. Without `until`, one slice: its budget is always bounded. A
+    /// conductor attached as a participant plays on its own attachment; otherwise its thread
+    /// attaches once more as its player, on the place the scheduler keeps for it, the first time,
+    /// off the frame, and keeps it until a panic not taken up, or until each family has a worker
+    /// (`sleep`). Whether work is left: its budget was spent, or a lot came back, or the stop was
+    /// asked, before none was.
     ///
     /// # Errors
     ///
@@ -4614,7 +4956,7 @@ impl FrameConductor {
     /// Plays one slice of at most `frame.wait.play_slice_us` of the work of the service, whatever
     /// workers of the service exist, on the same attachment as `play_alone`: what the facade
     /// does while it waits on work of the service it posted — the preparations of the start
-    /// (`core.md` §3.7, the facade waits cooperatively), and, at the stop (`stop_in_order` of
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.7, the facade waits cooperatively), and, at the stop (`stop_in_order` of
     /// the engine), the pump of the scheduler and the application of `task.*` —, so that its
     /// wait never hangs on a worker of the service the system keeps off the cores for its class.
     /// Like every play of the conductor, it takes the bands `Urgent` and `Frame` first, then
@@ -4640,22 +4982,93 @@ impl FrameConductor {
         serving: bool,
     ) -> Result<PumpReport, FrameError> {
         let own = matches!(self.attached.role(), AttachedRole::Participant(_));
-        if !own && self.player.is_none() {
-            let player = scheduler
-                .attach_conductor_player(PLAYER_NAME, CoreOccupancy::Sleeping)
-                .map_err(|refused| errors::scheduler(&refused))?;
-            self.player = Some(player);
-        }
-        let player = match self.player.as_mut() {
-            Some(player) => player,
-            None => &mut self.attached,
-        };
-        if serving {
-            player.pump_service(budget)
-        } else {
-            player.pump(budget)
+        match (own, serving) {
+            (true, true) => self.attached.pump_service(budget),
+            (true, false) => self.attached.pump(budget),
+            (false, true) => self.player.pump_service(scheduler, budget),
+            (false, false) => self.player.pump(scheduler, budget),
         }
         .map_err(|refused| errors::scheduler(&refused))
+    }
+
+    /// Applies, at the stop of the host, the calls of the main track, the global commands and the
+    /// ends of jobs that wait, on this thread and without a step, until `ended`, given the settings
+    /// service when it is at home, says that nothing is left to wait for or until `until` (§3.7.1
+    /// of the commands, « L'arrêt de l'hôte dit la fin de chaque travail »). With `starts_saves`,
+    /// each pass first starts the write of every file of the player that waits, its delay ended.
+    /// It looks at least once, and sleeps between two looks: the registry wakes it when work
+    /// comes. Without a worker of the service it plays the tasks of the service itself. Off the
+    /// frame, once the loop ended; a main track not at home applies nothing.
+    ///
+    /// # Errors
+    ///
+    /// Those of `play_alone`.
+    pub fn end_global_work(
+        &mut self,
+        scheduler: &Scheduler,
+        commands: &t3dd_command::Registry,
+        until: Nanos,
+        starts_saves: bool,
+        ended: &mut dyn FnMut(Option<&SettingsService>) -> bool,
+    ) -> Result<(), FrameError> {
+        loop {
+            let served = self.global_pass_at_the_stop(commands, until, starts_saves);
+            let load = self.main_load.as_deref();
+            let service = load.and_then(|load| load.settings.as_deref());
+            if ended(service) || self.clock.now() >= until {
+                return Ok(());
+            }
+            let saves = service.map_or(&[][..], SettingsService::user_saves);
+            let to_write = starts_saves && saves.iter().any(UserSave::waits_for_the_stop);
+            if scheduler.worker_counts().service == 0 && self.play_alone(scheduler, Some(until))? {
+                continue;
+            }
+            // What the pass left within its budget goes on now, as a file of the player it changed
+            // once the writes had started: nothing wakes this thread for them.
+            if served
+                && (to_write || commands.calls_waiting(TrackId::MAIN) || commands.global_work())
+            {
+                continue;
+            }
+            let _woken = self.waiter.wait_until(Some(until));
+        }
+    }
+
+    /// One pass of `end_global_work`, the main track and its load at home; whether it served them.
+    fn global_pass_at_the_stop(
+        &mut self,
+        commands: &t3dd_command::Registry,
+        until: Nanos,
+        starts_saves: bool,
+    ) -> bool {
+        let Some(main) = self.main_track else {
+            return false;
+        };
+        let now = self.clock.now();
+        let plan = self
+            .tracks
+            .get(main)
+            .map(|sim| LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step()));
+        let Some(mut load) = self.main_load.take() else {
+            return false;
+        };
+        let mut served = false;
+        if let Some(lot) = self.lot_home(main) {
+            // The boundary of a lot without a step: it carries the step still to open.
+            if let Some(plan) = plan {
+                lot.plan = plan;
+            }
+            let span = (now, until);
+            served = crate::service::global_pass_at_the_stop(
+                &mut load,
+                lot,
+                commands,
+                span,
+                starts_saves,
+            );
+        }
+        self.main_load = Some(load);
+        served
     }
 
     /// Plays, without a worker of the service, every task left until none is (`play_alone`
@@ -4719,9 +5132,13 @@ impl FrameConductor {
             .filter(|stage| stage.launched.is_some())
         {
             images_flying = true;
-            // Its return ends a stage that leaves, or lets the stage after it in its group go.
-            // Each read only while nothing before it said so.
-            images_due = images_due || stage.leaving || self.group_awaits(stage, deadline);
+            // Its return ends a stage that leaves, lets the graph that waits for it take its place,
+            // or lets the stage after it in its group go. Each read only while nothing before it
+            // said so.
+            images_due = images_due
+                || stage.leaving
+                || stage.next_graph.is_some()
+                || self.group_awaits(stage, deadline);
             if let Some(next) = stage.stage.next_due()
                 && deadline.is_none_or(|deadline| next <= deadline)
             {
@@ -4786,6 +5203,9 @@ impl FrameConductor {
         if self.drive != ConductorDrive::Host {
             return Err(errors::wrong_drive());
         }
+        // It never sleeps of its own: its player, attached since it helped the service, says here
+        // that it holds no graph replaced.
+        self.player.rest();
         if !self.host_anchored {
             // The host's time has its own origin: the tracks start from its first call.
             for (_, track) in self.tracks.iter_mut() {
@@ -4832,6 +5252,12 @@ impl FrameConductor {
         self.cycle_with(scheduler, services, now, None)
     }
 
+    /// The site of the zone of `cycle_with`. Written beside it: a profiler shows the place where
+    /// a site is written, not the place that enters it.
+    fn cycle_zone_site() -> ZoneSite {
+        t3dd_profiling::zone_site!("frame conductor cycle")
+    }
+
     fn cycle_with(
         &mut self,
         scheduler: &Scheduler,
@@ -4839,7 +5265,7 @@ impl FrameConductor {
         now: Nanos,
         forced: Option<ImageRequest>,
     ) -> Result<CycleReport, FrameError> {
-        let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
+        let _zone = CpuZone::enter(self.cycle_zone);
         self.status.tally.cycles += 1;
         self.last_now = now;
         // The requests, read once: the stop, for the loop of a conduct of its own; a
@@ -4894,7 +5320,15 @@ impl FrameConductor {
         }
         self.follow_source(now);
         // Read after the beats: a source lost at this cycle no longer paces the images.
-        let paced = self.paced();
+        let paced = self.paced(scheduler);
+        if paced.turns != self.master_kept {
+            // The first track in lockstep, or the last one out of it: the phase master stops
+            // skipping steps, or may skip them again.
+            self.touched.every_stage(self.stages.len());
+            self.touched.every_track(&self.tracks);
+            self.order_stages();
+            self.tell_news_only();
+        }
         if !paced.beats {
             self.beat_image = None;
         }
@@ -4906,16 +5340,21 @@ impl FrameConductor {
         }
         if self.stage_news && self.main_load.is_some() {
             // Stages asked or left, the load of the main track home: applied between two cycles
-            // of images (`frame.md` amendment 39 point 3). A cycle without news reads one flag.
+            // of images (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 3). A cycle without news reads one flag.
             self.apply_stage_news(scheduler);
+        }
+        if self.graphs_waiting != 0 {
+            // Graphs that replace the one of a stage, taken: exchanged before any image of the
+            // cycle leaves. One comparison per cycle while none waits.
+            self.swap_graphs(scheduler);
         }
         if self.consumer_news {
             // Consumers asked or left, reserves short, channels presented late overflowed:
-            // applied between two cycles, each stage whose image is home (`frame.md` amendment 55
+            // applied between two cycles, each stage whose image is home (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55
             // point 2 (c)). A cycle without news reads one flag.
             self.apply_consumer_news(scheduler);
         }
-        // A channel whose writers lost values, said between two cycles (`frame.md` amendment 57
+        // A channel whose writers lost values, said between two cycles (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57
         // point 6 (c)). One word read per cycle while nothing was lost.
         say_channel_losses(&self.board);
         if !self.graphs_to_release.is_empty() {
@@ -4952,6 +5391,10 @@ impl FrameConductor {
             // steps launched at this cycle.
             let image = self.next_shown();
             self.mark(PacingMarker::SimStart, image);
+        }
+        if core::mem::take(&mut self.inputs_sampled) {
+            let image = self.next_shown();
+            self.mark(PacingMarker::InputSample, image);
         }
         // Where the conductor decides to sleep, once every lot of the cycle left: the facade's
         // work that asks no lot, and the instant it wants the next cycle by.
@@ -5036,7 +5479,7 @@ impl FrameConductor {
     ///
     /// A stage at rest asked an image leaves the rest first (`rest(false)`); a time of display
     /// asked (`request_at`) is given to the stage, the nearest kept, and does not take it out of
-    /// the rest (`frame.md` amendment 22 point 10 (a) (5), (c)); one the stage does not keep is
+    /// the rest (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 10 (a) (5), (c)); one the stage does not keep is
     /// served as an image asked at once (amendment 36 point 7).
     fn serve_image_requests(&mut self) {
         let requests = self.board.requests();
@@ -5075,7 +5518,7 @@ impl FrameConductor {
         }
     }
 
-    /// Takes out of the rest each stage at rest that has news the conductor holds itself (`frame.md`
+    /// Takes out of the rest each stage at rest that has news the conductor holds itself (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 22 point 10 (a) (4)): a slot that changed something waiting for it, an input for
     /// its image, an activity held. A request takes a stage out of the rest where it is served.
     fn wake_resting(&mut self) {
@@ -5171,7 +5614,7 @@ impl FrameConductor {
     }
 
     /// The removals of tracks the lot of service of the main track carries as it leaves
-    /// (`frame.md` amendment 46): each accepted — no lot of the track leaves any more — or
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46): each accepted — no lot of the track leaves any more — or
     /// refused, the main track and a track the table does not hold. The tracks removed since its
     /// last lot go in `load`, for node S2; a main track without a settings service has no values
     /// to take out of a registry. Nothing allocated: the list of the conductor and the one of
@@ -5240,7 +5683,7 @@ impl FrameConductor {
         }
     }
 
-    /// Takes the track at `place` out (`frame.md` amendment 46): the counts kept beside the tracks
+    /// Takes the track at `place` out (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46): the counts kept beside the tracks
     /// let it go, the tracks that waited on it wait no more, its table of commands closes, its
     /// list of returns goes to the next lot of service, its slots of graph are given back, its
     /// place is free, the board says it gone, node S2 of the next lot of the main track takes its
@@ -5387,16 +5830,28 @@ impl FrameConductor {
         }
         let mut at = 0;
         while let Some(retired) = self.retired.get_mut(at) {
-            if let Some(back) = retired.port.take() {
+            if retired.released {
+                at += 1;
+            } else if let Some(back) = retired.port.take() {
                 retired.flight = retired.flight.saturating_sub(1);
                 returned += 1;
                 self.in_flight = self.in_flight.saturating_sub(1);
                 self.returned(scheduler, services, back, now);
             } else if retired.flight == 0 && scheduler.unregister_port(retired.id).is_ok() {
-                // A port replaced whose lots all came back is unregistered; kept while a lot is
-                // in flight, or while a worker still ends its last lot through it
-                // (`task.graph_busy`): asked again at the next cycle.
-                let _ = self.retired.swap_remove(at);
+                // A port replaced whose lots all came back is unregistered, then kept until the
+                // next lot of service of the main track takes it, for its node S6 to drop it: the
+                // thread of the conductor drops no port. Kept registered while a lot is in
+                // flight, or while a worker still ends its last lot through it
+                // (`task.graph_busy`): asked again at the next cycle. Without a main track, no lot
+                // may take it, and a main track once named stays: dropped here at once, as a port
+                // a stage added replaces with no lot in flight (off the steady state).
+                if self.main_track.is_none() {
+                    let _ = self.retired.swap_remove(at);
+                } else {
+                    retired.released = true;
+                    self.retired_released += 1;
+                    at += 1;
+                }
             } else {
                 at += 1;
             }
@@ -5465,7 +5920,7 @@ impl FrameConductor {
         };
         // A run ended with steps left to play ended inside an open step: paused as a failure,
         // unless node 1 cut it for an order of control, before it opened the step. The cell is
-        // read only from a lot that ended so (`frame.md` amendment 17 point 150).
+        // read only from a lot that ended so (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 150).
         let ended = matches!(back.outcome, RunOutcome::Ended { .. });
         let failed = matches!(back.outcome, RunOutcome::Failed { .. })
             || (ended && lot.plan.ticks > 0 && !lot.control.was_cut());
@@ -5497,6 +5952,11 @@ impl FrameConductor {
         }
         let played = steps_played(&plan, &back.report, back.outcome);
         sim.clock.complete_lot(&plan, played);
+        // Steps planned and not played are planned no more: the first turn of a replay starts
+        // from the step the track plays next (`Registry::planned_next`).
+        if played < plan.ticks {
+            lot.boundary.planned_up_to(track, sim.clock.next_tick());
+        }
         if let Some(moved) = entry.master_moved.take() {
             // A stage added while the lot was out: its steps per image now, as a track at home
             // took them; its clock is already marked to be read again, for its ring.
@@ -5507,6 +5967,7 @@ impl FrameConductor {
         // reload the clock no longer asks for leaves the values that waited for it running,
         // said reloaded.
         entry.awake_by = lot.awake_by;
+        entry.sheared_rows = lot.sheared_rows;
         if let Some(clock) = clock {
             let waits = entry.clock_waits;
             if follow_clock(
@@ -5525,20 +5986,13 @@ impl FrameConductor {
         if let Some(mut slot) = lot.slot.take() {
             // A lot in fault that closed no step since node 1 gave its resume: the slot says
             // again what it said before, and the resume goes back to the track, for the next lot
-            // (`frame.md` amendment 38 points 7 and 15).
+            // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 points 7 and 15).
             if failed && let Some(resume) = slot.take_back_resume() {
                 entry.resume = Some(PublishCursor::merge(entry.resume, resume));
-                refresh_carry(entry);
             }
             // Where a graph of steps installed next goes on publishing from: one word.
             if let Some(through) = slot.publication().through() {
                 entry.through = Some(through);
-            } else if entry.owed.is_some()
-                && let Some(after) = slot.publication().after()
-            {
-                // A lot that carried a debt and published nothing: nothing changed since `after`
-                // (`frame.md` amendment 38 point 2 (f)).
-                pay_unchanged(entry, after, (&self.ring_stages, order));
             }
             // Two flags and a comparison per slot: the end of its last step that changed
             // something, which a stage that draws on demand draws until.
@@ -5547,6 +6001,12 @@ impl FrameConductor {
                 entry.changed_until = Some(entry.changed_until.map_or(until, |was| was.max(until)));
             }
             entry.ring.publish(slot, &self.news_only);
+            count_folded(
+                entry,
+                &self.ring_stages,
+                &mut self.stages,
+                &mut self.touched,
+            );
         }
         entry.version_base = back.report.version_base_end;
         entry.steps = entry.steps.saturating_add(u64::from(played));
@@ -5570,13 +6030,13 @@ impl FrameConductor {
             SleepRequest::Awake => SleepRequest::Awake,
             _ if failed || sim.state != TrackState::Awake => SleepRequest::Awake,
             // An order of control is applied below; a track that plays the steps of a
-            // `frame.step` never sleeps (`frame.md` amendment 14 point 123).
+            // `frame.step` never sleeps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 123).
             _ if control_order.is_some() || entry.hold.is_some() || entry.group.held => {
                 SleepRequest::Awake
             }
-            // A track that owes a stage what it lost plays until it is paid (amendment 38
-            // point 2 (h)).
-            _ if entry.carry.is_some() => {
+            // A track asked a complete publication plays until it gives it (amendment 38 point 2
+            // (h)).
+            _ if entry.resume.is_some() => {
                 entry.sleeps_held = entry.sleeps_held.saturating_add(1);
                 SleepRequest::Awake
             }
@@ -5676,7 +6136,7 @@ impl FrameConductor {
         let graph = lot.service.next_service_graph.take();
         let mut main = lot.service.main.take();
         // `frame.history.step_times`, as the copies of the main track say it: whether a cycle
-        // reads the clock a second time, at its end (`docs/design/frame.md` amendment 17
+        // reads the clock a second time, at its end (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17
         // point 163).
         if main.is_some()
             && let Some(history) = &lot.history
@@ -5689,6 +6149,11 @@ impl FrameConductor {
             self.follow_told_waits(&mut load.clock_waits);
             self.follow_history_waits(&mut load.history_waits);
             self.take_image_rings(&mut load.image_rings);
+            self.follow_limit_wait(&mut load.limit_wait, services);
+            if let Some(settings) = load.settings.as_deref() {
+                self.follow_window_waits(settings);
+            }
+            self.take_port(&mut load.port_order, scheduler, services);
         }
         let reload = lot.service.clock_reload.take();
         let history_reserve = lot.service.history_reserve.take();
@@ -5750,7 +6215,7 @@ impl FrameConductor {
         }
         // The free slots a lot that trimmed carried are free again, before a reload of the ring
         // waits for its slots at home; its nodes of the stores absent again and the request of
-        // the world let down, whether the lot ended or failed (`ecs.md` amendment 31 point 31
+        // the world let down, whether the lot ended or failed (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` amendment 31 point 31
         // (c)), before a new graph of service is installed.
         entry.end_trim(lot, Some(now));
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
@@ -5779,17 +6244,17 @@ impl FrameConductor {
                 step,
                 retried,
                 (&mut self.status, &mut self.rest, now),
+                &mut lot.world,
             );
             match refused {
                 // Carried by this lot, or kept for a mode of authority and installed again: the
                 // facade learns the graph in force either way. Its publication, born « never »,
                 // goes on from the last version published, without a complete publication,
-                // unless a resume already waits (`frame.md` amendment 21 point 4 (c)).
+                // unless a resume already waits (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 4 (c)).
                 None => {
                     installed = true;
-                    if entry.resume.is_none() && lot.resume.is_none() {
+                    if entry.resume.is_none() && !lot.resume_waits() {
                         entry.resume = entry.through;
-                        refresh_carry(entry);
                     }
                     // Its room of the systems `frame.idle.verify` names, off the steps.
                     lot.reserve_writers(nodes);
@@ -5873,7 +6338,7 @@ impl FrameConductor {
         }
         // The steps its ring of the history holds against those its span covers at the rate it
         // runs now: another number, its next lot of service reserves it anew, for this track
-        // alone (`frame.md` amendment 69 point 17). Only when a reserve or a reload came back.
+        // alone (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 17). Only when a reserve or a reload came back.
         if history_reserve.is_some() || reload_back {
             let span_ms = self.history_target.unwrap_or(self.history_spans).0;
             entry.history_resteps = entry
@@ -5890,7 +6355,7 @@ impl FrameConductor {
             entry.paused_by = InvocationId::NONE;
             self.rest.moved(before, sim.state);
             // Its next lot of service waits, longer at each failure in a row: never at each
-            // cycle, never given up (`frame.md` amendment 69 point 18).
+            // cycle, never given up (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 18).
             let first = first
                 .or_else(|| retry_wait(some_duration(sim.clock.step().duration_ns), period))
                 .unwrap_or(most);
@@ -5961,6 +6426,16 @@ impl FrameConductor {
                 (&mut self.finishes_due, &mut self.alone_holds),
             );
             self.rest.moved(before, sim.state);
+        }
+        // A module switched on, or a graph installed: its systems run a first time at the next
+        // step, as on a track that never slept, and nothing else is there to wake it. At a variable
+        // step, that step waits for an image, which a master that draws on demand makes only if
+        // asked. Paused, the track plays that step once resumed.
+        if !matches!(sim.state, TrackState::Paused { .. }) && StepSystems::came_in(&lot.world) {
+            self.rest.wake(sim, now);
+            if wakes_with_images(&sim.clock) {
+                entry.images_wanted = ImagesWanted::Each;
+            }
         }
         entry.carrier = Some(back.input);
         if authority != entry.authority_told {
@@ -6059,7 +6534,7 @@ impl FrameConductor {
     }
 
     /// The waits of the settings of the rings of the history a lot of service of the main
-    /// track told (`docs/design/frame.md` amendment 67 point 8): a value that changes what the
+    /// track told (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67 point 8): a value that changes what the
     /// rings are to be reserved for starts a new reserve, which every track and every stage
     /// takes at its next lot of service, then said reloaded. A reload already said and not
     /// pushed is taken back: the registry would put in force a value no ring holds. Nothing
@@ -6073,11 +6548,46 @@ impl FrameConductor {
         if target == self.history_target.unwrap_or(self.history_spans) {
             return;
         }
-        self.reloaded.retain(|said| {
-            !matches!(said, SettingsEntry::Reloaded(reloaded) if reloaded.target == FRAME_HISTORY)
-        });
+        self.unsay_common_reloaded(FRAME_HISTORY);
         self.reserve_history_anew(target);
         self.say_history_reloaded();
+    }
+
+    /// Says the window of the delays reloaded (`frame.interpolation.delay_window_ticks`) while a
+    /// value of it waits in `settings`, the common one or that of a stage: the copies
+    /// of each stage then take its own value, and the stage reserves its ring anew off its image
+    /// (`apply_consumer_news`), the ring before measuring until then. Read as a lot of service of
+    /// the main track comes back: two values a stage, nothing said when none waits.
+    fn follow_window_waits(&mut self, settings: &SettingsService) {
+        let registry = settings.registry();
+        let name = FrameInterpolationSettings::DELAY_WINDOW_TICKS_NAME;
+        let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+            return;
+        };
+        let waits = |at: Address| registry.effective(key, at) != registry.running(key, at);
+        let stages = self.stages.iter().flatten();
+        if waits(Address::Common) || stages.map(|stage| Address::Output(stage.name)).any(waits) {
+            self.unsay_common_reloaded(DELAY_WINDOW);
+            self.say_common_reloaded(DELAY_WINDOW);
+        }
+    }
+
+    /// `target`, a resource common to every track, said reloaded, for node S1 of the main track
+    /// to push. No allocation: the list said reloaded has room for it (`reloads_for`).
+    fn say_common_reloaded(&mut self, target: ReloadTarget) {
+        self.reloaded.push(SettingsEntry::Reloaded(Reloaded {
+            target,
+            module: None,
+            track: None,
+        }));
+    }
+
+    /// The reload of `target`, a resource common to every track, said and not pushed yet, taken
+    /// back: the registry would put in force a value it was not said for.
+    fn unsay_common_reloaded(&mut self, target: ReloadTarget) {
+        self.reloaded.retain(
+            |said| !matches!(said, SettingsEntry::Reloaded(reloaded) if reloaded.target == target),
+        );
     }
 
     /// Opens a new reserve of the rings of the history, for `target` (the span and the ceiling):
@@ -6158,11 +6668,7 @@ impl FrameConductor {
         self.history_target = None;
         self.history_spans = target;
         self.history_waits = HistoryWaits::default();
-        self.reloaded.push(SettingsEntry::Reloaded(Reloaded {
-            target: FRAME_HISTORY,
-            module: None,
-            track: None,
-        }));
+        self.say_common_reloaded(FRAME_HISTORY);
     }
 
     /// The settings of the wait of `change` taken: the slice of the play
@@ -6272,7 +6778,8 @@ impl FrameConductor {
     /// between two lots of the track. A refusal is counted as a refusal of a graph of steps and
     /// given back: the slot holding a graph, the graph before stays; the slot emptied, the graph
     /// is kept for the next lot of service and the track paused, said in the journal once
-    /// (`retried`: the graph is the one kept).
+    /// (`retried`: the graph is the one kept). The systems switched off in `world` are so in the
+    /// new graph, before its first run.
     fn install_step(
         scheduler: &Scheduler,
         track: TrackId,
@@ -6280,9 +6787,11 @@ impl FrameConductor {
         graph: BoundGraph,
         retried: bool,
         (status, rest, now): (&mut ConductorStatus, &mut Rest, Nanos),
+        world: &mut World,
     ) -> Option<FrameError> {
         let refused = match scheduler.install_graph(entry.slots.step, graph) {
             Ok(()) => {
+                step_systems_installed(scheduler, world, entry.slots.step);
                 entry.step_retired = false;
                 entry.mode_wait_said = false;
                 return None;
@@ -6307,6 +6816,7 @@ impl FrameConductor {
                 );
             }
         } else {
+            StepSystems::refused(world);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -6345,9 +6855,9 @@ impl FrameConductor {
         }
         entry.clock_reload = None;
         status.events.clock_reloads += 1;
-        let mut limits = reload.limits;
+        let limits = reload.limits;
         let running = sim.clock.limits().max_pending_ticks;
-        let wanted = reload.limits.max_pending_ticks;
+        let wanted = limits.max_pending_ticks;
         let replaced = match ring {
             // A ring for the steps pending wanted: it waits to take the place of the ring.
             Some(mut ring) => {
@@ -6357,7 +6867,7 @@ impl FrameConductor {
                 if ring.order() != order {
                     ring.reorder(order, &[]);
                 }
-                entry.pending_raise.replace((wanted, ring))
+                entry.pending_raise.replace((limits, ring))
             }
             // The steps pending the ring runs: a ring that waited is no longer wanted.
             None if wanted == running => entry.pending_raise.take(),
@@ -6367,11 +6877,24 @@ impl FrameConductor {
         if let Some((_, replaced)) = replaced {
             entry.old_rings.push(replaced);
         }
-        if entry.pending_raise.is_some() {
-            // The steps pending stay those the ring before holds until it is replaced.
-            limits.max_pending_ticks = running;
+        match entry.pending_raise.as_mut() {
+            // The steps of a lot and the steps pending stay those of the ring before until it is
+            // replaced: the ones wanted wait with the ring reserved. The lag kept is in
+            // force at once, with the rate it was worked out for: the ring that runs still bounds
+            // the steps pending.
+            Some((waiting, _)) => {
+                *waiting = CatchupLimits {
+                    max_pending_ticks: waiting.max_pending_ticks,
+                    ..limits
+                };
+                let running = sim.clock.limits();
+                sim.clock.reload_limits(CatchupLimits {
+                    max_backlog_ticks: limits.max_backlog_ticks,
+                    ..running
+                });
+            }
+            None => sim.clock.reload_limits(limits),
         }
-        sim.clock.reload_limits(limits);
         if reload.rate != sim.clock.rate() {
             // The rate changes: the first step not played is the first at the new rate, from a
             // new anchor; an asleep track leaves its sleep first.
@@ -6562,13 +7085,14 @@ impl FrameConductor {
         let failed = matches!(back.outcome, RunOutcome::Failed { .. });
         let slots_target = self.slots_target;
         let in_ring = self.ring_rank(output);
-        let Some(stage) = held_at_mut(&mut self.stages, usize::from(output.0)) else {
+        if held_at(&self.stages, usize::from(output.0)).is_none() {
             return;
-        };
+        }
         let Some(input) = back.input.as_any_mut().downcast_mut::<ImageInput>() else {
             return;
         };
         self.touched.stage(usize::from(output.0));
+        let took = !input.taken.is_empty();
         // On through the rings in their order now: a stage added since it left reads them too.
         for slot in input.taken.drain(..) {
             if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
@@ -6577,13 +7101,25 @@ impl FrameConductor {
             }
         }
         // The slots of nothing held behind them pass on, one walk per ring the image read,
-        // only while a stage draws on news.
+        // only while a stage draws on news. What joined what a late view waits for is counted.
         let news = self.any_news_only;
         for entry in self.entries.iter_mut().flatten() {
-            if core::mem::take(&mut entry.read_back) && news {
+            if !core::mem::take(&mut entry.read_back) {
+                continue;
+            }
+            if news {
                 entry.ring.pass_unchanged(&self.news_only);
             }
+            count_folded(
+                entry,
+                &self.ring_stages,
+                &mut self.stages,
+                &mut self.touched,
+            );
         }
+        let Some(stage) = held_at_mut(&mut self.stages, usize::from(output.0)) else {
+            return;
+        };
         if input.taken.capacity() < slots_target
             && stage.spare_taken.capacity() > input.taken.capacity()
         {
@@ -6616,7 +7152,12 @@ impl FrameConductor {
         // first panic of a series of the consumer, the others are counted.
         input.feed.throw_left();
         let thrown = input.feed.take_thrown();
-        if let Some(panicked) = input.feed.take_panicked() {
+        let panicked = input.feed.take_panicked();
+        let consumer_fault = panicked.is_some();
+        // The steps it took never come back, and a consumer the image left before its call cannot
+        // know it missed them.
+        let steps_lost = took && (failed || consumer_fault) && input.left_unfed();
+        if let Some(panicked) = panicked {
             let desk = self.board.consumers();
             desk.count_thrown(thrown);
             desk.count_panic();
@@ -6651,6 +7192,8 @@ impl FrameConductor {
                 }
                 self.consumer_news |= entry.short_now() || entry.reshape_now();
             }
+            // The window of its delays moved: its ring is reserved anew between two cycles.
+            self.consumer_news |= input.window_moved();
             let over = input.late.over();
             if over > 0 {
                 self.board.emit(
@@ -6710,6 +7253,7 @@ impl FrameConductor {
             gpu_ns: input.gpu_ns,
             settings_applied: input.applied(),
             failed,
+            consumer_fault,
         };
         let rate = stage.stage.rate();
         stage.stage.image_done(&report, &input.copies);
@@ -6765,6 +7309,10 @@ impl FrameConductor {
         if redraw_changed {
             // Another rule of drawing from its settings: the rings told, no allocation.
             self.tell_news_only();
+        }
+        if steps_lost {
+            // On the path of an image lost only: a complete publication, as at an inscription.
+            self.resume_for_a_consumer(ConsumerTracks::All);
         }
     }
 
@@ -7026,6 +7574,10 @@ impl FrameConductor {
                 && history_seen != self.history_generation)
                 || resteps
                 || (is_main && self.history_owed.1 != 0);
+            // A port of end ordered for a new `frame.tracks.limit`, which node S6 of the main
+            // track reserves, or a port replaced and unregistered, which it drops: a flag and a
+            // count.
+            let port_stale = is_main && (self.limit_reload.owed() || self.retired_released != 0);
             // A lot of service asked again for a mode of authority, or for a graph of steps kept
             // after a refused installation, goes once its retry is due, as a lot refused does:
             // never in a loop. Asked for any other reason, or by the facade, it goes all the same.
@@ -7034,7 +7586,7 @@ impl FrameConductor {
                 .lot
                 .map_or((false, false), |lot| (lot.wants_service, lot.wait_retry));
             let retry = retries && !retry_at.is_some_and(|retry| retry.holds(now));
-            let wants = costs_stale || history_stale || asks || retry || after_peak;
+            let wants = costs_stale || history_stale || port_stale || asks || retry || after_peak;
             // After a lot of service that failed, none leaves before its wait, whatever asks
             // for it, but the values of tracks removed, which the registry must let go: nothing
             // is held back nor counted for a lot that does not leave.
@@ -7088,7 +7640,7 @@ impl FrameConductor {
             // the steps due go first, and what remains is served after them. The steps wait
             // at most the budget of one lot of service, whatever asks for the next.
             if wanted && home.served_last {
-                match self.launch_steps(track, now, master_image, home, report) {
+                match self.launch_steps(scheduler, track, now, master_image, home, report) {
                     // Left, or refused for a full queue (a lot of service would be too): the
                     // track is done for this cycle.
                     StepsLaunch::Left | StepsLaunch::QueueFull => continue,
@@ -7099,7 +7651,7 @@ impl FrameConductor {
             if wanted {
                 self.launch_service(scheduler, services, track, demand, reasons, report);
             } else {
-                self.launch_steps(track, now, master_image, home, report);
+                self.launch_steps(scheduler, track, now, master_image, home, report);
             }
         }
     }
@@ -7282,6 +7834,9 @@ impl FrameConductor {
             self.lent_back(track, group_lent);
             return;
         };
+        if entry.step_retired && !emptied {
+            StepSystems::emptied(&mut lot.world);
+        }
         let over_half = lot.returns.over_half();
         lot.prepare(LotKind::Service, true);
         // The ends it has to give back: while its slot of steps is empty, no lot of no
@@ -7354,7 +7909,7 @@ impl FrameConductor {
                 })
             });
         // A lot that trims, where memory given back returns to the system, carries the free
-        // slots of the track: node S5 gives back their room on the worker (`frame.md`
+        // slots of the track: node S5 gives back their room on the worker (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
         // amendment 21 point 5); and its nodes of the trim of the stores are present, the
         // request of the world raised. In any other lot, nothing: the nodes of the stores
         // stay absent, the scheduler ends them on the spot. Asked by a peak of publication gone
@@ -7375,6 +7930,20 @@ impl FrameConductor {
                 usize::try_from(self.history_owed.1).unwrap_or(usize::MAX),
             ));
             load.image_rings.generation = self.history_generation;
+        }
+        // The port of end ordered for a new `frame.tracks.limit`: node S6 of the main track
+        // reserves it; and a port replaced and unregistered, which it drops: something done as
+        // the lot leaves, whatever its graph (`note_progress`).
+        if let Some(load) = lot.service.main.as_deref_mut() {
+            self.limit_reload
+                .ask_port(&mut load.port_order, &*self.waiter, self.retired.len());
+            if Self::give_released_port(
+                &mut self.retired,
+                &mut self.retired_released,
+                &mut load.port_order,
+            ) {
+                lot.service.progress = lot.service.progress.saturating_add(1);
+            }
         }
         // The lots of the other tracks of its group and the check, lent to node S0 (`hold`).
         if let Some(lent) = group_lent {
@@ -7537,6 +8106,7 @@ impl FrameConductor {
     /// at home in this cycle, nothing having moved it since.
     fn launch_steps(
         &mut self,
+        scheduler: &Scheduler,
         track: TrackId,
         now: Nanos,
         master_image: Option<u64>,
@@ -7611,11 +8181,16 @@ impl FrameConductor {
                 let reached = wake.is_some_and(|(_, at)| at <= now)
                     || source_wakes(&sim.clock, until, image_left);
                 // Buffers left in its mailbox wake it too: they apply at its next step; so do
-                // calls in its table, played at its next boundary. Read for a track asleep only.
+                // calls in its table, played at its next boundary, and a system resumed after
+                // its last step, which runs again from the next. Read for a track asleep only.
                 let steps_wait = wakes_with_images(&sim.clock) && !image_left;
                 if !mail && (!reached || steps_wait) {
-                    calls = track_lot(&mut entry.carrier)
-                        .is_some_and(|lot| lot.boundary.calls_waiting(track));
+                    calls = track_lot(&mut entry.carrier).is_some_and(|lot| {
+                        lot.boundary.calls_waiting(track)
+                            || lot
+                                .suspensions
+                                .is_some_and(|seen| scheduler.suspensions_moved(seen))
+                    });
                 }
                 if !reached && !mail && !calls {
                     return StepsLaunch::Nothing;
@@ -7707,64 +8282,95 @@ impl FrameConductor {
             LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step())
         };
         plan.ticks = plan.ticks.min(cap);
-        let slot = if plan.ticks > 0 {
-            // Free, continued, or else taken back from a stage that may skip: that stage and
-            // the ones after it in the rings skip its steps, counted.
-            let taken = match entry.ring.take_for_steps(first) {
-                Some(slot) => Some(slot),
-                None => {
-                    // The hidden views closed and passed first: their slots go on, and one may
-                    // come free (`frame.md` amendment 38 point 2 (i)).
-                    let rule = hidden_rule(&self.settings, now);
-                    let stages = SkippingStages {
-                        stages: &self.stages,
-                        ring_stages: &self.ring_stages,
-                        order: self.ring_order,
-                        rule,
-                    };
-                    close_hidden(entry, stages, Some(&self.news_only));
-                    match entry.ring.take_for_steps(first) {
-                        Some(slot) => Some(slot),
-                        None => entry
-                            .ring
-                            .take_back_for_steps_kept(first, entry.awaiting_last)
-                            .map(|(slot, in_ring, skipped)| {
-                                count_skipped(
-                                    &self.ring_stages,
-                                    &mut self.stages,
-                                    &mut self.touched,
-                                    in_ring,
-                                    u64::from(skipped),
-                                );
-                                // What it published is lost to the stage it waited for and
-                                // those after it, before what this lot carries (point 2 (d)).
-                                let lost = entry.ring.take_skipped();
-                                if lost.forced {
-                                    force_close(
-                                        entry,
-                                        (&mut self.stages, &mut self.resting, &mut self.touched),
-                                        (&self.ring_stages, self.ring_order, rule),
-                                        in_ring,
-                                    );
-                                }
-                                let stages = SkippingStages {
-                                    stages: &self.stages,
-                                    ring_stages: &self.ring_stages,
-                                    order: self.ring_order,
-                                    rule,
-                                };
-                                // The track is marked already: its lot leaves.
-                                let _moved = lose(entry, in_ring, lost, (stages, None));
-                                slot
-                            }),
-                    }
-                }
+        let (mut lot_rejoin, mut lot_waits) = (None, false);
+        // A replay holds the track at the step of its next line (`Registry::plan_steps`): the lot
+        // plans the steps before it alone, and none once the track reached it, until the replay
+        // gives that line or `script.hold_max_ms` passed. One store and one load per lot.
+        let cut = if plan.ticks > 0 {
+            track_lot(&mut entry.carrier).and_then(|lot| {
+                lot.boundary
+                    .replay_cut(track, first, plan.ticks)
+                    .map(|hold| (hold, lot.boundary.replay_hold_max_ns()))
+            })
+        } else {
+            None
+        };
+        let mut held = false;
+        // A lot planned past no hold, or cut at another step, ends the wait noted: the next hold
+        // the track reaches, even at the same step for another replay, waits its own
+        // `script.hold_max_ms`.
+        if plan.ticks > 0
+            && entry
+                .replay_wait
+                .is_some_and(|wait| cut.is_none_or(|(hold, _)| hold != wait.at))
+        {
+            entry.replay_wait = None;
+        }
+        if let Some((hold, max_ns)) = cut {
+            let until = match entry.replay_wait {
+                Some(wait) if wait.at == hold => wait.until,
+                _ => Nanos(now.0.saturating_add(max_ns)),
             };
-            // `can_take_for_steps` said so above, and nothing between gives a slot away: a free or
-            // a continued one is taken first; else a slot waits for a stage that may skip, and
-            // closing the hidden views frees it or leaves it to a later stage that may skip too,
-            // which is taken back. The branch below stays to open the option without a panic: were
-            // it reached, the lot would wait, its time kept.
+            if now < until {
+                let allowed = t3dd_base::saturated_u32_of(hold.0.saturating_sub(first.0));
+                if let Some(lot) = track_lot(&mut entry.carrier) {
+                    lot.boundary
+                        .planned_up_to(track, TickIndex(hold.0.max(first.0)));
+                }
+                if allowed == 0 {
+                    if entry.replay_wait.is_none_or(|wait| wait.at != hold) {
+                        self.status.holds.replay_waits += 1;
+                    }
+                    entry.replay_wait = Some(ReplayWait {
+                        at: hold,
+                        until,
+                        held: true,
+                    });
+                    held = true;
+                    // Nothing planned: the clock as it was, its time kept for the lot that
+                    // plays the steps once the line is given. The calls in its table still go,
+                    // in a lot of no step, as for a track paused: a person never waits for the
+                    // line of a replay.
+                    calls = calls
+                        || track_lot(&mut entry.carrier)
+                            .is_some_and(|lot| lot.boundary.calls_waiting(track));
+                    sim.clock = clock_before;
+                    plan =
+                        LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
+                } else {
+                    plan.ticks = allowed;
+                }
+            }
+        }
+        if !held && let Some(wait) = entry.replay_wait.as_mut() {
+            wait.held = false;
+        }
+        let slot = if plan.ticks > 0 {
+            // Free, continued, or left by joining two slots a view has not read.
+            let mut rejoin = None;
+            if entry.ring.views_wait() {
+                // The hidden views closed and passed first: nothing is kept for them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
+                // amendment 38 point 2 (i)).
+                let stages = SkippingStages {
+                    stages: &self.stages,
+                    ring_stages: &self.ring_stages,
+                    order: self.ring_order,
+                    rule: hidden_rule(&self.settings, now),
+                };
+                close_hidden(entry, stages, &self.news_only);
+                rejoin = rejoin_views(entry, &self.ring_stages);
+            }
+            let wait = entry.ring.views_wait();
+            let taken = entry.ring.take_for_steps(first);
+            count_folded(
+                entry,
+                &self.ring_stages,
+                &mut self.stages,
+                &mut self.touched,
+            );
+            // `can_take_for_steps` said so above, and closing the hidden views only frees slots. The
+            // branch below stays to open the option without a panic: were it reached, the lot
+            // would wait, its time kept.
             debug_assert!(taken.is_some(), "a slot found is taken");
             let Some(slot) = taken else {
                 sim.clock = clock_before;
@@ -7773,7 +8379,8 @@ impl FrameConductor {
                 self.status.holds.slot_blocked += 1;
                 return StepsLaunch::Nothing;
             };
-            Some(slot.anchored(sim.clock.real_anchor()))
+            (lot_rejoin, lot_waits) = (rejoin, wait);
+            Some(slot.anchored(sim.clock.real_pace()))
         } else {
             if due && pending >= sim.clock.limits().max_pending_ticks {
                 if entry.blocked != Blocked::Room {
@@ -7815,9 +8422,26 @@ impl FrameConductor {
         }
         lot.plan = plan;
         lot.slot = slot;
+        let samples = markers && plan.ticks > 0 && lot.boundary.samples();
+        // What a view has not read yet keeps its lanes: those of this lot are made here, off the
+        // steps, and the room of their index.
+        lot.set_rejoin(lot_rejoin);
+        if let Some(slot) = lot.slot.as_mut()
+            && (lot_waits || slot.ticks() > 0)
+        {
+            let steps = usize::try_from(plan.ticks).unwrap_or(usize::MAX);
+            slot.reserve_steps(steps);
+            lot.reserves.make_ready(slot, steps);
+        }
+        // The slot each view that may skip joins the steps of this lot to gets the room of that
+        // join, and of the joins of the slots that wait behind it: a stage that shows every step
+        // may hand it many at once. In an ordinary lot, whose joins fit in their slots, two tests
+        // of the ring and no walk (`FrameRing::joins_ahead`).
+        if lot.slot.is_some() && entry.ring.joins_ahead(plan.end()) {
+            entry.ring.ready_joins(plan.end(), &mut lot.reserves);
+        }
         if let Some(history) = lot.history.as_mut() {
-            let due = (sim.clock.mode() == ClockMode::Realtime)
-                .then(|| (sim.clock.real_anchor(), sim.clock.anchor()));
+            let due = sim.clock.real_pace().map(|real| (real, sim.clock.anchor()));
             history.begin_lot(plan.ticks, sim.steps_slept(), due);
         }
         // A resume from a pause goes with the first lot that plays a step, where node 10 ends
@@ -7831,17 +8455,11 @@ impl FrameConductor {
         } else {
             0
         };
-        // A run of publications to repair: the lot carries it, which node 1 gives the
-        // publication; an ordinary lot reads one empty field (`frame.md` amendment 38 point 2
-        // (e), S10).
-        if entry.carry.is_some() {
-            let stages = SkippingStages {
-                stages: &self.stages,
-                ring_stages: &self.ring_stages,
-                order: self.ring_order,
-                rule: hidden_rule(&self.settings, now),
-            };
-            carry_lot(entry, lot, stages);
+        // A run of publications to open or to go on from a new graph: the lot carries it, which
+        // node 1 gives the publication; an ordinary lot reads one empty field (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
+        // amendment 38 point 2 (e), S10).
+        if let Some(resume) = entry.resume.take() {
+            lot.add_resume(resume);
         }
         core::mem::swap(&mut lot.queue, &mut sim.queue);
         let over_half = lot.returns.over_half();
@@ -7884,6 +8502,7 @@ impl FrameConductor {
                 if markers && is_main && plan.ticks > 0 {
                     self.sim_started = true;
                 }
+                self.inputs_sampled |= samples;
                 StepsLaunch::Left
             }
             Err(refused) => {
@@ -7915,8 +8534,8 @@ impl FrameConductor {
 
     /// For each stage at home, its image if one is due with something new to show or asked by
     /// the system; while a track in lockstep plays, the phase master's image once the steps of
-    /// the image are all back. `pass` says which stages: the master alone, before the lots of
-    /// the cycle, or every stage still at home, after them.
+    /// the image are all back. `pass` says which stages: those that show every step and the
+    /// master, before the lots of the cycle, or every stage still at home, after them.
     fn launch_images(
         &mut self,
         now: Nanos,
@@ -7976,12 +8595,12 @@ impl FrameConductor {
         }
         // No port is replaced while the pass runs.
         let port_room = self.port.capacity();
-        // The master's pass looks at the master alone.
-        let ranks = match pass {
-            ImagePass::Master => master.map_or(0..0, |master| {
-                let rank = usize::from(master.0);
-                rank..rank.saturating_add(1)
-            }),
+        // The first pass asks the stages that read a slot before the master, then the master: a lot
+        // that left first would go on in the slot the first of them is to read, at each cycle.
+        let places = match pass {
+            ImagePass::Master => master
+                .and_then(|master| self.ring_stages.iter().position(|&stage| stage == master.0))
+                .map_or(0..0, |place| 0..place.saturating_add(1)),
             ImagePass::All => 0..self.stages.len(),
         };
         self.image_pass = self.image_pass.wrapping_add(1);
@@ -7991,10 +8610,14 @@ impl FrameConductor {
             paced,
             master,
         };
-        for rank in ranks {
+        for place in places {
             if self.port_flight >= port_room {
                 return;
             }
+            let rank = match pass {
+                ImagePass::Master => self.ring_stages.get(place).copied().map_or(0, usize::from),
+                ImagePass::All => place,
+            };
             match held_at(&self.stages, rank).and_then(|stage| stage.group) {
                 None => {
                     let _ = self.offer_image(rank, lead, report);
@@ -8005,7 +8628,7 @@ impl FrameConductor {
     }
 
     /// Asks the stages of the group of rank `group` for an image in turn, once per pass of the
-    /// images (`frame.md` amendment 39 point 7): none while an image of the group is out, the image
+    /// images (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 7): none while an image of the group is out, the image
     /// led or not; otherwise from the stage after the last that left, in the circular order of
     /// the group, until one leaves. A stage due that waits for the group out is counted once per
     /// cycle, in the pass of every stage.
@@ -8101,7 +8724,7 @@ impl FrameConductor {
         let Some(stage) = held_at_mut(&mut self.stages, rank) else {
             return false;
         };
-        // A stage that leaves is asked no image (`frame.md` amendment 39 point 4).
+        // A stage that leaves is asked no image (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 4).
         if stage.launched.is_some() || stage.carrier.is_none() || stage.leaving {
             return false;
         }
@@ -8148,7 +8771,7 @@ impl FrameConductor {
                     .flatten()
                     .any(|entry| entry.ring.has_for(in_ring)))
             .then_some(ImageReason::Awake),
-            // On demand (`frame.md` amendment 22 point 2): each term read only while the
+            // On demand (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 2): each term read only while the
             // ones before it are false.
             OutputRedraw::OnDemand => {
                 if request.redraw {
@@ -8174,7 +8797,7 @@ impl FrameConductor {
                 } else if self.entries.iter().flatten().any(|entry| {
                     // Never an image left on a state that is not the last: the stage draws
                     // until an image that left shows the end of the last step that changed
-                    // something, one image more than the instant alone would ask (`frame.md`
+                    // something, one image more than the instant alone would ask (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
                     // amendment 36 point 7).
                     entry.changed_until.is_some_and(|until| {
                         stage
@@ -8205,7 +8828,7 @@ impl FrameConductor {
             {
                 // A due image that served the time held passed without leaving: the stage
                 // did not draw it, and no later image will; the time is let go, so that its
-                // next due image leaves the sleep again (`frame.md` amendment 36 point 7).
+                // next due image leaves the sleep again (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 36 point 7).
                 stage.dated = None;
             }
             if stage.redraw == OutputRedraw::OnDemand && stage.rested_at.is_none() {
@@ -8249,11 +8872,7 @@ impl FrameConductor {
         else {
             return;
         };
-        let rule = hidden_rule(&self.settings, now);
         let mut over_half = false;
-        // A stage that may skip takes only its newest slots: the steps of the older ones are
-        // skipped.
-        let mut skipped = 0_u64;
         // Whether it takes the slots of a track in lockstep.
         let mut turns_taken = false;
         // What the image takes, for the record of its history.
@@ -8267,10 +8886,7 @@ impl FrameConductor {
                 let Some(entry) = entry_in(&mut self.entries, id) else {
                     continue;
                 };
-                // A stage that may skip takes every slot of a track that plays no step: it loses
-                // nothing there (`frame.md` amendment 38 point 2 (j)). A stage passed draws
-                // again: its slots wait for it again (point 2 (i)).
-                let takes_all = skips && !matches!(track.state, TrackState::Awake);
+                // A stage passed draws again: its slots wait for it again (point 2 (i)).
                 if skips {
                     entry.ring.unpass_stage(in_ring);
                 }
@@ -8286,37 +8902,18 @@ impl FrameConductor {
                 // A track in lockstep waits for the image: the master leaves it nothing.
                 let lockstep_track = track.clock.mode() == ClockMode::Lockstep;
                 turns_taken = turns_taken || lockstep_track;
-                let older = if takes_all {
-                    entry
-                        .ring
-                        .take_all_for_image(in_ring, !lockstep_track, &mut take)
-                } else {
-                    let kept = entry.awaiting_last;
-                    entry
-                        .ring
-                        .take_for_image_kept(in_ring, lockstep_track, kept, &mut take)
-                };
-                // What the slots it freed published is lost now, whether the image leaves or
-                // not, before what it reads (point 2 (d)); what it reads moves its run once it
-                // leaves (point 2 (c)).
-                if skips {
-                    let lost = entry.ring.take_skipped();
-                    if lost.through.is_some() {
-                        let stages = SkippingStages {
-                            stages: &self.stages,
-                            ring_stages: &self.ring_stages,
-                            order: self.ring_order,
-                            rule,
-                        };
-                        if lose(entry, in_ring, lost, (stages, Some(rank))) {
-                            // What `frame.status` says of its views changed.
-                            self.touched.track(id);
-                        }
-                    }
-                    let taken = input.taken.get(before..).unwrap_or_default();
-                    entry.run_read = read_run(entry, rank, taken);
-                }
-                skipped = skipped.saturating_add(u64::from(older));
+                entry
+                    .ring
+                    .take_for_image(in_ring, lockstep_track, &mut take);
+                count_folded(
+                    entry,
+                    &self.ring_stages,
+                    &mut self.stages,
+                    &mut self.touched,
+                );
+                // What it reads moves its run once it leaves (point 2 (c)).
+                let taken = input.taken.get(before..).unwrap_or_default();
+                entry.run_read = read_run(entry, rank, taken);
             }
             took.slots = t3dd_base::saturated_u16(input.taken.len());
             took.starved = input.taken.is_empty();
@@ -8330,16 +8927,8 @@ impl FrameConductor {
                 took.last = Some(took.last.map_or(last, |held| held.max(last)));
             }
             if !input.consumers.is_empty() {
-                // Slots of more steps than before (`frame.pipeline.max_pending_ticks` raised):
-                // the steps an image lends get their room now, before the image leaves; one
-                // comparison per slot otherwise.
-                let steps = input
-                    .taken
-                    .iter()
-                    .map(FrameSlot::capacity)
-                    .max()
-                    .unwrap_or(0);
-                input.feed.reserve(input.taken.capacity(), steps);
+                input.main = self.main_steps();
+                input.ready_feed();
             }
         }
         let Some(stage) = held_at_mut(&mut self.stages, rank) else {
@@ -8359,20 +8948,23 @@ impl FrameConductor {
                 stage.noted = ImageRecord {
                     image: image.0,
                     at: request.at,
-                    skipped: t3dd_base::saturated_u32_of(skipped),
+                    skipped: t3dd_base::saturated_u32_of(
+                        stage.skipped.saturating_sub(stage.skipped_noted),
+                    ),
                     ..took
                 };
+                stage.skipped_noted = stage.skipped;
                 stage.launched = Some(now);
                 stage.retry_at = None;
                 // One image answers every request of the system that came before it left.
                 stage.system_asked = false;
                 stage.reason = Some(reason);
                 stage.last_image = Some(now);
-                // Every image launched shows the stage: a hidden window launches none (`frame.md`
+                // Every image launched shows the stage: a hidden window launches none (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
                 // amendment 38 point 2 (i)).
                 stage.shown_at = now;
                 // A time of display held is served only by the image aimed at it: one that
-                // left before it, for news, keeps it (`frame.md` amendment 22 point 10 (a) (3)).
+                // left before it, for news, keeps it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 10 (a) (3)).
                 if stage
                     .dated
                     .is_some_and(|dated| serves(&request, stage.stage.rate(), dated))
@@ -8441,11 +9033,12 @@ impl FrameConductor {
             }
             Err(refused) => {
                 stage.refused += 1;
-                if stage.system_asked {
-                    // The stage took the request as answered: it is asked again at the next
-                    // cycle, which the deadline of the retry below brings; without a cadence of
-                    // its own nor a period of the images (no track, no stage at a cadence), the
-                    // retry has none, and the next wake, whatever brings it, does.
+                if stage.system_asked || (request.redraw && !lockstep) {
+                    // The stage took the request, of the system or its own, as answered: it is
+                    // asked again at the next cycle, which the deadline of the retry below brings;
+                    // without a cadence of its own nor a period of the images (no track, no stage
+                    // at a cadence), the retry has none, and the next wake, whatever brings it,
+                    // does.
                     self.board.requests().ask_again(rank);
                 }
                 let own = stage.stage.rate().map(period_of);
@@ -8467,23 +9060,12 @@ impl FrameConductor {
         };
         // What the image read of the runs moves them once it left; refused, nothing of them
         // moves.
-        if skips {
-            settle_runs(
-                (&mut self.tracks, &mut self.entries),
-                (&mut self.rest, &mut self.touched),
-                (&self.ring_stages, self.ring_order, now),
-                left,
-            );
-        }
-        if skipped > 0 {
-            count_skipped(
-                &self.ring_stages,
-                &mut self.stages,
-                &mut self.touched,
-                in_ring,
-                skipped,
-            );
-        }
+        settle_runs(
+            (&mut self.tracks, &mut self.entries),
+            (&mut self.rest, &mut self.touched),
+            now,
+            left,
+        );
     }
 
     /// The next deadline: the earliest step due of a track at home that may play, image of a
@@ -8541,6 +9123,15 @@ impl FrameConductor {
                 deadline = earlier(deadline, track.clock.due_at(drop_at).max(now));
                 continue;
             }
+            // Held at the step a replay owes a line to: woken by the replay that gives it, or
+            // when it stops waiting.
+            if track.state == TrackState::Awake
+                && let Some(wait) = entry.replay_wait
+                && wait.held
+            {
+                deadline = earlier(deadline, wait.until.max(now));
+                continue;
+            }
             match track.state {
                 TrackState::Awake => match track.clock.next_due() {
                     Due::At(at) => deadline = earlier(deadline, at.max(now)),
@@ -8586,6 +9177,12 @@ impl FrameConductor {
             let Some(stage) = stage else {
                 continue;
             };
+            // A graph that waits though its image is home was put off at this cycle: tried again
+            // then at the latest. Its image out, its return wakes the conductor.
+            if stage.next_graph.is_some() && stage.launched.is_none() && !stage.leaving {
+                let retry = now.saturating_add(self.settings.output_graph_retry());
+                deadline = earlier(deadline, retry);
+            }
             // Gone at its image's return; or waiting for its group, whose image wakes the
             // conductor as it comes back.
             if stage.launched.is_some() || stage.leaving || self.group_out(stage) {
@@ -8598,7 +9195,7 @@ impl FrameConductor {
                 Some(Retry::OnWake) => {}
                 Some(Retry::At(_)) | None => {
                     // At rest, its next due image waits for news, unless it holds a time of
-                    // display (`frame.md` amendment 22 point 10 (a) (3)).
+                    // display (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 10 (a) (3)).
                     // A deadline of a track at a variable step keeps the master's images, which
                     // play its steps: each due image for a deadline in steps, the first due once
                     // the time of a deadline in simulated time is reached; never sooner, never
@@ -8682,7 +9279,7 @@ fn control_alone(
     (finishes_due, alone_holds): (&mut u32, &mut u32),
 ) {
     let stepping = entry.hold.is_some();
-    // Who pauses the track if this order or the end of its steps does (`frame.md` amendment
+    // Who pauses the track if this order or the end of its steps does (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment
     // 17 point 161 (b)): the call of the order, or of the steps that end.
     let was_paused = matches!(sim.state, TrackState::Paused { .. });
     let by = order
@@ -8712,13 +9309,17 @@ fn control_alone(
     }
 }
 
+/// Fixed (structure): the slots each stage may keep from the steps of a track: one in its image,
+/// one that waits for it.
+const SLOTS_PER_STAGE: usize = 2;
+
 /// Fixed (math): the parts of a period whose one is the tolerance of a time of display, half a
-/// period (`frame.md` amendment 22 point 10 (c)).
+/// period (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 10 (c)).
 const HALVES: u64 = 2;
 
 /// Whether the image of `request` serves the time of display `dated`: its time of display
 /// aimed at (its start when it says none) is not earlier than `dated` by more than half the
-/// period of its stage at `rate`, none for a stage without a cadence of its own (`frame.md`
+/// period of its stage at `rate`, none for a stage without a cadence of its own (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 22 point 10 (c)).
 #[inline]
 fn serves(request: &ImageRequest, rate: Option<Rate>, dated: Nanos) -> bool {
@@ -8730,14 +9331,15 @@ fn serves(request: &ImageRequest, rate: Option<Rate>, dated: Nanos) -> bool {
         >= dated
 }
 
-/// The run of publications of a view on a track (`frame.md` amendment 38 point 2 (a)): a view
-/// is a stage that may skip; the master and the stages that show every step have none.
+/// The run of publications of a stage on a track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (a)). Said for a
+/// view, a stage that may skip; one that shows every step reads its own the same way.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ViewRun {
-    /// The view holds every change of the track up to `held`; `owes`: it lost something
-    /// published after `held`, which every lot of steps carries until it reads it.
-    Open { held: PublishCursor, owes: bool },
-    /// A complete publication is asked for it, or on its way to it, kept until it reads it.
+    /// The view holds every change the slots it read published, and the slots that wait for it
+    /// hold all that came after. `owes`: it is late, and the lots of steps publish again what
+    /// changed since the last slot it read, until it reads one of them.
+    Open { owes: bool },
+    /// A complete publication is asked for it, or on its way to it.
     Awaiting,
     /// It holds nothing sure, owes nothing, waits for nothing, costs nothing: it asks the scene
     /// again at its next image.
@@ -8754,68 +9356,33 @@ struct RunRead {
     run: ViewRun,
 }
 
-/// Whether what slots freed unread published (`skipped`) goes past `held`, where a run holds: a
-/// loss (amendment 38 point 2 (d)).
-#[inline]
-fn lost_past(skipped: SkippedRun, held: PublishCursor) -> bool {
-    skipped
-        .through
-        .is_some_and(|through| !through.no_later_than(held))
-}
-
 /// What the image of `stage` reads of its run on `entry` in `taken`, the slots of the track it
-/// took in their order (`frame.md` amendment 38 point 2 (c)). Open: a slot published after a
-/// cursor no later than where the run holds continues it (it holds then through the later of
-/// both, and owes nothing more); one published after a later cursor breaks it (it owes); a
-/// slot that published nothing changes nothing. Awaiting or closed: the first complete slot opens
-/// it at its `through`, then the reading goes on; nothing before it counts. Pure. Nothing for a
-/// track that never published.
+/// took in their order (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (c)). Open: no slot is ever lost to it, a
+/// slot that published continues the run, and it is no longer late. Awaiting or closed: the first
+/// complete slot opens it; nothing before it counts. Pure. Nothing for a track that never
+/// published.
 #[inline]
 fn read_run(entry: &TrackEntry, stage: usize, taken: &[FrameSlot]) -> Option<RunRead> {
     entry.through?;
     let mut run = *entry.runs.get(stage)?;
-    for slot in taken {
-        let publication = slot.publication();
-        let Some(after) = publication.after() else {
+    for publication in taken.iter().map(FrameSlot::publication) {
+        if publication.through().is_none() {
             continue;
-        };
-        run = match run {
-            ViewRun::Open { held, .. } if after.no_later_than(held) => ViewRun::Open {
-                held: publication
-                    .through()
-                    .map_or(held, |through| PublishCursor::later(held, through)),
-                owes: false,
-            },
-            ViewRun::Open { held, .. } => ViewRun::Open { held, owes: true },
-            ViewRun::Awaiting | ViewRun::Closed => {
-                match publication
-                    .through()
-                    .filter(|_| after == PublishCursor::NEVER)
-                {
-                    Some(through) => ViewRun::Open {
-                        held: through,
-                        owes: false,
-                    },
-                    None => run,
-                }
-            }
-        };
+        }
+        if matches!(run, ViewRun::Open { .. }) || publication.after() == Some(PublishCursor::NEVER)
+        {
+            run = ViewRun::Open { owes: false };
+        }
     }
     Some(RunRead { stage, run })
 }
 
 /// The image of the stage of `read` left: its run takes what it read. A closed view that read no
-/// complete slot waits for one, asked once (« never » in the resume of the track, `frame.md`
-/// amendment 38 point 2 (c)); a run opened on a complete slot counts it. Every image of a view
-/// passes here: not cold, and an open view that owes nothing and holds a later version
-/// computes nothing again (`run_moved`). Whether its run moved, and whether the track must now
-/// publish for a view.
+/// complete slot waits for one, asked once (« never » in the resume of the track, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
+/// amendment 38 point 2 (c)); a run opened on a complete slot counts it. Whether its run moved, and
+/// whether the track must now publish for a view.
 #[inline]
-fn apply_run(
-    entry: &mut TrackEntry,
-    read: RunRead,
-    (ring_stages, order): (&[u16], RingOrder),
-) -> (bool, bool) {
+fn apply_run(entry: &mut TrackEntry, read: RunRead) -> (bool, bool) {
     let Some(run) = entry.runs.get_mut(read.stage) else {
         return (false, false);
     };
@@ -8827,43 +9394,22 @@ fn apply_run(
         }
         read => read,
     };
-    let moved = run_moved(before, *run) || read.run == ViewRun::Closed;
-    if moved {
-        if matches!(before, ViewRun::Awaiting | ViewRun::Closed)
-            && matches!(*run, ViewRun::Open { .. })
-            && let Some(completes) = entry.completes.get_mut(read.stage)
-        {
-            *completes = completes.saturating_add(1);
-        }
-        recount_runs(entry, ring_stages, order);
+    if matches!(before, ViewRun::Awaiting | ViewRun::Closed)
+        && matches!(*run, ViewRun::Open { .. })
+        && let Some(completes) = entry.completes.get_mut(read.stage)
+    {
+        *completes = completes.saturating_add(1);
     }
-    (moved, entry.carry.is_some())
-}
-
-/// Whether a run that goes from `before` to `after` changes what its track computes of its runs
-/// (`recount_runs`): its state, whether it owes, or, while it owes, the version it holds. An open
-/// run that owes nothing and holds a later version changes nothing there.
-#[inline]
-fn run_moved(before: ViewRun, after: ViewRun) -> bool {
-    match (before, after) {
-        (
-            ViewRun::Open {
-                held: was,
-                owes: owed,
-            },
-            ViewRun::Open { held, owes },
-        ) => owed != owes || (owes && was != held),
-        (before, after) => before != after,
-    }
+    (before != *run, entry.resume.is_some())
 }
 
 /// What the image of a view read of the run of each track, applied when it `left`
 /// (`apply_run`), dropped when it was refused; a track asleep that must now publish for a view
-/// is woken, its game time unchanged (`frame.md` amendment 38 point 2 (j)).
+/// is woken, its game time unchanged (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (j)).
 fn settle_runs(
     (tracks, entries): (&mut TrackTable, &mut [Option<TrackEntry>]),
     (rest, touched): (&mut Rest, &mut TouchedMarks),
-    (ring_stages, order, now): (&[u16], RingOrder, Nanos),
+    now: Nanos,
     left: bool,
 ) {
     for (id, sim) in tracks.iter_mut() {
@@ -8876,7 +9422,7 @@ fn settle_runs(
         if !left {
             continue;
         }
-        let (moved, publishes) = apply_run(entry, read, (ring_stages, order));
+        let (moved, publishes) = apply_run(entry, read);
         if moved {
             // What `frame.status` says of its views changed.
             touched.track(id);
@@ -8891,138 +9437,41 @@ fn settle_runs(
     }
 }
 
-/// `owed`, `awaiting_last` and `carry` of `entry` computed again from the runs of its views,
-/// the stages that may skip in the order `order` of the rings (`frame.md` amendment 38 point 2
-/// (e), (g)): when a run changes state or, owing, the version it holds (`run_moved`), a stage
-/// is added, the stages are ordered again; never for an open view that owes nothing and reads
-/// on.
-fn recount_runs(entry: &mut TrackEntry, ring_stages: &[u16], order: RingOrder) {
-    let mut owed = None;
-    let mut awaiting_last = None;
-    for (rank, &stage) in ring_stages
-        .iter()
-        .enumerate()
-        .skip(usize::from(order.kept()))
-    {
-        match entry.runs.get(usize::from(stage)) {
-            Some(&ViewRun::Open { held, owes: true }) => {
-                owed = Some(PublishCursor::merge(owed, held));
-            }
-            Some(ViewRun::Awaiting) => awaiting_last = u16::try_from(rank).ok(),
-            _ => {}
+/// Where the next lot of steps of `entry` publishes from for its late views
+/// (`FrameRing::late_since`), each marked owed; none while no view is late.
+fn rejoin_views(entry: &mut TrackEntry, ring_stages: &[u16]) -> Option<PublishCursor> {
+    let runs = &mut entry.runs;
+    entry.ring.late_since(|rank| {
+        let stage = ring_stages.get(usize::from(rank)).copied();
+        if let Some(run) = stage.and_then(|stage| runs.get_mut(usize::from(stage)))
+            && matches!(run, ViewRun::Open { .. })
+        {
+            *run = ViewRun::Open { owes: true };
         }
-    }
-    entry.owed = owed;
-    entry.awaiting_last = awaiting_last;
-    refresh_carry(entry);
+    })
 }
 
-/// `carry`, the resume and what is owed merged: the one field the launch of a lot reads.
+/// Counts the steps whose placements left the ring of `entry` before their stage read them
+/// (`FrameRing::take_folded`): skipped by that stage and by every one after it.
 #[inline]
-fn refresh_carry(entry: &mut TrackEntry) {
-    entry.carry = match (entry.resume, entry.owed) {
-        (Some(resume), owed) => Some(PublishCursor::merge(owed, resume)),
-        (None, owed) => owed,
-    };
-}
-
-/// A lot of steps of `entry` leaves while `carry` holds something (`frame.md` amendment 38 point
-/// 2 (e)): the views that owe and are hidden close; the lot carries what is left, merged into
-/// its resume; the resume, once, is spent. Node 1 notes it in the lot's slot, where a fault
-/// before a step closes takes it back (`FrameSlot::take_back_resume`).
-fn carry_lot(entry: &mut TrackEntry, lot: &mut TrackLot, stages: SkippingStages<'_>) {
-    close_hidden(entry, stages, None);
-    if let Some(carry) = entry.carry {
-        lot.resume = Some(PublishCursor::merge(lot.resume, carry));
-    }
-    entry.resume = None;
-    refresh_carry(entry);
-}
-
-/// Slots that published `lost` were freed unread or taken back, from the stage of rank `from`
-/// in the ring (`frame.md` amendment 38 point 2 (d)): lost to it and to every view after it. An
-/// open view whose run they go past owes, or, hidden, closes; a view that waits or is closed
-/// loses nothing. Whether a run moved.
-fn lose(
+fn count_folded(
     entry: &mut TrackEntry,
-    from: u16,
-    lost: SkippedRun,
-    (stages, drawing): (SkippingStages<'_>, Option<usize>),
-) -> bool {
-    let mut moved = false;
-    for &stage in stages
-        .ring_stages
-        .iter()
-        .skip(usize::from(from.max(stages.order.kept())))
-    {
-        let index = usize::from(stage);
-        let Some(run) = entry.runs.get_mut(index) else {
-            continue;
-        };
-        let ViewRun::Open { held, owes } = *run else {
-            continue;
-        };
-        if !lost_past(lost, held) {
-            continue;
-        }
-        // The stage whose image frees them draws: never hidden on that path. An image refused
-        // counts as shown: its stage owes, and tries again.
-        if drawing != Some(index)
-            && held_at(stages.stages, index).is_some_and(|stage| stage_hidden(stage, stages.rule))
-        {
-            *run = ViewRun::Closed;
-            moved = true;
-        } else if !owes {
-            *run = ViewRun::Open { held, owes: true };
-            moved = true;
-        }
-    }
-    if moved {
-        recount_runs(entry, stages.ring_stages, stages.order);
-    }
-    moved
-}
-
-/// A lot of steps of `entry` carried a resume no later than `after` and published nothing: nothing
-/// it watches changed since `after`, up to its last step. Every open view that owes and holds
-/// from `after` on holds the track as it is: it owes nothing more (`frame.md` amendment 38 point
-/// 2 (f)), even if it never reads that slot (a view that draws on news, at rest, which the slot
-/// of nothing passes). Cold.
-#[cold]
-#[inline(never)]
-fn pay_unchanged(
-    entry: &mut TrackEntry,
-    after: PublishCursor,
-    (ring_stages, order): (&[u16], RingOrder),
+    ring_stages: &[u16],
+    stages: &mut [Option<StageEntry>],
+    touched: &mut TouchedMarks,
 ) {
-    let mut moved = false;
-    for run in &mut entry.runs {
-        if let ViewRun::Open { held, owes: true } = *run
-            && after.no_later_than(held)
-        {
-            *run = ViewRun::Open { held, owes: false };
-            moved = true;
-        }
-    }
-    if moved {
-        recount_runs(entry, ring_stages, order);
-    }
+    entry.ring.take_folded(|rank, steps| {
+        count_skipped(ring_stages, stages, touched, rank, u64::from(steps));
+    });
 }
 
-/// The views of `entry` that are hidden close (`frame.md` amendment 38 point 2 (e), (i)): at the
-/// launch of a lot that carries a debt (`news_only` none), those that owe; at a take back, every
-/// one, open or waiting, and its ring passes them (`news_only`, the stages that draw only on
-/// news; R2'). A view back is never hidden: its image showed it (R1). Cold.
-#[cold]
-#[inline(never)]
-fn close_hidden(entry: &mut TrackEntry, stages: SkippingStages<'_>, news_only: Option<&[bool]>) {
-    let mut moved = false;
-    for (rank, &stage) in stages
-        .ring_stages
-        .iter()
-        .enumerate()
-        .skip(usize::from(stages.order.kept()))
-    {
+/// The views of `entry` that are hidden close (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (i)), and its ring
+/// passes them (`news_only`, the stages that draw only on news): as a lot of steps leaves while
+/// slots wait for a view. From the last one, so that a view whose image is out is passed too once
+/// none behind it reads. A view back is never hidden: its image showed it (R1).
+fn close_hidden(entry: &mut TrackEntry, stages: SkippingStages<'_>, news_only: &[bool]) {
+    let views = usize::from(stages.order.kept());
+    for (rank, &stage) in stages.ring_stages.iter().enumerate().skip(views).rev() {
         let index = usize::from(stage);
         if !held_at(stages.stages, index).is_some_and(|stage| stage_hidden(stage, stages.rule)) {
             continue;
@@ -9030,52 +9479,11 @@ fn close_hidden(entry: &mut TrackEntry, stages: SkippingStages<'_>, news_only: O
         let Some(run) = entry.runs.get_mut(index) else {
             continue;
         };
-        let closes = match news_only {
-            Some(_) => *run != ViewRun::Closed,
-            None => matches!(run, ViewRun::Open { owes: true, .. }),
-        };
-        if closes {
-            *run = ViewRun::Closed;
-            moved = true;
-        }
-        if let (Some(news_only), Ok(rank)) = (news_only, u16::try_from(rank)) {
+        *run = ViewRun::Closed;
+        if let Ok(rank) = u16::try_from(rank) {
             entry.ring.pass_stage(rank, news_only);
         }
     }
-    if moved {
-        recount_runs(entry, stages.ring_stages, stages.order);
-    }
-}
-
-/// A lot took back a slot kept for a view that waits (`frame.md` amendment 38 point 2 (h), R2'):
-/// each view that waits, of rank at least `from`, closes; one that is not hidden by `rule` is
-/// asked for an image, out of its rest, at which it asks the scene again; a hidden one costs
-/// nothing more. Cold.
-#[cold]
-#[inline(never)]
-fn force_close(
-    entry: &mut TrackEntry,
-    (stages, resting, touched): (&mut [Option<StageEntry>], &mut u32, &mut TouchedMarks),
-    (ring_stages, order, rule): (&[u16], RingOrder, HiddenRule),
-    from: u16,
-) {
-    for &stage in ring_stages.iter().skip(usize::from(from.max(order.kept()))) {
-        let index = usize::from(stage);
-        let Some(run) = entry.runs.get_mut(index) else {
-            continue;
-        };
-        if *run != ViewRun::Awaiting {
-            continue;
-        }
-        *run = ViewRun::Closed;
-        if let Some(stage) = held_at_mut(stages, index)
-            && !stage_hidden(stage, rule)
-        {
-            stage.ask_image(resting, rule.now);
-            touched.stage(index);
-        }
-    }
-    recount_runs(entry, ring_stages, order);
 }
 
 /// The stages, their order in the rings, and the rule that says one hidden: what the runs of
@@ -9088,7 +9496,7 @@ struct SkippingStages<'a> {
     rule: HiddenRule,
 }
 
-/// What says a stage that may skip hidden at an instant (`frame.md` amendment 38 point 2 (i)):
+/// What says a stage that may skip hidden at an instant (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (i)):
 /// not shown for more than `frame.output.hidden_after_ms`, nor for more than
 /// `frame.output.hidden_after_periods` of its own periods.
 #[derive(Clone, Copy, Debug)]
@@ -9195,21 +9603,19 @@ fn journal_raise(asked: u32, raised: u32, now: bool) {
 }
 
 /// Gives `entry` the ring reserved for its new `max_pending_ticks` — raised by lockstep, or
-/// read from the settings of the track — and the clock that bound, once every slot of its ring
-/// is home; before, nothing. Whether it was put in place.
+/// read from the settings of the track — and the clock the bounds that waited with it, once every
+/// slot of its ring is home; before, nothing. Whether it was put in place.
 fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
     if entry.pending_raise.is_none() || entry.ring.free_slots() != entry.ring.slots() {
         return false;
     }
-    let Some((raised, mut ring)) = entry.pending_raise.take() else {
+    let Some((limits, mut ring)) = entry.pending_raise.take() else {
         return false;
     };
     // The boxes of the copies of the settings, and the stages passed with the copies they hold.
     ring.take_settings_from(&mut entry.ring);
     let replaced = core::mem::replace(&mut entry.ring, ring);
     entry.old_rings.push(replaced);
-    let mut limits = sim.clock.limits();
-    limits.max_pending_ticks = raised;
     sim.clock.reload_limits(limits);
     true
 }
@@ -9413,10 +9819,10 @@ fn follow_clock(
     let (master, order) = how;
     // The mode the track runs: it takes a new one at its next cycle at home, before this.
     let mode = sim.clock.mode();
-    // The values asked, said beside those in effect (`frame.md` amendment 14 point 137 (b)).
+    // The values asked, said beside those in effect (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (b)).
     entry.asked = TrackAsked::of(&clock);
     // The step mode at the boundary; the rate with a reload of the clock, at the service point
-    // (`frame.md` amendment 14 point 134).
+    // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 134).
     if let Some(step_mode) = clock.step_mode {
         take_step_mode(sim, rest, step_mode, now);
     }
@@ -9427,13 +9833,8 @@ fn follow_clock(
         sim.clock.set_speed(wanted.speed, now);
     }
     sim.clock.set_variable_bounds(wanted.variable);
-    // The steps pending the track will run: those of the ring reserved that waits to take the
-    // place of its ring, when one waits.
-    let mut limits = sim.clock.limits();
-    let running = limits.max_pending_ticks;
-    if let Some((raised, _)) = &entry.pending_raise {
-        limits.max_pending_ticks = *raised;
-    }
+    let running = sim.clock.limits();
+    let limits = entry.limits_to_run(running);
     let rate_moved = rate != sim.clock.rate();
     if wanted.limits == limits
         && wanted.lockstep_substeps == sim.clock.lockstep_substeps()
@@ -9450,7 +9851,7 @@ fn follow_clock(
         facts: rate_moved || wanted.limits.max_backlog_ticks != limits.max_backlog_ticks,
         // A ring of another size than the one it runs and the one that waits: the same size is
         // never asked again.
-        ring: (pending != running && pending != limits.max_pending_ticks)
+        ring: (pending != running.max_pending_ticks && pending != limits.max_pending_ticks)
             .then_some((entry.ring.slots(), order)),
         done: false,
     });
@@ -9481,7 +9882,7 @@ impl Drop for FrameConductor {
             // No request of a stage waits for a conductor gone: each is refused, and each one
             // deposited from now on comes back at once.
             self.board.close_requests();
-            self.refuse_waiting();
+            self.refuse_waiting(None);
             // The conductor keeps no scheduler: it cannot give back its port and its slots of
             // graph alone.
             t3dd_journal::journal!(
@@ -9504,13 +9905,15 @@ fn fault_code(outcome: &RunOutcome) -> Option<t3dd_base::ErrorCode> {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT};
+    use t3dd_base::test_support::{Lift, Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 
     use super::*;
+    use crate::conductor::activity::LeaseHold;
     use crate::conductor::{NoServices, ParkWaiter, StageState};
     use crate::test_support::NeverDueStage;
     use crate::track::TrackRole;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use t3dd_tasks::CoreOccupancy;
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
     /// The step mode asked follows its setting in lockstep too: a variable step asked again is
@@ -9559,28 +9962,6 @@ mod tests {
             Nanos(9)
         ));
         Ok(())
-    }
-
-    /// An open view that owes nothing and reads on computes nothing again for its track; a run
-    /// that changes state, or comes to owe, or pays, does (`run_moved`, `frame.md` amendment 38
-    /// point 15 (f)).
-    #[test]
-    fn an_open_view_reading_on_computes_nothing_again() {
-        let held = |version| PublishCursor::at(t3dd_ecs::change::WorldVersion(version));
-        let open = |version, owes| ViewRun::Open {
-            held: held(version),
-            owes,
-        };
-        assert!(!run_moved(open(1, false), open(5, false)), "reads on");
-        assert!(
-            !run_moved(open(1, true), open(1, true)),
-            "owes still, same version"
-        );
-        assert!(run_moved(open(1, false), open(1, true)), "comes to owe");
-        assert!(run_moved(open(1, true), open(5, false)), "pays");
-        assert!(run_moved(ViewRun::Awaiting, open(5, false)), "opens");
-        assert!(run_moved(open(1, false), ViewRun::Closed), "closes");
-        assert!(!run_moved(ViewRun::Awaiting, ViewRun::Awaiting));
     }
 
     /// A loop that ends on a failed cycle while it rests gives the rest back, as one that
@@ -9794,17 +10175,18 @@ mod tests {
         Ok(())
     }
 
-    /// A wait that asks the loop to stop in its first sleep, as another thread does while the
-    /// conductor sleeps, and is woken by it; then waits as the wait it wraps.
-    struct StopsInItsSleep {
+    /// A wait that calls `first` in its first sleep, with the deadline that sleep is given, and
+    /// comes back at once, as woken: the time never passes in it. It then waits as the wait it
+    /// wraps.
+    struct WokenInItsFirstSleep<F> {
         inner: Box<dyn ConductorWaiter>,
-        stop: Option<ConductorStop>,
+        first: Option<F>,
     }
 
-    impl ConductorWaiter for StopsInItsSleep {
+    impl<F: FnOnce(Option<Nanos>) + Send> ConductorWaiter for WokenInItsFirstSleep<F> {
         fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-            if let Some(stop) = self.stop.take() {
-                stop.request();
+            if let Some(first) = self.first.take() {
+                first(deadline);
                 return WakeCause::Woken;
             }
             self.inner.wait_until(deadline)
@@ -9835,9 +10217,10 @@ mod tests {
             NonZeroUsize::MIN,
         ));
         let wrapped = core::mem::replace(&mut conductor.waiter, placeholder);
-        conductor.waiter = Box::new(StopsInItsSleep {
+        // Asked in the sleep, as another thread does while the conductor sleeps.
+        conductor.waiter = Box::new(WokenInItsFirstSleep {
             inner: wrapped,
-            stop: Some(stop),
+            first: Some(move |_: Option<Nanos>| stop.request()),
         });
         let mut services = NoServices;
         let _ = conductor.run(&scheduler, &mut services)?;
@@ -9852,6 +10235,369 @@ mod tests {
             "no cycle after the sleep the stop came in: {status:?}"
         );
         conductor.close(&scheduler, &mut services)?;
+        Ok(())
+    }
+
+    /// A facade that wants its next cycle by an instant.
+    struct WantsACycleAt(Nanos);
+
+    impl ServiceSource for WantsACycleAt {
+        fn pending(&self, _track: TrackId) -> ServiceDemand {
+            ServiceDemand::NONE
+        }
+
+        fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+            ServiceBundle::new(track, demand)
+        }
+
+        fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+        fn at_cycle_end(&mut self, _now: Nanos) -> Option<Nanos> {
+            Some(self.0)
+        }
+    }
+
+    /// The loop gives its wait the very instant asked of it: a loop that adds to it between its
+    /// cycle and its wait, late by its own fault at each due, is seen here, without a bound on the
+    /// time of the machine. How late the wait itself comes back is not looked at.
+    #[test]
+    fn the_wait_is_given_the_very_deadline_of_the_cycle() -> Outcome {
+        let (scheduler, mut conductor) = conductor_alone()?;
+        let stop = conductor.stop_handle();
+        // The deadline given, 0 for none.
+        let given = Arc::new(AtomicU64::new(0));
+        let kept = Arc::clone(&given);
+        conductor.waiter = Box::new(WokenInItsFirstSleep {
+            inner: Box::new(ParkWaiter::new(
+                scheduler.clock(),
+                NanoDuration(0),
+                NonZeroUsize::MIN,
+            )),
+            first: Some(move |deadline: Option<Nanos>| {
+                kept.store(deadline.map_or(0, |due| due.0), Ordering::Relaxed);
+                stop.request();
+            }),
+        });
+        let due = scheduler
+            .clock()
+            .now()
+            .saturating_add(NanoDuration::from_duration(FAR));
+        let mut services = WantsACycleAt(due);
+        let _ = conductor.run(&scheduler, &mut services)?;
+        assert_eq!(conductor.status().waits, 1, "the loop waited once");
+        assert_eq!(given.load(Ordering::Relaxed), due.0, "the deadline given");
+        conductor.close(&scheduler, &mut services)?;
+        Ok(())
+    }
+
+    /// A wait that tells each of its sleeps: the deadline it is given as it begins, what ended it
+    /// as it returns. It sleeps `FAR` at most, so that a sleep nothing ends, late by its own fault,
+    /// is told as ended by its deadline.
+    struct TellsItsSleeps {
+        inner: Box<dyn ConductorWaiter>,
+        clock: MonotonicClock,
+        begun: std::sync::mpsc::Sender<Option<Nanos>>,
+        ended: std::sync::mpsc::Sender<WakeCause>,
+    }
+
+    impl ConductorWaiter for TellsItsSleeps {
+        fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
+            let _told = self.begun.send(deadline);
+            let far = NanoDuration::from_duration(FAR);
+            let bound = self.clock.now().saturating_add(far);
+            let cause = self.inner.wait_until(earlier(deadline, bound));
+            let _told = self.ended.send(cause);
+            cause
+        }
+
+        fn wake_handle(&self) -> WakeHandle {
+            self.inner.wake_handle()
+        }
+
+        fn precision(&self) -> WaitPrecision {
+            self.inner.precision()
+        }
+
+        fn lateness(&self) -> super::super::waiter::LatenessReader {
+            self.inner.lateness()
+        }
+    }
+
+    /// What a loop told of its first sleep, `acted` played by another thread once it began: the
+    /// deadline it was given, and what ended it. The loop is that of a conductor without a track,
+    /// on a scheduler of `workers` of the frame and of service; it is stopped once it sleeps again.
+    fn first_sleep_while(
+        workers: (u32, u32),
+        before: impl FnOnce(&Scheduler),
+        acted: impl FnOnce(&Scheduler) + Send,
+    ) -> Outcome<(Option<Nanos>, WakeCause)> {
+        let mut config = t3dd_tasks::SchedulerConfig::for_tests(workers.0, workers.1);
+        config.attached_participants_max = 0;
+        // The loop alone may play a task of a frame: a worker of service would take it first.
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
+        let (scheduler, attached, inner) = scheduler_of(&config)?;
+        let (begun, sleeps) = std::sync::mpsc::channel();
+        let (ended, ends) = std::sync::mpsc::channel();
+        let waiter = Box::new(TellsItsSleeps {
+            inner,
+            clock: scheduler.clock(),
+            begun,
+            ended,
+        });
+        let mut conductor = FrameConductor::new(
+            &FrameSettings::default(),
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+        )?;
+        before(&scheduler);
+        let stop = conductor.stop_handle();
+        let told = std::thread::scope(|scope| {
+            let elsewhere = &scheduler;
+            let driver = scope.spawn(move || {
+                let told = sleeps.recv_timeout(TEST_WAIT_LIMIT).ok().and_then(|given| {
+                    acted(elsewhere);
+                    let cause = ends.recv_timeout(TEST_WAIT_LIMIT).ok()?;
+                    // Asleep again: what woke it is played.
+                    let _again = sleeps.recv_timeout(TEST_WAIT_LIMIT).ok()?;
+                    Some((given, cause))
+                });
+                stop.request();
+                told
+            });
+            let ran = conductor.run(&scheduler, &mut NoServices);
+            let told = driver.join().ok().flatten();
+            ran.map(|_| told)
+        })?;
+        conductor.close(&scheduler, &mut NoServices)?;
+        told.ok_or_else(|| "the loop never slept".into())
+    }
+
+    /// What wakes the loop of a conductor on `workers` of the frame and of service, no lot in
+    /// flight, when another thread posts a task of `band` while it sleeps; the task is played
+    /// before the loop sleeps again.
+    fn wakes_for_a_task(workers: (u32, u32), band: Band) -> Outcome {
+        let played = Arc::new(AtomicBool::new(false));
+        let plays = Arc::clone(&played);
+        let (_, cause) = first_sleep_while(
+            workers,
+            |_| {},
+            move |scheduler| {
+                let task = Box::new(move |_: &t3dd_tasks::TaskContext<'_>| {
+                    plays.store(true, Ordering::Release);
+                });
+                let posted = scheduler.spawn_boxed(band, t3dd_tasks::TaskTraits::default(), task);
+                assert!(posted.is_ok(), "the task was refused");
+            },
+        )?;
+        assert_eq!(cause, WakeCause::Woken, "the task waited for the next wake");
+        assert!(played.load(Ordering::Acquire), "the task was never played");
+        Ok(())
+    }
+
+    /// A task of the service posted by another thread while the loop sleeps, without a worker of
+    /// service, wakes the loop, which plays it (`task.service_workers = 0`). Fault caught: the
+    /// loop asleep out of the sleepers of the service, which no post sees.
+    #[test]
+    fn a_task_of_service_posted_in_a_sleep_wakes_the_loop() -> Outcome {
+        wakes_for_a_task((0, 0), Band::Service)
+    }
+
+    /// The same for a task of a frame posted out of a lot, without a worker of the frame
+    /// (`task.frame_workers = 0`), whether the service has one or not: no lot in flight, the loop
+    /// plays it. Faults caught: the loop asleep out of the sleepers of the frame; the loop that
+    /// plays the work of the frame only beside a lot in flight.
+    #[test]
+    fn a_task_of_a_frame_posted_in_a_sleep_wakes_the_loop() -> Outcome {
+        for workers in [(0, 0), (0, 1)] {
+            for band in [Band::Urgent, Band::Frame] {
+                wakes_for_a_task(workers, band)?;
+            }
+        }
+        Ok(())
+    }
+
+    static NOTHING: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
+        name: "frame_test.nothing",
+        run: |_, _| {},
+    };
+
+    /// Arms on `scheduler` a timer due once at `due`, without tolerance.
+    fn arm_at(scheduler: &Scheduler, due: Nanos) {
+        let armed = scheduler.arm_timer(t3dd_tasks::TimerSpec {
+            name: "frame_test.timer",
+            module: t3dd_base::ModuleName("frame_test"),
+            kind: &NOTHING,
+            payload: t3dd_tasks::TaskPayload::default(),
+            first_due: due,
+            period: None,
+            tolerance_ns: Some(0),
+        });
+        assert!(armed.is_ok(), "the timer was refused");
+    }
+
+    /// Without a worker of service, nobody else keeps time: the loop sleeps until the due of the
+    /// next timer at most.
+    #[test]
+    fn the_loop_without_a_worker_of_service_sleeps_until_the_next_timer() -> Outcome {
+        let due = AtomicU64::new(0);
+        let (given, _) = first_sleep_while(
+            (0, 0),
+            |scheduler| {
+                let far = NanoDuration::from_duration(FAR);
+                let at = scheduler.clock().now().saturating_add(far);
+                due.store(at.0, Ordering::Release);
+                arm_at(scheduler, at);
+            },
+            // The loop let go: what ends its sleep is not looked at.
+            |scheduler| arm_at(scheduler, scheduler.clock().now()),
+        )?;
+        assert_eq!(given, Some(Nanos(due.load(Ordering::Acquire))));
+        Ok(())
+    }
+
+    /// A timer armed by another thread while the loop sleeps, due before the end of its sleep,
+    /// wakes the loop, which counts its sleep again.
+    #[test]
+    fn a_timer_armed_in_a_sleep_wakes_the_loop() -> Outcome {
+        let (_, cause) = first_sleep_while(
+            (0, 0),
+            |_| {},
+            |scheduler| arm_at(scheduler, scheduler.clock().now()),
+        )?;
+        assert_eq!(
+            cause,
+            WakeCause::Woken,
+            "the timer waited for the next wake"
+        );
+        Ok(())
+    }
+
+    /// The last workers of service taken away while the loop sleeps (`task.service_workers`
+    /// written at 0): the loop is woken, and sleeps from then on among the sleepers of the
+    /// service. Fault caught: the loop asleep on the count read before.
+    #[test]
+    fn the_workers_of_service_taken_away_in_a_sleep_wake_the_loop() -> Outcome {
+        let (_, cause) = first_sleep_while(
+            (0, 1),
+            |_| {},
+            |scheduler| {
+                let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
+                config.attached_participants_max = 0;
+                let applied = scheduler.apply(&config, &one_level_machine(TEST_CORES));
+                assert!(applied.is_ok(), "the configuration was refused");
+            },
+        )?;
+        assert_eq!(cause, WakeCause::Woken, "the loop sleeps on the old count");
+        Ok(())
+    }
+
+    /// Fixed (test): the sleeps of a conductor counted for their allocations.
+    const COUNTED_SLEEPS: u64 = 100;
+
+    /// Its first sleeps made, a conductor allocates nothing to sleep: among the sleepers of
+    /// each family without a worker, a deadline of the timers read, and with workers of both
+    /// families.
+    #[test]
+    fn the_sleep_of_a_conductor_allocates_nothing() -> Outcome {
+        for workers in [(0, 0), (0, 1), (1, 1)] {
+            let mut config = t3dd_tasks::SchedulerConfig::for_tests(workers.0, workers.1);
+            config.attached_participants_max = 0;
+            let (scheduler, attached, waiter) = scheduler_of(&config)?;
+            let mut conductor = FrameConductor::new(
+                &FrameSettings::default(),
+                waiter,
+                attached,
+                &scheduler,
+                ConductorDrive::Owned,
+            )?;
+            let far = NanoDuration::from_duration(FAR);
+            arm_at(&scheduler, scheduler.clock().now().saturating_add(far));
+            let mut sleeps = |count: u64| {
+                for _ in 0..count {
+                    let now = conductor.clock.now();
+                    let slept = conductor.sleep(&scheduler, &mut NoServices, Some(now));
+                    assert!(slept.is_ok(), "the sleep was refused");
+                }
+                conductor.status.waits
+            };
+            // Warmed first: a turn that plays a task left from the start makes no sleep.
+            let before = sleeps(COUNTED_SLEEPS);
+            let mut after = 0;
+            let counted =
+                t3dd_base::test_support::allocations_of!(|| after = sleeps(COUNTED_SLEEPS));
+            assert_eq!(after - before, COUNTED_SLEEPS, "with {workers:?} workers");
+            assert_eq!(counted, 0, "with {workers:?} workers");
+            conductor.close(&scheduler, &mut NoServices)?;
+        }
+        Ok(())
+    }
+
+    /// Fixed (test): the bound of the graphs retired of the scheduler of the test that replaces
+    /// more graphs than it: few enough to fill at once.
+    const RETIRED_MOST: u32 = 8;
+
+    /// Replaces a graph more times than the list of the graphs retired holds, on a scheduler with
+    /// workers of both families, a turn of the loop between two tries, after the conductor helped
+    /// the service once, as at the start of a program: whether every replacement was accepted.
+    /// `turn` plays the turn, at the instant given.
+    fn replaces_past_the_list(
+        drive: ConductorDrive,
+        mut turn: impl FnMut(&mut FrameConductor, &Scheduler, Nanos) -> Outcome,
+    ) -> Outcome<bool> {
+        let mut config = t3dd_tasks::SchedulerConfig::for_tests(1, 1);
+        config.graph.graphs_limit = RETIRED_MOST;
+        let (scheduler, attached, waiter) = scheduler_of(&config)?;
+        let mut conductor = FrameConductor::new(
+            &FrameSettings::default(),
+            waiter,
+            attached,
+            &scheduler,
+            drive,
+        )?;
+        conductor.help_service(&scheduler)?;
+        let slot = scheduler.reserve_graph_slot()?;
+        let graph = || idle_graph(&scheduler, "frame_test.replaced_often");
+        let mut accepted = 0;
+        let all = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            while scheduler.install_graph(slot, graph()).is_ok() {
+                accepted += 1;
+                if accepted > 2 * RETIRED_MOST {
+                    return true;
+                }
+            }
+            let now = conductor.clock.now();
+            assert!(turn(&mut conductor, &scheduler, now).is_ok(), "the turn");
+            false
+        });
+        // The slot goes with the scheduler: released here, its graph may find the list full.
+        conductor.close(&scheduler, &mut NoServices)?;
+        Ok(all)
+    }
+
+    /// The conductor that helped the service once, at the start, holds no graph replaced back while
+    /// both families have workers: more graphs are replaced than the list of the graphs retired
+    /// holds (`task.graph_retired_full`). Fault caught: its player, which never plays again, keeps
+    /// its place and says no more that its cache is clean.
+    #[test]
+    fn a_conductor_that_helped_once_holds_no_graph_back() -> Outcome {
+        let all = replaces_past_the_list(ConductorDrive::Owned, |conductor, scheduler, now| {
+            conductor.sleep(scheduler, &mut NoServices, Some(now))?;
+            Ok(())
+        })?;
+        assert!(all, "the list of the graphs retired stays full");
+        Ok(())
+    }
+
+    /// The same under a host that drives the conductor, which never sleeps of its own.
+    #[test]
+    fn a_conductor_driven_by_a_host_holds_no_graph_back() -> Outcome {
+        let all = replaces_past_the_list(ConductorDrive::Host, |conductor, scheduler, now| {
+            conductor.run_one_image(scheduler, &mut NoServices, now, None)?;
+            Ok(())
+        })?;
+        assert!(all, "the list of the graphs retired stays full");
         Ok(())
     }
 
@@ -9915,8 +10661,15 @@ mod tests {
     fn scheduler_alone() -> Outcome<(Scheduler, AttachedThread, Box<ParkWaiter>)> {
         let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
         config.attached_participants_max = 0;
+        scheduler_of(&config)
+    }
+
+    /// `scheduler_alone`, on a scheduler of `config`.
+    fn scheduler_of(
+        config: &t3dd_tasks::SchedulerConfig,
+    ) -> Outcome<(Scheduler, AttachedThread, Box<ParkWaiter>)> {
         let topology = one_level_machine(TEST_CORES);
-        let scheduler = Scheduler::start(&config, &topology)?;
+        let scheduler = Scheduler::start(config, &topology)?;
         let attached =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
         let waiter = Box::new(ParkWaiter::new(
@@ -9963,6 +10716,103 @@ mod tests {
             board.clone(),
         )?;
         Ok((scheduler, conductor, board))
+    }
+
+    /// A graph put in the desk of `board` for the stage at the place 0, of `generation`, without a
+    /// lease: its case.
+    fn graph_deposited(
+        scheduler: &Scheduler,
+        board: &OutputBoard,
+        generation: u32,
+    ) -> Outcome<u16> {
+        let request = GraphRequest {
+            output: OutputId(0),
+            generation,
+            graph: idle_graph(scheduler, "frame_test.replaced"),
+        };
+        let Ok(case) = board.graphs().deposit(request, board.requests()) else {
+            return Err("the graph came back".into());
+        };
+        Ok(case)
+    }
+
+    /// The answer in the case `case` of the desk of the graphs of `board`, the case given back
+    /// once final.
+    fn graph_answer(board: &OutputBoard, case: u16) -> LeaseHold {
+        board.graphs().read(&mut LeaseHold::Case(case))
+    }
+
+    /// A graph deposited for a stage gone never reaches the stage that took its place: refused by
+    /// `frame.unknown_output`, the graph of the new stage kept. The request is put in the desk
+    /// here: a lease alive keeps its stage, and one dropped cancels its request, so no module ends
+    /// up with a generation past (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.9).
+    #[test]
+    fn a_graph_never_reaches_the_stage_that_took_the_place() -> Outcome {
+        let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
+        let mut now = conductor.time();
+        let mut leases = Vec::new();
+        for name in ["gone", "again"] {
+            // The stage before leaves as its lease drops, and its place is taken again.
+            leases.clear();
+            let Ok(mut lease) = board.add_stage(unseen_request(&scheduler, name)?) else {
+                return Err("the request came back".into());
+            };
+            now = now.saturating_add(NanoDuration(1));
+            conductor.cycle(&scheduler, &mut NoServices, now)?;
+            let StageState::Added { output, generation } = lease.state() else {
+                return Err("the stage was not added".into());
+            };
+            leases.push(lease);
+            assert_eq!(output, OutputId(0));
+            assert_eq!(generation, u32::from(name == "again"));
+        }
+        let old = graph_deposited(&scheduler, &board, 0)?;
+        now = now.saturating_add(NanoDuration(1));
+        conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(
+            graph_answer(&board, old),
+            LeaseHold::Refused(super::super::codes::UNKNOWN_OUTPUT)
+        );
+        assert_eq!(
+            conductor.output_graph_swaps(OutputId(0)),
+            Some((0, false)),
+            "the graph of the stage that took the place kept"
+        );
+        let new = graph_deposited(&scheduler, &board, 1)?;
+        now = now.saturating_add(NanoDuration(1));
+        conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert!(matches!(graph_answer(&board, new), LeaseHold::Added { .. }));
+        assert_eq!(conductor.output_graph_swaps(OutputId(0)), Some((1, false)));
+        Ok(())
+    }
+
+    /// Two graphs of one stage met by the conductor before the lease let the first go: the first
+    /// answered `frame.output_graph_superseded`, the last exchanged, no case kept. The requests
+    /// are put in the desk here: a lease lets its first graph go at once, and the conductor meets
+    /// both only in between (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.9).
+    #[test]
+    fn a_graph_met_with_the_one_after_it_is_superseded() -> Outcome {
+        let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
+        let now = conductor.time();
+        let Ok(_lease) = board.add_stage(unseen_request(&scheduler, "window")?) else {
+            return Err("the request came back".into());
+        };
+        conductor.cycle(&scheduler, &mut NoServices, now)?;
+        let first = graph_deposited(&scheduler, &board, 0)?;
+        let last = graph_deposited(&scheduler, &board, 0)?;
+        let now = now.saturating_add(NanoDuration(1));
+        conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(
+            graph_answer(&board, first),
+            LeaseHold::Refused(super::super::codes::OUTPUT_GRAPH_SUPERSEDED)
+        );
+        assert!(matches!(
+            graph_answer(&board, last),
+            LeaseHold::Added { .. }
+        ));
+        assert_eq!(conductor.output_graph_swaps(OutputId(0)), Some((1, false)));
+        assert_eq!(conductor.graph_request_counts().in_flight, 0);
+        Ok(())
     }
 
     /// A stage the lockstep cannot follow is refused, on both paths: taken out again, never
@@ -10261,7 +11111,7 @@ mod tests {
 
     /// Every place of a stage held, the conductor refuses the stage a module asks
     /// (`frame.output_places_full`), nothing of it kept; a place given back, the next one is
-    /// added there (`frame.md` amendment 39 point 5).
+    /// added there (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 5).
     #[test]
     fn a_full_table_of_places_refuses_the_add() -> Outcome {
         let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
@@ -10398,7 +11248,7 @@ mod tests {
 
     /// Without a worker of the service, an endless flow of its tasks never holds the conductor:
     /// a play without a deadline lasts one slice of `frame.wait.play_slice_us`, and a lot that
-    /// came back ends a play to a far deadline within a slice (`frame.md` amendment 34). The
+    /// came back ends a play to a far deadline within a slice (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 34). The
     /// conductor's player takes the place the scheduler keeps for it, at
     /// `task.attached_participants_max = 0`. Bounded: a play held fails the test.
     #[test]
@@ -10473,7 +11323,7 @@ mod tests {
 
     /// A task that runs past the deadline lets no other slice go: the conductor reads its clock
     /// after each slice and gives back as soon as the deadline is past, before it plays another
-    /// task (`frame.md` amendment 34). Deadline in 600 us, slice of 500 us, tasks of 2 ms: one
+    /// task (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 34). Deadline in 600 us, slice of 500 us, tasks of 2 ms: one
     /// task played. Bounded: a play held fails the test.
     #[test]
     fn a_task_past_the_deadline_lets_no_slice_go() {
@@ -10525,7 +11375,7 @@ mod tests {
     }
 
     /// The play of the service left looks at the stop between two slices: a stop asked ends it
-    /// under an endless flow of service tasks, and it says that tasks are left (`frame.md`
+    /// under an endless flow of service tasks, and it says that tasks are left (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 34). Bounded: a play held fails the test, and the flow then ends.
     #[test]
     fn a_stop_ends_the_play_of_the_service_left() {

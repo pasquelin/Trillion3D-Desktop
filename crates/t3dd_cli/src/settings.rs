@@ -1,4 +1,4 @@
-//! The settings of the tool (docs/design/commandes.md §9.4; `001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md` point 14):
+//! The settings of the tool (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 14):
 //! `cli.*`, how the terminal writes and how long it waits, and `cli.provider.*`, the transport of
 //! the providers outside the tool. Declared here, by the derivation of `t3dd_settings`, each
 //! default and each bound written once; their sources are those of the tool: the default, the
@@ -122,7 +122,7 @@ pub(crate) struct CliSettings {
     /// How long the tool waits for the answer of a call to a host.
     #[reflect(range(CALL_TIMEOUT_MS_LEAST..=CALL_TIMEOUT_MS_MOST), unit = "ms")]
     #[setting(default = 60_000, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md",
               sources = "user, session", writer = author, takes_effect = next_boundary)]
     call_timeout_ms: u32,
 
@@ -135,7 +135,7 @@ pub(crate) struct CliSettings {
 
     /// The folder where the tool keeps the catalogues it read, by their fingerprints; empty: none
     /// kept. Marked `admin`: the tool reads again what it finds there, and a catalogue decides
-    /// what the terminal offers (commandes.md §3.9.2).
+    /// what the terminal offers (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2).
     #[reflect(length(0..=PATH_BYTES_MOST))]
     #[setting(default = derived(catalog_cache_dir, reads = ["os.user_cache_dir"]),
               origin = "fact: os.user_cache_dir: the cache folder of the person",
@@ -388,6 +388,16 @@ impl HttpSettings {
         Duration::from_millis(u64::from(self.idle_timeout_ms))
     }
 
+    /// The defaults, `http.idle_timeout_ms` at the longest it allows: far above a wait of a test,
+    /// so that a silent connection is never ended by it.
+    #[cfg(test)]
+    pub(crate) fn idle_the_longest() -> Self {
+        Self {
+            idle_timeout_ms: IDLE_TIMEOUT_MS_MOST,
+            ..Self::default()
+        }
+    }
+
     /// `http.local_sources`.
     pub(crate) fn local_sources(&self) -> usize {
         usize::try_from(self.local_sources).unwrap_or(usize::MAX)
@@ -437,10 +447,17 @@ static OWN_SETS: &[&SettingSetDecl] = &[
 
 /// Every set the tool inscribes besides those of the facade: its own ([`OWN_SETS`]), then the
 /// sets `project.*` of the tools of a project, taken as `t3dd_project_settings::SETTING_SETS`
-/// lists them, never written twice. Made once per process.
+/// lists them, never written twice, and those of the build of the shaders. Made once per process.
 pub(crate) fn tool_sets() -> &'static [&'static SettingSetDecl] {
     static SETS: std::sync::OnceLock<Vec<&'static SettingSetDecl>> = std::sync::OnceLock::new();
-    SETS.get_or_init(|| [OWN_SETS, t3dd_project_settings::SETTING_SETS].concat())
+    SETS.get_or_init(|| {
+        [
+            OWN_SETS,
+            t3dd_project_settings::SETTING_SETS,
+            t3dd_shader_build::settings::SETTING_SETS,
+        ]
+        .concat()
+    })
 }
 
 #[cfg(test)]

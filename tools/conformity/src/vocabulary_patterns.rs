@@ -10,11 +10,21 @@
 /// vocabulary check does not read.
 pub const PATTERNS_FILE: &str = "tools/conformity/src/vocabulary_patterns.rs";
 
+/// The one line of the repository, out of this file, that may hold a refused name: the name shown
+/// for one profile of the navigation of the editor, granted by the maintainer on 2026-12-23
+/// (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`,
+/// « Choix du mainteneur »): the path of its file, and the whole line. It passes once in that
+/// file; the same line elsewhere, or any other line there, is refused.
+pub const SHOWN_NAME_LINE: (&str, &str) = (
+    "crates/t3dd_editor/src/navigation_profile.rs",
+    "pub(crate) const SHOWN_NAME_OF_WALK_AND_FLY: &str = \"Unreal\";",
+);
+
 /// The roots refused wherever they stand in a word: Unreal's own name, its object model
 /// (`UObject`, `UClass`, `UStruct`, `UProperty`, `UFunction`), its visual scripting
 /// (Blueprint, Kismet), its systems (Nanite, Niagara, MegaLights, the task graph, the I/O
 /// store, the asset files), its publisher, and the name of its sky component, found in an
-/// example of `core.md`. Written in lower case, compared without case. A root is refused where
+/// example of `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`. Written in lower case, compared without case. A root is refused where
 /// it starts inside a word, the words glued to that one by a capital joined to it: a word that
 /// holds one (`xblueprints`), or words cut by a change of case (`GUObjectArray`, `MegaLights`);
 /// never across `_` or `-` (`menu_class` passes). A root that starts a word is refused with the

@@ -1,4 +1,4 @@
-//! The displays (`docs/design/presentation.md` §3.8): what is read of each, read on the main
+//! The displays (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.8): what is read of each, read on the main
 //! thread by the realisation (`DisplaySource`), compared with the list kept, and written for the
 //! other threads only when something changed (D16). Nothing reads them at rest: the main thread
 //! reads them again on a notice of the system where there is one, at the events of a window that

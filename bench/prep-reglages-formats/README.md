@@ -2,13 +2,13 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` le 2026-11-17
-(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/020-bancs-preparatoires-reglages.md`, qui fait foi). Il compare des formats de
+(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, qui fait foi). Il compare des formats de
 fichier et leurs bibliothèques tierces pour les **fichiers de réglages** ; il ne contient
 aucune logique du moteur et n'entre dans aucune crate.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; les choix marqués `[à mesurer : banc préparatoire prep-reglages-formats]` dans `reglages.md` (§3.11, §8, §10) |
+| **Critères couverts** | aucun critère chiffré ; les choix marqués `[à mesurer : banc préparatoire prep-reglages-formats]` dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (§3.11, §8, §10) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-reglages-formats.json` ; sorties brutes (logs des builds, un JSON par lancement du programme mesuré, les relevés de F7) dans `bench/resultats/brut/prep-reglages-formats/<date>/`, ignoré par git |
@@ -54,7 +54,7 @@ un résultat à venir. Relus avec elle, sans remesure, les verdicts des 51 compa
 
 ## La question tranchée
 
-Le design `reglages.md` lit et écrit ses fichiers en **TOML 1.1 par `toml_edit`** : un arbre
+Le design `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` lit et écrit ses fichiers en **TOML 1.1 par `toml_edit`** : un arbre
 qui garde la position de chaque valeur (pour que le lecteur de valeurs nomme la ligne d'une
 erreur), et qui réécrit un fichier sans perdre les commentaires, l'ordre ni la mise en forme
 de l'auteur. Le banc dit, sur la machine de mesure, si ce choix tient les trois règles de
@@ -101,7 +101,7 @@ dépôt : `bans ok, licenses ok, sources ok`, avec l'avertissement attendu (deux
 ## La chaîne réelle : `toml_parser` avec `simd` (amendement de la demande, 2026-11-17)
 
 La demande amendée fait mesurer **la chaîne que `t3dd_settings` liera** : `toml_edit` avec
-l'option `simd` de `toml_parser` (donc `winnow/simd` et `memchr`), puisque `scene.md` la prend
+l'option `simd` de `toml_parser` (donc `winnow/simd` et `memchr`), puisque `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` la prend
 et que Cargo unit les options du `toml_parser` partagé. `work/` et `minimal/` ont une option
 `simd` (`toml_parser/simd`, le paquet nommé pour cela seul), active par défaut pour les
 contrôles de `bench/` ; le banc construit toujours avec `--no-default-features` et la nomme ou

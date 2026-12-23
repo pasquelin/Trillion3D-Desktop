@@ -1,4 +1,4 @@
-//! A set changed, read by its rank (docs/design/reglages.md §4): the rank a batch gives names
+//! A set changed, read by its rank (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/170-reglages-api-publique.md §4): the rank a batch gives names
 //! the set it changed, with its changed fields and its running values; a rank whose set did
 //! not change, or that no set has, reads nothing.
 

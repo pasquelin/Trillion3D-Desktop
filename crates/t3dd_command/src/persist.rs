@@ -1,5 +1,5 @@
 //! The one way a command writes files, and the one store of kept copies of the engine
-//! (docs/design/commandes.md §3.4.1, §3.18.7). Every file goes through `StorageBackend`, a
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.4.1, §3.18.7). Every file goes through `StorageBackend`, a
 //! logical path (`StoragePath`) and never an absolute path of the system: `NativeFiles` on
 //! the native platforms, `MemoryStorage` for the tests and the test host; the web brings its
 //! own. A write is six times: temporaries (locked, hashed, synced per `persist.sync`), kept
@@ -157,6 +157,10 @@ pub struct StorageError {
     /// Whether the operation answers later: the handler stops and runs again once the
     /// answer is there; never an error a caller sees.
     pub waiting: bool,
+    /// Whether the lock of the file was refused because the disk keeps no lock (some network
+    /// shares): `t3dd_base::keeps_no_lock`. A write without copy declared for such a disk
+    /// writes anyway ([`NoLockKept`]).
+    pub keeps_no_lock: bool,
 }
 
 /// `attempts`, a number of files made aside to create a lock, within the range of
@@ -186,6 +190,7 @@ impl StorageError {
             cause,
             not_found: false,
             waiting: false,
+            keeps_no_lock: false,
         }
     }
 
@@ -337,7 +342,7 @@ pub enum StorageStart {
     Later(StorageTicket),
 }
 
-/// The one path of a file (docs/design/commandes.md §3.18.7): every operation **begins** and
+/// The one path of a file (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md §3.18.7): every operation **begins** and
 /// answers at once or gives a ticket; a ticket's end is announced by a wake, collected by
 /// `Registry::service_storage`, and the job that waits on it is taken again by the
 /// scheduler. Nothing waits on a thread of a frame: the registry calls a backend from the
@@ -357,11 +362,13 @@ pub trait StorageBackend: Send + Sync {
     /// for a replay.
     fn answers_at_once(&self) -> bool;
     /// Takes the exclusive lock of a file; `None` when another holder has it. Never waits:
-    /// a lock taken or refused at once.
+    /// a lock taken or refused at once. A disk that keeps no lock refuses it, said by
+    /// `StorageError::keeps_no_lock`.
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError>;
     /// Creates `path` (and its folders), takes its exclusive lock and writes `bytes`, synced
     /// when `sync`, all by the same handle: a lock never blocks its own write, on any
-    /// system. `None`, nothing written, when another holder has the lock. Never waits.
+    /// system. `None`, nothing written, when another holder has the lock. Never waits. A disk
+    /// that keeps no lock refuses it, said by `StorageError::keeps_no_lock`.
     fn write_locked(
         &self,
         path: &StoragePath,
@@ -595,6 +602,7 @@ fn waiting_error() -> StorageError {
         cause: "the storage answers later".to_owned(),
         not_found: false,
         waiting: true,
+        keeps_no_lock: false,
     }
 }
 
@@ -749,6 +757,7 @@ impl<'a> StorageCalls<'a> {
                 cause: format!("the storage answered {other:?} to this operation"),
                 not_found: false,
                 waiting: false,
+                keeps_no_lock: false,
             }),
         }
     }
@@ -1016,6 +1025,9 @@ pub struct WrittenFiles {
     /// A dry run: nothing was written; `files` are what the write would have made (their
     /// path, size and hash; no kept copy is known).
     pub dry_run: bool,
+    /// The file was written without its lock: the disk keeps none, and the write is declared for
+    /// one writer ([`NoLockKept::WrittenUnlocked`]).
+    pub unlocked: bool,
 }
 
 impl WrittenFiles {
@@ -1605,7 +1617,8 @@ fn sync_parents<'a>(
     Ok(())
 }
 
-/// Removes the orphan temporaries of `path`: those no record names and whose lock is free.
+/// Removes the orphan temporaries of `path`: those no record names and whose lock is free; on a
+/// disk that keeps no lock, as `no_lock` says (a write of one writer takes them all for orphans).
 /// `true` when it met a temporary whose record exists though none read named it: a record
 /// written by another process after `pending/` was read.
 fn remove_orphans(
@@ -1613,6 +1626,7 @@ fn remove_orphans(
     path: &StoragePath,
     named: &[StoragePath],
     listed: &mut Vec<(StoragePath, Vec<String>)>,
+    no_lock: NoLockKept,
 ) -> Result<bool, CommandError> {
     let folder = path.folder();
     let rank = match listed.iter().position(|(seen, _)| *seen == folder) {
@@ -1642,7 +1656,12 @@ fn remove_orphans(
             unknown = true;
             continue;
         }
-        if storage.lock_is_free(&temp).map_err(io)? {
+        let free = match storage.lock_is_free(&temp) {
+            Ok(free) => free,
+            Err(failure) if no_lock.passes_over(&failure) => true,
+            Err(failure) => return Err(io(failure)),
+        };
+        if free {
             storage.remove(&temp).map_err(io)?;
         }
     }
@@ -1694,11 +1713,13 @@ fn next_copy(
 /// write or a removal of these files does first. A record met there that was not read
 /// (another process wrote it since): `pending/` is listed again, once, and its files resumed
 /// like the others; a file a record names is never written over, nor removed, while that
-/// record waits. The writes resumed, and the records that could not be read.
+/// record waits. The writes resumed, and the records that could not be read. On a disk that keeps
+/// no lock, the orphans are told as `no_lock` says.
 fn settle_interrupted(
     storage: &mut StorageCalls<'_>,
     paths: &[&StoragePath],
     options: &PersistOptions,
+    no_lock: NoLockKept,
 ) -> Result<(Vec<ResumeOutcome>, Vec<String>), CommandError> {
     let mut resumed = Vec::new();
     let mut relist = false;
@@ -1742,7 +1763,7 @@ fn settle_interrupted(
         let mut listed = Vec::new();
         let mut unknown = false;
         for path in paths {
-            unknown |= remove_orphans(storage, path, &named, &mut listed)?;
+            unknown |= remove_orphans(storage, path, &named, &mut listed, no_lock)?;
         }
         if !unknown || relist {
             return Ok((resumed, unreadable));
@@ -1803,7 +1824,7 @@ impl RemovedFiles {
 }
 
 /// Removes `paths`, keeping the last version of each in the common store of copies
-/// (docs/design/commandes.md §3.4.1, the class `persist`): `backup.list` lists it and
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.4.1, the class `persist`): `backup.list` lists it and
 /// `backup.restore` gives it back. In a job only, like `replace_files`. The interrupted writes
 /// of these files are resumed first (a write resumed later would bring a removed file back);
 /// each file is then linked or copied into its next kept copy, the folders of the copies
@@ -1822,7 +1843,8 @@ pub fn remove_files(
 ) -> Result<RemovedFiles, CommandError> {
     within_project(storage, paths.iter().copied())?;
     let sync = options.sync == PersistSync::Full;
-    let (resumed, unreadable_records) = settle_interrupted(storage, paths, options)?;
+    let (resumed, unreadable_records) =
+        settle_interrupted(storage, paths, options, NoLockKept::Refused)?;
     let mut removed = RemovedFiles {
         resumed,
         unreadable_records,
@@ -1979,7 +2001,7 @@ pub fn kept_in(mut error: StorageError, copy: &StoragePath) -> StorageError {
     error
 }
 
-/// Writes `files` in one batch, keeping the previous versions (docs/design/commandes.md
+/// Writes `files` in one batch, keeping the previous versions (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md
 /// §3.4.1). In a job only: `storage` comes from the `files` of its context. A path given twice is
 /// refused, nothing touched. A write that keeps no copy carries one file, put in place by its
 /// temporary (`put_by_temporary`), its previous version never read. Either way, an interrupted
@@ -2001,24 +2023,12 @@ pub fn replace_files(
                 ),
             ));
         };
-        let (resumed, unreadable_records) = settle_interrupted(storage, &[file.path], options)?;
-        put_by_own_temporary(storage, file, options)?;
-        return Ok(WrittenFiles {
-            resumed,
-            unreadable_records,
-            files: vec![WrittenFile {
-                path: file.path.clone(),
-                bytes: u64::try_from(file.bytes.len()).unwrap_or(u64::MAX),
-                hash: ContentHash::of(file.bytes),
-                backup: None,
-            }],
-            ..WrittenFiles::default()
-        });
+        return replace_alone(storage, file, options, NoLockKept::Refused);
     }
     let sync = options.sync == PersistSync::Full;
     let mut written = WrittenFiles::default();
     let paths: Vec<&StoragePath> = files.iter().map(|file| file.path).collect();
-    let (resumed, unreadable) = settle_interrupted(storage, &paths, options)?;
+    let (resumed, unreadable) = settle_interrupted(storage, &paths, options, NoLockKept::Refused)?;
     written.resumed = resumed;
     written.unreadable_records = unreadable;
     let batch = storage.next_batch_name();
@@ -2123,8 +2133,77 @@ pub fn replace_files(
     Ok(written)
 }
 
+/// What a write without copy does on a disk that keeps no lock (some network shares): the lock
+/// of its temporary refused, said by `StorageError::keeps_no_lock` (the rule "Disque sans verrou"
+/// of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum NoLockKept {
+    /// The write is refused, nothing replaced: a file another writer may share ([`replace_files`]).
+    Refused,
+    /// The temporary is written anyway, without its lock (synced per `persist.sync`), renamed onto
+    /// the file, its folder synced per `persist.sync`: a file of one person that no other writer
+    /// shares (the preferences of an editor). A temporary a cut write left beside it is taken for
+    /// an orphan and removed, its lock unknown. Never half written: two editors of one person that
+    /// write the same file at the same instant may take each other's temporary for an orphan, and
+    /// the one that loses says its write failed, the file whole.
+    WrittenUnlocked,
+}
+
+impl NoLockKept {
+    /// Whether `failure`, a lock refused, is passed over: the disk keeps no lock and the write is
+    /// declared for one.
+    fn passes_over(self, failure: &StorageError) -> bool {
+        failure.keeps_no_lock && self == Self::WrittenUnlocked
+    }
+}
+
+/// Writes `file` alone, keeping no copy, as [`replace_files`] writes it with `options`; on a disk
+/// that keeps no lock, as `no_lock` says (the rule "Disque sans verrou" of
+/// `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
+/// `options` that keep copies are refused, nothing touched.
+pub fn replace_file_without_copy(
+    storage: &mut StorageCalls<'_>,
+    file: &FileWrite<'_>,
+    options: &PersistOptions,
+    no_lock: NoLockKept,
+) -> Result<WrittenFiles, CommandError> {
+    within_project(storage, core::iter::once(file.path))?;
+    if options.keeps_copies {
+        return Err(built(
+            codes::INVALID_ARGUMENTS,
+            "a write of one file without copy keeps no copy: replace_files keeps them".to_owned(),
+        ));
+    }
+    replace_alone(storage, file, options, no_lock)
+}
+
+/// Writes `file` alone without a copy, an interrupted write of it settled first; on a disk that
+/// keeps no lock, as `no_lock` says.
+fn replace_alone(
+    storage: &mut StorageCalls<'_>,
+    file: &FileWrite<'_>,
+    options: &PersistOptions,
+    no_lock: NoLockKept,
+) -> Result<WrittenFiles, CommandError> {
+    let (resumed, unreadable_records) =
+        settle_interrupted(storage, &[file.path], options, no_lock)?;
+    let unlocked = put_by_own_temporary(storage, file, options, no_lock)?;
+    Ok(WrittenFiles {
+        unlocked,
+        resumed,
+        unreadable_records,
+        files: vec![WrittenFile {
+            path: file.path.clone(),
+            bytes: u64::try_from(file.bytes.len()).unwrap_or(u64::MAX),
+            hash: ContentHash::of(file.bytes),
+            backup: None,
+        }],
+        ..WrittenFiles::default()
+    })
+}
+
 /// Writes a file of one writer, a checkpoint, without keeping a copy of what it replaces
-/// (docs/design/commandes.md §3.6, §3.7.1): no resume record, none looked for, no reading of its
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.6, §3.7.1): no resume record, none looked for, no reading of its
 /// previous version. Its
 /// temporary is written under its lock (synced per `persist.sync`), renamed onto it, its
 /// folder synced per `persist.sync`. Cut, it leaves the new file, or the previous one and
@@ -2149,22 +2228,24 @@ pub(crate) fn write_without_copy(
             return Err(io(error));
         }
     }
-    put_by_own_temporary(storage, file, options)
+    put_by_own_temporary(storage, file, options, NoLockKept::Refused).map(drop)
 }
 
-/// Puts `file` in place through a temporary of a batch of its own (`put_by_temporary`).
+/// Puts `file` in place through a temporary of a batch of its own (`put_by_temporary`); on a disk
+/// that keeps no lock, as `no_lock` says: whether its temporary was written without its lock.
 fn put_by_own_temporary(
     storage: &mut StorageCalls<'_>,
     file: &FileWrite<'_>,
     options: &PersistOptions,
-) -> Result<(), CommandError> {
+    no_lock: NoLockKept,
+) -> Result<bool, CommandError> {
     let sync = options.sync == PersistSync::Full;
     let temp_name = temporary_name(file.path.file_name(), &storage.next_batch_name());
     let temp = file
         .path
         .sibling(&temp_name)
         .ok_or_else(|| bad_path(&temp_name))?;
-    put_by_temporary(storage, file, &temp, (sync, options.cut)).map_err(io)
+    put_through(storage, file, &temp, (sync, options.cut), no_lock).map_err(io)
 }
 
 /// Puts `file` in place through `temp`, its temporary ([`temporary_name`]): written under its
@@ -2175,20 +2256,43 @@ pub fn put_by_temporary(
     storage: &mut StorageCalls<'_>,
     file: &FileWrite<'_>,
     temp: &StoragePath,
-    (sync, cut): (bool, Option<CutPoint>),
+    sync_and_cut: (bool, Option<CutPoint>),
 ) -> Result<(), StorageError> {
-    match storage.write_holding_lock(temp, file.bytes, sync) {
-        Ok(true) => {}
+    put_through(storage, file, temp, sync_and_cut, NoLockKept::Refused).map(drop)
+}
+
+/// [`put_by_temporary`]; on a disk that keeps no lock, as `no_lock` says: whether `temp` was
+/// written without its lock.
+fn put_through(
+    storage: &mut StorageCalls<'_>,
+    file: &FileWrite<'_>,
+    temp: &StoragePath,
+    (sync, cut): (bool, Option<CutPoint>),
+    no_lock: NoLockKept,
+) -> Result<bool, StorageError> {
+    let unlocked = match storage.write_holding_lock(temp, file.bytes, sync) {
+        Ok(true) => false,
         Ok(false) => {
             return Err(StorageError::failed(
                 temp,
                 String::from("another writer holds it"),
             ));
         }
+        Err(failure) if no_lock.passes_over(&failure) => {
+            // The disk keeps no lock, and the write is declared for one: its temporary written
+            // without it.
+            if let Err(failure) = storage.write(temp, file.bytes, sync) {
+                if failure.waiting {
+                    return Err(failure);
+                }
+                return Err(erase_failed_temporary(storage, temp, failure));
+            }
+            true
+        }
         Err(failure) => return Err(erase_failed_temporary(storage, temp, failure)),
-    }
+    };
     if cut == Some(CutPoint::AfterTemporaries) {
-        return Ok(());
+        return Ok(unlocked);
     }
     if let Err(failure) = storage.rename(temp, file.path, sync) {
         if failure.waiting {
@@ -2202,12 +2306,12 @@ pub fn put_by_temporary(
         cut,
         Some(CutPoint::AfterFirstRename | CutPoint::AfterLastRename)
     ) {
-        return Ok(());
+        return Ok(unlocked);
     }
     if sync {
         storage.sync_folder(&file.path.folder())?;
     }
-    Ok(())
+    Ok(unlocked)
 }
 
 /// The temporary `temp` of a write that failed, erased at once; the error of the write,
@@ -2276,7 +2380,7 @@ static TORN: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
 /// ticket that ends only at `release`, as a slow disk or the web would. For the tests and the
 /// test host. Its levers of the tests (what makes an operation fail, answer later, or counts
 /// them) are aids of tests, under the two barriers of the option `test-support`
-/// (docs/design/commandes.md §4): the type and its operations ship, the levers
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4): the type and its operations ship, the levers
 /// never.
 #[derive(Default)]
 pub struct MemoryStorage {
@@ -2288,7 +2392,7 @@ pub struct MemoryStorage {
 }
 
 /// What the levers of the tests of a `MemoryStorage` set and count, in one place under the
-/// two barriers of the option `test-support` (docs/design/commandes.md §4): a shipped build holds none of it, and its operations take no lock
+/// two barriers of the option `test-support` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4): a shipped build holds none of it, and its operations take no lock
 /// nor atomic for it.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 #[derive(Default)]
@@ -2985,9 +3089,10 @@ mod native {
     //! The files of the native platforms: `std::fs` in a blocking task, the synchronisation
     //! of `persist.sync` per platform (`File::sync_all` is a full flush on Apple systems).
 
+    use std::ffi::{OsStr, OsString};
     use std::fs::{self, File, OpenOptions};
     use std::io::{Read, Seek, SeekFrom, Write};
-    use std::path::{Component, Path, PathBuf};
+    use std::path::{Component, Path, PathBuf, Prefix, PrefixComponent};
     use std::sync::{Arc, Mutex, Weak};
 
     use super::{
@@ -3044,6 +3149,16 @@ mod native {
             cause: error.to_string(),
             not_found: error.kind() == std::io::ErrorKind::NotFound,
             waiting: false,
+            keeps_no_lock: false,
+        }
+    }
+
+    /// The refusal of the lock of the file at `path`, for `failure`: said of a disk that keeps no
+    /// lock when the system says so (`t3dd_base::keeps_no_lock`).
+    fn lock_refused(path: &Path, failure: &std::io::Error) -> StorageError {
+        StorageError {
+            keeps_no_lock: t3dd_base::keeps_no_lock(failure),
+            ..error(path, failure)
         }
     }
 
@@ -3083,8 +3198,8 @@ mod native {
         } else {
             real
         };
-        #[cfg(test)]
-        crate::probe::count(crate::probe::Probe::FolderSync);
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        crate::test_support::note_folder_synced(real);
         match File::open(real) {
             Ok(file) => file.sync_all().map_err(|failure| error(real, &failure)),
             Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -3092,10 +3207,113 @@ mod native {
         }
     }
 
-    /// The path `real` resolved by the system: its links followed, and each name as the disk
-    /// holds it where the system says it; none when no file is there.
+    /// Fixed (standard): the most links Windows follows in one path, more than macOS (32) and
+    /// Linux (40) do. A path that asks more is one no system opens.
+    const MOST_LINKS: u32 = 63;
+
+    /// How a path is resolved: by the system ([`final_path`]), or by a system of a test.
+    type Resolve<'a> = dyn Fn(&Path) -> std::io::Result<PathBuf> + 'a;
+
+    /// The final path of the file at `path`, its links followed, each name as the disk holds it
+    /// where the system says it.
+    fn final_path(path: &Path) -> std::io::Result<PathBuf> {
+        final_path_by(path, &|path| fs::canonicalize(path))
+    }
+
+    /// [`final_path`], asked of `system` first. Windows opens the files of some volumes (a RAM
+    /// disk, a virtual disk, some network shares) without telling their final path: a file that is
+    /// there and whose path the system refuses to tell is resolved link by link ([`walked`]). Any
+    /// other refusal is given back.
+    pub(super) fn final_path_by(path: &Path, system: &Resolve<'_>) -> std::io::Result<PathBuf> {
+        system(path).or_else(|refusal| {
+            if fs::metadata(path).is_ok() {
+                walked(path)
+            } else {
+                Err(refusal)
+            }
+        })
+    }
+
+    /// The final path of the file at `path`, name after name from its root: each link read and
+    /// followed, each name as its folder lists it, the root in the form the system gives
+    /// ([`root_as_resolved`]). A short name of Windows (`PROGRA~1`) stays as asked: the standard
+    /// library tells no long one.
+    fn walked(path: &Path) -> std::io::Result<PathBuf> {
+        let parts_of = |path: &Path| -> Vec<OsString> {
+            let parts = path.components().rev();
+            parts.map(|part| part.as_os_str().to_owned()).collect()
+        };
+        let mut left = parts_of(&std::path::absolute(path)?);
+        let mut at = PathBuf::new();
+        let mut links = 0;
+        while let Some(part) = left.pop() {
+            match Path::new(&part).components().next() {
+                Some(Component::Normal(name)) => {
+                    let next = at.join(name);
+                    if !fs::symlink_metadata(&next)?.is_symlink() {
+                        at.push(name_on_disk(&at, name));
+                        continue;
+                    }
+                    links += 1;
+                    if links > MOST_LINKS {
+                        return Err(std::io::Error::other(format!(
+                            "{}: more than {MOST_LINKS} links to follow",
+                            path.display()
+                        )));
+                    }
+                    left.extend(parts_of(&fs::read_link(&next)?));
+                }
+                Some(Component::ParentDir) => {
+                    at.pop();
+                }
+                Some(Component::Prefix(prefix)) => at = root_as_resolved(prefix),
+                Some(Component::RootDir) => at.push(&part),
+                Some(Component::CurDir) | None => {}
+            }
+        }
+        Ok(at)
+    }
+
+    /// The start of a path of Windows in the form the system gives a final path, so that two
+    /// paths of one volume begin the same: `C:` is `\\?\C:`, `\\server\share` is
+    /// `\\?\UNC\server\share`; any other as it is.
+    pub fn root_as_resolved(prefix: PrefixComponent<'_>) -> PathBuf {
+        match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                PathBuf::from(format!(r"\\?\{}:", char::from(letter)))
+            }
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                let mut root = OsString::from(r"\\?\UNC\");
+                root.push(server);
+                root.push(r"\");
+                root.push(share);
+                PathBuf::from(root)
+            }
+            _ => PathBuf::from(prefix.as_os_str()),
+        }
+    }
+
+    /// The name of the entry `name` of `folder` as the disk holds it: itself when the folder lists
+    /// it, else the entry that differs from it by its case alone; itself when none does, or when
+    /// the folder cannot be listed.
+    fn name_on_disk(folder: &Path, name: &OsStr) -> OsString {
+        let lowered = name.to_string_lossy().to_lowercase();
+        let mut other_case = None;
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let listed = entry.file_name();
+            if listed == name {
+                return listed;
+            }
+            if listed.to_string_lossy().to_lowercase() == lowered {
+                other_case = Some(listed);
+            }
+        }
+        other_case.unwrap_or_else(|| name.to_owned())
+    }
+
+    /// The path `real` resolved ([`final_path`]); none when no file is there.
     fn resolved(real: &Path) -> Result<Option<PathBuf>, StorageError> {
-        match fs::canonicalize(real) {
+        match final_path(real) {
             Ok(resolved) => Ok(Some(resolved)),
             Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(failure) => Err(error(real, &failure)),
@@ -3124,10 +3342,15 @@ mod native {
         Ok(false)
     }
 
+    /// Whether a symbolic link is at `path`, whatever it names.
+    fn is_link(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|found| found.is_symlink())
+    }
+
     /// The file the symbolic link `real` names; none when `real` is no link, or when its target is
     /// not there: the link is then replaced as a file is.
     fn target_of_link(real: &Path) -> Result<Option<PathBuf>, StorageError> {
-        if fs::symlink_metadata(real).is_ok_and(|found| found.is_symlink()) {
+        if is_link(real) {
             resolved(real)
         } else {
             Ok(None)
@@ -3136,12 +3359,22 @@ mod native {
 
     /// Where `path` lands out of `folder` once the system follows every link, those of the folders
     /// above it too: none when it lies within `folder`; else that place, or `path` itself when no
-    /// place can be told (a name that goes up, `..`, below what exists). The place is the file
-    /// when it exists, else the nearest folder above it that exists, resolved, then the names
-    /// below it. An error when `folder` itself cannot be resolved (absent, unreadable).
+    /// place can be told (a name that goes up, `..`, below what exists; a link that does not
+    /// resolve). The place is the file when it exists, else the nearest folder above it that
+    /// exists, resolved, then the names below it. An error when `folder` itself cannot be resolved
+    /// (absent, unreadable).
     pub fn landing_out_of(path: &Path, folder: &Path) -> std::io::Result<Option<PathBuf>> {
-        let root = fs::canonicalize(folder)?;
-        Ok(match resolved_place(path) {
+        landing_out_of_by(path, folder, &final_path)
+    }
+
+    /// [`landing_out_of`], each path resolved by `resolve`.
+    pub(super) fn landing_out_of_by(
+        path: &Path,
+        folder: &Path,
+        resolve: &Resolve<'_>,
+    ) -> std::io::Result<Option<PathBuf>> {
+        let root = resolve(folder)?;
+        Ok(match resolved_place(path, resolve) {
             Some(place) if place.starts_with(&root) => None,
             Some(place) => Some(place),
             None => Some(path.to_path_buf()),
@@ -3149,8 +3382,10 @@ mod native {
     }
 
     /// The place `path` names once the system follows its links ([`landing_out_of`]); none when
-    /// nothing above it resolves, or when a name below what exists goes up.
-    fn resolved_place(path: &Path) -> Option<PathBuf> {
+    /// nothing above it resolves, when a name below what exists goes up, or when a link does not
+    /// resolve: it may lead anywhere. A link whose target is not there is passed over: a rename
+    /// replaces it.
+    fn resolved_place(path: &Path, resolve: &Resolve<'_>) -> Option<PathBuf> {
         for above in path.ancestors() {
             // A relative path of one name lies in the current folder.
             let asked = if above.as_os_str().is_empty() {
@@ -3158,7 +3393,13 @@ mod native {
             } else {
                 above
             };
-            let Ok(resolved) = fs::canonicalize(asked) else {
+            let Ok(resolved) = resolve(asked) else {
+                // Anything but a link is answered for by the folder that holds it.
+                let absent =
+                    |failure: std::io::Error| failure.kind() == std::io::ErrorKind::NotFound;
+                if is_link(asked) && !fs::metadata(asked).is_err_and(absent) {
+                    return None;
+                }
                 continue;
             };
             let below = path.strip_prefix(above).ok()?;
@@ -3305,7 +3546,7 @@ mod native {
                     _file: Arc::new(file),
                 })))),
                 Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-                Err(std::fs::TryLockError::Error(failure)) => Err(error(&real, &failure)),
+                Err(std::fs::TryLockError::Error(failure)) => Err(lock_refused(&real, &failure)),
             }
         }
 
@@ -3342,7 +3583,7 @@ mod native {
                     ))),
                     Err(std::fs::TryLockError::Error(failure)) => {
                         let _ = fs::remove_file(&aside);
-                        Err(error(&aside, &failure))
+                        Err(lock_refused(&aside, &failure))
                     }
                 }
             })?;
@@ -3372,7 +3613,9 @@ mod native {
             match file.try_lock() {
                 Ok(()) => {}
                 Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-                Err(std::fs::TryLockError::Error(failure)) => return Err(error(&real, &failure)),
+                Err(std::fs::TryLockError::Error(failure)) => {
+                    return Err(lock_refused(&real, &failure));
+                }
             }
             file.set_len(0).map_err(|failure| error(&real, &failure))?;
             file.write_all(bytes)
@@ -3624,6 +3867,7 @@ mod native {
                     cause: String::from("it is not a folder"),
                     not_found: false,
                     waiting: false,
+                    keeps_no_lock: false,
                 }),
                 Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(false),
                 Err(failure) => Err(error(folder, &failure)),
@@ -3648,8 +3892,7 @@ mod native {
             make_parent(&to, sync)?;
             // The link of a symbolic link is one too: it would say the file its target names at
             // each reading, or nothing when the target is relative. Its text is copied.
-            let symbolic = fs::symlink_metadata(&from).is_ok_and(|found| found.is_symlink());
-            if !symbolic && fs::hard_link(&from, &to).is_ok() {
+            if !is_link(&from) && fs::hard_link(&from, &to).is_ok() {
                 return Ok(());
             }
             fs::copy(&from, &to).map_err(|failure| error(&from, &failure))?;
@@ -3668,7 +3911,7 @@ mod native {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use native::{NativeFiles, landing_out_of};
+pub use native::{NativeFiles, landing_out_of, root_as_resolved};
 
 #[cfg(test)]
 mod tests {
@@ -5057,6 +5300,87 @@ mod tests {
         Ok((folder, project, away))
     }
 
+    /// On a volume whose final paths the system does not tell (some RAM disks, virtual disks and
+    /// network shares under Windows), a path is still resolved as the system resolves it
+    /// elsewhere, a file of the project lies within it, and a link out of it is still seen; a file
+    /// that is not there keeps the refusal of the system. Fault (issue #54): on such a volume every
+    /// write of a project was refused or, where the system says that the path is not found, left
+    /// the project by a link.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_volume_that_tells_no_final_path_keeps_its_projects_written() -> Outcome {
+        use native::{final_path_by, landing_out_of_by};
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as link_to_folder;
+        // On Windows it asks the right to make links: the developer mode, or an administrator.
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_dir as link_to_folder;
+        let folder = TestFolder::new("t3dd-persist-no-final-path");
+        // The folder of the temporary files may be named by a short name of Windows, which only
+        // the system lengthens; asked in the form of a person, `C:\...`, not in the system's.
+        let root = std::fs::canonicalize(folder.path())?;
+        let root = std::path::PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+        let (project, away) = (root.join("Project"), root.join("away"));
+        for made in [&project.join("Sub"), &away] {
+            std::fs::create_dir_all(made)?;
+        }
+        std::fs::write(project.join("Sub/file.toml"), b"one")?;
+        std::fs::write(away.join("mine.toml"), b"mine")?;
+        link_to_folder(&away, project.join("out"))?;
+        // A link written from its own folder.
+        link_to_folder("Sub", project.join("within"))?;
+        let resolve = |path: &std::path::Path| {
+            final_path_by(path, &|_| Err(std::io::Error::other("no final path")))
+        };
+        for asked in [
+            project.clone(),
+            project.join("Sub/file.toml"),
+            project.join("Sub").join("..").join("within/file.toml"),
+            project.join("out/mine.toml"),
+        ] {
+            assert_eq!(resolve(&asked)?, std::fs::canonicalize(&asked)?);
+        }
+        let landing = |name: &str| landing_out_of_by(&project.join(name), &project, &resolve);
+        for within in [
+            "Sub/file.toml",
+            "within/file.toml",
+            "within/new.toml",
+            "new",
+        ] {
+            assert_eq!(landing(within)?, None, "{within}");
+        }
+        let away = std::fs::canonicalize(&away)?;
+        for out in ["mine.toml", "new.toml"] {
+            assert_eq!(landing(&format!("out/{out}"))?, Some(away.join(out)));
+        }
+        // A link that is there and that nothing resolves is said to lead out, not passed over: the
+        // folder above it, the project, would answer for it.
+        let link = project.join("out");
+        let unread = |path: &std::path::Path| {
+            if path.starts_with(&link) {
+                Err(std::io::Error::other("no final path"))
+            } else {
+                std::fs::canonicalize(path)
+            }
+        };
+        for asked in [link.join("mine.toml"), link.join("new.toml")] {
+            let place = landing_out_of_by(&asked, &project, &unread)?;
+            assert_eq!(place, Some(asked));
+        }
+        // A link that leads to itself, as the system resolves: it says no place either.
+        link_to_folder("round", project.join("round"))?;
+        let round = project.join("round").join("new.toml");
+        assert_eq!(native::landing_out_of(&round, &project)?, Some(round));
+        let absent = resolve(&project.join("absent"));
+        assert!(absent.is_err_and(|refusal| refusal.to_string() == "no final path"));
+        // A folder that ignores the case, as the disks of Windows and macOS do: one file.
+        let other_case = project.join("sub/FILE.toml");
+        if other_case.exists() {
+            assert_eq!(resolve(&other_case)?, std::fs::canonicalize(&other_case)?);
+        }
+        Ok(())
+    }
+
     /// A removal of a file of the project that lies in a folder that is a link out of the folder
     /// of the project is refused before any effect (`command.link_outside_project`): the file out
     /// of the project stays, no copy is kept. Fault seen failing: the removal copied the file of
@@ -5154,7 +5478,7 @@ mod tests {
     #[cfg(not(any(target_family = "wasm", windows)))]
     #[test]
     fn the_folder_of_a_link_target_is_synced_as_persist_sync_says() -> Outcome {
-        use crate::probe::{Probe, counted};
+        use crate::test_support::folders_synced_count;
         let folder = TestFolder::new("t3dd-persist-link-sync");
         let project = folder.path().join("project");
         let shared = project.join("shared");
@@ -5163,8 +5487,8 @@ mod tests {
         std::os::unix::fs::symlink(shared.join("target.toml"), project.join("link.toml"))?;
         let storage = NativeFiles::new(vec![(StorageRoot::Project, project)]);
         let file = path("link.toml")?;
-        let synced = |sync: PersistSync| -> Outcome<u64> {
-            let before = counted(Probe::FolderSync);
+        let synced = |sync: PersistSync| -> Outcome<usize> {
+            let before = folders_synced_count();
             let options = PersistOptions {
                 keeps_copies: false,
                 ..options(sync, None)
@@ -5174,7 +5498,7 @@ mod tests {
                 bytes: b"two",
             }];
             replace_files(&mut StorageCalls::immediate(&storage), &write, &options)?;
-            Ok(counted(Probe::FolderSync) - before)
+            Ok(folders_synced_count() - before)
         };
         assert_eq!(synced(PersistSync::None)?, 0);
         // The folder of the target, then the one of the link.
@@ -5703,17 +6027,17 @@ mod tests {
     #[cfg(not(any(target_family = "wasm", windows)))]
     #[test]
     fn the_folders_a_write_makes_are_synced_in_those_that_hold_them() -> Outcome {
-        use crate::probe::{Probe, counted};
+        use crate::test_support::folders_synced_count;
         let folder = TestFolder::new("t3dd-persist-folders");
         std::fs::create_dir_all(folder.path().join("project"))?;
         let storage = NativeFiles::new(vec![(StorageRoot::Project, folder.path().join("project"))]);
-        let syncs = |relative: &str, sync: bool| -> Outcome<u64> {
-            let before = counted(Probe::FolderSync);
+        let syncs = |relative: &str, sync: bool| -> Outcome<usize> {
+            let before = folders_synced_count();
             let file = path(relative)?;
             StorageCalls::immediate(&storage)
                 .write_holding_lock(&file, b"one", sync)
                 .map_err(io)?;
-            Ok(counted(Probe::FolderSync) - before)
+            Ok(folders_synced_count() - before)
         };
         assert_eq!(syncs("one/two/a.ckpt", true)?, 2);
         assert_eq!(syncs("one/two/b.ckpt", true)?, 0);
@@ -5736,6 +6060,7 @@ mod tests {
                 cause: failure.to_string(),
                 not_found: false,
                 waiting: false,
+                keeps_no_lock: false,
             })?;
             // A harvest that takes the first one whole, before it has its name.
             if made == 1 {
@@ -5751,6 +6076,87 @@ mod tests {
         std::fs::write(&aside, b"")?;
         assert!(onto_its_name(&aside, &real).is_err());
         assert!(!aside.exists());
+        Ok(())
+    }
+
+    /// A disk that keeps no lock: every lock it is asked refused, said so.
+    struct NoLocks;
+
+    impl StorageSpy for NoLocks {
+        fn lock(&self, asked: LockAsked<'_>) -> Result<(), StorageError> {
+            let (LockAsked::Try(path)
+            | LockAsked::Write { path, .. }
+            | LockAsked::Create { path, .. }) = asked;
+            Err(StorageError {
+                keeps_no_lock: true,
+                ..StorageError::failed(path, "no locks available".to_owned())
+            })
+        }
+    }
+
+    /// On a disk that keeps no lock, a write without copy declared for one puts its file in place
+    /// anyway, no temporary left; `replace_files`, and the same write declared to refuse, leave the
+    /// file as it was. The fault: on a network share without locks, the preferences of a person
+    /// were never written.
+    #[test]
+    fn a_write_declared_for_a_disk_without_locks_puts_its_file_in_place() -> Outcome {
+        let storage = Spied {
+            inner: std::sync::Arc::new(MemoryStorage::new()),
+            spy: NoLocks,
+        };
+        let file = path("preferences/layout.toml")?;
+        storage.inner.write(&file, b"old").map_err(io)?;
+        let without_copy = PersistOptions {
+            keeps_copies: false,
+            ..options(PersistSync::Full, None)
+        };
+        let write = FileWrite {
+            path: &file,
+            bytes: b"new",
+        };
+        let mut calls = StorageCalls::immediate(&storage);
+        assert!(replace_files(&mut calls, &[write], &without_copy).is_err());
+        let refused =
+            replace_file_without_copy(&mut calls, &write, &without_copy, NoLockKept::Refused);
+        assert!(refused.is_err(), "declared to refuse");
+        assert_eq!(read_now(&storage, &file)?, b"old");
+        let mut calls = StorageCalls::immediate(&storage);
+        let written = replace_file_without_copy(
+            &mut calls,
+            &write,
+            &without_copy,
+            NoLockKept::WrittenUnlocked,
+        )?;
+        assert_eq!(read_now(&storage, &file)?, b"new");
+        assert!(written.unlocked, "said written without its lock");
+        let names = StorageCalls::immediate(&storage)
+            .list(&file.folder())
+            .map_err(io)?;
+        assert_eq!(names, ["layout.toml"], "no temporary left");
+        // A temporary a cut write left beside it, its lock unknown on this disk: an orphan, removed.
+        // The fault: its lock refused, every later write of the file failed.
+        let orphan_name = temporary_name("layout.toml", &batch_name_of(1, 1));
+        let orphan = file
+            .sibling(&orphan_name)
+            .ok_or("a temporary beside the file")?;
+        storage.inner.write(&orphan, b"cut").map_err(io)?;
+        let mut calls = StorageCalls::immediate(&storage);
+        replace_file_without_copy(
+            &mut calls,
+            &write,
+            &without_copy,
+            NoLockKept::WrittenUnlocked,
+        )?;
+        assert!(!storage.inner.exists(&orphan), "the orphan removed");
+        // A write that keeps copies is no write without copy.
+        let with_copies = options(PersistSync::Full, None);
+        let kept = replace_file_without_copy(
+            &mut calls,
+            &write,
+            &with_copies,
+            NoLockKept::WrittenUnlocked,
+        );
+        assert!(kept.is_err());
         Ok(())
     }
 }

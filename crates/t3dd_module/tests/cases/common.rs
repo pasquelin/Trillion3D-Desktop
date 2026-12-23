@@ -22,7 +22,7 @@ use t3dd_command::{
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::test_support::system_by_hand;
-use t3dd_ecs::{SystemDecl, World};
+use t3dd_ecs::{RoomToFree, SystemDecl, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_journal::test_support::{count_after, settle_within};
@@ -252,7 +252,7 @@ impl PreparedModule for Witness {
 }
 
 impl RunningModule for Witness {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {
         self.log.write(Step::Trim, self.name);
     }
 
@@ -313,7 +313,7 @@ impl PreparedModule for Holding {
 }
 
 impl RunningModule for Holding {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {
         trim_panics_if(self.trim_panics);
     }
 
@@ -498,7 +498,7 @@ impl PreparedModule for Held {
 }
 
 impl RunningModule for Held {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {
         trim_panics_if(self.trim_panics);
     }
 
@@ -615,11 +615,11 @@ pub fn scheduler_with_one_blocking_place() -> Outcome<Scheduler> {
 /// A scheduler of `scheduler` whose one worker of service is posed `service_class`, below
 /// `task.waited_class` (`standard` by default), with one waited worker: what a game has under
 /// macOS (`idle`), or a tool (`economy`) — the work a person waits for goes to the waited worker
-/// (`005-ordonnanceur-de-taches/amendements/051-le-travail-du-moteur-qu-une-personne-attend-va-a-l-ouvrier.md` and `005-ordonnanceur-de-taches/amendements/056-les-preparations-du-lancement-sont-du-travail-attendu.md`). Its start returns once the worker of service made
-/// what it keeps and the waited worker is in its turns (`001-socle-du-moteur-et-reglages/amendements/054-ce-que-fait-le-module-du-jeu-ecrit-en-entier.md`), waiting for them up to
+/// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` and `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`). Its start returns once the worker of service made
+/// what it keeps and the waited worker is in its turns (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), waiting for them up to
 /// the top of `task.service.start_wait_ms`, read in its declared range, for a loaded machine.
 /// The worker of service is held before it poses its class while `hold` is set
-/// (`start_with_service_held_before_its_class`, `001-socle-du-moteur-et-reglages/amendements/060-ce-que-les-deux-premieres-relectures-completes-de-core-l6b.md`): it searches nothing meanwhile.
+/// (`start_with_service_held_before_its_class`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): it searches nothing meanwhile.
 pub fn scheduler_with_low_service(
     service_class: ThreadClass,
     hold: &Arc<AtomicBool>,
@@ -985,7 +985,7 @@ pub fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelo
     Ok(answered_now(registry, &mut local_person(false), request)?)
 }
 
-/// The gate of the commands of the tests (`CommandGate`, docs/design/commandes.md §4), which lends node S2 an empty world: what a command accepted at the boundary
+/// The gate of the commands of the tests (`CommandGate`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4), which lends node S2 an empty world: what a command accepted at the boundary
 /// needs to be answered.
 pub struct Gate {
     gate: CommandGate,
@@ -1010,6 +1010,12 @@ impl Gate {
 
 /// The head of the hash of `text`, as an event carries a name or a code.
 pub use t3dd_collections::name_head as head_of;
+
+/// The trim of every module of `host` under every scope, until `end`, what the modules give up
+/// dropped once it returns: whether every module was trimmed.
+pub fn trim_all(host: &mut ModuleHost, report: &mut TrimReport, end: Option<Nanos>) -> bool {
+    host.trim(TrimScope::All, report, &mut RoomToFree::default(), end)
+}
 
 /// A service point of the tests, as the facade and node S3 make it without a scheduled graph:
 /// the graphs of the generation wanted said in force, then the host served with no settings

@@ -75,15 +75,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc7eb209b1518d6bb87b283c20095f5228ecda460da70b44f0802523dea6da04"
 
 [[package]]
-name = "android_system_properties"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae221649c9976a6f6c56ae1facf410f3ddb33cc661c4b7b61020a912d4237fbc"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -413,18 +404,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "rand_core",
-]
-
-[[package]]
-name = "chrono"
-version = "0.4.45"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
-dependencies = [
- "iana-time-zone",
- "num-traits",
- "serde",
- "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -771,6 +750,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
+]
+
+[[package]]
+name = "filedescriptor"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e40758ed24c9b2eeb76c35fb0aebc66c626084edd827e07e1552279814c6682d"
+dependencies = [
+ "libc",
+ "thiserror 1.0.69",
+ "winapi",
 ]
 
 [[package]]
@@ -1160,30 +1150,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "iana-time-zone"
-version = "0.1.65"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
-dependencies = [
- "android_system_properties",
- "core-foundation-sys",
- "iana-time-zone-haiku",
- "js-sys",
- "log",
- "wasm-bindgen",
- "windows-core 0.62.2",
-]
-
-[[package]]
-name = "iana-time-zone-haiku"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "icu_collections"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1334,6 +1300,41 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "jni"
@@ -2277,6 +2278,7 @@ dependencies = [
 name = "p1-simulation"
 version = "0.0.0"
 dependencies = [
+ "allocation-counter",
  "libc",
  "serde_json",
  "t3dd_alloc",
@@ -2305,6 +2307,7 @@ dependencies = [
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
+ "t3dd_debug_panel",
  "t3dd_ecs",
  "t3dd_engine",
  "t3dd_frame",
@@ -2317,6 +2320,7 @@ dependencies = [
  "t3dd_platform",
  "t3dd_present",
  "t3dd_reflect",
+ "t3dd_render_graph",
  "t3dd_settings",
  "t3dd_tasks",
 ]
@@ -2340,6 +2344,35 @@ dependencies = [
  "t3dd_settings",
  "t3dd_tasks",
  "winit",
+]
+
+[[package]]
+name = "p3-premiere-scene"
+version = "0.0.0"
+dependencies = [
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_command",
+ "t3dd_debug_panel",
+ "t3dd_ecs",
+ "t3dd_engine",
+ "t3dd_frame",
+ "t3dd_gpu",
+ "t3dd_gpu_module",
+ "t3dd_input",
+ "t3dd_journal",
+ "t3dd_link",
+ "t3dd_math",
+ "t3dd_module",
+ "t3dd_platform",
+ "t3dd_present",
+ "t3dd_reflect",
+ "t3dd_render_graph",
+ "t3dd_renderer",
+ "t3dd_screen_pass",
+ "t3dd_settings",
+ "t3dd_shader",
+ "t3dd_tasks",
 ]
 
 [[package]]
@@ -2466,9 +2499,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -2514,6 +2547,15 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "potential_utf"
@@ -2835,19 +2877,19 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.11.0"
+version = "3.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "391f153431ab68664d946513ea0cb3edbca78eaf99c5a983036cacab6220d85b"
+checksum = "fc4fa9a7558c480e1817c0f02e9a73782001ac1f47fb9d26cc073915963282ea"
 dependencies = [
  "async-trait",
  "base64",
  "bytes",
- "chrono",
  "futures",
  "http",
  "http-body",
  "http-body-util",
  "indexmap",
+ "jiff",
  "libc",
  "pastey",
  "percent-encoding",
@@ -2961,7 +3003,6 @@ version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
- "chrono",
  "dyn-clone",
  "ref-cast",
  "schemars_derive",
@@ -3001,9 +3042,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -3011,18 +3052,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3042,9 +3083,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash",
  "indexmap",
@@ -3363,6 +3404,7 @@ name = "t3dd_cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "filedescriptor",
  "hyper",
  "hyper-util",
  "rustix 1.1.6",
@@ -3378,6 +3420,7 @@ dependencies = [
  "t3dd_project_settings",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_shader_build",
  "t3dd_user_folders",
  "t3dd_utcp",
  "tokio",
@@ -3453,6 +3496,30 @@ name = "t3dd_cook"
 version = "0.0.0"
 
 [[package]]
+name = "t3dd_debug_panel"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "arc-swap",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_gpu",
+ "t3dd_journal",
+ "t3dd_module",
+ "t3dd_platform",
+ "t3dd_present",
+ "t3dd_profiling",
+ "t3dd_reflect",
+ "t3dd_render_graph",
+ "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
+]
+
+[[package]]
 name = "t3dd_ecs"
 version = "0.0.0"
 dependencies = [
@@ -3504,10 +3571,12 @@ dependencies = [
  "t3dd_collections",
  "t3dd_command",
  "t3dd_controls",
+ "t3dd_debug_panel",
  "t3dd_ecs",
  "t3dd_engine",
  "t3dd_frame",
  "t3dd_gpu",
+ "t3dd_gpu_module",
  "t3dd_input",
  "t3dd_link",
  "t3dd_math",
@@ -3520,12 +3589,15 @@ dependencies = [
  "t3dd_project_settings",
  "t3dd_reflect",
  "t3dd_render_graph",
+ "t3dd_renderer",
  "t3dd_scene",
+ "t3dd_screen_pass",
  "t3dd_settings",
  "t3dd_shader",
+ "t3dd_shader_build",
+ "t3dd_system_ui",
  "t3dd_tasks",
  "t3dd_utcp",
- "winit",
 ]
 
 [[package]]
@@ -3578,6 +3650,8 @@ dependencies = [
  "allocation-counter",
  "arc-swap",
  "atomic_refcell",
+ "bytemuck",
+ "libtest-mimic",
  "rustix 1.1.6",
  "t3dd_alloc",
  "t3dd_base",
@@ -3642,6 +3716,19 @@ dependencies = [
 [[package]]
 name = "t3dd_gpu_d3d12"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_gpu_kernels"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "bytemuck",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_gpu",
+ "t3dd_gpu_metal",
+]
 
 [[package]]
 name = "t3dd_gpu_metal"
@@ -3875,6 +3962,7 @@ name = "t3dd_platform"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "arc-swap",
  "libtest-mimic",
  "raw-window-handle",
  "t3dd_base",
@@ -3904,6 +3992,7 @@ name = "t3dd_present"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "arc-swap",
  "libtest-mimic",
  "raw-window-handle",
  "t3dd_alloc",
@@ -3920,6 +4009,7 @@ dependencies = [
  "t3dd_platform",
  "t3dd_present",
  "t3dd_reflect",
+ "t3dd_render_graph",
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
@@ -4014,6 +4104,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_frame",
  "t3dd_gpu",
+ "t3dd_gpu_metal",
  "t3dd_gpu_module",
  "t3dd_module",
  "t3dd_profiling",
@@ -4030,6 +4121,34 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_renderer"
 version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "bytemuck",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_frame",
+ "t3dd_geometry",
+ "t3dd_gpu",
+ "t3dd_gpu_metal",
+ "t3dd_gpu_words",
+ "t3dd_journal",
+ "t3dd_math",
+ "t3dd_module",
+ "t3dd_platform",
+ "t3dd_present",
+ "t3dd_profiling",
+ "t3dd_reflect",
+ "t3dd_render_graph",
+ "t3dd_screen_pass",
+ "t3dd_settings",
+ "t3dd_shader",
+ "t3dd_shader_package",
+ "t3dd_tasks",
+ "t3dd_topology",
+]
 
 [[package]]
 name = "t3dd_replication"
@@ -4059,6 +4178,34 @@ dependencies = [
  "toml_writer",
  "unicode-normalization",
  "zmij",
+]
+
+[[package]]
+name = "t3dd_screen_pass"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "bytemuck",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_frame",
+ "t3dd_gpu",
+ "t3dd_gpu_metal",
+ "t3dd_math",
+ "t3dd_module",
+ "t3dd_platform",
+ "t3dd_present",
+ "t3dd_profiling",
+ "t3dd_reflect",
+ "t3dd_render_graph",
+ "t3dd_settings",
+ "t3dd_shader",
+ "t3dd_shader_package",
+ "t3dd_tasks",
+ "t3dd_topology",
 ]
 
 [[package]]
@@ -4106,6 +4253,7 @@ dependencies = [
  "t3dd_gpu",
  "t3dd_gpu_module",
  "t3dd_gpu_words",
+ "t3dd_journal",
  "t3dd_module",
  "t3dd_profiling",
  "t3dd_reflect",
@@ -4113,6 +4261,28 @@ dependencies = [
  "t3dd_shader_package",
  "t3dd_tasks",
  "t3dd_topology",
+]
+
+[[package]]
+name = "t3dd_shader_build"
+version = "0.0.0"
+dependencies = [
+ "ed25519-compact",
+ "serde_json",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_gpu",
+ "t3dd_gpu_metal",
+ "t3dd_gpu_words",
+ "t3dd_process_transport",
+ "t3dd_profiling",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_shader_package",
+ "t3dd_user_folders",
+ "toml_edit",
 ]
 
 [[package]]
@@ -4136,6 +4306,32 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_streaming"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_system_ui"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "arc-swap",
+ "libtest-mimic",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "t3dd_base",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_frame",
+ "t3dd_math",
+ "t3dd_metal_bridge",
+ "t3dd_module",
+ "t3dd_platform",
+ "t3dd_profiling",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
+ "t3dd_window_buttons_plan",
+]
 
 [[package]]
 name = "t3dd_tasks"
@@ -5438,6 +5634,7 @@ dependencies = [
  "t3dd_project",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_shader_build",
  "t3dd_user_folders",
 ]
 

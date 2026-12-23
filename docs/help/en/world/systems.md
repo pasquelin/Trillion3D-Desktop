@@ -152,7 +152,7 @@ The parameters a system can take:
 | `EventOutbox<'_, '_, E>` | sends events `E`; they arrive at the end of the step. It takes the system's deferred writer: a system that sends events of two types, or that also changes the structure, takes one `&mut DeferredWriter<'_>` and calls `emit` for each event instead. In a system cut into the blocks of its query, an event sent out of the walk that says its row is refused ([The row, said by the query](deferred-changes.md#the-row-said-by-the-query)) |
 | `&mut DeferredWriter<'_>` | creates and destroys entities, adds and removes components, sends events; the changes are applied at the end of the step, always in the same order. In a system cut into the blocks of its query, a change recorded out of the walk that says its row is refused ([The row, said by the query](deferred-changes.md#the-row-said-by-the-query)) |
 | `Random<'_>` | random draws that give the same results at every run of the same world |
-| `WakeAt<'_>` | asks to run again at a later step of the track that plays the world (`wake.at(tick)`, `wake.after(4)`), or once a span of simulated time has passed (`wake.after_duration(500_000_000)`), even when nothing changed. A count of steps changes its meaning with the rate of the track; a duration does not: use `after_duration` for anything you think of in seconds. `wake.now()` is the step of the track being played |
+| `WakeAt<'_>` | asks to run again at a later step of the track that plays the world (`wake.at(tick)`, `wake.after(4)`), or once a span of simulated time has passed (`wake.after_duration(500_000_000)`), even when nothing changed. A count of steps changes its meaning with the rate of the track; a duration does not: use `after_duration` for anything you think of in seconds. `wake.now()` is the step of the track being played; `wake.start()` is the instant this step starts at: a system that moves something only for a while reads it there instead of the clock of the steps, and asks its next step while it moves, so that its track sleeps after |
 | `RowsAdded<'_, T>` | the entities that received `T` since the system last ran (created with it, or given it) and still have it, each once, in the order they received it; `for_each` returns the versions it could not read when the log of the structure lost records: walk your rows again then |
 
 A type alias works as a parameter (`type Movers<'w> = Query<'w, (&'w mut Position, &'w Speed)>;`),
@@ -486,13 +486,14 @@ any of it pays nothing for it.
 | the rows per block, archetype by archetype | `NeedBuild::want_block_runs()` at its building, then `NeedPlan::block_runs()` | for each archetype that query planned, in its order, its range of blocks and the rows a block of it holds at most: enough to reserve one output per block before the tasks run. The list is kept by the system and written again only when the archetypes or their blocks changed |
 | the rank of the block being walked | `ChunkView::block()`, on a view of the first query | the rank of the block among the blocks of the plan, whatever the range of the task: the index of the output to write. The view of another query says the rank in the plan of that query |
 | a call when there is no row | `NeedBuild::call_without_blocks()` | when the first query plans no block, the system still runs once, its task given the blocks `0..0`: the parameter can say what it has to say without a row (that everything was removed, for instance). Refused to a system that changes the structure (`ecs.declaration_refused`): write the structure in another system |
+| a window of rows | `NeedBuild::want_row_window()` at its building, then `NeedPlan::narrow_rows(start, len)` | the first query of the system walks, for this run, only `len` of its rows from the rank `start` in its order (archetypes in their order of creation, then their groups by key, then their rows: the same whatever the size of the blocks). `start` is taken modulo the rows of the query, and the window runs on past the last row to the first, one lap at most: a cursor that moves by `len` at each run serves every row once per lap, as long as the count of rows of the query stays the same (keep the cursor reduced: a large one lands far away when a row is added). A change made out of the window is not seen by a later run through `RowsChanged`, unless the parameter gives the version its lap reads from (`NeedPlan::read_changes_since`). Where a `predicted` system that writes keeps only the predicted entities, the ranks count those archetypes only. The rows are walked in the order of the query even then (those at the start of the query first), so that deferred changes are applied in the same order whatever the size of the blocks. The system plans only the blocks the window touches, each task walks its range of them (`RunCtx::blocks()` then counts the blocks of the window, 0 its first), and no row out of the window is visited. The rows counted are those of the archetypes the query matches, before its filters of rows (`Enabled`, `RowsChanged`), which then apply inside the window. A window of at least every row walks the query whole, in its order; a window of no row plans no block. Other queries of the system, reads by handle and `NeedPlan::blocks()` are not narrowed. Finding the window costs a search by halves in the archetypes of the query and in the groups of two of them, nothing per entity |
 | a run when nothing moved | `SystemNeed::asks_run` | answer `true` and the system runs although nothing it reads changed; a gate that is shut (`SystemNeed::gate`) still wins |
 | the changes since a version of its own | `NeedPlan::read_changes_since(version)` | the filters of changes of the queries and `RowsAdded` read the changes after that version for this run (`RunCtx::since`), 0 for every row; asked by two parameters, the oldest wins. When the system runs is not changed by it |
 | what the graph was built with | `NeedBuild::blocks_claimed()`, `phase()`, `module()`, `host()` | whether a query before it gives the blocks; the phase and the module of its system, to refuse a phase it does not serve or to declare under its module; and the object the one that assembles the graph lent every building (`SystemSetup::with_host`), to convert to the type it knows |
 | the removals waiting | `StorageShare::removals_after(version)` | at most how many entities were destroyed or components removed after a version, and whether the log of the structure still keeps them all, without reading a record: enough to reserve room before reading them |
 | the trims | `StorageShare::trims()` | a count that moves at each trim of the world that succeeds (`World::trim`): a parameter that holds room of its own gives it back at the first plan that sees it move |
 
-None of these allocates once the first plan is made, except at a plan where the query matches a new archetype: the list of the rows per block then grows by one.
+None of these allocates once the first plan is made, except at a plan where the query matches a new archetype: the list of the rows per block, and the list a window of rows is found in, then grow by one.
 
 ### What is refused
 
@@ -507,7 +508,7 @@ None of these allocates once the first plan is made, except at a plan where the 
 | `ecs.cosmetic_write_refused` | a `cosmetic` system that writes, touches or destroys with a type that is not `cosmetic`, or writes a `predicted` resource (take `predicted` off the resource, or write it elsewhere), or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `cosmetic` types |
 | `ecs.derived_write_refused` | a `derived` system that writes, touches or destroys with a type that is not `derived`, or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `derived` types |
 | `ecs.ui_type_predicted` | a type of the interface declared `predicted`: refused when your code compiles, and when a declaration written by hand is frozen |
-| `ecs.declaration_refused` | a parameter asks a call without blocks (`NeedBuild::call_without_blocks`) of a system that changes the structure (it takes the deferred writer or an outbox): such a system is called block by block, with the writer of each. Write the structure in another system |
+| `ecs.declaration_refused` | a parameter asks a call without blocks (`NeedBuild::call_without_blocks`) of a system that changes the structure (it takes the deferred writer or an outbox): such a system is called block by block, with the writer of each. Write the structure in another system. Also: a parameter asks a window of rows (`NeedBuild::want_row_window`) of a system without a query, or of one that also reserves an output per block (`NeedBuild::want_block_runs`), when the system is built; a parameter gives a window at its plan (`NeedPlan::narrow_rows`) without having asked it at its building, or a second window at one plan: the run fails |
 | `ecs.passes_refused` | a system in `passes` that is exclusive, a member of a family, or whose key is not segments joined by dots: refused when your code compiles, and when a declaration written by hand is built; a setting no setting of the build has, or one that is not an integer with bounds, refused by `SystemDecl::passes_setting` |
 
 ## Trying a system: `TestWorld`
@@ -586,6 +587,56 @@ A tool that builds its own graph follows the same order:
    the world's storage, given back when the graph is released. The nodes of each point of
    application come from `apply_nodes(world_id, types, point, mode)`, given the mode of
    authority the systems were built for: a world of another mode refuses the graph there.
+
+## Listing and switching the systems of a running track
+
+Four commands read and switch the systems of a track. They act on the main track unless the
+call names another.
+
+| Command | Effect |
+|---------|--------|
+| `system.list {module, phase, limit, cursor}` | the systems in the order of their ranks, one page at a time: their state, what wakes them, their runs, skips and times |
+| `system.describe {name}` | one system: what it writes, its order, the systems of its phase it never runs beside |
+| `system.disable {name}` | switches it off from the step of the next boundary |
+| `system.enable {name}` | switches it on again |
+
+- The state is `on`, `off` or `suspended` (after a panic: `task.system.resume` runs it again).
+  The run that panicked loses neither the step it was to be called at nor the changes it had to look at:
+  resumed, the system runs at once if that step has passed. What it had written stays written.
+  Events it had read to the end are not given again; a read the panic cut is given again whole.
+  Switching a suspended system on leaves it suspended, and the answer says so.
+- The next page starts at `next`, given back as `cursor` (a text). `more` says whether there is
+  one.
+- The times are absent while `task.node_timing` is off.
+- A system compiled in passes has a row per pass; a switch acts on every pass.
+- In a world whose authority is elsewhere, the systems of the authority have no place in the
+  graph: `system.list` gives them last, `in_graph` false.
+
+A system switched off plans nothing and never runs; the others run as usual, those ordered
+after it too: the answer names them in `followers`. It never keeps its track awake: neither a
+system that runs at every step nor the deadline of a `WakeAt` holds the track while the system is
+off, and the track falls asleep as if it did not have it. Another system that is on still keeps the
+track awake. It stays off when the graph is compiled again (a module turned on, off or reloaded),
+as long as the track still has a system of that name.
+
+`system.enable` wakes the track. The system sees everything that changed since its last run, once;
+a deadline that passed while it was off is served at once, once.
+
+A system suspended after a panic follows the same rule: it never keeps its track awake, and
+`task.system.resume` wakes the track. A new graph runs it again, and wakes the track too.
+
+While a new graph waits to be installed, `system.list` gives the systems of the graph in force,
+and a switch is refused with `command.unavailable`: call again at the next boundary. A new graph
+the scheduler refuses changes nothing: the systems of the graph before are still listed and
+switched.
+
+While two worlds play the same steps (a client that predicts and its server), a `predicted`
+system or one of the authority is not switched: the two worlds would diverge, and the call is
+refused with `frame.system_switch_diverges`. A `cosmetic` system switches everywhere. A name no
+system of the track has, a node of the engine included, is refused with `frame.unknown_system`.
+
+The topics `system.enabled` and `system.disabled` say each switch that changed something. With
+`dry_run`, `system.enable` and `system.disable` answer what they would do.
 
 ## Reloading the code of the game: new keys for the same types
 

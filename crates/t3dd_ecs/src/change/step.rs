@@ -1,4 +1,4 @@
-//! The step of a world, seen from its versions (docs/design/ecs.md §3.6, §3.9): open at the
+//! The step of a world, seen from its versions (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, §3.9): open at the
 //! base of its versions by node 1, with the step of its track and the anchor of its rate,
 //! closed by the node that reads the step's write summary (`written_in`), or left by a run
 //! that fails; the versions of the nodes that make changes at once; the version of the
@@ -299,15 +299,15 @@ impl GraphWrites {
 }
 
 /// What the world tells a node of a system of the versions dropped of the steps abandoned
-/// (those after the last point of application applied in each), so that the node takes
-/// back, at its next plan, the state it had before a plan made in them; and what the world
-/// gives back at once, at the abandon: the deadline of the node and the cursors of the
-/// readers of its inboxes (docs/design/ecs.md amendment 24 points 14 to 18). Nothing is
+/// (those after the last point of application applied in each), and the node itself of a run
+/// left by a panic (`run_panicked`), so that the node takes back, at its next plan, the state it
+/// had before a plan made in them; and what the world gives back at once, at the abandon: the
+/// deadline of the node and the cursors of the readers of its inboxes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 points 14 to 18). Nothing is
 /// written in it at a plan, but for a node that asks to be called back; the readers are kept
 /// by the runs.
 #[derive(Debug)]
 pub(crate) struct NodeRewind {
-    /// A step was abandoned since the node last read it.
+    /// A step was abandoned, or a run of the node panicked, since the node last read it.
     pending: AtomicBool,
     /// The first version of the steps abandoned since the node last read the mark: those of
     /// several steps in a row, no plan of the node between them, or it would have read it.
@@ -321,7 +321,7 @@ pub(crate) struct NodeRewind {
     /// The version of the last plan of the node; `u64::MAX` before the first. Written at every
     /// plan that runs the node: in `Release` with the deadline before it for a node with a
     /// deadline, relaxed otherwise (`note_planned`); read by the view of the systems
-    /// (`SystemView::last_plan_version`, docs/design/ecs.md amendment 52 point 5). An abandoned
+    /// (`SystemView::last_plan_version`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 5). An abandoned
     /// step keeps it, the node with a deadline as the node without: the version of the plan
     /// undone, until the next plan.
     planned: AtomicU64,
@@ -354,8 +354,8 @@ impl NodeRewind {
         }
     }
 
-    /// Whether a step was abandoned since the last call that holds the version `last`: one
-    /// plain read when none was (the exchange only when the mark is set).
+    /// Whether a step was abandoned, or a run left by a panic, since the last call that holds the
+    /// version `last`: one plain read when none was (the exchange only when the mark is set).
     pub(crate) fn abandoned(&self, last: Option<u64>) -> bool {
         if !self.pending.load(Ordering::Acquire) || !self.pending.swap(false, Ordering::AcqRel) {
             return false;
@@ -390,6 +390,36 @@ impl NodeRewind {
         (planned != u64::MAX).then_some(planned)
     }
 
+    /// The run of the last plan of the node was left by a panic, its step going on: the deadline
+    /// before that plan is back at once, beside what the run asked before it panicked, the
+    /// earliest of each kept, so that a task of the same run that still goes on loses nothing it
+    /// asks; and the node takes back, at its next plan, what it compared with.
+    /// Its readers keep their cursors: a read of the events that came to its end
+    /// is not made again, one the panic cut is made again whole. Called by each task that
+    /// panics, whatever their order: the same words written, the deadline given back once.
+    /// Nothing allocated.
+    pub(crate) fn run_panicked(&self) {
+        self.mark(one_version(self.planned.load(Ordering::Acquire)));
+        if let Some(cell) = &self.deadline
+            && self.deadline_held.swap(false, Ordering::Relaxed)
+        {
+            cell.keep_earliest(self.deadline_before.load());
+            if self.deadline_before.reopens() {
+                cell.set_reopen(true);
+            }
+        }
+    }
+
+    /// Marks the versions `step` as dropped, widening those marked since the node last read the
+    /// mark.
+    fn mark(&self, step: VersionRange) {
+        if !self.pending.load(Ordering::Acquire) {
+            self.start.store(step.start.0, Ordering::Release);
+        }
+        self.end.store(step.end.0, Ordering::Release);
+        self.pending.store(true, Ordering::Release);
+    }
+
     /// Gives back, out of a run, what a run of the node in `step` changed outside it: the
     /// deadline it had before, its due step found again for the step mode of the world `mode`
     /// (`RunVersions::mode`: never behind a change of the anchor or of the mode), and the cursor
@@ -418,11 +448,7 @@ impl NodeRewind {
     /// The step `step` is abandoned: marked, the versions widened to it, and what a run in it
     /// changed outside the node given back, for the step mode of the world `mode`.
     fn abandon(&self, step: VersionRange, events: &EventCells, mode: Option<StepMode>) {
-        if !self.pending.load(Ordering::Acquire) {
-            self.start.store(step.start.0, Ordering::Release);
-        }
-        self.end.store(step.end.0, Ordering::Release);
-        self.pending.store(true, Ordering::Release);
+        self.mark(step);
         self.give_back(step, events, mode);
     }
 }
@@ -548,8 +574,8 @@ impl RunVersions {
     }
 
     /// The instant the step `tick` starts at: kept at a variable step, from the anchor
-    /// otherwise; `None` for a world no track ever stepped. Read only for a deadline kept as an
-    /// instant.
+    /// otherwise; `None` for a world no track ever stepped. Read for a deadline kept as an
+    /// instant, and by `WakeAt::start`.
     pub(crate) fn instant_of(&self, tick: TickIndex) -> Option<SimInstant> {
         self.variable_start(tick)
             .or_else(|| self.anchor().map(|anchor| tick_start(anchor, tick)))
@@ -645,15 +671,16 @@ impl World {
 
     /// The least step a system of the graph `graph` asked to be called back at (`WakeAt`), in
     /// the steps of the track, if one asked: what the end of the last step of a lot reads to
-    /// put its track to sleep. One read per system of the graph that asks to be called back
-    /// (its due step and a flag), none for the others; nothing allocated. A deadline whose gate
-    /// a cadence shut when it came gives the step the gate reopens at, the first step that ends
-    /// at or after the instant the cadence opens again: the track sleeps until it, and the
-    /// system is called back there, as by a track that never sleeps. A deadline whose gate shut
-    /// for another reason (a quota of zero, a module off) gives nothing: it waits in its node
-    /// for the gate to open, and the family keeps its track awake meanwhile. The next step only
+    /// put its track to sleep. Four reads per system of the graph that asks to be called back
+    /// (its due step and three flags), none for the others; nothing allocated. A system switched
+    /// off (`GraphSystems::switch_deadline`) or suspended (`suspend_deadlines`) gives nothing. A
+    /// deadline whose gate a cadence shut when it came gives the step the gate reopens at, the
+    /// first step that ends at or after the instant the cadence opens again: the track sleeps
+    /// until it, and the system is called back there, as by a track that never sleeps. A deadline whose
+    /// gate shut for another reason (a quota of zero, a module off) gives nothing: it waits in its
+    /// node for the gate to open, and the family keeps its track awake meanwhile. The next step only
     /// in a world no track stepped yet, which has no anchor to make a step of the reopening
-    /// (docs/design/ecs.md §3.6, amendment 77 point 1). A deadline in simulated time is the
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, amendment 77 point 1). A deadline in simulated time is the
     /// step it falls on at a fixed step; under a variable step it gives the next step while it
     /// waits, the step it falls on known only when that step comes.
     pub fn next_deadline(&self, graph: GraphSlot) -> Option<TickIndex> {
@@ -663,8 +690,24 @@ impl World {
             .get(graph)?
             .deadlines
             .iter()
+            .filter(|(_, cell)| !cell.is_stopped())
             .filter_map(|(_, cell)| cell.earliest_call(next))
             .min()
+    }
+
+    /// The systems of the graph `graph` suspended after a panic, as `suspended` says it of the rank
+    /// of a node: none of their deadlines is one the world waits for (`next_deadline`,
+    /// `next_deadlines`); resumed, a system finds the deadline it asked before, due at once when
+    /// its step has passed. It stops no system: the scheduler does. At the last node of a step,
+    /// when what is suspended changed. One call and one store per system that asks to be called
+    /// back; nothing allocated.
+    pub fn suspend_deadlines(&self, graph: GraphSlot, suspended: &dyn Fn(NodeRank) -> bool) {
+        let Some(slot) = self.node_writes.graphs.get(graph) else {
+            return;
+        };
+        for (rank, cell) in &slot.deadlines {
+            cell.set_suspended(suspended(NodeRank(t3dd_base::saturated_u32(*rank))));
+        }
     }
 
     /// The deadlines of the systems of the graph `graph`, by their kind: the least step asked
@@ -673,8 +716,9 @@ impl World {
     /// (`after_duration`, or the instant a gate shut by a cadence reopens at, at a variable
     /// step); a gate shut for another reason gives nothing (amendment 77 point 1). What a track at a variable step
     /// reads at the end of its step: a step is reached only by playing the steps before it, an
-    /// instant by one step that covers the time up to it. Three reads per system that asks to
-    /// be called back, none for the others; nothing allocated.
+    /// instant by one step that covers the time up to it. A system switched off or suspended gives
+    /// nothing. Five reads per system that asks to be called back, none for the others; nothing
+    /// allocated.
     pub fn next_deadlines(&self, graph: GraphSlot) -> (Option<TickIndex>, Option<SimInstant>) {
         let next = TickIndex(self.cells.run_versions.tick().0.saturating_add(1));
         let Some(slot) = self.node_writes.graphs.get(graph) else {
@@ -682,6 +726,7 @@ impl World {
         };
         slot.deadlines
             .iter()
+            .filter(|(_, cell)| !cell.is_stopped())
             .fold((None, None), |(step, instant), (_, cell)| {
                 (
                     earlier_of(step, cell.asked_step(next)),
@@ -829,7 +874,7 @@ impl World {
         {
             return true;
         }
-        // The resources the nodes that ran write, other than the clock (docs/design/ecs.md
+        // The resources the nodes that ran write, other than the clock (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md
         // §3.6).
         if self.resources_written_in(step, executed) {
             return true;
@@ -837,7 +882,7 @@ impl World {
         if self.cells.log_unwritten_until.load(Ordering::Acquire) > step.start.0 {
             return true;
         }
-        // An event ranged in the step: its readers have something to read (docs/design/ecs.md
+        // An event ranged in the step: its readers have something to read (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md
         // §3.10).
         if step.contains(WorldVersion(self.cells.events.ranged())) {
             return true;
@@ -997,7 +1042,7 @@ impl World {
     /// `ecs.rules_out_of_range`: the setting, the value, the range of a request), the request of
     /// the reader before left in place; who wants the longest reads the bound of the declaration. A
     /// call of the boundary: refused inside a step (`StepOpen`), so that the room of the log never
-    /// grows in one (docs/design/ecs.md amendment 25 point 34 (a)).
+    /// grows in one (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 34 (a)).
     pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
@@ -1015,7 +1060,7 @@ impl World {
     /// does not cover (destructions, components removed), out of a frame, in the ring of every
     /// record and in that of the removals. Never past the records `ecs.log.max_bytes` holds;
     /// `Full` when the memory is refused. Refused inside a step (`StepOpen`): a call of the
-    /// boundary (docs/design/ecs.md amendment 25 point 34 (a)).
+    /// boundary (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 34 (a)).
     pub fn reserve_log(&mut self, records: u32) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
@@ -1045,7 +1090,7 @@ impl World {
     /// destroyed, a component removed —, in order, with its version; never a creation, an
     /// addition or a link. Without a removal after `since`, one atomic load, and the log is not
     /// borrowed; else a walk of the removals alone. The gap and `Busy` as `log_since`
-    /// (docs/design/ecs.md amendment 31 point 45).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45).
     pub fn removals_since(
         &self,
         since: WorldVersion,
@@ -1306,7 +1351,7 @@ mod tests {
     /// Without a removal after its version, a reader of the removals reads one word and never
     /// borrows the log: it answers while the log is held by a writer, with nothing; past a
     /// removal, it borrows the log, and a log held is refused, `Busy`, as `log_since` is
-    /// (docs/design/ecs.md amendment 31 point 45).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45).
     #[test]
     fn removals_since_reads_one_word_without_removal() -> Result<(), EcsError> {
         use crate::test_support::{Nothing, close_step, test_world};

@@ -77,7 +77,8 @@ impl GpuBackend for ReferenceBackend {
 /// it lists one simulated adapter (`REFERENCE_ADAPTER`) that runs on the processor, meets the
 /// floor, and carries every link of the column the platform takes (`ApiFamily::PLATFORM`).
 /// `gpu.adapter.allow_software` must be true for the rule of `auto` to choose it. A test that
-/// wants another column or another profile makes its `ReferenceBackend` itself.
+/// wants another column takes `reference_of`; another profile, it makes its `ReferenceBackend`
+/// itself.
 pub const REFERENCE_REALIZATION: Realization = Realization {
     backend: BackendChoice::Reference,
     make: make_reference,
@@ -102,11 +103,21 @@ fn adapter_name_refused(error: NameError) -> GpuError {
 /// Makes the backend of `REFERENCE_REALIZATION`. Off the frame, at the preparation of the
 /// module; it reads nothing of `_options`.
 fn make_reference(_options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    reference_of(ApiFamily::PLATFORM)
+}
+
+/// The reference backend, its one adapter carrying every link of `column`: what the layers above
+/// do for the API of another platform, layouts of images included, runs on every machine.
+///
+/// # Errors
+///
+/// `gpu.name_refused` when the table of interned names refuses the names of the adapter.
+pub fn reference_of(column: ApiFamily) -> Result<Box<dyn GpuBackend>, GpuError> {
     let adapter = simulated_adapter(
         REFERENCE_ADAPTER,
         AdapterKind::Software,
         FloorVerdict::Meets,
-        simulated_profile(ApiFamily::PLATFORM, ALL_LINKS),
+        simulated_profile(column, ALL_LINKS),
     )
     .map_err(adapter_name_refused)?;
     Ok(Box::new(ReferenceBackend::new(vec![adapter])))
@@ -134,8 +145,8 @@ const BUFFER_COPY_ALIGNMENT: u64 = 4;
 const SIMULATED_UPLOAD_ALIGN: u32 = TextureFormat::texel_alignment(BUFFER_COPY_ALIGNMENT);
 
 /// Fixed (structure): the steps of the copies between a buffer and a texture of a simulated
-/// adapter, the offsets both ways and the rows, the widest of every API (`docs/design/gpu.md`
-/// `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2): the reference refuses only what every API refuses, and checks the
+/// adapter, the offsets both ways and the rows, the widest of every API (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2): the reference refuses only what every API refuses, and checks the
 /// limits of its profile as a realization does.
 const SIMULATED_TEXEL_COPY_STEP: u32 = 1;
 
@@ -171,6 +182,9 @@ pub fn simulated_profile(
             texture_to_buffer_align_bytes: SIMULATED_TEXEL_COPY_STEP,
             buffer_to_texture_align_bytes: SIMULATED_TEXEL_COPY_STEP,
             copy_row_pitch_align_bytes: SIMULATED_TEXEL_COPY_STEP,
+            // No limit of its own: a test that bounds a view gives its own.
+            buffer_view_bytes: u64::MAX,
+            buffer_view_align_bytes: 1,
             // The most targets a description holds: the reference keeps no target of its own.
             color_targets: crate::pipeline::desc::TARGET_SHAPE_COLORS_U32,
             // It encodes no state at a draw: a test that folds gives its own.

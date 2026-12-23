@@ -53,6 +53,25 @@ impl GraphSlot {
     }
 }
 
+/// What a slot of graph says of its systems suspended after a panic, read at an instant
+/// (`TaskContext::suspensions`): `Scheduler::suspensions_moved` says whether it changed since.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SuspensionMark {
+    pub(crate) slot: GraphSlot,
+    changes: u64,
+}
+
+impl SuspensionMark {
+    /// The mark a step that obeys none of the last `resumes` resumes knows: not that of now, so
+    /// that who kept it finds them (`Scheduler::suspensions_moved`).
+    pub(crate) fn before(self, resumes: u64) -> Self {
+        Self {
+            changes: self.changes.wrapping_sub(resumes),
+            ..self
+        }
+    }
+}
+
 /// A port of end, registered once.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PortId(pub(crate) u16);
@@ -74,6 +93,8 @@ pub(crate) struct RunState {
     /// The mark of the step in flight: moved at each start and each step armed again. A
     /// signal of a milestone carries the mark of its step; a signal of a step gone is dropped.
     pub(crate) step_mark: AtomicU32,
+    /// The last resume the step in flight obeys (`Resumes`), read as it begins.
+    pub(crate) resumes: AtomicU64,
     /// The signals of milestones posted and not played yet: the installation and the release
     /// of the slot wait for none.
     pub(crate) signals: AtomicU32,
@@ -127,6 +148,9 @@ pub(crate) struct SlotState {
     /// How the last run of the slot ended, with its generation: what `wait` and `is_done` give,
     /// until the next run of the slot ends.
     pub(super) outcome: KeptOutcome,
+    /// Moved each time a system of the slot is suspended or resumed, or goes with its body while
+    /// suspended: written after a panic only, read by whoever keeps what is suspended.
+    suspensions: AtomicU64,
 }
 
 /// The cell of the body of a slot, held an instant by an installation or a release.
@@ -298,6 +322,7 @@ impl SlotState {
                 remaining: AtomicU32::new(0),
                 steps: AtomicU32::new(0),
                 step_mark: AtomicU32::new(0),
+                resumes: AtomicU64::new(0),
                 signals: AtomicU32::new(0),
                 version_base: AtomicU64::new(0),
                 band: AtomicU8::new(0),
@@ -315,6 +340,32 @@ impl SlotState {
             reservation: AtomicU64::new(0),
             fault: BoundedQueue::new(NonZeroUsize::MIN),
             outcome: KeptOutcome::new(),
+            suspensions: AtomicU64::new(0),
+        }
+    }
+
+    /// A system of the slot was suspended or resumed: after the word of its node, which this
+    /// publishes.
+    pub(crate) fn suspensions_changed(&self) {
+        self.suspensions.fetch_add(1, Ordering::Release);
+    }
+
+    /// The body `old` left the slot: a system suspended in it is so no more.
+    fn body_gone(&self, old: &GraphBody) {
+        if (0..old.len()).any(|node| old.is_suspended(node)) {
+            self.suspensions_changed();
+        }
+    }
+
+    /// What the slot, of place `index`, says of its systems suspended: read before the words of
+    /// its nodes, a change it misses is one a later reading finds. Two atomic loads.
+    pub(crate) fn suspension_mark(&self, index: u32) -> SuspensionMark {
+        SuspensionMark {
+            slot: GraphSlot {
+                index,
+                generation: self.reservation.load(Ordering::Acquire),
+            },
+            changes: self.suspensions.load(Ordering::Acquire),
         }
     }
 
@@ -434,6 +485,20 @@ fn locate(index: u32, initial: u32) -> (usize, usize) {
 #[inline]
 fn segment_size(segment: usize, initial: u32) -> usize {
     (initial as usize) << segment
+}
+
+/// Keeps in the table of names the names of the nodes of `body` it does not hold yet, off the
+/// frame: an outcome names its node by that number. A name kept already costs one read; a new one
+/// takes the lock of the table and allocates. A name the table refuses is asked again at the next
+/// call.
+pub(crate) fn keep_names(body: &GraphBody) {
+    for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
+        if node_state.name.load(Ordering::Relaxed) == NO_TEXT
+            && let Ok(name) = t3dd_collections::intern(node.name)
+        {
+            node_state.name.store(name.raw(), Ordering::Relaxed);
+        }
+    }
 }
 
 impl GraphRuntime {
@@ -627,6 +692,7 @@ impl GraphRuntime {
         };
         self.unkeep_bound(&old.bound);
         self.keep_stacks(shared, &old);
+        state.body_gone(&old);
         if gives_back {
             // Given back, the slot keeps nothing of it: the body goes to the retired ones whole.
             self.retire(shared, old);
@@ -649,15 +715,8 @@ impl GraphRuntime {
             Ok(state) => state,
             Err(error) => return Err((error, body)),
         };
-        // The names of its nodes kept by the table of names, off the frame and before the cell is
-        // taken, which stays held only for the swap: an outcome names its node by that number.
-        for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
-            if node_state.name.load(Ordering::Relaxed) == NO_TEXT
-                && let Ok(name) = t3dd_collections::intern(node.name)
-            {
-                node_state.name.store(name.raw(), Ordering::Relaxed);
-            }
-        }
+        // Before the cell is taken, which stays held only for the swap.
+        keep_names(&body);
         // A run in flight, or a signal of a milestone still to be played, read with the cell held:
         // it would read the new body.
         if state.run.busy.load(Ordering::Acquire) {
@@ -694,6 +753,7 @@ impl GraphRuntime {
         if let Some(old) = old {
             self.unkeep_bound(&old.bound);
             self.keep_stacks(shared, &old);
+            state.body_gone(&old);
             self.retire(shared, old);
         }
         Ok(())
@@ -936,7 +996,7 @@ impl GraphRuntime {
     }
 
     /// The stop that waited frees, on its own thread, the bodies retired that no participant
-    /// still in place holds (`005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md` point 1 (a)): the frame workers gone, the workers of
+    /// still in place holds (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 1 (a)): the frame workers gone, the workers of
     /// service at rest clean of every installation or gone, the attached threads detached. By
     /// the same function as the task of retirement; a body some participant still holds — a
     /// worker the wait did not see leave — stays for it.
@@ -1284,11 +1344,11 @@ pub(crate) fn round_again<A: Atomics>(newest: &A::U64, behind: impl FnOnce(u64) 
     !behind(newest.load(Ordering::Acquire))
 }
 
-/// The name of the task of retirement: the text of its zone and of its window of the probe.
+/// The name of the task of retirement: the text of its zone and of its measure of the probe.
 const RETIREMENT: &str = "task.graph.retire";
 
 /// The arm of the token of the retirement in `run_found`: the task, under the zone `task.run`
-/// and the window of the probe named after it, as a task of the reserve. No context of a task
+/// and the measure of the probe named after it, as a task of the reserve. No context of a task
 /// is made: the retirement reads none.
 pub(crate) fn run_retirement(shared: &Shared) {
     in_task_zone(Some(RETIREMENT), || shared.graphs.retire_now(shared));
@@ -1498,7 +1558,7 @@ mod tests {
 
     /// A body replaced, its task of retirement posted and never run (no worker): the stop that
     /// waits — the threads of the system, which let the caller wait — frees it on its own
-    /// thread, before it returns, the scheduler still held (`005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md`
+    /// thread, before it returns, the scheduler still held (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// point 1 (e)).
     #[test]
     fn stop_here_frees_the_retired_graphs_on_its_thread() {
@@ -1592,8 +1652,8 @@ mod tests {
     /// A worker of service ran a node of a graph and sleeps; the graph is replaced: the worker
     /// holds the body in its cache, behind the installation. The stop that waits wakes it, waits
     /// until it gives its place back, its cache emptied, then frees the body on its own thread
-    /// (`005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md` point 1 (e)). The thread of the timekeeper, behind the
-    /// installation too, is waited for until it gave its place back (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md`): the body is
+    /// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 1 (e)). The thread of the timekeeper, behind the
+    /// installation too, is waited for until it gave its place back (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`): the body is
     /// freed whenever that thread leaves.
     #[test]
     fn stop_here_frees_a_body_a_sleeping_service_worker_cached() {
@@ -1607,7 +1667,7 @@ mod tests {
 
     /// A worker of service behind an installation retired while it slept keeps its hold of life
     /// past the mark of rest it poses at the stop, until it gives its place back
-    /// (`ParticipantSlot::life`): the stop does not count it gone on its mark (`005-ordonnanceur-de-taches/amendements/036-l-arret-de-l-ordonnanceur-et-le-registre-des-commandes.md`
+    /// (`ParticipantSlot::life`): the stop does not count it gone on its mark (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// point 1 (b)), and waits on the hold — lending it its class — while the worker empties its
     /// cache and leaves. The worker is held just after that mark, the stop waiting: the hold is
     /// still taken. Fault posed: the hold let go at the mark whenever the stop is written — the

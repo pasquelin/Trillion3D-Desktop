@@ -9,7 +9,7 @@
 //! written. One read of a level by its name ([`at_level`]), one writing of the gap
 //! ([`CpuLevel::target_feature_flag`]), and the part of the check of a build every bench shares
 //! ([`CpuLevel::check_described`]). Used today by `prep-frame-attente`, `prep-pistes`, the four
-//! benches of `commandes.md` (through `bench/prep-commandes-common/`), and, at a level their
+//! benches of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (through `bench/prep-commandes-common/`), and, at a level their
 //! question names ([`CpuLevel::named`]), `prep-maths`, `prep-memoire`, `prep-scene-formats`,
 //! `prep-ecs`, `prep-reglages-formats` and `prep-ordonnanceur`; any bench that builds a measured
 //! program at a level can take it the same way.
@@ -321,7 +321,9 @@ impl CpuLevel {
     /// build is checked against and the ones of its name: no gap, no `target-feature`. Refused,
     /// the features missing named, when one of them is not among this machine's
     /// ([`features`](Self::features)): a program built there would hold instructions this
-    /// machine does not run.
+    /// machine does not run. So is the machine's own name when it hides features of it, which its
+    /// result would carry falsely: the level read ([`machine_cpu`]) builds with the features the
+    /// machine has, its gap written.
     pub(crate) fn at_named(&self, level: &str, at: AtLevel) -> Result<CpuLevel, String> {
         let missing: Vec<&str> = at
             .features
@@ -330,11 +332,22 @@ impl CpuLevel {
             .map(String::as_str)
             .collect();
         if !missing.is_empty() {
-            return Err(format!(
-                "the level '{level}' turns on features this machine ({}) does not have: {}",
-                self.level,
-                missing.join(", ")
-            ));
+            let missing = missing.join(", ");
+            // A virtual machine often hides features of the processor it names.
+            return Err(if level == self.level {
+                format!(
+                    "this machine is named '{level}' but hides features of that level: {missing}; \
+                     a build at that name would not run here, and one without them is not that \
+                     level: name a level it has whole, or build at the level read on the machine, \
+                     which leaves them out and writes the gap"
+                )
+            } else {
+                format!(
+                    "the level '{level}' turns on features this machine ({}) does not have: \
+                     {missing}",
+                    self.level
+                )
+            });
         }
         Ok(CpuLevel {
             version: self.version.clone(),
@@ -1006,8 +1019,8 @@ mod tests {
 
     /// A level the compiler of this machine does not know for its host, and `native`, are
     /// refused by name: the compiler would build at its default without a word, and a result
-    /// would carry the name given (an x86-64 build marked `apple-m2`, DEC-148). A level it knows
-    /// is built for the host read, never a host written in a bench.
+    /// would carry the name given (an x86-64 build marked `apple-m2`, DEC-148). Nothing here
+    /// depends on the features of this machine.
     #[test]
     fn a_level_the_compiler_does_not_know_is_refused() {
         let read = read_here();
@@ -1033,12 +1046,63 @@ mod tests {
                 .is_err_and(|w| w.message().contains("names no level")),
             "{alias:?}"
         );
-        let own = read.named(&read.level);
-        assert!(own.is_ok(), "{own:?}");
-        let Ok(own) = own else { return };
+    }
+
+    /// The level of the machine, given by its name, is built for the host read, never a host
+    /// written in a bench; refused on a machine that hides features of that name (a virtual
+    /// machine, issue #147), the hidden ones and the ways out said: a program built at the whole
+    /// name would hold instructions the machine does not run, and a build without them is not that
+    /// level. The level read on the machine builds there with the features it has, the gap written.
+    #[test]
+    fn the_name_of_a_machine_that_hides_features_is_refused_and_its_level_read_is_built() {
+        let whole = cpu_level(
+            "x86_64-unknown-linux-gnu",
+            "emeraldrapids",
+            "x86_64",
+            &["avx2", "avx512fp16", "avxvnni", "sse2"],
+        );
+        let own = whole.named(&whole.level);
         assert!(
-            own.rustflags_config()
-                .starts_with(&format!("target.\"{}\".", read.host))
+            own.as_ref().is_ok_and(|own| {
+                own.rustflags_config() == whole.rustflags_config()
+                    && own
+                        .rustflags_config()
+                        .starts_with("target.\"x86_64-unknown-linux-gnu\".")
+            }),
+            "{own:?}"
+        );
+
+        let hiding = CpuLevel {
+            features: owned(&["avx2", "sse2"]),
+            ..whole
+        };
+        let refused = hiding.named(&hiding.level);
+        assert!(
+            refused.as_ref().is_err_and(|why| {
+                let why = why.message();
+                why.contains("avx512fp16, avxvnni")
+                    && why.contains("hides")
+                    && !why.contains("avx2")
+            }),
+            "{refused:?}"
+        );
+        assert!(
+            hiding
+                .rustflags_config()
+                .ends_with("\"target-feature=-avx512fp16,-avxvnni\"]")
+        );
+        let written = hiding.written("here");
+        assert_eq!(written["target_features"], json!(["avx2", "sse2"]));
+        assert_eq!(written["feature_gap"], json!(["-avx512fp16", "-avxvnni"]));
+        // A level this machine has whole is taken by its name.
+        let lower = AtLevel {
+            arch: "x86_64".to_owned(),
+            features: owned(&["avx2", "sse2"]),
+        };
+        assert!(
+            hiding
+                .at_named("x86-64-v3", lower)
+                .is_ok_and(|at| at.feature_gap().is_empty())
         );
     }
 

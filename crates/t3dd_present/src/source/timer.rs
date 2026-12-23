@@ -1,4 +1,4 @@
-//! The timer of fallback (`docs/design/presentation.md` §3.12, line `[clock]`): a refresh at each
+//! The timer of fallback (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.12, line `[clock]`): a refresh at each
 //! period of the display read, counted from the first; a refresh missed is skipped, never caught
 //! up in a burst. The period is given at each look (amendment 28): a new one takes the refresh
 //! after the next. Read by the stage of the output on the thread of the conductor, which sleeps
@@ -7,16 +7,10 @@
 use t3dd_base::{NanoDuration, Nanos, Rate};
 use t3dd_platform::{DisplayInfo, DisplayKey};
 
-/// The period of the display `on`, or of the fastest display read when the window says none, or
-/// of `fallback` (`present.fallback_refresh_hz`) when no display says its cadence: an output is
-/// never left without a timer.
-pub(crate) fn period_of(
-    displays: &[DisplayInfo],
-    on: Option<DisplayKey>,
-    fallback: Rate,
-) -> NanoDuration {
-    let rate = on
-        .and_then(|key| displays.iter().find(|display| display.key == key))
+/// The cadence of the display `on`, or of the fastest display read when the window says none; `None`
+/// when no display says its cadence.
+pub(crate) fn cadence_of(displays: &[DisplayInfo], on: Option<DisplayKey>) -> Option<Rate> {
+    on.and_then(|key| displays.iter().find(|display| display.key == key))
         .and_then(|display| display.nominal)
         .or_else(|| {
             displays
@@ -24,7 +18,12 @@ pub(crate) fn period_of(
                 .filter_map(|display| display.nominal)
                 .min_by_key(|rate| rate.instant_ns(1))
         })
-        .unwrap_or(fallback);
+}
+
+/// The period of `cadence`, or of `fallback` (`present.fallback_refresh_hz`) when no display says
+/// one: an output is never left without a timer.
+pub(crate) fn period_of(cadence: Option<Rate>, fallback: Rate) -> NanoDuration {
+    let rate = cadence.unwrap_or(fallback);
     let period_of = |rate: Rate| u64::try_from(rate.instant_ns(1)).ok().filter(|ns| *ns > 0);
     NanoDuration(
         period_of(rate)

@@ -1,6 +1,6 @@
 //! A value the window of settings sends straight to the session (`EngineSettings::set`, one call
-//! in flight a line) allocates nothing once warm (docs/design/editeur-reglages.md §6,
-//! docs/design/editeur.md step 1b): its arguments are written in those the window keeps and lent,
+//! in flight a line) allocates nothing once warm (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md §6,
+//! docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md step 1b): its arguments are written in those the window keeps and lent,
 //! its envelope given back once its answer is read.
 
 use std::fmt::Write as _;

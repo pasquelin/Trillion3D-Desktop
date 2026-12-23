@@ -4,7 +4,7 @@
 //! in the accent over the surface of a control, from the first value at the start of the box to
 //! the newest at the end of the line, the line of zero in the edges' colour when it lies within the
 //! curve's height. (`011-affichage-a-l-ecran-et-latence`, A1.2 H, « sur la durée du volet »;
-//! docs/design/editeur.md, amendment 15.)
+//! docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, amendment 15.)
 //!
 //! Each place keeps the first, the least, the greatest and the last of the values it gathers.
 //! While there is room, each value read takes a place of its own. When every place is taken, the

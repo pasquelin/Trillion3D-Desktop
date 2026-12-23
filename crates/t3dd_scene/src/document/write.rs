@@ -1,4 +1,4 @@
-//! The writing of a document (docs/design/scene.md §3.4, §3.6): its syntax tree built from the
+//! The writing of a document (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4, §3.6): its syntax tree built from the
 //! records — the header as read, each object with its keys, its components through the walk
 //! of the reflection, its unknown fields after its known ones (or back inside their value),
 //! its comments in their place, its kept blocks byte for byte, its keys and tables held by

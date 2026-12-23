@@ -155,7 +155,7 @@ fn inscribed_sets(host_sets: &'static [&'static SettingSetDecl]) -> Vec<&'static
 /// The setting of the links is inscribed with its keys, one per type of link the modules of the
 /// host declare (the hierarchy apart), each a setting of the registry found by its name, at
 /// the rule its type declares: here the two of the module of the tests, one under the key it
-/// gives (docs/design/ecs.md amendment 52 point 4, amendment 79 point 1).
+/// gives (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 4, amendment 79 point 1).
 #[test]
 fn a_host_starts_with_the_relation_settings() {
     let _alone = alone();
@@ -307,7 +307,7 @@ fn p1_settings_host_is_unchanged() {
             registry.name(key)
         );
     }
-    // Launched with `ProgramCommands::NONE` (`docs/design/core.md` amendment 68): no command of a
+    // Launched with `ProgramCommands::NONE` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68): no command of a
     // program inscribed, and the main track served by the facade, without a wake of its own.
     let mut host = host;
     let envelope = call(&mut host, COMMAND_LIST, r#"{"domain":"test"}"#);
@@ -481,7 +481,10 @@ fn file_value_out_of_bounds_reported_with_its_range() {
 fn foundation_settings_take_effect_at_the_next_lot() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = project.launch(&[], &[]);
+    // Two workers of frame at the start, whatever the machine gives: the one written at the end is
+    // a change on a machine of few cores too.
+    let frame_workers = format!("{}=2", t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME);
+    let mut host = project.launch(&["--set", &frame_workers], &[]);
     // Memory: the retention of the arenas in force for the arenas made after.
     set_done(
         &mut host,
@@ -658,7 +661,7 @@ fn build_settings_read_and_refused_on_write() {
 }
 
 /// A host without frames whose project writes `idle` for its workers of service: under the
-/// systems of Apple, the floor of the class (`task.service_class_floor`, `ordonnanceur.md`
+/// systems of Apple, the floor of the class (`task.service_class_floor`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 /// amendment 64), which holds for every kind of host there, lifts them to `economy`; elsewhere
 /// the class written is the class asked. Fault seen failing: the floor read from whether the
 /// host plays images — a host of the kind tool kept `idle`.
@@ -688,7 +691,7 @@ fn a_host_without_frames_lifts_a_written_idle_to_the_floor() {
 }
 
 /// A class of service written below its floor is lifted to it: the answer says so and names
-/// the floor and its value (`setting.masked`, REG-14, `reglages.md` amendment 45); a class at
+/// the floor and its value (`setting.masked`, REG-14, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` amendment 45); a class at
 /// or above the floor answers without warning; a floor written above the class set says that
 /// it outweighs it (`setting.outweighs`). The floor is written by the project, so that the
 /// test reads the same on every system.
@@ -904,7 +907,7 @@ fn a_thread_that_ends_at_rest_leaves_the_loop_at_rest() {
     let before = counts_at_rest(&served.state, "the rest of the loop");
     // A thread that makes its ring and ends without a record, as a worker of a host stopped
     // earlier that ends late, at a rest of the host that runs now: its end marks its ring,
-    // wakes nothing, and the loop rests on (`core.md` amendment 35 point 13).
+    // wakes nothing, and the loop rests on (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 13).
     let ending = std::thread::spawn(|| {
         t3dd_journal::register_current_thread()
             .ok()
@@ -1079,14 +1082,18 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
     drop(served.end());
 }
 
-/// The values of `--set` that read the pressure of the memory at its longest interval, at rest as
-/// in play.
-fn slowest_pressure() -> (String, String) {
-    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
+/// The values of `--set` that read the pressure of the memory every `interval_ms`, at rest as in
+/// play.
+fn pressure_every(interval_ms: u32) -> (String, String) {
     (
-        format!("memory.pressure.poll_interval_ms={longest}"),
-        format!("memory.pressure.idle_poll_max_ms={longest}"),
+        format!("memory.pressure.poll_interval_ms={interval_ms}"),
+        format!("memory.pressure.idle_poll_max_ms={interval_ms}"),
     )
+}
+
+/// `pressure_every` at the longest interval.
+fn slowest_pressure() -> (String, String) {
+    pressure_every(t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST)
 }
 
 #[test]
@@ -1098,7 +1105,7 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
     let (interval, ceiling) = slowest_pressure();
     let pressure = ["--set", &interval, "--set", &ceiling];
     // In both kinds of host: the facade holds the main track, or the program does
-    // (`docs/design/core.md` amendment 68), whose lot plays no boundary and makes nothing again
+    // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68), whose lot plays no boundary and makes nothing again
     // for it.
     let settled_lot_allocates_nothing = |host: &mut RunningHost, holder: &str| {
         // The first lots take what they keep: the first reading, the drains of the journal.
@@ -1158,6 +1165,62 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
     }
 }
 
+/// Without a worker of service, the loop plays the work of the service itself: attached once in a
+/// run, its rounds at rest allocate nothing but the reading of the pressure. Fault posed: the
+/// player attached anew at each slice → an arena made at each round.
+#[test]
+fn service_only_rest_without_a_worker_allocates_nothing() {
+    // Fixed (test): the rounds of the longer run, past the one of the shorter.
+    const MORE_ROUNDS: u64 = 3;
+    let _alone = alone();
+    let project = Project::new(None);
+    let (interval, ceiling) =
+        pressure_every(t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_LOWEST);
+    let mut host = project.launch(
+        &[
+            "--set",
+            &interval,
+            "--set",
+            &ceiling,
+            "--set",
+            "task.service_workers=0",
+        ],
+        &[],
+    );
+    let reading = probe_allocations();
+    let lot = host.service_loop();
+    // A run of the loop until its pressure was read `rounds` times.
+    let mut run = |rounds: u64| {
+        let due = core::cell::Cell::new(lot.next_pressure_reading());
+        let read = core::cell::Cell::new(0);
+        allocations_of!(|| {
+            lot.run_until(&|lot| {
+                let next = lot.next_pressure_reading();
+                if due.replace(next) != next {
+                    read.set(read.get() + 1);
+                }
+                read.get() >= rounds
+            });
+        })
+    };
+    // What the start left is played, and every ring made.
+    let _settled = run(SETTLE_ROUNDS);
+    for _ in 0..SETTLE_ROUNDS {
+        let level = t3dd_alloc::pressure();
+        let (one, more) = (run(1), run(1 + MORE_ROUNDS));
+        // A change of the pressure gives a fact to push: the runs are taken again.
+        if t3dd_alloc::pressure() == level {
+            assert_eq!(
+                more,
+                one + MORE_ROUNDS * reading,
+                "a round at rest without a worker of service allocates more than the reading"
+            );
+            return;
+        }
+    }
+    panic!("the pressure never stays");
+}
+
 /// The allocations one reading of the pressure of the system makes, in the allocator.
 fn probe_allocations() -> u64 {
     let memory =
@@ -1208,7 +1271,7 @@ fn status_count(registry: &t3dd_command::Registry, field: &str) -> Result<u64, S
 
 /// In a host whose program holds the main track, calls of the program deposited and played by its
 /// window add no lot to the loop of the service, and none calls its wake: what touches the track
-/// wakes the program alone (`docs/design/core.md` amendment 68 point 5). Fault posed: the own wake
+/// wakes the program alone (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 5). Fault posed: the own wake
 /// of the track not set → each deposit wakes the loop and runs a lot for nothing.
 #[test]
 fn a_program_deposit_wakes_no_lot_of_the_service() {
@@ -1572,7 +1635,7 @@ fn a_lowered_stop_wait_wakes_the_track_at_the_new_due() {
 const SORTED_LOTS: usize = 4;
 
 /// After the first event of a topic, which makes its ring, lots of the loop that sort its events
-/// allocate nothing (`docs/design/core.md` amendment 64 point 5): the loop sorts them itself, and
+/// allocate nothing (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 64 point 5): the loop sorts them itself, and
 /// a reader finds them numbered. Fault posed: a table made again at each sorting → counted.
 #[test]
 fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
@@ -1757,7 +1820,7 @@ fn registry_ends_on_facade_thread() {
     let _alone = alone();
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
-    // The waited workers of the service family (`ordonnanceur.md` amendment 42) rest as those of
+    // The waited workers of the service family (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 42) rest as those of
     // service do; read at the last moment the scheduler is reachable, as the serve stops it.
     let counts = host.scheduler().worker_counts();
     let service_workers = counts.service + counts.waited;
@@ -1818,7 +1881,7 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
     );
     assert!(posted.is_ok(), "{posted:?}");
     // Read at the last moment the scheduler is held here: the waited workers of the service
-    // family (`ordonnanceur.md` amendment 42) rest as those of service do.
+    // family (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 42) rest as those of service do.
     let counts = scheduler.worker_counts();
     let service_workers = counts.service + counts.waited;
     drop(scheduler);
@@ -2509,7 +2572,7 @@ fn events_with(values: &str) -> EventSettings {
 /// `event.max_source_subscriptions` derives from `event.max_subscriptions` divided by
 /// `event.source_subscriptions_divisor` (4, a quarter), at least one: a project that lowers the places of a topic alone is admitted, its bound per connection
 /// following; a bound per connection written above the places of a topic is refused, the set
-/// left at values that hold the rule (docs/design/commandes.md, §3.7.3). Fault
+/// left at values that hold the rule (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3). Fault
 /// posed: a fixed default of 16 → `event.max_subscriptions = 8` alone refused, back to 64.
 #[test]
 fn the_bound_of_a_connection_follows_the_places_of_a_topic() {
@@ -2554,7 +2617,7 @@ fn the_bound_of_a_connection_follows_the_places_of_a_topic() {
 /// The places of a topic lowered alone, written by the command of the file of the project and by
 /// a dry run, are admitted: the check of `event.*` sees the bound per connection its rule gives on
 /// the value tried (2), not the one in force (16, of 64). A bound per connection written above
-/// them is refused, the line and its message naming both settings (docs/design/commandes.md,
+/// them is refused, the line and its message naming both settings (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
 /// §3.7.3). Fault posed: a dry run that checks the running derived default →
 /// `event.max_subscriptions = 8` refused, `setting.invalid_combination`.
 #[test]

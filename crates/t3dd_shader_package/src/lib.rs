@@ -1,4 +1,4 @@
-//! The one format of a package of shaders (`docs/design/shaders-et-pipelines.md` §3.1, §3.10):
+//! The one format of a package of shaders (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/002-architecture.md` §3.1, §3.10):
 //! its archived types, the order of its writing, its version, and its checked reading.
 //!
 //! The tool that prepares the game writes a package per API (option `write`); the module `shader`

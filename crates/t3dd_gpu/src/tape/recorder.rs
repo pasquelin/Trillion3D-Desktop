@@ -26,7 +26,7 @@ use crate::memory::kinds::DeviceObject;
 use crate::memory::kinds::TextureFormat;
 use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN};
+use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN, UploadSpan};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, PipelineId, TextureId};
 use crate::queue::QueueRole;
@@ -36,8 +36,8 @@ use crate::settings::tape::WORD_BYTES;
 use crate::settings::timing::TimingScopes;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::cut::{
-    AccessMask, PassKinds, RenderCuts, StageMask, SyncCut, command_kinds, object_of, object_word,
-    raw_of,
+    AccessMask, PassKinds, RenderCuts, StageMask, SyncCut, command_kinds, draws, ends_border,
+    object_of, object_word, raw_of,
 };
 use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CommandWords,
@@ -46,6 +46,7 @@ use crate::tape::format::{
     ReadKind, RenderCounts, RenderPassDesc, TEXELS_WORDS, TextureCopy, TextureRegion, TimingLabel,
     WIDE_WORDS, WordSink, accel_word, header, pipeline_word, read_header,
 };
+use crate::timing::TimestampMark;
 
 /// The kinds of pass a tape records.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -167,7 +168,8 @@ impl PassRegion {
     }
 
     /// No region: a pass that uploads nothing. Its index lies outside every ring, so the
-    /// bounds check of an upload refuses it (`gpu.usage_mismatch`).
+    /// bounds check of an upload refuses it (`gpu.usage_mismatch`), and its tape is refused at
+    /// `finish` when a command names the upload ring: a range another pass took.
     pub const fn without() -> Self {
         Self {
             index: u32::MAX,
@@ -175,9 +177,9 @@ impl PassRegion {
         }
     }
 
-    /// The index of its region: the one the encoding of pushed data takes its slice from (spec
-    /// `331-carte-graphique-metal-dessin-et-calcul` point 9); outside every ring for a pass without
-    /// one.
+    /// The index of its region; outside every ring for a pass without one. The encoding of pushed data
+    /// takes its slice there for a tape of a lease, and in the region of the image that encodes it for
+    /// a tape of an image (spec `331-carte-graphique-metal-dessin-et-calcul` point 9).
     pub const fn index(self) -> u32 {
         self.index
     }
@@ -207,6 +209,12 @@ impl PassRegion {
     /// Whether it is the region of an image named off the main queue.
     const fn is_image_off_main(self) -> bool {
         self.index == IMAGE_OFF_MAIN && self.expected == NO_REGION as u64
+    }
+
+    /// Whether its pass reads no region: said so, or an image named off the main queue. Nothing
+    /// would hold back the region its tape read.
+    const fn is_none(self) -> bool {
+        self.expected == NO_REGION as u64
     }
 
     /// Whether its pass belongs to an image: the region of an image, on the main queue or off
@@ -326,13 +334,24 @@ pub struct PassRecorder<'d> {
     header: PassHeader<'static>,
     kind: PassKind,
     writes_readback: bool,
+    /// Whether a range of timing was begun.
+    timed: bool,
     names_upload_ring: bool,
     /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
-    /// yet (§3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (a)).
+    /// yet (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1 (a)).
     serves: PassKinds,
     owes: PassKinds,
     /// What the cuts recorded inside its render pass ask of it; nothing in another pass.
     cuts_inside: RenderCuts,
+    /// Whether it goes on with the pass of the tape before it.
+    continues: bool,
+    /// Whether a command that ends its border was recorded (`cut::ends_border`), or it goes on with
+    /// a pass, whose border is in another tape.
+    past_border: bool,
+    /// The cuts recorded since that change what a texture holds.
+    changes: u32,
+    /// The commands recorded before the cuts of its exit (`exit_cuts`), once those are recorded.
+    exit_at: Option<u32>,
     /// `gpu.timing.scopes` read once when the pass began: the same for all its ranges.
     timing: TimingScopes,
     /// The ranges of timing open in the tape, recorded or not.
@@ -408,10 +427,15 @@ impl<'d> PassRecorder<'d> {
             },
             kind,
             writes_readback: false,
+            timed: false,
             names_upload_ring: false,
             serves: PassKinds::NONE,
             owes: PassKinds::NONE,
             cuts_inside: RenderCuts::opened(false, false),
+            continues: false,
+            past_border: false,
+            changes: 0,
+            exit_at: None,
             timing: device.timing.scopes(),
             timing_depth: 0,
         };
@@ -506,6 +530,7 @@ impl<'d> PassRecorder<'d> {
         let (serves, owes) = command_kinds(opcode, CommandWords::new(written));
         self.owes = self.owes.followed_by(serves, owes);
         self.serves = self.serves.with(serves);
+        self.past_border |= ends_border(opcode, serves);
         // The rule of `cut::draws`, its sorts already read. `opcode` is a constant of each recorder:
         // the test costs nothing once compiled.
         if opcode.draws() && serves.contains(PassKinds::RENDER) {
@@ -517,13 +542,36 @@ impl<'d> PassRecorder<'d> {
         self.commands += 1;
     }
 
-    /// Notes `cuts` for its render pass, if it is one.
-    pub(crate) fn note_cuts_inside(&mut self, cuts: &[SyncCut]) {
+    /// Says that this tape goes on with the pass of the tape before it: a long pass shared among
+    /// several tapes, each on a part of its own. The whole pass is judged once, against the cuts
+    /// of its first tape; nothing orders two tapes of one pass, which must not depend on each
+    /// other.
+    pub fn continues_pass(&mut self) {
+        self.continues = true;
+        self.past_border = true;
+    }
+
+    /// Notes `cuts`: for its render pass, if it is one, and those past its border that change what
+    /// a texture holds.
+    pub(crate) fn note_cuts(&mut self, cuts: &[SyncCut]) {
+        if self.past_border {
+            let changes = cuts.iter().filter(|cut| cut.changes_texture()).count();
+            self.changes = self
+                .changes
+                .saturating_add(t3dd_base::saturated_u32(changes));
+        }
         if self.kind == PassKind::Render {
             for cut in cuts {
                 self.cuts_inside.cut(cut);
             }
         }
+    }
+
+    /// Notes that what is recorded from now on is the exit of the pass: past its border, whether a
+    /// command of it did anything or not.
+    pub(crate) fn note_exit(&mut self) {
+        self.past_border = true;
+        self.exit_at.get_or_insert(self.commands);
     }
 
     /// The tape that starts at `first` is refused for the reservoir empty: refused as
@@ -633,6 +681,31 @@ impl<'d> PassRecorder<'d> {
             offset: chunk.offset,
             bytes: chunk.bytes,
         })
+    }
+
+    /// Where a shader reads `range`, a range [`Self::upload`] gave to a pass of the same region: the
+    /// case of the view of that region and the offset in it, to push to the shader. The tape names
+    /// the upload ring from then on: it is not kept (`gpu.kept_tape_names_upload_ring`). No cut is
+    /// due: the processor writes before the submission, the card only reads, and the region opens
+    /// again only once the card passed the submission. One atomic load and a few comparisons.
+    ///
+    /// # Errors
+    ///
+    /// Nothing recorded: `gpu.usage_mismatch` for a range outside the ring or a pass without a
+    /// region; `gpu.not_resident_yet` until a service point wrote the views of the ring;
+    /// `gpu.out_of_bounds` for a range of another region.
+    pub fn upload_span(&mut self, range: &BufferRange) -> Result<UploadSpan, GpuError> {
+        if range.buffer != BufferRef::Upload {
+            return Err(GpuError::UsageMismatch {
+                what: "a span of a range outside the upload ring",
+            });
+        }
+        let span =
+            self.device
+                .upload_ring()
+                .span(self.header.region.index, range.offset, range.bytes)?;
+        self.names_upload_ring = true;
+        Ok(span)
     }
 
     /// Sends what `ranges` marked through the upload ring, in the region of the pass: for each
@@ -766,7 +839,7 @@ impl<'d> PassRecorder<'d> {
 
     /// One draw whose four arguments the GPU reads in `args`: the vertices of an instance, the
     /// instances, the first vertex and the first instance, as [`DrawArgs`] lays them, without a
-    /// count (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b)). The same on every API; the range
+    /// count (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8 (b)). The same on every API; the range
     /// is checked at the encoding: a buffer of the use `INDIRECT`, its sixteen bytes inside it, its
     /// offset on four bytes.
     pub fn draw_one_indirect(&mut self, args: BufferRange) {
@@ -1042,7 +1115,7 @@ impl<'d> PassRecorder<'d> {
     /// Opens a range of timing. Recorded only when `gpu.timing.scopes`, as the pass began,
     /// keeps its depth: `off` records nothing, `passes` the outer ranges alone.
     ///
-    /// A tape kept and replayed (`gpu.md` §3.10) keeps the ranges recorded with the scopes of
+    /// A tape kept and replayed (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10) keeps the ranges recorded with the scopes of
     /// the pass that recorded it until it is recorded again: a change of `gpu.timing.scopes`
     /// reaches the passes recorded after it. The service point still pairs a replayed range by
     /// the scopes in force, and drops what they drop.
@@ -1050,6 +1123,7 @@ impl<'d> PassRecorder<'d> {
         let depth = self.timing_depth;
         self.timing_depth = depth.saturating_add(1);
         if self.timing.keeps(depth) {
+            self.timed = true;
             self.command(Opcode::BeginTiming, 1, |sink| sink.word(label.0.raw()));
         }
     }
@@ -1077,12 +1151,17 @@ impl<'d> PassRecorder<'d> {
     ///
     /// # Errors
     ///
-    /// `gpu.tape_full`.
+    /// `gpu.tape_full`; `gpu.usage_mismatch` for a tape that names the upload ring without a region
+    /// of it, or in an image off the main queue.
     pub fn finish(mut self) -> Result<CommandTape, GpuError> {
-        if self.names_upload_ring && self.header.region.is_image_off_main() {
+        if self.names_upload_ring && self.header.region.is_none() {
             // Its chunks given back as it drops.
             return Err(GpuError::UsageMismatch {
-                what: "a tape of an image on a queue other than the main one that names the upload ring",
+                what: if self.header.region.is_image_off_main() {
+                    "a tape of an image on a queue other than the main one that names the upload ring"
+                } else {
+                    "a tape without a region that names the upload ring"
+                },
             });
         }
         let Some(writing) = self.writing.take() else {
@@ -1109,10 +1188,14 @@ impl<'d> PassRecorder<'d> {
                 header: self.header,
                 kind: self.kind,
                 writes_readback: self.writes_readback,
+                timed: self.timed,
                 names_upload_ring: self.names_upload_ring,
                 serves: self.serves,
                 owes: self.owes,
                 cuts_inside: self.cuts_inside,
+                continues: self.continues,
+                changes: self.changes,
+                exit_at: self.exit_at,
             },
             owns_chunks: true,
             encoded: AtomicBool::new(false),
@@ -1225,9 +1308,11 @@ pub(crate) struct TapeShape {
     pub(crate) kind: PassKind,
     /// Whether it writes a case of a ring of reading back.
     pub(crate) writes_readback: bool,
+    /// Whether it begins a range of timing.
+    pub(crate) timed: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,
-    /// The sorts its commands serve, noted at `finish` (§3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
+    /// The sorts its commands serve, noted at `finish` (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
     /// line 1 (a)): the cuts owed to its native queue before it that it pays.
     pub(crate) serves: PassKinds,
     /// The sorts of the `after` of its cuts that no command of the same sort follows in it: what
@@ -1236,6 +1321,12 @@ pub(crate) struct TapeShape {
     pub(crate) owes: PassKinds,
     /// What the cuts recorded inside its render pass ask of it.
     pub(crate) cuts_inside: RenderCuts,
+    /// Whether it goes on with the pass of the tape before it.
+    pub(crate) continues: bool,
+    /// The cuts recorded past its border that change what a texture holds.
+    pub(crate) changes: u32,
+    /// The commands before the cuts of its exit; `None` when its recorder said none.
+    pub(crate) exit_at: Option<u32>,
 }
 
 /// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back,
@@ -1364,6 +1455,22 @@ impl CommandTape {
         self.shape.cuts_inside
     }
 
+    /// Whether it goes on with the pass of the tape before it ([`PassRecorder::continues_pass`]).
+    pub fn continues_pass(&self) -> bool {
+        self.shape.continues
+    }
+
+    /// The cuts recorded past its border that change what a texture holds, counted.
+    pub(crate) fn changes(&self) -> u32 {
+        self.shape.changes
+    }
+
+    /// The commands before the cuts of its exit, every one when its recorder said none: the border
+    /// of its pass is read in them alone.
+    pub(crate) fn exit_at(&self) -> u32 {
+        self.shape.exit_at.unwrap_or(self.shape.commands)
+    }
+
     /// The kind of its pass.
     pub fn kind(&self) -> PassKind {
         self.shape.kind
@@ -1419,13 +1526,36 @@ impl Drop for CommandTape {
 }
 
 /// The commands of a tape, read in order: each its code and its words.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TapeReader<'t> {
     tape: &'t CommandTape,
     chunk: Option<u32>,
     /// The words of the current chunk, read once when the reader enters it.
     words: &'t [AtomicU32],
     at: u32,
+}
+
+impl TapeReader<'_> {
+    /// The marks of timing among the commands left before their first draw, in their order, read
+    /// without moving this reader: written before a render pass opens, they time its draws, and
+    /// whole the pass of a range that holds them. Without a draw, those before the first end of a
+    /// range: the range still times what the pass does, its clears. Nothing is read in a tape that
+    /// begins no range.
+    pub fn marks_ahead(&self) -> impl Iterator<Item = TimestampMark> {
+        let timed = self.tape.shape.timed;
+        let drawn = timed && self.clone().any(|(opcode, words)| draws(opcode, words));
+        self.clone()
+            .take_while(move |(opcode, words)| {
+                timed && !draws(*opcode, *words) && (drawn || *opcode != Opcode::EndTiming)
+            })
+            .filter_map(|(opcode, mut words)| match opcode {
+                Opcode::BeginTiming => {
+                    TimingLabel::from_word(words.word()).map(TimestampMark::Begin)
+                }
+                Opcode::EndTiming => Some(TimestampMark::End),
+                _ => None,
+            })
+    }
 }
 
 impl<'t> Iterator for TapeReader<'t> {
@@ -1528,6 +1658,39 @@ mod tests {
             compute.finish(),
             Err(GpuError::UsageMismatch { .. })
         ));
+        // The same under a header that says no region, on any queue: a range another pass took, which
+        // the end of that pass alone holds back.
+        for queue in [QueueRole::Main, QueueRole::Compute] {
+            let mut without = device
+                .begin_compute(&PassHeader::on(7, queue, PassRegion::without()))
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            without.dispatch_indirect(ring);
+            assert!(matches!(
+                without.finish(),
+                Err(GpuError::UsageMismatch { .. })
+            ));
+        }
+        // Where a shader reads a slice the main queue took: refused in a pass of the compute queue.
+        assert_eq!(
+            crate::conformance::service_point(&device).map(drop),
+            Ok(()),
+            "the views of the ring written"
+        );
+        let mut main = device
+            .begin_compute(&on(QueueRole::Main))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let taken = main
+            .upload(16, &mut |_| {})
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        assert!(main.upload_span(&taken).is_ok());
+        let mut compute = device
+            .begin_compute(&on(QueueRole::Compute))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert!(matches!(
+            compute.upload_span(&taken),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        drop((main, compute));
         // A copy pass of the image that names no ring passes.
         let mut quiet = device
             .begin_copy(&on(QueueRole::Copy))
@@ -1635,6 +1798,88 @@ mod tests {
         assert!(device.destroy(DeviceObject::Buffer(buffer)).is_ok());
     }
 
+    /// The marks written before a render pass are those before its first draw, whatever is recorded
+    /// between: a range ended before the draws does not take their time. In a pass without a draw,
+    /// the end of a range stops them: the range times the clears.
+    #[test]
+    fn the_marks_before_the_first_draw_are_read_ahead() {
+        use TimestampMark::{Begin, End};
+
+        use crate::tape::format::{ColorAttachment, LoadAction, StoreAction, TextureRegion};
+        let device = device_of(CHUNKS_LOWEST);
+        // The nested ranges recorded too.
+        let resized = device
+            .timing
+            .carry(&crate::settings::timing::GpuTimingSettings {
+                scopes: TimingScopes::Labels,
+                ..Default::default()
+            });
+        assert!(!resized, "the size of the history unchanged");
+        let colors = [ColorAttachment {
+            target: TextureRegion::corner(texture_of(
+                &device,
+                [4, 4],
+                crate::memory::kinds::TextureUsage::RENDER_TARGET,
+            )),
+            load: LoadAction::DontCare,
+            store: StoreAction::Store,
+        }];
+        let [outer, inner] = ["gpu.test.outer", "gpu.test.inner"].map(|name| {
+            TimingLabel(t3dd_collections::intern(name).unwrap_or_else(|error| panic!("{error:?}")))
+        });
+        let ahead = |record: &dyn Fn(&mut PassRecorder<'_>)| {
+            let pass = RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            };
+            let mut recorder = device
+                .begin_render(&pass, &HEADER)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            record(&mut recorder);
+            let tape = recorder
+                .finish()
+                .unwrap_or_else(|error| panic!("the tape: {error}"));
+            let mut read = tape.read();
+            assert!(matches!(read.next(), Some((Opcode::BeginRender, _))));
+            let marks: Vec<_> = read.marks_ahead().collect();
+            assert_eq!(
+                read.count() + 1,
+                usize::try_from(tape.commands()).unwrap_or(usize::MAX),
+                "the reader did not move"
+            );
+            marks
+        };
+        let draw = DrawArgs {
+            vertex_count: 3,
+            instance_count: 1,
+            first_vertex: 0,
+            first_instance: 0,
+        };
+        let posed = ahead(&|pass| {
+            pass.begin_timing(outer);
+            assert_eq!(pass.push_data(&[1, 2, 3, 4]), Ok(()));
+            pass.begin_timing(inner);
+            pass.draw(&draw);
+            pass.begin_timing(outer);
+        });
+        assert_eq!(posed, [Begin(outer), Begin(inner)]);
+        let ended = ahead(&|pass| {
+            pass.begin_timing(outer);
+            pass.end_timing();
+            pass.begin_timing(inner);
+            pass.draw(&draw);
+            pass.end_timing();
+        });
+        assert_eq!(ended, [Begin(outer), End, Begin(inner)]);
+        let undrawn = ahead(&|pass| {
+            pass.begin_timing(outer);
+            pass.end_timing();
+        });
+        assert_eq!(undrawn, [Begin(outer)]);
+    }
+
     #[test]
     fn tape_pool_exhausted_refuses_the_pass() {
         let device = device_of(CHUNKS_LOWEST);
@@ -1736,6 +1981,73 @@ mod tests {
             for _ in 0..10 {
                 let tape = record();
                 assert!(tape.words() > 0);
+            }
+        });
+        assert_eq!(counted, 0);
+    }
+
+    /// `a_tape_that_reads_the_ring_is_not_kept` (G-R3.7): a tape whose pass took a span of the upload
+    /// ring, and names it by no command, is refused at its keeping, as one that copies from it: the
+    /// region is written again for the next images. The same tape without the span is kept. Fault
+    /// seen failing: the mark taken out of `upload_span`.
+    #[test]
+    fn a_tape_that_reads_the_ring_is_not_kept() {
+        let device = device(&DeviceOptions::default());
+        device.serve_upload_ring(false);
+        assert!(device.begin_upload_region(0).is_ok());
+        let recorded = |read: bool| {
+            let mut pass = device
+                .begin_compute(&HEADER)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            let block = pass
+                .upload(64, &mut |_| {})
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+            if read {
+                let span = pass
+                    .upload_span(&block)
+                    .unwrap_or_else(|error| panic!("a span: {error}"));
+                assert_eq!(u64::from(span.offset), block.offset);
+            }
+            pass.dispatch([1, 1, 1]);
+            pass.finish()
+                .unwrap_or_else(|error| panic!("a tape: {error}"))
+        };
+        assert_eq!(
+            recorded(true).keep().map(|_| ()),
+            Err(GpuError::KeptTapeNamesUploadRing)
+        );
+        assert_eq!(recorded(false).keep().map(|_| ()), Ok(()));
+    }
+
+    /// `reading_the_ring_allocates_nothing_once_warm` (G-R3.8): once a first pass ran, uploads and
+    /// the spans a shader reads them by allocate nothing. Fault seen failing: a list of spans made
+    /// at each reading.
+    #[test]
+    fn reading_the_ring_allocates_nothing_once_warm() {
+        let device = device(&DeviceOptions::default());
+        device.serve_upload_ring(false);
+        assert!(device.begin_upload_region(0).is_ok());
+        let record = || {
+            let mut pass = device
+                .begin_compute(&HEADER)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            for _ in 0..100 {
+                let block = pass
+                    .upload(16, &mut |_| {})
+                    .unwrap_or_else(|error| panic!("an upload: {error}"));
+                let span = pass
+                    .upload_span(&block)
+                    .unwrap_or_else(|error| panic!("a span: {error}"));
+                assert!(pass.push_data(&span.offset.to_le_bytes()).is_ok());
+            }
+            pass.finish()
+                .unwrap_or_else(|error| panic!("a tape: {error}"))
+        };
+        // Warm: the first pass of the thread.
+        drop(record());
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            for _ in 0..10 {
+                drop(record());
             }
         });
         assert_eq!(counted, 0);

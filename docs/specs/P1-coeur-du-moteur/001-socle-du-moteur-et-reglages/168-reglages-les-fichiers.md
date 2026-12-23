@@ -31,7 +31,7 @@ en JSON, suit le même schéma avec sa propre syntaxe : ci-dessous) :
    **genre** (entier, flottant, booléen, texte, tableau, table) et sa **position** ; c'est
    le même arbre qui sert ensuite à réécrire le fichier sans perdre sa forme ;
 2. **le sens** : `t3dd_settings` **parcourt l'arbre** de `toml_edit` et passe chaque valeur,
-   avec sa position (`span()`), à **`ReflectReader`** de `t3dd_reflect` (`ecs.md` §3.14 et
+   avec sa position (`span()`), à **`ReflectReader`** de `t3dd_reflect` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14 et
    §4, `5734fe3`) : un lecteur à événements, **sans `serde`**, qui vérifie les genres
    strictement (un texte n'est jamais un nombre, un flottant jamais un entier, `"On"` jamais
    un booléen), contrôle les bornes en une passe, résout les alias (variantes d'énumération
@@ -55,7 +55,7 @@ design prend, par la décision du mainteneur du 2026-11-18 (§13, questions 7 et
 
 1. **la syntaxe** : un **petit lecteur JSON à nous**, dans le module `file` de `t3dd_settings`
    (JSON de la RFC 8259, rien de plus : ni commentaire, ni virgule finale), qui produit
-   directement les **événements de valeur** de `ReflectReader` (`ecs.md` §4 : table, clé,
+   directement les **événements de valeur** de `ReflectReader` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §4 : table, clé,
    liste, scalaire avec son genre et son **empan**). Un nombre sans point ni exposant est un
    entier, sinon un flottant (lu par la bibliothèque standard, `str::parse`, exacte ; un nombre non nul
    qui s'arrondirait à zéro est refusé, comme un nombre trop grand) ; une
@@ -70,7 +70,7 @@ design prend, par la décision du mainteneur du 2026-11-18 (§13, questions 7 et
    profondeur, quel que soit le texte. Aucune bibliothèque de plus ;
 2. **le sens** : `ReflectReader`, le même que pour TOML, les mêmes contrôles ;
 3. **l'écriture** : notre écrivain, une clé par ligne dans l'ordre du registre, flottants par
-   `zmij` (déjà lié par `serde_json`, retenu par `scene.md`), un entier au-delà de ±2⁵³ en
+   `zmij` (déjà lié par `serde_json`, retenu par `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`), un entier au-delà de ±2⁵³ en
    texte (un lecteur JSON en flottants l'arrondirait ; notre lecteur prend les deux formes). Le moteur réécrit le fichier
    entier (il n'y a ni commentaire ni mise en forme du joueur à garder : JSON n'a pas de
    commentaires), mais **rien de ce qu'il n'a pas appliqué ne se perd** : toute entrée du
@@ -90,7 +90,7 @@ Ainsi **`toml_edit` n'entre pas dans le jeu livré** : la lecture et l'écriture
 l'auteur vivent derrière l'option Cargo `author-files` de `t3dd_settings`, **déclarée comme
 réglage de build** `setting.author_files` (§3.13, §9) : vrai par défaut (éditeur, outil
 `t3dd`, jeu en développement), mis à faux par la préparation d'un jeu livré, aux deux sorties
-« test » et « production » (DEC-113 ; la commande de préparation est à `application-native.md`,
+« test » et « production » (DEC-113 ; la commande de préparation est à `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md`,
 P7), qui construit `t3dd_settings` sans l'option ; le jeu livré lit la table cuite des sources
 de l'auteur (ci-dessous) et le fichier du joueur en JSON. **Sans l'option**, les commandes qui
 écrivent un fichier de l'auteur (`setting.project.set`, `setting.project.clear`, et les
@@ -106,7 +106,7 @@ pas mesurés : `[à mesurer : bench/reglages, scénario « fichier du joueur »,
 livré par rapport à serde_json seul et temps de lecture et d'écriture de 200 clés]` ; seuils
 §12.
 
-**Le format commun avec la scène.** `scene.md` (§3.4, §3.16, §10) prend **TOML 1.1** comme ce
+**Le format commun avec la scène.** `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§3.4, §3.16, §10) prend **TOML 1.1** comme ce
 design, sous une forme canonique, lu en flux par `toml_parser` ; ce design prend `toml_edit`.
 Ce sont deux couches sur **le même analyseur de base** : `toml_edit` 0.25.19 est bâti sur
 `toml_parser` 1.1.5 (vérifié par `cargo tree` : une seule `toml_parser`, une seule `winnow`
@@ -119,12 +119,12 @@ Ce sont deux couches sur **le même analyseur de base** : `toml_edit` 0.25.19 es
 | ce qu'il faut garder à la réécriture | commentaires, ordre, mise en forme de l'auteur : l'arbre de `toml_edit` le fait | rien de plus que la forme canonique, que l'écrivain de la scène produit seul |
 | ce qu'il ne faut pas | perdre une ligne de l'auteur | construire un arbre en mémoire pour 10⁶ objets |
 
-Contrat commun, écrit ici et dans `scene.md` : même version de TOML (1.1) ; mêmes versions
+Contrat commun, écrit ici et dans `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` : même version de TOML (1.1) ; mêmes versions
 de `toml_parser` et de `winnow`, montées ensemble dans un seul lot : `toml_parser` (et
 `toml_writer`) **épinglées** dans `[workspace.dependencies]` sur les versions que tire
 `toml_edit`, `winnow` **tenue par `Cargo.lock`** (amendement 2 : aucune crate du moteur ne nomme
 `winnow`, elle n'a donc pas de clé à elle ; une clé sans crate qui la prend serait refusée par le
-contrôle des entrées citées de `workspace.md` §15.2 ; `Cargo.lock` n'en garde qu'une version,
+contrôle des entrées citées de `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.2 ; `Cargo.lock` n'en garde qu'une version,
 celle que tire `toml_parser`, et `cargo tree --duplicates` le vérifie à chaque changement) ; même lecteur de valeurs (`ReflectReader`, à qui la scène passe
 les événements de `toml_parser` et ce design les valeurs de l'arbre de `toml_edit`) ; même table de réglages
 (`[settings.values]` et `[settings.select]` d'une scène ont le sens de `[values]` et
@@ -132,13 +132,13 @@ les événements de `toml_parser` et ce design les valeurs de l'arbre de `toml_e
 lecteur en flux et me la remet comme une source préparée (ci-dessous) ; ce design ne lit
 jamais un document de scène lui-même.
 
-**La source « scène » (ce que `scene.md` demande, §13 de ce design-là).**
+**La source « scène » (ce que `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` demande, §13 de ce design-là).**
 
 - **Seul le document racine d'une piste** porte la source « scène » : c'est la règle de
   `scope = track` de ce design (§3.4), confirmée. Une entrée de la table d'une scène qui vise
   un réglage global est refusée (`setting.source_not_allowed`), gardée dans le document et
   signalée ; les réglages des documents inclus ou instanciés ne s'appliquent pas
-  (`scene.settings_ignored`, côté `scene.md`).
+  (`scene.settings_ignored`, côté `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`).
 - **Validation, une erreur par entrée.** La scène remet sa table `[settings.values]` et
   `[settings.select]` avec, pour chaque entrée, sa position (document, ligne, colonne) ; le
   registre valide chaque entrée par la même fonction que les autres chemins (§3.8) et rend
@@ -150,7 +150,7 @@ jamais un document de scène lui-même.
   - un monde qui **naît** de son document (chargement ou création de la piste) : la table,
     lue et validée par la tâche de fond du chargement, est portée par la commande qui crée la piste
     et donnée à `track_born(track, scene)` par le nœud S2 du lot de service, après qu'il a créé
-    le monde (`frame.md` `f7c95d5` §3.8) ; les copies
+    le monde (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` `f7c95d5` §3.8) ; les copies
     publiées du monde en sont faites avant son premier pas : elle vaut **dès le pas 0** ;
   - une table qui **change dans un document ouvert** (`scene.setting.set`, appliquée à la
     frontière de sa piste, ou document racine relu) : la scène en remet la nouvelle version
@@ -190,10 +190,10 @@ arrive à la tâche de réglages comme une source prête à échanger (§3.10). 
 jamais un fichier (D13).
 
 **Écrire sans bloquer, sans perdre.** Une écriture de fichier (`setting.user.set`,
-`setting.project.set`, `setting.save`…) est une commande de classe `persist` (`commandes.md`
+`setting.project.set`, `setting.save`…) est une commande de classe `persist` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 §3.4) : la valeur est posée dans la source par la tâche de réglages, puis le fichier est écrit par
 une tâche de fond, dans un fichier temporaire renommé ensuite, la version précédente
-gardée par le mécanisme commun de `commandes.md` §3.4.1 (`PersistCtx::replace_file` :
+gardée par le mécanisme commun de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1 (`PersistCtx::replace_file` :
 lien dur ou copie, jamais zéro ; `backup.list`, `backup.restore`). Les fichiers de l'auteur sont **édités** par
 `toml_edit`, qui garde ses commentaires et son ordre ; si le fichier a changé sur le
 disque depuis sa lecture (empreinte de contenu), l'écriture est refusée par
@@ -248,11 +248,11 @@ recopiée à l'identique, et une entrée sous un ancien nom garde ce nom, jusqu'
 **Dans un jeu livré**, il n'y a pas de dossier de projet : les sources projet et
 plateforme et les profils arrivent comme une **table déjà validée** (noms résolus en
 identifiants, valeurs typées, positions d'origine gardées pour la provenance), produite au
-build ; sa forme cuite est à `assets.md` (P4) et `application-native.md` (P7). Seul le
+build ; sa forme cuite est à `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` (P4) et `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` (P7). Seul le
 fichier utilisateur est lu et écrit comme texte par le jeu livré, en JSON, sans `toml_edit`
 (option `author-files` éteinte, ci-dessus).
 
-**Partagé ou local** (seconde passe, DEC-145, `etude-equipe.md` §3.6, §4 point 4). Ce que
+**Partagé ou local** (seconde passe, DEC-145, `docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/002-etude-equipe-ce-que-le-mainteneur-a-decide-et-l.md` §3.6, §4 point 4). Ce que
 l'équipe partage se versionne ; ce qui appartient à une personne ne se versionne jamais, sinon il
 part dans git et ne s'en retire pas proprement :
 
@@ -261,13 +261,13 @@ part dans git et ne s'en retire pas proprement :
 | `settings/project.toml`, `settings/platforms/*.toml`, `settings/profiles/*.toml`, la table `[settings]` d'une scène | **partagés** : la règle du jeu, les choix de l'auteur | le projet | oui ; une clé par ligne, triée, fusionnée par clé (ci-dessous) |
 | le fichier utilisateur d'un **hôte de développement** (éditeur, outil, jeu lancé par l'outil) | **local** : les essais d'une personne sur ce projet | `<dossier de configuration de l'utilisateur>/t3dd/projects/<identité du projet>/settings.json`, hors du projet : un projet par fichier, pour qu'un réglage essayé sur l'un ne fuie pas sur l'autre | non |
 | le fichier utilisateur d'un **jeu livré** | **local** : les choix du joueur | `<studio>/<jeu>/settings.json` (inchangé) | — |
-| l'état de l'éditeur (disposition des fenêtres, derniers fichiers, sélection) | **local**, et **pas un réglage** : un état de l'interface (P3b) | `.t3dd/local/` dans le projet | non : `.t3dd/` est dans le `.gitignore` que `project.create` écrit (`core.md`, DEC-145) |
+| l'état de l'éditeur (disposition des fenêtres, derniers fichiers, sélection) | **local**, et **pas un réglage** : un état de l'interface (P3b) | `.t3dd/local/` dans le projet | non : `.t3dd/` est dans le `.gitignore` que `project.create` écrit (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, DEC-145) |
 | le schéma des réglages (ci-dessous) | **dérivé** : il se recalcule | `.t3dd/schema/settings.schema.json` | non |
 
 Test `dev_user_file_is_per_project_and_outside` (L3) : deux projets ouverts l'un après l'autre
 gardent deux fichiers utilisateur distincts, aucun sous le dossier du projet.
 
-**Fusionner un fichier de réglages par clé** (seconde passe, DEC-143, `etude-equipe.md` §4 point 5 :
+**Fusionner un fichier de réglages par clé** (seconde passe, DEC-143, `docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/002-etude-equipe-ce-que-le-mainteneur-a-decide-et-l.md` §4 point 5 :
 les mêmes règles pour tout fichier de projet versionné). Une clé par ligne ne suffit pas : deux
 auteurs qui changent deux réglages **voisins** font deux lignes voisines, que git rend en conflit,
 comme deux champs voisins d'une scène. La fonction `file::merge3` (L3) fusionne trois versions d'un
@@ -279,7 +279,7 @@ fichier, qui reste valide et s'ouvre ; `project.validate` de `commandes.md` §9.
 en garde un) ; le fichier reste du TOML valide, ses commentaires et
 son ordre gardés par `toml_edit`. `setting.file.check` liste les conflits restants,
 `setting.strict_files` (la CI) refuse un fichier qui en garde, et `setting.project.set` sur le nom
-en cause règle le conflit et retire l'entrée. Le pilote de git `t3dd merge-driver` (`commandes.md`
+en cause règle le conflit et retire l'entrée. Le pilote de git `t3dd merge-driver` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 §3.12.1) l'appelle pour un fichier de format `t3dd.settings.v1` ; `setting.file.merge` le fait par
 commande. Le fichier du joueur, local, ne se fusionne pas. Tests `settings_merge3_disjoint_keys_clean`,
 `settings_merge3_same_key_listed`, `settings_merge3_keeps_comments` (L3).
@@ -293,7 +293,7 @@ amendement 26 point 4, brouillon, à valider par l'agent qui conduit : sauf le f
 projet, pour qui un chemin relatif au projet n'a pas de sens et qui tient des réglages de plusieurs
 projets), que `toml_edit` garde aux éditions suivantes : coloration, complétion et erreurs dans tout éditeur de TOML qui la lit
 (Tombi : https://tombi-toml.github.io/tombi/docs/json-schema, lu par l'étude). Les fichiers de
-l'auteur s'écrivent en TOML 1.0 (comme la scène, `scene.md` §3.4) ; le lecteur accepte le 1.1. Tests
+l'auteur s'écrivent en TOML 1.0 (comme la scène, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.4) ; le lecteur accepte le 1.1. Tests
 `schema_file_validates_all_shipped_files` (tout fichier livré, dont ceux de `p1-simulation`, valide
 contre le schéma écrit, par un validateur JSON Schema de test, `jsonschema`) et
 `author_file_written_is_toml_1_0` (L3, L4).
@@ -304,7 +304,7 @@ contre le schéma écrit, par un validateur JSON Schema de test, `jsonschema`) e
 et une piste nommée au lancement), `--settings-file chemin` et `--fact nom=valeur` (mode
 développement ; c'est ainsi qu'un test lance un hôte sur une machine synthétique, §3.6). Elles écrivent dans la source **session**, avant le gel du registre, dans
 l'ordre des arguments, par la même fonction que les autres chemins (§3.8) : une valeur
-fausse fait échouer le lancement avec le statut 2 de `commandes.md` §3.12.1 et un message
+fausse fait échouer le lancement avec le statut 2 de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.1 et un message
 qui donne la plage admise. Choisir un profil est un `--set` de son sélecteur. La provenance
 dit « session, ligne de commande, argument n » (Q-17). Dans un jeu livré, seuls les
 réglages `writer = player` sont acceptés (§3.8 ; décidé par le mainteneur, §13, question 4).
@@ -380,6 +380,20 @@ déclaré. La provenance est `default` quand les deux valeurs sont égales, et
 `default, by the build` sinon. L'éditeur montre le réglage en lecture seule et dit que le build
 le fixe.
 
+**La crate qui montre la valeur la prouve aux deux bornes** (issue 55). La constante vit
+parfois dans une autre crate que le réglage qui la montre : `task.throttle.probe_pieces` est lu
+par `t3dd_topology`, et montré par les réglages de `t3dd_tasks`. L'étape `build-settings`
+(`dev.build_settings.check`) joue donc aussi les essais d'une crate qui déclare un réglage fixé
+par le build (`takes_effect = build(…)`) dont la clé est celle d'un réglage de build d'une autre
+crate, avec la variable de ce réglage. La clé se lit comme la dérivation l'écrit : le domaine
+de l'ensemble (`#[settings(domain = "…")]`) et le nom du champ, ou celui que donne
+`#[reflect(rename = "…")]`, joints par un point. L'outil la cherche dans les fichiers où Cargo
+lit le code de la crate, et dans ceux où ses cibles commencent. Choix de la voie : l'essai
+`the_settings_of_the_build_say_the_constants_compiled` reste dans `t3dd_tasks`, seule crate qui
+voit à la fois la constante et le réglage ; aucune liste n'est écrite dans l'outil. La même règle
+fait jouer `t3dd_engine`, qui montre des réglages de build de `t3dd_command`, `t3dd_reflect` et
+`t3dd_profiling`.
+
 **`memory.allocator` montre l'allocateur que le programme installe.** Aucune crate ne voit la ligne
 `install_engine_allocator!` du programme. Cette ligne écrit aussi la constante `ENGINE_ALLOCATOR`.
 Le programme la donne à `EngineBuilder::allocator`, avant le départ de l'hôte. Le compilateur
@@ -406,7 +420,7 @@ chaud, tombe avec DEC-130.
 catalogue des commandes) :
 
 - par réglage : le schéma de son type, écrit par le rédacteur de schémas unique de
-  `commandes.md` (§3.3.1) à partir des descripteurs de la réflexion et des attributs
+  `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` (§3.3.1) à partir des descripteurs de la réflexion et des attributs
   `range`, `length`, `pattern`, `unit` ; puis les métadonnées propres aux réglages, en
   mots-clés d'annotation (`x-t3dd-default` et `x-t3dd-default-origin`, `x-t3dd-sources`,
   `x-t3dd-writer`, `x-t3dd-takes-effect`, `x-t3dd-group`, `x-t3dd-module`,
@@ -434,7 +448,7 @@ leur provenance (format `t3dd.settings.v1`, section `[values]`, plus les faits) 
 textes peut venir d'un fichier, d'une scène, d'une session ouverte par un agent : dans les résultats
 de `setting.export`, `setting.get`, `setting.source.list` et `setting.list`, chaque valeur de texte
 et chaque position de fichier citée sont marquées `untrusted` par le rédacteur de schémas
-(`commandes.md` §3.9.4) ; une description de réglage vient du code, jamais d'un fichier. Test
+(`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.4) ; une description de réglage vient du code, jamais d'un fichier. Test
 `export_marks_file_texts_untrusted` (L4).
 
 Une borne qui est un fait (`fact_limit`, §3.3) n'entre pas dans `minimum` et `maximum`,
@@ -468,7 +482,7 @@ numérique** en position d'expression, sauf :
 Un tableau de taille littérale dans un type (`[u8; 32]`) doit passer par une constante
 nommée et justifiée. **Le contrôle bloque** (DEC-108, question 5) : un littéral refusé fait
 échouer l'étape `hardcoded` de `tools/check.sh` et la CI, donc la fusion du lot. Qu'il entre
-bloquant dès le lot d'outillage LT de `core.md`, sans période où il ne ferait qu'avertir, est un
+bloquant dès le lot d'outillage LT de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, sans période où il ne ferait qu'avertir, est un
 choix de l'architecte, conforme à l'option (a) que le mainteneur a retenue, et confirmé par lui
 (DEC-224, question 9 (a)). Le taux
 de fausses alertes sur le code de P1 se mesure au premier lot qui l'active `[à mesurer :
@@ -503,7 +517,7 @@ un moment d'effet (et sa raison s'il n'est pas immédiat), un groupe ou `group =
 `machine = none` ou un défaut dérivé ; son défaut tient dans ses bornes **sur chaque
 machine synthétique de §3.6** et pour chaque profil d'hôte ; il se lit et s'écrit par le
 terminal, par MCP et par UTCP (aller-retour `setting.set` puis `setting.get` sur chacune,
-par le banc de parité de `commandes.md`) ; et `setting.describe` rend son schéma. Le
+par le banc de parité de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) ; et `setting.describe` rend son schéma. Le
 résultat est un rapport (`setting.coverage.check`) que le rapport de chaque chantier
 recopie, avec la liste des `to_measure` et celle des `machine = none` dont l'origine est
 une mesure sur la machine de mesure (à relire, DEC-105).
@@ -513,14 +527,14 @@ une mesure sur la machine de mesure (à relire, DEC-105).
 | Design | Reçoit d'ici | Lui reste |
 |--------|--------------|-----------|
 | tous | la macro `Settings`, les six sources, les trois moments, les défauts dérivés et la table des machines synthétiques, les codes `setting.*`, le contrôle des valeurs en dur, le test C-9 | la liste de ses réglages, leurs défauts et la règle de chacun qui dépend du matériel, dans sa table « Réglages » |
-| `core.md` | l'ensemble de réglages de la façade pour les crates de couche 0 (`EngineCoreSettings`), et `CommandCoreSettings` pour `t3dd_command` (§3.3) ; l'appel `settings_changed` (nœud S3) ; la tâche de réglages (nœud S1) et la file des réglages ; les faits du socle, dont la mémoire permise et la pression | voir §13 |
-| `frame.md` | les versions de réglages à appliquer à l'étape 1c ; l'adresse `nom@piste` ; le relevé des pas d'application | la file datée de chaque piste, l'étape 1c, le rejeu |
-| `ordonnanceur.md` | les défauts dérivés de `task.*`, recalculés quand la topologie change | `Scheduler::apply`, la relecture de la topologie |
-| `frame.md` (pistes appariées, DEC-136) | les valeurs imposées d'une piste `mirror`, posées au même pas que chez son autorité ; l'empreinte des réglages `simulation` (§3.17) | l'appariement, la marche liée |
-| `ecs.md` | des ensembles publiés comme ressources, mis à jour à l'étape 1c | les ressources, leur marque de version, la réflexion et son lecteur de valeurs |
-| `commandes.md` | les commandes `setting.*` et le sujet `setting.changed` dans la forme de son §3.11 | voir §13 |
-| `niveaux-de-rendu.md` (P3) | sélecteurs, profils, groupes, faits, limites, schéma des écritures par profil | le contenu des niveaux, la mesure de la machine, l'adaptation en cours de jeu |
-| `scene.md` | le sens de la source « scène » et la validation des valeurs | leur stockage dans le document, les commandes `scene.setting.*` |
-| `editeur.md` (P3b) | le schéma, les commandes, la provenance | les formulaires |
-| `export-web.md` (P8b) | `setting.export` et le schéma | la table de correspondance avec Trillion3D (§8, « Export web ») |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | l'ensemble de réglages de la façade pour les crates de couche 0 (`EngineCoreSettings`), et `CommandCoreSettings` pour `t3dd_command` (§3.3) ; l'appel `settings_changed` (nœud S3) ; la tâche de réglages (nœud S1) et la file des réglages ; les faits du socle, dont la mémoire permise et la pression | voir §13 |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | les versions de réglages à appliquer à l'étape 1c ; l'adresse `nom@piste` ; le relevé des pas d'application | la file datée de chaque piste, l'étape 1c, le rejeu |
+| `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | les défauts dérivés de `task.*`, recalculés quand la topologie change | `Scheduler::apply`, la relecture de la topologie |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (pistes appariées, DEC-136) | les valeurs imposées d'une piste `mirror`, posées au même pas que chez son autorité ; l'empreinte des réglages `simulation` (§3.17) | l'appariement, la marche liée |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | des ensembles publiés comme ressources, mis à jour à l'étape 1c | les ressources, leur marque de version, la réflexion et son lecteur de valeurs |
+| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | les commandes `setting.*` et le sujet `setting.changed` dans la forme de son §3.11 | voir §13 |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` (P3) | sélecteurs, profils, groupes, faits, limites, schéma des écritures par profil | le contenu des niveaux, la mesure de la machine, l'adaptation en cours de jeu |
+| `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | le sens de la source « scène » et la validation des valeurs | leur stockage dans le document, les commandes `scene.setting.*` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` (P3b) | le schéma, les commandes, la provenance | les formulaires |
+| `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` (P8b) | `setting.export` et le schéma | la table de correspondance avec Trillion3D (§8, « Export web ») |
 

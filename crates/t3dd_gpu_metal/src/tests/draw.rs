@@ -1,5 +1,5 @@
 //! Tests of the drawing and the compute of the realization through the layer (spec
-//! `331-carte-graphique-metal-dessin-et-calcul` point 16; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`
+//! `331-carte-graphique-metal-dessin-et-calcul` point 16; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
 //! line 8 (c) and (d)): the device, the package of sealed test shaders read through the layer, and
 //! the passes that draw and dispatch, which the sealed tests (`sealed_tests`) share; the check of
 //! the declared accesses of the copies, which needs no shader; and the test of the allocations of
@@ -122,7 +122,7 @@ pub(crate) struct DrawCard {
 /// without having run (the test of the allocations included).
 pub(crate) fn sealed_shaders(device: &GpuDevice) -> Option<SealedShaders> {
     match SealedShaders::read(device) {
-        SealedRead::Read(shaders) => Some(shaders),
+        SealedRead::Read(shaders) => Some(*shaders),
         SealedRead::Absent | SealedRead::OtherKey => {
             eprintln!("skipped: {NO_TEST_SHADERS}");
             None
@@ -451,8 +451,8 @@ pub(crate) const fn range(buffer: BufferId, offset: u64, bytes: u64) -> BufferRa
     }
 }
 
-/// `undeclared_direct_access_is_skipped` on Metal (`gpu.md` §3.9, "Ce que l'encodage vérifie en
-/// plus"; `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 222 (9) (b); `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d)), as on
+/// `undeclared_direct_access_is_skipped` on Metal (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.9, "Ce que l'encodage vérifie en
+/// plus"; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 222 (9) (b); `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8 (d)), as on
 /// the reference: a pass that declares a source read and a target written encodes its copy
 /// between them; a copy into a buffer it did not declare, and a fill of the source it declared
 /// read alone, are skipped and said (`gpu.access_undeclared`, naming the resource), nothing
@@ -554,6 +554,86 @@ fn undeclared_direct_access_is_skipped() {
                 assert!(every(words(source), FILL), "{api:?}: off, the fill ran");
             }
         }
+    }
+}
+
+/// A pass that declares its target alone copies what it uploaded there, on each path, as on the
+/// reference: the upload ring is never declared. Fault to see failing: the ring tested as the other
+/// resources, the copy skipped.
+#[test]
+fn a_pass_reads_its_own_uploads_undeclared() {
+    for api in paths() {
+        let Some(mut card) = Card::with(&DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        }) else {
+            continue;
+        };
+        let target = card.buffer(BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION));
+        card.settle();
+        let lease = lease_of(&card.device);
+        let [_, written] = copy_declared(target, target);
+        let accesses = [written];
+        let header = PassHeader {
+            accesses: &accesses,
+            ..PassHeader::main(2, lease.pass_region())
+        };
+        let mut pass = card
+            .device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        upload_into(&mut pass, target, 0, &[7; 16]);
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        run_tapes(&card.device, &[&tape], Some(lease));
+        let words = card.buffer_words(AFTER_COPY, target, 4);
+        assert_eq!(words, [0x0707_0707; 4], "{api:?}");
+    }
+}
+
+/// The upload ring alone is read without being declared, on each path, as on the reference: the
+/// same copy, from a buffer the pass does not declare, is refused and names that buffer. Fault to
+/// see failing: every read let through as those of the ring, nothing is skipped.
+#[test]
+fn only_the_upload_ring_is_read_undeclared() {
+    for api in paths() {
+        let Some(mut card) = Card::with(&DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        }) else {
+            continue;
+        };
+        let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let [source, target] = [(); 2].map(|()| card.buffer(both));
+        card.settle();
+        let [_, written] = copy_declared(target, target);
+        let accesses = [written];
+        let header = PassHeader {
+            accesses: &accesses,
+            ..PassHeader::main(2, PassRegion::without())
+        };
+        let mut pass = card
+            .device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.copy_buffer(&BufferCopy {
+            from: range(source, 0, 16),
+            to: target,
+            to_offset: 0,
+        });
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        let report = encode_alone(&card.device, &[&tape]);
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{api:?}");
+        assert_eq!(
+            report.first_skip,
+            Some(GpuError::AccessUndeclared {
+                resource: Some(DeviceObject::Buffer(source))
+            }),
+            "{api:?}"
+        );
     }
 }
 
@@ -694,7 +774,7 @@ fn a_declaration_lives_only_for_its_tape() {
 }
 
 /// `a_declaration_past_the_place_of_its_list_skips_its_pass` on Metal (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 10; `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 8): the
+/// `331-carte-graphique-metal-dessin-et-calcul` point 10; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8): the
 /// room of a case holds the place of the accesses of a list, `gpu.tape.tapes_per_image` times
 /// `gpu.validate.declared_per_pass`, which its passes share. With one access a pass, a pass of
 /// copies that declares its source and its target copies and fills, nothing skipped; so does a
@@ -1187,21 +1267,23 @@ fn pushed_data_takes_its_slice_as_an_upload() {
     }
 }
 
-/// `encoding_draws_allocates_nothing_once_warm` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (d);
+/// `encoding_draws_allocates_nothing_once_warm` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8 (d);
 /// spec `331-carte-graphique-metal-dessin-et-calcul` point 16): once warm, the submission of a
 /// round that draws allocates nothing: a pass of compute (the pose of a kernel, its pushed data,
 /// a dispatch, then an indirect dispatch), then a render pass (the pose of the triangle, its pushed
 /// data, a draw, an indirect draw of one draw), each encoded with none skipped, submitted, the
 /// value read; the target cleared to another colour before the round counted, so that the triangle
 /// read after is its own. Its pipelines are made before the count opens, from the package verified for real
-/// (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 7). On each path. As the other tests of the
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7). On each path. As the other tests of the
 /// allocations of this crate, it runs without the debug assertions, in the step `bridge-alloc`,
-/// where `objc2` checks no message; run with them, it falls rather than count nothing.
+/// where `objc2` checks no message; run with them, it falls rather than count nothing. Both passes
+/// are timed (§3.21): the marks of timing allocate nothing either.
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
 fn encoding_draws_allocates_nothing_once_warm() {
     /// Fixed (test): the texel of [`SECOND`] in [`COLOUR`].
     const SECOND_TEXEL: [u8; 4] = [0, 255, 0, 255];
+    let label = t3dd_gpu::TimingLabel(name());
     if cfg!(debug_assertions) {
         panic!(
             "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
@@ -1225,6 +1307,7 @@ fn encoding_draws_allocates_nothing_once_warm() {
         );
         let record = |draw: &DrawCard, region: PassRegion| -> [CommandTape; 2] {
             let compute = draw.compute(region, |pass| {
+                pass.begin_timing(label);
                 assert_eq!(pass.set_pipeline(write_args), Ok(()));
                 assert_eq!(
                     pass.push_data(&kernel_bytes([3, 1, 1, 0], args_case)),
@@ -1239,15 +1322,18 @@ fn encoding_draws_allocates_nothing_once_warm() {
                     Ok(())
                 );
                 pass.dispatch_indirect(range(args, 0, DISPATCH_BYTES));
+                pass.end_timing();
                 // At the end of the pass: the boundary writes it at the start of the render pass
                 // that reads the arguments, never inside a pass of drawing.
                 pass.cuts(&[COMPUTE_TO_INDIRECT]);
             });
             let render = draw.render(region, (&[cleared(target, BLACK.0)], None), |pass| {
+                pass.begin_timing(label);
                 assert_eq!(pass.set_pipeline(triangle), Ok(()));
                 assert_eq!(pass.push_data(&float_bytes(TRIANGLE.0)), Ok(()));
                 pass.draw(&ONE_TRIANGLE);
                 pass.draw_one_indirect(range(args, 0, DRAW_ARGS_BYTES));
+                pass.end_timing();
             });
             [compute, render]
         };

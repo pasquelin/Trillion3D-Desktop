@@ -1,4 +1,4 @@
-//! The commands `frame.*` that read the state of the loop (`docs/design/frame.md` §9): global,
+//! The commands `frame.*` that read the state of the loop (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): global,
 //! immediate, read on the caller's thread from the board the conductor writes at each cycle,
 //! which the host publishes with the registry (`StatusReader`).
 
@@ -9,8 +9,9 @@ pub use set::{
     ConductorEntry, ConsumerListArgs, FrameStatus, HistoryFingerprintEntry, HistoryImageEntry,
     HistoryPage, HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs,
     IdleCheckResult, IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED,
-    OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK,
-    PauseResult, RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SourceEntry,
+    OUTPUT_ADDED, OUTPUT_GRAPH_REPLACED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
+    PHASE_MASTER_FALLBACK, PauseResult, RELOAD_OVERRAN, RequestImageArgs, RequestImageResult,
+    ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SYSTEM_DISABLED, SYSTEM_ENABLED, SourceEntry,
     StatusArgs, StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
     TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
     TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
@@ -51,6 +52,7 @@ mod set {
         QuotaRecord, StepRecord,
     };
     use crate::settings::{FrameCommandSettings, STEP_MAX_HIGHEST};
+    use crate::step::codes::{SYSTEM_SWITCH_DIVERGES, UNKNOWN_SYSTEM};
 
     use super::super::board::{
         ConductorCycle, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts,
@@ -58,6 +60,9 @@ mod set {
         TrackCounts, TrackProgress, TrackRecord, ViewRecord, count_of,
     };
     use super::super::consumers::{ChannelList, ConsumerList};
+    use super::super::systems::{
+        self, SystemArgs, SystemDescription, SystemList, SystemListArgs, SystemSwitched,
+    };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
     use crate::conductor::codes::{UNKNOWN_ACTIVITY_HOLDER, UNKNOWN_OUTPUT};
@@ -74,7 +79,12 @@ mod set {
 
     /// The board the host published, or why there is none.
     fn reader_of(ctx: &ObserveCtx<'_>) -> Result<StatusReader, CommandError> {
-        published::<StatusReader>(ctx.registry())
+        reader_in(ctx.registry())
+    }
+
+    /// As `reader_of`, in the registry of any call.
+    fn reader_in(registry: &t3dd_command::Registry) -> Result<StatusReader, CommandError> {
+        published::<StatusReader>(registry)
             .cloned()
             .ok_or_else(|| {
                 CommandError::new(
@@ -836,6 +846,102 @@ mod set {
         })
     }
 
+    /// The arguments of `frame.output.request_image`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.output_request_image_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct RequestImageArgs {
+        /// Only this output stage, by its name or its number (the stage of that exact name first,
+        /// else the stage of that number); every stage when absent.
+        #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
+        pub output: Option<String>,
+    }
+
+    /// What `frame.output.request_image` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_request_image_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct RequestImageResult {
+        /// The output stages asked, by their numbers, in their order.
+        pub outputs: Vec<u32>,
+    }
+
+    /// The board of the outputs of `registry`, and the stage `args` names; none for every stage.
+    fn image_asked<'r>(
+        args: &RequestImageArgs,
+        registry: &'r t3dd_command::Registry,
+    ) -> Result<(&'r OutputBoard, Option<OutputId>), CommandError> {
+        let board = output_board_of(registry)?;
+        let Some(text) = args.output.as_deref() else {
+            return Ok((board, None));
+        };
+        let reader = reader_in(registry)?;
+        conductor_of(&reader)?;
+        let raw = named_output(&reader, text)?;
+        // The state is the one of the last cycle: the stage may have left since.
+        let output = OutputId(raw);
+        if board.holds_stage(output) {
+            Ok((board, Some(output)))
+        } else {
+            Err(no_output(u32::from(raw)))
+        }
+    }
+
+    /// Ask for one image of an output stage, or of every stage.
+    ///
+    /// The route a window shown again takes: the next cycle of the loop has the stage draw one
+    /// image from the last state published, however many requests come before it. No step is
+    /// played for it, a sleeping track stays asleep, and a loop at rest is woken once.
+    #[command(
+        name = "frame.output.request_image",
+        effect = control,
+        phase = immediate,
+        scope = global,
+        errors(UNKNOWN_OUTPUT),
+        example(args = "{\"output\":\"main\"}"),
+    )]
+    fn frame_output_request_image(
+        args: &RequestImageArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<RequestImageResult, CommandError> {
+        let (board, output) = image_asked(args, ctx.registry())?;
+        let requests = board.image_requests();
+        let outputs = match output {
+            Some(output) => {
+                requests.request(output);
+                vec![u32::from(output.to_raw())]
+            }
+            None => {
+                requests.request_all();
+                board
+                    .list(None)
+                    .iter()
+                    .map(|stage| u32::from(stage.output))
+                    .collect()
+            }
+        };
+        Ok(RequestImageResult { outputs })
+    }
+
+    /// What `frame.output.request_image` would ask.
+    #[plan]
+    fn frame_output_request_image_plan(
+        args: &RequestImageArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let (_, output) = image_asked(args, ctx.registry())?;
+        Ok(Plan {
+            summary: match output {
+                Some(output) => format!(
+                    "one image of the output stage {} would be asked for",
+                    output.to_raw()
+                ),
+                None => "one image of every output stage would be asked for".to_owned(),
+            },
+            ..Plan::default()
+        })
+    }
+
     /// The arguments of `frame.consumer.list`.
     #[t3dd_command::command_args]
     #[reflect(name = "frame.consumer_list_args", default)]
@@ -935,6 +1041,15 @@ mod set {
     /// `conductor_closed`.
     #[event_topic(name = "frame.output_removed")]
     pub type OutputRemoved;
+
+    /// The graph of the image of an output stage was replaced by its module, between two images.
+    ///
+    /// Its place, the generation of its place, how many times its graph was replaced, this one
+    /// included, and the first image the new graph draws.
+    ///
+    /// Its words: `{output, generation, replaced, image}`.
+    #[event_topic(name = "frame.output_graph_replaced")]
+    pub type OutputGraphReplaced;
 
     /// A consumer of the slots of an output stage was inscribed by its module.
     ///
@@ -1156,7 +1271,7 @@ mod set {
         }
     }
 
-    /// A call of control on a track of a group (`frame.md` amendment 17 point 151), or a resume
+    /// A call of control on a track of a group (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 151), or a resume
     /// judged on the return of its lot (`ControlView::served`): only the conductor sees the group,
     /// the graph that lot brings and its failure, so the handler never answers itself. It holds
     /// the answer and leaves `ask` with its receipt; the conductor judges it when the lot comes
@@ -1608,7 +1723,7 @@ mod set {
     }
 
     /// The plan of a command of control: judged at node 2, where the cell is not lent
-    /// (`commandes.md` §3.7.1); what the call would do, without a promise: the
+    /// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1); what the call would do, without a promise: the
     /// boundary judges it on the state of the track then.
     fn control_plan(would: &str) -> Plan {
         Plan {
@@ -1649,15 +1764,17 @@ mod set {
     /// track alone. Per track: its role and group, whether it plays and since which step, its next step and
     /// simulated time, rate, step mode, clock mode and speed, the limits of its catching up in
     /// effect, the time it dropped, the steps it played and slept, the slots of its ring asked
-    /// and in effect, its lots, and when its next step is due. Per stage: the generation of its
-    /// place, whether it leaves, its group of images, its images, the steps it skipped, the load
-    /// of its last image, and, for a stage that may skip, whether it counts as hidden and its run
-    /// of publications on each track with the complete publications it opened on. The
+    /// and in effect, its lots, the rows it published sheared, and when its next step is due. Per stage: the generation of its
+    /// place, whether it leaves, its group of images, the times its graph was replaced and whether
+    /// a new one waits, its images, the steps it skipped, the load of its last image, and, for a
+    /// stage that may skip, whether it counts as hidden and its run of publications on each track
+    /// with the complete publications it opened on. The
     /// conductor: its cycles and wakes, the lots it had refused or failed, what held back its
     /// service, the main track, the phase master and whether its name fell back, the precision of
     /// its wait, the external source, the swaps of the game code, the stages added and removed,
-    /// the requests of stages refused, cancelled and in flight with their bound, and the waits of
-    /// a stage for its group. Read as the last cycle of the conductor left it.
+    /// the requests of stages, and of the graphs that replace theirs, refused, cancelled and in
+    /// flight with their bound, the exchanges of graphs put off, and the waits of a stage for its
+    /// group. Read as the last cycle of the conductor left it.
     #[command(
         name = "frame.status",
         effect = observe,
@@ -2115,14 +2232,20 @@ mod set {
         conductor: &ConductorRecord,
         text: Option<&str>,
     ) -> Result<u16, CommandError> {
-        let Some(text) = text else {
-            return conductor.phase_master.ok_or_else(|| {
+        match text {
+            Some(text) => named_output(reader, text),
+            None => conductor.phase_master.ok_or_else(|| {
                 CommandError::new(
                     UNKNOWN_OUTPUT,
                     t3dd_base::message!("the frame loop has no output stage: name one"; hint_command = FrameStatusCommand::NAME),
                 )
-            });
-        };
+            }),
+        }
+    }
+
+    /// The stage held that `text` names: the stage of that exact name first, else the stage of
+    /// that number.
+    fn named_output(reader: &StatusReader, text: &str) -> Result<u16, CommandError> {
         let name = t3dd_collections::find_name(text).map(t3dd_collections::NameId::raw);
         let mut found = None;
         reader.outputs(|record| {
@@ -2327,7 +2450,7 @@ mod set {
     const WAIT_UNTIL_PAUSED: u64 = 2;
 
     /// The condition of `frame.wait`, judged on the board the host published
-    /// (`docs/design/frame.md` amendment 17 point 159): words `{track, condition, step}`;
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 159): words `{track, condition, step}`;
     /// what it finds, `{next step, state, reached}`.
     struct WaitCondition;
 
@@ -2493,7 +2616,7 @@ mod set {
         let registry = ctx.registry();
         let topic = |name: &str| registry.topic(name);
         // Its own topic, and the publication of the state it asks when its condition is not
-        // true at once (`docs/design/frame.md` amendment 19 point 176): two topics at most.
+        // true at once (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 176): two topics at most.
         let own = match condition {
             WAIT_UNTIL_TICK => TRACK_TICKED.name,
             WAIT_UNTIL_ASLEEP => TRACK_SLEPT.name,
@@ -2513,21 +2636,126 @@ mod set {
             out,
         )
     }
+
+    // ----- the systems of a track ------------------------------------------------------------
+
+    /// The systems of a track: their state, their runs, their skips and their times.
+    ///
+    /// In the order of their ranks: the module, the phase, the family, the policy and the classes
+    /// of each, whether it is on, off or suspended after a panic, the steps it ran in and those it
+    /// skipped, the time it took (when `task.node_timing` is on) and the version of the world at
+    /// its last plan. A system compiled in passes has a row per pass. The systems of the authority
+    /// a world leaves out of its graph come last, `in_graph` false. `system.describe` says more of
+    /// one.
+    #[command(
+        name = "system.list",
+        effect = observe,
+        idempotent,
+        example(args = r#"{"phase":"simulate","limit":100}"#),
+    )]
+    fn system_list(
+        args: &SystemListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<SystemList, CommandError> {
+        systems::list(args, ctx)
+    }
+
+    /// One system of a track: its nodes, what it writes, its order and its conflicts.
+    ///
+    /// Its rows, as `system.list` gives them; the types and resources it writes; the systems and
+    /// modules its declaration orders it after or before; the systems of its phase a constraint
+    /// places after it; and those of its phase that never run at the same time as it.
+    #[command(
+        name = "system.describe",
+        effect = observe,
+        idempotent,
+        errors(UNKNOWN_SYSTEM),
+        example(args = r#"{"name":"flock.advance"}"#),
+    )]
+    fn system_describe(
+        args: &SystemArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<SystemDescription, CommandError> {
+        systems::describe(args, ctx)
+    }
+
+    /// Switch a system of a track on again, from the step of the boundary.
+    ///
+    /// It then sees everything that changed since its last run. A system suspended after a panic
+    /// stays so: `task.system.resume` runs it again. `system.disable` switches it back.
+    #[command(
+        name = "system.enable",
+        effect = control,
+        errors(UNKNOWN_SYSTEM, SYSTEM_SWITCH_DIVERGES),
+        example(args = r#"{"name":"flock.advance"}"#),
+    )]
+    fn system_enable(
+        args: &SystemArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<SystemSwitched, CommandError> {
+        systems::switch(args, ctx, true)
+    }
+
+    /// Whether `system.enable` would switch the system.
+    #[plan]
+    fn system_enable_plan(args: &SystemArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        systems::switch_plan(args, ctx, true)
+    }
+
+    /// Switch a system of a track off, from the step of the boundary.
+    ///
+    /// It plans nothing until `system.enable`, the other systems run as usual, and it stays off
+    /// when the graph of the track is compiled again. The answer names the systems ordered after
+    /// it, which run without it. A system predicted or of the authority is refused while another
+    /// world plays the same steps (`frame.system_switch_diverges`).
+    #[command(
+        name = "system.disable",
+        effect = control,
+        errors(UNKNOWN_SYSTEM, SYSTEM_SWITCH_DIVERGES),
+        example(args = r#"{"name":"flock.advance"}"#),
+    )]
+    fn system_disable(
+        args: &SystemArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<SystemSwitched, CommandError> {
+        systems::switch(args, ctx, false)
+    }
+
+    /// Whether `system.disable` would switch the system.
+    #[plan]
+    fn system_disable_plan(args: &SystemArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        systems::switch_plan(args, ctx, false)
+    }
+
+    /// A system of a track was switched on.
+    ///
+    /// Its words: `{name, module}`, each by the first eight bytes of the hash of its text; the
+    /// track, the step and the call are those of the event.
+    #[event_topic(name = "system.enabled")]
+    pub type SystemEnabled;
+
+    /// A system of a track was switched off.
+    ///
+    /// Its words: `{name, module}`, each by the first eight bytes of the hash of its text; the
+    /// track, the step and the call are those of the event.
+    #[event_topic(name = "system.disabled")]
+    pub type SystemDisabled;
 }
 
-/// The public names of the commands `frame.*`, written in clear: besides their declarations, the
-/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
-/// renaming fails here.
+/// The public names of the commands `frame.*` and `system.*`, written in clear: besides their
+/// declarations, the one place they are written, since every other citation takes
+/// `<Function>Command::NAME`; a renaming fails here.
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 13] = [
+    const NAMES: [&str; 18] = [
         "frame.channel.list",
         "frame.consumer.list",
         "frame.history.read",
         "frame.idle.check",
         "frame.output.activity.clear",
         "frame.output.activity.list",
+        "frame.output.request_image",
         "frame.pause",
         "frame.resume",
         "frame.status",
@@ -2535,6 +2763,10 @@ mod declared_names {
         "frame.track.describe",
         "frame.track.list",
         "frame.wait",
+        "system.describe",
+        "system.disable",
+        "system.enable",
+        "system.list",
     ];
 
     #[test]

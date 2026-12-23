@@ -899,9 +899,9 @@ fn a_joined_call_by_name_waits_the_longer_of_its_two_waits() -> Outcome {
 /// each is written once, as `t3dd_mcp` takes it: none is written again in the code of the link.
 #[test]
 fn each_refusal_of_a_key_is_written_once() -> Outcome {
-    Ok(t3dd_command::test_support::refusals_written_once(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
-    )?)
+    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let code = t3dd_base::test_support::code_files(&sources)?;
+    Ok(t3dd_command::test_support::refusals_written_once(&code)?)
 }
 
 #[test]

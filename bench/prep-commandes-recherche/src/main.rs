@@ -2,7 +2,7 @@
 //! everyday words, does the right command come among the first three results of a lexical
 //! search (BM25, and a table of synonyms when one is given), on the catalogue of P1 drawn from
 //! the designs and on a synthetic catalogue of 2 000 commands? (README.md of the bench; demand:
-//! bench 5 of `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`.)
+//! bench 5 of `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`.)
 //!
 //! From the root of the repository:
 //!
@@ -92,7 +92,7 @@ const DEFAULT_DESIGNS: &str = "docs/specs/P1-coeur-du-moteur/007-commandes-et-pi
 /// Fixed (format): how the name of the part of a design that holds its command table ends, the
 /// part of its §9, « Surface de commande »: one part of each folder named, and one only.
 const COMMAND_SURFACE_SUFFIX: &str = "-surface-de-commande.md";
-/// The size of the synthetic catalogue the demand and the design name (`commandes.md` §3.12.2).
+/// The size of the synthetic catalogue the demand and the design name (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.2).
 const DEFAULT_SYNTHETIC: u64 = 2000;
 const DEFAULT_SEED: u64 = 20_261_119;
 /// The usual values of BM25 (Robertson and Zaragoza, « The Probabilistic Relevance Framework:
@@ -101,7 +101,7 @@ const DEFAULT_K1: f64 = 1.2;
 const DEFAULT_B: f64 = 0.75;
 /// The demand: a command past the tenth result is absent.
 const DEFAULT_DEPTH: u64 = 10;
-/// The rule of the design (`commandes.md` §3.12.2, §12): the right command among the first
+/// The rule of the design (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.2, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §12): the right command among the first
 /// three results in at least 95 % of the intentions. A criterion of success fixed by the design,
 /// not a threshold between two options (DEC-130): kept as two named settings.
 const DEFAULT_RULE_RANK: u64 = 3;
@@ -114,7 +114,7 @@ const DEFAULT_PASSES: u64 = 600;
 const TRIAL_RUNS: u64 = 1;
 const TRIAL_PASSES: u64 = 1;
 const DEFAULT_WARMUP: u64 = 20;
-/// The bound of `command.search.synonyms` in the design (`commandes.md` §9.4): at most 4 096
+/// The bound of `command.search.synonyms` in the design (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §9.4): at most 4 096
 /// couples.
 const SYNONYMS_MOST: usize = 4096;
 
@@ -136,7 +136,7 @@ const NO_TABLE: &str = concat!(
     synonyms_setting!(),
     "). The \
      design wants it written by someone who wrote neither the intentions nor the ranking, after \
-     the intentions are frozen (commandes.md, answers to the questions of the bench); none is \
+     the intentions are frozen (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/017-commandes-plan-de-tests-et-de-mesures.md, answers to the questions of the bench); none is \
      written yet. Given one, these parts run with no other change"
 );
 
@@ -943,7 +943,7 @@ impl Bench for PrepCommandesRecherche {
                 fields::DEPTH: p.depth,
             },
             "rule": format!(
-                "the right command among the first {} results in at least {} % of the intentions ({} of {}), on each of the two catalogues, the real one and the synthetic one; otherwise the ranking is amended, never the search mode (commandes.md §3.12.2, §12)",
+                "the right command among the first {} results in at least {} % of the intentions ({} of {}), on each of the two catalogues, the real one and the synthetic one; otherwise the ranking is amended, never the search mode (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/017-commandes-plan-de-tests-et-de-mesures.md §12)",
                 p.rule_rank,
                 p.rule_percent,
                 required(inputs.intentions.len(), p.rule_percent),
@@ -1049,8 +1049,8 @@ mod tests {
         assert_eq!(part("absent/09-01"), None);
         // The written form is the same whatever the separators of the folder given.
         assert_eq!(
-            written_path("docs\\design\\x\\/", PART),
-            format!("docs/design/x/{PART}")
+            written_path("docs\\specs\\x\\/", PART),
+            format!("docs/specs/x/{PART}")
         );
     }
 

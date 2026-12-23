@@ -10,10 +10,10 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 - **Banc** : `prep-reglages-lecture`
 - **Neuf ou complément** : neuf
-- **Design qui le demande** : `reglages.md` (T-REG-5)
+- **Design qui le demande** : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (T-REG-5)
 - **Question** : lecture d'un réglage dans un système chaud face à la lecture atomique, au verrou et à `arc-swap` (1.9.5, dans le banc seulement)
-- **Fiche** : `reglages.md` (fiche neuve)
-- **Qui attend ses réponses** : aucun lot : après la validation de `reglages.md`, sans retenir de lot (DEC-223) ; `reglages-L1` code la copie publiée, défaut du point R-M1 ; une variante avec classe de qualité de service s'y ajoutera plus tard
+- **Fiche** : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (fiche neuve)
+- **Qui attend ses réponses** : aucun lot : après la validation de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, sans retenir de lot (DEC-223) ; `reglages-L1` code la copie publiée, défaut du point R-M1 ; une variante avec classe de qualité de service s'y ajoutera plus tard
 
 ## Rapport
 

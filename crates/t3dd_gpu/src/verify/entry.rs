@@ -1,5 +1,5 @@
-//! The filling of the declared entry of a list from a tape (`docs/design/gpu.md` §3.9,
-//! `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` lines 3 and 5): one writing, for the image and the background.
+//! The filling of the declared entry of a list from a tape (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9,
+//! `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 3 and 5): one writing, for the image and the background.
 
 use t3dd_journal::journal;
 
@@ -14,7 +14,9 @@ use crate::retire::widen;
 use crate::settings::memory::within;
 use crate::settings::tape::GpuTapeSettings;
 use crate::settings::validate::GpuValidateSettings;
-use crate::tape::cut::{AccessMask, PassKinds, StageMask, SyncCut, command_kinds, read_cuts};
+use crate::tape::cut::{
+    AccessMask, PassKinds, StageMask, SyncCut, command_kinds, ends_border, read_cuts,
+};
 use crate::tape::format::{HandleKind, HandleWord, Opcode};
 use crate::tape::recorder::CommandTape;
 use crate::verify::birth::buffer_or_texture;
@@ -22,8 +24,8 @@ use crate::verify::birth::buffer_or_texture;
 /// The places of the declared entry of a list of a device opened with `options`: none when
 /// nothing reads it (`gpu.validate.declared_accesses` and `gpu.validate.tracking` off); else a
 /// pass per tape an image may hold (`gpu.tape.tapes_per_image` times its growth),
-/// `gpu.validate.declared_per_pass` accesses per tape of `gpu.tape.tapes_per_image`, and a cut
-/// per access plus one at the head of each pass.
+/// `gpu.validate.declared_per_pass` accesses per tape of `gpu.tape.tapes_per_image`, and the cuts
+/// `places` says.
 ///
 /// # Errors
 ///
@@ -47,9 +49,9 @@ pub fn declared_entry_places(options: &DeviceOptions) -> Result<EntryPlaces, Gpu
 }
 
 /// The places of the declared entry of a case of ticket of a device opened with `options`
-/// (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 2): none when nothing reads it; else
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2): none when nothing reads it; else
 /// `gpu.validate.background_passes` passes, `gpu.validate.declared_per_pass` accesses per pass,
-/// and a cut per access plus one per pass.
+/// and the cuts `places` says.
 ///
 /// # Errors
 ///
@@ -66,32 +68,37 @@ pub(crate) fn background_entry_places(options: &DeviceOptions) -> Result<EntryPl
     ))
 }
 
-/// The places of an entry of `passes` passes and `uses` accesses: a cut per access plus one per
-/// pass.
+/// Fixed (structure): the cuts of an access: one as its pass enters, one as it leaves (a texture
+/// given back in the layout its owner reads).
+const CUTS_PER_USE: usize = 2;
+
+/// The places of an entry of `passes` passes and `uses` accesses: `CUTS_PER_USE` cuts per access
+/// plus one per pass, at its head.
 fn places(passes: u32, uses: u32) -> EntryPlaces {
     let (passes, uses) = (widen(passes), widen(uses));
     EntryPlaces {
         passes,
         uses,
-        cuts: uses.saturating_add(passes),
+        cuts: uses.saturating_mul(CUTS_PER_USE).saturating_add(passes),
     }
 }
 
 /// The declared entry of the pass of `tape` alone, sized to it: what a kept form keeps, made
-/// once at the service point (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 5 (b)). Its accesses and
-/// the cuts of its border, without a cut at its head: a mark of the plan on a kept tape moves on
-/// to the next tape encoded, as its encoding does.
+/// once at the service point (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 5 (b)). Its accesses,
+/// the cuts of its border and its changes of textures, without a cut at its head: a mark of the
+/// plan on a kept tape moves on to the next tape encoded, as its encoding does. The changes are
+/// kept whether the verifier is on or not: it may be turned on while the form is kept.
 pub(crate) fn declared_entry_of(tape: &CommandTape, device: &GpuDevice) -> DeclaredEntry {
     let uses = tape.accesses().count();
-    let cuts = border_cuts(tape).count();
+    let cuts = border_cuts(tape).count() + widen(tape.changes());
     let mut entry = DeclaredEntry::with_places(EntryPlaces {
         passes: 1,
         uses,
         cuts,
     });
     // Sized to the tape: never full.
-    let _ = declare_tape(&mut entry, tape, PassKinds::NONE, device);
-    entry
+    let _ = declare_pass(&mut entry, tape, PassKinds::NONE, device, true);
+    entry.with_part(tape.continues_pass())
 }
 
 /// The handle of `object` when it is a buffer or a texture, the resources a command names
@@ -127,7 +134,9 @@ pub(crate) fn fits(
             .accesses()
             .filter(|access| handle_word_of(access.resource).is_some())
             .count();
-        cuts += border_cuts(tape).count() + usize::from(head_cut(head(rank)).is_some());
+        cuts += border_cuts(tape).count()
+            + usize::from(head_cut(head(rank)).is_some())
+            + widen(tape.changes());
     }
     if uses > places.uses {
         return Err(EntryFull::Uses);
@@ -141,15 +150,17 @@ pub(crate) fn fits(
 /// The cuts of the border of `tape`: those it holds before its first command that serves a
 /// sort of pass. The opening of a render pass is passed even when it clears: the cuts recorded
 /// between it and the first draw order the whole pass, its clears included ([`RenderCuts`]); one
-/// that holds back no render pass is there for the passes after, not for its border.
+/// that holds back no render pass is there for the passes after, not for its border. The cuts of
+/// the exit of the pass (`PassRecorder::exit_cuts`) are never of its border, even in a pass without
+/// a command.
 ///
 /// [`RenderCuts`]: crate::tape::cut::RenderCuts
 fn border_cuts(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
     tape.read()
+        .take(widen(tape.exit_at()))
         .scan(false, |inside, (opcode, words)| {
             *inside |= opcode == Opcode::BeginRender;
-            (matches!(opcode, Opcode::Cuts | Opcode::BeginRender)
-                || command_kinds(opcode, words).0 == PassKinds::NONE)
+            (!ends_border(opcode, command_kinds(opcode, words).0))
                 .then_some((*inside, opcode, words))
         })
         .filter(|&(_, opcode, _)| opcode == Opcode::Cuts)
@@ -161,6 +172,22 @@ fn border_cuts(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
                 _ => true,
             })
         })
+}
+
+/// The cuts of `tape` after its border that change what a texture holds: the layout its pass leaves
+/// a texture in is the one its next image finds. Those of stages after the border order nothing of
+/// the pass, and are not declared. A tape that `goes_on` with a pass has no border of its own: all
+/// its cuts come after the commands of that pass, even those before its first command.
+fn changes_of(tape: &CommandTape, goes_on: bool) -> impl Iterator<Item = SyncCut> + '_ {
+    let exit_at = widen(tape.exit_at());
+    tape.read()
+        .enumerate()
+        .skip_while(move |&(rank, (opcode, words))| {
+            !goes_on && rank < exit_at && !ends_border(opcode, command_kinds(opcode, words).0)
+        })
+        .filter(|&(_, (opcode, _))| opcode == Opcode::Cuts)
+        .flat_map(|(_, (_, words))| read_cuts(words))
+        .filter(SyncCut::changes_texture)
 }
 
 /// The stages a cut at the head of a tape holds back, by the bits of the sorts of its mark: the
@@ -269,7 +296,7 @@ impl EntryKind {
         match full {
             EntryFull::Passes => ("passes", self.passes_setting, self.passes_also),
             EntryFull::Uses => ("accesses", per_pass, self.uses_also),
-            // A cut per access, and one per pass.
+            // `CUTS_PER_USE` per access, and one per pass.
             EntryFull::Cuts => ("cuts", per_pass, self.uses_also),
         }
     }
@@ -295,8 +322,13 @@ pub(crate) fn head_cut(after: PassKinds) -> Option<SyncCut> {
 
 /// Adds the pass of `tape` to `entry`: its name and its logical queue, its accesses resolved by
 /// `handles` (an object gone or retiring does not enter: no command can name it live; `verifier`
-/// says it with the pass), the cuts of its tape before its first command that serves a sort, then
-/// the cut at its head when the plan marked it towards `head`. Nothing allocated.
+/// says it with the pass), the cuts of its tape before its first command that serves a sort, the
+/// cut at its head when the plan marked it towards `head`, then, for the verifier alone, its
+/// changes of textures after its commands: the tape is walked past its border only when it holds
+/// some and the verifier is on. A tape that goes on with the pass opened last adds only the
+/// accesses that pass does not declare yet and its changes of textures: the pass is judged once,
+/// against the cuts of its first tape, and leaves its textures as its last tape does. Nothing
+/// allocated.
 ///
 /// # Errors
 ///
@@ -308,30 +340,56 @@ pub(crate) fn declare_tape(
     head: PassKinds,
     device: &GpuDevice,
 ) -> Result<(), EntryFull> {
+    declare_pass(entry, tape, head, device, device.verify.tracks())
+}
+
+/// As `declare_tape`, the changes of textures of the pass added when `changes`.
+fn declare_pass(
+    entry: &mut DeclaredEntry,
+    tape: &CommandTape,
+    head: PassKinds,
+    device: &GpuDevice,
+    changes: bool,
+) -> Result<(), EntryFull> {
     let (handles, verifier, boundary) = (device.handles(), &device.verify, device.backend_ref());
     let header = tape.header();
-    entry.open_pass(header.pass, header.queue)?;
-    for access in tape.accesses() {
+    let goes_on = tape.continues_pass() && entry.goes_on(header.pass, header.queue);
+    if !goes_on {
+        entry.open_pass(header.pass, header.queue)?;
+    }
+    for (rank, access) in tape.accesses().enumerate() {
         // Neither a buffer nor a texture: it has no record.
         let Some(word) = handle_word_of(access.resource) else {
             continue;
         };
         match handles.resolve(word) {
-            Resolved::Live(slot) => entry.add_use(DeclaredUse {
-                object: access.resource,
-                boundary: boundary.boundary_word(slot),
-                stages: access.stages,
-                accesses: access.accesses,
-                writes: access.writes,
-            })?,
+            Resolved::Live(slot) => {
+                let used = DeclaredUse {
+                    object: access.resource,
+                    boundary: boundary.boundary_word(slot),
+                    stages: access.stages,
+                    accesses: access.accesses,
+                    writes: access.writes,
+                };
+                if !goes_on || !entry.declares(rank, &used) {
+                    entry.add_use(used)?;
+                }
+            }
             Resolved::Stale | Resolved::Retiring => verifier.retired(header.pass, access.resource),
         }
     }
-    for cut in border_cuts(tape) {
-        entry.add_cut(cut)?;
+    if !goes_on {
+        for cut in border_cuts(tape) {
+            entry.add_cut(cut)?;
+        }
+        if let Some(cut) = head_cut(head) {
+            entry.add_cut(cut)?;
+        }
     }
-    if let Some(cut) = head_cut(head) {
-        entry.add_cut(cut)?;
+    if changes && tape.changes() > 0 {
+        for cut in changes_of(tape, goes_on) {
+            entry.add_change(cut)?;
+        }
     }
     Ok(())
 }

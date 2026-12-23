@@ -1,6 +1,6 @@
 //! Building the registry, before the first frame: the sets declared, the facts gathered, the
 //! files read, the command line, then the freeze and the first resolution
-//! (`docs/design/reglages.md` §3.3, §3.6, §3.12, §5).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.3, §3.6, §3.12, §5).
 
 use core::fmt;
 use std::collections::BinaryHeap;
@@ -117,7 +117,7 @@ pub enum SettingsError {
     },
     /// A setting of the simulation, of the registry itself (`setting.*`) or of the tooling
     /// (`dev.*`) that takes the source for all the projects, which none of them ever does: the
-    /// rule of the derivation, held for a declaration written by hand (`docs/design/reglages.md`,
+    /// rule of the derivation, held for a declaration written by hand (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     /// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 7 and 49).
     AllProjectsNotAdmitted(&'static str),
     /// A setting whose one source is the file for all the projects, which a shipped game, the CI
@@ -565,7 +565,7 @@ impl SettingsBuilder {
             return Err(error);
         }
         // The file for all the projects, given to a host without that source
-        // (`Source::read_by`), is refused whole, never posed (`docs/design/reglages.md`,
+        // (`Source::read_by`), is refused whole, never posed (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
         // `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
         if !Source::AllProjects.read_by(self.profile)
             && self
@@ -1653,7 +1653,7 @@ impl SettingsRegistry {
     }
 
     /// Opens the judgment of the sets with a check, fixed for the life of the registry, and
-    /// judges each on its resolved structure, every source in place (`docs/design/reglages.md`
+    /// judges each on its resolved structure, every source in place (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md`
     /// §3.8, step 7; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 40): the judgment that runs at each change after the
     /// freeze. Here nothing arrives: a refused combination loses the line of its strongest
     /// source, the last written in it, and the registry resolves again; each refusal is an
@@ -2150,6 +2150,8 @@ fn kind_of(setting: &SettingDecl, leaf: &'static FieldDesc) -> Option<SettingKin
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::{comment_end, literal_at};
+
     use super::*;
 
     /// The beginnings of the names the derivation keeps from the file for all the projects, read
@@ -2164,42 +2166,37 @@ mod tests {
         assert_eq!(first_texts_of_items(&EXPAND[start..]), NEVER_ALL_PROJECTS);
     }
 
-    /// The first string of each item `( … )` of the list `[ … ]` the constant `code` begins
-    /// with is given, after its `=` (its type holds brackets too): its strings (with their
-    /// escapes) and its line comments skipped, so that a bracket, a parenthesis or a `];`
-    /// written inside one is no part of the list.
-    fn first_texts_of_items(code: &str) -> Vec<String> {
+    /// The first text of each item `( … )` of the list `[ … ]` the constant `code` begins with is
+    /// given, after its `=` (its type holds brackets too), as written, its escapes kept: its texts
+    /// and its comments passed over, so that a bracket, a parenthesis or a `];` written inside one
+    /// is no part of the list.
+    fn first_texts_of_items(code: &str) -> Vec<&str> {
         let mut texts = Vec::new();
         let mut depth = 0_usize;
         let mut wanted = false;
-        let value = code.split_once('=').map_or("", |(_, value)| value);
-        let mut chars = value.chars().peekable();
-        while let Some(character) = chars.next() {
-            match character {
-                '/' if chars.peek() == Some(&'/') => {
-                    chars.by_ref().find(|&next| next == '\n');
+        let mut at = code.find('=').map_or(code.len(), |equals| equals + 1);
+        while let Some(sign) = code.as_bytes().get(at) {
+            if let Some(end) = comment_end(code, at) {
+                at = end;
+                continue;
+            }
+            if let Some(literal) = literal_at(code, at) {
+                at = literal.end;
+                if let Some(text) = literal.text.filter(|_| wanted) {
+                    texts.extend(code.get(text));
+                    wanted = false;
                 }
-                '"' => {
-                    let mut text = String::new();
-                    while let Some(next) = chars.next() {
-                        match next {
-                            '\\' => text.extend(chars.next()),
-                            '"' => break,
-                            other => text.push(other),
-                        }
-                    }
-                    if wanted {
-                        texts.push(text);
-                        wanted = false;
-                    }
-                }
-                '[' | '(' => {
+                continue;
+            }
+            at += 1;
+            match sign {
+                b'[' | b'(' => {
                     depth += 1;
-                    wanted = character == '(' && depth == 2;
+                    wanted = *sign == b'(' && depth == 2;
                 }
-                ']' | ')' => {
+                b']' | b')' => {
                     depth = depth.saturating_sub(1);
-                    if depth == 0 && character == ']' {
+                    if depth == 0 && *sign == b']' {
                         break;
                     }
                 }
@@ -2211,8 +2208,8 @@ mod tests {
 
     #[test]
     fn the_items_of_a_list_are_read_through_strings_and_comments() {
-        let code = "const X: &[(&str, &str)] = &[\n    // a (comment] with ];\n    (\"a.\", \"why (one]\"),\n    (\"b\\\"c.\", \"];\"),\n];\nconst Y: &[&str] = &[\"z\"];";
-        assert_eq!(first_texts_of_items(code), ["a.", "b\"c."]);
+        let code = "const X: &[(&str, &str)] = &[\n    // a (comment] with ];\n    /* (\"no\", ]; */\n    (\"a.\", \"why (one]\"),\n    (\"b\\\"c.\", \"];\"),\n];\nconst Y: &[&str] = &[\"z\"];";
+        assert_eq!(first_texts_of_items(code), ["a.", "b\\\"c."]);
     }
 
     #[test]

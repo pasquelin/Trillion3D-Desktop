@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use t3dd_base::NameKey;
-use t3dd_gpu::{ApiFamily, PassKind, PipelineId};
+use t3dd_gpu::{ApiFamily, PassKind, PipelineId, TextureUsage};
 
 use crate::compile::cuts::{Cuts, FormCut};
 use crate::compile::graph::{Graph, Interval, ResourceRole};
@@ -78,6 +78,9 @@ pub(crate) struct FormPass {
     pub(crate) record: Arc<dyn PassRecord>,
     /// The image blocks of its contribution, a range of `CompiledRenderGraph::blocks`.
     pub(crate) blocks: core::ops::Range<usize>,
+    /// The resources of its contribution, a range of `CompiledRenderGraph::resources`: what a
+    /// declaration of the contribution names by its rank.
+    pub(crate) resources: core::ops::Range<usize>,
 }
 
 impl FormPass {
@@ -141,12 +144,16 @@ pub(crate) struct FormResource {
     pub(crate) placed: Option<Placed>,
     /// Its shape on the card, for a resource the graph makes.
     pub(crate) shape: Option<ResourceShape>,
+    /// What its passes, and its use as it leaves, ask of it on the card, imported or not
+    /// (`Use::card_usage`).
+    pub(crate) usage: TextureUsage,
     /// Its first and last position, for a transient touched.
     pub(crate) life: Option<[u32; BOUNDS]>,
 }
 
 impl FormResource {
-    /// The cell of the version its owner publishes, for an import of one object.
+    /// The cell of the version its owner publishes, for an import of one object; none for a
+    /// current import, whose version is its count of publications, read with its texture.
     pub(crate) fn version(&self) -> Option<&VersionCell> {
         match &self.origin {
             ResourceOrigin::ImportedTexture(ImportedTexture::Fixed { version, .. })
@@ -374,6 +381,7 @@ impl CompiledRenderGraph {
                 pipelines,
                 record: Arc::clone(&entry.record),
                 blocks: entry.blocks.clone(),
+                resources: entry.resources.clone(),
             });
             form.kept_places = form
                 .kept_places
@@ -393,6 +401,11 @@ impl CompiledRenderGraph {
                 exits: resource.exits,
                 placed: placement.slots.get(index).copied().flatten(),
                 shape: sizes.shapes.get(index).copied().flatten(),
+                usage: sizes
+                    .usages
+                    .get(index)
+                    .copied()
+                    .unwrap_or(TextureUsage::NONE),
                 life: lives.get(index).copied().flatten(),
             });
         }
@@ -545,6 +558,15 @@ impl CompiledRenderGraph {
         self.pass_at(position)
             .and_then(|pass| self.groups.get(pass.group.clone()))
             .unwrap_or(&[])
+    }
+
+    /// Whether the pass at `position` touches a current import: its lists name the texture of
+    /// each image.
+    pub(crate) fn touches_current(&self, position: usize) -> bool {
+        self.uses_at(position).iter().any(|used| {
+            self.resource(used.resource)
+                .is_some_and(|resource| resource.origin.current().is_some())
+        })
     }
 
     /// The shape of the resource of rank `rank` on the card.

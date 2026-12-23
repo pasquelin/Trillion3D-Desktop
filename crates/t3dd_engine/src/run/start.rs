@@ -1,4 +1,4 @@
-//! The branch of a host with a conductor (`docs/design/core.md` §3.7 steps 7 and 8, amendment
+//! The branch of a host with a conductor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7 steps 7 and 8, amendment
 //! 28 point 2 (d), amendment 29 point 1): on the parts of the common start, the conductor made
 //! on this thread, attached to the scheduler as its conductor, with the wait and the values the
 //! registry resolved; the board of the modules told how to wake it, before any preparation; the
@@ -83,7 +83,7 @@ fn conductor_sets(registry: &SettingsRegistry) -> FrameConductorSettings {
 /// events on another thread wakes it only when it waits past an interval from now
 /// (`ConductorRest`): a conductor that does not wait sorts at the end of its cycle, or at its
 /// look before its next wait; one that wakes within the interval sorts then. The wake raises no
-/// mark: the cycle it brings launches no lot for the events (`docs/design/core.md` amendment
+/// mark: the cycle it brings launches no lot for the events (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
 /// 66).
 struct ConductorWaker {
     /// The wake of the conductor.
@@ -186,7 +186,7 @@ fn prepare_modules(
 
 /// The settings the counts of passes of generation 1 are read in: the index of the build, and the
 /// count the registry resolved for each setting of passes a system every world brings itself or a
-/// system of a module names (docs/design/ecs.md amendment 46 point 2). Node S3 reads them again
+/// system of a module names (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point 2). Node S3 reads them again
 /// for every later recipe.
 pub(super) fn pass_counts(host: &ModuleHost, registry: &SettingsRegistry) -> OwnedStepSettings {
     let mut settings = OwnedStepSettings {
@@ -289,6 +289,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         status_board,
         pressure,
         signals,
+        state,
+        threads,
+        followed,
+        paused,
         ..
     } = parts;
     // Declared before the host of the modules and every part made below, so that a start refused
@@ -304,10 +308,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         )
     })?;
     // The frame workers of each level, from the plan the scheduler applied, in `cpu.levels` before
-    // any module reads the facts or the main world is made (docs/design/core.md amendment 49
+    // any module reads the facts or the main world is made (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49
     // point 3). Frame workers the person gives in `cpu.levels` (one level at least with
     // `frame_workers` above 0) win: none is written; levels given without them are filled, on
-    // those levels (`LevelsGiven`, core.md amendment 118 point 2 (d)).
+    // those levels (`LevelsGiven`, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 118 point 2 (d)).
     let levels_given = LevelsGiven::of(&given);
     let frame_units = match levels_given {
         LevelsGiven::WithFrameWorkers => None,
@@ -359,6 +363,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         rest: Arc::clone(&rest),
     }));
     host.attach_commands(Arc::clone(&commands));
+    // The panics of the workers the facade reads, counted from here, before the waker of the
+    // host is given: a panic from now on — a task of a preparation, which the conductor may play
+    // itself, or of the measure of the propagation below — is read at its first cycle.
+    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
     prepare_modules(
         &mut host,
         &mut service,
@@ -380,7 +388,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     );
     // The first window of loading, of the kind `LoadingScreen`: it opens once every module of the
     // start is installed, and closes once every module that holds it said it done
-    // (`docs/design/core.md` amendment 90 point 2 (a)).
+    // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 90 point 2 (a)).
     let modules: Vec<ModuleName> = host.declarations().map(|(module, _)| module).collect();
     host.open_first_loading(Box::new(LoadingTopics::new(
         Arc::clone(&commands),
@@ -399,12 +407,8 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     let stop_limit = Arc::new(AtomicU64::new(
         crate::stop::user_files_budget(service.registry()).0,
     ));
-    // The panics of the workers the facade reads, counted from here, before the waker of the
-    // host is given: a panic from now on — a task of the measure of the propagation below
-    // included — is read at the first cycle of the conductor.
-    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
     // The pump of the scheduler: a task of the service, posted at the return of the lots of
-    // service of the main track (`core.md` amendment 30 point 2 (c)).
+    // service of the main track (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 2 (c)).
     let upkeep = crate::tasks::upkeep::start_pump(PumpParts {
         commands: &commands,
         scheduler: &scheduler,
@@ -438,13 +442,14 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             },
             Arc::clone(&wait_out),
         ),
+        followed: followed.map(|sets| (sets, state)),
     }));
     // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
     let registry = service.registry();
     let rate = main_rate(registry);
     // The freeze the facade published with the declarations of the types of the world, made once
     // at the start: the main world and `world.types.reload` start from the same list
-    // (docs/design/core.md amendment 49 point 5).
+    // (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 5).
     let types = t3dd_command::published::<FrozenTypes>(&commands)
         .cloned()
         .ok_or_else(|| {
@@ -462,7 +467,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         },
     );
     let mut world = main_world(&types, &rules)?;
-    // The costs of the propagation on this machine, every main world propagating (`ecs.md`
+    // The costs of the propagation on this machine, every main world propagating (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
     // amendment 27 point 6): the measure the process keeps, or one posted on the workers of the
     // frame now, off every step.
     let measure =
@@ -506,7 +511,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         name,
         rate,
         step_mode: sets.sim.step_mode,
-        paused: false,
+        paused,
         role: TrackRole::Authority,
     };
     let main = conductor.add_track(
@@ -519,6 +524,17 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             more: Vec::new(),
         },
     )?;
+    // The number of the track of the program, when it asked for one: kept before any other track
+    // can be born, so that no track of the conductor ever takes it.
+    if let Some(program) = commands.program_track() {
+        let aside = conductor.set_aside_track()?;
+        if aside != program {
+            return Err(error::part(
+                "the track of the program",
+                &format!("the conductor kept the number {aside}, the commands go to {program}"),
+            ));
+        }
+    }
     // Born with the graphs of generation 1 bound: in force at once (point 146).
     host.graphs_in_force(generation);
     let key =
@@ -569,7 +585,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     services.events = Some(FacadeSorter { sorter, rest });
     // Every world born on a track of its own is made with the rules of the main world, on a
     // track of the step mode of the main track, at its rate unless the birth asks another
-    // (`core.md` amendment 59).
+    // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     if let Some(asks) = t3dd_command::published::<Arc<TrackAsks>>(&commands) {
         let unnamed = t3dd_collections::intern(UNNAMED_TRACK_NAME)
             .map_err(|refused| error::part("the tracks born", &refused))?;
@@ -592,6 +608,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             commands,
         }),
         main,
+        threads,
         journal_file,
         stop_limit,
         journal_closed_by: None,
@@ -617,7 +634,7 @@ mod tests {
 
     /// The host inscribes `ecs.spatial.*`, and the counts of the launch hold the one of the
     /// propagation, which every world brings, as the registry resolves it: the graph of the
-    /// main track compiles it in that many passes, never refused (docs/design/ecs.md amendment
+    /// main track compiles it in that many passes, never refused (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment
     /// 46 point 2).
     #[test]
     fn the_counts_of_the_launch_hold_the_passes_of_the_propagation() {

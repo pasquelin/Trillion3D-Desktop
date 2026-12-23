@@ -351,8 +351,8 @@ boîte, sphère, capsule), une priorité (entier), un poids (0 à 1), une largeu
 | trouver les zones | index de grille du monde, les zones proches de la caméra seulement | coût en zones proches, pas en zones de la scène |
 | le résultat | un bloc de valeurs à version ; la table d'étalonnage n'est refaite que si le bloc d'étalonnage change de plus de `image.zone.grading_step`, en fond (§3.63) | aucune table refaite pendant un fondu d'exposition seule |
 | plusieurs vues | une évaluation par vue, à sa caméra (écran partagé) | chaque joueur voit sa zone |
-| l'origine d'une valeur | `image.zone.explain` dit, champ par champ, les zones qui ont joué et leur poids (règle REG-5 de `reglages.md`) | un réglage qui « ne marche pas » s'explique sans fouiller la scène |
-| le jeu livré | zones sans forme visible, aucun dessin ; l'éditeur dessine leur forme et leur bande de fondu par `render.helpers.draw` | aucun coût de carte |
+| l'origine d'une valeur | `image.zone.explain` dit, champ par champ, les zones qui ont joué et leur poids (règle REG-5 de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) | un réglage qui « ne marche pas » s'explique sans fouiller la scène |
+| le jeu livré | zones sans forme visible, aucun dessin ; l'éditeur dessine leur forme et leur bande de fondu par `render.helpers.add` | aucun coût de carte |
 
 **Coût.** Une évaluation coûte, sur le processeur, une recherche dans la grille et un mélange de
 quelques centaines d'octets par zone touchée. Aucune passe de carte de plus : les valeurs entrent dans

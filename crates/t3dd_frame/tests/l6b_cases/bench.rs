@@ -10,15 +10,17 @@ use t3dd_base::{
 use t3dd_collections::InlineVec;
 use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{
-    CallRequest, CallSource, Envelope, Grants, InvocationId, NoArgs, Registry, Script, ScriptRun,
-    Status,
+    CallRequest, CallSource, DateTarget, Envelope, Grants, InvocationId, NoArgs, Registry, Script,
+    ScriptRun, Status,
 };
 use t3dd_ecs::{AuthorityCheck, DeferredWriter, EcsError, World, WorldId, system};
 use t3dd_frame::commands::{
     FRAME_SET, FrameHistoryReadCommand, FramePauseCommand, FrameTrackDescribeCommand, HistoryPage,
     PauseResult, StatusBoard, TrackEntry,
 };
-use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackLot};
+use t3dd_frame::conductor::{
+    CycleReport, FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackLot,
+};
 use t3dd_frame::service::{
     CompiledTrackGraphs, ServiceGraph, ServicePlace, ServiceTemplate, ServiceVariant,
 };
@@ -65,7 +67,7 @@ pub(crate) fn breaker(world: &mut World) -> Result<(), EcsError> {
 }
 
 /// The modules the registry of these tests knows.
-static DIRECTORY: &[KnownModule] = &[
+pub(super) static DIRECTORY: &[KnownModule] = &[
     KnownModule {
         name: ModuleName("tally"),
         extra_domains: &[],
@@ -101,7 +103,7 @@ pub(super) fn script_of(lines: &[(u16, &str, &str, u64)]) -> String {
 }
 
 /// Fixed (test): the workers of frame of the tests.
-const WORKERS: u32 = 2;
+pub(super) const WORKERS: u32 = 2;
 
 /// What the lots of service of the tracks `Service::Held` of a bench do: its own, since the tests
 /// run beside each other.
@@ -165,6 +167,12 @@ impl Bench {
 
     /// A bench of `workers` workers whose conductor runs at `settings`.
     pub(super) fn with(workers: u32, settings: &FrameSettings) -> Self {
+        let sets = [&calls::SET, &FRAME_SET, &holds::SET];
+        Self::played_by(workers, settings, commands_on(None, DIRECTORY, &sets))
+    }
+
+    /// The bench of `with`, whose boundaries play the commands of `registry`.
+    pub(super) fn played_by(workers: u32, settings: &FrameSettings, registry: Registry) -> Self {
         let mut rig = Rig::new(workers, settings);
         let (mut board, reader) = StatusBoard::new();
         let status = Arc::new(
@@ -174,11 +182,7 @@ impl Bench {
         board.with_topics(Arc::clone(&status));
         rig.conductor.set_status_board(Some(Box::new(board)));
         let now = rig.conductor.time().0;
-        let registry = Arc::new(commands_on(
-            None,
-            DIRECTORY,
-            &[&calls::SET, &FRAME_SET, &holds::SET],
-        ));
+        let registry = Arc::new(registry);
         assert!(rig.wake_for_calls_of(&registry));
         Self {
             rig,
@@ -526,6 +530,13 @@ impl Bench {
         let _ = self.rig.cycle(Nanos(self.now));
     }
 
+    /// One cycle at the time of the bench, without waiting for the lots out: that time and what
+    /// the cycle did, its deadline among it.
+    pub(super) fn cycle_report(&mut self) -> (Nanos, CycleReport) {
+        let now = Nanos(self.now);
+        (now, self.rig.cycle(now))
+    }
+
     /// Moves the time on by `steps` steps without playing them: the next cycle finds them all
     /// due at once.
     pub(super) fn leap(&mut self, steps: u64) {
@@ -541,9 +552,25 @@ impl Bench {
 
     /// Calls `name` with `args` on `track`: queued for its next boundary.
     pub(super) fn call(&mut self, track: TrackId, name: &str, args: &str) -> InvocationId {
+        self.queue(track, CallRequest::json(name, args))
+    }
+
+    /// Calls `name` with `args` on `track`, dated by `date`.
+    pub(super) fn call_at(
+        &mut self,
+        track: TrackId,
+        name: &str,
+        args: &str,
+        date: DateTarget,
+    ) -> InvocationId {
+        self.queue(track, CallRequest::json(name, args).at(date))
+    }
+
+    /// Queues `request` on `track`.
+    fn queue(&mut self, track: TrackId, request: CallRequest<'_>) -> InvocationId {
         let request = CallRequest {
             track: Some(track),
-            ..CallRequest::json(name, args)
+            ..request
         };
         t3dd_command::test_support::queued(self.registry.call(&mut self.source, request))
     }
@@ -604,6 +631,11 @@ impl Bench {
     /// What `frame.history.read` answers to `args`, or why it refused.
     pub(super) fn history(&self, args: &str) -> Result<HistoryPage, String> {
         t3dd_command::test_support::result_now(&self.status, FrameHistoryReadCommand::NAME, args)
+    }
+
+    /// The registry whose commands the boundaries of the tracks play.
+    pub(super) fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// The steps `track` played.
@@ -677,7 +709,7 @@ fn refused_node(scheduler: &Scheduler) -> NodeSpec {
     node
 }
 
-/// The detail `name` of the error of `answer`, built by node 1 (`frame.md` amendment 69 point
+/// The detail `name` of the error of `answer`, built by node 1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point
 /// 14 (c)) or encoded; none when the error does not give it.
 pub(super) fn detail(answer: &Envelope, name: &str) -> Option<String> {
     let error = &answer.error.as_ref()?.0;

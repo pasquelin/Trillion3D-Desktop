@@ -1,6 +1,6 @@
 //! The command of the preparatory bench `prep-ordonnanceur`: the libraries and platform calls
 //! that `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/` relies on, measured on the measuring machine (README.md
-//! of the bench, the demand `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md`).
+//! of the bench, the demand `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`).
 //!
 //! From the root of the repository:
 //!
@@ -118,7 +118,7 @@ const SECOND_PASS_OUTPUT: &str = bench_runner::result_file!("P1", "-tour2");
 
 /// What the command of `run` sets or types before the line of the tool
 /// (`bench_runner::launch_line`): the low power mode on, E2 alone; the second pass alone (C4, C5
-/// and D2nd); the remeasures before the gate of `ordonnanceur.md` (§3.25, §12), each by its name
+/// and D2nd); the remeasures before the gate of `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (§3.25, §12), each by its name
 /// in `RUN`: on a calm machine (A with its service series and the speed probe, A5, B, B4 with its
 /// two methods, C with its fitting series, D); a launch already bridled, the maintainer typing
 /// `taskpolicy` before `cargo`, never the bench; E2 again, on mains power.
@@ -757,7 +757,7 @@ impl PrepOrdonnanceur {
         }))
     }
 
-    /// Aservice: the three service series of the calm remeasure (`ordonnanceur.md` §3.25 point
+    /// Aservice: the three service series of the calm remeasure (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point
     /// 1), images computed at `FRAME_RATE`, classed by part A's references.
     fn part_aservice(&self, context: &Context, p: &Params, a: &Value) -> Result<Value, Stop> {
         let Some((kernel, references)) = references_of(a) else {
@@ -792,7 +792,7 @@ impl PrepOrdonnanceur {
 
     /// Aprobe: the speed probe on the machine as it is, then beside a load on every logical
     /// processor; the ratio of the levels of its threshold measured in its play, by the saturated
-    /// method with its loop (never part A's kernel: `ordonnanceur.md` §3.25 point 3).
+    /// method with its loop (never part A's kernel: `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 3).
     fn part_aprobe(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
         probe(context, "a-probe", fields::THROTTLE, &aprobe_args(p), &[])
     }
@@ -920,7 +920,7 @@ impl PrepOrdonnanceur {
         );
         let round_trips = p.wholes(params::B4_ROUND_TRIPS_SETTING)?;
         // The two methods: back to back (0), and each wake after a short sleep
-        // (`ordonnanceur.md` §3.25 point 5).
+        // (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 5).
         let methods = [0, p.whole(params::B4_ASLEEP_US_SETTING)?];
         // Every pair of a count of round trips and a method, one launch each.
         let pairs: Vec<(u64, u64)> = round_trips

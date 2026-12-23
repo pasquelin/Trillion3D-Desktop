@@ -26,7 +26,7 @@ path = "src/main.rs"
 
 # The tool t3dd (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.1, §3.12): a host of the kind `tool`, started by the
 # facade like any host that is never a game, whose registry holds the commands of the tool
-# (`host.*`, `utcp.*`) and the federation of the providers outside it (`dev`, commandes.md §3.14.1); the
+# (`host.*`, `utcp.*`) and the federation of the providers outside it (`dev`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1); the
 # client of the link to reach a host; the servers of MCP (on `rmcp`, pinned in the workspace) and
 # the manual of UTCP; the tree of the terminal built at run time by `clap`, from the catalogue;
 # the executor `tokio` that `rmcp` needs, `current_thread`, with the standard input and output.
@@ -41,6 +41,9 @@ t3dd_process_transport = { path = "../t3dd_process_transport" }
 t3dd_project_settings = { path = "../t3dd_project_settings" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
+# The commands and the settings `shader_build.*`, which this tool serves, with the key of the
+# machine that seals a package.
+t3dd_shader_build = { path = "../t3dd_shader_build", features = ["signing"] }
 # The folder of the engine in the folders of the person (its cache, the announcements it reads).
 t3dd_user_folders = { path = "../t3dd_user_folders" }
 t3dd_utcp = { path = "../t3dd_utcp" }
@@ -58,15 +61,21 @@ t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_engine = { path = "../t3dd_engine", features = ["federation", "test-support"] }
 # The modules of the tests of the surfaces and their three compositions (C-8).
 t3dd_command = { path = "../t3dd_command", features = ["federation", "test-support"] }
+# What the journal holds, read by the test of the connections cut at the stop.
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 
 # The stop signals of the system, read beside those the facade reads, so that the tool closes its
-# gates and stops the trees of its federated calls before it ends (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md` point 14).
+# gates and stops the trees of its federated calls before it ends (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 14).
 [target.'cfg(unix)'.dependencies]
 signal-hook = { workspace = true }
 # The group of a host launched through a launcher (`cargo run`): read to recognise the host
 # (`getpgid`), and stopped whole (`kill_process_group`); `t3dd_process_transport` holds the tree
 # of a call and kills it when the call ends, while a host launched outlives the tool.
 rustix = { workspace = true, features = ["process"] }
+
+# The standard streams of the tool, replaced by copies that a host launched does not receive.
+[target.'cfg(windows)'.dependencies]
+filedescriptor = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,4 +1,4 @@
-//! The program `t3dd` (docs/design/commandes.md §3.1, §3.12): a host of the kind `tool`, started by
+//! The program `t3dd` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.1, §3.12): a host of the kind `tool`, started by
 //! the facade with the arguments the facade reads (`--project`, `--set`, `--settings-file`,
 //! `--fact`, `--grant`), serving the terminal, MCP (`t3dd mcp`) or HTTP (`t3dd serve`). The
 //! commands of its domains are served by its registry; the others are relayed to the host it
@@ -20,11 +20,11 @@ use std::time::{Duration, Instant};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
-use t3dd_base::{HostKind, HostProfile, exit_status};
+use t3dd_base::{CodeList, HostKind, HostProfile, exit_status};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallSource, CommandError, EVENT_SUBSCRIBE, Grants, JobState, Registry,
-    Status, WakeThroughRegistry, WrittenEnvelope,
+    AuthorKind, CallOrigin, CallSource, CommandError, CommandSet, EVENT_SUBSCRIBE, Grants,
+    JobState, Registry, Status, WakeThroughRegistry, WrittenEnvelope,
 };
 use t3dd_engine::{
     HostLaunch, LaunchGrants, MainTrackHolder, ProgramCommands, ServedBy, error_text, start,
@@ -46,6 +46,7 @@ use crate::remote::RemoteHost;
 use crate::settings::{
     CliSettings, ColorMode, HttpSettings, OutputMode, ProviderSettings, tool_sets,
 };
+use crate::shader_build::BuildPlace;
 use crate::terminal::{
     ATTACH, ATTACH_ID, FOLLOW, JSON, JSON_ID, call_of, cli_tree, code_status, envelope_status,
     follow_of, for_a_person, global_arguments, leak_catalog, status_of,
@@ -95,7 +96,7 @@ pub(crate) static HOST_FLAGS: &[HostFlag] = &[
     },
     HostFlag {
         id: "t3dd:fact",
-        name: FACT_FLAG.split_at(2).1,
+        name: FACT_FLAG_NAME,
         value: "NAME=VALUE",
         help: "A fact given (development)",
     },
@@ -104,6 +105,9 @@ pub(crate) static HOST_FLAGS: &[HostFlag] = &[
 /// Fixed (structure): the argument of the facade that names the folder of the project, without its
 /// dashes.
 pub(crate) const PROJECT_FLAG: &str = "project";
+
+/// Fixed (structure): the argument of the facade that gives a fact, without its dashes.
+pub(crate) const FACT_FLAG_NAME: &str = FACT_FLAG.split_at(2).1;
 
 /// The words among `taken`, the words of the facade ([`host_arguments`]), that choose the private
 /// folder where the hosts announce themselves: `--project`, and the facts of the folders of the
@@ -181,7 +185,7 @@ fn close_providers_within(registry: Arc<Registry>, left: Duration) {
                 // Past the wait, the thread still holds the registry: this hold is kept for the
                 // life of the process, so that the end of the registry never runs on that thread
                 // while the process ends. Its end does not run then: its folder of checkpoints,
-                // left whole, goes at a later harvest (`commandes.md` §3.14.1).
+                // left whole, goes at a later harvest (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.14.1).
                 let _kept = KEPT_TILL_EXIT.set(registry);
             }
         }
@@ -339,7 +343,7 @@ fn read_mode(arguments: &[OsString]) -> Result<Mode, u8> {
         },
         // The server serves the hosts it finds; it launches none.
         Some((SERVE, sub)) if sub.get_one::<String>(LAUNCH_ID).is_some() => {
-            eprintln!(
+            t3dd_base::say_error!(
                 "error: {SERVE} launches no host: launch it apart, then attach with --{ATTACH}"
             );
             return Err(exit_status::USAGE);
@@ -378,6 +382,27 @@ pub(crate) fn host_flag_of(word: &str) -> Option<(&'static HostFlag, bool)> {
     })
 }
 
+/// The values the words `taken` ([`host_arguments`]) give the flag `name`, in their order.
+pub(crate) fn given<'a>(taken: &'a [String], name: &'a str) -> impl Iterator<Item = &'a str> {
+    let mut words = taken.iter();
+    std::iter::from_fn(move || {
+        loop {
+            let word = words.next()?;
+            let Some((flag, inline)) = host_flag_of(word) else {
+                continue;
+            };
+            let value = if inline {
+                word.split_once('=').map(|(_, value)| value)
+            } else {
+                words.next().map(String::as_str)
+            };
+            if flag.name == name && value.is_some() {
+                return value;
+            }
+        }
+    })
+}
+
 /// The words of the command line the facade reads, taken out of `words`; the first word of them
 /// that is not UTF-8, which the facade cannot read, as the error.
 fn host_arguments(words: &[OsString]) -> Result<Vec<String>, OsString> {
@@ -404,14 +429,25 @@ fn host_arguments(words: &[OsString]) -> Result<Vec<String>, OsString> {
 
 /// The program of the tool, as the facade takes it: the commands of its domains and its codes;
 /// the main track left to the facade.
-const PROGRAM: ProgramCommands = ProgramCommands {
-    sets: &[&tool_commands::SET],
-    codes: &[&crate::codes::LIST],
-    main_track: MainTrackHolder::Facade,
-};
+fn program() -> ProgramCommands {
+    const OWN: &[&CommandSet] = &[&tool_commands::SET];
+    const CODES: &[&CodeList] = &[&crate::codes::LIST, &t3dd_shader_build::codes::LIST];
+    static SETS: OnceLock<Vec<&'static CommandSet>> = OnceLock::new();
+    ProgramCommands {
+        sets: SETS.get_or_init(|| [OWN, t3dd_shader_build::commands::COMMAND_SETS].concat()),
+        codes: CODES,
+        main_track: MainTrackHolder::Facade,
+    }
+}
 
 /// Runs the tool on the command line `arguments`, the name of the program left out.
 pub fn run(arguments: Vec<OsString>) -> ExitCode {
+    // First of all: no thread of the tool holds a stream yet.
+    #[cfg(windows)]
+    if let Err(error) = crate::own_streams::keep_from_launched_programs() {
+        t3dd_base::say_error!("error: a standard stream could not be replaced: {error}");
+        return ExitCode::from(exit_status::FAILED);
+    }
     let mode = match read_mode(&arguments) {
         Ok(mode) => mode,
         Err(status) => return ExitCode::from(status),
@@ -419,20 +455,22 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     let taken = match host_arguments(&arguments) {
         Ok(taken) => taken,
         Err(word) => {
-            eprintln!(
+            t3dd_base::say_error!(
                 "error: the argument {} is not UTF-8, and the engine reads the arguments of its launch as text",
                 word.to_string_lossy()
             );
             return ExitCode::from(exit_status::USAGE);
         }
     };
-    let folder_words = private_folder_words(&taken, &std::env::current_dir().unwrap_or_default());
+    let here = std::env::current_dir().unwrap_or_default();
+    let folder_words = private_folder_words(&taken, &here);
+    let build_place = BuildPlace::read(&taken, &here);
     let launch = HostLaunch {
         kind: HostKind::Tool,
         profile: HostProfile::Headless,
         arguments: taken,
         sets: tool_sets(),
-        program: PROGRAM,
+        program: program(),
     };
     // The status the server gives, once it returned: told to the thread of the facade, which
     // may end its stop before the server (a stop signal heard by both).
@@ -444,6 +482,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     match start(launch) {
         Ok(host) => {
             let stopped = host.serve_without_track(Box::new(move |served| {
+                crate::shader_build::serve(&served, build_place);
                 let outcome = serve(&served, &arguments, &folder_words, mode, transports_told);
                 // The thread that takes jobs again stopped and joined first: the last hold of the
                 // registry is never on it.
@@ -462,7 +501,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
                 let wait = context.cli.locked().call_timeout();
                 // The transports of the providers closed, and the tree of each call stopped and
                 // reaped, whatever still holds the registry: a call of HTTP that outlives
-                // `cli.call_timeout_ms` keeps it on a thread of blocking (`commandes.md`
+                // `cli.call_timeout_ms` keeps it on a thread of blocking (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md`
                 // §3.14.1). Within the same wait: the close runs on a thread of its own,
                 // which a transport waiting for the end of a stream (Windows) may hold longer.
                 let closed = context.registry.upgrade().map(|registry| {
@@ -482,10 +521,20 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             if !closed {
                 let _ended = transports_ended.recv_timeout(wait.saturating_sub(began.elapsed()));
             }
+            // The answers of the calls its server of HTTP accepted, `engine.stop` first, are
+            // written before the process ends: at most `command.stop_wait_max_ms` from its stop,
+            // and what is left of the same wait.
+            let cut = crate::http::servers_ended(wait.saturating_sub(began.elapsed()));
+            // The journal of the host is closed: the standard error is the one place left.
+            if cut > 0 {
+                t3dd_base::say_error!(
+                    "warning: the server of HTTP cut {cut} connections as the tool stopped: their answers were not written in time"
+                );
+            }
             status.map_or(stopped, ExitCode::from)
         }
         Err(refused) => {
-            eprintln!("{}", error_text(&refused));
+            t3dd_base::say_error!("{}", error_text(&refused));
             let usage = USAGE_REFUSALS.contains(&refused.code);
             ExitCode::from(if usage {
                 exit_status::USAGE
@@ -496,7 +545,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// The scopes of a person at the terminal (docs/design/commandes.md §3.9.2), those of a person at
+/// The scopes of a person at the terminal (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2), those of a person at
 /// the interface: `observe`, `control`, `edit`, `persist` and `admin`; `destroy` and `external`
 /// under confirmation, the question asked at the terminal; `approve`, to answer it. The scopes of
 /// `--grant` on top: a class granted there is out of confirmation.
@@ -532,7 +581,7 @@ struct DevLaunch {
     provider: Arc<Mutex<ProviderSettings>>,
     /// Dropped with the launch, which its transport drops only once the tree of each of its calls
     /// is stopped and reaped and its threads joined: the receiver hears the end, whatever thread
-    /// lets the registry go last (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md` point 19 (a)). Nothing is ever sent.
+    /// lets the registry go last (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 19 (a)). Nothing is ever sent.
     _told: mpsc::Sender<()>,
 }
 
@@ -574,7 +623,7 @@ fn copy_into<T: Reflect + Clone>(cell: &Mutex<T>, values: &dyn Reflect) {
 
 /// Follows every set of the tool: each new copy the registry publishes replaces the running one
 /// of `context`, read at the next call; a copy of `mcp.*` is posted too in the box of each server
-/// of MCP of the tool (commandes.md §3.12.2).
+/// of MCP of the tool (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
 fn follow_settings(served: &ServedBy, context: &'static ToolContext) {
     let followed = [
         served.follow(
@@ -682,10 +731,7 @@ fn serve(
         }
         Mode::Terminal => serve_terminal(served, words, context),
     };
-    // The server of HTTP, if a call switched it on, stops with the tool, waiting for nothing;
-    // let go once the lock is given back, as `ToolContext::stop` does.
-    let running = context.http.locked().take();
-    drop(running);
+    context.stop_http();
     status
 }
 
@@ -838,7 +884,9 @@ fn open_gate(
     threads: &HostThreads<'_>,
 ) -> Option<GateHost> {
     GateHost::new(served.commands(), source, settings, threads)
-        .inspect_err(|error| eprintln!("error: the gate of the tool is not opened: {error}"))
+        .inspect_err(|error| {
+            t3dd_base::say_error!("error: the gate of the tool is not opened: {error}")
+        })
         .ok()
 }
 
@@ -1153,7 +1201,7 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
     let gate = match person_gate(served) {
         Ok(gate) => Arc::new(gate.keeping_job_ends()),
         Err(refused) => {
-            eprintln!("error: the gate of the tool is not opened: {refused}");
+            t3dd_base::say_error!("error: the gate of the tool is not opened: {refused}");
             return exit_status::FAILED;
         }
     };
@@ -1254,7 +1302,7 @@ fn served_terminal(
                     });
                     let attached = host.remote().map(|remote| remote.announcement().pid);
                     if let Some(advice) = confirmation_advice(route, &envelope, attached) {
-                        eprintln!("{advice}");
+                        t3dd_base::say_error!("{advice}");
                     }
                     let (envelope, job_failed) =
                         waited(&host, route, envelope, cli, &stopped, &pause);
@@ -1387,11 +1435,11 @@ const EVENT_READ_FIELDS: (&str, &str, &str, &str) = ("topics", "after", "wait_ms
 /// `t3dd events follow`: `event.read` called again after the last number read, each event
 /// written to `out` as one line of JSON, one write of the lot read at a time, until a stop signal
 /// (the status of the link: the following was cut) or a failure, whose envelope is written to
-/// `out` as JSON. Without a host, the reads go to the tool's registry, whose local source holds no
-/// wait: the topics are followed by that source first (`event.subscribe`, given back with the
-/// source), so that an event of them is kept from the first read on, and wakes the pause between
-/// two reads as soon as it is sorted. A subscription refused is said, and the reads go on, the
-/// pause then running to its end.
+/// `out` as JSON. The topics are followed by the source of the reads first (`event.subscribe`,
+/// given back with the source): an event nobody reads is never written, so one that came between
+/// two reads would be lost without a word. Without a host, the reads go to the tool's registry,
+/// whose local source holds no wait, and the event kept wakes the pause between two reads as soon
+/// as it is sorted. A subscription refused is said, and the reads go on.
 fn follow(
     host: &ToolHost,
     topics: &[String],
@@ -1402,17 +1450,21 @@ fn follow(
     out: &mut dyn Write,
 ) -> u8 {
     let (topics_field, after_field, wait_field, last_field) = EVENT_READ_FIELDS;
-    if host.remote().is_none() {
-        // Before the first read: an event the registry would let go, nobody following its topic,
-        // between the read and the subscription is kept.
-        let followed = serde_json::json!({ topics_field: topics }).to_string();
-        let answer = host.call_on(Route::Tool, &HostCall::new(EVENT_SUBSCRIBE, &followed));
-        if envelope_status(&answer) != exit_status::DONE {
-            eprintln!(
-                "warning: the topics are not followed ({}): each event comes at the end of a pause of cli.call_timeout_ms less cli.timeout_margin_ms at most",
-                String::from_utf8_lossy(&answer)
-            );
-        }
+    // Before the first read: an event the registry would let go, nobody following its topic,
+    // between the read and the subscription is kept.
+    let followed = serde_json::json!({ topics_field: topics }).to_string();
+    let (route, answer) = host.call_routed(&HostCall::new(EVENT_SUBSCRIBE, &followed));
+    if envelope_status(&answer) != exit_status::DONE {
+        let costs = match route {
+            Route::Tool => {
+                "each event comes at the end of a pause of cli.call_timeout_ms less cli.timeout_margin_ms at most"
+            }
+            Route::Host => "an event that comes between two reads may be lost",
+        };
+        t3dd_base::say_error!(
+            "warning: the topics are not followed ({}): {costs}",
+            String::from_utf8_lossy(&answer)
+        );
     }
     let mut args = serde_json::json!({
         topics_field: topics,
@@ -1556,7 +1608,7 @@ fn serve_mcp(
                     (remote, None)
                 }
                 Err(refused) => {
-                    eprintln!("error: {refused}");
+                    t3dd_base::say_error!("error: {refused}");
                     return code_status(refused.code().as_str());
                 }
             }
@@ -1580,7 +1632,7 @@ fn serve_mcp(
         );
         t3dd_journal::journal!(warn, crate::CHANNEL, "{}", said.as_str());
         // Said on the error stream too, which a client of MCP reads as the log of its server.
-        eprintln!("warning: {said}");
+        t3dd_base::say_error!("warning: {said}");
     }
     let threads = HostThreads(served);
     // The one way out of the registry, with the scopes of `mcp.grants` (and `--grant`): the
@@ -1641,7 +1693,7 @@ fn serve_mcp(
     match outcome {
         Ok(()) => exit_status::DONE,
         Err(error) => {
-            eprintln!("error: the server of MCP ended: {error}");
+            t3dd_base::say_error!("error: the server of MCP ended: {error}");
             exit_status::FAILED
         }
     }
@@ -1839,7 +1891,7 @@ mod tests {
     }
 
     /// A copy of `mcp.*` posted in the box of a server of MCP reaches it at its next request
-    /// (commandes.md §3.12.2).
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
     #[test]
     fn a_new_copy_of_the_settings_of_mcp_reaches_each_server() {
         let mut servers = [
@@ -1891,17 +1943,19 @@ mod tests {
         ]
         .map(str::to_owned)
         .to_vec();
+        // Made absolute with the separator of the system.
+        let here = |name: &str| Path::new("/here").join(name).display().to_string();
         assert_eq!(
             private_folder_words(&taken, Path::new("/here")),
             [
                 "--project",
                 "/p",
                 "--fact",
-                "os.user_config_dir=/here/c",
+                &format!("os.user_config_dir={}", here("c")),
                 "--fact",
                 "os.user_runtime_dir=/r",
-                "--fact=os.user_runtime_dir=/here/s",
-                "--project=/here/q"
+                &format!("--fact=os.user_runtime_dir={}", here("s")),
+                &format!("--project={}", here("q")),
             ]
         );
     }

@@ -1,50 +1,53 @@
 //! The sealed test shaders, read through the layer for the cases that draw and for the tests of a
 //! realization (spec `331-carte-graphique-metal-dessin-et-calcul` points 2 and 16;
 //! `057-workspace-decision-049-validation.md` points 5 and 6): the package the tooling seals from
-//! the three sources of the boundary of Metal, its table verified for real by the device, under the
+//! the sources of the boundary of Metal, its table verified for real by the device, under the
 //! key of the build. Written once here: the suite and the tests of each realization describe their
 //! pipelines through it, never by a copy of their own.
 //!
 //! Off the frame: reading the package reads files and allocates.
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_collections::{ContentHash, NameId, intern};
-use t3dd_gpu_words::{PrimitiveKind, SealTable, WRITE_ALL};
+use t3dd_collections::{NameId, intern};
+use t3dd_gpu_words::{PrimitiveKind, WRITE_ALL};
 
+use super::package::{PackageFault, SealedPackage};
 use crate::device::GpuDevice;
 use crate::memory::kinds::TextureFormat;
 use crate::pipeline::desc::{
     DepthState, FixedState, PieceUse, PipelineDesc, PipelineFallbacks, PipelineKind, PipelineReads,
-    RasterState, SIGNATURE_BYTES, SealedArtifact, StageEntry, TARGET_SHAPE_COLORS, TargetBlend,
-    TargetShape, VerifiedPackage,
+    RasterState, SealedArtifact, StageEntry, TARGET_SHAPE_COLORS, TargetBlend, TargetShape,
+    VerifiedPackage,
 };
 
-/// Fixed (format): the variable that names the folder of the sealed test shaders
-/// (`057-workspace-decision-049-validation.md` point 5).
-pub const TEST_SHADERS_VARIABLE: &str = "T3DD_TEST_SHADERS";
-/// Fixed (format): what a case or a test that draws says without them.
-pub const NO_TEST_SHADERS: &str = "no sealed test shaders under the key of this build (run cargo xtask call \
-     dev.test_shaders.generate and export what it says)";
-
-/// Fixed (format): the file of the signed table of the package.
-const TABLE_FILE: &str = "table";
-/// Fixed (format): the file of the signature of the table.
-const SIGNATURE_FILE: &str = "signature";
-/// Fixed (format): the file of the artifact of the triangle.
-const TRIANGLE_FILE: &str = "triangle.metallib";
-/// Fixed (format): the file of the artifact of the pair of triangles.
-const DEPTH_PAIR_FILE: &str = "depth_pair.metallib";
-/// Fixed (format): the file of the artifact of the kernels.
-const KERNELS_FILE: &str = "write_args.metallib";
-/// Fixed (format): the file of the artifact of the kernel that reads a texture.
-const READ_TEXELS_FILE: &str = "read_texels.metallib";
+/// Fixed (format): the name of the artifact of the triangle.
+const TRIANGLE: &str = "triangle";
+/// Fixed (format): the name of the artifact of the pair of triangles.
+const DEPTH_PAIR: &str = "depth_pair";
+/// Fixed (format): the name of the artifact of the kernels.
+const KERNELS: &str = "write_args";
+/// Fixed (format): the name of the artifact of the kernel that reads a texture.
+const READ_TEXELS: &str = "read_texels";
+/// Fixed (format): the name of the artifact of the kernel that reads the upload ring.
+const READ_SPAN: &str = "read_span";
+/// Fixed (format): the name of the artifact that reads through a sampler.
+const SAMPLE_CASE: &str = "sample_case";
+/// Fixed (format): the name of the artifact of the triangle that writes an integer.
+const WRITE_ID: &str = "write_id";
 /// Fixed (format): the functions of the triangle, of vertices and of fragments.
 const TRIANGLE_ENTRIES: [&str; 2] = ["triangle_vertex", "triangle_fragment"];
 /// Fixed (format): the functions of the pair of triangles.
 const DEPTH_PAIR_ENTRIES: [&str; 2] = ["depth_pair_vertex", "depth_pair_fragment"];
+/// Fixed (format): the functions of the triangle that writes an integer.
+const WRITE_ID_ENTRIES: [&str; 2] = ["write_id_vertex", "write_id_fragment"];
+/// Fixed (format): the functions of the texture stretched over a target.
+const STRETCH_ENTRIES: [&str; 2] = ["stretch_vertex", "stretch_fragment"];
 /// Fixed (format): the bytes of the block of pushed data the triangle reads, one colour of four
 /// floats.
 pub const TRIANGLE_PUSH_BYTES: u32 = 16;
+/// Fixed (format): the bytes of the block of pushed data of the triangle that writes an integer: the
+/// integer, padded as a block of constants is.
+pub const WRITE_ID_PUSH_BYTES: u32 = 16;
 /// Fixed (format): the bytes of the block of pushed data of the kernels: four words and the case
 /// of the buffer they write, padded as a block of constants is.
 pub const KERNEL_PUSH_BYTES: u32 = 32;
@@ -64,6 +67,15 @@ pub enum SealedKernel {
     /// case its second pushed word names, and writes its first channel, scaled to 0..255, at the
     /// index of the group, rows as wide as its first pushed word.
     ReadTexels,
+    /// Copies a word for each group it runs: read at its first pushed word, in bytes, and the index
+    /// of the group, in the region of the upload ring whose case its second pushed word names;
+    /// written at its third pushed word, in words, and that index.
+    ReadSpan,
+    /// Reads, for each group it runs, the texture whose case its second pushed word names through
+    /// the sampler whose case its third names, at a start and a step along each axis pushed after
+    /// the case it writes; writes the first channel, scaled to 0..255, and the second above it, at
+    /// its fourth pushed word and the index of the group, rows as wide as its first.
+    SampleCase,
 }
 
 impl SealedKernel {
@@ -73,6 +85,8 @@ impl SealedKernel {
             Self::WriteArgs => "write_args",
             Self::MarkGroups => "mark_groups",
             Self::ReadTexels => "read_texels",
+            Self::ReadSpan => "read_span",
+            Self::SampleCase => "sample_case",
         }
     }
 }
@@ -81,26 +95,38 @@ impl SealedKernel {
 pub enum SealedRead {
     /// The variable is not set: nothing was asked.
     Absent,
-    /// The folder the variable names, or a file of it, cannot be read: the package was asked for
-    /// and is not there.
+    /// The folder the variable names, or a file of it, cannot be read, its signed table among them:
+    /// the package was asked for and is not there.
     Unreadable {
         /// The file, or what else failed.
-        what: &'static str,
+        what: String,
     },
     /// The package is signed by another key than the key of this build, or an artifact is not
     /// in its table.
     OtherKey,
     /// The package, verified by the device.
-    Read(SealedShaders),
+    Read(Box<SealedShaders>),
 }
 
-/// The package of the sealed test shaders, verified by a device, and its four artifacts.
+impl From<PackageFault> for SealedRead {
+    fn from(fault: PackageFault) -> Self {
+        match fault {
+            PackageFault::Unreadable(what) => Self::Unreadable { what },
+            PackageFault::Unlisted(_) => Self::OtherKey,
+        }
+    }
+}
+
+/// The package of the sealed test shaders, verified by a device, and its artifacts.
 pub struct SealedShaders {
     package: VerifiedPackage,
     triangle: (Vec<u8>, u32),
     depth_pair: (Vec<u8>, u32),
     kernels: (Vec<u8>, u32),
     read_texels: (Vec<u8>, u32),
+    read_span: (Vec<u8>, u32),
+    sample_case: (Vec<u8>, u32),
+    write_id: (Vec<u8>, u32),
     names: Names,
 }
 
@@ -113,54 +139,58 @@ struct Names {
     write_args: NameId,
     mark_groups: NameId,
     read_texels: NameId,
+    read_span: NameId,
+    sample_case: NameId,
+    /// Of vertices, then of fragments.
+    stretch: (NameId, NameId),
+    /// Of vertices, then of fragments.
+    write_id: (NameId, NameId),
 }
 
 impl SealedShaders {
-    /// The package in the folder [`TEST_SHADERS_VARIABLE`] names, verified by `device`. Off the
-    /// frame.
+    /// The package in the folder [`super::TEST_SHADERS_VARIABLE`] names, verified by `device`. Off
+    /// the frame.
     pub fn read(device: &GpuDevice) -> SealedRead {
-        let Some(folder) = std::env::var_os(TEST_SHADERS_VARIABLE) else {
-            return SealedRead::Absent;
+        let package = match SealedPackage::open() {
+            Ok(Some(package)) => package,
+            Ok(None) => return SealedRead::Absent,
+            Err(fault) => return fault.into(),
         };
-        let folder = std::path::PathBuf::from(folder);
-        let read = |name: &'static str| std::fs::read(folder.join(name)).map_err(|_| name);
-        let files = (|| {
-            Ok::<_, &'static str>((
-                read(TABLE_FILE)?,
-                read(SIGNATURE_FILE)?,
-                read(TRIANGLE_FILE)?,
-                read(DEPTH_PAIR_FILE)?,
-                read(KERNELS_FILE)?,
-                read(READ_TEXELS_FILE)?,
-            ))
-        })();
-        let (table, signature, triangle, depth_pair, kernels, read_texels) = match files {
-            Ok(files) => files,
-            Err(what) => return SealedRead::Unreadable { what },
-        };
-        let Ok(signature) = <[u8; SIGNATURE_BYTES]>::try_from(signature) else {
-            return SealedRead::Unreadable {
-                what: SIGNATURE_FILE,
-            };
-        };
-        let Some(names) = Names::interned() else {
-            return SealedRead::Unreadable {
-                what: "the name of a function",
-            };
-        };
-        let Ok(package) = device.verify_package(&table, &signature) else {
-            return SealedRead::OtherKey;
-        };
-        let ranks = ranks_of(&table, [&triangle, &depth_pair, &kernels, &read_texels]);
-        let Some([triangle_at, pair_at, kernels_at, texels_at]) = ranks else {
-            return SealedRead::OtherKey;
-        };
-        SealedRead::Read(Self {
-            package,
-            triangle: (triangle, triangle_at),
-            depth_pair: (depth_pair, pair_at),
-            kernels: (kernels, kernels_at),
-            read_texels: (read_texels, texels_at),
+        Self::read_from(&package, device)
+            .map_or_else(|fault| fault, |shaders| SealedRead::Read(Box::new(shaders)))
+    }
+
+    /// The shaders of `package`, verified by `device`; what else was found, as the refusal.
+    fn read_from(package: &SealedPackage, device: &GpuDevice) -> Result<Self, SealedRead> {
+        let names = Names::interned().ok_or_else(|| SealedRead::Unreadable {
+            what: "the name of a function".to_owned(),
+        })?;
+        let [
+            triangle,
+            depth_pair,
+            kernels,
+            read_texels,
+            read_span,
+            sample_case,
+            write_id,
+        ] = package.artifacts([
+            TRIANGLE,
+            DEPTH_PAIR,
+            KERNELS,
+            READ_TEXELS,
+            READ_SPAN,
+            SAMPLE_CASE,
+            WRITE_ID,
+        ])?;
+        Ok(Self {
+            triangle,
+            depth_pair,
+            kernels,
+            read_texels,
+            read_span,
+            sample_case,
+            write_id,
+            package: package.verified(device).map_err(|_| SealedRead::OtherKey)?,
             names,
         })
     }
@@ -201,6 +231,37 @@ impl SealedShaders {
         )
     }
 
+    /// The render pipeline of the triangle that writes the integer its pushed data gives
+    /// ([`WRITE_ID_PUSH_BYTES`]) over its whole target, of `r32_uint`; named `name`, counted in
+    /// `account`.
+    pub fn write_id(&self, name: NameId, account: MemoryAccount) -> PipelineDesc<'_> {
+        let (vertex, fragment) = self.names.write_id;
+        self.render(
+            (&self.write_id, vertex, fragment),
+            (TextureFormat::R32Uint, None),
+            None,
+            (WRITE_ID_PUSH_BYTES, name, account),
+        )
+    }
+
+    /// The render pipeline of the texture stretched over its whole target of `color`: its first two
+    /// pushed words the cases of the texture and of the sampler, the next two the texels of the
+    /// target ([`KERNEL_PUSH_BYTES`]); named `name`, counted in `account`.
+    pub fn stretch(
+        &self,
+        color: TextureFormat,
+        name: NameId,
+        account: MemoryAccount,
+    ) -> PipelineDesc<'_> {
+        let (vertex, fragment) = self.names.stretch;
+        self.render(
+            (&self.sample_case, vertex, fragment),
+            (color, None),
+            None,
+            (KERNEL_PUSH_BYTES, name, account),
+        )
+    }
+
     /// The compute pipeline of `kernel`, one thread a group, its block of pushed data of
     /// [`KERNEL_PUSH_BYTES`].
     pub fn kernel(
@@ -213,8 +274,10 @@ impl SealedShaders {
             SealedKernel::WriteArgs => (&self.kernels, self.names.write_args),
             SealedKernel::MarkGroups => (&self.kernels, self.names.mark_groups),
             SealedKernel::ReadTexels => (&self.read_texels, self.names.read_texels),
+            SealedKernel::ReadSpan => (&self.read_span, self.names.read_span),
+            SealedKernel::SampleCase => (&self.sample_case, self.names.sample_case),
         };
-        Self::desc(
+        desc(
             PipelineKind::Compute {
                 kernel: StageEntry {
                     artifact: self.artifact(artifact),
@@ -236,60 +299,12 @@ impl SealedShaders {
         depth: Option<DepthState>,
         (push_bytes, name, account): (u32, NameId, MemoryAccount),
     ) -> PipelineDesc<'a> {
-        let artifact = self.artifact(artifact);
-        let mut colors = [None; TARGET_SHAPE_COLORS];
-        colors[0] = Some(color);
-        Self::desc(
-            PipelineKind::Render {
-                vertex: StageEntry {
-                    artifact,
-                    entry: vertex,
-                },
-                fragment: Some(StageEntry {
-                    artifact,
-                    entry: fragment,
-                }),
-            },
-            (
-                TargetShape::Fixed {
-                    colors,
-                    depth: depth_format,
-                },
-                depth,
-            ),
+        render_desc(
+            (self.artifact(artifact), vertex, fragment),
+            (color, depth_format),
+            depth,
             (push_bytes, name, account),
         )
-    }
-
-    /// The pipeline of `kind`, for `targets`: no constant, every channel written, no fallback.
-    fn desc<'a>(
-        kind: PipelineKind<'a>,
-        (targets, depth): (TargetShape, Option<DepthState>),
-        (push_bytes, name, account): (u32, NameId, MemoryAccount),
-    ) -> PipelineDesc<'a> {
-        PipelineDesc {
-            name,
-            kind,
-            constants: &[],
-            fixed: FixedState {
-                raster: RasterState::default(),
-                depth,
-                stencil: None,
-                blend: [TargetBlend {
-                    blend: None,
-                    write_mask: WRITE_ALL,
-                }; TARGET_SHAPE_COLORS],
-                topology: PrimitiveKind::Triangles,
-                samples: 1,
-                alpha_to_coverage: false,
-            },
-            targets,
-            push_bytes,
-            reads: PipelineReads::default(),
-            pieces: PieceUse::Whole,
-            fallbacks: PipelineFallbacks::default(),
-            account,
-        }
     }
 
     /// `artifact`, sealed by the package.
@@ -302,39 +317,87 @@ impl SealedShaders {
     }
 }
 
+/// A render pipeline of the functions `vertex` and `fragment` of `artifact`, for a target of colour
+/// and one of depth, tested by `depth`.
+pub(super) fn render_desc<'a>(
+    (artifact, vertex, fragment): (SealedArtifact<'a>, NameId, NameId),
+    (color, depth_format): (TextureFormat, Option<TextureFormat>),
+    depth: Option<DepthState>,
+    (push_bytes, name, account): (u32, NameId, MemoryAccount),
+) -> PipelineDesc<'a> {
+    let mut colors = [None; TARGET_SHAPE_COLORS];
+    colors[0] = Some(color);
+    desc(
+        PipelineKind::Render {
+            vertex: StageEntry {
+                artifact,
+                entry: vertex,
+            },
+            fragment: Some(StageEntry {
+                artifact,
+                entry: fragment,
+            }),
+        },
+        (
+            TargetShape::Fixed {
+                colors,
+                depth: depth_format,
+            },
+            depth,
+        ),
+        (push_bytes, name, account),
+    )
+}
+
+/// The pipeline of `kind`, for `targets`: no constant, every channel written, no fallback.
+pub(super) fn desc<'a>(
+    kind: PipelineKind<'a>,
+    (targets, depth): (TargetShape, Option<DepthState>),
+    (push_bytes, name, account): (u32, NameId, MemoryAccount),
+) -> PipelineDesc<'a> {
+    PipelineDesc {
+        name,
+        kind,
+        constants: &[],
+        fixed: FixedState {
+            raster: RasterState::default(),
+            depth,
+            stencil: None,
+            blend: [TargetBlend {
+                blend: None,
+                write_mask: WRITE_ALL,
+            }; TARGET_SHAPE_COLORS],
+            topology: PrimitiveKind::Triangles,
+            samples: 1,
+            alpha_to_coverage: false,
+        },
+        targets,
+        push_bytes,
+        reads: PipelineReads::default(),
+        pieces: PieceUse::Whole,
+        fallbacks: PipelineFallbacks::default(),
+        account,
+    }
+}
+
 impl Names {
     /// Every function of the package, interned; `None` when the table of names refuses one.
     fn interned() -> Option<Self> {
         let name = |text| intern(text).ok();
         let [triangle_vertex, triangle_fragment] = TRIANGLE_ENTRIES;
         let [pair_vertex, pair_fragment] = DEPTH_PAIR_ENTRIES;
+        let [id_vertex, id_fragment] = WRITE_ID_ENTRIES;
+        let [stretch_vertex, stretch_fragment] = STRETCH_ENTRIES;
         Some(Self {
             triangle: (name(triangle_vertex)?, name(triangle_fragment)?),
             depth_pair: (name(pair_vertex)?, name(pair_fragment)?),
             write_args: name(SealedKernel::WriteArgs.function())?,
             mark_groups: name(SealedKernel::MarkGroups.function())?,
             read_texels: name(SealedKernel::ReadTexels.function())?,
+            read_span: name(SealedKernel::ReadSpan.function())?,
+            sample_case: name(SealedKernel::SampleCase.function())?,
+            stretch: (name(stretch_vertex)?, name(stretch_fragment)?),
+            write_id: (name(id_vertex)?, name(id_fragment)?),
         })
     }
-}
-
-/// The rank of each of `artifacts` in the signed `table`, by its hash; `None` when the table is
-/// unreadable or does not hold one of them.
-fn ranks_of<const N: usize>(table: &[u8], artifacts: [&[u8]; N]) -> Option<[u32; N]> {
-    let hashes = artifacts.map(ContentHash::of);
-    let mut ranks = [None; N];
-    let mut at = 0_u32;
-    SealTable::open(table)?.read(&mut |entry| {
-        for (rank, hash) in ranks.iter_mut().zip(&hashes) {
-            if entry.hash == *hash {
-                rank.get_or_insert(at);
-            }
-        }
-        at = at.saturating_add(1);
-    })?;
-    let mut found = [0; N];
-    for (into, rank) in found.iter_mut().zip(ranks) {
-        *into = rank?;
-    }
-    Some(found)
 }

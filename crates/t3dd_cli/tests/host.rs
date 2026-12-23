@@ -1,7 +1,7 @@
-//! The tool against a real host (docs/design/commandes.md, §3.9.2): the example `p1-simulation`, built for development with its module `link` on, launched
+//! The tool against a real host (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md, §3.9.2): the example `p1-simulation`, built for development with its module `link` on, launched
 //! with the folders of a test; the tool `t3dd` attached to it by its announcement.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -326,7 +326,10 @@ fn a_host_launched_for_one_call_of_the_terminal_ends_with_it() -> Outcome {
 }
 
 /// `t3dd launch` runs `host.launch` as a job: the terminal waits for it by `job.wait` and writes
-/// the host announced; the host then answers (point 8 of the conformity).
+/// the host announced; the host then answers (point 8 of the conformity). What the terminal writes
+/// is read through a pipe of the system, as a shell makes one: it ends with the terminal, while the
+/// host still runs. Fault seen failing: under Windows, the streams of the terminal not replaced
+/// (`own_streams`), the host keeps the pipe and the reading never ends (#160).
 #[test]
 fn a_host_launched_by_the_terminal_announces_itself_through_a_job() -> Outcome {
     let folder = TestFolder::new("cli-host-launch-job");
@@ -344,7 +347,8 @@ fn a_host_launched_by_the_terminal_announces_itself_through_a_job() -> Outcome {
         ),
     ];
     let host_args = serde_json::json!({ "host_args": host_words }).to_string();
-    let output = Command::new(PROGRAM)
+    let (mut read, written) = std::io::pipe()?;
+    let mut terminal = Command::new(PROGRAM)
         .args(arguments(
             folder.path(),
             &["launch", &program, "--args", &host_args, "--json"],
@@ -354,12 +358,16 @@ fn a_host_launched_by_the_terminal_announces_itself_through_a_job() -> Outcome {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CACHE_HOME")
         .stdin(Stdio::null())
+        .stdout(written)
         // The host outlives the tool and writes to its error stream: none kept, so that the end
         // of the tool is the end of what is read.
         .stderr(Stdio::null())
-        .output()?;
-    assert!(output.status.success(), "{output:?}");
-    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+        .spawn()?;
+    let mut said = String::new();
+    read.read_to_string(&mut said)?;
+    let status = terminal.wait()?;
+    assert!(status.success(), "{status}: {said}");
+    let envelope: Value = serde_json::from_str(&said)?;
     // The end of the job is the answer: the host launched.
     let pid = envelope["result"]["pid"]
         .as_u64()
@@ -370,7 +378,54 @@ fn a_host_launched_by_the_terminal_announces_itself_through_a_job() -> Outcome {
         .join(t3dd_user_folders::ENGINE_USER_FOLDER);
     let reachable = answering_hosts(&dir).map(|hosts| hosts.contains(&pid));
     // The host outlives the tool: stopped here, whatever the test finds.
-    let _stopped = Command::new("kill").arg(pid.to_string()).status();
+    let pid = pid.to_string();
+    let (stop, words) = if cfg!(windows) {
+        ("taskkill", vec!["/F", "/PID", pid.as_str()])
+    } else {
+        ("kill", vec![pid.as_str()])
+    };
+    let _stopped = Command::new(stop).args(words).status();
     assert!(reachable?, "the host launched is not announced");
+    Ok(())
+}
+
+/// `t3dd events follow` attached to a host subscribes to its topics there, so an event that
+/// comes between two reads is kept: the host lists its subscription. Fault seen failing: the topics
+/// followed without a host alone, the host listing no subscription (#151). The terminal killed, the
+/// host gives the subscription back.
+#[test]
+fn a_following_of_a_host_subscribes_to_its_topics_there() -> Outcome {
+    const TOPIC: &str = "job.finished";
+    /// Fixed (structure): the one subscription of the following.
+    const SUBSCRIPTIONS: u64 = 1;
+    let folder = TestFolder::new("cli-host-follow");
+    let _host = launch_host(folder.path())?;
+    let follow = arguments(folder.path(), &["events", "follow", "--topics", TOPIC])?;
+    // Stopped with the test, as a host is.
+    let following = Host(
+        Command::new(PROGRAM)
+            .args(follow)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let mut lines = opening().to_vec();
+    lines.push(call(1, "event.list_topics", &serde_json::json!({})));
+    let mut said = None;
+    let mut subscribed = |subscriptions: u64| {
+        let Ok(output) = bridge(folder.path(), &[], &lines) else {
+            return false;
+        };
+        said = answer(&output, 1);
+        said.as_ref()
+            .and_then(|said| said["result"]["structuredContent"]["result"]["topics"].as_array())
+            .into_iter()
+            .flatten()
+            .any(|topic| topic["name"] == TOPIC && topic["subscribers"] == subscriptions)
+    };
+    assert!(seen(&mut || subscribed(SUBSCRIPTIONS)), "subscribed");
+    drop(following);
+    assert!(seen(&mut || subscribed(0)), "given back: {said:?}");
     Ok(())
 }

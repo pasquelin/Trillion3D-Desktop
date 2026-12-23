@@ -1,4 +1,4 @@
-//! A device of Metal (`docs/design/gpu.md` §3.6, F2, F3): its opening, from the options of the
+//! A device of Metal (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` §3.6, F2, F3): its opening, from the options of the
 //! layer to those of the boundary, and the order in which its parts are given back.
 
 use core::any::Any;
@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
+use t3dd_base::MonotonicClock;
 use t3dd_gpu::{
-    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, GpuPoolSettings,
-    NativeQueue, ObjectSizes, QueueMap, QueueRole,
+    ClockSample, DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError,
+    GpuPoolSettings, GpuTimestamp, NativeQueue, ObjectSizes, QueueMap, QueueRole,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -19,6 +20,7 @@ use crate::encode_base::{Batches, ReadRings};
 use crate::image_cases::ImageCases;
 use crate::memory::ServiceSleep;
 use crate::table::{HeldUpload, ObjectTable, widen};
+use crate::timing::CardTimes;
 use crate::watch::Watch;
 
 /// The tag the next device opened carries in its slots: two devices never share one.
@@ -93,17 +95,19 @@ pub(crate) struct MetalDevice {
     /// The largest side of a 2D texture of the adapter, in texels.
     pub(crate) max_texture_side: u32,
     /// The steps of the copies between a buffer and a texture its profile gives
-    /// (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2), each at least 1.
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2), each at least 1.
     pub(crate) texel_copy_steps: TexelCopySteps,
     /// The identifier of the registry of its adapter, by which the system names the device that
-    /// drives a display (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`).
+    /// drives a display (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
     pub(crate) registry: u64,
     /// Whether the process was launched with the layer of validation of Metal, read once at the
-    /// opening (`gpu.validate.api`, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 12).
+    /// opening (`gpu.validate.api`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 12).
     pub(crate) api_validation: bool,
     /// Whether its boundary judges the declared accesses of each submission
     /// (`gpu.validate.declared_accesses`), its records reserved at the opening.
     pub(crate) access_check: bool,
+    /// The times of the card (§3.21), or why this device gives none, which its calibration says.
+    pub(crate) timing: Result<CardTimes, GpuError>,
     /// The states of depth its pipelines share (spec `331-carte-graphique-metal-dessin-et-calcul`
     /// point 5).
     pub(crate) pipeline_states: crate::pipeline::DepthStates,
@@ -195,6 +199,20 @@ impl DeviceBackend for MetalDevice {
         self.verify_sealed(table, signature)
     }
 
+    fn calibrate_clocks(&self, clock: &MonotonicClock) -> Result<ClockSample, GpuError> {
+        self.sample_clocks(clock)
+    }
+
+    fn take_timestamps(&self, out: &mut [GpuTimestamp]) -> usize {
+        self.timing
+            .as_ref()
+            .map_or(0, |times| times.take(self.bridge(), &self.queues, out))
+    }
+
+    fn timestamps_lost(&self) -> u64 {
+        self.timing.as_ref().map_or(0, CardTimes::lost)
+    }
+
     fn create_pipeline(
         &self,
         desc: &t3dd_gpu::PipelineDesc<'_>,
@@ -247,6 +265,7 @@ pub(crate) fn open(
         close_step: Duration::from_micros(u64::from(options.watch.metal_close_step_us()?)),
         snapshots: NonZeroUsize::new(widen(snapshots)).unwrap_or(NonZeroUsize::MIN),
         table_cases: widen(sizes.resource_slots),
+        sampler_cases: widen(sizes.sampler_slots),
         neutral_buffer_bytes: u64::from(sizes.neutral_buffer_bytes),
         readback_slots: OPENING_RING_SLOTS,
         // The ring of the opening takes the rank 0 of the boundary: the layer's rings come after.
@@ -272,7 +291,7 @@ pub(crate) fn open(
         })
         .collect::<Result<Box<[_]>, _>>()?;
     // The check of the declared accesses, reserved before any buffer or texture (§3.9, F2;
-    // `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 5 (d)): the native queue under each logical queue given once.
+    // `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 5 (d)): the native queue under each logical queue given once.
     let check = if options.validate.declared_accesses {
         let native_of = |role: QueueRole| {
             let native = map.native(role);
@@ -311,15 +330,24 @@ pub(crate) fn open(
         },
         other => refusal(other),
     })?;
+    let timestamp_slots = options.watch.readback_slots()?;
+    let timing = CardTimes::open(
+        &device,
+        capabilities,
+        natives,
+        images,
+        timestamp_slots.get(),
+    );
     let regions = images.saturating_add(sizes.upload_background_regions);
     // One cell per object the boundary counts, and one per case of the table of resources for
-    // the views, which the boundary counts with their resource; one per pipeline (spec
-    // `331-carte-graphique-metal-dessin-et-calcul` point 4).
+    // the views, which the boundary counts with their resource; one per case of the table of
+    // samplers; one per pipeline (spec `331-carte-graphique-metal-dessin-et-calcul` point 4).
     let capacity = [
         sizes.max_buffers,
         sizes.max_textures,
         sizes.max_heaps,
         sizes.resource_slots,
+        sizes.sampler_slots,
         sizes.max_pipelines,
     ]
     .into_iter()
@@ -375,6 +403,7 @@ pub(crate) fn open(
         registry,
         api_validation: metal_validation_in_force(),
         access_check: options.validate.declared_accesses,
+        timing,
         pipeline_states: crate::pipeline::DepthStates::default(),
         pipelines_alive: crate::pipeline::PipelineCount::default(),
     })
@@ -403,8 +432,8 @@ pub(crate) const fn blocked(capability: &'static str) -> GpuError {
 /// `MetalDevice::wait_refusal`, the queues of the opening, `MetalDevice::pool_refusal`); the
 /// forms here are what is left without a caller's word, and name no value.
 ///
-/// The boundary gives each code as its constant of `t3dd_gpu_words::codes` (`docs/design/gpu.md`
-/// `010-carte-graphique/amendements/067-les-mots-du-gpu-ecrits-une-fois-la-crate-t3dd-gpu-words.md`): those the layer declares, and those of the boundary alone, declared there once
+/// The boundary gives each code as its constant of `t3dd_gpu_words::codes` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): those the layer declares, and those of the boundary alone, declared there once
 /// outside the registry of the layer, each turned here into an error of the layer.
 pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
     use bridge::BridgeError as B;
@@ -495,14 +524,14 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::ButtonRowInvalid => GpuError::InvalidDescription {
             reason: "the row of the buttons of the system",
         },
-        // The check of the declared accesses (`docs/design/gpu.md` §3.9, `010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 18):
+        // The check of the declared accesses (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 18):
         // the boundary names the slot of the resource, which only it reads; the encoding, which
         // knows the handle, names it in the command it skips.
         B::AccessUndeclared { .. } => GpuError::AccessUndeclared { resource: None },
         B::CutMissing { pass, access, last } => GpuError::CutMissing { pass, access, last },
         B::AccessRecordsFull { capacity } => GpuError::AccessRecordsFull { capacity },
         // The seal of the artifacts and the stencil and the samples not made yet, of the boundary
-        // (`010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md` line 9; spec
+        // (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 9; spec
         // `331-carte-graphique-metal-dessin-et-calcul` point 14): their own forms. The index of an
         // artifact unsealed is known by the making of a pipeline, which says it (`crate::pipeline`,
         // before the boundary); under Metal nothing is turned off at the opening,

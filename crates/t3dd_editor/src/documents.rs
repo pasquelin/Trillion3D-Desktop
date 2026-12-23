@@ -1,4 +1,4 @@
-//! The documents of the centre (`docs/references/trillion3d-interface.md` §4.8, §7.3): a tab per
+//! The documents of the centre (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/032-etudes-trillion3d-interface-composants-partages.md` §4.8, §7.3): a tab per
 //! document open, the one chosen shown under the band. The scene shows the view; another kind
 //! shows its editor, an empty state while the engine edits none. With none open, the welcome, as
 //! the web editor's: the library of templates under a title that says what to do, opened on the
@@ -17,8 +17,7 @@ use t3dd_controls::canvas::Canvas;
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
-    self, EmptyState, Event, Look, PanelHead, Surface, Tab, TabIntent, TabStrip, TileLay, TileSpec,
-    Tiles,
+    self, Event, Look, PanelHead, Surface, Tab, TabIntent, TabStrip, TileLay, TileSpec, Tiles,
 };
 
 /// Fixed (structure): the place of the scene the view shows among the documents of example.
@@ -482,9 +481,8 @@ pub(crate) fn paint(
         return;
     }
     let icon = NEW_KINDS[DOCUMENTS[shown].0].icon;
-    let words = paint.word(Label::EditorLater);
     paint.note_inert(view);
-    EmptyState::draw(paint.canvas, paint.text, &look, view, (icon, words, None));
+    paint.empty(view, (icon, Label::EditorLater), None);
 }
 
 /// Paints the welcome at `rect`: under a head titled as the web editor's (« To start, pick a

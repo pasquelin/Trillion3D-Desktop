@@ -1,4 +1,4 @@
-//! The rings of the history reserved anew at their reload (`docs/design/frame.md` amendment 67
+//! The rings of the history reserved anew at their reload (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67
 //! point 8): a new `frame.history.span_ms` or `frame.history.image_rate_ceiling_hz` waits for
 //! the reload `frame_history`; node S2 of the main track tells the conductor the values that
 //! wait, node S6 of each lot of service reserves the rings of its track anew, and that of the
@@ -212,7 +212,7 @@ fn main_service_failing(
 
 /// The lots of service of the main track fail before node S6 while the rings are reloaded: the
 /// stages keep the rings of images they have, counted done, as the main track does, never
-/// asked again for them (`docs/design/frame.md` amendment 69 point 17).
+/// asked again for them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 17).
 #[test]
 fn rings_of_images_a_failed_lot_did_not_reserve_end_the_reload() {
     within(|| {
@@ -259,7 +259,7 @@ const FAILURES_MOST: u64 = 16;
 const FAIL_WAIT_SAID: &str = "its next lot of service waits";
 
 /// A lot of service that fails every time is tried again after a wait that doubles, never at
-/// each cycle and never given up; served again, the count starts over (`docs/design/frame.md`
+/// each cycle and never given up; served again, the count starts over (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 69 point 18).
 #[test]
 fn a_lot_of_service_that_fails_waits_longer_each_time() {
@@ -371,7 +371,7 @@ fn the_wait_after_a_failed_lot_follows_its_settings() {
 const READ_MOST: u64 = 100;
 
 /// A main track that plays no step still says the limits of the reads: a version its copies
-/// take in a lot without a step is read for them (`docs/design/frame.md` amendment 69 point 19).
+/// take in a lot without a step is read for them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 19).
 #[test]
 fn the_limits_of_a_read_follow_a_main_track_that_plays_no_step() {
     within(|| {

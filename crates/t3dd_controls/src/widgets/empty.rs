@@ -7,7 +7,7 @@
 //! where [`EmptyState::draw`] says.
 
 use super::progress::{draw_progress, percent};
-use super::{Look, Rect, Small};
+use super::{Button, ButtonKind, ButtonState, Look, Rect, Small};
 use crate::canvas::{Canvas, Pixel, mix};
 use crate::icons::Icon;
 use crate::text::{Style, Text};
@@ -68,6 +68,29 @@ impl EmptyState {
             y += text.line_height(Style::Figures);
         }
         y + look.gap
+    }
+
+    /// Draws the empty state of the panel at `rect`, `icon` and `sentence`, with the button of
+    /// `label` in `state` under them, what gets the panel out of it: where the button lies.
+    pub fn draw_with(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (icon, sentence): (Icon, &str),
+        (label, state): (&str, &ButtonState),
+    ) -> Rect {
+        let top = Self::draw(canvas, text, look, rect, (icon, sentence, None));
+        let width = Button::width(text, look, label);
+        let button = Rect::new(rect.centred_x(width), top, width, look.control);
+        Button::draw(
+            canvas,
+            text,
+            look,
+            button,
+            (label, ButtonKind::Neutral),
+            state,
+        );
+        button
     }
 }
 

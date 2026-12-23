@@ -22,17 +22,21 @@ mod held_answers;
 mod history;
 mod idle;
 mod jobs;
+mod lent;
 mod local;
 mod local_source;
 mod lot;
 mod play;
+mod play_sink;
 mod replay_confirmation;
 mod replay_ends;
+mod replay_hold;
 mod replay_steps;
 pub(crate) mod spied_storage;
 mod started_record;
 mod topic_waits;
 mod track_waker;
+mod values;
 
 use core::any::{Any, TypeId};
 use std::collections::VecDeque;
@@ -228,6 +232,8 @@ pub(crate) struct TestDocument {
 }
 
 impl DocumentAccess for TestDocument {
+    // Its entries hold their own redo.
+    fn follow_batch(&mut self, _moment: crate::BatchMoment) {}
     fn revision(&self) -> Revision {
         Revision(self.revision)
     }

@@ -16,7 +16,7 @@ publish = false
 
 [workspace]
 
-# The versions of the demand (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md), pinned.
+# The versions of the demand (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md), pinned.
 [dependencies]
 gdt-cpus = { version = "=0.2606.1", default-features = false }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
@@ -28,7 +28,7 @@ crossbeam-deque = "=0.8.8"
 crossbeam-queue = "=0.3.14"
 crossbeam-utils = "=0.8.23"
 stats_alloc = "=0.1.10"
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # The step of the clock, read the one way every bench shares (its parts publish it, the noise
 # rule of the command reads it), and the common noise rule, which the speed probe reads to keep
 # the ratio of the levels of cores it measures. Nothing else of the machine side is used here.

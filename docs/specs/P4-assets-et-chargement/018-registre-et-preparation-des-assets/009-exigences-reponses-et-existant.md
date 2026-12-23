@@ -133,7 +133,7 @@ Rien de ce qui suit n'est réécrit ici. Chaque ligne nomme le fichier et la sec
 | `BoundedQueue<T>`, `SequencedRing`, ordre stable d'un graphe d'indices | `t3dd_collections` (`core.md` §3.4) | file de la surveillance, publication de l'instantané, ordre de la clôture et de ses composantes |
 | `AssetHandle` (poignée générationnelle, `define_handle!`) | `crates/t3dd_ecs/src/identity/mod.rs` (design validé `004-monde-entites-et-composants/`) ; DEC-338, précision de DEC-342 | réexportée par `t3dd_asset`, jamais redéfinie (F-12) |
 | Dossiers de la personne (configuration, données, cache, exécution) | `t3dd_user_folders` | l'index et le magasin vivent sous le cache de la personne |
-| Lancement de processus enfants, arbre arrêté, fin sans sondage, transport de commandes par processus (`ChildTransport`), lancements ponctuels (`ToolRuns`) | `t3dd_process_transport` ; `013-shaders-et-pipelines/004-…` §3.11 (demande à `core.md`, lot `core-lancements-ponctuels`) | travailleurs, importeurs, programme de cuisson servi comme fournisseur de commandes |
+| Lancement de processus enfants, arbre arrêté, fin sans sondage, transport de commandes par processus (`ChildTransport`), lancements ponctuels (`ToolRuns`) | `t3dd_process_transport` ; `013-shaders-et-pipelines/004-…` §3.11 (demande à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, lot `core-lancements-ponctuels`) | travailleurs, importeurs, programme de cuisson servi comme fournisseur de commandes |
 | Ordonnanceur, fils dédiés, travaux de fond en pas | `005-ordonnanceur-de-taches/` (§3.11, §3.13) | les fils du programme de cuisson ; le balayage |
 | Réglages déclarés une fois, portées, valeur effective et origine | `001-socle-…/163-reglages-sommaire-et-validation.md` | tous les réglages (partie 015) |
 | Commandes, classes `observe`, `control`, `persist`, `destroy`, `external`, travaux longs (`Entry::Background`, `job.progress`, `job.cancel`, `job.pause`), sujets d'événements, essai à blanc | `007-commandes-et-pilotage/005-…` §3.7, §3.8 ; `004-…` (classes) | toute la surface (partie 015) |
@@ -279,7 +279,7 @@ Toutes sont **prises**. Aucune n'est refusée : aucune question ne remonte au ma
 | Invariant | Tenu par |
 |-----------|----------|
 | `INV-1` nom unique, insensible à la casse | l'identité est le numéro ; deux chemins qui ne diffèrent que par la casse sont signalés (`asset.path_case_clash`) pour les systèmes de fichiers sensibles à la casse |
-| `INV-2` asset = (paquet, nom) | asset = `AssetId` ; un objet interne = (`AssetId`, chemin stable de l'objet, `scene.md` §3.8) |
+| `INV-2` asset = (paquet, nom) | asset = `AssetId` ; un objet interne = (`AssetId`, chemin stable de l'objet, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.8) |
 | `INV-3` une référence souple ne force pas le chargement | lien `soft` : jamais dans la clôture ; chargé en fond par 017 |
 | `INV-4` le registre ne tient aucune référence forte | l'index ne tient que des identités et des empreintes |
 | `INV-5` aucun événement sous verrou ni hors du fil voulu | événements émis par `cook-plan` après publication |

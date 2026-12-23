@@ -1,6 +1,6 @@
 //! The contract of the engine's modules and the host that runs them.
 //!
-//! Work package P1. Design: `docs/design/core.md` (§3.6, §3.7, §4).
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md` (§3.6, §3.7, §4).
 //!
 //! Every feature of the engine is a module a project chooses: a module not chosen is not in
 //! the game; a module chosen and switched off costs nothing to an image. A module declares by

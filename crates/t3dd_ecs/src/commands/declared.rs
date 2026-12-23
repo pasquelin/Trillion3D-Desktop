@@ -1,4 +1,4 @@
-//! The set of the commands of the world (docs/design/ecs.md §9): the domains `entity`,
+//! The set of the commands of the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9): the domains `entity`,
 //! `component` and `world` of the foundation. Every command is of the track: it acts on the
 //! living world of a running game (`control`) or reads it (`observe`); changing a document goes
 //! through `scene.*`. A write applies at node 1 of the boundary, on the world; a read at node 2,

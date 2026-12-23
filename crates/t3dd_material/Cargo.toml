@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P3"
 couche = 3
-design = "docs/design/eclairage.md"
+design = "docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md"
 
 [lints]
 workspace = true

@@ -1,4 +1,4 @@
-//! The settings `link.*` (docs/design/commandes.md §9.4): declared here, by the derivation of
+//! The settings `link.*` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4): declared here, by the derivation of
 //! `t3dd_settings`, each default and each bound written once, in the attributes of its field.
 //! The module inscribes the set; the endpoint reads its values when it opens. While it serves,
 //! the values that take effect without a restart reach its loop through atomic words, written
@@ -294,7 +294,7 @@ pub struct LinkSettings {
     /// `command.answer_too_large`. Takes effect when the module starts again.
     #[reflect(range(MESSAGE_BYTES_LEAST..=MESSAGE_BYTES_MOST), unit = "bytes")]
     #[setting(default = 64 * MIB, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §6.3",
+              origin = "trillion3d: §6.3 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md",
               sources = "project", writer = author,
               takes_effect = reload(module, reason = "the bound is written in the announcement every client reads when it attaches"))]
     pub(crate) max_message_bytes: u64,

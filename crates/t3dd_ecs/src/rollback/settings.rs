@@ -1,4 +1,4 @@
-//! The settings of the going back (`ecs.rollback.*`, docs/design/ecs.md §9, amendment 75 point
+//! The settings of the going back (`ecs.rollback.*`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, amendment 75 point
 //! 6): declared once here, with their reader, and inscribed by the one list a host reads
 //! (`settings::inscribed_sets`), under the option `rollback`.
 //!
@@ -79,7 +79,7 @@ pub struct EcsRollbackSettings {
     /// going back.
     #[reflect(range(0..=WINDOW_TICKS_MOST), unit = "count(steps)")]
     #[setting(default = None, machine = none,
-              origin = "reasoning: cover the longest round trip corrected, after docs/references/etude-multijoueur.md (« Coût d'une mauvaise prédiction »: 24 steps at 200 ms); derived from command.play.max_lead_ms and frame.sim.rate_hz by the track that turns predicting",
+              origin = "reasoning: cover the longest round trip corrected, after docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md (« Coût d'une mauvaise prédiction »: 24 steps at 200 ms); derived from command.play.max_lead_ms and frame.sim.rate_hz by the track that turns predicting",
               scope = track, sources = "project, session", writer = author,
               takes_effect = reload(resource("rollback_ring"), reason = "the shadow columns and the segments are reserved for the window when the world turns predicting"))]
     pub window_ticks: Option<u32>,
@@ -101,7 +101,7 @@ pub struct EcsRollbackSettings {
     /// entities changed at each step on a machine of 16 GiB.
     #[reflect(range(0.0000152587890625..=0.0625), unit = "ratio")]
     #[setting(default = 0.00390625, machine = none,
-              origin = "reasoning: docs/design/ecs.md §9, eight times the estimate of docs/references/etude-multijoueur.md (« Coût par pas à 120 Hz ») for 64 steps of 2 000 entities",
+              origin = "reasoning: docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, eight times the estimate of docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md (« Coût par pas à 120 Hz ») for 64 steps of 2 000 entities",
               sources = "project", writer = author)]
     pub memory_fraction: f64,
 
@@ -115,7 +115,7 @@ pub struct EcsRollbackSettings {
     /// The greatest bound the rule of `ecs.rollback.max_bytes` gives; refused under the floor.
     #[reflect(range(ROLLBACK_BYTES_LEAST..=ROLLBACK_BYTES_MOST), unit = "bytes")]
     #[setting(default = 1_073_741_824, machine = none,
-              origin = "reasoning: docs/design/ecs.md §9, a large machine does not give the photos more than 1 GiB",
+              origin = "reasoning: docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, a large machine does not give the photos more than 1 GiB",
               sources = "project", writer = author)]
     pub derived_cap_bytes: u64,
 }

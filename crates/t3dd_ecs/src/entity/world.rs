@@ -1,5 +1,5 @@
 //! The world: an owned value, without global state, movable into a batch of steps; and its
-//! storage, held once per world in shared possession (form B, docs/design/ecs.md §3.9).
+//! storage, held once per world in shared possession (form B, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9).
 //!
 //! The storage of a world (`WorldCells`) is infrastructure, not data of the game: one per
 //! world, made with it, given back with it. It leaves the crate only as a `StorageShare`, an
@@ -78,7 +78,7 @@ pub const ENTITIES_ACCOUNT: &str = "ecs.entities";
 type SocleKeeper = fn(&mut World) -> Result<(), EcsError>;
 
 /// The keepers of the modules of the socle, run in this order by the creation of every world
-/// (docs/design/ecs.md amendment 27 point 6), after the observers the world has none of yet:
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 6), after the observers the world has none of yet:
 /// each places what its module keeps in every world. The table of the hierarchy and its
 /// keeper, in this build.
 const SOCLE_KEEPERS: [SocleKeeper; 1] = [World::keep_hierarchy];
@@ -131,7 +131,7 @@ pub(crate) struct WorldCells {
     pub(crate) types: FrozenTypes,
     /// `ecs.chunk.spare_per_column`, the one rule a share reads in parallel (the nodes of the
     /// step `trim`), written at the boundary by `World::apply_rules`, read relaxed once per
-    /// share: the rules themselves live in the world (docs/design/ecs.md amendment 25 point
+    /// share: the rules themselves live in the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point
     /// 31 (a)).
     pub(crate) spare_per_column: AtomicU32,
     /// `memory.returns_to_system`, the one fact a share reads in parallel, as above.
@@ -150,7 +150,7 @@ pub(crate) struct WorldCells {
     pub(crate) relations_by_name: Box<[ComponentKey]>,
     /// What becomes of a link when its target is destroyed, by the key of its type (one byte
     /// per type, `RelationRules`): the rule its type declares, or its key of the setting
-    /// `ecs.relation.on_target_destroyed.*`, taken at the boundary (docs/design/ecs.md amendment
+    /// `ecs.relation.on_target_destroyed.*`, taken at the boundary (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment
     /// 79 point 1). Read the same by the plan, the destruction at once, the extraction and the
     /// dry run of `entity.destroy` on a share.
     pub(crate) relation_rules: RelationRules,
@@ -158,7 +158,7 @@ pub(crate) struct WorldCells {
     pub(crate) keyed_keys: Box<[ComponentKey]>,
     /// The types whose stores the plan of an application replays at once, by key: the
     /// stable identity, and the dense types declared `replace_recorded`, so that the plan
-    /// compares a value given with the value held (docs/design/ecs.md amendment 27 points 11
+    /// compares a value given with the value held (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 points 11
     /// and 22 (g)). Built once: one read per step of the plan, whatever the count of types.
     pub(crate) replayed: BitSet,
     /// The same, with the authority and the switch of the predicted entities, which a world in
@@ -168,7 +168,7 @@ pub(crate) struct WorldCells {
     /// `remote` reads, found once.
     pub(crate) authority_key: Option<ComponentKey>,
     pub(crate) predicted_key: Option<ComponentKey>,
-    /// The key of the companion of each type, by key (docs/design/ecs.md amendment 27 point
+    /// The key of the companion of each type, by key (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point
     /// 15): `None` for a type without one, read only for a type whose declaration has one.
     pub(crate) companions: Box<[Option<ComponentKey>]>,
     /// The keyed types and the types of links, in the order of their stable names: what a
@@ -182,11 +182,11 @@ pub(crate) struct WorldCells {
     pub(crate) component_hashers: AtomicRefCell<Vec<(&'static str, ContentHasher)>>,
     /// The hasher of each type in a fingerprint by component, by key.
     pub(crate) hasher_slots: AtomicRefCell<Vec<u32>>,
-    /// The structure log (docs/design/ecs.md §3.6), written by the exclusive code, read by the
+    /// The structure log (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6), written by the exclusive code, read by the
     /// readers of the steps and of the boundary.
     pub(crate) log: AtomicRefCell<StructureLog>,
     /// The version of the last removal given to the log, read without borrowing it
-    /// (docs/design/ecs.md amendment 31 point 45).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45).
     pub(crate) last_removal: LastRemoval,
     /// The gaps the readers of the log met (`log_gaps` of `world.status`).
     pub(crate) log_gaps: AtomicU64,
@@ -202,7 +202,7 @@ pub(crate) struct WorldCells {
     /// The shares of the nodes of a graph: while one lives, a graph is bound to the world.
     shares: AtomicU32,
     /// The shares taken for the upkeep of the storage alone (`StorageBinding::upkeep_share`):
-    /// they hold the storage, never a graph bound to the world (docs/design/ecs.md §3.9).
+    /// they hold the storage, never a graph bound to the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9).
     upkeep_shares: AtomicU32,
     pub(crate) bindings: AtomicU32,
     /// The lanes of the deferred writers, the steps the plan leaves each store, the sinks of
@@ -236,14 +236,14 @@ pub(crate) struct WorldCells {
     /// nodes reads it first, and without it walks nothing.
     pub(crate) trim_requested: AtomicBool,
     /// What `world.status` counts and says, written where it changes, read on the world and on
-    /// a share alike (docs/design/ecs.md amendment 52 point 2).
+    /// a share alike (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 2).
     pub(crate) tally: WorldTally,
     /// The bytes the lists of the applications of the deferred changes keep between two, the
     /// lists of the steps of the stores apart: counted once at the end of an application, in a
     /// step or out of one, of a change made at once and of a plan stopped, only when their room
     /// moved (`ApplyState::held_moved`), and at a trim and at new keys; written only when they
     /// changed. What `resident_bytes` reads of them, on the world and on a share alike; a
-    /// reader never counts them (docs/design/ecs.md amendment 79 point 5).
+    /// reader never counts them (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 79 point 5).
     pub(crate) apply_held: AtomicU64,
     /// The bytes of the lists of the steps of the stores the applications keep
     /// (`ApplyState::ops`), a running sum moved where they change room: where a step is pushed
@@ -251,7 +251,7 @@ pub(crate) struct WorldCells {
     /// (`Planner::finish`); set by a trim and by new keys. Never a walk at an application.
     pub(crate) apply_steps_bytes: AtomicU64,
     /// What the nodes of the photo reach by their share: the shadow and the segments of each
-    /// store predicted, and what `world.rollback.status` reads on a share (docs/design/ecs.md
+    /// store predicted, and what `world.rollback.status` reads on a share (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md
     /// §3.17.2; amendment 82, draft): empty while the window is zero.
     #[cfg(feature = "rollback")]
     pub(crate) rollback: crate::rollback::RollbackCells,
@@ -267,7 +267,7 @@ const AUTHORITY_WAITS_OFF: u8 = 1;
 /// Fixed (format): the mode `remote` waits.
 const AUTHORITY_WAITS_REMOTE: u8 = 2;
 
-/// What the world counts and says without a walk (docs/design/ecs.md amendment 52 points 2, 3,
+/// What the world counts and says without a walk (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 points 2, 3,
 /// 6 (a) and 10 (d)): counters of refusals, the rules and the mode of authority that wait, the
 /// mark of a running pair, the news its structure events say, and the reload of its types.
 /// Each is written where it is counted or where it changes, relaxed, never by a step that
@@ -328,7 +328,7 @@ pub(crate) struct TypesReloadState {
     pub(crate) outcomes: u64,
 }
 
-/// The outcome of a reload of the types of a world in a running host (docs/design/ecs.md
+/// The outcome of a reload of the types of a world in a running host (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
 /// amendment 52 point 10 (d)): the call that asked it, and what the new keys gave, or why they
 /// were refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -454,7 +454,7 @@ pub(crate) enum ReloadOutlook {
         reason: RekeyRefusal,
     },
     /// A graph is bound to the world (a running host): refused until a service of the host
-    /// gives the new keys (docs/design/ecs.md amendment 79 point 4).
+    /// gives the new keys (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 79 point 4).
     BindingOpen,
     /// The types kept and added.
     Rekeys { kept: u32, added: u32 },
@@ -609,7 +609,7 @@ impl WorldCells {
     }
 
     /// Whether the world carries the mark of a running pair: one read, on the world and on a
-    /// share alike (docs/design/ecs.md amendment 52 point 6 (a)). False until a loop of pairs
+    /// share alike (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 6 (a)). False until a loop of pairs
     /// sets it (`World::set_pair_running`).
     pub fn pair_running(&self) -> bool {
         self.tally.pair_running.load(Ordering::Acquire)
@@ -626,7 +626,7 @@ impl WorldCells {
     }
 
     /// What `world.status` shows of the world: the counts of its cells, read in shared mode,
-    /// and its tally; the same on the world and on a share of its storage (docs/design/ecs.md
+    /// and its tally; the same on the world and on a share of its storage (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
     /// amendment 52 point 2). The current version is that of the boundary out of a step, the
     /// first version of the step open in one.
     pub(crate) fn status(&self) -> Result<WorldStatus, EcsError> {
@@ -877,7 +877,7 @@ pub struct World {
     pub(crate) told: crate::change::told::Told,
     /// The state of the going back that only the world reaches: the window, the scope, the
     /// floor, the records of the structure of the steps kept, the graveyard and the photo of the
-    /// resources (docs/design/ecs.md §3.17.2, amendment 75 point 12); empty while the window is
+    /// resources (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2, amendment 75 point 12); empty while the window is
     /// zero.
     #[cfg(feature = "rollback")]
     pub(crate) rollback: crate::rollback::RollbackState,
@@ -1000,7 +1000,7 @@ pub struct WorldStatus {
     pub identities_refused: u64,
     /// The changes refused since the world was made for a value whose reference to an entity
     /// lies deeper than a path to a field can name: records of the deferred changes, rows of
-    /// the creation batches, extractions (docs/design/ecs.md amendment 34 point 13).
+    /// the creation batches, extractions (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 13).
     pub values_refused: u64,
     /// The shares of the storage held by nodes (`storage_shares`).
     pub storage_shares: u32,
@@ -1027,7 +1027,7 @@ pub struct WorldStatus {
     /// (`authority_refused`).
     pub authority_refused: u64,
     /// The records a system cut into blocks made while no row was said (`rows_unsaid`): refused
-    /// when they were written, counted in `deferred_refused` too (docs/design/ecs.md amendment
+    /// when they were written, counted in `deferred_refused` too (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment
     /// 35 point 1 (d)).
     pub rows_unsaid: u64,
     /// The stable name of the first system whose records were refused so (`rows_unsaid_first`),
@@ -1061,7 +1061,7 @@ pub struct WorldStatus {
     /// graph, set it (`World::set_authority_check`) and prepare the world again.
     pub authority_check_waiting: Option<AuthorityCheck>,
     /// Whether a reload of the types was asked in a running host and waits for the service
-    /// (`world.types.reload`, docs/design/ecs.md amendment 52 point 10 (c)).
+    /// (`world.types.reload`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 10 (c)).
     pub types_waiting: bool,
     /// The outcome of the last reload of the types done by the service, refusal included.
     pub last_types_reload: Option<TypesReloadOutcome>,
@@ -1288,7 +1288,7 @@ impl World {
 
     /// The budget of the clock a batch of a service gets per application
     /// (`ecs.apply.batch_budget_fraction` of the step of the world): what the scene node of a
-    /// track spends at most per passage (docs/design/scene.md amendment 27).
+    /// track spends at most per passage (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md amendment 27).
     pub fn batch_budget(&self) -> NanoDuration {
         NanoDuration(self.batch_budget)
     }
@@ -1353,7 +1353,7 @@ impl World {
             // A change an observer makes while it is called (the keeper of the hierarchy that
             // detaches the children of a parent destroyed) is told to no observer; the going
             // back follows it all the same, so that nothing an entity followed loses escapes
-            // it (docs/design/ecs.md amendment 75 point 4; amendment 82, draft).
+            // it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 4; amendment 82, draft).
             #[cfg(feature = "rollback")]
             if self.rollback.observing {
                 self.follow_application(records, &from);
@@ -1381,7 +1381,7 @@ impl World {
             world.give_moves(observers);
         });
         // The values the graveyards took in the change and in what its observers changed,
-        // judged once, at its end (docs/design/ecs.md amendment 82, draft).
+        // judged once, at its end (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft).
         #[cfg(feature = "rollback")]
         self.judge_graves();
     }
@@ -1446,7 +1446,7 @@ impl World {
     }
 
     /// The entities that changed place, given to each observer of `observers` that asks, then
-    /// emptied, their room kept (docs/design/ecs.md amendment 27 point 12).
+    /// emptied, their room kept (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 12).
     fn give_moves(&mut self, observers: &mut [Registered]) {
         if self.apply.moved.is_empty() {
             return;
@@ -1662,7 +1662,7 @@ impl World {
     /// value of the type itself, it is written in place, its bounds checked first, field by
     /// field: no value made, a text or a list keeping its room (one allocation when the new one
     /// is longer than that room), the fields the reflection skips keeping theirs
-    /// (docs/design/ecs.md amendment 80). A group key is never written in place.
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 80). A group key is never written in place.
     pub fn insert_reflected(
         &mut self,
         entity: EntityHandle,
@@ -1773,7 +1773,7 @@ impl World {
     }
 
     /// Gives `entity` every component of `values` at once, in one move of archetype
-    /// (docs/design/ecs.md amendment 27 point 20): the types it lacks added, the companion of
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 20): the types it lacks added, the companion of
     /// each with it when neither it nor `values` has one, the types it has replaced, and its
     /// group changed when a group key is given another value. Each value is converted and its
     /// bounds checked into its store before any row moves: a refusal drops them all and
@@ -1925,7 +1925,7 @@ impl World {
             } else {
                 None
             };
-            // The sinks receive the value that leaves, whatever the path (docs/design/ecs.md
+            // The sinks receive the value that leaves, whatever the path (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md
             // amendment 75 point 4 (2)): one read of a boolean without them.
             let mut sinks = self.hooks.any_sink.then(|| self.hooks.sinks(cells));
             match decl.storage {
@@ -1973,7 +1973,7 @@ impl World {
     }
 
     /// Removes from `entity` every type of `keys` at once, in one move of archetype
-    /// (docs/design/ecs.md amendment 46 point 4): the row goes once to the archetype without
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point 4): the row goes once to the archetype without
     /// them, its group read there. Every type is judged and found on the entity before anything
     /// moves: a refusal changes nothing. The records come in the order of `keys`, `Remove`
     /// each, in one application. Refused: a link (`WrongType`, undone by `unrelate_now`), the
@@ -2182,7 +2182,7 @@ impl World {
             keyed: live_keyed,
         };
         // The sinks receive every row the cascade drops, and say the fate of each index
-        // (docs/design/ecs.md amendment 75 point 4 (2)): one read of a boolean without them.
+        // (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 4 (2)): one read of a boolean without them.
         let mut sinks = hooks.any_sink.then(|| hooks.sinks(cells));
         for &doomed in cascade.iter() {
             destroy_one(
@@ -2250,7 +2250,7 @@ impl World {
     }
 
     /// Brings back the entity `entity`, whose index a sink holds, into a row of `archetype`,
-    /// with its handle (docs/design/ecs.md amendment 75 point 5): every column of the archetype
+    /// with its handle (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 5): every column of the archetype
     /// and every keyed value given by `source` (the graveyard of the rollback, which moves them
     /// by `Change::push_detached` and the keyed stores), its stable identity back in its index.
     /// Every column is checked to have a value before a row is taken: a refusal changes
@@ -2308,7 +2308,7 @@ impl World {
         Ok(())
     }
 
-    /// Undoes the birth of `entity` (docs/design/ecs.md amendment 75 point 5): it alone, never
+    /// Undoes the birth of `entity` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 5): it alone, never
     /// the sources a link that destroys its source binds to it (an entity older than it would go
     /// for good), its generation moved on and its index freed, so that its handle never names
     /// anything again; the rollback calls it with the sinks set aside, so that nothing
@@ -2444,7 +2444,7 @@ impl World {
 
     /// The stable identity of `entity`, typed: `None` for an entity without one; `Stale` for
     /// an entity that is not live. Its place, then its column of identities read in shared
-    /// mode: no exclusive borrow, no walk of the reflection, no allocation (ecs.md amendment 22
+    /// mode: no exclusive borrow, no walk of the reflection, no allocation (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 22
     /// point 17).
     pub fn stable_id_of(&self, entity: EntityHandle) -> Result<Option<StableId>, EcsError> {
         let location = self.cells.entities()?.locate(entity)?;
@@ -2706,7 +2706,7 @@ impl World {
         // thing given, under what is left of the limit (all of it there).
         let buffers = scope.covers_buffers() && facts.returns_to_system && limit > 0;
         // What each resource gives back by its declaration, in the scopes this trim covers
-        // (docs/design/ecs.md amendment 29 point 15 (f)): its blocks with the chunks, its
+        // (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 15 (f)): its blocks with the chunks, its
         // buffers with the room of the world.
         let resources_scope = match (pools, buffers) {
             (true, true) => Some(TrimScope::All),
@@ -2806,7 +2806,7 @@ impl World {
     }
 
     /// Sets or lets down the mark of a running pair: posed by the loop of the pairs while the
-    /// world is the reference of a running pair (docs/design/frame.md amendment 40 point 2
+    /// world is the reference of a running pair (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 40 point 2
     /// (c)); read by `entity.move`, `world.types.reload` and the switches of the systems, which
     /// refuse `world.pair_running` while it is set.
     pub fn set_pair_running(&mut self, running: bool) {
@@ -2822,7 +2822,7 @@ impl World {
     }
 
     /// Asks the service to give the world the keys of the types published, for the call
-    /// `invocation` (`world.types.reload` in a running host, docs/design/ecs.md amendment 52
+    /// `invocation` (`world.types.reload` in a running host, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52
     /// point 10 (c)): the last asking wins; `types_waiting` says it until the service keeps the
     /// outcome (`types_reloaded`). `Busy` while the cell is read elsewhere, which a command of
     /// the boundary never meets.
@@ -2843,7 +2843,7 @@ impl World {
     }
 
     /// Keeps the outcome of the reload asked, done or refused, for `world.status` and for the
-    /// event `world.types_reloaded` of the next boundary (docs/design/ecs.md amendment 52 point
+    /// event `world.types_reloaded` of the next boundary (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point
     /// 10 (d)); the asking is answered and nothing waits any more. Returns the outcome kept,
     /// under the call that asked it (0 for a reload no call asked). `Busy` while the cell is
     /// read elsewhere.
@@ -2871,7 +2871,7 @@ impl World {
     /// `World::new` (`EcsRules::check`, `ecs.rules_out_of_range`), the world left whole on a
     /// refusal, a room of the log the memory refuses (`Full`) and a cell of the world borrowed
     /// elsewhere (`Busy`) included; then each field taken at the moment its declaration says
-    /// (docs/design/ecs.md amendment 25 points 2 and 31): at once (the reserve of the columns,
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 points 2 and 31): at once (the reserve of the columns,
     /// the budget of a batch of a service, the log and its window, the threshold of the
     /// fragmentation, the facts); at the next step (the bounds
     /// of the batches of the game); for the archetypes made from now on (the size of their
@@ -2955,7 +2955,7 @@ impl World {
     }
 
     /// Gives the log the room of the window `rules` keep (their rule and the readers living),
-    /// when that window or `ecs.log.max_bytes` moves (docs/design/ecs.md amendment 25 point
+    /// when that window or `ecs.log.max_bytes` moves (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point
     /// 33 (a)): a room that grows is made now, at the boundary, so that no step opened after
     /// allocates; one that shrinks is given back by the next trim. Nothing when neither moves.
     /// `Full` when the memory refuses the room.
@@ -3094,7 +3094,7 @@ fn destroy_one(
     let archetype = archetypes.get(location.archetype)?;
     let columns = archetype.columns();
     // What the sinks say of its index, read before anything changes: a sink borrowed
-    // elsewhere refuses the destruction before it starts (docs/design/ecs.md amendment 82,
+    // elsewhere refuses the destruction before it starts (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82,
     // draft).
     let fate = match &mut leaves {
         Leaves::Dropped(Some(sinks)) => sinks.fate(columns, entity)?,
@@ -3334,7 +3334,7 @@ pub(crate) fn step_archetype(
 /// The archetype reached from `from` by adding (`add`) or removing every dense type of `keys`
 /// at once, sorted by its caller, none twice (`DuplicateComponent` otherwise), its columns
 /// made by the storage when it is new: one archetype made at most, never the archetypes
-/// between (`ArchetypeGraph::step_set`, docs/design/ecs.md amendment 54); a passage taken
+/// between (`ArchetypeGraph::step_set`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 54); a passage taken
 /// again allocates nothing.
 pub(crate) fn step_archetype_set(
     cells: &WorldCells,
@@ -3478,7 +3478,7 @@ fn insert_dense(
         return Ok(Inserted::default());
     }
     // A reflected value of the type, over a value the entity has, is written in place: no
-    // value made, a text or a list keeping its room (docs/design/ecs.md amendment 80); the row
+    // value made, a text or a list keeping its room (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 80); the row
     // is reached once, the bits of before compared there for a type that records its
     // replacements. A group key moves the row to the group of its value: never in place.
     if had
@@ -3546,7 +3546,7 @@ enum Placed {
 /// The archetype reached from `from` by adding the dense types of `adding` and the companion
 /// of each type of `asking` (its key and its declaration) that has one, when neither `from` nor
 /// `adding` has it (given, or added for another type), in one step: one archetype made at most,
-/// none between (docs/design/ecs.md amendments 27 points 15 and 22 (d), and 54). The one walk
+/// none between (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendments 27 points 15 and 22 (d), and 54). The one walk
 /// of a creation, of an insertion of several types, of a creation by the writer, of a batch and
 /// of a reserve. `added` hears each companion added, with the change, its key and the
 /// declaration of the type that asks for it, before the step. `adding` takes the companions and
@@ -3736,7 +3736,7 @@ struct Target {
     staged: Option<ComponentKey>,
     /// Whether the entity holds the type staged and it has a switch: its row moves with its
     /// switch and its mark, then takes the value, rather than being dropped and pushed again
-    /// as at a birth (docs/design/ecs.md amendment 27 point 22 (g)). A caller gives `held &&
+    /// as at a birth (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (g)). A caller gives `held &&
     /// decl.toggle`; a change of group gives `decl.toggle` alone, the two being equal there:
     /// only a type the entity holds changes its group. A type added gives `false`.
     keeps_switch: bool,
@@ -3825,7 +3825,7 @@ fn remove_dense(
 /// The caller holds every column of the archetype of `location` already (it read them to
 /// decide the move): they are not taken again here. The columns of `to` are taken by the row
 /// it takes, first, before anything moves (`Change::allocate_row`), so that a refusal still
-/// changes nothing (docs/design/ecs.md amendment 27 point 21).
+/// changes nothing (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 21).
 fn move_entity(
     cells: &WorldCells,
     change: &mut Change<'_>,
@@ -3949,7 +3949,7 @@ struct StageValues<'a, 's> {
 impl StageValues<'_, '_> {
     /// Stages one value. Its flags and its function of the group come from the registry's
     /// declaration of its type, found with its key by one search, never from the declaration
-    /// the bundle names: a bundle written by hand cannot slip in another (docs/design/ecs.md
+    /// the bundle names: a bundle written by hand cannot slip in another (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
     /// amendment 27 points 21 and 22 (f)).
     fn stage(
         &mut self,
@@ -3999,7 +3999,7 @@ impl StageValues<'_, '_> {
 
 impl StageValues<'_, '_> {
     /// Adds the companion of each type given that has one, when the bundle gives none (its
-    /// starting value staged, docs/design/ecs.md amendment 27 point 15), then reaches the
+    /// starting value staged, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 15), then reaches the
     /// archetype of every dense type at once, none made between (amendment 54).
     fn arrive(&mut self) {
         if self.walked.error.is_some() {
@@ -4109,7 +4109,7 @@ struct Inserting {
     keyed: bool,
     /// Whether the entity holds it and it has a switch: its row moves with its switch and its
     /// mark, then takes the value, rather than being dropped and pushed again as at a birth
-    /// (docs/design/ecs.md amendment 27 point 22 (g)). Given `had && decl.toggle`, never
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (g)). Given `had && decl.toggle`, never
     /// `decl.toggle` alone: a value given here may be of a type the entity lacks; `false` for
     /// a keyed value and a companion.
     keeps_switch: bool,
@@ -4221,7 +4221,7 @@ impl AddValues<'_, '_> {
 
     /// Adds the companion of each type added that has one, when neither the entity nor the
     /// values have it (its starting value staged), then reaches the archetype of arrival at
-    /// once, none made between (docs/design/ecs.md amendment 54).
+    /// once, none made between (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 54).
     fn arrive(&mut self) {
         if self.error.is_some() {
             return;
@@ -4708,7 +4708,7 @@ impl World {
     /// Out of a frame: linear in the types, the archetypes, the lanes and the records of the
     /// log, never in the entities. Given the freeze the world has already, it changes nothing
     /// and gives an empty report. The two phases are `prepare_rekey` and `apply_rekey`, which a
-    /// running host calls apart (docs/design/ecs.md amendment 52 point 10 (b)).
+    /// running host calls apart (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 10 (b)).
     pub fn rekey(&mut self, types: &FrozenTypes) -> Result<RekeyReport, EcsError> {
         // The freeze the world has already: nothing to give, nothing touched, the graphs
         // prepared for it kept.
@@ -4757,7 +4757,7 @@ impl World {
     }
 
     /// The first phase of `rekey`: every check, and every table at the keys of `types` made
-    /// beside the world, without touching it (docs/design/ecs.md amendment 52 point 10 (b)). It
+    /// beside the world, without touching it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 10 (b)). It
     /// reads the world only, so it is done while a graph is bound and a share lives too: the
     /// refusals of `rekey` but `BindingOpen` and `SharesAlive`. Out of a frame: linear in the
     /// types, the archetypes, the lanes and the records of the log.
@@ -4800,7 +4800,7 @@ impl World {
             return Ok(RekeyReport::default());
         };
         // The photos, the graveyard and the records of the going back hold the keys of now:
-        // refused while the window is open, the world left as it was (docs/design/ecs.md
+        // refused while the window is open, the world left as it was (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md
         // amendment 82, draft).
         #[cfg(feature = "rollback")]
         if self.rollback.active {
@@ -4810,7 +4810,7 @@ impl World {
         self.cells.refuse_held_gone(Forgotten::ByMap(&map))?;
         let made = *made;
         // The photos of the types `predicted`, made again for the new types: the window is
-        // closed (above), they hold nothing (docs/design/ecs.md amendment 82, draft).
+        // closed (above), they hold nothing (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft).
         #[cfg(feature = "rollback")]
         let photos = crate::rollback::RollbackCells::new(&made.types)?;
         let Some(cells) = Arc::get_mut(&mut self.cells) else {
@@ -4926,7 +4926,7 @@ fn reserve_chunks(
     let mut change = cells.stores.begin_change(version)?;
     let mut archetypes = cells.archetypes_mut()?;
     // The archetype the rows land in: with the companion of each type that has one, as a
-    // creation gives it (docs/design/ecs.md amendment 27 point 22 (d)).
+    // creation gives it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (d)).
     let archetype = arrive_adding(
         cells,
         rules,
@@ -5003,7 +5003,7 @@ pub struct StorageBinding {
 }
 
 /// Refuses systems built for the mode of authority `graph` in a world of the mode `world`, at
-/// the preparation and at the binding alike (docs/design/ecs.md amendment 24 point 41 (a)).
+/// the preparation and at the binding alike (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 41 (a)).
 pub(crate) fn same_authority(graph: AuthorityCheck, world: AuthorityCheck) -> Result<(), EcsError> {
     if graph == world {
         Ok(())
@@ -5014,7 +5014,7 @@ pub(crate) fn same_authority(graph: AuthorityCheck, world: AuthorityCheck) -> Re
 
 impl StorageBinding {
     /// The mode of authority of the world of the binding: a node compares it with the mode its
-    /// graph was built for (docs/design/ecs.md amendment 24 point 41 (a)).
+    /// graph was built for (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 41 (a)).
     pub fn authority(&self) -> AuthorityCheck {
         self.authority
     }
@@ -5023,7 +5023,7 @@ impl StorageBinding {
     /// (`ecs.bind_wrong_value`), then for another mode of authority than `authority`, then for
     /// the types of another freeze than `stamp` (`ecs.types_changed`), those the node was built
     /// for: the comparisons of each node that runs a system and of the node of plan of each
-    /// point of application, at its binding, never at a step (docs/design/ecs.md amendment 24
+    /// point of application, at its binding, never at a step (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24
     /// points 41 (a), 42 (b) and 43).
     pub(crate) fn refuse_other(
         &self,
@@ -5174,7 +5174,7 @@ impl StorageShare {
 
     /// What `world.status` shows of the world of the share: the same as `World::status`, but
     /// for the current version, that of the boundary out of a step and the first of the step
-    /// in one (docs/design/ecs.md amendment 52 point 2).
+    /// in one (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 2).
     ///
     /// # Errors
     ///
@@ -5317,11 +5317,11 @@ impl StoreRead<'_> {
     /// borrowed elsewhere. `WrongType` for a type held by an index (`StableIdentity`): an
     /// identity changes only through the world, which keeps the index. A type
     /// `replace_recorded`, which changes only through an application, its replacements
-    /// recorded, is refused when the code compiles (docs/design/ecs.md amendment 27 point 22
+    /// recorded, is refused when the code compiles (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22
     /// (c)). `VersionOutOfStep` for
     /// a version out of the step open, or other than the version of the boundary out of a
     /// step. The raw slice of a chunk: the first write through it marks every row of the
-    /// chunk at `version` (docs/design/ecs.md §3.6, the raw slice); a query marks only the
+    /// chunk at `version` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, the raw slice); a query marks only the
     /// rows that change.
     pub fn block_mut<T: Component>(
         &self,
@@ -5458,7 +5458,7 @@ mod tests {
     }
 
     /// The columns an entity leaves are taken once for its move, by the change that decides
-    /// it, never again by the move (docs/design/ecs.md amendment 27 points 21 and 22 (g)): an
+    /// it, never again by the move (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 points 21 and 22 (g)): an
     /// addition and a removal each take those it leaves once and those of arrival once, a
     /// destruction those it leaves once.
     #[test]
@@ -5497,7 +5497,7 @@ mod tests {
     }
 
     /// A change of group takes the columns of its row once, by the change that decides it,
-    /// and none of arrival: its archetype is the same (docs/design/ecs.md amendment 27 point
+    /// and none of arrival: its archetype is the same (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point
     /// 22 (e)), by one type and by several.
     #[test]
     fn a_group_change_takes_its_columns_once() -> Result<(), EcsError> {
@@ -5547,7 +5547,7 @@ mod tests {
     /// whatever moves — additions, removals, changes of group, destructions that move the last
     /// row, at once and by the deferred writer —; and in a world without a tree, the keeper of
     /// the hierarchy, which every world holds, asks for none either: no entity is written
-    /// (docs/design/ecs.md amendment 27 points 6 and 12).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 points 6 and 12).
     #[test]
     fn no_observer_asks_no_moves() -> Result<(), EcsError> {
         let mut world = move_world()?;
@@ -6092,7 +6092,7 @@ mod tests {
     }
 
     /// The one aid of the binding of a node that takes a share refuses the types of another
-    /// freeze before any share is taken (docs/design/ecs.md amendment 35 point 2): a node
+    /// freeze before any share is taken (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 2): a node
     /// bound by it alone, without the guard of a preparation of systems, never reads the
     /// stores of other keys.
     #[test]

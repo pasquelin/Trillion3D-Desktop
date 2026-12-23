@@ -1,4 +1,4 @@
-//! The rule of the measure of `memory.copy_saturation_threads` (`docs/design/frame.md` §3.9):
+//! The rule of the measure of `memory.copy_saturation_threads` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9):
 //! from the best throughput of the copies of the processor measured for one thread, two, three
 //! and so on, the threads past which one more no longer gains. A
 //! pure function of the throughputs: where the series of copies runs, and where its fact is

@@ -2,14 +2,14 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` le 2026-11-17
-(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/013-bancs-preparatoires-frame.md` : la demande fait foi). Il ne mesure que des
+(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md` : la demande fait foi). Il ne mesure que des
 appels de la bibliothèque standard et de deux bibliothèques tierces ; il ne contient aucune
 logique du moteur et n'entre dans aucune crate. Aucun design de P1 n'étant validé, les formes
 comparées vivent dans le banc, comme prototypes de mesure.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; questions Q-W1 à Q-W7 de `frame.md` (`[à mesurer : prep-frame-attente, …]`, §3.5, §3.9, §3.10, §6) ; Q-W5 vérifie le seuil de C-5 proposé au §3.10 ; EX-6 lu par le budget de Q-W1, voie par voie (spec 380, `docs/specs/P1-coeur-du-moteur/380-boucle-d-image-mesure-du-reveil/` ; `002-boucle-d-image` A22.6 à A22.8 et `014-decoupage-en-lots.md`, lot `frame-attente-mesure`) : « Mesure du retard du réveil » |
+| **Critères couverts** | aucun critère chiffré ; questions Q-W1 à Q-W7 de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`[à mesurer : prep-frame-attente, …]`, §3.5, §3.9, §3.10, §6) ; Q-W5 vérifie le seuil de C-5 proposé au §3.10 ; EX-6 lu par le budget de Q-W1, voie par voie (spec 380, `docs/specs/P1-coeur-du-moteur/380-boucle-d-image-mesure-du-reveil/` ; `002-boucle-d-image` A22.6 à A22.8 et `014-decoupage-en-lots.md`, lot `frame-attente-mesure`) : « Mesure du retard du réveil » |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; les remesures de la troisième passe : « Remesures » ; la mesure du lot `frame-attente-mesure` : « Mesure du retard du réveil » |
 | **Sortie** | `bench/resultats/P1/prep-frame-attente.json` avec les réglages par défaut ; une variante prend un autre nom (« Remesures ») ; sorties brutes (log du build, un JSON par lancement et ses échantillons, le relevé de `top` de chaque période de la partie C) dans `bench/resultats/brut/prep-frame-attente/<date>/`, ignoré par git |
@@ -17,7 +17,7 @@ comparées vivent dans le banc, comme prototypes de mesure.
 
 **Résultats publiés** : `bench/resultats/P1/prep-frame-attente.json`, versé par le commit
 `838186d` (mesure du commit `51bdf39`), dépouillé dans
-`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/013-bancs-preparatoires-frame.md`, « Dépouillement de `prep-frame-attente`, parties A
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Dépouillement de `prep-frame-attente`, parties A
 à D ». Ses chiffres valent pour la machine de mesure de ce jour-là seulement : elle n'est pas
 une machine de référence (DEC-148), et aucun chiffre d'une plateforme ne vaut pour une autre.
 
@@ -52,7 +52,7 @@ Par défaut, il ne pose aucune classe de qualité de service, comme la demande l
 remesure que Q-W2 demande mesure, dans les mêmes lancements, la partie A sur un thread qui
 attend sans classe posée et sur un autre en classe la plus haute, et les lit l'un contre
 l'autre (`T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical`, « Remesures »), la classe posée
-par `gdt-cpus`, la bibliothèque que retient `ordonnanceur.md` et qui la pose sans `unsafe` chez
+par `gdt-cpus`, la bibliothèque que retient `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` et qui la pose sans `unsafe` chez
 nous. Depuis le lot `frame-attente-mesure` (spec 380), le banc mesure aussi les voies sans
 `unsafe` de `002-boucle-d-image` A22.7 : la classe `critical` posée (A1), la marge active de W3
 dans cette classe (A2), l'attente sur un sémaphore de la bibliothèque de répartition d'Apple
@@ -119,7 +119,7 @@ annulée n'entre dans leur latence. B2 garde `recv_timeout`, que la demande impo
 |--------|---------|----|----------------------------------------------|
 | `spin_sleep` | 1.3.3 | `timed/` (W4) | Apache-2.0 ; sous Windows seulement : `windows-sys` 0.61.2, `windows-link` 0.2.1 (MIT OR Apache-2.0) |
 | `cpu-time` | 1.0.0 | `timed/` (temps CPU d'un thread : A ; du processus : C) | MIT/Apache-2.0 ; `libc` 0.2.191 (MIT OR Apache-2.0) ; sous Windows seulement : `winapi` 0.3.9 et ses deux paquets d'appoint (MIT/Apache-2.0) |
-| `serde_json` | 1.0.154 | les deux projets | MIT OR Apache-2.0 (et ses dépendances, déjà admises) |
+| `serde_json` | 1.0.157 | les deux projets | MIT OR Apache-2.0 (et ses dépendances, déjà admises) |
 | `gdt-cpus` | 0.2606.1 | `timed/` (la classe du thread qui attend, partie A, quand un réglage la demande) | MIT OR Apache-2.0 ; `raw-cpuid` 11.6.0 (MIT), `bitflags` 2.13.2 (MIT OR Apache-2.0) ; sous Windows seulement : `windows` 0.62.2 et ses paquets (MIT OR Apache-2.0) |
 | `objc2-foundation`, `objc2` | 0.3.2, 0.6.5 | `timed/`, sous macOS seulement (la classe relue, `NSThread`) | MIT ; `objc2-encode` 4.1.0 (MIT) |
 | `thread-priority` | 3.1.1 | `timed/`, sous Unix seulement (les classes `fifo` et `round-robin` : `set_thread_priority_and_policy`, `thread_schedule_policy_param`) | MIT ; `bitflags` 2.13.2, `cfg-if` 1.0.5, `log` 0.4.35 (MIT OR Apache-2.0), `rustversion` 1.0.23 (MIT OR Apache-2.0), `libc` ; la version du moteur |
@@ -333,7 +333,7 @@ ramène le temps à 152 octets.
   lu plus son écart (`rustc --print cfg -C target-cpu=native`) ; l'une
   d'elles au moins est présente ; aucune assertion de débogage. Les trois premières règles sont
   le contrôle commun de `bench/shared` (`CpuLevel::check_described`), le même que celui des
-  bancs de `commandes.md` ; la dernière est propre au banc. Depuis le lot de nettoyage du
+  bancs de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` ; la dernière est propre au banc. Depuis le lot de nettoyage du
   2026-11-19, leurs messages sont ceux du contrôle commun : « the program describes no target
   features » (avant : « the timed program reports no target features ») ; « these features are
   not as the level <nom> with its gap [<écart>] sets them: … » (avant : « … not as native (the
@@ -373,7 +373,7 @@ ramène le temps à 152 octets.
   (appels au système) ; pour D, que le code vectorisé soit le même à `apple-m1` et à `apple-m2`
   n'est **pas vérifié** (aucun build n'a été comparé).
   **La question du niveau, posée à l'auteur de la demande, a reçu sa réponse** (demande
-  corrigée le 2026-11-19, `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/013-bancs-preparatoires-frame.md`, lignes 6 à 18) : le
+  corrigée le 2026-11-19, `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, lignes 6 à 18) : le
   niveau de la machine de mesure, lu sur elle (DEC-148), et non `apple-m1`, le niveau du dépôt.
   La mesure versée (`bench/resultats/P1/prep-frame-attente.json`, mesure du commit `51bdf39`)
   a tourné en `apple-m1`, ce que son `result.build` et son `result.compiled` disent ; les
@@ -514,7 +514,7 @@ ramène le temps à 152 octets.
   ailleurs, posée sans être relue). `unset` n'en pose aucune : le thread garde la classe d'un
   thread neuf. `critical` pose la classe la plus haute de la plateforme : `gdt-cpus`,
   `set_thread_priority(Highest)` (sous macOS, la classe « interactive pour l'utilisateur »), le
-  chemin de la classe `critical` d'`ordonnanceur.md` §3.4 et de `bench/prep-ecs/loops/`, puis la
+  chemin de la classe `critical` d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md` §3.4 et de `bench/prep-ecs/loops/`, puis la
   relit. Les threads de charge gardent la classe qu'ils ont en naissant. Chaque lancement de A
   écrit, par classe, la classe lue à la naissance, ce que `gdt-cpus` dit avoir appliqué, s'il
   l'a dégradée (`degraded`), et la classe relue (`result.a[].result.conductor_classes`, repris
@@ -533,10 +533,10 @@ réglages (`T3DD_PREP_FRAME_STEPS_PER_SECOND`, `T3DD_PREP_FRAME_IMAGES_PER_SECON
 | Question | Ce que la mesure tranche | Règle de décision |
 |----------|--------------------------|-------------------|
 | Q-W1 | méthode d'attente par défaut du conducteur (`frame.wait.method`, `frame.wait.spin_margin_us`) | **W1** si, sur A-repos et A-charge, le retard p99 est ≤ 250 µs et le p99,9 ≤ 1 ms pour toutes les échéances de 1 à 33 ms, et la dérive sur la grille nulle (aucune accumulation). Sinon **W3** avec la plus petite marge qui donne un retard p99 ≤ 50 µs, **à condition** que son coût CPU à 120 Hz reste ≤ 2 % d'un cœur. Sinon, c'est un **défaut ouvert, pas une limite** (`002-boucle-d-image` A22.6, réécrit le 2026-12-21 pour le lot `frame-attente-mesure`) : chaque forme de chaque classe est lue contre le budget de Q-W1 (`budget_by_form`) ; la voie qui le tient au moindre coût devient le défaut (lot `frame-attente-precise`) ; aucune voie ne le tient : la question va au mainteneur, chiffres à l'appui. W4 n'est retenue que si elle bat W3 à coût CPU égal **et** qu'elle peut être interrompue : elle ne le peut pas, elle reste un témoin de l'état de l'art |
-| Q-W2 | la précision de W1 sous charge pleine (A-charge-12) | publiée ; si le p99 dépasse 1 ms, le design note que le thread du conducteur demande la classe de qualité de service la plus haute (`ordonnanceur.md`) et la mesure est refaite avec elle dès que le moyen existe |
+| Q-W2 | la précision de W1 sous charge pleine (A-charge-12) | publiée ; si le p99 dépasse 1 ms, le design note que le thread du conducteur demande la classe de qualité de service la plus haute (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) et la mesure est refaite avec elle dès que le moyen existe |
 | Q-W3 | le réveil du conducteur par la fin d'un lot et par une commande | B1 retenu si sa latence p99 ≤ 50 µs et son coût côté réveilleur ≤ 1 µs conducteur endormi, ≤ 50 ns éveillé ; au-delà, le design réduit les réveils (réveil seulement sur demande, déjà prévu) et publie le chiffre |
 | Q-W4 | B2 et B3 face à B1 | témoins : B1 doit être au moins aussi rapide côté réveilleur ; si B2 était plus rapide **et** sans verrou dans le cas mesuré, le design le reconsidère (il ne l'est pas d'après le source) |
-| Q-W5 | le coût d'un réveil d'un processus endormi | sert à valider le seuil C-5 du design (`frame.md` §3.10 : ≤ 1 réveil par seconde pour tout le processus, 0,1 attendu du socle, le journal étant réveillé par celui qui écrit ; ≤ 1 ms de CPU par seconde sur la machine de mesure) : si le réveil mesuré rend le seuil en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les seuils en comptes ne bougent pas |
+| Q-W5 | le coût d'un réveil d'un processus endormi | sert à valider le seuil C-5 du design (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10 : ≤ 1 réveil par seconde pour tout le processus, 0,1 attendu du socle, le journal étant réveillé par celui qui écrit ; ≤ 1 ms de CPU par seconde sur la machine de mesure) : si le réveil mesuré rend le seuil en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les seuils en comptes ne bougent pas |
 | Q-W7 | débit mémoire du processeur (partie D) | le temps de la voie « processeur à chaque image » à 10⁶ entités, multiplié par 120 images par seconde, est publié dans le design et dans le rapport de P1 ; la décision « le rendu interpole sur la carte graphique » est déjà prise par le volume, la mesure dit seulement à partir de combien d'entités une petite population coûte moins sur le processeur (point de départ du seuil que P3 mesurera avec la carte graphique). La publication à 10⁶ entités doit tenir sous 1,5 ms sur tous les workers de frame : sinon, le design le dit avant la porte et propose l'amendement « colonnes à double tampon » de son §11 avec ce chiffre |
 | Q-W6 | `spin_sleep` : stratégie « céder le cœur » face à « indication de boucle » | publié comme état de l'art : confirme ou infirme, sur la machine, le conseil d'Apple de ne pas céder le cœur dans une attente |
 
@@ -745,7 +745,7 @@ Figées par le commit, comme celles de la charge.
 | Constante | Valeur | Écrite dans | Pourquoi cette valeur |
 |-----------|--------|-------------|-----------------------|
 | `DRIFT_PARTS` (`timed/src/waits.rs`) | 10 : la dérive compare le premier et le dernier dixième des échéances d'une grille | nommée par les champs de `drift` (`first_tenth_median_ns`, `last_tenth_median_ns`…) | défaut de l'auteur du banc (la demande n'en fixe pas) : 6 s à chaque bout d'une grille de 60 s, assez d'échéances pour une médiane et son écart interquartile, et les deux bouts loin l'un de l'autre ; une grille de moins de 10 échéances n'a pas de verdict de dérive |
-| `C5_PERIOD_NS` (`src/rules.rs`) | 1 s | `result.questions` (Q-W5 : `process_cpu_ns_per_second_at_one_wake_per_second`) | un réveil par seconde, le plus que C-5 permet à tout le processus (`frame.md` §3.10) : la période où Q-W5 lit le seuil en temps ; celle de la demande, comme les seuils |
+| `C5_PERIOD_NS` (`src/rules.rs`) | 1 s | `result.questions` (Q-W5 : `process_cpu_ns_per_second_at_one_wake_per_second`) | un réveil par seconde, le plus que C-5 permet à tout le processus (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10) : la période où Q-W5 lit le seuil en temps ; celle de la demande, comme les seuils |
 | `NANOS_PER_SECOND`, `NANOS_PER_MILLI`, `NANOS_PER_MICRO` (`bench/shared/`) | 10⁹ ; 10⁶ ; 10³ | — | les conversions d'unités, une constante par conversion pour tous les bancs, la commande et le programme chronométré compris |
 | `WHOLE_PERCENT` (`bench/shared/`) | 100 | — | le tout, en pour cent : la borne haute de `T3DD_PREP_FRAME_B_KEPT_PERCENT`, vérifiée par la commande et par le programme mesuré, une seule constante pour les deux (comme les `NANOS_PER_*`) |
 
@@ -773,14 +773,14 @@ prouve.
 
 ## Remesures (troisième passe)
 
-Demandées avant la porte de `frame.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8 ; fiche
-`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/013-bancs-preparatoires-frame.md`, « Ce qui reste à mesurer », points 1 et 2). Chacune
+Demandées avant la porte de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8 ; fiche
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Ce qui reste à mesurer », points 1 et 2). Chacune
 se lance seule sur la machine, depuis un terminal au premier plan, à la racine du dépôt, sur un
 commit, l'arbre propre, sans aucun commit pendant qu'elle tourne (DEC-124), la machine au
 calme : `bench/shared/` attend qu'elle le soit, et le résultat dit si elle l'était. Aucun
 réglage du système n'est à changer.
 
-1. **Partie A, les deux classes du thread qui attend, en alternance** (Q-W1, Q-W2 ; `frame.md`
+1. **Partie A, les deux classes du thread qui attend, en alternance** (Q-W1, Q-W2 ; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md`
    §3.5). Grille réduite, recommandée : W1, la méthode du conducteur, et W3 aux cinq marges de
    la demande, pour que Q-W1 puisse nommer la plus petite marge qui tient sa règle si W1 la
    manque (une marge non lancée laisserait la réponse « non mesurée ») ; les trois charges, que
@@ -802,7 +802,7 @@ réglage du système n'est à changer.
    `T3DD_PREP_FRAME_A_MARGINS_US`) double la partie A publiée : environ **5 h 20**. Elle ajoute
    Q-W6 et les témoins W2 et W4 ; elle ne change pas la question.
 
-2. **Partie D au calme** (Q-W7 ; `frame.md` §3.9) :
+2. **Partie D au calme** (Q-W7 ; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9) :
 
    ```
    T3DD_PREP_FRAME_PARTS=D \
@@ -1147,7 +1147,7 @@ dégradée dans un lancement y dit « not measured: the pose of <classe> was deg
 de charge dont la pose a été dégradée dans un lancement (`result.a[].result.load_classes`) fait
 dire à toutes les classes « not measured: the pose of a load thread was degraded », et la
 comparaison de `critical` à `unset` ne donne aucun verdict : la charge n'était pas celle
-demandée. C'est sur `critical` que `frame.md` §3.5 juge Q-W1 et Q-W2.
+demandée. C'est sur `critical` que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5 juge Q-W1 et Q-W2.
 
 Le texte de cette lecture (la `rule` du bloc des classes) cite la règle du bruit par le texte
 commun de `bench/shared` (`noise_rule_text_with_the_clock`) depuis le lot de nettoyage du
@@ -1164,7 +1164,7 @@ et les verdicts ne changent pas.
 ## Seuils
 
 Aucun seuil de critère. Les seuils lus sont ceux des règles de la demande (plus haut) ; le
-banc dit s'ils sont tenus, l'architecte de `frame.md` décide.
+banc dit s'ils sont tenus, l'architecte de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` décide.
 
 ## Durée
 

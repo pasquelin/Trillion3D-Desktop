@@ -198,7 +198,7 @@ publication évaluée par des pairs, d'après la recherche ; état actuel inconn
   production suivent, sans bataille de brevets connue ; l'autorité mouvante est le chemin qui a
   coûté des années à ceux qui l'ont pris.
 - **Rien ne force le premier design à l'autorité mouvante** : il faut seulement que le passage
-  d'une cellule à une autre soit l'extraction de ses entités (T-ECS-8, `ecs.md` §3.19) et que la
+  d'une cellule à une autre soit l'extraction de ses entités (T-ECS-8, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19) et que la
   zone soit un réglage. On pourra rééquilibrer plus tard, sans changer le jeu.
 
 ### 2.4 Le passage d'un joueur d'un serveur à l'autre
@@ -234,7 +234,7 @@ un réglage du canal, et la place retenue est un jeton signé du service, vérif
 **Pièges** [inférence] : (a) deux copies du même joueur si B confirme mais que A plante avant de
 détruire : il faut un journal de transfert côté service, qui peut défaire ; (b) un transfert de
 groupe réserve les places de tous avant de déplacer le premier ; (c) un état migré vers une version
-plus récente du jeu doit passer par la migration de scène (`scene.md`).
+plus récente du jeu doit passer par la migration de scène (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`).
 
 ### 2.5 Mise à l'échelle et répartition de la flotte
 
@@ -372,7 +372,7 @@ récentes ajoutent :
    [inférence] Le moteur n'a pas à écrire un anti-triche : il doit **fournir ce que ces détecteurs
    lisent** (entrées datées, rejeux, journaux) à un service, et refuser l'impossible lui-même.
 3. **Les appels distants** : DEC-302 point 3 (compter et refuser). La spec lit une détection d'abus
-   éteinte par défaut avec sept niveaux et des quotas par pas et par période (`reseau.md`, flux 8,
+   éteinte par défaut avec sept niveaux et des quotas par pas et par période (`docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md`, flux 8,
    point 9) [source : spec] ; nous la mettons **allumée par défaut** [inférence].
 4. **Usurpation** : la poignée de main sans état de la spec (flux 7) est la base ; on y ajoute le
    jeton de connexion signé du service (§2.6), lié au joueur, au canal et à une expiration
@@ -461,8 +461,8 @@ incertains avant le design de `serveurs.md`.
 
 **La combinaison recommandée.**
 
-1. **Un canal est une piste, bon marché à créer, déplacer et fermer** (`frame.md` §3.4 ;
-   `core.md` rôle `server`). Ce qui bat l'existant : la capacité est un **réglage** ; la valeur
+1. **Un canal est une piste, bon marché à créer, déplacer et fermer** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.4 ;
+   `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` rôle `server`). Ce qui bat l'existant : la capacité est un **réglage** ; la valeur
    se **mesure avec N canaux à la fois sur la machine** (la contention de Riot montre que c'est
    obligatoire) ; chaque version du moteur passe un test de charge de canaux pleins (la régression
    de Riot de 2022 montre pourquoi).

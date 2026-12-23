@@ -1,4 +1,4 @@
-//! The settings `task.*` (docs/design/ordonnanceur.md §9, lot L5): every set enters a
+//! The settings `task.*` (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/010-ordonnanceur-surface-de-commande.md §9, lot L5): every set enters a
 //! registry and freezes, its defaults are those the scheduler runs with, its derived defaults
 //! follow the facts, its combinations are checked, and what the facade passes the scheduler is
 //! an author's value or the scheduler's rule.

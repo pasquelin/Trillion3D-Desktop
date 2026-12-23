@@ -86,7 +86,7 @@ tracé de chemins de T-RND-28, avec FLIP écrit par nous.
 `mires-indirect-fuites` (murs fins), `mires-indirect-ciel-local` (intérieur, vallée), `mires-indirect-heure`
 (soleil qui tourne), `mires-indirect-reflets` (sol lisse, miroir, eau plane), `mires-indirect-personnages`
 (foule sur un sol clair), `mires-indirect-echelle` (loin de l'origine). Chacune déclare ses sources et
-sa référence (`mires.md`).
+sa référence (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`).
 
 ### Exemple
 

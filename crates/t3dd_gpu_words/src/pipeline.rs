@@ -1,5 +1,5 @@
 //! The words of the fixed state of a pipeline that the layer describes and a boundary makes: how
-//! the vertices of a draw are put together, how a target blends (`docs/design/gpu.md` §3.14,
+//! the vertices of a draw are put together, how a target blends (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md` §3.14,
 //! amendment 67 line 2), and how the tests of depth and of stencil compare and what a stencil
 //! does to its value (amendment 72 line 4). Written once, for the description of the layer
 //! (`t3dd_gpu`) and for the boundaries that turn each into its native value.

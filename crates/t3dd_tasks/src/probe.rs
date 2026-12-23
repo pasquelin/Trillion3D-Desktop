@@ -1,21 +1,20 @@
-//! The probe of allocation per task (`docs/design/ordonnanceur.md` §3.17, `core.md` §12;
+//! The probe of allocation per task (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/006-ordonnanceur-suivre-le-materiel-en-marche-de.md` §3.17, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §12;
 //! amendment 25 point 11), as `task.probe.status` reads it.
 //!
-//! Under the option `allocation-probe`, the probe reads the count of the bytes the process
-//! asked of the heap — the counting allocator of `t3dd_alloc` (option `counting`), which the
-//! program installs and gives the scheduler by `install_allocation_probe` — before and after
-//! each task, and names the task whose count moved. It writes no `unsafe` and installs no
-//! allocator of its own. The probed graph is played on one participant: a thread that
-//! allocates during the task of another is counted for it — the limit `task.probe.status`
-//! says. A task run on the spot inside another (every queue full) has its window inside the
-//! other's: what it allocates is its own, never the outer task's. A tool of diagnosis, never
-//! the path of a frame of a shipped game. Without the option, nothing of it is compiled and
-//! the command says so.
+//! Under the option `allocation-probe`, each task runs inside a measure of the bytes its own
+//! thread asks of the heap — `allocation-counter`, which the program links and gives the
+//! scheduler by `install_allocation_probe` — and the probe names the task that asked for some.
+//! It writes no `unsafe` and links no allocator of its own. An allocation of another thread
+//! during a task is never counted for it, whatever the number of participants; what a task
+//! makes another thread allocate is not either — the limit `task.probe.status` says. A task
+//! run on the spot inside another (every queue full) has its measure inside the other's: what
+//! it allocates is its own, never the outer task's. A tool of diagnosis, never the path of a
+//! frame of a shipped game. Without the option, nothing of it is compiled and the command
+//! says so.
 
 /// The limit of the probe, said by `task.probe.status`.
-const LIMIT: &str = "the probe reads the count of the whole process: play the probed graph on \
-                     one participant, or an allocation of another thread during a task is \
-                     counted for that task";
+const LIMIT: &str = "the probe counts what a task asks of the heap on the thread that runs it: \
+                     what the task makes another thread allocate is not counted for it";
 
 /// A task the probe saw allocate.
 #[t3dd_command::command_result]
@@ -38,7 +37,7 @@ pub struct ProbedTask {
 pub struct ProbeStatus {
     /// Whether the probe is built into this program.
     pub compiled: bool,
-    /// Whether the program gave the probe its counting allocator: the probe counts only then.
+    /// Whether the program gave the probe its measure: the probe counts only then.
     pub counting: bool,
     /// What the probe cannot tell, or why it is not built.
     #[reflect(trusted)]
@@ -51,14 +50,21 @@ pub struct ProbeStatus {
 mod built;
 
 #[cfg(feature = "allocation-probe")]
-pub use built::install_allocation_probe;
+pub use built::{ThreadMeasure, install_allocation_probe};
 #[cfg(feature = "allocation-probe")]
-pub(crate) use built::{close, open, outside};
+pub(crate) use built::{outside, probed};
 
 /// Runs `body`: without the probe, nothing more.
 #[cfg(not(feature = "allocation-probe"))]
 #[inline]
 pub(crate) fn outside<T>(body: impl FnOnce() -> T) -> T {
+    body()
+}
+
+/// Runs `body`, the task `_name`: without the probe, nothing more.
+#[cfg(not(feature = "allocation-probe"))]
+#[inline]
+pub(crate) fn probed<T>(_name: &'static str, body: impl FnOnce() -> T) -> T {
     body()
 }
 

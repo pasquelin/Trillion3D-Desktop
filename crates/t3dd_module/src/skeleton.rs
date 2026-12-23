@@ -1,5 +1,5 @@
 //! The steps of the contract a module writes when it has nothing to do there, each written once
-//! (`001-socle-du-moteur-et-reglages/amendements/078-les-etapes-d-un-module-qui-n-a-rien-a-y-faire-ecrites.md`).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 //!
 //! The contract keeps `declare`, `install`, `trim` and `stop` without a body: each module says
 //! what it does at each of them, a forgotten step is refused by the compiler. A module with
@@ -13,13 +13,15 @@
 //! - `t3dd_module::stops_nothing!();` in `impl RunningModule`: it took nothing to give back.
 //!
 //! What they expand to names its types through this module, so that a crate which writes them
-//! needs neither `t3dd_alloc` nor `t3dd_base` for it; these names are hidden from the
+//! needs neither `t3dd_alloc`, `t3dd_base` nor `t3dd_ecs` for it; these names are hidden from the
 //! documentation, the types keep their one public path in their own crate.
 
 #[doc(hidden)]
 pub use t3dd_alloc::{TrimReport, TrimScope};
 #[doc(hidden)]
 pub use t3dd_base::EngineError;
+#[doc(hidden)]
+pub use t3dd_ecs::RoomToFree;
 
 /// The step `declare` of a module that declares nothing: an empty `ModuleDeclarations`. Written
 /// inside `impl ModuleDefinition for …`, in place of `fn declare`.
@@ -63,6 +65,7 @@ macro_rules! trims_nothing {
             &mut self,
             _scope: $crate::skeleton::TrimScope,
             _report: &mut $crate::skeleton::TrimReport,
+            _gone: &mut $crate::skeleton::RoomToFree,
         ) {
         }
     };

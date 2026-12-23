@@ -1,4 +1,4 @@
-//! The operations in bulk (docs/design/ecs.md §3.19): one record per operation, unfolded at
+//! The operations in bulk (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/009-operations-en-masse-et-plateformes.md §3.19): one record per operation, unfolded at
 //! the node of plan in the order a query walks its rows; the same world as the operations one
 //! by one, a whole archetype emptied without a move, a marker given to a whole archetype by
 //! relabelling its columns.

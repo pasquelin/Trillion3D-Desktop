@@ -43,6 +43,15 @@ file des demandes et s'applique sur le fil principal (winit : `set_visible`, `se
 réellement revient par les avis de la fenêtre et se lit par `window.get`. Une fenêtre cachée ou
 réduite n'a aucune image due (`present.occluded_policy`).
 
+**Hors de vue** (`occluded` de `window.get`) a une seule règle : le système le dit, ou la fenêtre est
+réduite, ou elle n'est pas montrée. Une commande qui cache ou réduit la fenêtre l'écrit donc tout de
+suite, sans attendre un avis du système ; une commande qui la rend le lève et demande une image. Un
+avis du système qui dit la fenêtre rendue de sa réduction lève aussi la réduction. Wayland ne dit ni
+la réduction ni sa fin, et X11 peut dire la fin en retard : une fenêtre qui prend le focus n'est donc
+plus réduite, sauf si le système la dit encore réduite. Une fenêtre que le système dit de nouveau en
+vue n'est pas réduite, même s'il la dit encore réduite pendant son retour. Wayland ne cache aucune fenêtre montrée : celle qu'une commande cache reste à l'écran, `window.get` la dit montrée, et elle
+continue de dessiner.
+
 **Une fenêtre de taille nulle.** Une fenêtre réduite peut annoncer une taille nulle (sous Windows,
 d'après la conduite de winit : non vérifié, lot `fenetre-L1`). Une surface de taille nulle n'est
 **jamais** demandée à `gpu.md` (une chaîne d'images de taille nulle n'est pas une demande valide) :
@@ -90,8 +99,8 @@ couche l'exige, puis les fenêtres) ; le processus est ensuite fini par le syst�
 vérifie sur le backend de référence, la sortie de la boucle simulée des deux façons.
 **L'arrêt du module `gpu` vient après** (il est requis par `present`, qui s'arrête d'abord) : il
 peut être retenu **une fois**, au plus `gpu.device.close_wait_ms`, le temps que chaque file atteigne
-sa dernière valeur soumise (`gpu.md`, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](../010-carte-graphique/amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 1). Cette attente ne demande rien aux
-fenêtres et **n'attend pas les surfaces** (`gpu.md` amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](../010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 6, P194) : sous iOS, elle
+sa dernière valeur soumise (`gpu.md`, amendement `002-ce-que-la-premiere-partie-de-metal-pont-l1`, ligne 1). Cette attente ne demande rien aux
+fenêtres et **n'attend pas les surfaces** (`gpu.md` amendement `005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`, ligne 6, P194) : sous iOS, elle
 tombe dans le rappel de sortie, sur le fil principal, après que ce fil a détruit les surfaces, et y
 reste bornée ; ailleurs, une surface peut vivre encore, sa destruction finissant sur le fil
 principal (Apple) ou sur son fil de présentation (§3.7, ci-dessous) : le cœur natif de l'appareil,
@@ -150,7 +159,7 @@ après une **perte** de la carte, la frontière n'attend pas et garde les objets
 jusqu'à la fin du processus (`gpu.md`, F3, « Après une perte de l'appareil ») : une surface détruite
 plus tard ne libère donc rien sous la carte ; après un **arrêt ordinaire** (`module.disable gpu`, en
 cascade, ou l'arrêt du moteur), l'attente unique de F3, au plus `gpu.device.close_wait_ms`, est la
-seule attente permise dans un arrêt de module ; elle ne couvre pas les surfaces : le cœur de l'appareil est possédé ensemble par l'appareil et ses surfaces vivantes, et la dernière surface le rend sans rien attendre, ou le garde si la carte n'a pas fini (`gpu.md` amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](../010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 6, P194).
+seule attente permise dans un arrêt de module ; elle ne couvre pas les surfaces : le cœur de l'appareil est possédé ensemble par l'appareil et ses surfaces vivantes, et la dernière surface le rend sans rien attendre, ou le garde si la carte n'a pas fini (`gpu.md` amendement `005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`, ligne 6, P194).
 
 **Jamais deux surfaces sur une fenêtre : l'ordre.** Un rallumage (`module.enable present`, le
 rechargement, la réouverture après une perte, la reprise d'une sortie ci-dessous) peut arriver

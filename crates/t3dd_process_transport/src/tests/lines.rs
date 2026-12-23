@@ -1,10 +1,11 @@
 //! The error stream: its event lines passed as the call runs, the others kept only in its end; a
 //! line that is not text, a line too long; no allocation per line; under Unix, a stream held
 //! outside the tree, a drain bounded by what the pipe held, a pipe ended out of the set
-//! (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, points 6 and 8).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, points 6 and 8).
 
 use core::num::NonZeroU32;
 use std::fs::File;
+use std::io::Write;
 use std::time::Instant;
 
 use t3dd_command::{Status, codes};
@@ -110,16 +111,17 @@ fn reading_a_line_allocates_nothing() -> Outcome {
     let pending = trial.call("measure", "child")?;
     // Its first line read, the reading thread is warm.
     wait_until("the first line", || Probe::count(&trial.probe.lines) >= 1)?;
-    let go = trial.dir().join("go");
+    // Made before the window: the path of a file made is written on the heap under Windows.
+    let mut go = File::create(trial.dir().join("go"))?;
     let wanted = 1 + super::roles::MEASURED_LINES;
     let since = Instant::now();
     let window = t3dd_alloc::counting::AllocationWindow::open(&super::COUNTING_ALLOCATOR);
-    let started = File::create(&go);
+    let told = go.write_all(b"go");
     while Probe::count(&trial.probe.lines) < wanted && since.elapsed() < TEST_WAIT_LIMIT {
         std::thread::yield_now();
     }
     let allocated = window.allocated_bytes();
-    started?;
+    told?;
     assert_eq!(Probe::count(&trial.probe.lines), wanted);
     assert_eq!(allocated, 0, "the reading of {wanted} lines allocated");
     File::create(trial.dir().join("end"))?;
@@ -171,7 +173,6 @@ fn the_drain_reads_what_the_pipe_held_at_the_word_and_no_more() -> Outcome {
 #[test]
 #[cfg(unix)]
 fn a_finished_stream_leaves_the_poll_set() -> Outcome {
-    use std::io::Write;
     use std::os::fd::OwnedFd;
     use std::process::ChildStderr;
     use std::sync::mpsc;
@@ -215,13 +216,11 @@ fn a_finished_stream_leaves_the_poll_set() -> Outcome {
 #[test]
 #[cfg(windows)]
 fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     use t3dd_base::sync::MutexThroughPoison;
-    use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 
-    use super::STATE_LOOK;
-    use super::roles::{TRIAL_COMMAND, args_of, lead};
+    use super::{STATE_LOOK, role_command};
     use crate::stream::LEFT_REASON;
 
     /// The child that holds the stream: told to end (its file `go` written) and reaped, by
@@ -265,12 +264,7 @@ fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
     // A child launched by the test with a plain command, outside any job: its error stream, a
     // real one, held by a process the last signal of a call does not reach, is handed to the
     // transport in place of the stream of the next call.
-    let mut child = Command::new(std::env::current_exe()?)
-        .args(lead("plain"))
-        .args([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION])
-        .arg(args_of("lines", trial.dir(), "holder"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+    let mut child = role_command("lines", trial.dir(), "holder")?
         .stderr(Stdio::piped())
         .spawn()?;
     let held = child.stderr.take();

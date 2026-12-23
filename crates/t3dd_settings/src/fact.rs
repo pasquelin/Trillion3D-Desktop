@@ -1,6 +1,6 @@
 //! The facts of the machine: values read, never written by an author; what a derived default
 //! reads instead of a number taken on the machine of measure (DEC-105,
-//! `docs/design/reglages.md` §3.6). The levels of cores are a list of any length, never two
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.6). The levels of cores are a list of any length, never two
 //! fixed boxes.
 
 use core::fmt;
@@ -453,6 +453,8 @@ pub mod fact_names {
     pub const DISPLAY_ANY_HDR: &str = "display.any_hdr";
     /// `display.any_variable_refresh`: whether a display refreshes at a variable cadence.
     pub const DISPLAY_ANY_VARIABLE_REFRESH: &str = "display.any_variable_refresh";
+    /// `render.working_color_space`: the space of the colour of the views, by its name.
+    pub const RENDER_WORKING_COLOR_SPACE: &str = "render.working_color_space";
 }
 
 /// The modules that give facts, as the table of the known facts names them
@@ -464,6 +466,9 @@ pub mod fact_providers {
     pub const WINDOW: &str = "window";
     /// The module `gpu`, which gives the facts of the adapter; checked by `t3dd_gpu`.
     pub const GPU: &str = "gpu";
+    /// The module `render`, which gives the space of the colour of its views; checked by
+    /// `t3dd_renderer`.
+    pub const RENDER: &str = "render";
 }
 
 // The name `t3dd_alloc`, below the settings, gives a fact it names in a refusal, beside the name
@@ -472,7 +477,7 @@ t3dd_base::named_below! {
     fact_names::MEMORY_RETURNS_TO_SYSTEM => t3dd_alloc::settings::names::MEMORY_RETURNS_TO_SYSTEM,
 }
 
-/// The facts of P1 (`docs/design/reglages.md` §3.6, §3.18, §3.4): the table a design
+/// The facts of P1 (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.6, §3.18, §3.4): the table a design
 /// completes when it adds a fact (the GPU and the display in P2).
 pub const KNOWN_FACTS: &[KnownFact] = &[
     known(fact_names::OS, "facade", false, Means::Neutral),
@@ -595,7 +600,7 @@ pub const KNOWN_FACTS: &[KnownFact] = &[
     ),
     known(fact_names::DEVICE_CLASS, "facade", false, Means::Neutral),
     known(fact_names::PLATFORM_A11Y, "facade", true, Means::Neutral),
-    // The facts of the displays the module `window` gives (docs/design/presentation.md §3.8).
+    // The facts of the displays the module `window` gives (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md §3.8).
     known(
         fact_names::DISPLAY_COUNT,
         fact_providers::WINDOW,
@@ -692,6 +697,12 @@ pub const KNOWN_FACTS: &[KnownFact] = &[
     known(
         fact_names::GPU_RAYS,
         fact_providers::GPU,
+        true,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::RENDER_WORKING_COLOR_SPACE,
+        fact_providers::RENDER,
         true,
         Means::Neutral,
     ),

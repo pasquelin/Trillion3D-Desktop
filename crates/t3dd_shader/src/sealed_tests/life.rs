@@ -1,4 +1,4 @@
-//! The sealed tests of what the module takes of the layer by `010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` (lot
+//! The sealed tests of what the module takes of the layer by `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (lot
 //! `gpu-pipelines-vie`): the gate opened by the ends of the creations the layer gives, never by a
 //! reading of every creation in flight, a creation refused by a full table waiting for a place; the
 //! pipelines no content asks given back by `shader.trim`, and those of a package unloaded, once a
@@ -11,12 +11,14 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_gpu::{GpuError, GpuHandleSettings, PipelineFallbacks, PipelineId, PipelineState};
 
 use super::load::{package_of, package_value, package_with, shipped, test_recipes, written};
-use super::system::{config, load, on_device, on_device_with, system_of, until_open};
+use super::system::{
+    HeldWorker, config, load, on_device, on_device_spawning, on_device_with, system_of, until_open,
+};
 use crate::error::ShaderError;
-use crate::recipe::{AxisValues, Need, OwnerKey, PipelineQuality};
+use crate::recipe::{AxisValues, Need, PipelineQuality, owner_key};
 use crate::system::ShaderSystem;
 
-/// `shader_gate_opens_without_polling` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 1, `shaders-et-pipelines.md` amendment
+/// `shader_gate_opens_without_polling` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1, `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` amendment
 /// 3 point 15): the gate opens on the ends the layer gives, one at a time as `in_flight` allows;
 /// a point of service given no end reads no creation, so that a creation ended but not told
 /// leaves the gate as it is. Fault seen failing: a point of service that reads every creation in
@@ -24,15 +26,20 @@ use crate::system::ShaderSystem;
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn shader_gate_opens_without_polling() {
-    on_device(|shaders, device, host| {
+    on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let let_go = worker.let_go();
         let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
         let mut system = system_of(config());
         let _ = load(&mut system, device, package_of(shaders));
         assert_eq!(system.prepare_inventory(), 3);
         let gate = system.gate();
-        // The first creation handed to the layer (one in flight at most).
+        // The first creation handed to the layer (one in flight at most), its worker held: the
+        // point of service that asks it never reads its end.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], false);
         assert_eq!(system.waiting(), (2, 1));
+        drop(let_go);
         // Made by the works of the module gpu, its end in the ring of the watcher.
         let made = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             host();
@@ -159,7 +166,7 @@ fn a_full_table_of_the_layer_waits_for_a_place() {
             panic!("the triangle is declared");
         };
         assert_eq!(
-            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1)),
             Err(ShaderError::PipelinesFull)
         );
         assert_eq!(system.waiting(), (3, 0));
@@ -183,7 +190,7 @@ fn a_full_table_of_the_layer_waits_for_a_place() {
         assert_eq!(system.pipelines().count(), 3);
         assert!(!system.awaits_room());
         // The request parked is answered by the pipeline made.
-        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1));
+        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1));
         assert_eq!(
             asked.map(|resolved| resolved.quality),
             Ok(PipelineQuality::Specialized)
@@ -210,7 +217,7 @@ fn a_table_smaller_than_the_inventory_ends_the_loading() {
             panic!("the triangle is declared");
         };
         assert_eq!(
-            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1)),
             Err(ShaderError::PipelinesFull)
         );
         assert_eq!(system.parked_count(), 1);
@@ -228,7 +235,7 @@ fn a_table_smaller_than_the_inventory_ends_the_loading() {
     });
 }
 
-/// `trim_gives_back_unowned_pipelines` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2, `shaders-et-pipelines.md` amendment
+/// `trim_gives_back_unowned_pipelines` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2, `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` amendment
 /// 4): `shader.trim` forgets the specialized pipelines no owner asks and no entry of a loaded
 /// inventory names; an owned one, one the inventory prepared, and the fallbacks of a loaded recipe
 /// stay. A pipeline forgotten stays with the layer, drawn, until a table that no longer names it
@@ -252,7 +259,7 @@ fn trim_gives_back_unowned_pipelines() {
             panic!("the triangle is declared");
         };
         // The variant 1, asked during the loading, by a content that lets it go later.
-        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1));
+        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1));
         let Ok(asked) = asked else {
             panic!("the variant 1 is asked: {asked:?}");
         };
@@ -263,7 +270,7 @@ fn trim_gives_back_unowned_pipelines() {
         let released = device.pipeline_counts().released;
         // Owned, it stays.
         assert_eq!(system.trim(), 0);
-        assert_eq!(system.release(device.id(), OwnerKey(1)), 1);
+        assert_eq!(system.release(device.id(), owner_key(1)), 1);
         // No content asks it: forgotten by the module, still drawn until a table without it.
         assert_eq!(system.trim(), 1);
         assert_eq!(system.pipelines().count(), made - 1);
@@ -300,7 +307,7 @@ fn trim_gives_back_unowned_pipelines() {
 }
 
 /// A pipeline forgotten that a pipeline held still falls back on waits without a due of service
-/// (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`: never a period); the layer wakes the watchers of the ends as it takes a
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`: never a period); the layer wakes the watchers of the ends as it takes a
 /// pipeline back, and the next point of service gives the fallback back. Fault seen failing: a
 /// wake every `shader.prepare.retry_ms` for the whole session while the fallback is held.
 #[test]
@@ -383,14 +390,16 @@ fn second_package(shaders: &super::TestShaders) -> t3dd_shader_package::PackageB
 }
 
 /// A pipeline given back by the module whose creation had failed frees its place at once
-/// (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2, no native object): a package unloaded during the loading, on a
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2, no native object): a package unloaded during the loading, on a
 /// table full, makes the creations waiting for a place asked again in the same point of service,
 /// never failed. Fault seen failing: the wait noted before taken for the answer of the layer, and
 /// every entry of the gate failed while a place was free.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
-    on_device_with(lowest_table(), |shaders, device, host| {
+    on_device_spawning(lowest_table(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let _let_go = worker.let_go();
         let mut system = system_of(config());
         // A package whose triangle the layer refuses before any call (its pushed data past the
         // device), each refusal holding a place; its kernel is made.
@@ -414,7 +423,7 @@ fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
             panic!("the triangle of the second package is declared");
         };
         assert_eq!(
-            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1)),
             Err(ShaderError::PipelinesFull)
         );
         assert!(system.awaits_room());
@@ -422,6 +431,8 @@ fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
         assert_eq!(system.unload_package(first), Ok(()));
         let (_, _, _, build) = system.table_builder();
         system.table_published(build);
+        // What is asked stays in flight while it is counted, its worker held.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], false);
         assert_eq!(system.counts().failed_for_room, 0);
         // The head of the queue asked with its fallback: the two places freed taken.

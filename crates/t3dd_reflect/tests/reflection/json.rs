@@ -1,5 +1,5 @@
 //! The round trip in JSON through the reflection, without any serde derivation (the trial D
-//! of docs/design/ecs.md §10, taken up as a test): exact round trip, a value out of bounds
+//! of docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §10, taken up as a test): exact round trip, a value out of bounds
 //! and an unknown field refused with the name of the field; the 64-bit integers of the
 //! commands.
 

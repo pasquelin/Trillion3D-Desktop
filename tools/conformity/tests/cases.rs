@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bench_runner::test_support::TestFolder;
-use conformity_check::vocabulary_patterns::pattern;
+use conformity_check::vocabulary_patterns::{SHOWN_NAME_LINE, pattern};
 use conformity_check::{Section, Settings, Severity, check, check_with};
 use corpus::{Action, Case, cases, make};
 
@@ -166,6 +166,31 @@ fn every_report_is_covered_by_a_case() -> Result<(), String> {
     Ok(())
 }
 
+/// The one name shown granted passes once, at its line of its file: elsewhere, twice, or in
+/// another line of that file, it is refused.
+#[test]
+fn the_shown_name_granted_passes_at_its_one_line() -> Result<(), String> {
+    let (path, line) = SHOWN_NAME_LINE;
+    let name = pattern("root", 0).unwrap_or("absent");
+    let elsewhere = "crates/t3dd_editor/src/navigation.rs";
+    let once = format!("//! A file.\n{line}\n");
+    let twice = format!("{line}\n{line}\n");
+    let beside = format!("{line} // {name}\n");
+    let commented = format!("{line}\n// {name}\n");
+    let refused = |at: &str, line| vec![("refused-name", at.to_owned(), line)];
+    for (label, at, text, expected) in [
+        ("shown-once", path, &once, Vec::new()),
+        ("shown-elsewhere", elsewhere, &once, refused(elsewhere, 2)),
+        ("shown-twice", path, &twice, refused(path, 2)),
+        ("shown-beside", path, &beside, refused(path, 1)),
+        ("shown-commented", path, &commented, refused(path, 2)),
+    ] {
+        let errors = errors_of(label, &[(at, text)], Section::Vocabulary)?;
+        assert_eq!(errors, expected, "{label}");
+    }
+    Ok(())
+}
+
 /// The errors `section` finds in a repository made of `files` (path and content), each as its
 /// identifier, its file and its line.
 fn errors_of(
@@ -273,14 +298,18 @@ fn a_refusal_of_rust_says_its_line() -> Result<(), String> {
 }
 
 /// The refusals of the gate say their lines: a crate of P0 outside the list and a crate listed
-/// twice, the line of their row (for a crate listed twice, the second); a manifest that says
-/// another work package, the line of its key (review of LT4, F2).
+/// twice, the line of their row (for a crate listed twice, the second); a design that does not
+/// exist, the line of the first row that names it; a manifest that says another work package,
+/// the line of its key (review of LT4, F2). A row without a design names none.
 #[test]
 fn the_refusals_of_the_gate_say_their_lines() -> Result<(), String> {
     let table = "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
                  t3dd_a\tP0\t1\t-\tlib\tA.\n\
                  t3dd_b\tP1\t1\tplans/b.md\tlib\tB.\n\
-                 t3dd_b\tP1\t1\tplans/b.md\tlib\tB.\n";
+                 t3dd_b\tP1\t1\tplans/b.md\tlib\tB.\n\
+                 t3dd_c\tP1\t1\tplans/absent.md\tlib\tC.\n\
+                 t3dd_d\tP1\t1\tplans/absent.md\tlib\tD.\n\
+                 t3dd_e\tP1\t1\t\tlib\tE.\n";
     let manifest = "[package]\nname = \"t3dd_b\"\n\n[package.metadata.t3dd]\n\
                     chantier = \"P2\"\ndesign = \"plans/b.md\"\n\n[lints]\nworkspace = true\n";
     let mut found = errors_of(
@@ -288,6 +317,7 @@ fn the_refusals_of_the_gate_say_their_lines() -> Result<(), String> {
         &[
             ("tools/crates.tsv", table),
             ("crates/t3dd_b/Cargo.toml", manifest),
+            ("plans/b.md", "# B\n"),
         ],
         Section::Gate,
     )?;
@@ -302,6 +332,7 @@ fn the_refusals_of_the_gate_say_their_lines() -> Result<(), String> {
                 5
             ),
             ("p0-not-exempt", "tools/crates.tsv".to_owned(), 2),
+            ("table-design-missing", "tools/crates.tsv".to_owned(), 5),
         ]
     );
     Ok(())
@@ -325,6 +356,51 @@ fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {
             "docs/specs/P1/001-more/001-etude-reference.md".to_owned(),
             3
         )]
+    );
+    Ok(())
+}
+
+/// A dead link of a spec and a missing document of an origin say their lines, once each: the line
+/// of the link, and the line of the key `origin` of a text of several lines.
+#[test]
+fn a_dead_link_and_a_missing_document_say_their_lines() -> Result<(), String> {
+    let lot = "docs/specs/P1/033-lot/001-lot.md";
+    let found = errors_of(
+        "dead-link",
+        &[(lot, "# Lot\n\n[here](001-lot.md) and [there](absent.md)\n")],
+        Section::Documentation,
+    )?;
+    assert_eq!(found, [("dead-link", lot.to_owned(), 3)]);
+    let found = errors_of(
+        "origin",
+        &[(
+            "tools/a.rs",
+            "#[setting(default = 1,\n    origin = \"reasoning: a rule \\\n        \
+             (docs/regles/absent.md)\")]\nstruct A;\n",
+        )],
+        Section::CleanCode,
+    )?;
+    assert_eq!(
+        found,
+        [("origin-document-missing", "tools/a.rs".to_owned(), 2)]
+    );
+    let boundary = "crates/t3dd_a/src/lib.rs";
+    let found = errors_of(
+        "boundary-origin",
+        &[
+            ("tools/frontieres-autorisees.txt", "t3dd_a    a-library\n"),
+            (
+                boundary,
+                "#[setting(origin = \"reasoning: docs/regles/absent.md\")]\nstruct A;\n",
+            ),
+            ("tools/a.rs", "include!(\"../crates/t3dd_a/src/lib.rs\");\n"),
+        ],
+        Section::CleanCode,
+    )?;
+    assert_eq!(
+        found,
+        [("origin-document-missing", boundary.to_owned(), 1)],
+        "a file of a boundary crate brought in elsewhere says it once"
     );
     Ok(())
 }
@@ -380,12 +456,13 @@ fn one_thread_and_many_say_the_same_on_many_batches() -> Result<(), String> {
     };
     let one = check_with(&root, &[], &threads(1)).map_err(|error| error.to_string())?;
     assert!(one.files > 40, "{} files", one.files);
-    // A number of threads asked, so that the comparison holds on a machine of one core: the
-    // files make more batches than that.
+    // The files make more batches than the threads asked, which the pass keeps within the cores
+    // of the machine.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let four = check_with(&root, &[], &threads(4)).map_err(|error| error.to_string())?;
     let per_core = check_with(&root, &[], &threads(0)).map_err(|error| error.to_string())?;
     assert_eq!(one.threads, 1);
-    assert_eq!(four.threads, 4);
+    assert_eq!(four.threads, cores.min(4));
     let kinds: BTreeSet<&str> = one.errors().map(|finding| finding.kind).collect();
     assert_eq!(
         kinds,

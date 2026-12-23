@@ -1,4 +1,4 @@
-//! The schema of the settings (`docs/design/reglages.md` §3.14; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 11): built
+//! The schema of the settings (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.14; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 11): built
 //! once, it says what the validation does; the page of the manual is drawn from it; every file
 //! of settings shipped validates against it; a setting of development is absent from a
 //! production.
@@ -51,7 +51,7 @@ pub struct ProbeSettings {
 
     /// A count.
     #[reflect(range(1..=64), unit = "count(items)")]
-    #[setting(default = 8, machine = none, origin = "reasoning: see docs/notes/count.md",
+    #[setting(default = 8, machine = none, origin = "reasoning: see docs/regles/10-tout-reglable.md",
               sources = "project, session", writer = author)]
     pub count: u32,
 
@@ -63,7 +63,7 @@ pub struct ProbeSettings {
 
     /// A distance.
     #[reflect(range(0.5..=100.0), unit = "m")]
-    #[setting(default = 10.0, machine = none, origin = "trillion3d: docs/references/rendu.md §4",
+    #[setting(default = 10.0, machine = none, origin = "trillion3d: docs/regles/11-trillion3d.md",
               sources = "project, session", writer = author)]
     pub distance: f32,
 

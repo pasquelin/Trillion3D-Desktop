@@ -1,5 +1,5 @@
-//! The host the tool is attached to, through the link (docs/design/commandes.md §3.1, §3.12;
-//! commandes.md §3.12.2; commandes.md §3.9.2): connections made on demand and kept idle, one per
+//! The host the tool is attached to, through the link (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.1, §3.12;
+//! docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2): connections made on demand and kept idle, one per
 //! call in flight, so that no lock is held while a call waits for its answer; the catalogue read
 //! once per fingerprint and kept on the disk; the bound of the host compared to the tool's. When
 //! the tool stops, every call in flight is cut ([`RemoteHost::cut`]): none waits for its answer
@@ -321,16 +321,18 @@ mod tests {
         }
     }
 
-    /// Whether the user alone may read and write the file at `path`: always said where the system
-    /// has no such rights, as the writing of a private file promises none there.
+    /// Whether the user alone may read and write the file at `path`.
+    #[cfg(unix)]
     fn of_the_user_alone(path: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o777 == 0o600)
-        }
-        #[cfg(not(unix))]
-        path.exists()
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o777 == 0o600)
+    }
+
+    /// Never said where the system has no such rights: the writing of a private file promises none
+    /// there.
+    #[cfg(not(unix))]
+    fn of_the_user_alone(_path: &Path) -> bool {
+        false
     }
 
     impl StorageBackend for Asked {
@@ -413,12 +415,18 @@ mod tests {
         assert_eq!(std::fs::read(&path)?, b"catalogue");
         // Over the file that was readable by all.
         write_on(&files, folder.path(), &path, b"token", true)?;
+        // Known to be private where the system has rights to say it.
+        let renamed = if cfg!(unix) {
+            "renamed, private"
+        } else {
+            "renamed"
+        };
         assert_eq!(
             std::mem::take(&mut *files.asked.locked()),
-            ["renamed, private", "folder synced"]
+            [renamed, "folder synced"]
         );
         assert_eq!(std::fs::read(&path)?, b"token");
-        assert!(of_the_user_alone(&path));
+        assert_eq!(of_the_user_alone(&path), cfg!(unix));
         assert_eq!(std::fs::read_dir(folder.path())?.count(), 1);
         Ok(())
     }

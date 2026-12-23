@@ -1,4 +1,4 @@
-//! The list of the objects projected on demand (docs/design/scene.md §3.20), sorted, changed by
+//! The list of the objects projected on demand (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.20), sorted, changed by
 //! steps that the node takes under its budget: the roots of a partial projection merged in, the
 //! objects of a removal taken out. A step moves a whole range of the list at once (one
 //! `copy_within`), between two objects merged or taken out: the clock of the passage is read

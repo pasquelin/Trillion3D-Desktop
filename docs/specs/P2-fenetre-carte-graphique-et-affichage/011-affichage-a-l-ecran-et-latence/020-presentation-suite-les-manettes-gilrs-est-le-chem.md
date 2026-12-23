@@ -8,7 +8,7 @@ Linux ; sous Windows, **en repli seulement**, tant qu'une manette que XInput ne 
 branchée (ci-dessous) ; sous macOS, seulement si `input.gamepad.path = gilrs`. Deux chemins natifs
 retirent l'âge qu'ajoute un fil qui sonde à son rythme, et la perte d'un appui bref :
 
-- **Windows : GameInput** (DEC-268, amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md) ; sources GI1 à GI9). Toutes les manettes que
+- **Windows : GameInput** (DEC-268, amendement `012-gameinput-des-p2-pour-les-manettes-sous-windows` ; sources GI1 à GI9). Toutes les manettes que
   GameInput voit (Xbox, par ses pilotes ; les manettes HID qu'il sait lire par ses correspondances,
   dont celles d'autres constructeurs, GI9) passent par lui, et lui seul (un seul producteur,
   ci-dessus) :
@@ -32,7 +32,7 @@ retirent l'âge qu'ajoute un fil qui sonde à son rythme, et la perte d'un appui
     repli** si `input.gamepad.fallback = allow` (défaut), **ou bloque les manettes, dit**, avec
     `block` ; la raison est celle du dernier candidat essayé, ou « aucun moteur trouvé », publiée
     (`input.gamepad.status`, événement `input.gamepad.path_changed`). **Un candidat chargé qui
-    échoue** (aucune interface rendue) **reste chargé et n'est plus jamais appelé** (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md),
+    échoue** (aucune interface rendue) **reste chargé et n'est plus jamais appelé** (amendement `012-gameinput-des-p2-pour-les-manettes-sous-windows`,
     point 28) : rien n'écrit que son chargement ou son initialisation manquée n'a lancé aucun fil
     (GI12), et le décharger relèverait de la même précondition non lue que PW47 ; deux bibliothèques
     de GameInput peuvent donc être chargées dans le processus, dont une seule sert : qu'elles ne se
@@ -56,7 +56,7 @@ retirent l'âge qu'ajoute un fil qui sonde à son rythme, et la perte d'un appui
     exécute. La boucle du fil (FW2) attend **ensemble** ses messages, son arrêt et la **poignée du
     répartiteur**, qui « signale quand du travail est disponible » (GI8) ; **sans délai** au repos
     quand seul GameInput sert (en jeu, sous un seuil de réveil non nul, le délai tombe aux visées,
-    ci-dessous). **Une seule règle pour le travail en file** (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md), point 11) : réveillé
+    ci-dessous). **Une seule règle pour le travail en file** (amendement `012-gameinput-des-p2-pour-les-manettes-sous-windows`, point 11) : réveillé
     par la poignée, le fil appelle **une** tranche de `Dispatch` (visée `input.gameinput.dispatch_quota_us`,
     une cible et non une borne, GI12), parcourt aussitôt les lectures des manettes que cette tranche a
     marquées, puis regarde ce que `Dispatch` a rendu : **s'il reste du travail** (`Dispatch` rend vrai,
@@ -75,7 +75,7 @@ retirent l'âge qu'ajoute un fil qui sonde à son rythme, et la perte d'un appui
     rendrait « il reste du travail » sans rien livrer (du travail interne de GameInput, des éléments
     que nos rappels filtrés ne voient pas, un élément remis en file : rien de cela n'est écrit, GI12) :
     `Rearm::Again` ferait alors repasser la boucle sans fin, **un cœur à 100 %**, au repos, sans
-    jamais passer par l'attente (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md), point 25). Ils sont **gardés ensemble** : la source
+    jamais passer par l'attente (amendement `012-gameinput-des-p2-pour-les-manettes-sous-windows`, point 25). Ils sont **gardés ensemble** : la source
     compte **les passages de suite qui n'ont rien livré** (aucune lecture, aucun avis), qu'ils
     viennent d'un retour d'attente immédiat (la poignée trouvée levée dès l'entrée dans l'attente) ou
     d'un `Again` ; un passage qui livre quelque chose remet le compte à zéro ;
@@ -97,7 +97,7 @@ retirent l'âge qu'ajoute un fil qui sonde à son rythme, et la perte d'un appui
     au repos entre deux visées).
     **Aucun réveil périodique de notre fait** : rien n'arrive, rien ne réveille ; le seul réveil est
     l'arrivée d'une lecture ou d'un avis d'appareil.
-  - **Une manette posée qui produit des lectures, et ce qui se passe au repos** (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md),
+  - **Une manette posée qui produit des lectures, et ce qui se passe au repos** (amendement `012-gameinput-des-p2-pour-les-manettes-sous-windows`,
     point 14). Qu'un appareil immobile produise des lectures (rapports HID répétés, bruit d'un
     manche) n'est pas écrit dans la documentation ; **s'il en produit, la conséquence entière, sans
     garde, serait** : le fil réveillé à la cadence des rapports de l'appareil ; chaque lecture qui
@@ -107,7 +107,7 @@ retirent l'âge qu'ajoute un fil qui sonde à son rythme, et la perte d'un appui
     redessinerait, une manette posée sur la table**, contre « aucun réveil au repos » (C-5, DEC-241).
     **Deux gardes,
     chacune avec un défaut** : (1) **un plancher de réveil des axes, au producteur**,
-    `input.gamepad.axis_change_floor_permille` (**3 ‰** par défaut ; amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md), point 26, qui
+    `input.gamepad.axis_change_floor_permille` (**3 ‰** par défaut ; amendement `012-gameinput-des-p2-pour-les-manettes-sous-windows`, point 26, qui
     remplace la forme du point 14). **Il ne touche jamais à la valeur que le jeu lit** : la case de
     l'appareil (`InputStateBoard`) reçoit **chaque** valeur lue, exacte, avec son heure ; la
     frontière du pas et la lecture du début de l'image prennent la valeur d'un axe absolu dans cette
@@ -129,7 +129,7 @@ retirent l'âge qu'ajoute un fil qui sonde à son rythme, et la perte d'un appui
     sur un octet fait alors dessiner, ce que C-5 et B6 relèvent par modèle ; c'est plus de soixante
     fois moins que la zone morte par défaut d'un moteur répandu (0,2, I2), que la carte d'entrées
     applique ensuite à sa place (§3.10) ; 0 fait un événement de toute lecture. (2) **Le seuil
-    de réveil de GameInput** `input.gameinput.wake_threshold_permille`, **0 par défaut** (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md), point 26 : plus `auto` au plancher) : un seuil posé devient le seuil analogique du rappel de
+    de réveil de GameInput** `input.gameinput.wake_threshold_permille`, **0 par défaut** (amendement `012-gameinput-des-p2-pour-les-manettes-sous-windows`, point 26 : plus `auto` au plancher) : un seuil posé devient le seuil analogique du rappel de
     lecture (GI8 ; montré par la page des rappels, absent de la page de référence, GI12 : `[à
     vérifier dans l'en-tête]` ; s'il manque, le réglage est bloqué et dit), et une lecture sous le
     seuil ne réveille même pas le fil ; mais **à quoi GameInput compare ce seuil n'est pas écrit**
@@ -200,7 +200,7 @@ retirent l'âge qu'ajoute un fil qui sonde à son rythme, et la perte d'un appui
     autres (FW9).
   - **Le focus.** Le moteur d'exécution livré à côté du jeu ne gère pas le focus (GI4) : la règle du
     focus du processus de ce design s'applique à GameInput comme à tout producteur hors du fil
-    principal (amendement [`008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite`](amendements/008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite.md), points 26 et 44 : `input.background`, `accepts_presses`) ; l'entrée en
+    principal (amendement `008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite`, points 26 et 44 : `input.background`, `accepts_presses`) ; l'entrée en
     arrière-plan n'est jamais demandée à GameInput.
   - **Ce que coûte ce chemin.** Aucune allocation de notre code en régime : la table des manettes
     de la frontière (une case par appareil, sa dernière lecture gardée, son dernier état) est
@@ -287,3 +287,72 @@ de texte, et l'enregistrement en porte la position et la longueur ; la saisie de
 éteinte par défaut dans un jeu (`window.ime_default`), allumée par l'interface quand un champ de
 texte prend le focus (P3b).
 
+#### 3.9.1 Ce qu'une interface du moteur reçoit (l'éditeur)
+
+Un jeu lit les anneaux de l'entrée. Une interface du moteur, comme l'éditeur, a besoin de plus : le signe
+d'une touche, la position du pointeur, les fenêtres filles. Elle les reçoit par la même boucle, sans
+employer `winit`.
+
+**La ligne des événements** (`EventLine`). L'interface l'inscrit par `WindowClient::serve_events`. La
+boucle la fabrique sur le fil principal et la garde d'une vie du module à l'autre. Elle lui donne chaque
+événement, une fois la table des fenêtres à jour. Un appui que l'en-tête de la fenêtre prend ne va qu'à
+l'en-tête. À la fin d'un passage, elle la sert une fois, avant
+d'appliquer les demandes : une demande faite là s'applique dans le même passage. La ligne dit par `due`
+quand elle veut le passage suivant. Un autre fil la réveille par `WindowClient::wake_loop`. Le client
+d'une vie finie ne demande plus rien à la boucle : `EventWindows::client` donne celui de la vie servie. Sans ligne,
+un événement coûte un test. Avec une ligne, la boucle n'alloue rien, à chaque déplacement du pointeur
+compris.
+
+**Les touches.** Une touche porte deux choses :
+
+| Ce qu'on lit | Type | Pour quoi |
+|---|---|---|
+| sa place sur le clavier | `KeyPlace`, son usage HID | les commandes d'un jeu, les raccourcis de position |
+| son sens selon la disposition | `LogicalKey` : un nom, un signe, une touche morte | les raccourcis écrits par leur signe |
+
+Une touche sans usage HID va à la ligne seule, jamais à l'anneau. Les touches maintenues (Majuscule,
+Contrôle, Alt, Commande) arrivent par `Modifiers`, sans touche au départ du focus.
+
+**Le texte.** Un champ de texte lit `Text`, jamais la touche : lui seul porte un signe composé. Il ouvre la
+méthode de saisie (`WindowChange::Ime`) quand il prend le focus. Sans elle, macOS ne compose pas les
+touches mortes. `Composition` donne le texte en cours, à montrer au curseur ; vide, la composition est
+finie. `WindowChange::CompositionArea` dit où le texte s'écrit, pour y placer la liste des choix. macOS
+donne un texte même quand Commande est maintenue : le champ l'écarte alors.
+
+**Le pointeur.** `PointerMoved` donne sa position en pixels de la fenêtre, depuis le coin haut gauche de
+la zone intérieure. Pendant qu'un bouton est maintenu, elle peut sortir de la fenêtre. Un curseur
+verrouillé n'a pas de position : rien n'est dit. Un jeu tourne sa vue par le mouvement brut, jamais par
+cette position.
+
+**Les fenêtres filles** (`WindowPlacement::child`). Une fille nomme sa mère et son rôle. Elle se ferme avant
+sa mère, sa surface rendue d'abord. Une fille dont la mère est partie est refusée.
+
+| Système | Palette | Menu et bulle d'aide | Au-dessus de la mère par |
+|---|---|---|---|
+| Windows | oui | oui | la fenêtre propriétaire du système |
+| macOS | oui | oui | le niveau de la fenêtre, baissé sous les fenêtres ordinaires quand l'application perd le focus |
+| X11 | oui | oui, hors du gestionnaire de fenêtres | le même niveau et le type de la fenêtre |
+| Wayland | oui, placée par le système | non : `window.child_unavailable` | rien |
+| Android, iOS | selon le système | non : `window.child_unavailable` | rien |
+
+Le niveau baissé est sous les fenêtres ordinaires, jamais parmi elles. Une fenêtre qui entre dans un niveau
+peut passer devant celles qui y sont déjà : elle couvrirait l'application que la personne vient d'ouvrir.
+Pendant ce temps, la mère peut couvrir sa fille ; la fille revient devant avec le focus. Le niveau baisse
+un dixième de seconde après la perte du focus : passer d'une fenêtre du moteur à une autre ne fait rien
+clignoter. Un menu ouvert sans le focus s'ouvre au niveau ordinaire, au-dessus de sa mère. Un menu X11 échappe
+au gestionnaire de fenêtres, donc au niveau : l'interface le ferme quand le focus part. Sous Windows, la fille
+se cache avec sa mère réduite ; sous macOS et X11, l'interface la cache.
+
+Là où le système ne pose pas un menu, l'interface le dessine dans sa fenêtre.
+`WindowClient::floats_children` le dit d'avance, une fois la boucle lancée. Un menu demandé avant est refusé
+par la boucle : la ligne reçoit `closed`. Le lien direct entre deux fenêtres (`with_parent_window`)
+est écarté : `winit` le marque `unsafe`, et sous Windows il coupe la fille au bord de la mère. Un appui
+dans un menu peut lui donner le focus (macOS, Windows) : l'interface le rend par `WindowChange::Focus`.
+
+**La place sur le bureau.** `EventWindows::frame_of` lit la place d'une fenêtre à son ouverture et à la fin
+d'un passage. Wayland ne la donne pas : la réponse est vide. `WindowPlace` nomme le coin du cadre. Une place à
+garder s'écrit depuis le coin de son écran (`WindowPlace::OnDisplay`, donné par `EventWindows::place_of`) :
+sous macOS, deux écrans d'échelles différentes n'ont pas de pixels communs, et `Desktop` y est ambigu. D'un
+lancement à l'autre, macOS et X11 peuvent changer le numéro d'un écran : l'interface garde aussi son nom. Une place
+dans la mère reste juste quand la mère et la fille sont sur deux écrans d'échelles différentes. La marque « document modifié » existe sous macOS seulement ;
+ailleurs, le titre le dit.

@@ -2632,6 +2632,7 @@ impl spied_storage::StorageSpy for Watching {
                     cause: "failure of test".to_owned(),
                     not_found: false,
                     waiting: false,
+                    keeps_no_lock: false,
                 });
             }
             spied_storage::LockAsked::Write { sync, .. } => {
@@ -3078,7 +3079,7 @@ fn a_folder_given_back_stays_adopted_while_another_resume_holds_a_point_of_it() 
     Ok(())
 }
 
-// --- One place for a resume (docs/design/commandes.md §3.7.3) ------------
+// --- One place for a resume (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3) ------------
 
 /// The settings of the tests with one place for the jobs: `job.max_running` at 1.
 fn one_place() -> crate::settings::CommandSettingsValues {
@@ -3648,7 +3649,7 @@ fn a_resume_of_a_point_under_another_command_is_refused() -> Outcome {
     Ok(())
 }
 
-// --- New written, then old erased (docs/design/commandes.md §3.7.1) ---------------
+// --- New written, then old erased (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1) ---------------
 
 /// A job that writes a checkpoint and goes on; started again from one, it ends at once,
 /// without a point of its own.
@@ -4447,6 +4448,35 @@ fn a_cancel_as_a_step_keeps_aside_for_its_sleep_ends_it() -> Outcome {
     Ok(())
 }
 
+/// What a job waited on comes between the step that asks to sleep and its keeping: the wake finds
+/// nothing aside, and the keeping takes the job again. Fault: `resume_job` in place of the wake,
+/// whose ask a sleep never reads: the job sleeps for ever.
+#[test]
+fn a_wake_as_a_step_keeps_aside_for_its_sleep_takes_it_again() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    let registry = registry_on_storage(
+        Box::new(storage),
+        &settings(),
+        &[&DEMO_SET_OF, &PANICS_RESUMED_SET],
+    )?;
+    let runner = held_jobs(&registry);
+    let job = ask_job(&registry, "ck.nap.run", "{}")?;
+    let set = registry
+        .jobs
+        .before_sleep_kept
+        .set(Box::new(move |registry: &Registry, kept| {
+            if kept == job {
+                // Nothing is aside yet.
+                assert!(!registry.wake_job(job));
+            }
+        }));
+    assert!(set.is_ok(), "no hook before");
+    while runner.run_once(&registry) > 0 {}
+    let info = registry.job_info(job).ok_or("kept")?;
+    assert_eq!(info.state, JobState::Finished);
+    Ok(())
+}
+
 /// A storage, a registry over it with the commands of the second round and a runner that
 /// stops on demand, and the point left by a job of `command` cancelled after its first step.
 fn left_with_stopping(command: &str) -> Outcome<(LeftPoint, std::sync::Arc<StoppingRunner>)> {
@@ -4570,6 +4600,7 @@ impl spied_storage::StorageSpy for FailingLooks {
                     cause: "failure of test".to_owned(),
                     not_found: false,
                     waiting: false,
+                    keeps_no_lock: false,
                 },
             )));
         }
@@ -4687,5 +4718,77 @@ fn life_resume_from_elsewhere_of_a_track_job_is_applied_by_its_track() -> Outcom
             && end.result_as::<ValueResult>().map(|result| result.value) == Some(5)),
         "{ends:?}"
     );
+    Ok(())
+}
+
+/// What hears `job.finished` on `registry`, and the states it told so far.
+fn ends_heard(registry: &Registry) -> Outcome<crate::test_support::Heard> {
+    Ok(crate::test_support::Heard::of(registry, &["job.finished"])?)
+}
+
+/// The states `job.finished` told so far, in their order.
+fn told(heard: &mut crate::test_support::Heard, registry: &Registry) -> Vec<u64> {
+    /// Fixed (test): more ends than the tests start jobs.
+    const ENDS_READ: usize = 16;
+    let told = heard.all(registry, ENDS_READ);
+    told.iter().map(|(_, payload)| payload[1]).collect()
+}
+
+/// The stop cancels a job kept aside by its pause and one its runner holds, says how many are
+/// left until none is, and wakes the host at each end. Faults posed: a job paused not counted →
+/// none left at the first look; no wake at the end of a job → the host sleeps to its due.
+#[test]
+fn the_stop_cancels_the_jobs_left_and_is_woken_by_their_ends() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let _wakes = count_service_wakes(&registry);
+    let mut heard = ends_heard(&registry)?;
+    let paused = start(&registry)?;
+    runner.run_once(&registry);
+    registry.pause_job(paused)?;
+    runner.run_once(&registry);
+    let _running = start(&registry)?;
+    assert_eq!(registry.cancel_jobs_for_the_stop(), 2);
+    // The mark of the wake taken down, as a pass of the host does before it sleeps.
+    registry
+        .global_wake_asked
+        .store(false, core::sync::atomic::Ordering::SeqCst);
+    while runner.run_once(&registry) > 0 {}
+    // The mark, not the count of the wakes: `job.finished` wakes too, but before its job is over.
+    assert!(
+        registry
+            .global_wake_asked
+            .load(core::sync::atomic::Ordering::SeqCst),
+        "the end of a job wakes the host that waits for it"
+    );
+    assert_eq!(registry.cancel_jobs_for_the_stop(), 0);
+    assert_eq!(registry.end_jobs_left(), 0);
+    assert_eq!(
+        told(&mut heard, &registry),
+        [u64::from(JobState::Cancelled.byte()); 2]
+    );
+    Ok(())
+}
+
+/// What the runner never runs again is told cancelled by the stop: the job kept aside, the job a
+/// stopped runner gives back, the job a step still holds; a step that ends after says nothing
+/// more. Fault posed: the end told without its claim → the job of the late step is told twice.
+#[test]
+fn the_jobs_a_stopped_runner_left_are_told_cancelled_once() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut heard = ends_heard(&registry)?;
+    let paused = start(&registry)?;
+    runner.run_once(&registry);
+    registry.pause_job(paused)?;
+    runner.run_once(&registry);
+    // Held by the runner, as by a step that outlives the scheduler.
+    let _held = start(&registry)?;
+    assert_eq!(registry.end_jobs_left(), 2);
+    let cancelled = [u64::from(JobState::Cancelled.byte()); 2];
+    assert_eq!(told(&mut heard, &registry), cancelled);
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(told(&mut heard, &registry), cancelled);
+    assert_eq!(registry.end_jobs_left(), 0);
     Ok(())
 }

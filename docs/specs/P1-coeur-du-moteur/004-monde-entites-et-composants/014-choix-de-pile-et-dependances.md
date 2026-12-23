@@ -193,7 +193,7 @@ deviennent ceux de la capacité réservée. Test à L3, écrit dès maintenant s
 | descripteurs statiques, aucune inscription au démarrage (P1, D5) | absent : registre de types rempli au démarrage (ou inscription automatique, par l'éditeur de liens) | offert (constante par type) | sans objet (pas de descripteur) | offert |
 | documentation, bornes, unités, motifs des champs (P1 : commandes, réglages) | documentation (option) et attributs personnalisés | documentation et attributs | `schemars` : schéma JSON seulement | offert, au niveau « exécution » sauf les textes |
 | lecture et écriture par chemin (P3b inspecteur) | offert | offert (« peek », « poke ») | absent | offert |
-| sérialisation vers nos formats (P1 scène, P4) | offert par `serde` | offert, beaucoup de formats | offert | par visiteur ; nos formats écrits chez nous (scène : `scene.md`) |
+| sérialisation vers nos formats (P1 scène, P4) | offert par `serde` | offert, beaucoup de formats | offert | par visiteur ; nos formats écrits chez nous (scène : `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) |
 | versions de type, alias, empreinte de forme (P1 scène) | absent | absent | absent | offert |
 | drapeaux de réplication, réglage de quantification (P9) | attributs libres possibles, non lus par rien | idem | absent | offert |
 | genres « référence d'entité », « position du monde » pour remapper et vérifier les repères (P1, P6) | absent | absent | absent | offert |
@@ -227,13 +227,13 @@ Résolu le 2026-11-17 dans un projet d'essai hors du dépôt (toolchain 1.99.1),
 | `syn` (macros seulement) | 3.0.10 | `default-features = false`, `derive`, `full` (nécessaire pour que `#[system]` analyse une fonction entière, `ItemFn`), `parsing`, `printing`, `proc-macro`, `clone-impls` ; `full` n'active aucune dépendance de plus (page des options de `syn` 3.0.10, https://docs.rs/crate/syn/latest/features, lue le 2026-11-17), la chaîne de licences est donc inchangée | MIT OR Apache-2.0 | `proc-macro2` 1.0.107 (MIT OR Apache-2.0), `quote` 1.0.47 (idem), `unicode-ident` 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0) : liste blanche | admise |
 | `quote` | 1.0.47 | défaut | MIT OR Apache-2.0 | `proc-macro2` | admise |
 | `proc-macro2` | 1.0.107 | défaut | MIT OR Apache-2.0 | `unicode-ident` | admise |
-| `atomic_refcell` (`t3dd_ecs`, forme B) | 0.1.14 | défaut | Apache-2.0 OR MIT | aucune | admise ; proposée par `ordonnanceur.md`, qui la pèse sur les trois critères de DEC-102 (son §10) |
+| `atomic_refcell` (`t3dd_ecs`, forme B) | 0.1.14 | défaut | Apache-2.0 OR MIT | aucune | admise ; proposée par `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, qui la pèse sur les trois critères de DEC-102 (son §10) |
 | `hecs` (`t3dd_ecs`, `src/storage/**` seulement, **si la bascule de DEC-114 a lieu**, question 6) | 0.11.2 | `default-features = false`, `std` | MIT OR Apache-2.0 | `hashbrown` 0.17.1 (MIT OR Apache-2.0), `foldhash` 0.2.0 (Zlib), `spin` 0.12.3 (MIT), lus dans le `Cargo.lock` du banc et leurs manifestes ; chaîne contrôlée avec ces options par le banc `prep-ecs` (`cargo-deny` 0.21.0, `deny.toml` du dépôt, `--all-features`, 2026-11-18) : `bans ok, licenses ok, sources ok` | admise ; `unsafe` interne (237 occurrences dans son source, §10, « Frontières non Rust ») : bibliothèque éprouvée, aucun `unsafe` chez nous |
 | `serde` (`t3dd_reflect`, feature `serde`, sans dérivation) | 1.0.229 | `default-features = false`, `std` | MIT OR Apache-2.0 | `serde_core` 1.0.229 (idem) | admise ; déjà dans la stack (`04-stack-imposee.md`) |
 
 Ces dépendances, résolues ensemble le 2026-11-17 (`syn`, `quote`, `proc-macro2`, `serde` sans
 dérivation, `atomic_refcell`) : **licenses ok**. `t3dd_reflect` n'a qu'une dépendance tierce,
-optionnelle (`serde`) ; `t3dd_ecs` n'en a qu'une, `atomic_refcell` (forme B du §3.9), et deux si la bascule de DEC-114 a lieu (`hecs`, ligne ci-dessus) : tout le reste vient du socle (`core.md`) et de la bibliothèque standard. Les candidates du banc
+optionnelle (`serde`) ; `t3dd_ecs` n'en a qu'une, `atomic_refcell` (forme B du §3.9), et deux si la bascule de DEC-114 a lieu (`hecs`, ligne ci-dessus) : tout le reste vient du socle (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) et de la bibliothèque standard. Les candidates du banc
 (`bevy_ecs` 0.20.1 avec `std` et `multi_threaded`, `hecs` 0.11.2, `glam` 0.34) ont été résolues
 ensemble et contrôlées de même : licenses ok ; elles n'entrent que dans le projet du banc,
 exclu du workspace.
@@ -310,7 +310,7 @@ question 6 l'a décidé (DEC-128) ; jamais un `unsafe` glissé dans `t3dd_ecs`.
 
 Bibliothèques tierces à `unsafe` interne : à l'exécution, `atomic_refcell` 0.1.14 (15
 occurrences du mot `unsafe` dans son source, une cellule à emprunt dynamique dont le compteur
-est atomique ; dépôt de Mozilla, 16,7 millions de téléchargements selon `ordonnanceur.md` §10) :
+est atomique ; dépôt de Mozilla, 16,7 millions de téléchargements selon `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §10) :
 c'est elle qui offre l'interface sûre de la forme B ; sans elle, il faudrait la forme A et une
 portée. À l'exécution aussi, **sous l'option `serde` de `t3dd_reflect` seulement** (les
 adaptateurs JSON de `t3dd_command`) : `serde` 1.0.229 et `serde_core`, dont le code de

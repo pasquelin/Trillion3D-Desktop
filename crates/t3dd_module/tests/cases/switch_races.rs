@@ -11,10 +11,11 @@ use super::common::{
     Bench, CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener,
     Latch, Latched, SPENT_LOT, StepHold, UNCHANGED, ask, closed, command_settings, head_of,
     history, host_facts, place, prepare_and_attach, present, rest, result, scheduler, serve,
-    serve_in, serve_until, serve_until_holds, switch_of, switch_when_entered, until, values, world,
+    serve_in, serve_until, serve_until_holds, switch_of, switch_when_entered, trim_all, until,
+    values, world,
 };
 use super::endings::{LONG_WAIT_MS, agent};
-use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_alloc::TrimReport;
 use t3dd_base::{EngineError, ModuleName};
 use t3dd_command::{
     CallRequest, CallTicket, CommandDecl, CommandSet, Registry, RegistryBuilder, Status,
@@ -372,7 +373,7 @@ fn enable_while_the_host_stops_a_module_starts_it_again() -> Outcome {
         ModuleState::On
     ));
     let mut trimmed = TrimReport::new();
-    bench.host.trim(TrimScope::All, &mut trimmed, None);
+    trim_all(&mut bench.host, &mut trimmed, None);
     send_during_a_pass(
         &mut bench.host,
         &mut ctx,
@@ -1522,7 +1523,7 @@ fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
             assert!(serve_until(host, ctx, "torn_top", ModuleState::On));
             assert!(rest(host, ctx));
             let mut trimmed = TrimReport::new();
-            host.trim(TrimScope::All, &mut trimmed, None);
+            trim_all(host, &mut trimmed, None);
             let counted = allocations_of!(|| {
                 serve(host, ctx);
             });
@@ -1601,7 +1602,7 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
             .request("asked_off_base", switch_of(false, true, 252))?,
     );
     let mut trimmed = TrimReport::new();
-    bench.host.trim(TrimScope::All, &mut trimmed, None);
+    trim_all(&mut bench.host, &mut trimmed, None);
     serve(&mut bench.host, &mut ctx);
     assert_eq!(
         bench.host.board().state_of("asked_off_top"),
@@ -1733,19 +1734,25 @@ static OTHER_BASE: Latched = Latched {
     latch: &OTHER_BASE_LATCH,
     shapes_graphs: false,
 };
+static OTHER_TOP_LATCH: Latch = Latch::new();
+static OTHER_TOP: Latched = Latched {
+    latch: &OTHER_TOP_LATCH,
+    shapes_graphs: false,
+};
 static P_OTHER_BASE: PresentModule = present("other_base", &[], &OTHER_BASE);
-static P_OTHER_TOP: PresentModule = present("other_top", &["other_base"], &PLAIN);
+static P_OTHER_TOP: PresentModule = present("other_top", &["other_base"], &OTHER_TOP);
 
 /// A requirement asked on by the switch-on of another module (10), both withdrawn while the
 /// preparation of the requirement runs — the module (11), then the requirement (12) —: that
 /// switch-on is said cancelled once on each module, on the module by its own answer, on the
 /// requirement, on which nothing waits, by the host alone; at the outcome of the requirement,
 /// its switch-off is said stopped, and its end is recorded once, for the command that
-/// withdrew it.
+/// withdrew it. The preparation of the module, in the background too, ends last: its own
+/// switch-off is said stopped then, at its outcome, never at the end of the requirement.
 #[test]
 fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
     let mut bench = Bench::said_off(&[&P_OTHER_BASE, &P_OTHER_TOP])?;
-    let latch = OTHER_BASE_LATCH.held();
+    let (latch, top_latch) = (OTHER_BASE_LATCH.held(), OTHER_TOP_LATCH.held());
     let mut ctx = ServiceContext::main(&mut bench.world);
     let mut heard = Heard::of(&bench.commands, &TOPICS)?;
     let (base, top) = (
@@ -1764,6 +1771,16 @@ fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
         &mut bench.host,
         &mut ctx,
         "other_base",
+        ModuleState::Off
+    ));
+    // Nothing asks for a lot, and the module still prepares: its switch-off waits.
+    assert!(rest(&mut bench.host, &mut ctx));
+    assert!(invocations(&mut heard, &bench.commands, STOPPED, top).is_empty());
+    drop(top_latch);
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        "other_top",
         ModuleState::Off
     ));
     assert!(rest(&mut bench.host, &mut ctx));

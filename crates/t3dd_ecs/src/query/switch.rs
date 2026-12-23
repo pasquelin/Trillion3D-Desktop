@@ -1,4 +1,4 @@
-//! The switch of a type read with the row, during a walk (docs/design/ecs.md §3.7, §3.12):
+//! The switch of a type read with the row, during a walk (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7, §3.12):
 //! `Switch<T>` reads it, `SwitchMut<T>` reads it and sets it, for a type declared `toggle`.
 //!
 //! - **Optional**, as `Option<&T>`: an archetype without `T` matches all the same; its rows are

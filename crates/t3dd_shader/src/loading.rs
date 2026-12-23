@@ -1,7 +1,7 @@
 //! The part the module takes in the window of loading of the host (core decision 090, row 5 (b);
 //! shaders and pipelines §3.8; spec 334, point 1).
 //!
-//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 //! - shaders and pipelines §3.8: `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/003-porte-de-chargement-repli-et-paquets.md`
 //! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 //!
@@ -25,7 +25,6 @@ use t3dd_gpu::{ShapePipelines, ShapeReleased};
 use t3dd_module::{LoadingDepotIntake, LoadingHold, LoadingPhase, LoadingWatch};
 
 use crate::gate::LoadGate;
-use crate::recipe::OwnerKey;
 use crate::system::ShaderSystem;
 
 /// The handles of the module in the window of loading: its hold, its watch, the taking side of the
@@ -57,12 +56,11 @@ impl ShaderLoading {
         while let Some(value) = self.intake.take() {
             match value.downcast::<ShapePipelines>() {
                 Ok(shape) => {
-                    let _refused =
-                        system.admit_shape(shape.device, &shape.pipelines, OwnerKey(shape.owner));
+                    let _refused = system.admit_shape(shape.device, &shape.pipelines, shape.owner);
                 }
                 Err(value) => match value.downcast::<ShapeReleased>() {
                     Ok(released) => {
-                        let _released = system.release(released.device, OwnerKey(released.owner));
+                        let _released = system.release(released.device, released.owner);
                     }
                     Err(value) => self.intake.refuse_foreign(value),
                 },

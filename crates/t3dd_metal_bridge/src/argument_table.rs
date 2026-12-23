@@ -1,12 +1,11 @@
 //! The three addresses a shader reads, posed by the boundary at each pass of render or of compute
-//! (`docs/design/gpu.md` §3.7; P19, P138 of the audit, P179 held by the mark P173; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` §3.7; P19, P138 of the audit, P179 held by the mark P173; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
 //! lines 3 (c) and 10 (a)).
 //!
 //! A shader of the engine sees three buffers, at three bindings fixed by the form of the shaders:
 //! the buffer of the identifiers of the resources (the table of resources of the boundary), the
-//! buffer of the samplers (the neutral buffer until the table of the samplers exists), and the
-//! block of its push data, a range of an upload ring. Nothing else is bound, per resource or per
-//! draw.
+//! buffer of the identifiers of the samplers (the table of samplers), and the block of its push
+//! data, a range of an upload ring. Nothing else is bound, per resource or per draw.
 //!
 //! - **Metal 4**: one argument table per kind of encoder (render, compute), made with the native
 //!   parts of a batch, off the image, and kept by them from batch to batch: it moves between
@@ -21,7 +20,7 @@
 //!   resources is an argument buffer of the second tier of the same form, the floor of the
 //!   systems). The push data is bound by its address in the upload ring, as under Metal 4, never
 //!   copied inline: the boundary never reads on the processor bytes a recorder may still write
-//!   (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4).
+//!   (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4).
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -34,7 +33,7 @@ use crate::keep_forever;
 /// the engine (`[[buffer(0)]]`): the form of the shaders, never a setting.
 const RESOURCES_BINDING: usize = 0;
 
-/// Fixed (format): the binding of the buffer of the samplers (`[[buffer(1)]]`).
+/// Fixed (format): the binding of the buffer of the identifiers of the samplers (`[[buffer(1)]]`).
 const SAMPLERS_BINDING: usize = 1;
 
 /// Fixed (format): the binding of the block of push data (`[[buffer(2)]]`).
@@ -100,8 +99,8 @@ impl ArgumentTables {
 pub(crate) fn pose(table: &ProtocolObject<dyn MTL4ArgumentTable>, binding: Binding, address: u64) {
     // SAFETY: P138 — the binding is one of the three of the form, below the `maxBufferBindCount`
     // the table was made with (`BINDINGS`, checked when the crate compiles); the address is the
-    // address on the GPU of a buffer resident on this device: the table of resources or one of the
-    // two blocks of zeros, in the residency set of the device from its opening, or a range of a
+    // address on the GPU of a buffer resident on this device: one of the two tables or the
+    // block of zeros, in the residency set of the device from its opening, or a range of a
     // buffer of the device with the use of a shader read, read in the open guard of the batch,
     // ready, so resident (P180), inside its buffer (P19,
     // checked by the caller); P179 — the table is used by the one thread that holds its parts
@@ -114,7 +113,7 @@ pub(crate) fn pose(table: &ProtocolObject<dyn MTL4ArgumentTable>, binding: Bindi
 pub(crate) enum Binding {
     /// The buffer of the identifiers of the resources.
     Resources,
-    /// The buffer of the samplers.
+    /// The buffer of the identifiers of the samplers.
     Samplers,
     /// The block of push data.
     Push,

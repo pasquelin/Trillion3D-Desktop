@@ -25,7 +25,7 @@ pub fn write_seal_table(/* entries */) -> Result<(Vec<u8>, SealWritten), /* the 
 pub struct ShaderSystem { /* packages, recipes, per device: variant tables, load gates, known-miss set, owner counts, stats */ }
 define_handle! { pub struct RecipeId; }
 define_handle! { pub struct PackageId; }
-pub struct OwnerKey(pub u64);                     // who holds pipelines: a compiled shape, an asset, an output
+// Who holds pipelines (a compiled shape, an asset, an output): `t3dd_gpu::OwnerKey`, made by `OwnerKey::new(head: OwnerHead, number: u64)` only.
 pub struct AxisValues(pub u64);                   // a recipe's axis values packed by declared bit ranges
 pub enum AxisKind { Program, Constant, Branch }
 pub enum Need { ForLoad, Ahead, Reconfigure, OnDemand }
@@ -98,11 +98,11 @@ impl ToolRuns {
 ```
 
 `KeyPair` et `Signature` sont ceux de `ed25519-compact` (dans l'outil seulement) ; `ContentHash` de
-`t3dd_collections` ; `ModuleOpener`, `BackgroundTicket` et `BackgroundWork` de `core.md` amendement [`084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md) ;
-`NameKey`, `NameId`, `define_handle!`, `BoundedQueue` viennent de `core.md` ; `ServiceWaker` de
+`t3dd_collections` ; `ModuleOpener`, `BackgroundTicket` et `BackgroundWork` de `core.md` amendement [`084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md) ;
+`NameKey`, `NameId`, `define_handle!`, `BoundedQueue` viennent de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; `ServiceWaker` de
 `t3dd_command` (`007-commandes-les-trois-surfaces.md` §3.14.1, celui que prend déjà `t3dd_process_transport`) ;
 `PipelineId`, `DeviceId`, `SealedArtifact`, `VerifiedPackage` et les types de la forme d'un pipeline de
-`gpu.md` ; tâches de service d'`ordonnanceur.md`.
+`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` ; tâches de service d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`.
 
 
 #### Règles de réalisation

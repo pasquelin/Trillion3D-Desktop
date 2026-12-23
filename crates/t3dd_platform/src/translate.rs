@@ -1,4 +1,4 @@
-//! The events of the system written into the ring of the window (`docs/design/presentation.md`
+//! The events of the system written into the ring of the window (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/020-presentation-suite-les-manettes-gilrs-est-le-chem.md`
 //! §3.9; amendment 8 points 1, 2, 26 and 44): on the main thread, each dated at its receipt, one
 //! record of 64 bytes each, nothing allocated. The producer `Window` attaches three devices when
 //! its loop starts — its keyboard, its mouse, its touch surface —, each on its own: a device the

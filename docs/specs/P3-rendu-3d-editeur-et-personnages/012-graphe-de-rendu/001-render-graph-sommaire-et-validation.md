@@ -8,7 +8,7 @@
 | **Specs d'entrée** | `docs/specs/000-etudes/012-render-graph/etude-reference.md` (relue en entier le 2026-12-11) ; pour ce qu'elles demandent à ce système : `docs/specs/000-etudes/010-gpu/etude-reference.md`, `docs/specs/000-etudes/011-affichage-a-l-ecran-et-latence/etude-reference.md`, `docs/specs/000-etudes/013-shaders-et-pipelines/etude-reference.md` |
 | **Études d'entrée** | `docs/specs/000-etudes/013-shaders-et-pipelines/etudes/etude-gpu-shaders.md` (R2, R3, R4, §2.2 à §2.4) ; `etude-affichage-latence.md` (verrou de la caméra, reprojection) ; `etude-effets-visuels.md` (horodatages par effet, T-EFX-24) ; `etude-export-web.md` (chemin 2) ; `trillion3d-niveaux-de-rendu.md` (résolution par seizièmes) |
 | **Crates concernées** | `t3dd_render_graph` (couche 2 ; bibliothèque et module `render_graph`) ; par demande à leurs designs : `t3dd_present`, `t3dd_frame`, `t3dd_gpu` |
-| **Designs dont celui-ci dépend** | `gpu.md` (VALIDÉ, avec ses amendements, en particulier 10, 20, 21, 47 et 48), `presentation.md` (VALIDÉ, §3.11, §13.6, amendements 23 à 27), `frame.md` (VALIDÉ, §3.6, §3.16, `002-boucle-d-image` A36 et `002-boucle-d-image` A39), `ordonnanceur.md` (VALIDÉ, §3.5, §3.7, §4), `core.md`, `reglages.md`, `commandes.md` |
+| **Designs dont celui-ci dépend** | `gpu.md` (VALIDÉ, avec ses amendements, en particulier 10, 20, 21, 47 et 48), `presentation.md` (VALIDÉ, §3.11, §13.6, amendements 23 à 27), `frame.md` (VALIDÉ, §3.6, §3.16, `002-boucle-d-image/001-frame-sommaire-et-validation.md` A36 et `002-boucle-d-image/001-frame-sommaire-et-validation.md` A39), `ordonnanceur.md` (VALIDÉ, §3.5, §3.7, §4), `core.md`, `reglages.md`, `commandes.md` |
 
 
 ## Parties du document
@@ -20,7 +20,7 @@ Le texte de ce design est rangé en parties ; cet index garde le titre, la table
 | [002-architecture.md](002-architecture.md) | 485 | 3. Architecture … 3.9 Étendue, marge, variantes (EX-2, et la marge de reprojection) |
 | [003-memoire-des-transitoires.md](003-memoire-des-transitoires.md) | 390 | 3.10 La mémoire des transitoires (EX-4, Q-4, Q-10, RDG-F3, RDG-F4, RDG-F5) … 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12) |
 | [004-empreintes-et-bandes-gardees.md](004-empreintes-et-bandes-gardees.md) | 292 | 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées … 3.18 Table des chemins (DEC-142, DEC-148) |
-| [005-api-publique.md](005-api-publique.md) | 196 | 4. API publique |
+| [005-api-publique.md](005-api-publique.md) | 317 | 4. API publique … la sortie branchée sur `present` (R5.1 à R5.11) |
 | [006-surface-de-commande.md](006-surface-de-commande.md) | 204 | 9. Surface de commande … Dans l'éditeur |
 | [007-plan-de-tests-et-de-mesures.md](007-plan-de-tests-et-de-mesures.md) | 156 | 12. Plan de tests et de mesures |
 | [008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md) | 149 | 13. Écarts, risques, questions ouvertes … 13.6 Ce que ce design demande aux autres designs |
@@ -100,7 +100,7 @@ c'est ce qu'il faut à la vue 3D de l'éditeur (`editeur.md`, pas 10) dès que l
   et **la garde** des bandes inchangées (EX-15, D16).
 - La **validation** des déclarations à la compilation, toujours active, et le contrôle des accès de
   `gpu.md` en production, actif même en enregistrement parallèle (EX-6, EX-10, EX-11).
-- Le **graphe de l'image d'une sortie** posé dans l'ordre que `gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md) fixe (prêt,
+- Le **graphe de l'image d'une sortie** posé dans l'ordre que `gpu.md` amendement `046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image` fixe (prêt,
   encodage, soumission, reprise), avec le **nœud du verrou de la caméra juste avant la soumission**
   et le **nœud de l'avis juste après** (`presentation.md` §3.11, §13.6).
 - Le **bloc de la caméra nommé par son adresse** dans l'anneau d'envoi, jamais par une copie faite
@@ -192,8 +192,8 @@ bien n'est pas recevable : rien ici ne baisse la qualité.
 | enregistrer en tâches parallèles, garder, poser `NativeEncodeTask` et `SubmitTask`, découper une passe longue, sauter et dire une passe dont la bande est refusée | §3.5, §3.13 |
 | portée de temps et marqueur par passe ; « rayons et mesh dans un même pipeline » lu | §3.15 ; §3.11 (une chaîne ne mêle pas ce que la capacité refuse) |
 | seuil de C-5 côté graphe | §12 |
-| l'appareil par la porte de l'image, prêt et reprise autour de l'encodage et de la soumission, une image à la fois par appareil | §3.5 (§15.46 de `gpu.md` : `ImageAccess`, `ImageTapesSlot`, `LendTapesTask`, `TakeBackTapesTask` ; le groupe d'images de `002-boucle-d-image` A39) |
-| (`002-boucle-d-image` A47 ligne 4 (c)) « un graphe qui enregistre en parallèle fait enregistrer ses passes dans leurs propres bandes, puis un seul nœud exclusif les ajoute à la liste dans l'ordre de soumission » | §3.5 : `GatherTapesTask` |
+| l'appareil par la porte de l'image, prêt et reprise autour de l'encodage et de la soumission, une image à la fois par appareil | §3.5 (§15.46 de `gpu.md` : `ImageAccess`, `ImageTapesSlot`, `LendTapesTask`, `TakeBackTapesTask` ; le groupe d'images de `002-boucle-d-image/001-frame-sommaire-et-validation.md` A39) |
+| (`002-boucle-d-image/001-frame-sommaire-et-validation.md` A47 ligne 4 (c)) « un graphe qui enregistre en parallèle fait enregistrer ses passes dans leurs propres bandes, puis un seul nœud exclusif les ajoute à la liste dans l'ordre de soumission » | §3.5 : `GatherTapesTask` |
 
 ### Ce que `presentation.md` §13.6 demande à ce design
 
@@ -203,7 +203,7 @@ bien n'est pas recevable : rien ici ne baisse la qualité.
 | nœud du verrou juste avant `SubmitTask`, nœud de l'avis juste après | §3.5 : `OutputHooks::before_submit` et `after_submit` |
 | la marge de bord de la reprojection agrandit l'image rendue | §3.9 : l'étendue rendue d'une sortie est l'étendue de la surface agrandie de `present.reprojection.guard_band_permille` de chaque côté quand la reprojection est allumée |
 
-### Ce que `002-boucle-d-image` A39.16 laisse à ce design
+### Ce que `002-boucle-d-image/014-decoupage-en-lots.md` A39.16 laisse à ce design
 
 Le remplacement en place du graphe d'un étage « n'est pas écrit ici […] ; ce lot-là l'ajoute au
 tableau, par la même file (une troisième sorte de demande), et le dit ». **Réponse** : §3.7, demande
@@ -282,7 +282,7 @@ des images plus tard), et la borne d'images en vol reste celle de `present` (`gp
 **Points de synchronisation, et pourquoi.** `PlanImageTask` est exclusif parce qu'il décide pour
 toutes les passes à partir d'empreintes et de versions qui se propagent dans l'ordre ; il est court
 (une boucle sur des tables plates). `GatherTapesTask` est exclusif parce que l'ordre de soumission est
-sériel et que la case des bandes se prend et se remet par un seul nœud (`gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md) ligne 4
+sériel et que la case des bandes se prend et se remet par un seul nœud (`gpu.md` amendement `046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image` ligne 4
 (c)). Entre les deux, l'enregistrement est entièrement parallèle, sans rendez-vous ni verrou.
 
 ## 6. Mémoire
@@ -299,7 +299,7 @@ compilé, faits à la compilation et jamais agrandis à l'image :
 | empreintes et versions de l'image (deux `u64` par passe, un par ressource) | 8 octets | `PlanImageTask` |
 | plan d'enregistrement de l'image (rangs d'unités) | 4 octets par unité | `RecordPassesTask` |
 | `BlockOutput<Option<CommandTape>>` | une case par unité, sur sa ligne de cache | les bandes enregistrées |
-| table des bandes gardées | une place par unité **et par case d'image en vol** pour les unités qui nomment une importation variable, **et par rang de couche** pour celles qui touchent un historique, une par unité sinon (`ImageTapesSlot::new(access, kept_places)`, le rang devenant `unité × cases + case`) | `gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md) |
+| table des bandes gardées | une place par unité **et par case d'image en vol** pour les unités qui nomment une importation variable, **et par rang de couche** pour celles qui touchent un historique, une par unité sinon (`ImageTapesSlot::new(access, kept_places)`, le rang devenant `unité × cases + case`) | `gpu.md` amendement `046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image` |
 | placements des historiques (§3.10) | un décalage par ressource et par rang de couche | `PlanImageTask` |
 | listes de consommateurs (passage en arrière, §3.13) | 4 octets par arête | `PlanImageTask` |
 
@@ -323,7 +323,7 @@ son point de service lit un mot de résumé.
 
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
-| D1 | non | Sans objet : aucun objet du monde ; les données de rendu sont des tables possédées par le module et des poignées générationnelles de `gpu.md` ; aucun `Rc`/`Arc` dans des données de jeu (les `Arc` de la porte de l'image et de la case des bandes sont de l'infrastructure de la carte, `gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md)) | revue de code ciblée au lot `graphe-L1` |
+| D1 | non | Sans objet : aucun objet du monde ; les données de rendu sont des tables possédées par le module et des poignées générationnelles de `gpu.md` ; aucun `Rc`/`Arc` dans des données de jeu (les `Arc` de la porte de l'image et de la case des bandes sont de l'infrastructure de la carte, `gpu.md` amendement `046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`) | revue de code ciblée au lot `graphe-L1` |
 | D2 | oui | Aucun fil de rendu : enregistrement parallèle sur les workers de frame, sans verrou ; compilation en fond ; contributions par file sans verrou | essais `recording_spreads_over_participants`, `contributions_never_wait` ; zones de Tracy au banc |
 | D3 | oui | Le graphe tient dans le lot d'image de `frame.md` ; aucune lecture de la carte dans l'image ; compilation hors image, ancienne forme gardée pendant ce temps | essai `compilation_never_stalls_the_image` ; `bench/frame-pipeline` |
 | D4 | oui | Tables réservées à la compilation ; aucune allocation par image | `image_graph_allocates_nothing_once_warm` |
@@ -553,7 +553,9 @@ Les règles venues des anciens amendements sont écrites dans le texte des parti
 | 3 | compilation en travail de fond, état de l'art, alternatives rejetées (R3.2 à R3.14) | [010](010-compilation-en-fond.md) |
 | 4 | déclarations partagées avec la compilation en vol, forme périmée lâchée (R4.1 à R4.10) | [010](010-compilation-en-fond.md) |
 
-L'agent qui conduit a validé ces règles (DEC-233). L'annulation d'un travail qui n'a pas commencé, avec la non-famine d'un travail commencé, a été choisie en son absence (DEC-090) ; elle est écrite dans R3.4.
+Les règles R5.1 à R5.11 (la sortie branchée sur `present`, [005](005-api-publique.md)) sont une précision du 2026-12-21, validée le même jour par l'agent qui conduit : elles ne viennent d'aucun ancien amendement.
+
+L'agent qui conduit a validé les règles de cette table (DEC-233). L'annulation d'un travail qui n'a pas commencé, avec la non-famine d'un travail commencé, a été choisie en son absence (DEC-090) ; elle est écrite dans R3.4.
 
 ## 16. Validation
 

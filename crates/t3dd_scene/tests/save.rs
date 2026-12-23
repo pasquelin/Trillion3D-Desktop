@@ -1,4 +1,4 @@
-//! The tests of the saving (docs/design/scene.md §3.13, §3.22.7, §3.22.8; lot scene-L6): the
+//! The tests of the saving (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13, §3.22.7, §3.22.8; lot scene-L6): the
 //! snapshot of a document is its state at the moment of the save, copied by pages, a page an
 //! edit is about to change copied first, and it writes the bytes the document writes; a list
 //! too long for the text refuses the save; the files go through the storage of the engine only,
@@ -12,7 +12,7 @@ mod written;
 
 use std::fmt::Write as _;
 
-use t3dd_base::test_support::{Draws, Outcome, allocations_of};
+use t3dd_base::test_support::{Draws, Outcome, allocations_and_frees_of, allocations_of};
 use t3dd_base::{
     ErrorCode, HasErrorCode, IdSource, NanoDuration, RawHandle, SessionSeed, StableId,
 };
@@ -2768,10 +2768,10 @@ fn a_followed_save_frees_nothing_of_the_old_document_at_the_boundary() -> Outcom
         let work = copied(&mut document, &mut state, options, &types)?.ok_or("the work")?;
         let mut saved = run_work(work, &storage)?;
         let mut recorded = None;
-        let counted = ::allocation_counter::measure(|| {
+        let (_, freed) = allocations_and_frees_of!(|| {
             recorded = Some(state.record(&mut saved, &mut document, &types));
         });
-        frees.push(i64::try_from(counted.count_total)? - counted.count_current);
+        frees.push(freed);
         let recorded = recorded.ok_or("recorded")?;
         assert!(recorded.outcome?);
         // The event keeps neither the old document nor the identities given.
@@ -2890,10 +2890,10 @@ fn a_reload_frees_nothing_of_a_document_at_the_boundary() -> Outcome {
                 document.advance_revision();
             }
             let mut applied = None;
-            let counted = ::allocation_counter::measure(|| {
+            let (_, freed) = allocations_and_frees_of!(|| {
                 applied = Some(read.apply(&mut document, &mut state));
             });
-            frees.push(i64::try_from(counted.count_total)? - counted.count_current);
+            frees.push(freed);
             let spent = match applied.ok_or("applied")? {
                 ReloadApplied::Applied { released, .. } => {
                     assert!(!refuse);
@@ -3617,12 +3617,6 @@ fn an_abandoned_save_gives_its_copy_back() -> Outcome {
     Ok(())
 }
 
-/// The frees `work` makes on this thread: the allocations it made, less those it still holds.
-fn frees_of(work: impl FnOnce()) -> Outcome<i64> {
-    let counted = ::allocation_counter::measure(work);
-    Ok(i64::try_from(counted.count_total)? - counted.count_current)
-}
-
 /// The end of a followed save frees nothing of the values the objects changed since the copy
 /// replace in it: they leave with the `Released`, moved, not dropped. Each crate holds two
 /// buffers (its label, its tags): dropped, 32 objects changed would free 64 of them; the frees
@@ -3646,9 +3640,10 @@ fn a_followed_save_frees_no_value_of_the_objects_taken_again() -> Outcome {
         }
         let mut saved = run_work(work, &storage)?;
         let mut recorded = None;
-        frees.push(frees_of(|| {
+        let (_, freed) = allocations_and_frees_of!(|| {
             recorded = Some(state.record(&mut saved, &mut document, &types));
-        })?);
+        });
+        frees.push(freed);
         let recorded = recorded.ok_or("recorded")?;
         recorded.outcome?;
         let released = recorded.released.ok_or("released")?;
@@ -3658,7 +3653,8 @@ fn a_followed_save_frees_no_value_of_the_objects_taken_again() -> Outcome {
     }
     let (few, many) = (frees.first().copied(), frees.last().copied());
     assert!(
-        many.zip(few).is_some_and(|(many, few)| many - few < 28),
+        many.zip(few)
+            .is_some_and(|(many, few)| many.saturating_sub(few) < 28),
         "{frees:?}"
     );
     assert!(many.is_some_and(|many| many < 32), "{frees:?}");

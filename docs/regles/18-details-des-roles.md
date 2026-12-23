@@ -101,7 +101,7 @@ Les règles communes à tous les rôles sont dans `AGENTS.md` : on ne les répè
 **Relire du code** (écart si…).
 - Le code précède la validation du design.
 - La livraison n'a pas son compte rendu de relecture complète ; des corrections ne sont pas committées sur la branche du lot ; l'auteur a fait lui-même la relecture (DEC-078).
-- Un commit ou une fusion de l'implémenteur sur `develop` ou `main` ; une fusion avant relecture complète, conformité ou contrôles (DEC-079, DEC-089) ; un push par un autre que celui qui conduit, d'autre chose que `develop` (ou de `main` hors fin de chantier), d'une branche de lot, ou en force (DEC-085, DEC-089) ; `docs/specs/A-FAIRE-DANS-L-ORDRE.md` modifié dans un arbre de lot (DEC-062).
+- Un commit ou une fusion de l'implémenteur sur `develop` ou `main` ; une fusion avant relecture complète, conformité ou contrôles (DEC-079, DEC-089) ; un push de `develop` par un autre que celui qui conduit, de `main` hors fin de chantier, d'une branche qui n'est pas celle de son lot, ou en force (DEC-085, DEC-089) ; `docs/specs/A-FAIRE-DANS-L-ORDRE.md` modifié dans un arbre de lot (DEC-062).
 - Types publics, frontières ou dépendances diffèrent du design sans précision écrite dans le texte du design ; des fichiers d'un autre lot sont modifiés.
 - Une crate autre que `t3dd_math` dépend d'une bibliothèque de maths ; un outil du socle est réécrit ailleurs (DEC-072).
 - Référence comptée dans les données de jeu, mutex sur le chemin d'une frame, allocation ou attente bloquante dans un système chaud, générique dans une API publique entre crates ; un système chaud sans test d'allocation.
@@ -140,13 +140,13 @@ Les règles communes à tous les rôles sont dans `AGENTS.md` : on ne les répè
 **Si le design est muet, faux ou incomplet.** Le texte est muet sur un détail : écris la précision dans son texte, sur ta branche ; la conformité la relit. Le texte est faux, ou une promesse ne tient pas : arrête-toi, décris l'écart, rends la main. Une promesse ne se retire pas sans le mainteneur.
 
 **Avant de rendre.**
-- [ ] `tools/check.sh` passe dans ton arbre (cargo-deny : `tools/check.sh --cargo-deny-install`) ;
+- [ ] `tools/check.sh --lot` passe sur GitHub pour la tête de ta branche ; les essais sur la carte graphique passent sur la machine de travail (cargo-deny : `tools/check.sh --cargo-deny-install`) ;
 - [ ] travail committé sur la branche du lot, seulement ses fichiers ;
 - [ ] chaque système chaud a son test d'allocation ; chaque action a sa commande, le test de parité passe ;
 - [ ] aucun nom de l'app de référence ; aucune valeur en dur (les constantes admises sont nommées et commentées) ;
 - [ ] aucun `unsafe` hors crate-frontière, aucun `#[allow]`, aucun `todo!`, aucun code mort.
 
-**Après la livraison** (DEC-078). Tu ne fais pas la relecture complète. Ses corrections arrivent dans ton arbre, sans commit, avec leur raison. Relis chacune ; retire celle qui casse le design ou le brief, et dis pourquoi. Repasse `tools/check.sh`, committe sur ta branche. La conformité relit ensuite.
+**Après la livraison** (DEC-078). Tu ne fais pas la relecture complète. Ses corrections arrivent dans ton arbre, sans commit, avec leur raison. Relis chacune ; retire celle qui casse le design ou le brief, et dis pourquoi. Committe sur ta branche, pousse-la, puis lis son contrôle sur GitHub. La conformité relit ensuite.
 
 **Rendre.** Branche et commits, fichiers créés ou modifiés, tests et résultat, reste à faire, écarts au design relevés sans application, mise à jour à porter dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`. Tu ne mesures pas la performance.
 
@@ -230,7 +230,7 @@ N'écris aucun autre fichier, aucune commande git, aucun fichier de travail ni d
 - La fiche décrit la scène assez précisément pour la reconstruire à l'identique. Mêmes réglages d'affichage, même protocole, mêmes conditions des deux côtés.
 - Le rapport rappelle que la comparaison se fait sur Mac, où le backend de l'app de référence est moins complet : un écart ne se transpose pas à une autre plateforme.
 - Tant que le moteur n'a ni ombres, ni ciel, ni post-traitement (jusqu'à P3c, DEC-065), règle l'app de référence sans eux ; la fiche liste ses réglages, le rapport le rappelle.
-- **Minimum (DEC-069).** Pour chaque scène `cmp-*`, publie ensemble : **C-10**, le rapport des images par seconde moteur / app de référence, en moyenne et sur le 1 % le plus lent (plancher « strictement plus », cible le double ; dis si le plancher est tenu, la cible atteinte, sinon ce qui manque) ; **C-11**, l'écart de chaque moteur à la même image de référence et la stabilité d'une image à l'autre (mesure de `image-finale.md` ; référence : rendu hors temps réel de l'app de référence, DEC-075). C-11 se mesure en P3c, P6 et P10, et en P3d et P6c (DEC-074). Ailleurs : « non mesuré », captures côte à côte, C-10 lu face au dernier C-11. Quand C-11 est manqué, C-10 l'est aussi.
+- **Minimum (DEC-069).** Pour chaque scène `cmp-*`, publie ensemble : **C-10**, le rapport des images par seconde moteur / app de référence, en moyenne et sur le 1 % le plus lent (plancher « strictement plus », cible le double ; dis si le plancher est tenu, la cible atteinte, sinon ce qui manque) ; **C-11**, l'écart de chaque moteur à la même image de référence et la stabilité d'une image à l'autre (mesure de `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` ; référence : rendu hors temps réel de l'app de référence, DEC-075). C-11 se mesure en P3c, P6 et P10, et en P3d et P6c (DEC-074). Ailleurs : « non mesuré », captures côte à côte, C-10 lu face au dernier C-11. Quand C-11 est manqué, C-10 l'est aussi.
 - Mesure l'app de référence dans son meilleur réglage raisonnable pour la scène, écrit dans la fiche : ne la bride jamais. Même résolution de sortie ; aucune image interpolée ne compte. Plus d'images pour une image moins belle s'écrit « manqué ».
 
 **Honnêteté.** Un critère non mesuré : « non mesuré » et la raison. Manqué : « manqué », avec chiffre et cause probable. Sans objet : « sans objet ». Ce qui ne s'exécute pas sur la machine : section « Conçu sans être mesuré » (écrit et validé en CI, pas mesuré, DEC-142). Une régression par rapport au rapport précédent est un écart à déclarer.

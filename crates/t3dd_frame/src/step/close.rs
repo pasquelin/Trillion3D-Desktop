@@ -1,4 +1,4 @@
-//! Node 10 of the step, the closing node (`docs/design/frame.md` §3.7), and the hook of end
+//! Node 10 of the step, the closing node (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7), and the hook of end
 //! of the lots of steps. Node 10, exclusive and final: closes the step in the slot of the lot,
 //! then in the world (its write summary over the systems of the graph, `World::written_in`),
 //! gives what the summary says to the sleep of the track (`crate::idle`), counts the step down
@@ -58,9 +58,13 @@ impl ExclusiveTask for ClosingNode {
         // What node 9 wrote, exchanged against the lanes of the slot, in the order of its parts.
         hold_publication(lot, self.publication.as_ref());
         if let Some(publication) = &self.publication {
-            publication
+            let sheared = publication
                 .hand_over(lot.slot.as_mut(), lot.world.step(), &mut lot.reserves)
                 .map_err(|error| TaskFault { code: error.code() })?;
+            // Written only when a part counted: nothing more on a step without a sheared row.
+            if sheared != 0 {
+                lot.sheared_rows = lot.sheared_rows.saturating_add(sheared);
+            }
         }
         // The end of the step's segment in the lanes the publication filled: the room was
         // checked above.
@@ -93,6 +97,7 @@ impl ExclusiveTask for ClosingNode {
             }
             let graph = self.executed.graph();
             let last = lot.plan.ticks <= 1;
+            self.sleep.follow_suspensions(ctx, lot, graph);
             if let Some(sleep) = self.sleep.after_step(lot, wrote, last, graph) {
                 lot.sleep = sleep;
             }
@@ -205,7 +210,7 @@ mod tests {
 
     /// A graph of steps without a publication (the types of the placements gone with a module)
     /// lets go the publication the lot held, so that no trim walks the cases of a publication
-    /// gone (`frame.md` amendment 71).
+    /// gone (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
     #[test]
     fn a_graph_without_a_publication_lets_the_one_held_go() -> Outcome {
         let mut types = TypeRegistry::new();

@@ -1,4 +1,4 @@
-//! The nodes of the graph of service (`docs/design/frame.md` §3.8), each
+//! The nodes of the graph of service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8), each
 //! exclusive: it receives the lot of its track, in `&mut`, while no other node runs.
 
 use core::any::{Any, TypeId};
@@ -17,13 +17,16 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskCont
 use super::birth::{CompiledTrackGraphs, clear_costs, give_birth, give_costs};
 use super::template::ServiceBindRefused;
 use crate::conductor::{
-    ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
+    COMPLETION_PORT, ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue,
+    ServiceLoad, TrackLot,
 };
 use crate::history::{FRAME_HISTORY, HistoryWaits};
 use crate::publish::{GoneLanes, KeptLanes, PublishFeed, PublishReserves, TrimBytes};
-use crate::ring::{FrameRing, FrameSlot};
-use crate::settings::{FrameServiceSettings, read_copy, trim_keep_permille};
-use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, give_ends, lot_of, play_calls};
+use crate::ring::{FrameRing, FrameSlot, JoinRoom};
+use crate::settings::{FrameServiceSettings, FrameTracksSettings, read_copy, trim_keep_permille};
+use crate::step::{
+    CLOCK_RELOADS, ClockWaits, StepBindRefused, Waiting, give_ends, lot_of, play_calls,
+};
 use crate::track::GROUP_TRACKS;
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
@@ -193,6 +196,7 @@ impl ExclusiveTask for SettingsPublication {
             counts,
             clock_waits,
             history_waits,
+            limit_wait,
             removed,
             ..
         } = load;
@@ -228,7 +232,7 @@ impl ExclusiveTask for SettingsPublication {
                 .saturating_add(report.slices)
                 .saturating_add(report.passed_on);
             // The pass in the history of the main track, after the step its boundary accepted
-            // the commands at (`docs/design/frame.md` amendment 14 point 128 (b)).
+            // the commands at (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 128 (b)).
             if let Some(history) = history.as_mut() {
                 history.write_service(tick, report.applied);
             }
@@ -266,6 +270,7 @@ impl ExclusiveTask for SettingsPublication {
         say_notes(service);
         take_clock_waits(service, clock_waits);
         take_history_waits(service, history_waits);
+        take_limit_wait(service, limit_wait);
         // A read of its own: the pass, the births and the closing of the pass took a time the
         // read of the budget cannot see.
         let ended = self.clock.now();
@@ -301,6 +306,59 @@ impl ExclusiveTask for SettingsPublication {
         service.give_back_version(version);
         Ok(ExclusiveOutcome::Continue)
     }
+}
+
+/// The pass of the service without a lot, at the stop of the host, on the load `load` and the lot
+/// `lot` of the main track, both at home, its plan holding no step: at `now`, the entries of the
+/// settings that wait are applied and, with `starts_saves`, the write of every file of the player
+/// that waits starts, its delay ended; the calls of the main track are played as in a lot without
+/// a step, which hands the global ones on; the global commands and the ends of jobs that wait are
+/// applied, none begun past `until`; the version of the settings it closes goes back at once, no
+/// track playing a step any more. Whether it served: `false` without the settings service.
+pub(crate) fn global_pass_at_the_stop(
+    load: &mut MainServiceLoad,
+    lot: &mut TrackLot,
+    commands: &Registry,
+    (now, until): (Nanos, Nanos),
+    starts_saves: bool,
+) -> bool {
+    let (Some(service), Some(global)) = (load.settings.as_deref_mut(), load.global.as_mut()) else {
+        return false;
+    };
+    service.begin_lot(now, commands);
+    service.apply_waiting();
+    if starts_saves && let Some(source) = load.saves.as_mut() {
+        service.start_saves_at_the_stop(commands, source);
+    }
+    if let Err(fault) = play_calls(lot) {
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the calls of the main track were not played at the stop: {}",
+            fault.code.as_str()
+        );
+    }
+    let tick = TickIndex(lot.plan.first.0.saturating_sub(1));
+    let mut lent = ServiceLent {
+        service,
+        world: &mut lot.world,
+    };
+    let _applied = t3dd_command::apply_global_writes(
+        commands,
+        global.input(
+            &mut lent,
+            &mut *lot.boundary.steps,
+            tick,
+            load.global_record.as_mut(),
+            Some(until),
+        ),
+    );
+    let version = service.close_pass(commands);
+    say_notes(service);
+    if let Some(version) = version {
+        service.give_back_version(version);
+    }
+    true
 }
 
 /// The notes of the series `service` closed in this lot in the journal, one line each: what a
@@ -349,6 +407,24 @@ fn take_history_waits(service: &SettingsService, waits: &mut HistoryWaits) {
     for PendingCommonReload { key, value } in service.pending_common_reloads(FRAME_HISTORY) {
         if let Some(location) = index.location(*key) {
             waits.tell(location, value.as_ref());
+        }
+    }
+}
+
+/// The wait of `frame.tracks.limit` for the reload of the port of end that began, changed or
+/// ended in the series, into `wait` for the conductor: one read of an empty list when none
+/// moved.
+fn take_limit_wait(service: &SettingsService, wait: &mut Waiting<u16>) {
+    let index = service.registry().decl_index();
+    let limit = FrameTracksSettings::LIMIT;
+    for PendingCommonReload { key, value } in service.pending_common_reloads(COMPLETION_PORT) {
+        if index
+            .location(*key)
+            .is_some_and(|(set, field)| core::ptr::eq(set, limit.set) && field == limit.field)
+        {
+            wait.tell(value.as_ref(), |value| {
+                <u16 as t3dd_settings::SettingType>::from_value(value).ok()
+            });
         }
     }
 }
@@ -409,7 +485,7 @@ fn trim_asked(lot: &TrackLot) -> bool {
         .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM))
 }
 
-/// Node S0, the check of a group (`docs/design/frame.md` amendment 17 point 153): only in the
+/// Node S0, the check of a group (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 153): only in the
 /// graph of service of the first track of a group that has a check. In a lot the conductor
 /// launched for the check, it holds the lots of the other tracks of the group and the check
 /// itself; it asks the check on the worlds of all, read only, and leaves the verdict for the
@@ -492,7 +568,7 @@ impl ExclusiveTask for ServiceTrim {
         }
         let slots = trim_slots(
             &lot.world,
-            &mut lot.service.trim_slots,
+            (&mut lot.service.trim_slots, &mut lot.service.join_room),
             (&mut lot.reserves, after_peak, &mut gone),
             lot.publication.as_deref(),
         );
@@ -549,22 +625,28 @@ fn trim_world(world: &mut World, gone: &mut RoomToFree) -> u64 {
 /// reserve of are not shrunk there: the reserve of the publication, `reserves`, comes down to
 /// that part of what the last lots of those slots needed, brings their lanes, its spares and the
 /// cases of the publication `feed` to its room, and each slot takes the shape the families of its
-/// consumers must have now (`PublishReserves::trim`, `frame.md` amendment 71): every buffer a trim
+/// consumers must have now (`PublishReserves::trim`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71): every buffer a trim
 /// makes is made here, off the steps; those the slots give up are left in `gone`, those of the
 /// reserve wait in it (`PublishReserves::take_gone`). `after_peak`: the reserve comes down to what
 /// the window of the conductor saw, even with no slot free. None lent otherwise — memory never
-/// returns to the system here — and nothing is read. The bytes given back, by the slots and the
-/// reserve, and made.
+/// returns to the system here. The room of the joins lent with the slots, `room`, takes what the
+/// vectors of the slots hold past their own (`FrameSlot::give_room_to`), then gives it all back
+/// below the whole share (`JoinRoom::trim`), its vectors given up left in `gone` too. The
+/// bytes given back, by the slots, the room of the joins and the reserve, and made.
 fn trim_slots(
     world: &World,
-    slots: &mut [FrameSlot],
+    (slots, room): (&mut [FrameSlot], &mut JoinRoom),
     (reserves, after_peak, gone): (&mut PublishReserves, bool, &mut GoneLanes),
     feed: Option<&PublishFeed>,
 ) -> TrimBytes {
-    if slots.is_empty() && !after_peak {
-        return TrimBytes::default();
-    }
     let keep = trim_keep_permille(world);
+    if slots.is_empty() && !after_peak {
+        let joins = u64::try_from(room.trim(keep, gone)).unwrap_or(u64::MAX);
+        return TrimBytes {
+            freed: joins,
+            made: 0,
+        };
+    }
     let mut kept: (Option<KeptLanes>, Option<KeptLanes>) = (None, None);
     let reserved = reserves.reserved();
     let given = slots.iter_mut().fold(0_u64, |given, slot| {
@@ -574,7 +656,14 @@ fn trim_slots(
         given.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
     });
     let mut bytes = reserves.trim(kept, (keep, after_peak), slots, feed);
-    bytes.freed = bytes.freed.saturating_add(given);
+    // The slots trimmed, their lanes brought to the reserve: what their vectors hold past their
+    // own goes to the room of the joins, which then gives it all back below the whole share.
+    let make = keep < t3dd_base::PERMILLE_U32;
+    for slot in slots.iter_mut() {
+        slot.give_room_to(room, make);
+    }
+    let joins = u64::try_from(room.trim(keep, gone)).unwrap_or(u64::MAX);
+    bytes.freed = bytes.freed.saturating_add(given).saturating_add(joins);
     bytes
 }
 
@@ -650,7 +739,7 @@ impl ExclusiveTask for ServiceEnd {
             }
         }
         // The rings of the history reserved anew, those before dropped here, off the steps
-        // (`docs/design/frame.md` amendment 67 point 8): for a new span, or for the rate of this
+        // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67 point 8): for a new span, or for the rate of this
         // track alone, at the rate the reload just gave it (amendment 69 point 17).
         if let Some(reserve) = served.history_reserve.as_mut() {
             let steps = match reserve.steps_reloaded {
@@ -677,6 +766,13 @@ impl ExclusiveTask for ServiceEnd {
         }
         if let Some(load) = served.main.as_deref_mut()
             && load.image_rings.reserve()
+        {
+            served.progress = served.progress.saturating_add(1);
+        }
+        // The port of end reserved for a new `frame.tracks.limit`, off the steps; the one the
+        // conductor let go, and a port replaced whose lots all came back, dropped here.
+        if let Some(load) = served.main.as_deref_mut()
+            && load.port_order.reserve()
         {
             served.progress = served.progress.saturating_add(1);
         }

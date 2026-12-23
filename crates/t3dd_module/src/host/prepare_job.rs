@@ -1,4 +1,4 @@
-//! The preparation of a module as a job of the background (`docs/design/core.md` §3.7): it
+//! The preparation of a module as a job of the background (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7): it
 //! reads what was moved into it, gives back its own prepared value through a queue of fixed
 //! capacity — one place per module present, and a module has one preparation at most in
 //! flight — and wakes whoever waits: node S3, and the facade at the start of the host.

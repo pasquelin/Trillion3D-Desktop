@@ -3,7 +3,7 @@ Index : [trillion3d-geometrie-et-lod.md](002-etudes-trillion3d-geometrie-et-lod.
 
 ## 12. Propositions et questions pour Trillion3D Desktop
 
-Designs concernés : `renderer.md` (P3), `assets.md` (P4), `monde.md` (P6), `geometrie-virtualisee.md` (P10).
+Designs concernés : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` (P3), `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` (P4), `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` (P6), `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md` (P10).
 Pas d'architecture ici : des propositions et des questions. Trillion3D est une cible d'export
 (DEC-060) : ses noms et ses constantes n'engagent pas Trillion3D Desktop, dont les noms l'emportent ; la
 correspondance se fait à l'export. Les valeurs de Trillion3D sont des indices, à mesurer en natif (T3D-9).

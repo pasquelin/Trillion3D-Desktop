@@ -1,4 +1,4 @@
-//! The channels a module writes from its systems (`docs/design/frame.md` amendment 57): a
+//! The channels a module writes from its systems (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57): a
 //! channel named by a type (`ChannelValue`), the parameter that writes it (`ChannelOut`), the
 //! cases it writes into, and the cursor of the channels the graph of a step keeps
 //! (`ChannelRounds`).
@@ -43,7 +43,7 @@ use crate::conductor::OutputBoard;
 use crate::ring::FrameSlot;
 use crate::step::PhaseName;
 
-/// A channel of a module, named by a type of its own (`frame.md` amendment 57 point 2): the
+/// A channel of a module, named by a type of its own (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 2): the
 /// stable name of the channel, the account of its lanes, and the shape of what a writer puts in
 /// it, data of the format of the channel declared with its type, on which its cases are reserved.
 pub trait ChannelValue: 'static {
@@ -251,7 +251,7 @@ impl<T> ChannelFill<'_, T> {
     }
 }
 
-/// The cases of one writer (`frame.md` amendment 57 point 4 (a)): its head case, its output
+/// The cases of one writer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 4 (a)): its head case, its output
 /// ranged by block, the channel and the rank of its node, the round of its last plan, and the
 /// values it lost in that round. Shared by its parameter and by node 10, which hands its cases
 /// over.
@@ -321,7 +321,7 @@ pub(crate) struct Handed {
     lost: u64,
 }
 
-/// A writer of the graph, its type erased: what node 10 hands over (`frame.md` amendment 57
+/// A writer of the graph, its type erased: what node 10 hands over (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57
 /// point 15, D14: the core is without type, the filling and the exchange alone are typed).
 pub(crate) trait ChannelWriter: Send + Sync {
     /// The rank of the channel it writes.
@@ -460,7 +460,7 @@ struct Sealed {
     board: OutputBoard,
 }
 
-/// The cursor of the channels and its rounds (`frame.md` amendment 57 point 6): a field of the
+/// The cursor of the channels and its rounds (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 6): a field of the
 /// feed of the publication, written by the exclusive nodes 1 and 10 only, read by the plans of
 /// the parameters; all its words in `Relaxed` order, the edges of the graph ordering them.
 pub(crate) struct ChannelRounds {
@@ -558,7 +558,7 @@ impl ChannelRounds {
     /// that took none (`fresh`) and never handed a round over — a graph that takes the place of
     /// another — keeps its cursor « never »: a new feed always opens its channels complete,
     /// whatever the graph before, so that no system of a channel added, nor any change made while
-    /// another graph ran, is ever missed (`frame.md` amendment 58 point 13 (c)). Any other feed
+    /// another graph ran, is ever missed (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 13 (c)). Any other feed
     /// takes the older of the resume and its cursor; a cursor that goes back owes a round, so
     /// that each writer reads again from it even when nothing it watches moved.
     #[cold]
@@ -666,7 +666,7 @@ impl ChannelRounds {
     /// that the next step is a complete publication — and notes the rounds handed over. Returns
     /// the cursor before and after, for the slot to note the publication of the step through the
     /// older of the cursors of the placements and of the channels (`PublishFeed::hand_over`,
-    /// `frame.md` amendment 58 point 13); none when nothing was handed over. The lanes come from
+    /// `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 13); none when nothing was handed over. The lanes come from
     /// `reserves`, which keeps `spare_steps` steps of them ready for each backlog. A step not open
     /// reads one word.
     #[inline]
@@ -751,7 +751,7 @@ fn say_values(sealed: &Sealed, registry: &ChannelRegistry) {
     }
 }
 
-/// What the template lends the building of each system of a graph (`frame.md` amendment 57
+/// What the template lends the building of each system of a graph (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57
 /// point 3, `SystemSetup::with_host`): the feed of the publication of the world, the board of the
 /// outputs, and the parameters of the channels made so far, sealed into the feed after the last
 /// system.
@@ -882,7 +882,7 @@ fn say_idle(host: Option<&ChannelHost>, system: (&'static str, u32)) -> bool {
 }
 
 /// What a parameter of a channel keeps of the rounds from one plan to the next (`ChannelOut` and
-/// `PublishSince`, `frame.md` amendment 57 points 4 and 5): the feed of its graph, none when it
+/// `PublishSince`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 points 4 and 5): the feed of its graph, none when it
 /// rests; the rounds owed at its last plan; and the version its run reads after.
 pub struct RoundWatch {
     feed: Option<Arc<PublishFeed>>,
@@ -985,7 +985,7 @@ impl RoundWatch {
     }
 }
 
-/// The refusals both parameters of a channel share (`frame.md` amendment 57 point 4 (a)): outside
+/// The refusals both parameters of a channel share (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 4 (a)): outside
 /// the phase `publish`, and in a family; and the call even without a block, which the world
 /// refuses to a system that changes the structure. The host lent, if any.
 pub(crate) fn build_watch<'s>(
@@ -1037,7 +1037,7 @@ pub struct ChannelOutState<C: ChannelValue> {
     link: Option<WriterLink<C::Value>>,
 }
 
-/// The parameter that writes the channel `C` (`frame.md` amendment 57 point 4): one case per
+/// The parameter that writes the channel `C` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 4): one case per
 /// block of the query of its system, written by the walk of that block, named by the view of the
 /// query (`ChunkView::block`), and a head case, taken by the task whose blocks start at the first
 /// one. Taken once per task; nothing grows in a task.
@@ -1271,7 +1271,7 @@ const CHANNEL_REFUSED_REASON: &str =
 
 /// The error of the plan for a round that passes the capacity of the output of the cases, its
 /// growth refused (what `BlockOutput::begin_exclusive` gives): the code of `t3dd_tasks`
-/// (`task.output_needs_growth`), carried through the world (`EcsError::Refused`, `ecs.md`
+/// (`task.output_needs_growth`), carried through the world (`EcsError::Refused`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
 /// amendment 71), with why; a case past the round its own code; a case borrowed `case_borrowed`.
 fn output_refused(error: OutputError) -> EcsError {
     match error {
@@ -1298,8 +1298,8 @@ fn case_borrowed() -> EcsError {
 
 /// The error of the building of a `ChannelOut` whose channel the registry refuses: the code the
 /// registry gave (`frame.channels_full`, `frame.channel_type_mismatch`, `memory.accounts_full`,
-/// or another), carried through the world (`EcsError::Refused`, `ecs.md` amendment 71), with its
-/// remedy (`frame.md` amendment 57 point 4 (a), amendment 58 point 3).
+/// or another), carried through the world (`EcsError::Refused`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` amendment 71), with its
+/// remedy (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 4 (a), amendment 58 point 3).
 fn channel_refused(refused: &crate::track::FrameError) -> EcsError {
     let reason = if refused.code == super::codes::CHANNELS_FULL {
         CHANNELS_FULL_REASON
@@ -1316,11 +1316,11 @@ fn channel_refused(refused: &crate::track::FrameError) -> EcsError {
     }
 }
 
-/// Reserves the cases of the blocks of a run (`frame.md` amendment 57 point 4 (d)): the output
+/// Reserves the cases of the blocks of a run (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 4 (d)): the output
 /// grown to `blocks` cases, each case of a block reserved for the rows of a block of its own
 /// archetype times the values a row gives at most, plus what it missed at its last round. After
 /// a trim of the world (`trimmed`), the cases past `blocks` give their room back, and the others
-/// the room past their need: any share of it would grow again at this plan (`frame.md` amendment
+/// the room past their need: any share of it would grow again at this plan (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment
 /// 58 point 14). Held alone between node 10 of the step before and the tasks of this one: the cases are
 /// walked without a borrow each, a case whose room suffices costs one read. The cases grown. At
 /// the plan, the only moment a case allocates.
@@ -1363,7 +1363,7 @@ fn reserve_blocks<C: ChannelValue>(
     Ok(grown)
 }
 
-/// Reserves the head case (`frame.md` amendment 57 point 4 (d), point 10): for `removals`, the
+/// Reserves the head case (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 4 (d), point 10): for `removals`, the
 /// removals the log holds at most after the version the run reads after (none for a complete
 /// publication), times the values of a removal, plus the head of the step. At the first plan
 /// after a trim of the world (`trimmed`, the thousandths kept), the room past that share of what
@@ -1400,7 +1400,7 @@ fn reserve_head<C: ChannelValue>(
 
 #[cfg(test)]
 mod tests {
-    //! The channels of a module on the test's thread (`frame.md` amendment 57 point 12): what a
+    //! The channels of a module on the test's thread (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 12): what a
     //! writer hands over at each step, in which order, after which cursor, at what cost; the graph
     //! runs where the allocations are counted.
 
@@ -1427,10 +1427,11 @@ mod tests {
     use crate::publish::{PublishChannel, PublishSince, SlotChannels};
     use crate::settings::{FramePublishSettings, OutputBoardSettings};
     use crate::step::tests::settings::TrialSettings;
-    use crate::step::tests::{TestScheduler, arm, lot_in, play, scheduler, step_lot};
+    use crate::step::tests::{TestScheduler, arm, lot_in, play, scheduler};
     use crate::step::{
         PublishPolicy, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate, StepVariant,
     };
+    use crate::test_support::publishing_lot;
 
     /// A cache of first level small enough that a few hundred entities fill several blocks.
     const SMALL_L1D: u32 = 4 * 1024;
@@ -1821,15 +1822,7 @@ mod tests {
             let test = scheduler()?;
             let base = world.version().0;
             let (slot, feed) = install(&test, template, &mut world, systems)?;
-            let mut lot = step_lot(world);
-            // The reserves follow the ring of the track, as at the launch of each lot.
-            let steps = lot
-                .slot
-                .as_ref()
-                .map_or(0, crate::ring::FrameSlot::capacity);
-            let order = crate::ring::RingOrder::new(0, 0);
-            let mut ring = crate::ring::FrameRing::new(TrackId::MAIN, 3, steps, order)?;
-            lot.reserves.follow_ring(&mut ring);
+            let lot = publishing_lot(world)?;
             Ok(Self {
                 test,
                 graph: slot,
@@ -2017,7 +2010,7 @@ mod tests {
         // A complete publication posed after the warmth: its cases already hold the rows of their
         // blocks.
         let (seen, allocations) = lot_of(&mut bench, &mut |lot| {
-            lot.resume = Some(PublishCursor::NEVER);
+            lot.set_resume(PublishCursor::NEVER);
             Ok(())
         })?;
         assert!(seen.first().is_some_and(StepSeen::complete), "{seen:?}");
@@ -2275,7 +2268,7 @@ mod tests {
         assert_eq!(gone, all);
         // A complete publication of the empty world: its head alone, which says « complete ».
         let (seen, _) = bench.play::<Glows>(1, |lot| {
-            lot.resume = Some(PublishCursor::NEVER);
+            lot.set_resume(PublishCursor::NEVER);
             Ok(())
         })?;
         let step = seen.first().ok_or("a step")?;
@@ -2643,7 +2636,7 @@ mod tests {
 
     /// A feed that handed rounds over goes back on a resume and owes a round: the first graph of
     /// a world, whose slots were taken back, has its writers read again from the resume although
-    /// nothing they watch moved since (`frame.md` amendment 58 point 13).
+    /// nothing they watch moved since (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 13).
     #[test]
     fn a_resume_on_a_feed_that_handed_rounds_reads_again() -> Outcome {
         let (mut bench, entities) = glow_bench(40)?;
@@ -2655,7 +2648,7 @@ mod tests {
         assert_eq!(seen.first().map(StepSeen::rows), Some(vec![index]));
         // The slot that held that step was taken back: the lot carries the resume, nothing moves.
         let (seen, _) = bench.play::<Glows>(1, |lot| {
-            lot.resume = Some(PublishCursor::at(WorldVersion(resume.0.saturating_sub(1))));
+            lot.set_resume(PublishCursor::at(WorldVersion(resume.0.saturating_sub(1))));
             Ok(())
         })?;
         assert_eq!(
@@ -2667,7 +2660,7 @@ mod tests {
     }
 
     /// What a slot says it published is never later than the cursor of the channels: a resume
-    /// read from it makes the channels publish again all that a stage lost (`frame.md` amendment
+    /// read from it makes the channels publish again all that a stage lost (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment
     /// 58 point 13).
     #[test]
     fn the_slot_never_says_later_than_the_channels() -> Outcome {
@@ -2691,7 +2684,7 @@ mod tests {
     }
 
     /// A plan that fails keeps the rounds owed it saw unkept: its next plan runs again
-    /// (`frame.md` amendment 58 point 16).
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 16).
     #[test]
     fn a_plan_that_fails_keeps_no_round_owed() -> Outcome {
         let (bench, _) = glow_bench(4)?;
@@ -2707,7 +2700,7 @@ mod tests {
     }
 
     /// The cases of the blocks give their room back at the first plan after a trim: a world grown
-    /// then emptied keeps none of the room of its biggest step (`frame.md` amendment 58 point 14).
+    /// then emptied keeps none of the room of its biggest step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 14).
     #[test]
     fn the_cases_of_blocks_give_their_room_back_after_a_trim() -> Outcome {
         let (world, entities) = scene(3_000, 0)?;
@@ -2806,7 +2799,7 @@ mod tests {
 
     /// A loss of a channel never makes a slot say a complete publication: the repair of the
     /// channel alone leaves the `after` of the placements, so that a view that waits for its
-    /// complete publication never opens on that slot (`frame.md` amendment 58 point 13 (d)).
+    /// complete publication never opens on that slot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 13 (d)).
     #[test]
     fn a_loss_of_a_channel_never_says_a_complete_slot() -> Outcome {
         let (mut bench, entities) = glow_bench(200)?;
@@ -2833,7 +2826,7 @@ mod tests {
     }
 
     /// A case past the blocks of the plan, never filled again, gives all its room back at a trim,
-    /// what it missed at its last round forgotten (`frame.md` amendment 58 point 14).
+    /// what it missed at its last round forgotten (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 14).
     #[test]
     fn a_case_past_the_blocks_forgets_what_it_missed() -> Outcome {
         let account = t3dd_alloc::declare_account("channel_test.past_blocks")?;
@@ -2861,7 +2854,7 @@ mod tests {
     }
 
     /// An exclusive system of the phase `publish` is refused at the assembly, with what to change;
-    /// a system that defers its changes of the structure is not (`frame.md` amendment 58 point
+    /// a system that defers its changes of the structure is not (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point
     /// 22).
     #[test]
     fn an_exclusive_system_in_publish_is_refused() -> Outcome {
@@ -2901,7 +2894,7 @@ mod tests {
 
     /// A graph that takes the place of another with a system more that has a `PublishSince`
     /// alone, given the resume of the graph before: that system is told a complete publication, as
-    /// every new feed opens its channels complete (`frame.md` amendment 58 point 13 (c)).
+    /// every new feed opens its channels complete (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 13 (c)).
     #[test]
     fn a_graph_that_adds_a_system_of_publish_since_alone_publishes_complete() -> Outcome {
         let (mut bench, _) = glow_bench(40)?;
@@ -2917,7 +2910,7 @@ mod tests {
             StepSystem::core(&READS_SINCE),
         ])?;
         let _ = bench.play::<Glows>(1, |lot| {
-            lot.resume = Some(through);
+            lot.set_resume(through);
             Ok(())
         })?;
         assert_eq!(SINCE_SEEN.load(Ordering::Relaxed), 2, "since() is None");
@@ -2926,7 +2919,7 @@ mod tests {
 
     /// A graph without a parameter of a channel between two graphs of the same writers: the
     /// third opens its channels complete, and its consumer receives what changed while the second
-    /// ran (`frame.md` amendment 58 point 13 (c)).
+    /// ran (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 13 (c)).
     #[test]
     fn a_graph_after_a_graph_without_writers_publishes_what_changed_meanwhile() -> Outcome {
         let (mut bench, entities) = glow_bench(40)?;
@@ -2939,7 +2932,7 @@ mod tests {
         let resume = PublishCursor::at(bench.lot()?.world.version());
         bench.replace(&[StepSystem::core(&WRITE_GLOWS)])?;
         let (seen, _) = bench.play::<Glows>(1, |lot| {
-            lot.resume = Some(resume);
+            lot.set_resume(resume);
             Ok(())
         })?;
         let step = seen.first().ok_or("a step")?;

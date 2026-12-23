@@ -1,5 +1,5 @@
-//! The nodes of the modules in the service lot of the main track (`docs/design/frame.md` §3.8;
-//! `docs/design/core.md` §3.7), which the recipe of the graphs places (`GraphRecipe::compile`).
+//! The nodes of the modules in the service lot of the main track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8;
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7), which the recipe of the graphs places (`GraphRecipe::compile`).
 //!
 //! - **Node S3, the modules**: exclusive, it reaches the lot in `&mut`; the host of the modules
 //!   travels in the load of the facade (`ServiceBundle::load`), lent to every lot of the main
@@ -15,7 +15,9 @@
 //! - **The trim of the modules, the exclusive part of S5**: when the demand of the lot carries
 //!   the trim, each module running and present gives back what it keeps, from where the last
 //!   trim stopped; a module stopped by node S3 of the same lot is skipped; a trim that gave
-//!   something back adds one to the progress of the lot.
+//!   something back adds one to the progress of the lot. What the modules give up is not freed
+//!   there: it leaves with the lot (`ServiceLoad::free_apart`), with what node S5 gave up, for a
+//!   worker of the background.
 //!
 //! A lot of the main track pays, at node S3, the test of an `Option`, one downcast, what
 //! `ModuleHost::serve` pays at rest and the write of an `Option`; at the trim, the test of the
@@ -25,6 +27,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{MonotonicClock, NanoDuration};
+use t3dd_ecs::RoomToFree;
 use t3dd_frame::conductor::{MainServiceLoad, ServiceBundle, ServiceDemand, TrackLot};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
@@ -154,7 +157,10 @@ impl ExclusiveTask for ModuleTrimNode {
         // Off the steady state: the report allocates.
         let started = self.clock.now();
         let mut report = TrimReport::new();
-        let finished = host.trim(TrimScope::All, &mut report, end);
+        let mut gone = RoomToFree::default();
+        let finished = host.trim(TrimScope::All, &mut report, &mut gone, end);
+        // What the modules gave up leaves with the lot, freed by a worker of the background.
+        lot.service.free_apart(gone);
         if report.total_bytes() > 0 {
             lot.service.progress = lot.service.progress.saturating_add(1);
         }

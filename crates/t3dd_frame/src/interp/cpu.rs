@@ -1,4 +1,4 @@
-//! The interpolation on the processor (`docs/design/frame.md` §3.9, §3.16): the
+//! The interpolation on the processor (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, §3.16): the
 //! entities of the set `CpuInterpolated` only — the camera, the listener and the sources of
 //! the sound, the anchors of the interface, what the cursor may point at, the stage of trial
 //! —, in columns, with a table from the instance to its place.
@@ -81,6 +81,8 @@ struct Queued {
     clock: SimClock,
     records: usize,
     complete: bool,
+    /// Steps before it were left out: its entities enter it without sliding.
+    after_gap: bool,
 }
 
 /// The interpolation on the processor of the entities of one track that carry
@@ -201,8 +203,9 @@ impl CpuInterpolation {
         self.counted = held;
     }
 
-    /// The steps at most an extrapolation goes past the last state published
-    /// (`frame.interpolation.extrapolate_max_ticks`).
+    /// The steps at most an extrapolation goes past the last state published: those of
+    /// `frame.interpolation.extrapolate_max_ticks`, or, under an `OutputCadence`, what it gives for
+    /// each image (`drawn_ahead_ticks`).
     pub fn set_extrapolate_max_ticks(&mut self, ticks: u32) {
         self.extrapolate_max_ticks = ticks;
     }
@@ -359,6 +362,7 @@ impl CpuInterpolation {
                 clock: step.clock,
                 records: self.records.len() - before,
                 complete: step.complete,
+                after_gap: step.after_gap,
             });
             self.last_queued = Some(step.clock.tick);
             self.unsampled += 1;
@@ -374,8 +378,8 @@ impl CpuInterpolation {
     /// says how (`auto` is the case the cadence chose, and reads as `interpolate` here).
     /// `latest` and `follow_sim` show the last state published; `interpolate`, the states
     /// around the instant; `extrapolate` goes past the last state published along its last
-    /// step, at most `extrapolate_max_ticks` steps. An image whose instant passes every step
-    /// published is counted (`starved`) and shows the last state, or extrapolates.
+    /// step, at most the steps given (`set_extrapolate_max_ticks`). An image whose instant passes
+    /// every step published is counted (`starved`) and shows the last state, or extrapolates.
     pub fn sample(
         &mut self,
         at: DisplayInstant,
@@ -506,7 +510,7 @@ impl CpuInterpolation {
                 if record.is_marked() {
                     self.unqueue(record.instance);
                 }
-                self.take(&record, step.clock.tick);
+                self.take(&record, step.clock.tick, step.after_gap);
             }
         }
         self.shown = Some(step.clock);
@@ -536,8 +540,9 @@ impl CpuInterpolation {
         }
     }
 
-    /// One record of the step `tick`: the entity enters, moves, jumps or leaves.
-    fn take(&mut self, record: &TransformRecord, tick: TickIndex) {
+    /// One record of the step `tick`: the entity enters, moves, jumps or leaves; after steps left
+    /// out (`after_gap`), what it was at the step before is not known, and it slides from nowhere.
+    fn take(&mut self, record: &TransformRecord, tick: TickIndex, after_gap: bool) {
         if leaves(record) {
             if let Some(rank) = self.ranks.remove(&record.instance) {
                 let at = rank as usize;
@@ -560,7 +565,7 @@ impl CpuInterpolation {
             };
             let snap = self.snap_distance_m;
             let snaps = snap > 0.0 && last.position.distance_squared(pose.position) > snap * snap;
-            *previous = if record.has(flags::TELEPORT) || snaps {
+            *previous = if record.has(flags::TELEPORT) || after_gap || snaps {
                 pose
             } else {
                 *last

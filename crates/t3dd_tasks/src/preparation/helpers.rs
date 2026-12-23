@@ -319,7 +319,10 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     let slot = &shared.slots[place];
     // Its hold of life, as a worker's: the stop waits on it until the helper left.
     let mut life = Some(slot.life.locked());
-    put_cell(&slot.thread, Some(std::thread::current()));
+    put_cell(
+        &slot.thread,
+        Some(crate::participant::PlacedThread::current()),
+    );
     // Its thread never waits nor is attached, as a worker's: a step it runs that asks a wait, an
     // attach or a stop from here is refused.
     let _mark = WorkerThread::mark_helper(shared, place);
@@ -362,7 +365,8 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
         let Err(payload) = turned else {
             break;
         };
-        if let Err(payload) = frontier.caught(shared, place, None, super::PREPARATION_NAME, payload)
+        if let Err((_, payload)) =
+            frontier.caught(shared, place, None, super::PREPARATION_NAME, payload)
         {
             gives_back(shared, &start, &mut stage.graphs, &mut life);
             drop(arena);

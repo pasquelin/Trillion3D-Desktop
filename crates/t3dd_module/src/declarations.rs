@@ -1,4 +1,4 @@
-//! What a module declares at its step `declare` (`docs/design/core.md` §3.7): its own
+//! What a module declares at its step `declare` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7): its own
 //! value, which the host merges into the registries in the order of the sort. What is
 //! declared exists and reads even while the module is off.
 

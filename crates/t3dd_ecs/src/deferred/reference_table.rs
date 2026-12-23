@@ -1,4 +1,4 @@
-//! The table of the references of a freeze (docs/design/ecs.md amendment 34 point 12): for each
+//! The table of the references of a freeze (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 12): for each
 //! description its types reach that may hold a reference to an entity, the parts of it that
 //! may (a field, the fields of each variant, the items of a list or of an optional value), each
 //! with what it is: a reference, or a description of the table. Made once, at the end of the
@@ -201,7 +201,7 @@ impl Reached {
     /// away by the shape of its types alone (a field, its rank; an item, the rank 0; a variant
     /// then its field, both; an optional value, nothing), each reference at the fewest bytes
     /// of a path to it: with `FIELD_PATH_BYTES`, a reference no path can ever name
-    /// (docs/design/ecs.md amendment 42 point (g)). The shortest ways from `top`, by the order
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 42 point (g)). The shortest ways from `top`, by the order
     /// of their bytes (a heap), each description settled once, the answer given at the first
     /// reference past `bound`; `ways`, the room of the walk, kept from one type to the next,
     /// only the ranks a walk touched set back for the next.
@@ -317,7 +317,7 @@ impl ReferenceTable {
     /// The table of every type of `types`: the descriptions they reach and whether each may
     /// hold a reference (`Reached`), then the parts of those that may. Refused
     /// (`ecs.reflect_path_too_long`) when a type holds a reference that no path can name by the
-    /// shape of its types alone, more than `FIELD_PATH_BYTES` bytes away (docs/design/ecs.md
+    /// shape of its types alone, more than `FIELD_PATH_BYTES` bytes away (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md
     /// amendment 42 point (g)), said in the journal with its name. Refused too
     /// (`ecs.declaration_refused`) when a part of a component, of a resource or of an event is
     /// described wrong by a reflection written by hand (`Reached::fault`). Never during a step.
@@ -443,7 +443,7 @@ impl ReferenceTable {
     /// Replaces each reference to an entity of `value`, a value of the type of `key`, by `map`
     /// of it: the parts the table says may hold one, each entered by one read of its node, the
     /// others never looked at; nothing for a type that holds none. Without an allocation.
-    /// Refused as `map_entity_references` refuses (docs/design/ecs.md amendment 34 point 13): a
+    /// Refused as `map_entity_references` refuses (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 13): a
     /// reference deeper than a path can name, or a walk past `FIELD_PATH_BYTES` × (1 +
     /// `ecs.deferred.reference_depth`) values one inside the other; the references met before
     /// are written, the value is to be dropped.

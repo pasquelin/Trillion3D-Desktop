@@ -1,6 +1,6 @@
 //! UTCP manual generated from the command registry.
 //!
-//! Work package P1, lot `commandes-L5`. Design: `docs/design/commandes.md` (§3.12.3, §9.1,
+//! Work package P1, lot `commandes-L5`. Design: `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` (§3.12.3, §9.1,
 //! §9.4, §12, §14).
 //!
 //! A client of UTCP calls the commands of the engine directly, without a server of ours in

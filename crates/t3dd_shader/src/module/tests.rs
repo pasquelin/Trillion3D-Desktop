@@ -1,13 +1,15 @@
 //! The tests of the module that need no host: its declarations, its works of the background run
 //! by hand, and its point of service at rest.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use t3dd_base::test_support::{TestFolder, allocations_of, handle_at};
 use t3dd_gpu::PipelineId;
 use t3dd_gpu::conformance::open_reference;
 use t3dd_module::ModuleDefinition;
 
 use super::*;
-use crate::recipe::{AxisValues, RecipeId};
+use crate::recipe::{AxisValues, RecipeId, owner_key};
 use crate::system::tests::{package, package_sized, system};
 use crate::variants::Candidate;
 
@@ -24,7 +26,7 @@ fn reading(path: PathBuf) -> ReadWork {
     ReadWork {
         path,
         reading: Reading::Path,
-        layouts: system().layouts(),
+        layouts: system().layouts().into(),
         max_bytes: u64::MAX,
         part_bytes: usize::MAX,
         given: None,
@@ -177,7 +179,6 @@ fn a_long_package_is_hashed_within_the_places() {
         most: parts.len(),
         next: 0,
         parts,
-        path: PathBuf::new(),
     };
     // A shelf of 16 places, one taken by another work of the module.
     const PLACES: usize = 16;
@@ -234,7 +235,7 @@ const NOW: u64 = 7_000_000_000;
 
 /// The due of service is a moment of the clock, set only to say a gate closed too long: never a
 /// period, a creation in flight or not (its end asks the service itself, row 1 of
-/// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`).
+/// `010-carte-graphique/docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
 /// Fault seen failing: a due at every point of service while a creation runs, which polled
 /// the creations.
 #[test]
@@ -313,7 +314,7 @@ fn a_giving_back_owed_is_tried_again() {
 }
 
 /// `the_loading_ends_without_a_package`, by the layer (row 3 of
-/// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`): with no
+/// `010-carte-graphique/docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): with no
 /// package, the module stays in its loading until the module `gpu` says the loading done on the
 /// device (`mark_loading_done`), and follows it at its next point of service, once. Fault seen
 /// failing: a module that holds a loading of its own, or never ends it.
@@ -484,7 +485,7 @@ fn a_command_names_the_device_of_a_module_just_installed() {
     let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
         panic!("the scheduler of the test");
     };
-    let mut host = crate::sealed_tests::load::host_of_modules(
+    let (mut host, _) = crate::sealed_tests::load::host_of_modules(
         &scheduler,
         &[&crate::sealed_tests::load::GPU, &SHADER],
         Vec::new(),
@@ -535,6 +536,123 @@ fn a_command_names_the_device_of_a_module_just_installed() {
         assert_eq!(state.variant_table(served).variants(), 1);
         assert_eq!(state.variant_table(DeviceId(served.0 + 1)).variants(), 0);
     }
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    drop(host);
+    scheduler.stop();
+}
+
+/// A module of the tests that follows the packages from its installation, and counts the services
+/// it is given.
+pub(crate) struct PackageFollower {
+    pub(crate) served: &'static AtomicU32,
+}
+
+/// Fixed (test): the owner of the follower, numbered as no other of its tests.
+const FOLLOWER: OwnerKey = owner_key(0xfe);
+
+impl ModuleDefinition for PackageFollower {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Following {
+            served: self.served,
+            opener: context.opener().clone(),
+        }))
+    }
+}
+
+/// The follower, prepared then running.
+struct Following {
+    served: &'static AtomicU32,
+    opener: ModuleOpener,
+}
+
+impl PreparedModule for Following {
+    fn install(
+        self: Box<Self>,
+        ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        let Ok(mut state) = ctx.world.resource_mut::<ShaderState>() else {
+            panic!("the module shader is installed first");
+        };
+        // Given twice, as by two lives: one follower.
+        for _ in 0..2 {
+            state.follow_packages(FOLLOWER, self.opener.service_requester());
+        }
+        assert_eq!(state.package_followers.len(), 1);
+        drop(state);
+        Ok(self)
+    }
+}
+
+impl RunningModule for Following {
+    t3dd_module::trims_nothing!();
+
+    fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
+        self.served.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+/// The place of `follower` in a host of the tests, after `shader`.
+pub(crate) const fn follower_module(
+    follower: &'static PackageFollower,
+) -> t3dd_module::PresentModule {
+    t3dd_module::PresentModule::new(
+        ModuleName("test_package_follower"),
+        &[MODULE_NAME.0],
+        t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]),
+        follower,
+    )
+}
+
+static ASKED: AtomicU32 = AtomicU32::new(0);
+static P_ASKED: t3dd_module::PresentModule = follower_module(&PackageFollower { served: &ASKED });
+
+/// A module that follows the packages is served when one is said loaded, and not before by that
+/// word. The reading of a real package says it in the sealed test
+/// `a_package_loaded_later_wakes_its_followers`. Fault to be seen: the followers never asked.
+#[test]
+fn the_followers_of_the_packages_are_served() {
+    let Ok(topology) =
+        t3dd_topology::CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)
+    else {
+        panic!("the machine of the test");
+    };
+    let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
+        panic!("the scheduler of the test");
+    };
+    let (mut host, _) = crate::sealed_tests::load::host_of_modules(
+        &scheduler,
+        &[&crate::sealed_tests::load::GPU, &SHADER, &P_ASKED],
+        Vec::new(),
+    );
+    let Ok(mut world) =
+        t3dd_ecs::test_support::test_world(t3dd_module::test_support::types_of(&host))
+    else {
+        panic!("the world of the test");
+    };
+    let mut ctx = ServiceContext::main(&mut world);
+    // The installations, then the points of service they asked.
+    for _ in 0..4 {
+        crate::sealed_tests::load::serve(&mut host, &mut ctx);
+    }
+    let before = ASKED.load(Ordering::Relaxed);
+    {
+        let Ok(state) = ctx.world.resource::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        state.ask_package_followers();
+    }
+    crate::sealed_tests::load::serve(&mut host, &mut ctx);
+    assert_eq!(ASKED.load(Ordering::Relaxed), before + 1);
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     drop(host);
     scheduler.stop();

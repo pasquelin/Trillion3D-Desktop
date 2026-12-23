@@ -1,4 +1,4 @@
-//! The table of the native objects of a device, as the layer names them (`docs/design/gpu.md`
+//! The table of the native objects of a device, as the layer names them (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/008-gpu-duree-de-vie-rendre-apres-le-co.md`
 //! §3.12): one cell per slot, its generation, its marks of retirement and of the first step of a
 //! release, and the object of the boundary it holds.
 //!
@@ -9,9 +9,9 @@
 //! release at the service point).
 //!
 //! Its capacity and its ranks are fixed at the opening, never grown nor moved; its cells are made
-//! by chunks of `gpu.objects.table_chunk_slots` (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 9 (b),
-//! `010-carte-graphique/amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md` line 5; the boundary's own table is flat since amendment 26 line 4 (e) and
-//! DEC-306, `010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md`): the directory of the
+//! by chunks of `gpu.objects.table_chunk_slots` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 9 (b),
+//! `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 5; the boundary's own table is flat since amendment 26 line 4 (e) and
+//! DEC-306, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): the directory of the
 //! chunks and the first chunk at the opening, its cells on the free stack. A creation that finds
 //! the free stack empty takes a whole chunk by one atomic update bounded at the chunks of the
 //! directory, given up when the free stack is no longer empty (each taker its own index, never
@@ -62,10 +62,15 @@ pub(crate) enum Native {
         /// Its slot in the boundary.
         slot: bridge::NativeSlot,
     },
+    /// A sampler written into a case of the table of samplers.
+    Sampler {
+        /// Its slot in the boundary.
+        slot: bridge::NativeSlot,
+    },
     /// A placement heap and its one placer (not `Sync`), behind a lock of its own: placements
     /// and the release of the heap are creations and service points, off the image, and two
     /// placements into one heap wait for each other instead of being refused; the release takes
-    /// it by `try_lock` alone, never waiting (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 7).
+    /// it by `try_lock` alone, never waiting (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7).
     Heap {
         /// The placer, `None` once the heap is given back.
         creator: Mutex<Option<bridge::HeapCreator>>,
@@ -129,6 +134,7 @@ impl Native {
             Self::Buffer { slot, .. }
             | Self::Texture { slot, .. }
             | Self::View { slot }
+            | Self::Sampler { slot }
             | Self::Pipeline { slot, .. } => Some(*slot),
             Self::Ring { ring, .. } => Some(ring.ring.slot()),
             Self::Heap { .. } => None,
@@ -137,7 +143,7 @@ impl Native {
 
     /// Whether its release goes in two calls, the first writing the neutral value into its case.
     pub(crate) fn two_steps(&self) -> bool {
-        matches!(self, Self::View { .. })
+        matches!(self, Self::View { .. } | Self::Sampler { .. })
     }
 }
 
@@ -588,7 +594,7 @@ mod tests {
             .count()
     }
 
-    /// `the_table_makes_its_chunks_on_demand` (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 9 (b)): one
+    /// `the_table_makes_its_chunks_on_demand` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 9 (b)): one
     /// chunk at the opening; two after a chunk and one more creations; four threads that create
     /// together across the limit of a chunk get distinct ranks; a creation past the last chunk is
     /// refused. Fault seen failing: every chunk made at the opening.
@@ -627,7 +633,7 @@ mod tests {
         assert_eq!(table.reserve(), None, "past the last chunk");
     }
 
-    /// `a_table_refuses_no_creation_while_a_chunk_is_left` (`010-carte-graphique/amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md` line 5), without a
+    /// `a_table_refuses_no_creation_while_a_chunk_is_left` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 5), without a
     /// barrier: eight threads fill a table of chunks of two cells together, two thousand times; a
     /// refusal is admitted only once every chunk is taken and at most seven chunks of cells are
     /// left (eight threads − 1); each rank once. Faults seen failing: a creation refused while the
@@ -674,7 +680,7 @@ mod tests {
         }
     }
 
-    /// `a_creation_takes_a_chunk_chained_while_it_found_none_left` (`010-carte-graphique/amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md` line 5): the race
+    /// `a_creation_takes_a_chunk_chained_while_it_found_none_left` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 5): the race
     /// played in order on a table of two chunks of two cells, the first taken: a creation finds
     /// the free stack empty and stops before taking a chunk; another takes the last chunk and
     /// chains it; the first resumes, finds every chunk taken, reads the free stack again and

@@ -151,14 +151,14 @@ dizaines de multiplications par vue et par image.
 
 ### 3.39 La mesure : le temps de carte de chaque image, avec son numéro (Q-5)
 
-**La source.** Les horodatages de carte par sortie, étalonnés sur l'horloge du moteur (`gpu.md`,
+**La source.** Les horodatages de carte par sortie, étalonnés sur l'horloge du moteur (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`,
 décision 075, ligne 1 : `calibrate_clocks`, `take_timestamps`, sans attente ni allocation) ; la lecture
 par sortie bornée (ligne 9 (c) : « le temps de la carte de la dernière image de leur sortie par une
 lecture par sortie bornée »). `presentation` publie ce temps **avec le numéro de l'image** et son
 retard en images (§3.12 de `presentation`).
 
 **Le retard.** Une image est mesurée quand son lot est fini sur la carte, soit en pratique une à deux
-images plus tard (images en vol de `frame.md`). La boucle le **connaît** par le numéro ; l'étape 2 de
+images plus tard (images en vol de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). La boucle le **connaît** par le numéro ; l'étape 2 de
 §3.38 en tient compte. Le retard acceptable se chiffre par B11 : la boucle tient-elle le budget avec
 2, 3, 4 images de retard simulé ?
 
@@ -243,7 +243,7 @@ chaque vue : `P(f)` est la somme de leurs pixels de rendu. Une vue figée (§3.1
 de la somme. Un réglage de vue (`upscale.view.fraction_weight`, défaut 1) permet de donner plus de
 pixels à une vue (le joueur 1 d'un jeu à deux écrans) : `f_vue = f × poids`, borné. Les vues de deux
 sorties différentes (deux fenêtres) ont deux boucles : chaque sortie a son temps de carte
-(`gpu.md`, une lecture par sortie).
+(`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, une lecture par sortie).
 
 ### 3.43 Ce que l'éditeur et les bancs en voient
 
@@ -251,11 +251,11 @@ sorties différentes (deux fenêtres) ont deux boucles : chaque sortie a son tem
   portée utilisateur) : un éditeur au repos fige sa vue (§3.19) et ne mesure rien.
 - `upscale.fraction.force` (développement) pose une fraction exacte pour un banc ou une mire ; la
   boucle est alors suspendue pour la vue et le dit dans `upscale.status`.
-- Les mires `ghost-*` jouent « la résolution qui varie en plein mouvement » (régime de `mires.md`
+- Les mires `ghost-*` jouent « la résolution qui varie en plein mouvement » (régime de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`
   §3.2) : la variation se commande par `upscale.fraction.force` à chaque image, rejouée à l'identique.
 
 **Ce que la boucle publie pour les mires et les bancs.** Chaque changement de fraction entre dans le
-recensement de l'image (`mires.md`, « recensement d'une image ») : numéro d'image, vue, fraction
+recensement de l'image (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`, « recensement d'une image ») : numéro d'image, vue, fraction
 d'avant et d'après, raison. Une mire rejouée avec `upscale.fraction.force` relit ce recensement et
 vérifie qu'aucun changement non demandé n'a eu lieu. Le banc B11 lit les mêmes lignes par
 `upscale.dynamic.status`, en JSON, avec les réglages en vigueur (REG-10).

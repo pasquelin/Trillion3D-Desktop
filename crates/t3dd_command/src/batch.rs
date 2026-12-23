@@ -1,4 +1,4 @@
-//! The call by name and the batch (docs/design/commandes.md §3.7.2, §9.1). `command.call`
+//! The call by name and the batch (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.2, §9.1). `command.call`
 //! is the meta-tool of the mode `search`: the gate unwraps it and runs the command it
 //! names, every step of the gate included, and answers that command's envelope.
 //! `command.run_batch` applies up to `command.batch_max_steps` calls at one boundary, the
@@ -17,15 +17,16 @@ use t3dd_reflect::{Reflect, ValueToSerde, value_as};
 
 use crate::codes;
 use crate::context::{CallSite, ControlCtx, DestroyCtx, EditCtx, ObserveCtx, with_resource_mut};
-use crate::decl::{Applied, CommandDecl, Entry, HandlerResult, Phase, PlayKind, Scope, UndoKind};
+use crate::decl::{Applied, Entry, HandlerResult, Phase, PlayKind, Scope, UndoKind};
 use crate::endpoint::{CallSource, Grants};
 use crate::envelope::{Envelope, Warnings};
 use crate::error::{CommandError, built};
 use crate::gate::{CallRequest, CallTicket};
-use crate::history::{HistoryStore, OpenDocuments, StepPlace};
+use crate::history::{BatchMoment, HistoryStore, OpenDocuments, StepPlace};
 use crate::ids::{BatchId, DocumentId, StepGroup, StepScope};
 use crate::registry::Registry;
 use crate::settings::{LiveSettings, names};
+use crate::value::ArgsText;
 
 /// The name of the call by name, unwrapped by the gate.
 pub const CALL_BY_NAME: &str = "command.call";
@@ -55,7 +56,7 @@ pub(crate) const CALL_BY_NAME_WAIT_FIELD: &str = "wait_ms";
 /// The wait a call of `name` with the arguments `args` asks through the arguments of
 /// `command.call` (its field `wait_ms`): 0 for any other command, or arguments without it. What a
 /// host reads before the gate, off every lock, to bound a call again joined under its key of
-/// request (docs/design/commandes.md, §3.9.3): that field alone
+/// request (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md, §3.9.3): that field alone
 /// is read, no tree of values is made and no name is copied. Written once, for every host.
 pub fn call_by_name_wait_ms(name: &str, args: &str) -> u32 {
     if name != CALL_BY_NAME {
@@ -134,7 +135,7 @@ pub struct CallByNameArgs {
     #[reflect(length(1..=crate::commands::NAME_ARG_MAX_BYTES))]
     pub name: String,
     /// Its arguments, a JSON object.
-    pub args: String,
+    pub args: ArgsText,
     /// A dry run: the plan, nothing applied.
     pub dry_run: bool,
     /// How long to wait for a job, in milliseconds.
@@ -156,7 +157,7 @@ pub struct BatchStep {
     /// Its arguments, a JSON object; a value `{"$step": n, "pointer": "/p"}` cites
     /// the result of the step `n`, before this one; a key `$step` of the arguments
     /// themselves is written `$$step`.
-    pub args: String,
+    pub args: ArgsText,
 }
 
 /// The arguments of `command.run_batch`.
@@ -216,99 +217,6 @@ pub struct BatchResult {
     pub steps: Vec<BatchStepResult>,
 }
 
-/// The arguments of a command that carries arguments of other commands, with every nested
-/// `args` given as an object turned into its text; `None` for any other command.
-pub(crate) fn nested_args_as_text(
-    decl: &'static CommandDecl,
-    text: &str,
-) -> Result<Option<String>, CommandError> {
-    if !carries_nested_args(decl) {
-        return Ok(None);
-    }
-    // Not JSON: the reader of the reflection says why, with the place.
-    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
-        return Ok(None);
-    };
-    for_each_nested(decl, &mut value, |args| match args {
-        Value::Object(_) => {
-            *args = Value::from(args.to_string());
-            Ok(())
-        }
-        Value::Null => {
-            *args = Value::from("{}");
-            Ok(())
-        }
-        _ => Err(built(
-            codes::INVALID_ARGUMENTS,
-            "`args` is a JSON object of the arguments of the command it names".to_owned(),
-        )
-        .at_field(t3dd_base::FieldPath::EMPTY)),
-    })?;
-    Ok(Some(value.to_string()))
-}
-
-/// The arguments of `decl` as the wire carries them, from their reflected JSON: every nested
-/// `args` text given back as its object. What the journal of arguments keeps.
-pub(crate) fn nested_args_as_objects(decl: &'static CommandDecl, value: &mut Value) {
-    if !carries_nested_args(decl) {
-        return;
-    }
-    // The closure never fails: a text that is not JSON stays a text.
-    let _ = for_each_nested(decl, value, |args| {
-        if let Value::String(text) = args
-            && let Ok(object) = serde_json::from_str::<Value>(text)
-        {
-            *args = object;
-        }
-        Ok(())
-    });
-}
-
-/// Whether `decl` carries the arguments of other commands.
-pub(crate) fn carries_nested_args(decl: &'static CommandDecl) -> bool {
-    decl.name == RUN_BATCH || decl.name == CALL_BY_NAME
-}
-
-/// Calls `f` on every nested `args` of `value`, added as null when absent.
-fn for_each_nested(
-    decl: &'static CommandDecl,
-    value: &mut Value,
-    mut f: impl FnMut(&mut Value) -> Result<(), CommandError>,
-) -> Result<(), CommandError> {
-    let Some(map) = value.as_object_mut() else {
-        return Ok(());
-    };
-    if decl.name == CALL_BY_NAME {
-        return f(map.entry("args").or_insert(Value::Null));
-    }
-    if let Some(steps) = map.get_mut("steps").and_then(Value::as_array_mut) {
-        for step in steps {
-            if let Some(step) = step.as_object_mut() {
-                f(step.entry("args").or_insert(Value::Null))?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The schema of `decl` with its nested `args` an object, as the gate reads them.
-pub(crate) fn nested_args_in_schema(decl: &'static CommandDecl, schema: &mut Value) {
-    if !carries_nested_args(decl) {
-        return;
-    }
-    let slot = if decl.name == CALL_BY_NAME {
-        schema.pointer_mut("/properties/args")
-    } else {
-        schema.pointer_mut("/properties/steps/items/properties/args")
-    };
-    if let Some(Value::Object(field)) = slot {
-        field.remove("minLength");
-        field.remove("maxLength");
-        field.remove(crate::schema::VALUE_KIND_MARK);
-        field.insert("type".to_owned(), Value::from("object"));
-    }
-}
-
 /// The call that the arguments `args` of `command.call` name, as the gate unwraps it: refused
 /// when they are not those of `command.call`, or when it names itself. The one place of these
 /// two refusals, for the gate and for the check of a script.
@@ -352,9 +260,9 @@ impl Registry {
             crate::gate::CallArgs::Json(text) => {
                 let outcome = self
                     .find(CALL_BY_NAME)
-                    .and_then(|id| self.decl(id))
+                    .and_then(|id| self.decl(id).map(|decl| (id, decl)))
                     .ok_or_else(crate::gate::internal)
-                    .and_then(|decl| crate::gate::read_args(decl, text));
+                    .and_then(|(id, decl)| self.read_call_args(id, decl, text));
                 read = match outcome {
                     Ok(read) => read,
                     Err(error) => return refused(error),
@@ -368,8 +276,8 @@ impl Registry {
             Ok(inner) => inner,
             Err(error) => return refused(error),
         };
-        let mut call =
-            CallRequest::json(&inner.name, &inner.args).wait(inner.wait_ms.max(request.wait_ms));
+        let mut call = CallRequest::json(&inner.name, inner.args.json())
+            .wait(inner.wait_ms.max(request.wait_ms));
         call.at = request.at;
         call.group = request.group;
         if inner.dry_run || request.dry_run {
@@ -451,6 +359,18 @@ pub(crate) fn check_batch(
     Ok(confirm)
 }
 
+/// Whether a step of a batch is a command of the program, which its track alone plays.
+pub(crate) fn holds_a_program_step(
+    registry: &Registry,
+    args: &dyn Reflect,
+) -> Result<bool, CommandError> {
+    let args = value_as::<BatchArgs>(args).ok_or_else(crate::gate::internal)?;
+    Ok(args
+        .steps
+        .iter()
+        .any(|step| registry.is_of_program(registry.find(&step.name))))
+}
+
 /// The check that each step of a batch is available now on `track`, the one it applies on.
 pub(crate) fn check_steps_available(
     registry: &Registry,
@@ -478,7 +398,7 @@ fn check_step(
 ) -> Result<bool, CommandError> {
     let Some(id) = registry.find(&step.name) else {
         // A command a provider outside the host inscribed is a job, whatever its class: never a
-        // step (docs/design/commandes.md, §3.14.1).
+        // step (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]
         if registry.find_federated_call(&step.name).is_some() {
             return Err(not_a_step(&step.name));
@@ -533,7 +453,7 @@ fn check_step(
         Ok(Value::Null)
     })?;
     if !cites {
-        crate::gate::read_args(decl, &text)?;
+        registry.read_registered_args(decl, &text)?;
     }
     Ok(confirm)
 }
@@ -592,10 +512,23 @@ pub(crate) fn run_batch(
     } else {
         StepPlace::Batch
     };
-    for (number, step) in args.steps.iter().enumerate() {
-        let number = t3dd_base::saturated_u32(number);
+    if let Some(store) = ctx.steps.store() {
+        store.open_batch(args.atomic.then_some(scope.group));
+    }
+    if args.atomic {
+        tell_documents(ctx, BatchMoment::Opens);
+    }
+    for (rank, step) in args.steps.iter().enumerate() {
+        let number = t3dd_base::saturated_u32(rank);
         let wanted = args.returned.is_empty() || args.returned.contains(&number);
-        match run_step(ctx, &scope, step, &results, place) {
+        let ran = run_step(ctx, &scope, step, &results, place).and_then(|done| {
+            // Past the bound of bytes, the batch fails at this step, which its rollback undoes too.
+            ctx.steps
+                .store()
+                .map_or(Ok(()), |store| store.batch_fits())?;
+            Ok(done)
+        });
+        match ran {
             Ok((applied, value)) => {
                 report.applied += 1;
                 if wanted {
@@ -616,11 +549,17 @@ pub(crate) fn run_batch(
             }
             Err(error) => {
                 if args.atomic {
+                    let error = at_step(rank, &error);
                     let EditCtx { world, steps, .. } = ctx;
-                    with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-                        steps.rollback_scope(&scope, documents)
-                    })??;
-                    return Err(at_step(usize::try_from(number).unwrap_or(0), &error));
+                    let put_back =
+                        with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
+                            steps.rollback_scope(&scope, documents)
+                        })
+                        .flatten();
+                    return Err(match put_back {
+                        Ok(()) => error,
+                        Err(stopped) => crate::history::not_put_back(&error, stopped),
+                    });
                 }
                 report.status = "partial".to_owned();
                 report.steps.push(BatchStepResult {
@@ -638,8 +577,24 @@ pub(crate) fn run_batch(
             }
         }
     }
+    if let Some(store) = ctx.steps.store() {
+        for trimmed in store.close_batch() {
+            registry.history_trimmed(ctx.site.track, ctx.site.tick, scope.invocation, &trimmed);
+        }
+    }
+    if args.atomic {
+        tell_documents(ctx, BatchMoment::Ends);
+    }
     *out = report;
     Ok(Applied::Done)
+}
+
+/// Tells the documents open on the track of `ctx` where its batch all or nothing is.
+fn tell_documents(ctx: &mut EditCtx<'_>, moment: BatchMoment) {
+    // A track without documents has none to tell.
+    let _told = with_resource_mut::<OpenDocuments, _>(&mut *ctx.world, |documents| {
+        documents.follow_batch(moment);
+    });
 }
 
 /// Runs one step of a batch on the world of the batch, under the scope of the batch; `place` says
@@ -652,9 +607,11 @@ fn run_step(
     place: StepPlace,
 ) -> Result<(Applied, Value), CommandError> {
     let registry = ctx.site.registry;
-    let decl = registry
+    let id = registry
         .find(&step.name)
-        .and_then(|id| registry.decl(id))
+        .ok_or_else(|| registry.unknown(&step.name))?;
+    let decl = registry
+        .decl(id)
         .ok_or_else(|| registry.unknown(&step.name))?;
     if decl.is_long_edit() {
         return Err(too_long_in_batch(decl.name, decl.name));
@@ -678,7 +635,7 @@ fn run_step(
             return Err(crate::history::sliced());
         }
     }
-    let args = crate::gate::read_args(decl, &text)?;
+    let args = registry.read_registered_args(decl, &text)?;
     let mut result = (decl
         .result
         .default_value
@@ -701,7 +658,11 @@ fn run_step(
             args.as_ref(),
             result.as_mut(),
             &mut ObserveCtx {
-                site,
+                // A read answers in a batch what it answers alone, the histories included.
+                site: CallSite {
+                    steps: Some(&mut *ctx.steps),
+                    ..site
+                },
                 world: Some(&*ctx.world),
             },
         ),
@@ -747,7 +708,11 @@ fn run_step(
     for code in warnings.codes() {
         ctx.site.warn(*code);
     }
-    let value = serde_json::to_value(ValueToSerde(result.as_ref())).unwrap_or(Value::Null);
+    let mut value = serde_json::to_value(ValueToSerde(result.as_ref())).unwrap_or(Value::Null);
+    // A place of the result is the JSON it holds, as a client reads it and `$step` cites it.
+    if let Some(places) = registry.result_places(id) {
+        places.as_objects(&mut value);
+    }
     Ok((applied, value))
 }
 
@@ -810,7 +775,7 @@ pub(crate) fn documents_of_steps(
     out: &mut Vec<DocumentId>,
 ) {
     for step in &args.steps {
-        documents_named(&step.args, store, out);
+        documents_named(step.args.json(), store, out);
     }
 }
 
@@ -838,10 +803,10 @@ type Cited<'a> = &'a mut dyn FnMut(usize, &str) -> Result<Value, CommandError>;
 /// The text of the arguments of `step`, each reference replaced by what `cited` gives for it and
 /// each key that escapes `$step` read back: the text itself when it holds neither.
 fn cited_args<'s>(step: &'s BatchStep, cited: Cited<'_>) -> Result<Cow<'s, str>, CommandError> {
-    if !step.args.contains(STEP_KEY) {
-        return Ok(Cow::Borrowed(step.args.as_str()));
+    if !step.args.json().contains(STEP_KEY) {
+        return Ok(Cow::Borrowed(step.args.json()));
     }
-    let mut value: Value = serde_json::from_str(&step.args)
+    let mut value: Value = serde_json::from_str(step.args.json())
         .map_err(|error| built(codes::INVALID_ARGUMENTS, error.to_string()))?;
     cite(&mut value, cited)?;
     Ok(Cow::Owned(value.to_string()))

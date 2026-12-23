@@ -1,4 +1,4 @@
-//! The file of the player and of its profiles (`docs/design/reglages.md` §3.11, §9, amendment
+//! The file of the player and of its profiles (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, §9, amendment
 //! 16, points 9 and 10): `setting.user.set`, `user.clear`, `user.create` and
 //! `save {to: user}` pose their value at once, at S2, in the user source (the person hears the
 //! volume change while dragging the slider) and mark the file to write; `setting.user.save`
@@ -268,23 +268,24 @@ pub(crate) fn save_to_user(
                     service.note_refused(&cleared.refused);
                 }
             }
+            posed.retain(|key| !refused_keys.contains(key));
+            let aim = Aim::Direct(crate::Position::direct(Source::User, false));
+            for &key in &posed {
+                service.say_saved_waits_again(call, key, aim);
+            }
             // What the values saved say once the session gave them up, as any write
             // (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): masked when the session keeps them.
             // Judged on the common row alone, no state of another row built.
             let registry = service.registry();
             let mut texts = ValueTexts::new(registry.decl_index());
-            let aim = Aim::Direct(crate::Position::direct(Source::User, false));
-            let said = posed
-                .into_iter()
-                .filter(|key| !refused_keys.contains(key))
-                .fold(Said::default(), |said, key| {
-                    said.and(written_said(
-                        registry,
-                        &mut texts,
-                        (key, Address::Common),
-                        aim,
-                    ))
-                });
+            let said = posed.into_iter().fold(Said::default(), |said, key| {
+                said.and(written_said(
+                    registry,
+                    &mut texts,
+                    (key, Address::Common),
+                    aim,
+                ))
+            });
             Ok((saved, said))
         })
         .map_err(|_| no_service())??;
@@ -367,7 +368,7 @@ fn user_source(
 
 /// `setting.user.save`, prepared at S2: the copy of the source of the profile, and its count of
 /// changes; a replayed call answers « not written » without a job. Every write holds the file
-/// of its profile until its end applied, whoever calls it (`docs/design/reglages.md`,
+/// of its profile until its end applied, whoever calls it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 3): while another work holds it, the call waits. The service's own call
 /// that cannot start is due again later, or not before the next change when the place of the
 /// files is not published (a cause that does not change by itself).
@@ -481,7 +482,7 @@ pub(crate) fn user_save_run(
     let read = match read_settings_text(&mut ctx.files(), &path, &limits) {
         Ok(read) => read,
         // A file that cannot be read (too big, not UTF-8) is set aside, as at the start
-        // (`docs/design/reglages.md` §3.13, `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 4), then written anew.
+        // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.13, `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 4), then written anew.
         Err(SettingsFileError::Invalid(_)) if !dry_run => {
             set_aside_unreadable(&mut ctx.files(), &path, &suffix, &stamp_of_today())
                 .map_err(|error| settings_file_error(&error))?;

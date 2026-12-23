@@ -7,13 +7,40 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 `end_timing`), une par passe au moins. Par API : requêtes d'horodatage (Direct3D 12,
 Vulkan), tas de compteurs de Metal 4 (Apple7) ou échantillons aux frontières d'étage de
 Metal 3. Les valeurs reviennent par l'anneau de lecture, N images plus tard, et nourrissent :
-les chronologies GPU du profileur (`GpuTimeline` de `workspace.md`, une par file native) ;
-`FrameLoad::gpu_ns` et `PresentationClock::last_gpu_end` de `frame.md` (horloge GPU étalonnée
+les chronologies GPU du profileur (`GpuTimeline` de `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, une par file native) ;
+`FrameLoad::gpu_ns` et `PresentationClock::last_gpu_end` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (horloge GPU étalonnée
 sur l'horloge monotone : étalonnage de Vulkan, de Direct3D 12, échantillonnage des horloges de
 Metal, par la fonction F24 de la frontière, au point de service, une fois par
 `gpu.timing.calibration_ms`) ; le budget en millisecondes des effets (T-EFX-24) ; le répartiteur (§3.22). Un fil de
 forum signale un tas d'horodatages qui rend zéro sous Metal 4 (A10) : le lot Metal a un essai
 pour ce cas, et retombe sur le début et la fin du command buffer.
+
+*(précisé le 2026-12-22, issue #183 : les temps de la carte sous Metal 4)* Règles d'écriture et de
+lecture sous Metal :
+
+- **Entre deux encodeurs.** Le command buffer écrit chaque horodatage entre deux encodeurs, jamais
+  dans un encodeur. Dans un encodeur, une carte à tuiles rend zéro, ou l'heure de la fin de la passe.
+- **Passe de copies ou de calcul.** L'encodeur ouvert se ferme pour l'horodatage ; la commande
+  suivante en ouvre un autre. Une coupure écrite dans l'encodeur fermé retient encore les commandes
+  placées après l'horodatage.
+- **Passe de rendu.** Elle n'est jamais coupée pour un horodatage. Les marques posées avant le premier
+  dessin s'écrivent avant l'ouverture de la passe ; sans dessin, celles posées avant la première fin
+  de portée. Les autres marques s'écrivent à la fin de son encodeur. Une portée qui contient
+  le premier dessin mesure donc la passe de rendu entière. Une portée fermée avant lui, ou ouverte
+  après un dessin, est vide.
+  Une coupure peut partager la passe en plusieurs encodeurs. Une portée fermée avant la coupure mesure
+  alors seulement la partie de la passe qui la précède.
+- **Les places.** Le tas a `gpu.readback.slots` × images en vol places par file native, réservées à
+  l'ouverture. Un lot jeté rend ses places.
+- **La lecture.** Le processeur lit les places au point de service, une fois la valeur de l'envoi
+  atteinte. Il n'attend jamais la carte. Metal alloue les octets de chaque suite de places lue ; la
+  frontière les rend aussitôt.
+- **Les pertes.** Une marque sans place, un horodatage nul, ou égal au dernier lu à cette place, est
+  perdu et compté, avec le reste de son envoi. Ce reste est lu quand même : chaque place sait ainsi ce
+  qu'elle contenait, et une place non écrite plus tard ne donne jamais un ancien temps.
+- **Ce qui n'est pas écrit.** Les échantillons aux frontières d'étage de Metal 3 et le repli au début
+  et à la fin du command buffer restent dus (issue #194). Sans le tas de compteurs, la carte refuse
+  l'étalonnage par `gpu.path_blocked`, et le journal le dit une fois.
 
 **Étage 1, toujours actif, dans un jeu livré compris.** Un **anneau de marqueurs** par image
 en vol : au début et à la fin de chaque passe, le GPU écrit l'identifiant de la passe et le
@@ -55,7 +82,7 @@ envoyé (DEC-158) ; `gpu.crash.export` le copie où l'on veut.
 
 **Appareil perdu** (CL-7, RHI-F13). Après le rapport, `gpu.lost.policy` choisit : `reopen`
 (le défaut, décidé par DEC-241, question 2 du §13.4) arrête le module `gpu` et ceux qui le requièrent, puis
-les rallume par l'hôte des modules de `core.md` ; chacun recrée ses ressources dans son
+les rallume par l'hôte des modules de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; chacun recrée ses ressources dans son
 `install`, comme au premier démarrage ; au plus `gpu.lost.max_reopens` fois par session.
 `stop` arrête proprement le jeu. Jamais l'arrêt brutal du processus.
 

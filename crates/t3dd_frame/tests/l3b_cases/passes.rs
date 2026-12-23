@@ -1,4 +1,4 @@
-//! A system declared in passes (`docs/design/frame.md` §3.7): compiled in n nodes, one per
+//! A system declared in passes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7): compiled in n nodes, one per
 //! pass, ranked pass by pass, each after the one before, n the value of its setting read when
 //! the graph is compiled; without the settings of the build, refused.
 

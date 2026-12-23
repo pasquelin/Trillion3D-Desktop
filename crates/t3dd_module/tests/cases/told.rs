@@ -1,4 +1,4 @@
-//! What node S3 tells (docs/design/core.md §3.7): the core first, then each module running, of
+//! What node S3 tells (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7): the core first, then each module running, of
 //! the sets of settings a pass changed — each module of its own sets only —; and each module of
 //! the facts it reads that changed — by their declared names, a family by its pattern —, at its
 //! installation of those that changed while it was prepared; the facts a module gives go absent

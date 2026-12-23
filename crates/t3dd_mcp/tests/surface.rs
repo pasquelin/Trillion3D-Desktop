@@ -1,5 +1,5 @@
 //! The MCP surface over real registries, on both servers (`rmcp` and the plan B), through
-//! standard input and output as `t3dd mcp` serves it (docs/design/commandes.md §3.12.2, §12,
+//! standard input and output as `t3dd mcp` serves it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2, §12,
 //! §3.12.2). Every test runs on both servers, but those that read the inside of
 //! the plan B (its counters) or its HTTP.
 //!
@@ -267,7 +267,7 @@ fn mcp_default_is_read_only() -> Outcome {
 
 /// An agent of the default grants (`observe` alone) subscribes to a topic by `tools/call`, as to
 /// any command, without a person: the subscription is its connection's, and the topic keeps its
-/// events for it (docs/design/commandes.md §3.7.3, §3.12.2). Fault posed:
+/// events for it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3, §3.12.2). Fault posed:
 /// `event.subscribe` of the class `control` → the call waits for a person, and the topic keeps
 /// nothing.
 #[test]
@@ -492,7 +492,7 @@ fn mcp_list_pages_prebuilt() -> Outcome {
     Ok(())
 }
 
-/// The bytes of an initial exchange allowed in the mode `search` (docs/design/commandes.md
+/// The bytes of an initial exchange allowed in the mode `search` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
 /// §3.12.2, §6): 8 KiB.
 const SEARCH_INITIAL_BYTES: usize = 8 * 1024;
 /// The commands a large catalogue of the test adds to the real one.
@@ -571,7 +571,7 @@ fn mcp_search_mode_under_8k() -> Outcome {
             assert!(bytes <= SEARCH_INITIAL_BYTES, "{served:?}: {bytes} bytes");
             let tools = tools_of(answer_of(&lines[1])?)?;
             assert_eq!(tools.len(), settings.pinned().count(), "{served:?}");
-            // The pinned tools carry no schema of their result (commandes.md §3.12.2).
+            // The pinned tools carry no schema of their result (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
             for tool in tools {
                 assert!(tool.get("outputSchema").is_none(), "{served:?}: {tool}");
             }
@@ -626,7 +626,7 @@ fn a_list_stays_fresh_for_mcp_list_ttl_ms() -> Outcome {
                 Some(ttl),
                 "{served:?}: {answer}"
             );
-            // At 2025-11-25, a result goes without its hints of cache (commandes.md §9.4
+            // At 2025-11-25, a result goes without its hints of cache (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4
             // (e)).
             let older = &answer_of(&lines[1])?["result"];
             for key in CACHE_HINTS {
@@ -920,8 +920,8 @@ fn parity_mcp_schemas() -> Outcome {
                     assert!(hints[hint].is_boolean(), "{name}: {hint}");
                 }
                 // Read only is an observation (one that keeps no state of its connection, which
-                // the catalogue's own hints say: `commandes.md` §3.7.3); an
-                // observation is never destructive (commandes.md §3.9.2).
+                // the catalogue's own hints say: `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.3); an
+                // observation is never destructive (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2).
                 if hints["readOnlyHint"] == true {
                     assert_eq!(effect, "observe", "{name}");
                     assert_eq!(hints["idempotentHint"], true, "{name}");
@@ -1356,7 +1356,7 @@ fn followed_jobs_are_bounded() -> Outcome {
         let mut script: Vec<Step> = (1..=3)
             .map(|id| Step::Send(call_latest(id, "bake.run", json!({}))))
             .collect();
-        // Both servers end only once every cancellation is dealt with (commandes.md §3.12.2):
+        // Both servers end only once every cancellation is dealt with (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2):
         // a cancellation of the first, forgotten, would be seen here. The second is the witness
         // that cancellations are seen at all.
         script.extend([
@@ -1580,7 +1580,7 @@ fn a_text_called_through_command_call_is_bounded() -> Outcome {
 fn a_wait_written_just_before_the_end_is_answered() -> Outcome {
     for served in BOTH {
         // Under `rmcp`, longer than its drain after the end of its input (5 s in `rmcp`
-        // 3.11.0); the plan B has no drain, any wait shows it.
+        // 3.12.0); the plan B has no drain, any wait shows it.
         let wait_ms: u64 = match served {
             #[cfg(feature = "rmcp")]
             Served::Rmcp => 6_000,
@@ -2463,7 +2463,7 @@ fn calls_that_find_the_pages_stale_together_read_the_catalogue_once() -> Outcome
     Ok(())
 }
 
-// The events of the engine as resources (docs/design/commandes.md, §9.4).
+// The events of the engine as resources (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md, §9.4).
 
 /// The topic of events the tests publish on.
 const FINISHED: &str = "job.finished";
@@ -3757,7 +3757,7 @@ fn closed_subscription_keeps_nothing() -> Outcome {
     Ok(())
 }
 
-// The subscriptions the server holds in the engine for its own reading (docs/design/commandes.md,
+// The subscriptions the server holds in the engine for its own reading (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md,
 // §3.12.2): one a topic followed, whatever the number of subscriptions that name
 // it, given back once none does, and at the end of the server.
 
@@ -4749,7 +4749,7 @@ fn the_watch_ends_with_its_connection() -> Outcome {
     })
 }
 
-// The settings of the list taken while a session stays open (commandes.md §3.12.2).
+// The settings of the list taken while a session stays open (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
 
 /// The answers of a list before and after `newer` is posted, of a server over the modules
 /// `garden` and `weather` started under `older`; the first page of each, then a page read with

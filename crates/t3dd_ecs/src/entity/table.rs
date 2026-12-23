@@ -1,6 +1,6 @@
 //! The table of the entities: one entry of 12 bytes per index (generation, archetype, row),
 //! in blocks of `ecs.entity.block_entries` entries; the table of the blocks is reserved for
-//! `ecs.entity.max` when the world is made and never reallocates (docs/design/ecs.md §3.3).
+//! `ecs.entity.max` when the world is made and never reallocates (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.3).
 //! It is the one truth of where an entity is, for the rest of the crate.
 //!
 //! A destroyed index goes to a free list threaded through the entries themselves (no
@@ -24,7 +24,7 @@ const FREE: u32 = u32::MAX;
 /// The archetype of an entry reserved in advance, its entity not created yet.
 const RESERVED: u32 = u32::MAX - 1;
 /// The archetype of an entry whose entity is destroyed and whose index a sink of removed rows
-/// holds (docs/design/ecs.md §3.17.1): not live, not free, until the sink gives it back. The
+/// holds (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1): not live, not free, until the sink gives it back. The
 /// value just under `RESERVED`.
 const HELD: u32 = RESERVED - 1;
 /// The end of the free list.
@@ -290,7 +290,7 @@ impl EntityTable {
     }
 
     /// Makes the index `index` a sink held live again, with its own generation, at
-    /// `location`: the entity it held comes back with its handle (docs/design/ecs.md amendment
+    /// `location`: the entity it held comes back with its handle (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment
     /// 75 point 5, the graveyard of the rollback). `Stale` when it is not held.
     #[cfg(feature = "rollback")]
     pub(crate) fn revive_held(

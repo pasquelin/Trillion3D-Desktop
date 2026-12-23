@@ -1,4 +1,4 @@
-//! The tests of `#[derive(Reflect)]` (docs/design/ecs.md §12, §14, lot L2), in one binary:
+//! The tests of `#[derive(Reflect)]` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/015-plan-de-tests-et-de-mesures.md §12, §14, lot L2), in one binary:
 //! twins derived from the types the tests of `t3dd_reflect` write by hand, equal to them; a
 //! type of each kind; the attributes of the editor; the catalog written out of the process.
 //! The derivation comes through the re-export of `t3dd_reflect`. The refusals at compile

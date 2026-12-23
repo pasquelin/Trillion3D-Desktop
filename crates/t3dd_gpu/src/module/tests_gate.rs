@@ -1,4 +1,4 @@
-//! The tests of the gate of the image (`010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md`): the device of the
+//! The tests of the gate of the image (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): the device of the
 //! module never ends on a worker of the image, whatever its end; the four nodes of the card, in
 //! their order, without allocation once warm; the case of the tapes of an output and its
 //! recoveries after a fault of a node; what `gpu.status` says of the gate.
@@ -30,19 +30,20 @@ use super::tests::{
     Start, commands, host_of, new_world, present, realization, scheduler, serve_point,
 };
 use super::*;
-use crate::BufferId;
 use crate::backend::GpuBackend;
 use crate::commands::status::{GpuState, module_device};
 use crate::encode::tests::{blocks_of, buffer, fill_word, kept_copy_word, words};
 use crate::encode::{ImageTape, NativeEncodeTask};
 use crate::image_gate::{
-    DeviceId, ImageAccess, ImageTapesOutcome, ImageTapesSlot, LendTapesTask, TakeBackTapesTask,
+    CardStep, DeviceId, ImageAccess, ImageShortfall, ImageTapesOutcome, ImageTapesReport,
+    ImageTapesSlot, LendTapesTask, TakeBackTapesTask,
 };
 use crate::queue::QueueRole;
 use crate::retire::tests::{DEVICE_ENDED, EndLog, SYSTEM_ENDED, device, ends_noted_in};
 use crate::settings::watch::IMAGE_EXIT_WARN_MS_HIGHEST;
 use crate::submit::SubmitTask;
 use crate::tape::kept::KeptTape;
+use crate::{BufferId, DeviceObject, RegionOutcome, SkipReason};
 
 /// Fixed (structure): the name of the module of the nodes of the images: the module `gpu`.
 const MODULE: ModuleName = MODULE_NAME;
@@ -580,7 +581,7 @@ fn ends_off_the_image_worker(end: End) -> Outcome {
     Ok(())
 }
 
-/// `010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md` line 3 and line 14: through each of the three ends of the
+/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3 and line 14: through each of the three ends of the
 /// module, a task held in the gate on a worker of frame never makes the device end there; a gate
 /// taken during the end lets no task in. Faults seen failing: (1) the watcher that lets the
 /// device go before the gate is empty; (2) the end (`done`) written, and the device given back,
@@ -817,6 +818,97 @@ fn image_nodes_lend_encode_submit_take_back_in_order() -> Outcome {
 
 /// Fixed (test): the images run before the count, so that what is made once is made.
 const WARM_IMAGES: u32 = 8;
+/// The report of an output says whether its image was given whole to the card: not when a command
+/// names a buffer destroyed after its recording, though the image goes to its end; again once an
+/// image names live objects alone. Fault seen failing: the image with a command skipped said
+/// whole; the word kept from one image to the next.
+#[test]
+fn an_image_with_a_command_on_an_object_gone_is_not_whole() -> Outcome {
+    let mut images = Images::new(1)?;
+    let device = Arc::new(device(&DeviceOptions::default()));
+    device.start_watch_on(&images.scheduler)?;
+    let access = device.image_access()?;
+    let report = ImageTapesReport::default();
+    let slot = ImageTapesSlot::reporting(&access, 0, &report)?;
+    let (gone, kept) = (buffer(&device, 1), buffer(&device, 1));
+    let given = given_fill(&device, gone, 5);
+    device.destroy(DeviceObject::Buffer(gone))?;
+    let image = images.graph(image_nodes(first_recorder(&slot, &given), &access, &slot))?;
+    assert_eq!(images.run(image)?, RunOutcome::Done);
+    assert_eq!(
+        (report.last(), report.shortfall()),
+        (
+            ImageTapesOutcome::TakenBack,
+            Some(ImageShortfall::ObjectGone)
+        )
+    );
+    given
+        .locked()
+        .push(ImageTape::Recorded(fill_word(&device, kept, 7)));
+    assert_eq!(images.run(image)?, RunOutcome::Done);
+    assert_eq!(
+        (report.last(), report.shortfall()),
+        (ImageTapesOutcome::TakenBack, None)
+    );
+    assert_eq!(words(&device, kept), [7]);
+    images.scheduler.stop();
+    Ok(())
+}
+
+/// What an image fell short by, with the code that says it: an object gone or a resource not
+/// resident yet before a command at fault, which may be at fault by it. Fault that turns it red: the
+/// command at fault said first (a form that is right blamed for a texture its owner replaced).
+#[test]
+fn an_image_falls_short_by_the_cause_of_its_skips() {
+    let short = |skips: &[crate::SkippedCommand]| {
+        let mut report = crate::EncodeReport::default();
+        for skip in skips {
+            report.count_skip(*skip);
+        }
+        ImageShortfall::of(&report)
+    };
+    let gone = (
+        SkipReason::StaleHandle,
+        GpuError::StaleHandle { object: "buffer" },
+    );
+    let waits = (SkipReason::NotResidentYet, GpuError::NotResidentYet);
+    let faulty = crate::faulty_command(crate::ARGUMENTS_OFF_THEIR_WORD);
+    assert_eq!(short(&[]), None);
+    assert_eq!(
+        short(&[waits]),
+        Some((
+            ImageShortfall::NotResidentYet,
+            Some(codes::NOT_RESIDENT_YET)
+        ))
+    );
+    assert_eq!(
+        short(&[waits, gone]),
+        Some((ImageShortfall::ObjectGone, Some(codes::STALE_HANDLE)))
+    );
+    for skips in [[faulty, gone], [gone, faulty]] {
+        assert_eq!(
+            short(&skips),
+            Some((ImageShortfall::ObjectGone, Some(codes::STALE_HANDLE)))
+        );
+    }
+    assert_eq!(
+        short(&[faulty]),
+        Some((ImageShortfall::Faulty, Some(faulty.1.code())))
+    );
+    let blocked = (
+        SkipReason::PathBlocked,
+        GpuError::PathBlocked {
+            capability: "test",
+            reason: "test",
+        },
+    );
+    assert_eq!(
+        short(&[blocked, faulty]),
+        Some((ImageShortfall::Faulty, None)),
+        "its code is not known"
+    );
+}
+
 /// Fixed (test): the images counted.
 const COUNTED_IMAGES: u32 = 16;
 
@@ -1182,7 +1274,7 @@ fn a_device_opened_outside_the_module_takes_a_group_of_its_own() -> Outcome {
     Ok(())
 }
 
-/// `device_id_names_the_group_of_its_images` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 4): the number of a device is the
+/// `device_id_names_the_group_of_its_images` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4): the number of a device is the
 /// group of its images, and `module_devices` gives the device of the module under it, the same
 /// device `module_device` gives first. Fault seen failing: the number of the device read before
 /// its watcher started (always 0), or `module_devices` empty.
@@ -1221,4 +1313,108 @@ fn device_id_names_the_group_of_its_images() -> Outcome {
     hosted.scheduler.stop();
     images.scheduler.stop();
     Ok(())
+}
+
+/// A panic of a node of the card, in the plan of the encoding, in an encoding, in a submission, in the
+/// taking back, fails its image alone, each time, its list given back: the outcome of the image before
+/// is never said for it, and an image of another output runs whole just after. The next image runs whole, on the same nodes, its kept tape found again;
+/// the tapes of an image lost are never submitted by another. Fault seen failing: the panic let out
+/// of the node (issue 111), suspended for good: the images after end `Done` and `TakenBack`, nothing
+/// encoded or nothing submitted; the list left lent: the other output refused (`LendRefused`).
+#[test]
+fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
+    for step in [
+        CardStep::EncodePlan,
+        CardStep::Encode,
+        CardStep::Submit,
+        CardStep::Submitted,
+        CardStep::TakeBack,
+    ] {
+        let mut images = Images::new(2)?;
+        let (device, access, slot, recorder) = kept_recorder_rig(&images)?;
+        let x = buffer(&device, 1);
+        let given = given_fill(&device, x, 1);
+        let give = |value| {
+            let tape = ImageTape::Recorded(fill_word(&device, x, value));
+            given.locked().push(tape);
+        };
+        let mut nodes = vec![recorder.node(), added_after(&slot, &given)];
+        nodes.extend(card_nodes(&access, &slot));
+        let image = images.graph(nodes)?;
+        let other_slot = ImageTapesSlot::new(&access, 0)?;
+        let other = images.graph(card_nodes(&access, &other_slot).into())?;
+        assert_eq!(images.run(image)?, RunOutcome::Done);
+        assert_eq!(words(&device, x), [1]);
+        for round in 0..2_u32 {
+            // More in a row than the cases of a round hold.
+            for lost in 0..3_u32 {
+                // Claimed as the plan of an image does, its region open.
+                assert!(until(
+                    || device.begin_upload_region(0) == Ok(RegionOutcome::Opened)
+                ));
+                device.claim_image_cases(0)?;
+                assert!(device.upload_ring().held_by_an_image(), "{step:?}");
+                device.panic_for_tests(step, 1);
+                give(100 + round * 10 + lost);
+                let recovered = access.gate().reading().image_tapes_recovered;
+                let outcome = images.run(image)?;
+                assert!(
+                    matches!(outcome, RunOutcome::Failed { .. }),
+                    "{step:?}: {outcome:?}"
+                );
+                assert_eq!(device.panics_left_for_tests(step), 0, "{step:?}");
+                assert_eq!(slot.last_outcome(), ImageTapesOutcome::Lent, "{step:?}");
+                assert_eq!(
+                    access.gate().reading().image_tapes_recovered,
+                    recovered + 1,
+                    "{step:?}: the list given back is counted"
+                );
+                assert!(
+                    !device.upload_ring().held_by_an_image(),
+                    "{step:?}: its region"
+                );
+                assert_eq!(images.run(other)?, RunOutcome::Done, "{step:?}");
+                assert_eq!(other_slot.last_outcome(), ImageTapesOutcome::TakenBack);
+            }
+            let before = words(&device, x);
+            for value in [2 + round, 20 + round] {
+                let submitted = main_submitted(&device);
+                assert_eq!(images.run(image)?, RunOutcome::Done, "{step:?}");
+                assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
+                assert!(main_submitted(&device) > submitted, "{step:?}: submitted");
+                assert_eq!(
+                    words(&device, x),
+                    before,
+                    "{step:?}: no tape of a lost image"
+                );
+                give(value);
+                assert_eq!(images.run(image)?, RunOutcome::Done, "{step:?}");
+                assert_eq!(
+                    words(&device, x),
+                    [value],
+                    "{step:?}: encoded and submitted"
+                );
+                give(before.first().copied().unwrap_or(0));
+                assert_eq!(images.run(image)?, RunOutcome::Done, "{step:?}");
+            }
+        }
+        recorder.assert_kept_once("found again after each panic");
+        images.scheduler.stop();
+    }
+    Ok(())
+}
+
+/// A node that records after the first one: it adds to the list of `slot` the tape the test gave it
+/// (`given`), when one is given.
+fn added_after(slot: &ImageTapesSlot, given: &Arc<Mutex<Vec<ImageTape>>>) -> NodeSpec {
+    let (slot, given) = (slot.clone(), Arc::clone(given));
+    step("record_more", move || {
+        if let Some(mut tapes) = slot.take() {
+            if let Some(tape) = given.locked().pop() {
+                assert!(tapes.push(tape).is_ok(), "a place for the tape");
+            }
+            slot.put(tapes);
+        }
+        Ok(ExclusiveOutcome::Continue)
+    })
 }

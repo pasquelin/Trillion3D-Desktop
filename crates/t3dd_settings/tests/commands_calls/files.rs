@@ -1,4 +1,4 @@
-//! The commands that write the files of the author, in three times (`docs/design/reglages.md`,
+//! The commands that write the files of the author, in three times (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 //! `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 8): prepared at S2 with the compiler of the profiles, written by a job,
 //! applied at S2.
 

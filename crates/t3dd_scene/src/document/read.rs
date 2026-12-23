@@ -1,4 +1,4 @@
-//! The reading of a document (docs/design/scene.md §3.4 to §3.10): the records the reader of
+//! The reading of a document (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4 to §3.10): the records the reader of
 //! the format gives, put in the document — the objects in the table, their values in the
 //! columns of their types, what the code does not know kept with its text — then the
 //! hierarchy built and what an opening says: identities twice, references to absent objects,
@@ -182,7 +182,7 @@ impl Document {
         Ok(format)
     }
 
-    /// Begins a reading in pieces (docs/design/scene.md §3.12, amendment 27): the document
+    /// Begins a reading in pieces (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.12, amendment 27): the document
     /// emptied, then the header of `text`, cut into `blocks` (`format::syntax::cut_scene_text`),
     /// read into it. The blocks of the objects follow by `read_blocks`, as many at a time as
     /// the caller wants, in the order of the file; `finish_reading` ends it. The same reading

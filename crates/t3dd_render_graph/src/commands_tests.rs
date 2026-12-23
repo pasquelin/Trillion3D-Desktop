@@ -1,5 +1,5 @@
 //! The tests of the commands of the domain `render_graph` on the reference backend
-//! (`docs/design/render-graph.md` §9), one per command, each named by the fault it catches.
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/006-surface-de-commande.md` §9), one per command, each named by the fault it catches.
 
 use std::sync::Arc;
 
@@ -55,8 +55,11 @@ impl Rig {
             scheduler,
             ..
         } = opened;
+        // As its owner answers: exchanged, then its first image left.
         let _ = graphs.take_ready_graph(id);
         if let Some(image) = graphs.image(id) {
+            assert_eq!(graphs.graph_in_force(id), Ok(()));
+            assert_eq!(graphs.form_proved(id, image.number()), Ok(()));
             for _ in 0..images {
                 let _ = play(&image, &device, false);
             }
@@ -125,8 +128,9 @@ impl Rig {
 }
 
 /// `render_graph.status` says each device and its arena, each output with its shape key, its
-/// extent, its capacity and its counts, and the paths blocked by what they wait for. Fault seen
-/// failing: a status of counts only, the devices, the shape keys and the extents missing.
+/// extent, its capacity and its counts, and the paths blocked by what they wait for, the footprints
+/// no longer among them. Faults seen failing: a status of counts only, the devices, the shape keys
+/// and the extents missing; the footprints said blocked while the card gives them.
 #[test]
 fn status_says_devices_outputs_and_blocked_paths() {
     let mut rig = Rig::new(false, 2);
@@ -146,8 +150,46 @@ fn status_says_devices_outputs_and_blocked_paths() {
         status
             .blocked
             .iter()
-            .all(|path| !path.capability.is_empty())
+            .all(|path| !path.capability.is_empty() && !path.capability.contains("footprint"))
     );
+}
+
+/// `render_graph.status` says where the forms of an output stand, how many it holds and the images
+/// lost in a row; `render_graph.stats.read` counts the forms rejected. Fault seen failing: a new
+/// graph that waits for its exchange said as the one in force.
+#[test]
+fn status_says_the_trial_of_a_new_form() {
+    let mut rig = Rig::new(false, 1);
+    let said = |rig: &mut Rig| {
+        let status: StatusResult = rig.call("render_graph.status", "{}");
+        let output = &status.outputs[0];
+        (output.trial.clone(), output.forms_held, output.lost_images)
+    };
+    assert_eq!(said(&mut rig), ("proved".to_owned(), 1, 0));
+    let mut poster = FakePoster::default();
+    assert_eq!(rig.demand(500, &mut poster), 1);
+    let (ticket, end) = poster.play_first().unwrap_or_else(|| panic!("a work"));
+    let compiler = rig.scheduler.graph_compiler();
+    let graphs = &mut rig.state().graphs;
+    let id = graphs
+        .outputs()
+        .next()
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| panic!("the output"));
+    let _ = graphs.compile_ended(ticket, end, &compiler, 0);
+    assert!(graphs.take_ready_graph(id).is_some());
+    assert_eq!(said(&mut rig), ("waiting".to_owned(), 2, 0));
+    assert_eq!(rig.state().graphs.graph_in_force(id), Ok(()));
+    assert_eq!(said(&mut rig), ("on_trial".to_owned(), 2, 0));
+    let form = rig
+        .state()
+        .graphs
+        .image(id)
+        .map_or(0, |image| image.number());
+    let before = rig.state().graphs.graph_before(id, form, &compiler);
+    assert!(matches!(before, Ok(crate::graphs::GraphBefore::Graph(_))));
+    let stats: StatsResult = rig.call("render_graph.stats.read", &rig.args(""));
+    assert_eq!(stats.counts.forms_rejected, 1);
 }
 
 /// `render_graph.output.list` says the device and the contributions of each output. Fault seen

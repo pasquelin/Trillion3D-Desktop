@@ -45,8 +45,8 @@ d'occlusion matérielle, pas de second chemin pour la géométrie faite à chaqu
 
 ### 3.2 Module au choix ou socle (DEC-101)
 
-`render` est un **module au choix**, dans la crate `t3dd_renderer` (couche 3). Il requiert `gpu`,
-`render_graph`, `shader` et `frame` (`requires = ["gpu", "render_graph", "shader", "frame"]`).
+`render` est un **module au choix**, dans la crate `t3dd_renderer` (couche 3). Il requiert `present`,
+`render_graph`, `screen_pass` et `shader`, comme son manifeste l'écrit. `gpu` et `frame` viennent avec eux.
 
 - **Pris par défaut** dans un nouveau projet des hôtes « jeu » et « éditeur » ; jamais par l'hôte
   « serveur » (aucune carte), ni par un outil sans sortie.
@@ -54,10 +54,11 @@ d'occlusion matérielle, pas de second chemin pour la géométrie faite à chaqu
   et ses nœuds n'existent pas ; une scène qui nomme `render.rendered_mesh` le garde dans son réceptacle,
   au sens de `scene.md` (composant d'un module absent : gardé, listé, jamais perdu), et rien ne se
   dessine ; l'éditeur dit « module de rendu non choisi » dans la vue 3D.
-- **Pris mais sans vue** (aucune sortie ne montre de vue 3D) : son extraction publie les changements
-  (la scène de la carte reste à jour pour la vue suivante) ; aucune passe n'est déclarée ; aucune
-  image n'est demandée ; coût par image : un nœud qui lit un mot de résumé et rend la main. Essai
-  `render_without_views_costs_one_word_per_image`.
+- **Pris mais sans vue** (aucune sortie ne montre de vue 3D) : la scène ne prend ni temps ni mémoire sur
+  la carte (« Tout libérer », choix du mainteneur du 2026-12-22). Aucun consommateur, aucune passe, aucun
+  tableau, aucun maillage n'est gardé ; aucune image n'est demandée. Coût par image : un nœud qui lit un
+  mot de résumé et rend la main. Rouvrir une vue demande un envoi complet, donc une courte attente
+  (précision 16). Essai `render_without_views_costs_one_word_per_image`.
 - **Éteint en marche** (`module.disable render`) : ses vues ferment leurs contributions, la scène de
   la carte est rendue par `gpu.md` après les images en vol ; ses composants restent dans le monde.
 
@@ -67,7 +68,7 @@ d'occlusion matérielle, pas de second chemin pour la géométrie faite à chaqu
 |--------|------------------|-----------------|-------------|
 | `render_ids` | passes d'identifiants et de composition (AOV, T-FILM-9), élimination ordonnée et déterministe, mode de référence (§3.19) | non dans un jeu ; oui dans les profils « film » et « production virtuelle » de P6e et P9c, et dans l'éditeur | aucune passe déclarée, aucun réglage, aucune commande |
 | `render_diag` | vues de diagnostic (tampon de visibilité, paquets, instances, blocs, pyramide, vitesse, niveau de détail, mobiles), figer l'élimination, compteurs détaillés par passe (§3.17, §9) | oui dans l'éditeur et les builds de développement ; non dans un jeu livré | idem |
-| `render_xr` | vues d'yeux par paire, stéréo en un tour, fovéation fixe par la voie du matériel (§3.8) | non ; requis par le module des casques (P2, `presentation.md` amendement [`007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees.md)) | idem |
+| `render_xr` | vues d'yeux par paire, stéréo en un tour, fovéation fixe par la voie du matériel (§3.8) | non ; requis par le module des casques (P2, `presentation.md` amendement `007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees`) | idem |
 | `render_dense` | la hiérarchie de paquets à l'image, son format, sa résidence par groupe et sa lecture du disque, le dessin logiciel des triangles minuscules (géométrie dense, point 7) | oui dans les hôtes « jeu » et « éditeur » ; jamais l'hôte « serveur » | son code n'est pas dans le jeu livré (option de compilation) : aucune passe, aucun réglage, aucune commande |
 
 Le manifeste de `t3dd_renderer` porte `kind = "module"` dans `[package.metadata.t3dd]` et le bloc
@@ -142,7 +143,7 @@ filtre `AnyRowsChanged<GlobalPlacement>` sur les lignes qui portent `RenderedMes
 publie ce compte dans l'en-tête du pas de `DrawDelta` : c'est le **fait processeur** « la scène vue a
 bougé à ce pas », qui sert aux interrupteurs des passes (§3.17), sans lire une seule fiche de placement.
 
-**La suite et la publication complète** (`002-boucle-d-image` A21.1). Toute suite de
+**La suite et la publication complète** (`002-boucle-d-image/004-point-de-service-et-publication.md` A21.1). Toute suite de
 publications s'ouvre par une publication complète ; le renderer applique la même règle à ses canaux :
 la première publication de son extraction pour un monde (premier pas, monde neuf ou remplacé, trou du
 journal) est **complète** (un `Add` et un `AddedPlacement` par ligne qui porte `RenderedMesh`) et
@@ -158,7 +159,7 @@ chaque drapeau :
 | un `TransformRecord` de la voie d'une part : une ligne dont le placement global a changé, ou qui entre ou sort d'un ensemble d'affichage (même immobile) | traduit l'indice d'entité en place (table entité → place, §3.5) ; une entité sans place (lumière, caméra) est ignorée ; si l'état est **identique au bit près** au dernier état, rien ne change (une bascule d'ensemble ne fait pas d'une instance un mobile) ; sinon l'état entre dans la réserve des mobiles (§3.6) |
 | `TELEPORT` | l'état neuf remplace les états gardés : aucune interpolation à travers le saut |
 | `SHEARED` | l'enregistrement linéaire de suite (demande F-R2) donne la matrice exacte ; d'ici là la décomposition polaire, comptée |
-| `VANISHED` (voie de tête, avant toute part : disparition d'une entité ou retrait de son placement) | l'instance de cet indice, si elle existe, est marquée **« sans placement »** et ne se dessine plus ; sa case de mobile est rendue ; le retrait de l'instance elle-même vient de `DrawDelta::Remove`. Un indice que le rendu ne tient pas est ignoré (la règle de `002-boucle-d-image` A21.2 (a)). La disparition d'un indice précède toujours la fiche de son nouvel occupant : la place de l'ancienne entité est déjà en quarantaine (`DrawDelta::Remove` du même pas), la nouvelle reçoit une autre place |
+| `VANISHED` (voie de tête, avant toute part : disparition d'une entité ou retrait de son placement) | l'instance de cet indice, si elle existe, est marquée **« sans placement »** et ne se dessine plus ; sa case de mobile est rendue ; le retrait de l'instance elle-même vient de `DrawDelta::Remove`. Un indice que le rendu ne tient pas est ignoré (la règle de `002-boucle-d-image/004-point-de-service-et-publication.md` A21.2 (a)). La disparition d'un indice précède toujours la fiche de son nouvel occupant : la place de l'ancienne entité est déjà en quarantaine (`DrawDelta::Remove` du même pas), la nouvelle reçoit une autre place |
 | `LATE_IN`, `LATE_OUT`, `LATE_MEMBER` (présentation tardive, `LatePresented`) | l'instance est marquée **tardive** (ou ne l'est plus) ; son placement de l'image vient alors du canal de présentation tardive (ci-dessous), jamais de l'interpolation |
 | `CPU_IN`, `CPU_OUT`, `CPU_MEMBER` (`CpuInterpolated`) | **aucun effet** sur le rendu : la carte interpole par la même règle et au même instant que l'interpolateur du processeur (essai `gpu_and_cpu_interpolation_agree`, pour qu'une ancre d'interface posée au-dessus d'un objet tombe sur lui au pixel près) |
 | un pas « complet » | remplacement sans interpolation (ci-dessus) |
@@ -488,10 +489,10 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     de 65 535 pas (§3.7), et un maillage qui s'étend à plus de 2³¹ − 1 pas de son origine (l'origine
     du paquet est sur 32 bits) ; essai `oversized_meshlet_is_split_or_its_grid_coarsened`.
 
-**R1.12** **La structure générée** : `src/shaders/generated.rs` est écrit à la main en attendant
-    `shader-build-L1` (sans `LAYOUT_HASH`, que le générateur calcule) ; l'essai
-    `meshlet_header_follows_its_slang_source` compare d'ici là les noms, l'ordre et les décalages des
-    champs avec la source ; `shared_structs_match_their_slang_source` reste en attente.
+**R1.12** **La structure générée** : `shader_build.bindings.generate` écrit `src/shaders/generated.rs`
+    depuis `shaders/manifest.toml` et `shaders/meshlet.slang` (spec 013, `shader-build-L1`), avec
+    `LAYOUT_HASH`. Personne ne la change à la main : `shared_structs_match_their_slang_source` et
+    `generated_files_follow_the_hash_of_their_sources` la comparent à sa source.
 
 **R1.13** **La conversion en demi-flottant vit dans `t3dd_math`** (DEC-072 : les maths viennent du socle,
     et de là seulement). Le lot l'écrivait une deuxième fois, après celle, privée, du moteur de
@@ -505,8 +506,8 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     et `execute/tests.rs` (la copie privée retirée). Aucun résultat ne change : les deux écritures
     donnaient les mêmes bits. La dépendance neuve `t3dd_gpu` → `t3dd_math` (socle vers socle, sans
     cycle) est couverte par DEC-072 ; la retouche de `t3dd_gpu` est faite par cette exception de
-    fichier nommée, **validée** par l'agent qui conduit le 2026-12-14 (`gpu.md` amendement [`062-le-moteur-de-reference-prend-la-conversion-en-demi-flottant`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/062-le-moteur-de-reference-prend-la-conversion-en-demi-flottant.md)). **Avec elle,
-    par la même exception**, passent dans `t3dd_math` (`core.md` amendement [`082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire.md)) : le codage
+    fichier nommée, **validée** par l'agent qui conduit le 2026-12-14 (`gpu.md` amendement `062-le-moteur-de-reference-prend-la-conversion-en-demi-flottant`). **Avec elle,
+    par la même exception**, passent dans `t3dd_math` (`core.md` amendement `082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire`) : le codage
     octaédrique (`t3dd_math::octahedral`, `crates/t3dd_math/src/octahedral.rs`, déplacé de
     `t3dd_geometry` avec ses essais), la normale et l'aire d'un triangle (`t3dd_math::triangle`,
     `src/triangle.rs`, et la dimension `TRIANGLE_CORNERS` dans `src/fixed.rs`, que
@@ -516,7 +517,7 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     1.100.0 (E0658 ; https://github.com/rust-lang/rust/issues/116909, encore ouvert, lu le 2026-12-14) ; la
     crate `half` 2.7.1 (MIT OR Apache-2.0) n'apporte que de la vitesse, hors de tout chemin d'image,
     au prix d'une dépendance : notre conversion, essayée au bit près, est gardée, `t3dd_math::half`
-    restant la seule porte (raison complète : `core.md` amendement [`082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire.md), point 1).
+    restant la seule porte (raison complète : `core.md` amendement `082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire`, point 1).
 
 **R1.14** **Le poids de la dispersion des normales** (réglage neuf `render.meshlet.cone_weight`, flottant,
     défaut **0,5**, bornes 0 à 1, sans unité, portée projet, prise d'effet au rechargement : les
@@ -551,7 +552,7 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     `shapes_too_finely_cut_are_refused_before_anything_is_allocated`.
 
 **R1.16** **Les vecteurs en 64 bits** : la demande à `core.md` qu'écrivait ce point est sans objet. Les
-    opérations sont dans `t3dd_math::double`, par l'exception du R1.13 et `core.md` amendement [`082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire.md) ;
+    opérations sont dans `t3dd_math::double`, par l'exception du R1.13 et `core.md` amendement `082-t3dd-math-gagne-demi-flottants-octaedrique-normale-aire` ;
     `src/vector.rs` est retiré de `t3dd_geometry`.
 
 **R1.17** **Les bornes comme la carte les lit** : sphères, cônes et boîte du maillage sont calculés sur la
@@ -607,18 +608,172 @@ Chaque règle porte un identifiant stable `R2.n`, cité par les autres parties.
 
 **R2.2** **La source du maillage gardée à côté de la fiche** (§3.5) : un `Changed` porte la source du maillage même quand elle n'a pas bougé ; pour ne pas chercher sa clé dans la table des maillages à chaque `Changed`, `SceneIntake` garde, **par place d'instance**, **la source seule** reçue au dernier `Add` ou `Changed` (16 octets, alignée sur 8 octets : aucun remplissage), dans une table du processeur faite par blocs avec la table entité → place (`render.scene.block_slots` places, grandie au point de service, sans allocation à l'image) ; **le `MeshId` n'y est pas répété** : la fiche fixe le porte déjà (`InstanceRecord`, champ « maillage »), lu dans sa copie processeur. Un `Changed` dont la source est la même au bit près reprend le `MeshId` de la fiche sans recherche ; seule une source neuve est cherchée (et, inconnue, part en construction de fond, l'instance attendant « sans maillage », comme aujourd'hui). **Compte mémoire** : `render.scene.mesh_sources` ; **16 octets par place, soit 16 Kio pour 10³ instances, 1,5 Mio pour 10⁵, 15 Mio pour 10⁶** ; il suit les blocs de places, rendu avec eux. **Le tableau du §6 gagne une ligne** : « sources des maillages (`render.scene.mesh_sources`) | processeur, 16 o par place, en blocs de `render.scene.block_slots` places | celle des places | 15 Mio pour 10⁶ instances »
 
-**R2.3** **L'en-tête du pas** (§3.4, ligne « L'extraction du module… » ; §4, le commentaire de `PublishChannel<DrawDelta>`). L'extraction est un système de `publish` découpé par blocs, qui écrit chaque bloc dans sa propre case (`002-boucle-d-image` A57.4). **La case de tête** (`HEAD = 1`) porte, à chaque pas où l'extraction est appelée, **même sans aucune ligne**, une valeur `DrawDelta` de sorte **`Header`** dont **le mot des drapeaux porte `COMPLETE`** quand `PublishSince::since()` vaut `None` (un monde vidé, ou la publication complète d'un monde vide : `SceneIntake` retire alors toute instance de ce monde), puis les retraits. La sorte `Header` prend une valeur du champ « sorte » de `DrawDelta` (4 octets « sorte, drapeaux, sorte de source ») ; sa taille ne change pas (64 octets). La sortie rangée par bloc et son état de l'art : `002-boucle-d-image` A57.16 (c)
+**R2.3** **L'en-tête du pas** (§3.4, ligne « L'extraction du module… » ; §4, le commentaire de `PublishChannel<DrawDelta>`). L'extraction est un système de `publish` découpé par blocs, qui écrit chaque bloc dans sa propre case (`002-boucle-d-image/008-api-publique.md` A57.4). **La case de tête** (`HEAD = 1`) porte, à chaque pas où l'extraction est appelée, **même sans aucune ligne**, une valeur `DrawDelta` de sorte **`Header`** dont **le mot des drapeaux porte `COMPLETE`** quand `PublishSince::since()` vaut `None` (un monde vidé, ou la publication complète d'un monde vide : `SceneIntake` retire alors toute instance de ce monde), puis les retraits. La sorte `Header` prend une valeur du champ « sorte » de `DrawDelta` (4 octets « sorte, drapeaux, sorte de source ») ; sa taille ne change pas (64 octets). La sortie rangée par bloc et son état de l'art : `002-boucle-d-image/004-point-de-service-et-publication.md` A57.16 (c)
 
-**R2.4** **Le fait « une ligne de rendu a bougé à ce pas » sort des canaux** (§3.4, « Le système compte aussi, par pas, les lignes de rendu dont le placement a changé… publie ce compte dans l'en-tête du pas de `DrawDelta` » ; §3.17). **`SceneIntake` l'établit lui-même** sur les voies de placement qu'il prend déjà comme consommateur des emplacements (`002-boucle-d-image` A55.3, `placements(step)`) : il lit chaque fiche, dans l'ordre, cherche son index dans **sa copie processeur de la table entité → place**, et **s'arrête à la première qui a une place** : le fait est vrai. Une fiche d'une entité sans place (une lumière, une caméra, toute entité sans `RenderedMesh`) ne le rend jamais vrai : **la promesse « scène et caméra immobiles : aucune passe » reste tenue** quand seules de telles entités bougent. **Coût** : une lecture de la table par fiche, jusqu'à la première qui a une place ; une seule d'ordinaire quand une ligne de rendu bouge ; toutes les fiches du pas quand aucune n'en a (le pire : un pas où ne bougent que des entités sans place, une lecture de 4 octets par fiche) ; rien sans fiche. **Pourquoi c'est moins cher que l'en-tête de l'extraction** : l'extraction n'a plus de seconde requête (`AnyRowsChanged<GlobalPlacement>` sur les lignes qui portent `RenderedMesh`, un parcours des marques de bloc de deux types à chaque pas où un placement bouge), l'ECS n'a pas de prise neuve (un masque des lignes changées par type), et `SceneIntake` lit des fiches qu'il tient déjà, en s'arrêtant tôt. **Essai** au lot `rendu-L1` : **`a_moving_entity_without_a_place_keeps_the_view_held`** (une lumière et une caméra d'une autre vue bougent, aucune ligne de rendu ; la scène et la caméra de la vue immobiles : aucune passe de la vue, `last_render_move_step` ne bouge pas ; **faute posée : la somme des longueurs des voies** prise pour le fait)
+**R2.4** **Le fait « une ligne de rendu a bougé à ce pas » sort des canaux** (§3.4, « Le système compte aussi, par pas, les lignes de rendu dont le placement a changé… publie ce compte dans l'en-tête du pas de `DrawDelta` » ; §3.17). **`SceneIntake` l'établit lui-même** sur les voies de placement qu'il prend déjà comme consommateur des emplacements (`002-boucle-d-image/002-architecture-conducteur-et-lots.md` A55.3, `placements(step)`) : il lit chaque fiche, dans l'ordre, cherche son index dans **sa copie processeur de la table entité → place**, et **s'arrête à la première qui a une place** : le fait est vrai. Une fiche d'une entité sans place (une lumière, une caméra, toute entité sans `RenderedMesh`) ne le rend jamais vrai : **la promesse « scène et caméra immobiles : aucune passe » reste tenue** quand seules de telles entités bougent. **Coût** : une lecture de la table par fiche, jusqu'à la première qui a une place ; une seule d'ordinaire quand une ligne de rendu bouge ; toutes les fiches du pas quand aucune n'en a (le pire : un pas où ne bougent que des entités sans place, une lecture de 4 octets par fiche) ; rien sans fiche. **Pourquoi c'est moins cher que l'en-tête de l'extraction** : l'extraction n'a plus de seconde requête (`AnyRowsChanged<GlobalPlacement>` sur les lignes qui portent `RenderedMesh`, un parcours des marques de bloc de deux types à chaque pas où un placement bouge), l'ECS n'a pas de prise neuve (un masque des lignes changées par type), et `SceneIntake` lit des fiches qu'il tient déjà, en s'arrêtant tôt. **Essai** au lot `rendu-L1` : **`a_moving_entity_without_a_place_keeps_the_view_held`** (une lumière et une caméra d'une autre vue bougent, aucune ligne de rendu ; la scène et la caméra de la vue immobiles : aucune passe de la vue, `last_render_move_step` ne bouge pas ; **faute posée : la somme des longueurs des voies** prise pour le fait)
 
 **R2.5** **Ce qui fait monter `scene_version`, et seulement cela** (§3.17) : **un `Add`, un `Changed`, un `Remove` d'une instance tenue, un `Header` qui porte `COMPLETE`**. Rien d'autre : ni un placement (son fait est `last_render_move_step`, R2.4), ni un `Remove` d'un index que le rendu ne tient pas, ni un `Header` sans `COMPLETE`. **« `SceneIntake` n'a rien pris »** (§3.4, les passes de la scène éteintes ; §3.17, `scene_upload`) suit **la même règle** : aucune de ces quatre valeurs n'est arrivée
 
 **R2.6** **Les lignes du design réécrites.** (a) **Ligne 348** (§3.4, la table de `DrawDelta`, champ « sorte, drapeaux, sorte de source ») : « `Header`, `Add`, `Changed`, `Remove` ; `DrawFlags` (16 bits, dont les 2 bits de `MotionHint`, et `COMPLETE` dans un `Header`) ; asset, forme ou nom ». (b) **Ligne 416** (§3.5, la fiche fixe `InstanceRecord`) : « à un `Add` ou à un `Changed` qui la change ; la case de mobile, par la carte » ; et, à côté de la fiche, la source du maillage du R2.2. (c) **Lignes 446-448** (§3.4, « Qui écrit quoi », R2.1) : « il range la liste des changements et des pas à appliquer, avance le numéro de pas du processeur, et **monte la version de la scène** si un `Add`, un `Changed`, un `Remove` d'une instance tenue ou un `Header` qui porte `COMPLETE` est arrivé (R2.5) ; il établit le fait « une ligne de rendu a bougé » sur les voies de placement prises (R2.4) ». (d) **Ligne 1121** (§3.17, `scene_version`) : « montée par `SceneIntake` à un `Add`, à un `Changed`, à un `Remove` d'une instance tenue, à un `Header` qui porte `COMPLETE`, et à rien d'autre (R2.5) ». (e) **Ligne 1122** (`last_render_move_step`) : « le dernier pas pris dont une fiche de placement a une place dans la table entité → place (lue jusqu'à la première, R2.4) ». (f) **Ligne 1136** (`blocks_refit`) : « aucun pas pris n'a de fiche de placement d'une entité qui a une place (R2.4) ». (g) **Ligne 1194** (le configurateur) : « changer une couleur, une jante, une finition = un `Changed` de 64 octets dans le canal, une fiche fixe de 32 octets réécrite sur la carte, la source du maillage comparée sans recherche (R2.2) ; toutes les variantes de pipelines sont dans l'inventaire (`shaders-et-pipelines.md` §3.17) ; aucune recompilation, aucune image qui attend ». (h) **§4**, le commentaire des deux canaux : « written by `ChannelOut` (`DrawDeltas`: at most one value per row, `Add` or `Changed` carrying the whole `RenderedMesh`, the step `Header` with `COMPLETE` and the removals in the head case; `AddedPlacements`: at most one per row); whether a render row moved is read by `SceneIntake` on the placement lanes it takes, through its copy of the entity → place table »
 
-**R2.7** **`SceneIntake` lit deux listes de voies par pas** (§3.4, « Qui écrit quoi », R2.1 ; §3.5) : `TakenSlot::channel(channel, step)` rend `StepLanes { head, blocks }` (`002-boucle-d-image` A57.8 (b)) : les voies de tête (en-tête du pas et retraits de chaque écrivain, dans l'ordre des rangs) d'abord, puis les voies des blocs, dans l'ordre ; `TakenSlot::placements` ne change pas. Rien n'est copié : les voies prises sont rendues à la réserve après le compteur des images en vol
+**R2.7** **`SceneIntake` lit deux listes de voies par pas** (§3.4, « Qui écrit quoi », R2.1 ; §3.5) : `TakenSlot::channel(channel, step)` rend `StepLanes { head, blocks }` (`002-boucle-d-image/004-point-de-service-et-publication.md` A57.8 (b)) : les voies de tête (en-tête du pas et retraits de chaque écrivain, dans l'ordre des rangs) d'abord, puis les voies des blocs, dans l'ordre ; `TakenSlot::placements` ne change pas. Rien n'est copié : les voies prises sont rendues à la réserve après le compteur des images en vol
 
 **R2.8** **Défauts, C-10 et C-11.** **D4** oui : aucune allocation dans l'image, la table des sources grandit par blocs au point de service ; *vérification* : `image_allocates_nothing_once_warm`. **D7** oui : rien ne change au rendu piloté par la carte ; *vérification* : les essais de `rendu-L1`. **D16** oui : `scene_version` ne monte qu'aux quatre valeurs du R2.5, et une entité sans place qui bouge n'allume aucune passe ; *vérification* : `a_moving_entity_without_a_place_keeps_the_view_held`. **D15** oui : rien n'attend ; *vérification* : le même essai d'allocation et la latence de §12, inchangés. Les autres défauts : sans objet pour cette note (aucun objet, aucun shader, aucune I/O, aucun réseau neufs) ; *vérification* : la relecture. **C-10** : moins de travail par pas (plus de seconde requête dans l'extraction, une recherche de maillage seulement quand la source change, aucune passe quand ne bougent que des entités sans place) ; **C-11** : l'image ne change pas
 
-**R2.9** **État de l'art (DEC-313) : sans objet pour les méthodes propres de cette note**, vérifié le 2026-12-14 : une seule valeur qui remplace l'état d'une instance, une valeur gardée par place pour éviter une recherche, et un parcours arrêté au premier trouvé sont des choix locaux, sans algorithme neuf, que rien de publié ne fait mieux à ce grain ; l'état de l'art de ce qui est neuf ici (la sortie rangée par bloc, le curseur du lecteur, l'échange des tampons) est celui de `002-boucle-d-image` A57.16
+**R2.9** **État de l'art (DEC-313) : sans objet pour les méthodes propres de cette note**, vérifié le 2026-12-14 : une seule valeur qui remplace l'état d'une instance, une valeur gardée par place pour éviter une recherche, et un parcours arrêté au premier trouvé sont des choix locaux, sans algorithme neuf, que rien de publié ne fait mieux à ce grain ; l'état de l'art de ce qui est neuf ici (la sortie rangée par bloc, le curseur du lecteur, l'échange des tampons) est celui de `002-boucle-d-image/004-point-de-service-et-publication.md` A57.16
 
 **R2.10** **Ce qui change au lot `rendu-L1`** : l'extraction écrit par `ChannelOut<DrawDeltas>` et `ChannelOut<AddedPlacements>`, après sa requête, par suite de lignes (`fill(view.block(), …)`), sa tête par `head`, et lit `PublishSince` ; elle n'a plus de seconde requête sur `GlobalPlacement` ; `SceneIntake` garde la source du maillage par place (compte `render.scene.mesh_sources`), établit le fait « une ligne de rendu a bougé » sur sa table entité → place, et suit la règle de `scene_version` du R2.5 ; ses essais : la publication complète (le drapeau de tête, même pour un monde vide), `a_rendered_row_gives_one_value`, `a_moving_entity_without_a_place_keeps_the_view_held`, et `a_changed_row_keeps_its_mesh_source` (un `Changed` à source inchangée ne cherche pas la clé ; faute posée : une recherche à chaque `Changed`). Ce lot attend `frame-canaux-modules`, comme il l'attendait déjà (§14.1)
+
+#### Règles de réalisation du trajet d'un pas jusqu'à la carte
+
+Précision du 2026-12-21. **État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Elle répond à `002-boucle-d-image` A55.12 (a), qui demandait de le dire
+ici : les voies de placement que donne le consommateur sont dans la mémoire du processeur. Aucun lot ne les fait encore
+allouer visibles par la carte.
+
+**R2.11** **La règle.** Le rendu copie chaque fiche **une fois par pas**, dans l'anneau d'envoi. Jamais une fois par
+image, par vue ou par sortie. Cela vaut sur mémoire partagée comme sur mémoire séparée. La promesse « la carte lit les
+voies là où l'extraction les a écrites » (§3.3, §3.5) reste due sur mémoire partagée, à un lot à venir. Ce lot demande
+une mesure : le gain est une copie de 64 octets par objet qui bouge.
+
+**R2.12** **Deux chemins, choisis par le fait `gpu.memory_unified`, un seul shader.**
+
+| Mémoire | Qui écrit | Ce que lit `scene_apply` |
+|---------|-----------|--------------------------|
+| partagée | `scene_apply`, unité par unité : une tranche de l'anneau, puis son lancement | la tranche, par `upload_span` (G-R3 de la carte graphique) |
+| séparée | `scene_upload`, unité par unité : une tranche, puis sa copie à une place connue d'avance | le tampon `step_records` de la carte |
+
+Une unité tient `render.scene.upload_unit_slots` fiches. Elle copie les voies à la suite, les voies de tête d'abord. Les
+données poussées disent la vue, le décalage et le nombre de fiches. Une coupure sépare deux pas ; aucune ne sépare deux
+unités de blocs d'un même pas : une entité n'y a qu'une fiche. Les fiches de tête (disparitions, sorties d'un ensemble)
+forment une unité à part, suivie d'une coupure : le nouvel occupant d'un indice passe toujours après.
+
+**R2.13** **Les paquets repartent tôt.** La copie finie, la carte ne lit plus les voies. À chaque appel, `SceneIntake` rend
+les paquets de l'image d'avant (`release_through`). Sa réserve se fait pour deux images. Un paquet prêté
+(`held()` faux) est recopié de même : rien n'est perdu.
+
+**R2.14** **Un pas trop grand pour l'image.** Une première publication d'un grand monde peut dépasser la région de
+l'anneau, ou `step_records`. (a) Les unités qui tiennent partent ; les autres fiches sont comptées perdues. Rien
+n'attend, rien n'alloue. (b) La couche graphique fait grandir l'anneau, et le module fait grandir `step_records`, au
+point de service, avec la marge `render.scene.headroom_permille`. (c) **Une fois la place agrandie**, le module lâche le
+bail de son consommateur et l'inscrit de nouveau : la boucle rend une publication complète (`002-boucle-d-image` A55.7).
+(d) D'ici là, un objet dont la fiche manque garde son dernier état ; un objet neuf ne se dessine pas. (e) **Si le budget
+refuse la croissance**, aucune publication n'est redemandée : `render.scene_over_budget` le dit une fois. Sans cette
+règle, le module redemanderait la même publication sans fin. (f) **Une disparition perdue se répare aussi** : une
+publication complète remplace tout l'état de la piste. Un indice qu'elle ne nomme pas est vide. Aucun objet détruit ne
+reste donc à l'écran.
+
+**R2.15** **Pourquoi pas garder le reste pour l'image suivante.** Les paquets appartiennent au consommateur d'une sortie. Une
+sortie cachée garderait le reste, et bloquerait la scène des autres sorties du même appareil. La publication complète
+répare quelle que soit la sortie. C'est la règle que suivent déjà les canaux (`002-boucle-d-image` A57.6).
+
+**R2.16** **Commandes, événement, réglages.** `render.scene.get` gagne `placements_lost`, `republished` et
+`step_records_bytes`. Événement `render.scene_republished {device, lost, wanted_bytes}`. Aucun réglage neuf.
+
+**R2.17** **Les fichiers, en plus de ceux de `rendu-L1`** : par exception nommée, `crates/t3dd_frame/src/publish/record.rs`
+(`TransformRecord` dérive `bytemuck::Pod` et `Zeroable`) et `crates/t3dd_frame/Cargo.toml` (`bytemuck`, déjà dans le
+workspace). Sans cela, le rendu ne peut pas écrire une voie en octets sans `unsafe`.
+
+**R2.18** **Les essais de `rendu-L1` en plus**, chacun vu rouge avec sa faute.
+
+| Essai | Ce qu'il montre | Faute |
+|-------|-----------------|-------|
+| `a_step_is_copied_once_whatever_the_views` | quatre vues, deux sorties : 64 octets par fiche, une fois | la copie faite par vue |
+| `both_memories_apply_the_same_step` (carte) | les deux chemins donnent le même état, au bit près | le décalage d'unité oublié sur un chemin |
+| `a_vanished_index_and_its_new_owner_in_one_step_keep_their_order` (carte) | le nouvel occupant se dessine | la coupure après les disparitions retirée |
+| `a_step_too_large_is_repaired_by_a_complete_publication` | anneau au plus petit, 20 000 objets : tous à leur place après la croissance ; un objet détruit pendant le pas perdu ne se dessine plus | la nouvelle inscription retirée |
+| `a_growth_refused_asks_no_publication_again` | budget plein : une seule publication, dite une fois | la condition « place agrandie » retirée |
+| `packages_go_back_at_the_next_image` | la réserve tient deux images, aucun prêt | `release_through` retiré |
+
+**R2.19** **Défauts.** D3 et D15 : rien n'attend la carte. D4 : zéro allocation, par `image_allocates_nothing_once_warm`.
+D7 : la carte applique les fiches. D13 : aucune lecture de fichier. D16 : une copie par pas, rien sans pas neuf. Les
+autres : sans objet. C-10 : le coût suit les objets qui bougent, jamais la scène. C-11 : aucun objet perdu, même au
+premier affichage d'un grand monde.
+
+**R2.20** **État de l'art, vérifié sur internet le 2026-12-21.** Bevy 0.19 n'envoie plus que les instances changées
+(« Sparse mesh uniform buffer uploads », https://bevy.org/news/bevy-0-19/). Nous faisons de même, sans parcourir la
+scène pour trouver les changements : la boucle d'image donne les fiches. NVIDIA conseille de copier avant l'emploi sur
+une carte séparée
+(https://developer.nvidia.com/blog/optimizing-dx12-resource-uploads-to-the-gpu-using-cpu-visible-vram) : c'est le second
+chemin. Une mémoire de la carte écrite directement par le processeur existe quand le système la donne
+(https://microsoft.github.io/DirectX-Specs/d3d/D3D12GPUUploadHeaps.html) ; elle retirerait cette copie. À mesurer avec
+`bench/rendu-1m-instances`, au lot Direct3D 12.
+
+#### Précisions de réalisation de la scène de la carte (`rendu-L1`)
+
+1. **Un nom de maillage voyage en empreinte.** `DrawDelta` fait 64 octets ; un `NameKey` en fait 32. Le
+   message porte l'empreinte FNV-1a de 64 bits du nom. Le registre des maillages refuse un second nom de
+   même empreinte. Un asset voyage par son `AssetId`.
+2. **La teinte** est `[f32; 3]` en `linear_srgb`, bornée de 0 à 1 par ses 10 bits par canal.
+   `MaterialSetRef` contient un `Option<AssetRef>`. `MeshShape` est la forme réfléchie de `ShapeDesc`.
+3. **Ajout ou changement** : la ressource `PublishedRows` tient une génération de 4 octets par entité.
+   L'extraction y lit si la carte connaît déjà l'entité.
+4. **Une instance retirée puis rajoutée dans le même pas** prend une place neuve. La carte recopie son
+   placement (`PlacementMove { from, to }`) avant d'appliquer les pas. `from = NONE` : pas de placement.
+5. **Une place d'attente** est marquée par le bit 31 du mot entité → place. Le nombre de places reste donc
+   sous 2³¹. Une case d'attente garde un `TransformRecord` entier de 64 octets.
+6. **Un tampon par bloc de places** tient les quatre tableaux du bloc. Une table de tête de 32 octets, puis
+   un mot par bloc, donne ces tampons aux shaders.
+7. **Le propriétaire de chaque place** coûte 16 octets par place sur le processeur. Un maillage en
+   construction a une fiche de zéro paquet. Un placement non reçu a une rotation nulle.
+8. **La position relative à la caméra** se calcule en deux différences, puis une somme. Le compilateur de
+   Metal change cet ordre par défaut et `precise` n'a pas d'effet sur cette cible. `cull_instances` se
+   compile donc avec `-fp-mode precise`, sinon le millimètre à 10⁷ m est perdu.
+9. **Une scène de la carte par monde affiché.** Une vue nomme son monde (`TrackId`), `MAIN` par défaut.
+   La scène du §3.5 est celle d'un appareil **et** d'un monde. Deux mondes ne se mélangent jamais, même si
+   leurs entités ont les mêmes numéros. Chaque scène a sa clé de consommateur, ses tableaux et ses maillages.
+   L'hôte sert aujourd'hui les modules pour la piste principale seulement. Une vue d'un autre monde est donc
+   refusée par `render.capability_missing`.
+10. **Une image perdue ne perd rien.** La tête de l'image copie chaque fiche dans le lot de l'image. Le lot,
+    le modèle et les tableaux gardent leur contenu jusqu'à l'image qui part. Un emplacement prêté peut donc
+    partir avec son image : ses fiches sont déjà copiées. Seul un pas trop grand pour le lot perd des fiches.
+    Une publication complète le répare.
+11. **Les images d'une scène ont leur propre numéro**, celui de leur lot. Ce numéro monte toujours, même quand
+    la scène est refaite. Le `FrameIndex` compte les images d'une sortie : il ne sert pas ici.
+12. **La carte a fini une image** quand la relecture de ses comptes arrive. Une place rendue est reprise quand
+    toutes les sorties qui montrent la scène ont fini l'image. Une sortie sans passe ne retient rien.
+13. **La scène grandit par génération.** Les nouveaux tableaux se préparent hors image. La déclaration des
+    passes nomme une génération ; une passe d'une ancienne génération n'écrit rien. Les paquets de tous les
+    maillages d'une page de géométrie partagent un seul tampon.
+14. **La caméra et la lumière passent par l'anneau d'envoi.** Aucun écrivain ne remplit encore les blocs
+    d'image que le graphe promet (§3.16 de sa spec), et `rewrite_before_submit` n'existe pas. Chaque passe
+    écrit donc son bloc par `recorder().upload` et le lit par son adresse. Raccord : le jour où ces blocs
+    s'écrivent, `view_setup` et `shade_plain` changent chacune d'une ligne.
+15. **Les régions de l'anneau d'envoi s'ouvrent à deux endroits.** Le point de service les ouvre d'avance
+    (`open_upload_regions`), dès qu'une sortie a ses passes. L'image qui s'enregistre ouvre la sienne quand ce
+    point est passé trop tôt (graphe de rendu, R1.12 et R1.31). Si la carte lit encore cette région, l'image se
+    perd et l'image d'avant reste à l'écran.
+16. **Sans vue, un monde ne garde rien** : ni consommateur, ni passe, ni tableau, ni maillage. Une vue qui
+    revient refait la scène depuis une publication complète.
+17. **Les liaisons des shaders** viennent de `t3dd_binding.slang` (spec des shaders, §3.7). `words.slang` ajoute
+    seulement la lecture par mots.
+18. **Une croissance refusée se redemande de plus en plus tard.** L'attente double à chaque refus, avec un
+    plafond (`render.scene.retry_least_ms`, `render.scene.retry_most_ms`). Elle se compte en temps : une scène
+    immobile redemande aussi. La scène prend entre-temps la place
+    que la carte tient déjà, et la place des placements suit celle de la scène.
+19. **Un lot d'image plus grand se prépare au point de service**, jamais pendant l'image. Une image dont le
+    lot dépasse le tampon déclaré garde l'image d'avant ; sa contribution se redonne.
+20. **Une image qui n'a pas pu lire la scène** (tenue par un autre travail) le note. La scène demande alors
+    une publication complète. Un pas refusé par l'anneau d'envoi fait la même demande : dès que
+    l'anneau a grandi. Si une publication complète tient déjà dans l'anneau, elle se redemande de plus en plus
+    tard. Sinon, rien ne se redemande (R2.14 (e)). Elle compte deux fiches
+    par instance du moment, et une par autre objet placé (une caméra, une lumière) de la dernière publication
+    complète.
+21. **La numérotation des changements vient du modèle.** Un maillage construit pendant une image change cette
+    numérotation : l'image suivante le porte.
+22. **Le point de service ne prend le lot pour lui seul qu'après la fin de son image.** Avant, il le lit
+    seulement. Une passe qui trouve le lot pris perd son image (`render.scene_not_there`).
+    Une image qui commence à cet instant peut donc se perdre une fois. L'image d'avant reste alors à l'écran.
+    Quand la tête d'une image a manqué la scène, la tête suivante règle le lot, pas le point de service.
+23. **Une image dont la tête a manqué la scène n'envoie aucun tableau.** La scène ne la suit pas : elle ne saurait
+    pas ce qui se perd avec elle. La sortie garde la fin de la dernière image qui a atteint la scène.
+    Tant que la scène ne sait pas que la carte a eu les tableaux entiers, cette image se perd
+    (`render.scene_not_arrived`) et l'image d'avant reste. Cette perte ne compte pas contre le graphe : plusieurs
+    de suite ne le font pas abandonner. Une image sans tête suit la même règle : une sortie sans fenêtre joue
+    ses premières images avant que son consommateur soit inscrit.
+24. **Une forme plus ancienne que la scène n'est pas en faute tant que sa suite arrive.** Deux croissances de
+    suite et une compilation longue lui font perdre plus d'images que `render_graph.trial.lost_images`.
+    `render.scene_replaced` ne l'accuse donc pas tant que la contribution suivante, déposée, compile ou attend.
+    Sans suite déposée, ou dès que le graphe refuse cette suite (mémoire pleine), cette faute l'accuse.
+    La sortie abandonne alors la forme après `render_graph.trial.lost_images` images : elle repart, ou échoue
+    en le disant. Le graphe ne retente pas de lui-même une suite refusée. `present.output.max_restarts` borne
+    les départs.

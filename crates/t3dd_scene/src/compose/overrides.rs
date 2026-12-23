@@ -1,4 +1,4 @@
-//! The overrides of an instance and of the variants of a composition (docs/design/scene.md
+//! The overrides of an instance and of the variants of a composition (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md
 //! §3.9): read from their tables, aimed at the final identity of their target, decoded
 //! through the reader of the format — the version of the type they carry brings them up by
 //! the same migration steps — and said when they cannot apply. Nothing is ever dropped: an

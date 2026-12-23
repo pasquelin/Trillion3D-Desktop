@@ -1,4 +1,4 @@
-//! The commands of the domain `render_graph` of the lot `graphe-L1` (`docs/design/render-graph.md`
+//! The commands of the domain `render_graph` of the lot `graphe-L1` (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/006-surface-de-commande.md`
 //! §9): the reads of the outputs, their forms, their passes, their resources, their memory, their
 //! counts and their times — the compilation in the background of each output among them
 //! (amendment 3 point 8) —; the switches of the optional passes; the table of policy; the trim of
@@ -121,7 +121,8 @@ const fn role_name(role: ResourceRole) -> &'static str {
 }
 
 pub(crate) use set::{
-    COMPILE_FAILED, COMPILED, DECLARED_UNUSED, IMPORT_LOST, PASS_SKIPPED, PASS_STATE_CHANGED, SET,
+    COMPILE_FAILED, COMPILED, DECLARED_UNUSED, FORM_REJECTED, IMPORT_LOST, PASS_SKIPPED,
+    PASS_STATE_CHANGED, SET,
 };
 
 #[t3dd_command::command_set(module = "render_graph")]
@@ -302,6 +303,8 @@ mod set {
         pub compiled: u64,
         /// Compilations refused since the output opened.
         pub refused: u64,
+        /// New graphs given up since the output opened, their images lost.
+        pub forms_rejected: u64,
         /// Compilations posted in the background since the output opened.
         pub compilations_posted: u64,
         /// Compilations cancelled since the output opened, by the module or by
@@ -333,6 +336,7 @@ mod set {
         let mut entry = facts.map_or_else(ImageCountsEntry::default, |facts| ImageCountsEntry {
             compiled: facts.compiled,
             refused: facts.refused,
+            forms_rejected: facts.forms_rejected,
             compilations_posted: facts.compilations_posted,
             compilations_cancelled: facts.compilations_cancelled,
             compilations_interrupted: facts.compilations_interrupted,
@@ -440,7 +444,8 @@ mod set {
         pub shape_key: String,
         /// The extent its owner asks, width and height.
         pub extent: Vec<u32>,
-        /// The capacity of its form.
+        /// The capacity of its form; the largest extent a word holds when nothing in it follows the
+        /// extent of the output.
         pub capacity: Vec<u32>,
         /// The code of its last compilation refused, while it stands; empty otherwise.
         pub failed_code: String,
@@ -451,6 +456,14 @@ mod set {
         pub failed_resource: String,
         /// The sentence of that refusal, as the module says it; empty otherwise.
         pub failed_message: String,
+        /// Where its graphs stand: `none`, `waiting` (a new one waits for its owner to put it in
+        /// the place of the one that draws), `on_trial` (in place, no image of it left yet) or
+        /// `proved`.
+        pub trial: String,
+        /// The images the graph in place lost in a row by a fault of its own.
+        pub lost_images: u32,
+        /// The graphs it holds, their memory with them: one at rest, four at most.
+        pub forms_held: u32,
         /// The counts of its images.
         pub counts: ImageCountsEntry,
         /// Its compilation in the background.
@@ -503,16 +516,10 @@ mod set {
                         outputs: device.outputs,
                     })
                     .collect(),
-                blocked: vec![
-                    blocked(
-                        "the footprints of the resources, read from the graphics card",
-                        "not read yet: a graph with working images or buffers of its own is refused by its memory budget",
-                    ),
-                    blocked(
-                        "the measures of the table of policy of a graphics card",
-                        "not made yet: every graphics card takes the lines it takes unmeasured",
-                    ),
-                ],
+                blocked: vec![blocked(
+                    "the measures of the table of policy of a graphics card",
+                    "not made yet: every graphics card takes the lines it takes unmeasured",
+                )],
                 ..StatusResult::default()
             };
             let now = state.clock.now().0;
@@ -538,6 +545,9 @@ mod set {
                         .and_then(|error| error.resource().or_else(|| error.name()))
                         .map_or_else(String::new, |resource| resource.as_str().to_owned()),
                     failed_message: failure.map_or_else(String::new, |error| error.to_string()),
+                    trial: facts.map_or("", |facts| facts.trial.as_str()).to_owned(),
+                    lost_images: facts.map_or(0, |facts| facts.lost_images),
+                    forms_held: facts.map_or(0, |facts| facts.forms_held),
                     counts,
                     compilation: compilation_of(state.graphs.compilation(id, now)),
                 });
@@ -931,6 +941,17 @@ mod set {
                 format!(
                     "imported texture, one of {} per image in flight",
                     textures.len()
+                )
+            }
+            ResourceOrigin::ImportedTexture(ImportedTexture::Current(cell)) => {
+                cell.read().map_or_else(
+                    || "imported texture its owner changes, none published".to_owned(),
+                    |current| {
+                        format!(
+                            "imported texture its owner changes, now {} {:?} {:?}",
+                            current.texture, current.format, current.extent
+                        )
+                    },
                 )
             }
             ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { buffer, .. }) => {
@@ -1586,6 +1607,14 @@ mod set {
     /// among the codes of `render_graph` plus one; `render_graph.status` says it by name.
     #[event_topic(name = "render_graph.compile_failed")]
     pub(crate) type CompileFailed;
+
+    /// A new graph of an output lost its images and was given up.
+    ///
+    /// Its words: the output (its slot, its generation), then the images it lost in a row, then 1
+    /// when the graph proved before it draws again. It is not compiled again before a contribution
+    /// is deposited or the shape of the output changes.
+    #[event_topic(name = "render_graph.form_rejected")]
+    pub(crate) type FormRejected;
 
     /// Passes of an output were skipped, or at fault, since the last point of service.
     ///

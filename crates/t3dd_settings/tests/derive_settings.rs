@@ -8,11 +8,11 @@ mod edge_filter;
 
 use derive_common::{registry_with_file, value};
 use edge_filter::EdgeFilter;
-use t3dd_base::test_support::name_key;
+use t3dd_base::test_support::{allocations_and_frees_of, name_key};
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate, TrackId};
 use t3dd_math::Vec3;
 use t3dd_reflect::{Reflect, Reflected};
-use t3dd_settings::test_support::{atlas_edge_rule, frees_counted, freeze, memory_facts};
+use t3dd_settings::test_support::{atlas_edge_rule, freeze, memory_facts};
 use t3dd_settings::{
     BoundTexts, DeclaredKey, DefaultContext, DefaultRule, FactSet, FieldIndex, GroupName,
     KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingList, SettingSetValue, SettingType,
@@ -209,7 +209,7 @@ pub struct GlowSettings {
 }
 
 /// Bounds at the end of their type and an optional default of an operator: constants that
-/// compiled before the checks of the derivation, and still do (`docs/design/reglages.md`,
+/// compiled before the checks of the derivation, and still do (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (b)).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "tilt.settings", version = 1, default)]
@@ -485,7 +485,7 @@ fn derived_set_applies_a_value_without_allocation() {
     let mut list = SettingValue::List(Box::new([SettingValue::Float(0.5)]));
     let key = SettingValue::Unsigned(9);
     let mut results = [Ok(()); 4];
-    let counted = allocation_counter::measure(|| {
+    let count = allocations_and_frees_of!(|| {
         results = [
             set.swap(FieldIndex(1), &mut scalar),
             set.swap(FieldIndex(6), &mut text),
@@ -493,9 +493,8 @@ fn derived_set_applies_a_value_without_allocation() {
             set.write_keyed(FieldIndex(9), 1, &key),
         ];
     });
-    let frees = frees_counted(counted.count_total, counted.count_current);
     assert_eq!(results, [Ok(()); 4]);
-    assert_eq!((counted.count_total, frees), (0, 0), "allocations, frees");
+    assert_eq!(count, (0, 0), "allocations, frees");
     assert_eq!((set.cascades, set.label.as_str()), (6, "lit"));
     assert_eq!(set.read_keyed(FieldIndex(9), 1), SettingValue::Unsigned(9));
 }

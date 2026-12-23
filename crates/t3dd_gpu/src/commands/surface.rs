@@ -91,8 +91,8 @@ mod set {
     use super::{LIVE, SurfaceSnapshot, handle_of, last_output, mode_names};
     use crate::commands::memory::{ResourceSort, handle_text, observe_device};
     use crate::commands::read::{
-        HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, device_of_job, export_path,
-        export_png, hand_the_device, png_export_plan,
+        HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, ReadPart, device_of_job,
+        export_path, export_png, hand_the_device, png_export_plan,
     };
     use crate::surface::table::AcquireBound;
 
@@ -313,6 +313,9 @@ mod set {
         pub(crate) bytes: u64,
         /// The hash of the content of the file.
         pub(crate) hash: String,
+        /// The pixels of an output of half floats a channel of which was bounded between 0 and 1,
+        /// as `gpu.texture.export` counts them; 0 for the other formats.
+        pub(crate) clamped: u64,
     }
 
     /// Write the last image a surface presented into a PNG file: the capture of an image.
@@ -347,13 +350,15 @@ mod set {
             height,
             bytes,
             hash,
-        } = export_png(device, output, (0, 0), &path, ctx)?;
+            clamped,
+        } = export_png(device, output, ReadPart::FIRST_LEVEL, &path, ctx)?;
         *result = SurfaceExported {
             path,
             width,
             height,
             bytes,
             hash,
+            clamped,
         };
         Ok(JobStep::Done)
     }
@@ -389,7 +394,7 @@ mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::backend::surface::{PresentMode, SurfaceDesc};
-    use crate::commands::read::{deadline_of, texture_png};
+    use crate::commands::read::{ReadPart, deadline_of, texture_png};
     use crate::memory::kinds::DeviceObject;
     use crate::model::error::codes;
     use crate::retire::tests::device;
@@ -462,8 +467,8 @@ mod tests {
         let first_handle = handles.first().cloned().unwrap_or_default();
         let read = last_output(&device, &first_handle);
         assert_eq!(read.as_ref().ok(), Some(&one));
-        let file = texture_png(&device, one, (0, 0), deadline_of(&device));
-        assert!(file.is_ok_and(|(bytes, extent)| !bytes.is_empty() && extent == [4, 4]));
+        let file = texture_png(&device, one, ReadPart::FIRST_LEVEL, deadline_of(&device));
+        assert!(file.is_ok_and(|(bytes, extent, _)| !bytes.is_empty() && extent == [4, 4]));
         // A surface given back, then its record taken again by a surface that presented: the
         // old handle is refused, never read as the new one.
         drop(first);

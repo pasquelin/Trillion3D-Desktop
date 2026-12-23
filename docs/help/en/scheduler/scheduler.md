@@ -40,7 +40,7 @@ thread, and never slow a frame down.
 | `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the batches run in the last run ended, the time of each node in the last run when that run was timed (`last_run_timed` says so: `task.node_timing` as the run read it at its start, while `node_timing` gives the setting now; a run that was not timed gives no time, even if the setting was turned on since; a node that did not run in a timed run has a time of 0), the cost learnt per row, the batches that overran their budget, whether the node is suspended, whether it is switched off, and its counts since its graph was compiled: `runs` (the steps it ran in), `skips` (the steps it did not: switched off, suspended, its module off, nothing to do, its bound thread gone, its task refused by every queue, its input taken, or the run failed or ended before it) and `total_ns` (its time summed over the timed runs it ran in, absent until one). `runs` and `skips` together are the steps the graph played; a reading made at the very moment a run ends may count that run's steps as skips for an instant. Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or none. A plan is cleared when its step planned nothing and, at the end of a run, when the node ran no batch in it. Read while a run is under way, the plan may come from that run and the batches from the run before. |
 | `task.lane.list`, `task.timer.list` | the ordered lanes and the timers armed |
 | `task.priming.list` | the priming tasks enlisted (see below) |
-| `task.probe.status` | whether the probe of allocations per task is built into this program (option `allocation-probe` of the scheduler, for a program of diagnosis), whether it counts, and the tasks it saw allocate — a task run inside another counts for itself, not for the other; it reads the count of the whole process, so play the probed graph on one participant. The option alone counts nothing: the program must also install the counting allocator of `t3dd_alloc` (`t3dd_alloc::install_counting_allocator!`) and give it to the scheduler with `t3dd_tasks::install_allocation_probe`; until then `counting` is `false` and no task is listed |
+| `task.probe.status` | whether the probe of allocations per task is built into this program (option `allocation-probe` of the scheduler, for a program of diagnosis), whether it counts, and the tasks it saw allocate — a task run inside another counts for itself, not for the other; it counts what a task asks of the heap on the thread that runs it, so an allocation of another thread meanwhile is never counted for the task, nor is one the task makes another thread do. The option alone counts nothing: the program must also link `allocation-counter`, which counts by thread, and give its measure to the scheduler: `t3dd_tasks::install_allocation_probe(\|work\| allocation_counter::measure(work).bytes_total)`; such a program does not install the counting allocator of `t3dd_alloc`, a program having one global allocator; until then `counting` is `false` and no task is listed |
 | `task.topology.simulate` | what the rule of the workers would give on another machine you describe: its levels, their cores, a quota; nothing is read nor changed |
 
 From a terminal:
@@ -182,9 +182,9 @@ stops it again and waits: the workers never outlive the drop.
 
 A system can be switched off and on again while the engine runs, without recompiling
 anything: switched off, it plans nothing from its next step, exactly as a suspended one, and
-the other systems run as usual. The commands that will do it are `system.enable` and
-`system.disable`; they come with a later version of the engine. Until then, only the Rust
-interface does it (`Scheduler::switch_system`): no command switches a system today.
+the other systems run as usual. The commands `system.enable` and `system.disable` do it for a
+system of a track ([Systems](../world/systems.md)); in Rust, `Scheduler::switch_system` does it
+for a node.
 
 Switching it on never resumes a system suspended after a panic, and `task.system.resume`
 never switches on a system that was switched off: each has its own reason, and the system
@@ -207,9 +207,11 @@ batch stops, the other systems of the step run as usual, and from the next step 
 system is **suspended**: it plans nothing, as if its module were off. `task.status` lists it
 with its module and the step it failed at; the journal has the message.
 
-Fix the cause, then call `task.system.resume` with the system's name: the topic
-`task.system_resumed` tells the subscribers. A system of the engine itself (not one of
-yours) that panics stops the engine in order instead. With
+Fix the cause, then call `task.system.resume` with the system's name. A system that runs in
+several passes of a step is resumed whole: all its suspended passes run again from the same
+step, the next one, even when the call comes in the middle of a step. The topic
+`task.system_resumed` tells the subscribers, and a track that fell asleep meanwhile wakes.
+A system of the engine itself (not one of yours) that panics stops the engine in order instead. With
 `task.panic.capture_backtrace` (on by default), the journal also has the stack where the
 panic happened, one line per record after the line of the panic: it is captured where the
 panic happens and written, its names resolved, at the engine's next service point where no
@@ -261,7 +263,25 @@ Only a panic of your code is taken up. A panic of the scheduler itself, or one i
 scheduler cannot yet clean after (the destructor of a graph replaced),
 is not: the worker gives its place back and leaves, and the scheduler counts one worker less.
 Under `task.panic.on_system = "stop"`, no panic is taken up: every worker that catches one
-leaves. Each panic caught is counted, always, in `worker_panics` — `application` and `engine`
+leaves.
+
+In both cases, when the worker that leaves was the last one of its family, a new worker takes its
+place at once: the work of the family that waits still ends, such as the player's file the stop
+writes or the steps of an image under way, even with `task.service_workers = 1` or
+`task.frame_workers = 1`. A worker that panics before it played anything is
+not replaced, so that a fault every worker meets never makes threads without end. The system may
+also refuse the new thread. The family then has no worker, and its work waits. The journal says
+each of these cases, the last two as errors.
+
+With no worker in a family, a task of that family posted by another thread wakes the loop that sleeps:
+the loop plays it at once, even when no lot is in flight. With `task.service_workers = 0`, a timer
+another thread arms wakes it too, and it sleeps until the next timer at most.
+
+With no worker in a family (`task.frame_workers = 0` or `task.service_workers = 0`), the loop that
+plays its work catches the panic of a task in the same way, and goes on. Under
+`task.panic.on_system = "stop"`, the engine then stops in order, and the player's file is written.
+
+Each panic caught is counted, always, in `worker_panics` — `application` and `engine`
 — per worker in `task.worker.list` and summed in `task.status`, and told by the topic
 `task.worker_panicked` (its place, family, origin, the head of its message, and the count so
 far).
@@ -274,7 +294,8 @@ journal at the level `error`, in clear (`template_node`, `system` or `worker`), 
 order; the program then ends in failure. A worker's panic is read by the loop of the engine,
 however loaded the machine: in a program with a main track, at its next cycle where the main
 track is home — at most the length of one batch of that track —; in a program without a track
-(a service only), at its next batch. A program at rest is woken for it. A panic that comes
+(a service only), at its next batch. A program at rest is woken for it. A panic that comes while
+the modules prepare, before the first cycle, is read at that cycle. A panic that comes
 during the stop — a module's stop included, in a program with a main track, and one that comes
 while the engine waits for its workers to leave — is read by the stop, in either kind of
 program, and the program then ends in failure too. Whether a worker's panic stops the engine
@@ -324,7 +345,7 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 
 | Setting | Default | When to change it |
 |---------|---------|-------------------|
-| `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places (a second frame loop on the same scheduler finds that place taken and falls back on one of them), by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two; a task it plays may submit work to the graphics card, but never waits for it |
+| `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places (a second frame loop on the same scheduler finds that place taken and falls back on one of them), by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two; a task it plays may submit work to the graphics card, but never waits for it. In a program without a track, the loop of the engine plays the work of that family itself, by slices of `engine.service_only.lot_budget_us`, the stop included: the player's file is written |
 | `task.frame_class` | `critical` | `fixed_realtime` gives the frame workers a fixed real-time priority: faster under foreign load on some machines, but the system no longer spares them for energy or heat |
 | `task.service_class` | the rule of the machine; `prompt` under Windows, where a thread below the normal priority waits while other programs fill the cores, and the stop of the engine with it | the class of the service workers; a class below `task.service_class_floor` is lifted to it, and writing one answers the warning `setting.masked`, naming the floor and its value |
 | `task.service_class_floor` | `economy` under macOS and the mobile systems of Apple, for every kind of host; `idle` (no floor) elsewhere | the lowest class the service workers take, whatever `task.service_class` says. On the systems of Apple, the lowest class (`idle`, the quality of service `background`) stays mostly on the efficiency cores: while the machine is busy with other programs, the work of the service workers — saving the journal, reading the cores again, the topics of the scheduler — has waited there at least 600 s, the bound of the test that saw it. So under Apple an `idle` you write for `task.service_class` is lifted to `economy`, in a tool or a server too, and the answer to the write says so; writing the floor above the class set answers `setting.outweighs`; and if you also set `task.waited_class` to `economy`, the host has no waited worker, since it would run no higher than the service workers. Lower the floor to `idle` to have `idle` back, or to measure what it saves |
@@ -333,7 +354,7 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 | `task.waited_job_budget_ms` | `2000` | how long a job a person waits for runs on the waited workers before its next steps go back to the service workers; raise it on a slow disk |
 | `task.timekeeper_class` | `standard`; `prompt` under Windows, for the same reason | the class of the thread that keeps the time of the timers and fires them when they are due; a lower class saves energy, but the system may then fire your timers late. It has its own place: it never takes one of the `task.attached_participants_max` places of your attached threads. The thread is made once, with the first worker of service — at start when the host has one, or when you add the first one later, then with the class in force —; a change in play takes effect at its next wake |
 | `task.node_timing` | on in development, off in a shipped game | times every batch and every exclusive node, for `task.graph.get`; read by each run at its start, so a change takes effect from the next run |
-| `task.background.respect_energy`, `task.background.pause_at_thermal` | on, `hot` | background jobs of priority `background` pause in low power mode or when the machine is hot |
+| `task.background.respect_energy`, `task.background.pause_at_thermal` | on, `hot` | background jobs of priority `background` pause in low power mode or when the machine is hot; the stop of the host lifts the pause |
 | `task.panic.on_system` | `suspend` | `stop` to fail at the first panic of a system |
 | `task.editor.class_while_playing` | `standard` | in the editor, the class of its own workers while your game runs in its own window |
 | `task.service.start_wait_ms` | `100` | how long the start waits, at most, for the service workers to prepare their memory and the waited workers to be ready; raise it on a machine so busy that the journal says the start went on; `0` waits for none |

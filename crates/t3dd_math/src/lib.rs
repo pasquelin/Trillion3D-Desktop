@@ -1,7 +1,7 @@
 //! Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions,
 //! bounding volumes, rays, colour curves and seeded sequences.
 //!
-//! Work package P1. Design: `docs/design/core.md`, §3.11, §3.12 and §3.16.
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/007-core-t3dd-math-ce-dont-le-moteur-a-b.md`, §3.11, §3.12 and §3.16.
 //!
 //! # Two forms of each value
 //!
@@ -72,6 +72,11 @@
 //! [`half`] is the one conversion of the engine between a float of 32 bits and the bits of a float
 //! of 16 bits, rounded as a graphics card rounds: on integers only, so the same bits everywhere.
 //!
+//! # Colours
+//!
+//! [`color`] holds the transfer curves, [`color_space`] the matrix between two colour spaces, on
+//! linear light, white kept white.
+//!
 //! # Whole numbers
 //!
 //! [`integer`] holds the arithmetic of whole numbers the crates share: the least common multiple
@@ -85,6 +90,7 @@
 
 mod aligned;
 pub mod color;
+pub mod color_space;
 pub mod double;
 pub mod draw;
 mod fixed;

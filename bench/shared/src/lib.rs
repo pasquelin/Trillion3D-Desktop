@@ -2985,10 +2985,15 @@ impl ProcessList {
 #[cfg(target_os = "linux")]
 const PROC_FOLDER: &str = "/proc";
 
-/// Fixed (format): the field of `/proc/<pid>/stat` that holds the number of the parent, counted
-/// from 1 as `proc_pid_stat(5)` counts them.
+/// Fixed (format): the states of `/proc/<pid>/stat` that name a dead process: `X`, and `x` on
+/// Linux 2.6.33 to 3.13 (`proc_pid_stat(5)`).
 #[cfg(any(target_os = "linux", test))]
-const PARENT_FIELD: usize = 4;
+const DEAD_STATES: [&str; 2] = ["X", "x"];
+
+/// Fixed (format): the group Linux writes in `/proc/<pid>/stat` for a process it has already
+/// taken out of its groups, whatever the state it read just before.
+#[cfg(any(target_os = "linux", test))]
+const NO_GROUP: &str = "-1";
 
 /// Fixed (format): the field of `/proc/<pid>/stat` that holds the number of the group of
 /// processes, `pgrp`.
@@ -3027,8 +3032,8 @@ pub fn stat_fields_after_name(line: &[u8]) -> Option<(u32, std::str::SplitWhites
 
 /// The processes `folder` shows, a folder by number each holding its `stat` file, as Linux shows
 /// them under `/proc`: each read in one reading of its own file, in bytes, with its parent and
-/// its start together. A process that ends between the listing of the folder and the reading of
-/// its file is not listed.
+/// its start together. A process that ends between the listing of the folder and the end of the
+/// reading of its file is not listed: its file no longer reads, or says it dead.
 #[cfg(any(target_os = "linux", test))]
 fn proc_lineage(folder: &Path) -> Result<Vec<Lineage>, String> {
     let entries = fs::read_dir(folder).map_err(io_failed_on(folder))?;
@@ -3050,40 +3055,46 @@ fn proc_lineage(folder: &Path) -> Result<Vec<Lineage>, String> {
         path.pop();
         path.pop();
         if read.is_ok() {
-            members.push(stat_lineage(&bytes)?);
+            members.extend(stat_lineage(&bytes)?);
         }
     }
     Ok(members)
 }
 
-/// The process `/proc/<pid>/stat` describes in `line` ([`stat_fields_after_name`]).
+/// The process `/proc/<pid>/stat` describes in `line` ([`stat_fields_after_name`]); `None` for one
+/// that has ended ([`DEAD_STATES`], [`NO_GROUP`]).
 #[cfg(any(target_os = "linux", test))]
-fn stat_lineage(line: &[u8]) -> Result<Lineage, String> {
+fn stat_lineage(line: &[u8]) -> Result<Option<Lineage>, String> {
     let unread = || unread_line(String::from_utf8_lossy(line).trim());
-    // The fields are walked once, in order: the parent, the group, then the start.
+    // The fields are walked once, in order: the state, the parent, the group, then the start.
     let (pid, mut fields) = stat_fields_after_name(line).ok_or_else(unread)?;
+    let state = fields.next().ok_or_else(unread)?;
     let ppid = fields
-        .nth(PARENT_FIELD - STAT_FIRST_FIELD_AFTER_NAME)
+        .next()
         .and_then(|f| f.parse::<u32>().ok())
         .ok_or_else(unread)?;
     let group = fields
-        .nth(GROUP_FIELD - PARENT_FIELD - 1)
-        .and_then(|f| f.parse::<u32>().ok())
+        .next()
+        .map(|f| (f != NO_GROUP).then(|| f.parse::<u32>()).transpose())
+        .and_then(Result::ok)
         .ok_or_else(unread)?;
     let started = fields
         .nth(START_FIELD - GROUP_FIELD - 1)
         .filter(|f| f.parse::<u64>().is_ok())
         .ok_or_else(unread)?;
-    Ok(Lineage {
+    if group.is_none() || DEAD_STATES.contains(&state) {
+        return Ok(None);
+    }
+    Ok(Some(Lineage {
         start: ProcessStart {
             pid,
             started: started.to_owned(),
         },
         ppid,
         raw_ppid: ppid,
-        group: Some(group),
+        group,
         created: None,
-    })
+    }))
 }
 
 /// `root`, the processes of the group `root` leads, and their descendants in `listing`, by number,
@@ -3867,11 +3878,33 @@ pub fn unmaskable(c: char) -> bool {
     c.is_control() || c == '"' || c == '\\'
 }
 
+/// Fixed (format): the variables that hold the user's name, that of Unix, then that of Windows.
+const USER_VARIABLES: [&str; 2] = ["USER", "USERNAME"];
+
+/// The names of the user a result hides, those of [`USER_VARIABLES`] that `variable` reads and that
+/// are not empty: each once, since the two variables may hold two names, and the longest first,
+/// since one may hold the other (`ann` in `ann-mac`).
+fn user_names(variable: impl Fn(&str) -> Result<String, env::VarError>) -> Vec<String> {
+    let mut names: Vec<String> = USER_VARIABLES
+        .into_iter()
+        .filter_map(|name| variable(name).ok())
+        .filter(|user| !user.is_empty())
+        .collect();
+    names.sort_by_key(|user| std::cmp::Reverse(user.len()));
+    names.dedup();
+    names
+}
+
 /// Refuses (2) a home directory or a user's name that cannot be hidden in a result: not text,
 /// or holding a character [`unmaskable`] names. A result would then show it.
 pub fn check_maskable() -> Result<(), Stop> {
-    for name in ["HOME", "USER"] {
-        match env::var(name) {
+    maskable_in(|name| env::var(name))
+}
+
+/// [`check_maskable`], the variables read by `variable`.
+fn maskable_in(variable: impl Fn(&str) -> Result<String, env::VarError>) -> Result<(), Stop> {
+    for name in ["HOME"].into_iter().chain(USER_VARIABLES) {
+        match variable(name) {
             Err(env::VarError::NotUnicode(_)) => {
                 return Err(Stop::Usage(format!(
                     "{name} is not text: it cannot be hidden in a result"
@@ -3921,18 +3954,23 @@ pub fn write_hidden_json(path: &Path, value: &Value) -> Result<(), String> {
 
 /// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
 /// system gives it and in its canonical form, `/var/folders/…` and `/private/var/folders/…` on
-/// macOS), the home directory `<home>` and the user's name, where it stands as a whole word,
-/// `<user>`.
+/// macOS), the home directory `<home>` and each name of the user (`user_names`), where it stands as
+/// a whole word, `<user>`.
 pub fn hide_personal(text: &str) -> String {
-    let hidden = hide_folders(text);
-    // Its name under Unix, else under Windows.
-    let user = env::var("USER")
-        .or_else(|_| env::var("USERNAME"))
-        .unwrap_or_default();
-    match mask_where(&hidden, &user, "<user>", whole_word) {
-        Cow::Owned(masked) => masked,
-        Cow::Borrowed(_) => hidden,
+    hide_users(hide_folders(text), &user_names(|name| env::var(name)))
+}
+
+/// `text` with each of `users` written `<user>` where it stands as a whole word, the word of a mask
+/// already written left as it is (a user named `user`).
+fn hide_users(text: String, users: &[String]) -> String {
+    let whole = |text: &str, at, end| whole_word(text, at, end) && !in_a_mask(text, at, end);
+    let mut hidden = text;
+    for user in users {
+        if let Cow::Owned(masked) = mask_where(&hidden, user, "<user>", whole) {
+            hidden = masked;
+        }
     }
+    hidden
 }
 
 /// `text` with the system's temporary folder and the home directory hidden, as [`hide_personal`]
@@ -3999,6 +4037,13 @@ fn whole_word(text: &str, at: usize, end: usize) -> bool {
     let part_of_a_word = |c: char| c.is_alphanumeric() || c == '_';
     starts_after(&text[..at], part_of_a_word)
         && !text[end..].chars().next().is_some_and(part_of_a_word)
+}
+
+/// Whether `text[at..end]` is the word of a mask [`hide_personal`] writes, between its `<` and `>`.
+fn in_a_mask(text: &str, at: usize, end: usize) -> bool {
+    matches!(&text[at..end], "temp" | "home" | "user")
+        && text[..at].ends_with('<')
+        && text[end..].starts_with('>')
 }
 
 /// Whether a name starts right after `before`: after nothing, a character that is not `part` of
@@ -5382,12 +5427,66 @@ mod tests {
             "\u{1b}[1;32m<user>\u{1b}[0m"
         );
         // A name that is also the word of a field keeps the format readable.
-        let Ok(user) = env::var("USER") else { return };
-        if user.is_empty() {
-            return;
+        for user in user_names(|name| env::var(name)) {
+            let hidden = hidden_value(&json!({ user.as_str(): [user.as_str()] }));
+            assert_eq!(hidden, json!({ user.as_str(): ["<user>"] }));
         }
-        let hidden = hidden_value(&json!({ user.as_str(): [user.as_str()] }));
-        assert_eq!(hidden, json!({ user.as_str(): ["<user>"] }));
+    }
+
+    /// The variables of an environment that holds only `given`, as `env::var` reads them.
+    fn only(
+        given: &'static [(&'static str, &'static str)],
+    ) -> impl Fn(&str) -> Result<String, env::VarError> {
+        move |name| {
+            given
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, value)| (*value).to_owned())
+                .ok_or(env::VarError::NotPresent)
+        }
+    }
+
+    /// The user's name is read from both variables, an absent or empty one left out: two names are
+    /// both hidden, and a name no result can hide is refused from either variable.
+    #[test]
+    fn the_user_is_read_hidden_and_checked_under_both_its_variables() {
+        assert!(user_names(only(&[])).is_empty());
+        let named: [(&'static [(&'static str, &'static str)], &str); 6] = [
+            (&[("USER", "ann")], "<user> bob ann_mac"),
+            (&[("USERNAME", "ann")], "<user> bob ann_mac"),
+            (&[("USER", ""), ("USERNAME", "ann")], "<user> bob ann_mac"),
+            (
+                &[("USER", "ann"), ("USERNAME", "ann")],
+                "<user> bob ann_mac",
+            ),
+            (
+                &[("USER", "ann"), ("USERNAME", "bob")],
+                "<user> <user> ann_mac",
+            ),
+            (
+                &[("USER", "ann"), ("USERNAME", "ann bob")],
+                "<user> ann_mac",
+            ),
+        ];
+        for (given, expected) in named {
+            let hidden = hide_users("ann bob ann_mac".to_owned(), &user_names(only(given)));
+            assert_eq!(hidden, expected, "{given:?}");
+            assert!(maskable_in(only(given)).is_ok(), "{given:?}");
+        }
+        // The second name is the word of the mask the first one left.
+        let both = user_names(only(&[("USER", "jsmith"), ("USERNAME", "user")]));
+        assert_eq!(
+            hide_users("/x/jsmith/y user <jsmith>".to_owned(), &both),
+            "/x/<user>/y <user> <<user>>"
+        );
+        let refused: [&'static [(&'static str, &'static str)]; 2] =
+            [&[("USER", "a\"b")], &[("USERNAME", "a\"b")]];
+        for given in refused {
+            assert!(
+                matches!(maskable_in(only(given)), Err(Stop::Usage(_))),
+                "{given:?}"
+            );
+        }
     }
 
     /// A folder is hidden in the texts of a result before JSON escapes them: after the colour of
@@ -5921,17 +6020,17 @@ mod tests {
         let home = Path::new("/somewhere/ann");
         let head = format!("prep-ecs{AFTER_THE_NAME}{RESULT_HEAD}");
         let line = |written: &Path| result_line("prep-ecs", written, root, Some(home));
-        // Under the root: from it.
+        // Under the root: from it, one word of a shell, which reads `\` bare as an escape.
         let relative = Path::new("bench")
             .join("resultats")
             .join("P1")
             .join("prep-ecs.json");
-        assert_eq!(
-            line(&root.join(&relative))
-                .strip_prefix(&head)
-                .map(PathBuf::from),
-            Some(relative)
-        );
+        let word = if cfg!(windows) {
+            r"'bench\resultats\P1\prep-ecs.json'"
+        } else {
+            "bench/resultats/P1/prep-ecs.json"
+        };
+        assert_eq!(line(&root.join(relative)), format!("{head}{word}"));
         // Under the home directory: from `"$HOME"`, never the home itself.
         let mine = line(&home.join("results").join("x.json"));
         assert!(mine.starts_with(&format!("{head}\"$HOME\"/")), "{mine}");
@@ -5942,8 +6041,9 @@ mod tests {
         {
             let elsewhere = line(&Path::new(&real).join("elsewhere.json"));
             assert!(!elsewhere.contains(&real), "{elsewhere}");
+            let hidden = Path::new("<home>").join("elsewhere.json");
             assert!(
-                elsewhere.ends_with("'<home>/elsewhere.json'"),
+                elsewhere.ends_with(&format!("'{}'", hidden.display())),
                 "{elsewhere}"
             );
         }
@@ -6554,8 +6654,8 @@ mod tests {
     fn a_stat_file_is_read_from_the_last_parenthesis_of_its_name() {
         let read = stat_lineage(stat_text(42, "my ) (odd) S 9 9 prog", 7, 123_456).as_bytes());
         assert!(read.is_ok(), "{:?}", read.as_ref().err());
-        let read = read.map(|p| (p.start.pid, p.ppid, p.group, p.start.started));
-        assert_eq!(read, Ok((42, 7, Some(7), "123456".to_owned())));
+        let read = read.map(|p| p.map(|p| (p.start.pid, p.ppid, p.group, p.start.started)));
+        assert_eq!(read, Ok(Some((42, 7, Some(7), "123456".to_owned()))));
         assert!(stat_lineage(b"42 (cut) S 7").is_err());
         assert!(stat_lineage(b"42 (cut) S 7 7").is_err());
         assert!(stat_lineage(b"no name at all").is_err());
@@ -6578,8 +6678,37 @@ mod tests {
     fn a_stat_line_whose_name_is_not_text_is_read() {
         let line = stat_bytes_not_text(42, 7, 99);
         assert!(std::str::from_utf8(&line).is_err());
-        let read = stat_lineage(&line).map(|p| (p.start.pid, p.ppid, p.start.started));
-        assert_eq!(read, Ok((42, 7, "99".to_owned())));
+        let read = stat_lineage(&line).map(|p| p.map(|p| (p.start.pid, p.ppid, p.start.started)));
+        assert_eq!(read, Ok(Some((42, 7, "99".to_owned()))));
+    }
+
+    /// The line of [`stat_text`] of a process of the group 7, its state and its group written
+    /// `state` and `group`.
+    fn stat_of(pid: u32, state: &str, group: &str) -> String {
+        stat_text(pid, "ends", 7, 500).replacen(" S 7 7 ", &format!(" {state} 7 {group} "), 1)
+    }
+
+    /// A process that ends while its file is read is left out, never a refusal of the whole list:
+    /// said dead, or already out of its group whatever its state. Any other group that is no
+    /// number stays refused, and so does a dead line cut short.
+    #[test]
+    fn a_process_that_ends_while_it_is_read_is_not_listed() {
+        let folder = TestFolder::with(
+            "proc-ended",
+            &[
+                ("42/stat", &stat_of(42, "S", "7")),
+                ("43/stat", &stat_of(43, "X", "-1")),
+                ("44/stat", &stat_of(44, "Z", "-1")),
+                ("45/stat", &stat_of(45, "X", "7")),
+                ("46/stat", &stat_of(46, "x", "-1")),
+                ("47/stat", &stat_of(47, "Z", "7")),
+            ],
+        );
+        let read = proc_lineage(&folder)
+            .map(|members| members.iter().map(|p| p.start.pid).collect::<BTreeSet<_>>());
+        assert_eq!(read, Ok(BTreeSet::from([42, 47])));
+        assert!(stat_lineage(stat_of(48, "S", "-2").as_bytes()).is_err());
+        assert!(stat_lineage(b"49 (cut) X 0 -1").is_err());
     }
 
     #[test]

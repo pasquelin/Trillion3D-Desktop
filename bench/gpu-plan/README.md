@@ -21,8 +21,8 @@ comment le chiffre se prend et se lit.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; la mesure « avant et après » des lignes 7 et 8 de l'amendement 34 de `gpu.md`, lue par la règle du bruit (DEC-103, DEC-130), et DEC-080 (une perte relevée se corrige) |
-| **Chantier d'introduction** | P2, avant le code des lignes 7 et 8, que porte le lot `P2-audit-gpu-plan` (ligne 12 bis de l'ordre de `001-socle-du-moteur-et-reglages/amendements/035-l-audit-du-code-du-socle-defauts-et-fusions.md` ; `010-carte-graphique/amendements/042-ce-que-le-lot-p2-audit-gpu-a-code-de-15-34.md` point (4)) |
+| **Critères couverts** | aucun critère chiffré de `docs/regles/05-criteres-chiffres.md` ; la mesure « avant et après » des lignes 7 et 8 de l'amendement 34 de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, lue par la règle du bruit (DEC-103, DEC-130), et DEC-080 (une perte relevée se corrige) |
+| **Chantier d'introduction** | P2, avant le code des lignes 7 et 8, que porte le lot `P2-audit-gpu-plan` (ligne 12 bis de l'ordre de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` point (4)) |
 | **Commande** | depuis la racine du dépôt, arbre propre : `T3DD_GPU_PLAN_HEAD=<révision> cargo run --locked --manifest-path bench/gpu-plan/Cargo.toml --target-dir target/bench/gpu-plan --` ; le résultat écrit cette commande sans les variables, et les variables à part (`bench_settings`) (voir « Jouer la mesure ») |
 | **Sortie** | `bench/resultats/P2/gpu-plan.json` aux réglages par défaut ; un contrôle « A contre A » prend `gpu-plan-control.json`, une variante un autre nom (voir « Réglages ») ; les sorties de chaque lancement dans `bench/resultats/brut/gpu-plan/<date>/launch-<rang>-<bâti>.json`, ignoré par git |
 | **Durée** | voir « Durée » |
@@ -109,7 +109,7 @@ La forme s'arrête sur lui, et la règle dit « ne tranche pas ».
   bande : sur une forme choisie, le gain côté parts n'existe pas. Mesurer une forme
   choisie demanderait un appel public qui fasse les formes hors du module, ou un banc qui joue le
   module entier (`t3dd_gpu_module`, son point de service) et enveloppe son nœud d'encodage : un
-  amendement de `gpu.md`, pas ce banc.
+  amendement de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, pas ce banc.
 - **Une image refusée ou une panique entre l'encodage et la soumission** (le cas où la boucle
   de rejet de la ligne 7 jette un lot) : un chemin froid, hors du jeu.
 - **Une réalisation d'une carte** (Metal, Vulkan, D3D12) : le plan est le même code au-dessus
@@ -228,7 +228,7 @@ ensuite `src/encode.rs` ou `src/submit.rs`, la mesure se rejoue.**
 ## La règle qui décide, écrite avant la mesure
 
 Chemin par chemin, au p50 et au p99, la tête d'abord, la référence ensuite (la règle de
-`bench/ordonnanceur`, point 30 (e) de `ordonnanceur.md`, appliquée à cette crate) :
+`bench/ordonnanceur`, point 30 (e) de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, appliquée à cette crate) :
 
 | Issue | Quand | Ce qui suit |
 |-------|-------|-------------|
@@ -403,7 +403,7 @@ s'il ne passe pas (`decision.control.passed` faux), la règle ne tient pas sur l
 jour-là, et il se rejoue au calme.
 
 **Après le code des lignes 7 et 8**, sur la tête du lot `P2-audit-gpu-plan` (ligne 12 bis de
-l'ordre de `001-socle-du-moteur-et-reglages/amendements/035-l-audit-du-code-du-socle-defauts-et-fusions.md` ; `010-carte-graphique/amendements/042-ce-que-le-lot-p2-audit-gpu-a-code-de-15-34.md` point (4)), **avant sa fusion**
+l'ordre de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` point (4)), **avant sa fusion**
 (fusionné, la base commune serait la tête elle-même), **dans la même séance, le contrôle d'abord,
 puis la mesure** :
 

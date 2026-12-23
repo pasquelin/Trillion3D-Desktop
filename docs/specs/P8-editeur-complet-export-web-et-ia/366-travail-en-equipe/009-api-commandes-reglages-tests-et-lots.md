@@ -15,13 +15,13 @@ Aucun générique public ; aucun type d'une bibliothèque tierce dans une signat
 | `t3dd_team_session` | `SessionId`, `MemberId`, `MemberRole`, `SessionStep`, `PresenceState`, `SessionError` ; la fonction d'inscription du module | `t3dd_editor_tools`, `t3dd_cli` |
 
 Les erreurs ont un code stable (`team.*`), une raison lisible, et la commande de suite quand il y en a
-une (règle de `commandes.md`).
+une (règle de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`).
 
 ## 5. Modèle d'exécution
 
 | Travail | Fil | Budget | Ce qui n'arrive jamais |
 |---------|-----|--------|------------------------|
-| appels du programme de versions | tâches de fond, famille `team_io` (`frame.md` §3.16), au plus `team.io.max_parallel` à la fois | `team.git.timeout_ms` par appel | un appel sur le fil d'une image |
+| appels du programme de versions | tâches de fond, famille `team_io` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16), au plus `team.io.max_parallel` à la fois | `team.git.timeout_ms` par appel | un appel sur le fil d'une image |
 | diff par objet, aperçu de réception, index d'historique, rapport de revue | tâches de fond, un document par tâche | perd sa place devant une image ; reprend ensuite | un diff dans une image |
 | réception et envoi réseau de la session | fil réseau de `t3dd_net` (028) | — | un appel bloquant sur le fil du monde |
 | ordre des pas (hôte) | fil réseau ; numéro donné à l'arrivée | O(1) par pas | un verrou partagé avec le fil du monde |
@@ -180,7 +180,7 @@ précision du texte de `commandes.md` §9.3 sur sa branche (DEC-322) : domaine `
 module `team` ; `team.session`, `team.member`, `team.invite`, `team.presence`, `team.follow`,
 `team.activity` cédés au module `team_session`. Il inscrit aussi les deux modules dans la table des
 modules de `core.md` §3.2, et le point d'entrée de processus `t3dd fsmonitor-hook` (§3.3) à côté de
-`t3dd merge-driver` dans `commandes.md` §3.12.1. La conformité relit ces précisions.
+`t3dd merge-driver` dans `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.1. La conformité relit ces précisions.
 
 ### Réglages
 
@@ -357,12 +357,12 @@ modules `team` et `team_session` dans `core.md` §3.2 (§9.10).
 
 | Spec | Demande | Comment |
 |------|---------|---------|
-| `core.md` (`011-core-api-publique.md`) | `VersionProvider` étendu des méthodes de §3.2 (défauts `capability_missing`) ; le trait sert aussi l'hôte `editor` (marque `development`), jamais un hôte de jeu ; `GitProgram` reste le seul code qui lance git | précision écrite par le lot `travail-en-equipe-fournisseur` (DEC-322) |
-| `commandes.md` | domaine `team` réservé, sous-domaines cédés à `team_session` ; point d'entrée `t3dd fsmonitor-hook` à côté de `t3dd merge-driver` (§3.12.1) | idem |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`011-core-api-publique.md`) | `VersionProvider` étendu des méthodes de §3.2 (défauts `capability_missing`) ; le trait sert aussi l'hôte `editor` (marque `development`), jamais un hôte de jeu ; `GitProgram` reste le seul code qui lance git | précision écrite par le lot `travail-en-equipe-fournisseur` (DEC-322) |
+| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | domaine `team` réservé, sous-domaines cédés à `team_session` ; point d'entrée `t3dd fsmonitor-hook` à côté de `t3dd merge-driver` (§3.12.1) | idem |
 | specs qui écrivent un document de graphe (matière, logique, animation, son) | nœuds à identité stable, liens en champs, texte canonique des documents du moteur ; ou une règle de fusion déclarée au pilote de P1 | demande ; à écrire par chacune, pas ici (§3.4.1) |
 | P4 `018` | partager le code HTTP et le stockage par empreinte du service `t3dd-cook-cache` avec le relais LFS (§3.7.1) | demande ; sans accord, le relais a son propre service |
 | 372 (monde ouvert) | rien : la demande `R-MO-12` est prise ici (§3.19) ; la carte reste à 372 | — |
-| `core.md` | modules `team` et `team_session` dans la table §3.2 | idem |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | modules `team` et `team_session` dans la table §3.2 | idem |
 | P3 `009-editeur` | rien de neuf : panneaux faits des composants existants (DEC-265) | — |
 | 028 | rien de neuf : `NetTransport`, admission, empreinte, code de partie | — |
 

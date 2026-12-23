@@ -1,4 +1,4 @@
-//! The hosts the tool finds and launches (docs/design/commandes.md §3.1, §3.9.1, §9.1 `host.*`):
+//! The hosts the tool finds and launches (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.1, §3.9.1, §9.1 `host.*`):
 //! each host announces itself by a file of the private folder of the person (`link.socket_dir`);
 //! the tool reads every announcement there, says which host answers, chooses the one a call goes
 //! to, and launches a host as its child, waiting for its announcement.
@@ -250,18 +250,22 @@ fn ended(child: &mut Child) -> bool {
 /// Whether the process `pid` of an announcement is the host `child` launched: the child itself,
 /// or, under Unix, a process of the group the child leads (a host started by a launcher).
 fn launched_by(pid: u32, child: u32) -> bool {
-    if pid == child {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        let group = i32::try_from(pid)
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-            .and_then(|pid| rustix::process::getpgid(Some(pid)).ok());
-        group.is_some_and(|group| u32::try_from(group.as_raw_nonzero().get()).ok() == Some(child))
-    }
-    #[cfg(not(unix))]
+    pid == child || in_group_of(pid, child)
+}
+
+/// Whether the process `pid` is of the group the process `leader` leads.
+#[cfg(unix)]
+fn in_group_of(pid: u32, leader: u32) -> bool {
+    let group = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .and_then(|pid| rustix::process::getpgid(Some(pid)).ok());
+    group.is_some_and(|group| u32::try_from(group.as_raw_nonzero().get()).ok() == Some(leader))
+}
+
+/// Never: the other systems keep no group of processes.
+#[cfg(not(unix))]
+fn in_group_of(_pid: u32, _leader: u32) -> bool {
     false
 }
 

@@ -1,4 +1,4 @@
-//! What the test programs of the switch of a system share (docs/design/ordonnanceur.md
+//! What the test programs of the switch of a system share (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md
 //! amendment 50): a parallel system that counts what it plans and runs, the nodes of a graph, a
 //! scheduler with the thread of the test attached as the conductor of its graphs, and the runs of
 //! a graph.

@@ -1,4 +1,4 @@
-//! The background jobs (docs/design/commandes.md §3.7.1, §3.18.6): one model for every long
+//! The background jobs (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1, §3.18.6): one model for every long
 //! action. A job runs on the scheduler of the engine through `BackgroundRunner`, never on a
 //! thread of its own and never in a frame; its state is a word the job moves forward, read
 //! without a lock. A job is cancelled honestly, pauses and resumes in the process
@@ -26,6 +26,8 @@ use crate::persist::{
 };
 use crate::registry::{NO_SLEEPER_DUE, Registry};
 use crate::settings::{LiveSettings, PERMILLE_WHOLE, PersistSync};
+
+mod at_the_stop;
 
 /// The state of a job, as `job.status` reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -87,6 +89,8 @@ struct JobSlot {
     generation: AtomicU32,
     state: AtomicU8,
     cancel: AtomicBool,
+    /// Its end is told, or being told: told once, whichever of a step and the stop comes first.
+    end_told: AtomicBool,
     pause: AtomicBool,
     progress: AtomicU32,
     stage: AtomicU32,
@@ -129,7 +133,8 @@ impl JobSlot {
     /// Forgets a wake that came before this step, the one every wake raises: written only
     /// when it is up. Who raises it: `take_up_woken`, before it looks for the task, for
     /// `wake_job_for_storage` (the service of storage) and for `wake_job` (the boundary of a
-    /// track that wakes its sleepers, the answers of a script, room made for an end), which
+    /// track that wakes its sleepers, the answers of a script, room made for an end, the owner
+    /// of a command whose job waits for a process), which
     /// raises `sleep_woken` first; who lowers it: only the holder of the task, here. Read up, it is lowered as before (a
     /// wake raised between the read and the write was forgotten as much by the write
     /// alone); read down, writing nothing is writing down at the read, and a wake raised
@@ -185,6 +190,9 @@ pub(crate) struct JobTable {
     ends: AtomicU64,
     /// The jobs running or paused: at most `job.max_running`.
     running: AtomicU32,
+    /// The host stops and waits for its jobs (`Registry::cancel_jobs_for_the_stop`): the end of
+    /// each wakes the service.
+    stop_waits: AtomicBool,
     /// For the tests: called by a step that pauses its job, after its test of a cancel and
     /// before the task is kept aside.
     #[cfg(test)]
@@ -201,6 +209,10 @@ pub(crate) struct JobTable {
     /// state of the place and its read of the generation.
     #[cfg(test)]
     pub(crate) between_sleep_and_generation: std::sync::OnceLock<PlaceHook>,
+    /// For the tests: called at each `SleepPoint` of a sleep and of a boundary that takes the
+    /// sleepers arrived.
+    #[cfg(test)]
+    pub(crate) at_sleep_point: std::sync::OnceLock<SleepPointHook>,
     /// For the tests: the moment a resume of a checkpoint panics, once, as the word of a
     /// `ResumePanic`; zero, never.
     #[cfg(test)]
@@ -215,6 +227,35 @@ pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
 /// state of the place (given by its number) and its read of the generation.
 #[cfg(test)]
 pub(crate) type PlaceHook = Box<dyn Fn(&Registry, u32) + Send + Sync>;
+
+/// A call a test places at the points of a sleep and of a boundary that takes its arrival.
+#[cfg(test)]
+pub(crate) type SleepPointHook = Box<dyn Fn(&Registry, SleepPoint) + Send + Sync>;
+
+/// For the tests: a point between two writes or reads a sleep (`sleep_until`) and a boundary
+/// (`wake_due_sleepers`) share, where the other may run whole.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SleepPoint {
+    /// In a sleep, its state written, before the bit of its place is raised.
+    StateWritten,
+    /// In a sleep, after the bit of its place is raised, before its deposit, if it makes one.
+    BitRaised,
+    /// In a sleep, its place in the arrivals, before the step of the track is lowered.
+    Deposited,
+    /// In a boundary, the step of the arrivals read as reached, before it is raised to none.
+    StepRead,
+    /// In a boundary, after that step is raised to none, before the arrivals are counted.
+    StepRaised,
+    /// In a boundary, an arrival taken out, before the bit of its place is lowered.
+    ArrivalTaken,
+    /// In a boundary, after that bit is lowered, before the state of the place is read.
+    BitLowered,
+    /// In a boundary, the state of the place read, before its entry is set.
+    StateRead,
+    /// In a boundary, that entry set, before the next arrival.
+    EntrySet,
+}
 
 /// For the tests: where a resume of a checkpoint panics.
 #[cfg(test)]
@@ -242,6 +283,7 @@ impl JobTable {
                     generation: AtomicU32::new(0),
                     state: AtomicU8::new(JobState::Free.byte()),
                     cancel: AtomicBool::new(false),
+                    end_told: AtomicBool::new(false),
                     pause: AtomicBool::new(false),
                     progress: AtomicU32::new(0),
                     stage: AtomicU32::new(0),
@@ -260,6 +302,7 @@ impl JobTable {
             places,
             ends: AtomicU64::new(0),
             running: AtomicU32::new(0),
+            stop_waits: AtomicBool::new(false),
             #[cfg(test)]
             before_paused_kept: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -268,6 +311,8 @@ impl JobTable {
             before_sleep_kept: std::sync::OnceLock::new(),
             #[cfg(test)]
             between_sleep_and_generation: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            at_sleep_point: std::sync::OnceLock::new(),
             #[cfg(test)]
             resume_panics: AtomicU8::new(0),
         }
@@ -427,6 +472,7 @@ impl JobTable {
             slot.error_rank
                 .store(crate::record::NO_CODE, Ordering::Release);
             slot.cancel.store(false, Ordering::Release);
+            slot.end_told.store(false, Ordering::Release);
             slot.pause.store(false, Ordering::Release);
             slot.progress.store(0, Ordering::Release);
             slot.stage.store(0, Ordering::Release);
@@ -480,16 +526,16 @@ pub struct JobControl {
     /// What the housekeeping after its last checkpoint decided, kept until it is done.
     pub(crate) housekeeping: Option<Box<Housekeeping>>,
     /// A point of its own is written and durable: its write ended well, the sync of its
-    /// folder included. What lets a job resumed erase its old point (commandes.md §3.7.1).
+    /// folder included. What lets a job resumed erase its old point (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
     pub(crate) point_durable: bool,
     /// A wake came while its old point was being erased, the job asleep: its sleep is taken
     /// up at once once the erasing is done, never lost.
     pub(crate) woken_while_clearing: bool,
     /// Refused by a runner that stops (the engine stopping): its end keeps every point, its
-    /// own and the old one of a resume, as a cancel does, and erases none (commandes.md §3.7.1).
+    /// own and the old one of a resume, as a cancel does, and erases none (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
     pub(crate) stopped: bool,
     /// For the job of a command a provider inscribed: the number of its name in the table of
-    /// names of the process, plus one; 0 for any other job (docs/design/commandes.md, §3.14.1). A word, so that the task the runner moves at each step stays small.
+    /// names of the process, plus one; 0 for any other job (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). A word, so that the task the runner moves at each step stays small.
     #[cfg(feature = "federation")]
     pub(crate) federated: u32,
     /// The call of the job is handed to the transport of its provider: what it waits for is
@@ -497,7 +543,7 @@ pub struct JobControl {
     #[cfg(feature = "federation")]
     pub(crate) handed: bool,
     /// Its step said that nothing changed: the job ends `unchanged` (the reading again of a
-    /// catalogue that inscribes nothing new, commandes.md §3.14.1).
+    /// catalogue that inscribes nothing new, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
     #[cfg(feature = "federation")]
     pub(crate) unchanged: bool,
 }
@@ -810,7 +856,7 @@ pub struct Waiting {
     /// topics while it lives, for the sorter of the events (`Registry::sort_events`): given back
     /// when it goes, however it goes (answered, dropped, its source ended or dropped).
     counted: Option<WaitCounts>,
-    /// A wait of an end or on topics also counts itself among the readers of its topics, the
+    /// Such a wait also counts itself among the readers of its topics, the
     /// count `emit` reads: given back when it goes, however it goes.
     readers: Option<std::sync::Arc<[AtomicU32]>>,
     /// A wait of an end owes its module the word that it ended, when it goes, however it goes.
@@ -828,34 +874,47 @@ struct EndingHold {
 }
 
 impl Waiting {
-    /// The wait of `invocation` until `deadline_ns` on `on`, counted among the waits of
-    /// `counts` when it waits for events.
-    fn new(
-        invocation: InvocationId,
-        deadline_ns: u64,
-        on: WaitOn,
-        counts: &std::sync::Arc<[AtomicU32]>,
-    ) -> Self {
-        let counted = match &on {
-            WaitOn::Events { topics, .. } => Some(WaitCounts::enter(counts, topics)),
+    /// The wait of `invocation` until `deadline_ns` on `on`. One of events is counted among the
+    /// readers of its topics on `registry`, then among the waits of the sorter: an event nobody
+    /// reads is never written, so a wait that is no reader would sleep through the event it waits
+    /// for when no one subscribed to its topic.
+    fn new(registry: &Registry, invocation: InvocationId, deadline_ns: u64, on: WaitOn) -> Self {
+        let (counted, readers) = match &on {
+            WaitOn::Events { topics, .. } => {
+                let (counted, readers) = Self::count_on(registry, topics);
+                (Some(counted), Some(readers))
+            }
             WaitOn::Job { .. }
             | WaitOn::Prepared(_)
             | WaitOn::Ending(_)
             | WaitOn::Held
-            | WaitOn::Topics(_) => None,
+            | WaitOn::Topics(_) => (None, None),
         };
         Self {
             invocation,
             deadline_ns,
             on,
             counted,
-            readers: None,
+            readers,
             ending: None,
         }
     }
 
+    /// Counts a wait among the readers of `topics` on `registry`, then among the waits of the
+    /// sorter: what the wait holds, to give both counts back as it goes.
+    fn count_on(
+        registry: &Registry,
+        topics: &[crate::events::TopicId],
+    ) -> (WaitCounts, std::sync::Arc<[AtomicU32]>) {
+        registry.count_topic_reader(topics);
+        (
+            WaitCounts::enter(&registry.events.waited, topics),
+            std::sync::Arc::clone(&registry.events.readers),
+        )
+    }
+
     /// The wait of `invocation` on topics, `wait`, until `deadline_ns`, registered on `registry`
-    /// in the one order of its inscription (docs/design/commandes.md, §3.7.3):
+    /// in the one order of its inscription (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3):
     /// counted among the readers of its topics, then among the waits of the sorter; the level
     /// of the sorter it looked up to is read after (`TopicsWait::looked`). The condition is
     /// judged by the caller, after.
@@ -865,9 +924,7 @@ impl Waiting {
         deadline_ns: u64,
         mut wait: TopicsWait,
     ) -> Self {
-        registry.count_topic_reader(&wait.topics);
-        let readers = std::sync::Arc::clone(&registry.events.readers);
-        let counted = WaitCounts::enter(&registry.events.waited, &wait.topics);
+        let (counted, readers) = Self::count_on(registry, &wait.topics);
         wait.looked = registry.events_level_in_order();
         Self {
             invocation,
@@ -880,7 +937,7 @@ impl Waiting {
     }
 
     /// The wait of the end `wait` until `deadline_ns`, registered on `registry` in the order of
-    /// its side of the protocol (docs/design/commandes.md, §3.7.3): counted
+    /// its side of the protocol (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3): counted
     /// among the waits of the sorter and among the readers of its topics, then the fence; the
     /// level it looked up to is read after (`EndingWait::looked`), and only then the outcome.
     fn ending(registry: &Registry, deadline_ns: u64, mut wait: EndingWait) -> Self {
@@ -1177,16 +1234,16 @@ pub enum WaitOn {
     /// the order of arrival. Its final envelope is the answer when it comes in time; at the
     /// deadline, `pending`, with the job once it started, without one before.
     Prepared(PreparedWait),
-    /// The end of a request a command deposited, its end an event (docs/design/commandes.md,
+    /// The end of a request a command deposited, its end an event (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
     /// §3.7.3): answered from the outcome its module wrote, found at the
     /// registration, at an event of its end, after a gap, or at the deadline; `pending`
     /// otherwise, which names the command that reads the outcome again.
     Ending(EndingWait),
     /// The end of a call whose `pending`, marked that its answer follows, came by the boundary
-    /// of its track, held by the host that serves it (docs/design/commandes.md, §3.7.1): its end comes through the outbound queue as any envelope; this wait only says
+    /// of its track, held by the host that serves it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): its end comes through the outbound queue as any envelope; this wait only says
     /// its deadline, at which it answers `pending`, unmarked, and leaves.
     Held,
-    /// A condition of a module on its topics (docs/design/commandes.md, §3.7.1 and §3.7.3): answered as soon as an event of its topics meets it, or as it
+    /// A condition of a module on its topics (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1 and §3.7.3): answered as soon as an event of its topics meets it, or as it
     /// holds on the state after a gap, or at the deadline with what it reads, never a failure.
     Topics(TopicsWait),
 }
@@ -1378,7 +1435,7 @@ pub struct JobInfo {
     pub command: u32,
 }
 
-// The life of a checkpoint (docs/design/commandes.md §3.4, §3.7.1). The
+// The life of a checkpoint (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.4, §3.7.1). The
 // checkpoints of a registry belong to it: written in its own folder,
 // `<token>/<command>/<birth>-<job>.ckpt` under the root of checkpoints, under the lock of
 // `<token>.lock`, created already held at its freeze (made aside, locked, renamed) and held
@@ -1430,7 +1487,7 @@ pub struct JobInfo {
 // |                   |                                  | given back                                   |                                    |
 //
 // The old point of a job resumed stays until its command writes its first point of its own
-// (commandes.md §3.7.1): new written, then old erased, in a pass of its own. A cancel or a death
+// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1): new written, then old erased, in a pass of its own. A cancel or a death
 // before leaves the old point alone, resumable: no work is lost. Between the first new point
 // and the erasing, the job holds two points, the old one marked: the housekeeping of a
 // folder never chooses nor counts a point a resume holds, nor a point that could not be
@@ -1445,15 +1502,15 @@ pub struct JobInfo {
 //
 // A harvest reads a folder before it takes its lock: a registry retains for its life the
 // folders it saw holding checkpoints, kept for a file of another kind, or with their lock
-// held (commandes.md §3.7.1), and its housekeeping never visits them again (the next freeze does);
+// held (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1), and its housekeeping never visits them again (the next freeze does);
 // a try of a lock or an erasing that fails is not retained, the next harvest tries again.
 // No harvest lock is held across a wait on the storage or a pause of a job: a lock taken
 // once proves its registry gone, and nothing writes in its folder after.
 //
 // The giving back of an adopted folder that waits on the storage belongs to the call that
-// gives it back (commandes.md §3.7.1): no other call takes its lock meanwhile; a call that ends
+// gives it back (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1): no other call takes its lock meanwhile; a call that ends
 // otherwise during the wait gives the folder back as it ends. A point is written without a
-// kept copy, a record or a reading of the previous one (commandes.md §3.7.1): cut, it leaves the
+// kept copy, a record or a reading of the previous one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1): cut, it leaves the
 // new point, or the old one and an orphan temporary its next write takes away.
 
 /// The format of a checkpoint.
@@ -1893,6 +1950,9 @@ impl Registry {
             .map_or(decl.priority, |spawned| spawned.asked.priority);
         let mut job_envelope = envelope.hand_over();
         job_envelope.job = Some(id);
+        if let Some(prepared) = job_envelope.prepared.as_mut() {
+            prepared.job = Some(id);
+        }
         job_envelope.stamp = None;
         // Only a prepared command runs its job in a dry run: its storage refuses every change;
         // and the job of a command a provider inscribed, whose provider answers the dry run.
@@ -1998,6 +2058,11 @@ impl Registry {
             Ordering::Release,
         );
         slot.state.store(state.byte(), Ordering::Release);
+        // Against the walk of the stop (`cancel_jobs_for_the_stop`): one of the two sees the other.
+        fence(Ordering::SeqCst);
+        if self.jobs.stop_waits.load(Ordering::Relaxed) {
+            self.wake_service();
+        }
     }
 
     /// Runs one step of a job: what the runner of the facade calls, on the band of the
@@ -2007,7 +2072,7 @@ impl Registry {
             return JobPoll::Done;
         };
         // The job of a command a provider inscribed: handed to the transport, then ended by its
-        // answer, never by a handler here (docs/design/commandes.md, §3.14.1).
+        // answer, never by a handler here (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]
         if crate::gate::is_federation_carrier(task.decl) {
             return self.step_federated(slot, task);
@@ -2192,7 +2257,7 @@ impl Registry {
     }
 
     /// The job of a call `job.resume` becomes the job resumed, once its step read the point
-    /// (docs/design/commandes.md §3.7.3 and §3.7.1): the same number, the
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3 and §3.7.1): the same number, the
     /// same place of the table and of the runner, nothing given back nor counted again. It
     /// takes the command resumed, its own envelope (the case put back in it, the old point
     /// kept until the command writes its first point of its own; the warnings of the call),
@@ -2256,7 +2321,7 @@ impl Registry {
     }
 
     /// The pass of a job resumed once the command wrote its first point of its own, or once
-    /// the job comes to its end (docs/design/commandes.md §3.7.1): the old point is
+    /// the job comes to its end (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1): the old point is
     /// erased, then its mark given back (a point that cannot be erased stays marked for the
     /// life of the registry, `command.io_failed` said with the end of the job), then an
     /// adopted folder given back; an operation that waits on the storage keeps the job aside,
@@ -2391,7 +2456,7 @@ impl Registry {
         if state == JobState::Cancelled && !task.control.stopped {
             // Cancelled while the first point of its own of a job resumed was being written:
             // when that point is there, durable, the old one goes, never two points left for
-            // one job (commandes.md §3.7.1).
+            // one job (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
             self.check_cancelled_point(&mut task);
             if task.control.storage.is_waiting() {
                 return self.park(slot, task, Parking::Wait);
@@ -2438,6 +2503,9 @@ impl Registry {
                 prepared.outcome = state;
             }
             task.control.ending = true;
+            // No step comes after: what the command kept between its steps goes before its end is
+            // said, so a caller that starts another at once finds free what this one held.
+            task.control.state = None;
             slot.state
                 .store(JobState::Finishing.byte(), Ordering::Release);
             return self.post_job_end(slot, task);
@@ -2741,12 +2809,17 @@ impl Registry {
         let Some(slot) = envelope.job.and_then(|id| self.jobs.slot(id)) else {
             return;
         };
+        if slot.end_told.swap(true, Ordering::AcqRel) {
+            return;
+        }
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
         self.keep_job_error(slot, envelope);
-        let cancelled = envelope
-            .prepared
-            .as_ref()
-            .is_some_and(|prepared| prepared.outcome == JobState::Cancelled);
+        // Cancelled before its end, or its end cancelled by the stop of the host.
+        let cancelled = envelope.error_code() == Some(codes::CANCELLED)
+            || envelope
+                .prepared
+                .as_ref()
+                .is_some_and(|prepared| prepared.outcome == JobState::Cancelled);
         let state = if cancelled {
             JobState::Cancelled
         } else if envelope.status == Status::Failed {
@@ -2828,7 +2901,7 @@ impl Registry {
 
     /// What a call takes before it goes on as a job: a fresh result, no warning, and, for a call
     /// of a local source whose declaration announced no job, the place of the end of its job,
-    /// when its source has one (commandes.md §3.5.1).
+    /// when its source has one (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     fn fresh_for_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         envelope.result = decl.result.default_value.map(|make| make());
         envelope.warnings = Warnings::default();
@@ -2850,8 +2923,12 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        if slot.end_told.swap(true, Ordering::AcqRel) {
+            // A step that outlived the scheduler: the stop told its end (`end_jobs_left`).
+            return;
+        }
         // The case of a job that waited for a provider outside the host waits for no one any
-        // more: its answer, come or late, is let go (docs/design/commandes.md, §3.14.1).
+        // more: its answer, come or late, is let go (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]
         self.release_provider_case(task.control.id);
         // What a resume marked and did not erase, and a folder it adopted and did not give
@@ -2866,6 +2943,8 @@ impl Registry {
             self.give_case_back(&spawned);
         }
         self.close_script_job(task.control.id, task.control.state.as_deref_mut());
+        // Before its end is said, as in `close_job`.
+        task.control.state = None;
         self.job_event(
             true,
             task.control.id,
@@ -2987,7 +3066,7 @@ impl Registry {
         fence(Ordering::SeqCst);
         // A job that waits for the answer of a provider outside the host: the cancel goes to its
         // transport, which answers it (skipped before it left, its tree stopped in flight), and
-        // that answer ends the job (docs/design/commandes.md, §3.14.1).
+        // that answer ends the job (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]
         if self.cancel_provider_call(id) {
             return Ok(true);
@@ -3304,7 +3383,7 @@ impl Registry {
         }
     }
 
-    /// Harvests what registries gone left at the root of the checkpoints (commandes.md §3.7.1): the folder of each lock file of another registry is read first, without its
+    /// Harvests what registries gone left at the root of the checkpoints (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1): the folder of each lock file of another registry is read first, without its
     /// lock; seen with checkpoints, it is remembered and left; seen without, its lock is
     /// taken, it is read again under it and erased, its lock file last. A free file made
     /// aside at a freeze is erased under its lock. Best effort: what fails now is left to
@@ -3576,7 +3655,7 @@ impl Registry {
             "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:0width$x}\nstage\t{stage}\nargs\t{}{CHECKPOINT_HEADER_END}",
             command.name,
             // The frozen catalogue of the host: a provider enabled or disabled meanwhile never
-            // makes a point of the host stale (docs/design/commandes.md, §3.14.1).
+            // makes a point of the host stale (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
             self.catalog.fingerprint,
             self.host.project_fingerprint,
             String::from_utf8_lossy(&control.args_json),
@@ -3585,7 +3664,7 @@ impl Registry {
         .into_bytes();
         bytes.extend_from_slice(state);
         // A point is the state of a job running, not a file of the project: no copy kept,
-        // no record, its previous version never read (commandes.md §3.7.1).
+        // no record, its previous version never read (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
         let options = PersistOptions {
             keeps_copies: false,
             ..self.persist_options()
@@ -3610,7 +3689,7 @@ impl Registry {
             &options,
         )?;
         // Written and durable, the sync of its folder included: a job resumed may now erase
-        // its old point (commandes.md §3.7.1).
+        // its old point (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1).
         control.point_durable = true;
         // What an earlier run chose is kept until the housekeeping is done; its marks go then.
         let mut kept = control.housekeeping.take().unwrap_or_default();
@@ -3681,7 +3760,7 @@ impl Registry {
             .lock()
             .map_err(|_| crate::gate::internal())?;
         // A point a resume holds (the old point of a job resumed, kept until its first point
-        // of its own is written, commandes.md §3.7.1) and a point that could not be erased are out
+        // of its own is written, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1) and a point that could not be erased are out
         // of the count, under the same lock as the marks: neither is ever chosen, and neither
         // ever makes another job's point, resumable, go in its place.
         names.retain(|old| !folders.holds(old));
@@ -3955,7 +4034,7 @@ impl Registry {
             .decl(id)
             .ok_or_else(|| self.unknown(&checkpoint.command))?;
         envelope.command = Some(id);
-        envelope.args = Some(crate::gate::read_args(decl, &args)?);
+        envelope.args = Some(self.read_registered_args(decl, &args)?);
         envelope.result = Some((decl
             .result
             .default_value
@@ -4038,14 +4117,46 @@ impl Registry {
         let place = job.raw().index();
         let index = usize::from(track.to_raw());
         if let Some(inbound) = self.tracks.get(index) {
-            arrive(inbound, place, tick.0);
+            self.arrive(inbound, place, tick.0);
             return;
         }
         let births = self.track_births.locked();
         if let Some(inbound) = self.tracks.get(index) {
-            arrive(inbound, place, tick.0);
+            self.arrive(inbound, place, tick.0);
         }
         drop(births);
+    }
+
+    /// The arrival of the place `place` asleep until `due` on the track of `inbound`: its bit
+    /// raised, and the place deposited when the bit was down; then the step of the arrivals of
+    /// the track lowered to `due`.
+    fn arrive(&self, inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
+        #[cfg(test)]
+        self.at_sleep_point(SleepPoint::StateWritten);
+        let listed = inbound
+            .sleepers_listed
+            .raise(crate::boundary::index_of(place), Ordering::SeqCst);
+        #[cfg(test)]
+        self.at_sleep_point(SleepPoint::BitRaised);
+        if !listed {
+            // One arrival at most per place: the queue, of a place per place of job, has room.
+            let deposited = inbound.sleepers_arrived.push(place);
+            debug_assert!(
+                deposited.is_ok(),
+                "the arrivals of a track hold every place"
+            );
+        }
+        #[cfg(test)]
+        self.at_sleep_point(SleepPoint::Deposited);
+        inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
+    }
+
+    /// Runs what a test placed at the points of the sleeps, if it did.
+    #[cfg(test)]
+    fn at_sleep_point(&self, point: SleepPoint) {
+        if let Some(hook) = self.jobs.at_sleep_point.get() {
+            hook(self, point);
+        }
     }
 
     /// Wakes the jobs asleep until `tick` of the track of `inbound` (`track`), or before:
@@ -4082,20 +4193,33 @@ impl Registry {
         sleepers: &mut crate::boundary::SleepHeap,
     ) {
         if inbound.sleepers_due.load(Ordering::SeqCst) <= tick.0 {
+            #[cfg(test)]
+            self.at_sleep_point(SleepPoint::StepRead);
             inbound.sleepers_due.swap(NO_SLEEPER_DUE, Ordering::SeqCst);
+            #[cfg(test)]
+            self.at_sleep_point(SleepPoint::StepRaised);
             for _ in 0..inbound.sleepers_arrived.len() {
                 #[cfg(test)]
                 crate::probe::count(crate::probe::Probe::SleeperArrival);
                 let Some(place) = inbound.sleepers_arrived.pop() else {
                     break;
                 };
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::ArrivalTaken);
                 inbound
                     .sleepers_listed
                     .lower(crate::boundary::index_of(place), Ordering::SeqCst);
-                match self.sleep_of(place, track) {
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::BitLowered);
+                let asleep = self.sleep_of(place, track);
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::StateRead);
+                match asleep {
                     Some(due) => sleepers.set(place, due),
                     None => sleepers.remove(place),
                 }
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::EntrySet);
             }
         }
         while let Some((due, place)) = sleepers.top()
@@ -4246,7 +4370,7 @@ impl Registry {
     /// stopping, read from the code of the refusal by the runner, never from a state read
     /// later), it ends as a cancel does and keeps every point, its own and the old one of a
     /// resume, erasing none: the stop of the engine never loses a job it could resume
-    /// (commandes.md §3.7.1); refused for another reason, it fails.
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1); refused for another reason, it fails.
     fn close_refused(&self, slot: &JobSlot, mut task: JobTask, error: CommandError) {
         if let Some((state, _)) = task.control.closing {
             self.close_off_runner(slot, task, state);
@@ -4290,7 +4414,7 @@ impl Registry {
         ended
     }
 
-    /// One step of the job of a command a provider inscribed (docs/design/commandes.md,
+    /// One step of the job of a command a provider inscribed (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md,
     /// §3.14.1): its first hands the call to the transport of its provider
     /// and parks, as a job that waits on its storage, no thread waiting; taken up by the pass of
     /// service once the answer came, the next relays it and ends the job. Cancelled before it
@@ -4378,9 +4502,11 @@ impl Registry {
         );
     }
 
-    /// Takes a parked job again: what it waited on came (a sleep due, an answer, room made).
-    /// `true` when it was parked.
-    pub(crate) fn wake_job(&self, id: JobId) -> bool {
+    /// Takes a parked job again: what it waited on came (a sleep due, an answer, room made, a
+    /// process a command launched that ended). `true` when it was parked. A wake that comes
+    /// while the job goes to sleep is never lost, and a job a person paused stays paused:
+    /// [`Registry::resume_job`] gives neither.
+    pub fn wake_job(&self, id: JobId) -> bool {
         self.jobs.slot(id).is_some_and(|slot| {
             // Before the flag every wake raises: a pass that forgets that flag, then reads
             // this one, never loses the wake of a sleep.
@@ -4607,10 +4733,7 @@ impl Registry {
         if !self.wait_has_room(source) {
             return false;
         }
-        Self::hold_wait(
-            source,
-            Waiting::new(invocation, deadline_ns, on, &self.events.waited),
-        );
+        Self::hold_wait(source, Waiting::new(self, invocation, deadline_ns, on));
         // A wait of events counted now: what the sorter numbered before it saw the count wakes
         // no one, so the wait looks itself, and wakes the endpoint when it finds something;
         // finding nothing, it keeps how far it looked, so no service reads that again.
@@ -4629,7 +4752,7 @@ impl Registry {
 
     /// The host that serves `source` holds the call `invocation`, whose `pending` came by the
     /// boundary of its track marked that its answer follows, until its end
-    /// (docs/design/commandes.md, §3.7.1): a wait of the source, no thread
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): a wait of the source, no thread
     /// blocked, counted among `command.max_waiting_calls`, whose deadline is now plus
     /// `job.wait_max_ms` as it is now. The nearest deadline of the source is lowered to it
     /// (`CallSource::take_nearest_advanced` says whether it moved). `false`, nothing held, when
@@ -4664,7 +4787,7 @@ impl Registry {
     }
 
     /// The gate waits for the end of a call of the command `command` whose handler noted it
-    /// (`ControlCtx::end_on_event`) and answered `pending` (docs/design/commandes.md, §3.7.3). The wait is registered in the order of its side of the protocol
+    /// (`ControlCtx::end_on_event`) and answered `pending` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3). The wait is registered in the order of its side of the protocol
     /// (`Waiting::ending`); an outcome written already answers now. Otherwise the wait holds the
     /// call, which answers `pending` with an answer to follow. A caller that cannot wait, a wait
     /// of no length, or a source whose waits are full, gets `pending` now, with the command that
@@ -4774,7 +4897,7 @@ impl Registry {
     }
 
     /// The wait on topics a handler gives (`ObserveCtx::wait_on_topics`) for the call
-    /// `invocation` on `track` (docs/design/commandes.md, §3.7.1 and §3.7.3). A caller that cannot wait, a wait of no length, or no source to hold it: the answer
+    /// `invocation` on `track` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1 and §3.7.3). A caller that cannot wait, a wait of no length, or no source to hold it: the answer
     /// of the state, now, in `out`. Otherwise, a source whose waits are full refuses it
     /// (`command.busy`); else the wait is inscribed in its one order (`Waiting::topics`), and
     /// the condition judged on the state: true, the answer now, in `out`, the wait let go;
@@ -4949,24 +5072,6 @@ impl Registry {
             .slot(id)
             .is_some_and(|slot| slot.cancel.load(Ordering::Acquire))
     }
-}
-
-/// The arrival of the place `place` asleep until `due` on the track of `inbound`: its bit
-/// raised, and the place deposited when the bit was down; then the step of the arrivals of
-/// the track lowered to `due`.
-fn arrive(inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
-    let listed = inbound
-        .sleepers_listed
-        .raise(crate::boundary::index_of(place), Ordering::SeqCst);
-    if !listed {
-        // One arrival at most per place: the queue, of a place per place of job, has room.
-        let deposited = inbound.sleepers_arrived.push(place);
-        debug_assert!(
-            deposited.is_ok(),
-            "the arrivals of a track hold every place"
-        );
-    }
-    inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
 }
 
 /// Thousandths of a finished job: the whole of it.

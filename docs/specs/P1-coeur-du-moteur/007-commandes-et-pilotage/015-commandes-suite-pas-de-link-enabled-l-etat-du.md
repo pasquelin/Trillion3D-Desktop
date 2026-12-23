@@ -1,10 +1,10 @@
 # commandes — 9. Surface de commande … Dans l'éditeur (partie 4/5)
 Index : [commandes.md](001-commandes-sommaire-et-validation.md)
 
-**Pas de `link.enabled`.** L'état du module au lancement est le réglage de `core.md`,
+**Pas de `link.enabled`.** L'état du module au lancement est le réglage de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
 `module.link.initial_state`, dont le défaut est `by_host(development = on, shipped = off)`
 (`reglages.md` §3.3) ; une option de lancement (`--link`) le pose en source session. Un seul
-réglage, comme `reglages.md` le demande. **Deux réglages du salut** (§3.9.1), dans la table de cette section après `link.write_timeout_ms` : `link.greeting_timeout_ms`, entier, défaut 1 000 ms, bornes 10 à 60 000, `machine = none`, raison écrite au point 2, portée `global`, sources projet, utilisateur, session, auteur `author`, prise d'effet aux connexions suivantes ; `link.greeting_max_bytes`, entier, défaut 4 Kio, bornes 256 octets à 64 Kio, `machine = none`, raison écrite au point 2, portée `global`, source projet, auteur `author`, prise d'effet aux connexions suivantes.
+réglage, comme `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` le demande. **Deux réglages du salut** (§3.9.1), dans la table de cette section après `link.write_timeout_ms` : `link.greeting_timeout_ms`, entier, défaut 1 000 ms, bornes 10 à 60 000, `machine = none`, raison écrite au point 2, portée `global`, sources projet, utilisateur, session, auteur `author`, prise d'effet aux connexions suivantes ; `link.greeting_max_bytes`, entier, défaut 4 Kio, bornes 256 octets à 64 Kio, `machine = none`, raison écrite au point 2, portée `global`, source projet, auteur `author`, prise d'effet aux connexions suivantes.
 
 Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 

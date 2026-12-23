@@ -1,4 +1,4 @@
-//! The tests of the projection and of the loading (docs/design/scene.md §3.11, §3.12, §3.15,
+//! The tests of the projection and of the loading (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.11, §3.12, §3.15,
 //! §3.18, §3.20, §12; lot scene-L4): a document made into entities by the scene node of a
 //! track — handles reserved in slices under its budget, the batch filled off the frame,
 //! applied group by group —; the same content each time it is projected, and in any world;

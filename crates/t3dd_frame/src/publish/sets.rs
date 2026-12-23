@@ -1,4 +1,4 @@
-//! The two display sets the output treats apart (`docs/design/frame.md` §3.12): switches of the
+//! The two display sets the output treats apart (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.12): switches of the
 //! world, one bit per row, flipped without moving an entity. A system flips them by a write; an
 //! agent or a terminal by the commands of the world (`component.enable`, `component.disable`),
 //! and reads them by `entity.list`. Flipping one marks its row at the version of the node, and a

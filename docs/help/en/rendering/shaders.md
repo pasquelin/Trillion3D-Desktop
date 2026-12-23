@@ -73,7 +73,7 @@ counts these refusals (`shapes_refused`) and gives the code of the last one
 
 | Command | What it does |
 |---------|--------------|
-| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, whether creations wait for a place in the table of the pipelines of the layer (`awaits_room`) and the entries of the gate failed because nothing could free one (`failed_for_room`), the shapes of the render graph refused at their admission (`shapes_refused`) and the code of the last refusal (`last_shape_refusal`), the policies, the paths blocked |
+| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, whether creations wait for a place in the table of the pipelines of the layer (`awaits_room`) and the entries of the gate failed because nothing could free one (`failed_for_room`), the shapes of the render graph refused at their admission (`shapes_refused`) and the code of the last refusal (`last_shape_refusal`), the packages refused since the opening (`packages_refused`) and the last one that did not load since (`last_package_refusal`: its path, its code, why, what to do), the policies, the paths blocked |
 | `shader.pipeline.list` | each pipeline as only this module knows it (recipe, values, quality, need, owners), in the order they were made, a page at a time (`cursor`, `limit`; `next_cursor` 0 at the end); the cursor is the number of a creation, so a package unloaded between two pages makes no entry skipped or repeated; its native state is at `gpu.pipeline.list` |
 | `shader.pipeline.get` | one pipeline: the description the module filled (sort, stages and entry points, constants, pushed bytes, fixed state, the stencil and the blending of each target written included, each part said by a word of its own), and its state, targets (formats by name, at their ranks), reflection (the fields of the indices it reads, the layouts it reads by index) and fallbacks, read from the layer at the answer |
 | `shader.recipe.list`, `shader.recipe.get` | the recipes, their axes; one recipe with its pipelines and each variant's statistics (its entry of the inventory and what was measured there, its pipeline, its state, how long its creation took here) |
@@ -84,8 +84,8 @@ counts these refusals (`shapes_refused`) and gives the code of the last one
 | `shader.prepare.status` | what the preparation has left, what is ready, what failed, per need the pipelines asked, ready, failed, and the creations queued after the loading let go uncreated (`dropped`) |
 | `shader.prepare.pause`, `shader.prepare.resume` | suspends or resumes the creations outside the gate of loading (asked after the loading, ahead, for a reconfiguration); those of the gate always go on |
 | `shader.fallback.list` | the unforeseen cases captured, each with what it is drawn with now (`specialized`, `branching`, `neutral`, `skipped`, `gone`) and its uses in fallback |
-| `shader.package.list` | the packages loaded, their API, the signature of their table and the bytes they hold |
-| `shader.package.load` | reads a package, or every package of a folder (its regular files only), in the background |
+| `shader.package.list` | the packages loaded, their API, the signature of their table and the bytes they hold; and the packages refused that did not load since (`refused`: the path, the code, why with the part refused, what to do), one entry per path, the last refused last, at most `shader.commands.list_limit` |
+| `shader.package.load` | asks the reading of a package, or of every package of a folder (its regular files only), in the background, and answers at once: the end is said by `shader.package_loaded` or `shader.package_refused`, and a refusal is kept in `shader.package.list`; `refused_before` gives the refusal already known of that path, which comes again until its cause is mended |
 | `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds and no other loaded package holds one for the same slot; the refusal names those owners and recipes. Its pipelines go back to the layer once a table of the variants that no longer names them is published (one still being made, at its end; one another pipeline falls back on, once that one is given back) |
 | `shader.stats.read` | the counters of the module: per need, pipelines asked of the layer, ready, failed (a variant that shares a pipeline by its key counts as deduplicated, not asked); created after the loading (read from the layer); unforeseen cases and uses in fallback; passes skipped; deposits lost; durations of creation (median, 99th centile, longest); progress of the gate |
 | `shader.trim` | forgets the specialized pipelines no content asks: without an owner, and named by no entry of the inventory of a loaded package (the fallbacks of a loaded recipe stay); says how many (`forgotten`). Each is given back to the layer later, once a table of the variants that no longer names it is published, and the layer gives its native object back after the last submission that may bind it |
@@ -99,6 +99,30 @@ of the gate), `shader.fallback_used` (lookups answered by a fallback and passes 
 was last said), `shader.gate_late` (the gate closed past `shader.prepare.warn_after_ms`, once per
 closing; the loading goes on; its fourth word is 1 when the creations wait for a place in the
 full table of the pipelines of the layer). Each is said at a point of service of the module.
+
+### When a package is refused
+
+A package refused gives no pipeline: what it draws stays empty. Each refusal is said in four places:
+
+- the journal, channel `shader` (`journal.level.shader`): a warning with the file, the code and the
+  part refused, once per cause: the same package refused again for the same reason adds no line;
+- `shader.package.list`: its entry in `refused`, with the whole path and what to do;
+- `shader.status`: the count and the last refusal;
+- the event `shader.package_refused`, for who follows it already.
+
+An entry of `refused` goes once its package loads, or once its folder, read again, holds it no more. A
+package already loaded, read again unchanged from its own file, is only counted and said by the
+event: nothing is to mend. A loaded package whose file could not be read again, when its bytes were
+needed, is in `refused` too, until it has them or is unloaded: unload it, then load it again.
+
+A package refused by its **seal** (`the package was refused: seal`) is signed by a key the program
+does not trust. A program trusts one public key, given when it is built. Two ways mend it:
+
+1. Read the public key of the machine with `shader_build.key.create`, then build the program with
+   `T3DD_GPU_SHADER_TRUST_KEY` set to it.
+2. Or prepare the package again (`shader_build.run`) with the key the program trusts.
+
+The seal is never skipped, in development either.
 
 ## Settings
 
@@ -122,7 +146,7 @@ full table of the pipelines of the layer). Each is said at a point of service of
 | `shader.pieces.mode` | `auto` | whole pipelines or linked pieces (read by a later lot) |
 | `shader.reload.enabled`, `shader.reload.vulkan_shader_objects` | empty: on in the editor, off elsewhere; `auto` | the reloading of shaders (read by a later lot); `enabled` already keeps the bytes of the artifacts (`shader.package.keep_bytes`) |
 | `shader.check.branching_tolerance`, `shader.check.branching_tolerance_relative` | 1, 2⁻¹⁰ | how far the variant with branches may differ (read by a later lot) |
-| `shader.commands.list_limit` | 100 | the entries of a page of `shader.pipeline.list` when the call names none (1 to 1,000) |
+| `shader.commands.list_limit` | 100 | the entries of a page of `shader.pipeline.list` when the call names none, and the most packages refused kept for `shader.package.list` (1 to 1,000) |
 
 ## Error codes
 
@@ -152,6 +176,103 @@ full table of the pipelines of the layer). Each is said at a point of service of
   writing is refused before it is read. The name of a recipe is one word, without a blank, and
   appears once in a package.
 
+## Building the shaders
+
+`t3dd_shader_build` compiles the shaders of the engine and of a project, written in Slang, into one
+sealed package per API. It is a part of the tools: no game holds it. The compilers run as separate
+processes, off any image, and no thread waits for them.
+
+- **A manifest beside the sources.** `shaders/manifest.toml`, at the root of a project or in the
+  folder of a crate, declares its recipes and the structures it shares with Rust. A key it does not
+  know is refused, so that a word misspelt never goes unseen.
+- **Nothing is compiled twice.** The result of each job is kept under a key made of the text of the
+  source and of all it includes, the compilers, their versions and their options.
+- **Rust and the shader read one structure.** `shader_build.bindings.generate` writes the Rust text
+  of the shared structures, `src/shaders/generated.rs`. `shader_build.check` fails when that text no
+  longer follows its sources.
+- **What costs is said.** An axis tells how many programs and pipelines it adds, and a recipe past
+  its budget fails the build.
+- **Sealed by a key.** A package of the profile `dev` is sealed by the key of the machine, made once
+  by `shader_build.key.create`; a package of the profile `release`, by the key of delivery.
+
+```toml
+[[structure]]
+name = "CoverPush"
+source = "cover.slang"
+push = true                     # the block of pushed data of a recipe
+indices = ["texture"]           # its fields that are indices of resources
+samplers = ["sampler"]          # its fields that are indices of samplers
+
+[[recipe]]
+name = "screen.cover"
+sort = "render"                 # render, mesh, compute or tile
+push = "CoverPush"
+entries = [
+    { stage = "vertex", source = "cover.slang", name = "cover" },
+    { stage = "fragment", source = "cover.slang", name = "paint", math = "precise" },
+]
+axes = [{ name = "profile", values = 4 }]
+targets = { colors = ["bgra8_unorm"] }
+```
+
+`math` says how an entry point reckons its real numbers: `fast`, the default, lets the compiler
+reorder them; `precise` keeps each operation as it is written.
+
+`development_only` keeps out of the shipped game what it never draws. `development_only = true` in a
+recipe keeps out all its variants; `development_only = [1, 2]` in an axis keeps out the variants of
+these values. They are compiled and in the package, and a host of development prepares them; the
+gate of a shipped game creates none of them. The variant with branches stays, because it serves the
+other values too; the variant the others fall back on is the first a shipped game draws. Refused: a
+neutral matter, an axis of the kind `branch`, an axis with no value left.
+
+A source declares its block of pushed data, then includes the module of the engine, which holds every
+binding: a source never writes one. It writes the structure of its block (its indices, then its
+sizes), defines `T3DD_PUSH_BLOCK` as the name of that structure, then includes `t3dd_binding.slang`.
+
+The module gives `push`, `read_element`, `write_element`, `sample_texture`, `read_texel`,
+`read_uint_texel` (integers), `read_depth_texel` (a depth target), `write_texel` (from a
+computation) and `texture_size`; each takes the index of its resource.
+
+| Command | What it does |
+|---------|--------------|
+| `shader_build.run` | writes the packages, `target/t3dd-shaders/<profile>/<api>.t3dshaders`; `sources` are compiled first, `apis` empty takes each API whose compilers are here and answer, and says why the others are left (`blocked`); an API asked by name whose compiler does not answer refuses the build; `profile` is `dev` or `release` |
+| `shader_build.check` | compiles and validates everything as for a delivery, compares the generated texts, and writes no package |
+| `shader_build.cancel` | stops the build and every compiler it launched |
+| `shader_build.status` | the compilers found, their versions and what is wrong with them, the APIs blocked, the cache, the build that runs |
+| `shader_build.source.list`, `shader_build.variants.list` | the sources; the recipes, their variants and what each axis costs |
+| `shader_build.bindings.generate` | writes the Rust text of the shared structures and of the recipes |
+| `shader_build.artifact.export` | writes the programs of one variant, one file per entry point; `values` are written `axis=value` |
+| `shader_build.job_cache.status`, `shader_build.job_cache.trim`, `shader_build.job_cache.clear` | the results kept: their bytes, brought back under their limit, forgotten |
+| `shader_build.key.create` | makes the key of the machine, once (a tool that signs only) |
+
+Events: `shader_build.finished`, `shader_build.failed`, `shader_build.job_timed_out`. Only
+`shader_build.run` emits them: `shader_build.failed` once for each run that ends without its packages,
+refused before its start, failed or stopped, one cancelled before its first step included.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `shader_build.language.default`, `shader_build.language.per_source` | `slang`, empty | the language of the sources, and of one source |
+| `shader_build.budget.programs_per_source`, `shader_build.budget.pipelines_per_recipe` | 256, 64 | the most programs and pipelines |
+| `shader_build.compile.optimization` | `speed` | the level of the programs, in `dev` and in `release`: `none`, `size` or `speed`. Programs without optimization may cost the card many times more: ask `none` only to debug one |
+| `shader_build.compile.debug_info` | empty: with in `dev`, without in `release` | what a debugger reads |
+| `shader_build.job_cache.dir`, `shader_build.job_cache.shared_dir` | empty: the folder of caches of the person; none | where the results are kept; a folder read and never written |
+| `shader_build.job_cache.max_bytes` | empty: four times the last packages, from 16 MiB to 256 GiB | the most bytes kept |
+| `shader_build.job.deadline_ms` | 120,000 | how long a compiler may last before it is stopped with all it launched |
+| `shader_build.max_processes` | empty: the cores allowed | the compilers at once |
+| `shader_build.tools.slangc`, `spirv_cross`, `spirv_val`, `metal` | empty: looked for in the path of the system | the compilers |
+| `shader_build.slang_version` | `2026.24` | the version of `slangc` taken; another is refused (it comes from the releases of `shader-slang/slang`, under Apache-2.0 with the LLVM exception, and is never part of a game) |
+| `shader_build.key.release_seed` | empty | the file of the seed of the key of delivery |
+
+A refusal names its source, and its line when the compiler says it. Its code starts with
+`shader_build.`: `manifest_invalid`, `source_missing`, `budget_exceeded`, `push_block_shape`,
+`structure_shape`, `binding_outside_convention`, `unknown_capability`, `compile_failed`,
+`job_timed_out`, `tool_missing`, `api_blocked`, `language_blocked`, `release_key_missing`,
+`key_unreadable`, `signing_absent`, `already_running`, `cancelled`, `unknown_variant`, `file_exists`,
+`check_failed`, `cache_failed`, `not_serving`.
+
+Limits: Metal is built on a Mac only; Vulkan asks `spirv-val`; Direct3D 12 waits for its compiler.
+The capability `Int16` of SPIR-V is refused until a path of the engine names it.
+
 ## For the developers of the engine
 
 `crates/t3dd_shader_package/` (the format, its checked reading); `crates/t3dd_shader/src/`
@@ -159,9 +280,21 @@ full table of the pipelines of the layer). Each is said at a point of service of
 `commands/mod.rs`, `settings/mod.rs`). What leaves the crate: `ShaderSystem` (`request`,
 `admit_shape`, `release`, `load_gate`, `unload_package`, `declare`; each names its device, a
 `t3dd_gpu::DeviceId`, `request` by the device it creates on), `ShaderState` (its `system`, its
-published `table` and `variant_table` of a device), `VariantTable` (`get`, `fill_list`) and
+published `table` and `variant_table` of a device, `follow_packages`, which asks the service of a
+module each time a package is loaded), `VariantTable` (`get`, `fill_list`) and
 `ListFill`, `LoadGate`
 (`pending`, `failed`), `RecipeDecl`, `ShaderError`, the handles and words of the recipes
-(`RecipeId`, `PackageId`, `OwnerKey`, `AxisValues`, `AxisKind`, `Need`, `PipelineQuality`,
+(`RecipeId`, `PackageId`, `AxisValues`, `AxisKind`, `Need`, `PipelineQuality`,
 `Resolved`), the module (`MODULE`, `MODULE_NAME`, `ShaderModule`) and its settings
 (`settings::SETTING_SETS`); nothing else leaves the crate.
+
+`t3dd_gpu::OwnerKey` says who holds pipelines. Make it with `OwnerKey::new(head, number)`: there is
+no other way. The head names the module that owns the pipelines, and `t3dd_gpu::OwnerHead` is the one
+table of the heads: a new module that owns pipelines adds its line there. Two lines of the same value
+do not compile.
+
+`crates/t3dd_shader_build/`: `shaders/t3dd_binding.slang` (the bindings), `src/manifest.rs`,
+`src/job.rs` (`BuildJob`, moved by `advance` after a wake), `src/metal_chain.rs` (the ways to Metal,
+the only file that knows them), `src/spirv.rs`, `src/bindings.rs`, `src/signing/` (the option
+`signing`, never taken by the editor), `src/commands/`. The bench `bench/shaders-chaines-metal`
+chooses the way to Metal.

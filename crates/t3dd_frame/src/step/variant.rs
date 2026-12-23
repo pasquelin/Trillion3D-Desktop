@@ -1,4 +1,4 @@
-//! The variants of the template of the step (`docs/design/frame.md` §3.15, DEC-136): chosen
+//! The variants of the template of the step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/006-multijoueur-par-defaut.md` §3.15, DEC-136): chosen
 //! when the graph is compiled, never per step. The ordinary graph is the default variant.
 
 use t3dd_base::TickIndex;

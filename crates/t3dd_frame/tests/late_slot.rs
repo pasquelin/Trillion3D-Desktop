@@ -1,6 +1,11 @@
 //! Criterion C-2 for a slot taken late — never taken before, away while the marks of the reserve
 //! rose, or added to the ring —: no step allocates for it, on any thread. A program
 //! of its own: it counts the allocations of the whole process, the steps running on the workers.
+//! Run without the standard harness, its tests one after the other on the main thread
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md`), so that nothing else allocates
+//! while a window is open: the harness allocates at the end of a test (its line written, its thread
+//! gone, the next started), after that test let go of its turn, which a loaded machine may delay
+//! into the window of the next.
 
 /// The host and the commands of the tests of the graph of a step, which its tracks use.
 #[expect(
@@ -21,8 +26,13 @@ mod l2_common;
 )]
 #[path = "l3_cases/trial.rs"]
 mod trial;
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use l2_common::settings::TrialSettings;
@@ -45,6 +55,45 @@ use t3dd_math::WorldPosition;
 use t3dd_tasks::ExclusiveOutcome;
 
 t3dd_alloc::install_counting_allocator!();
+
+/// Runs the tests of the program one after the other on the main thread, as the arguments choose
+/// them.
+fn main() -> ExitCode {
+    window_tests::run_window_tests(&[
+        (
+            "a_slot_first_taken_late_allocates_nothing",
+            a_slot_first_taken_late_allocates_nothing,
+        ),
+        (
+            "deep_backlogs_in_a_row_allocate_nothing",
+            deep_backlogs_in_a_row_allocate_nothing,
+        ),
+        (
+            "the_lanes_of_a_long_delay_come_back_to_the_reserve",
+            the_lanes_of_a_long_delay_come_back_to_the_reserve,
+        ),
+        (
+            "slots_a_join_emptied_allocate_nothing_after_the_delay",
+            slots_a_join_emptied_allocate_nothing_after_the_delay,
+        ),
+        (
+            "two_views_late_at_once_allocate_nothing",
+            two_views_late_at_once_allocate_nothing,
+        ),
+        (
+            "slots_away_while_the_marks_rose_allocate_nothing",
+            slots_away_while_the_marks_rose_allocate_nothing,
+        ),
+        (
+            "a_slot_added_with_a_stage_allocates_nothing",
+            a_slot_added_with_a_stage_allocates_nothing,
+        ),
+        (
+            "a_track_served_at_a_place_past_the_limit_allocates_nothing",
+            a_track_served_at_a_place_past_the_limit_allocates_nothing,
+        ),
+    ])
+}
 
 /// Fixed (test): the entities of the world, each moved at every step.
 const MOVERS: u32 = 32;
@@ -97,6 +146,46 @@ fn write_heights(
             for global in placed {
                 let [x, _, _] = global.position.to_array();
                 fill.push(x);
+            }
+        });
+    })
+}
+
+/// While set, the steps write the channel `Rare`: a channel a long delay writes for the first time.
+static RARE_WRITTEN: AtomicBool = AtomicBool::new(false);
+
+/// A channel of a module written in some steps only: a head per step.
+struct Rare;
+
+impl ChannelValue for Rare {
+    type Value = f64;
+    const NAME: NameKey = match NameKey::new("late_slot_test_rare") {
+        Ok(name) => name,
+        Err(_) => panic!("the name of the rare channel of the tests"),
+    };
+    const ACCOUNT: &'static str = "late_slot_test.rare";
+    const MOST_PER_ROW: u32 = 1;
+    const PER_REMOVAL: u32 = 0;
+    const HEAD: u32 = 1;
+}
+
+/// Writes the channel `Rare` while `RARE_WRITTEN` is set: its head, and each entity that moved.
+#[system(module = "late_slot_test", phase = "publish")]
+fn write_rare(
+    mut rows: Query<'_, &GlobalPlacement, RowsChanged<GlobalPlacement>>,
+    mut out: ChannelOut<'_, Rare>,
+) -> Result<(), EcsError> {
+    if !RARE_WRITTEN.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    out.head(|fill| fill.push(1.0));
+    rows.for_each_run(|view| {
+        let block = view.block();
+        let placed = view.split();
+        out.fill(block, |fill| {
+            for global in placed {
+                let [_, y, _] = global.position.to_array();
+                fill.push(y);
             }
         });
     })
@@ -251,7 +340,6 @@ fn add_view(
 /// steps that find both waiting for a late stage take a third no step ever wrote. Nothing is
 /// allocated then, on any thread, nor at the images after: the reserve made the part of that slot
 /// when the marks rose.
-#[test]
 fn a_slot_first_taken_late_allocates_nothing() {
     for with_channel in [false, true] {
         within_alone(move || {
@@ -292,9 +380,8 @@ const DEEPEST: u64 = 24;
 /// Several backlogs as deep as they may be, one after the other, each in the slots the ring gives
 /// it, the placements and a channel written at every step: no step allocates, the lanes of the
 /// slots read before going back to the reserve; for the phase master alone, which shows every step,
-/// and with a second stage, which may skip, late through all of them: the slots the master read
-/// wait for it uncounted, each with its backlog.
-#[test]
+/// and with a second stage, which may skip, late through all of them: the values of the channel wait
+/// for it, every step, in a room that grew once, off the steps, at the first delay as long.
 fn deep_backlogs_in_a_row_allocate_nothing() {
     for skipping in [false, true] {
         within_alone(move || {
@@ -309,16 +396,23 @@ fn deep_backlogs_in_a_row_allocate_nothing() {
                 }
             };
             trial.play(32);
-            let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
-            stall_second(true);
-            for calm in [1, 2, 3, 1, 2, 3] {
-                trial.stall(true);
-                trial.play(DEEPEST);
-                trial.stall(false);
-                trial.play(calm);
+            let delays = |trial: &mut Trial| {
+                stall_second(true);
+                for calm in [1, 2, 3, 1, 2, 3] {
+                    trial.stall(true);
+                    trial.play(DEEPEST);
+                    trial.stall(false);
+                    trial.play(calm);
+                }
+                stall_second(false);
+                trial.play(3);
+            };
+            if skipping {
+                // The room grows once, at the first delay as long.
+                delays(&mut trial);
             }
-            stall_second(false);
-            trial.play(3);
+            let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+            delays(&mut trial);
             let allocated = window.allocated_bytes();
             if let Some((_, images)) = &second {
                 assert!(images.load(Ordering::Acquire) > 0, "the second stage drew");
@@ -331,12 +425,137 @@ fn deep_backlogs_in_a_row_allocate_nothing() {
     }
 }
 
+/// A long delay of a stage that may skip, beside the phase master that shows every step, a
+/// channel written for the first time in its second half, past the steps a slot holds; the stage
+/// catches up. The lanes of that delay went back to the reserve: a second delay as long, in the
+/// free slots, allocates nothing, on any thread, nor at the images after.
+fn the_lanes_of_a_long_delay_come_back_to_the_reserve() {
+    within_alone(|| {
+        let systems = [
+            StepSystem::core(&DRIFT),
+            StepSystem::core(&WRITE_HEIGHTS),
+            StepSystem::core(&WRITE_RARE),
+        ];
+        let mut trial = Trial::under(&Trial::of_slots(SLOTS), &systems, true);
+        let start = trial.start;
+        let (stalled, images) = add_view(&mut trial.rig, "late_slot_long", start, false, false);
+        let calm = trial.play(32);
+        let delay = |trial: &mut Trial| {
+            RARE_WRITTEN.store(false, Ordering::Release);
+            stalled.store(true, Ordering::Release);
+            let half = trial.play(DEEPEST / 2);
+            RARE_WRITTEN.store(true, Ordering::Release);
+            let late = trial.play(DEEPEST - DEEPEST / 2).min(half);
+            stalled.store(false, Ordering::Release);
+            trial.play(8);
+            late
+        };
+        delay(&mut trial);
+        let back = trial.free();
+        assert!(
+            back >= calm,
+            "the slots of the first delay came back: {back} free, {calm} in the calm play"
+        );
+        let drawn = images.load(Ordering::Acquire);
+        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        let late = delay(&mut trial);
+        let allocated = window.allocated_bytes();
+        RARE_WRITTEN.store(false, Ordering::Release);
+        assert!(
+            late < back,
+            "the second delay took a free slot: {late} free at least, {back} before"
+        );
+        assert!(
+            images.load(Ordering::Acquire) > drawn,
+            "the stage that may skip drew again"
+        );
+        assert_eq!(allocated, 0, "bytes a second long delay allocated");
+    });
+}
+
+/// A long delay of the only stage, which may skip: each slot that waits is joined into the oldest,
+/// and goes back free with no lane left. The calm steps after it take those slots, no stage late:
+/// they write in them and allocate nothing, on any thread, nor at the images after.
+fn slots_a_join_emptied_allocate_nothing_after_the_delay() {
+    for with_channel in [false, true] {
+        within_alone(move || {
+            let mut trial = if with_channel {
+                Trial::with_channel(SLOTS, false)
+            } else {
+                Trial::new(SLOTS)
+            };
+            let calm = trial.play(32);
+            trial.stall(true);
+            let late = trial.play(DEEPEST);
+            trial.stall(false);
+            let drawn = trial.images.load(Ordering::Acquire);
+            let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+            trial.play(32);
+            let allocated = window.allocated_bytes();
+            assert!(
+                late < calm,
+                "the delay took the slots: {late} free, {calm} calm"
+            );
+            assert!(
+                trial.images.load(Ordering::Acquire) > drawn,
+                "the stage drew again"
+            );
+            assert_eq!(
+                allocated, 0,
+                "bytes the slots a join emptied allocated, a channel: {with_channel}"
+            );
+        });
+    }
+}
+
+/// Two stages that may skip, late at once beside the phase master that shows every step, as a
+/// stall of the graphics card delays every window: each join finds its own room. A second delay
+/// as long, whatever slots it falls in, allocates nothing, on any thread, nor at the images after.
+fn two_views_late_at_once_allocate_nothing() {
+    within_alone(|| {
+        let mut trial = Trial::with_channel(SLOTS, true);
+        let start = trial.start;
+        let views = [
+            add_view(&mut trial.rig, "late_slot_first", start, false, false),
+            add_view(&mut trial.rig, "late_slot_second", start, false, false),
+        ];
+        let stall = |late: bool| {
+            for (stalled, _) in &views {
+                stalled.store(late, Ordering::Release);
+            }
+        };
+        trial.play(32);
+        let delay = |trial: &mut Trial| {
+            stall(true);
+            trial.play(DEEPEST);
+            stall(false);
+            trial.play(8);
+        };
+        // The room grows once, at the first delay as long.
+        delay(&mut trial);
+        let drawn: Vec<u64> = views
+            .iter()
+            .map(|(_, images)| images.load(Ordering::Acquire))
+            .collect();
+        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        delay(&mut trial);
+        let allocated = window.allocated_bytes();
+        for ((_, images), before) in views.iter().zip(drawn) {
+            assert!(
+                images.load(Ordering::Acquire) > before,
+                "each view drew again"
+            );
+        }
+        assert_eq!(allocated, 0, "bytes a second delay of two views allocated");
+    });
+}
+
 /// Slots that waited for a late stage while the marks rose come back with their older lanes: the
 /// steps that take them then allocate nothing.
-#[test]
 fn slots_away_while_the_marks_rose_allocate_nothing() {
     within_alone(|| {
-        let mut trial = Trial::with_channel(SLOTS, false);
+        // Shown every step: its slots wait one by one.
+        let mut trial = Trial::with_channel(SLOTS, true);
         trial.play(32);
         trial.stall(true);
         trial.play(3);
@@ -358,7 +577,6 @@ fn slots_away_while_the_marks_rose_allocate_nothing() {
 
 /// A stage added grows the ring by a slot, which the next lot takes first, before any lot comes
 /// back: no step allocates for it.
-#[test]
 fn a_slot_added_with_a_stage_allocates_nothing() {
     within_alone(|| {
         // The fewest slots, each taken by a step since the marks rose: no part is left.
@@ -419,7 +637,6 @@ impl ServiceSource for RemoveOnce {
 /// A track at a place made past the limit, that of a track removed being still held, its every
 /// lot of steps with a lot of service, whose head node gives the answers: once warm, nothing is
 /// allocated, on any thread.
-#[test]
 fn a_track_served_at_a_place_past_the_limit_allocates_nothing() {
     within_alone(|| {
         let settings = FrameSettings {

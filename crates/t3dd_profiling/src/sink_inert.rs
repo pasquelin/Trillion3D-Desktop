@@ -28,6 +28,9 @@ pub const fn mark_frame() {}
 pub const fn name_current_thread(_name: &str) {}
 
 #[inline(always)]
+pub const fn start_client() {}
+
+#[inline(always)]
 pub const fn is_profiler_connected() -> bool {
     false
 }

@@ -2,14 +2,14 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` le 2026-11-17
-(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md`, parties A à F : la demande fait foi).
+(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, parties A à F : la demande fait foi).
 Il ne mesure que des bibliothèques tierces et des appels de la plateforme passés par elles :
 aucune logique du moteur (ni graphe de frame, ni file de travail, ni boucle de workers à
 nous), aucun `unsafe` écrit dans le banc. Il n'entre dans aucune crate.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; questions Q-S1 à Q-S10 de `ordonnanceur.md` (`[à mesurer : prep-ordonnanceur …]`) |
+| **Critères couverts** | aucun critère chiffré ; questions Q-S1 à Q-S10 de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (`[à mesurer : prep-ordonnanceur …]`) |
 | **Chantier d'introduction** | P1 |
 | **Commandes** | depuis la racine du dépôt, dans un Terminal au premier plan (voir « Commandes de la mesure ») : la mesure principale (parties A, A5, B, B4, C, D, E, F), puis, **le mode basse consommation basculé par le mainteneur**, la seconde moitié de la partie E (E2) ; depuis le 2026-11-18, la seconde passe de la demande (C4, C5, D2nd) et les remesures d'avant la porte (au calme, lancements bridés, E2 sur secteur), chacune sa commande (« Seconde passe » et « Remesures ») |
 | **Sorties** | `bench/resultats/P1/prep-ordonnanceur.json` (mesure principale) et `bench/resultats/P1/prep-ordonnanceur-basse-consommation.json` (E2), mesurés le 2026-11-18 sur `51bdf39` ; `prep-ordonnanceur-tour2.json` (seconde passe), `prep-ordonnanceur-calme.json`, `prep-ordonnanceur-bride-au-lancement-utility.json`, `prep-ordonnanceur-bride-au-lancement-background.json`, `prep-ordonnanceur-basse-consommation-secteur.json` (remesures), pas encore mesurés ; sorties brutes (un JSON par lancement du programme mesuré, journaux de build, rapports `--timings`) dans `bench/resultats/brut/prep-ordonnanceur/<date>/`, ignoré par git |
@@ -65,7 +65,7 @@ encore 1.99.1, voir « Écarts à la demande ») :
 | `crossbeam-queue` | 0.3.14 | défaut | MIT OR Apache-2.0 |
 | `crossbeam-utils` | 0.8.23 | défaut | MIT OR Apache-2.0 |
 | `stats_alloc` | 0.1.10 | défaut | MIT |
-| `serde_json` | 1.0.154 | défaut | MIT OR Apache-2.0 (écriture des résultats) |
+| `serde_json` | 1.0.157 | défaut | MIT OR Apache-2.0 (écriture des résultats) |
 | `forte` | 1.0.0-beta.2 | défaut | MIT OR Apache-2.0 (seconde passe, D2nd ; la dernière publiée sur crates.io le 2026-11-18, la même que le design a lue) |
 | `bevy_tasks` | 0.20.1 | `default-features = false`, `multi_threaded` | MIT OR Apache-2.0 (seconde passe, D2nd ; l'option qui lui donne ses threads) |
 | `st3` | 0.4.1 | défaut | MIT OR Apache-2.0 (seconde passe, C4 et C5 : la file de vol à capacité fixe) |
@@ -303,7 +303,7 @@ Le coût de deux lectures de l'horloge à la suite (10 000 paires) est publié �
 - Primitive de sommeil : B1 si elle tient ≤ 5 µs au p99 côté réveilleur, sans
   allocation ; ce p99 est le pire des trois paires aux durées de 50 µs, 1 ms et 16 ms (le
   p99 de 100 réveils à 200 ms est indicatif, publié à part). B2 est écartée quel que soit
-  son temps (verrou sur le chemin d'une frame, `07-conventions-rust.md`). Si B1 dépasse, le
+  son temps (verrou sur le chemin d'une frame, `docs/regles/07-conventions-rust.md`). Si B1 dépasse, le
   design le dit et la question devient un dossier de crate-frontière (DEC-083), sans rien
   décider ici.
 - Durée de rotation avant sommeil : le design ne la fixe plus par un nombre (DEC-105) ; il
@@ -565,7 +565,7 @@ charges d'une candidate, dans l'ordre demandé.
 **Équité.** Même nombre de threads qui calculent pour chaque candidate, et **la classe que
 prendront les workers de frame du moteur** (interactive (0), le repli de la partie A) pour
 chacun : D est la barre que l'ordonnanceur du moteur devra franchir « dans le même harnais »
-(décision de l'agent qui conduit P1, à confirmer par l'architecte de `ordonnanceur.md`).
+(décision de l'agent qui conduit P1, à confirmer par l'architecte de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
 Chaque candidate part d'un thread pilote neuf, posé interactif. Les threads que créent les
 pools n'héritent pas de sa classe (à l'essai sur `dd6f5e5`, avant cette pose : ceux de
 `rayon-core` et de `chili` relisaient la classe par défaut) ; chacun la pose donc :
@@ -705,7 +705,7 @@ design le signale au rapport de P1. Lecture : écart des médianes à froid, (c)
 ## Seconde passe : parties C4, C5 et D2nd
 
 Demandée le 2026-11-18 (la demande, « Seconde passe (2026-11-18) : parties C et D élargies » ;
-`ordonnanceur.md` §3.23, §10, §12, T-NON-11). La mesure principale étant déjà versée, la seconde
+`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.23, §10, §12, T-NON-11). La mesure principale étant déjà versée, la seconde
 passe a sa propre commande et son propre résultat (`prep-ordonnanceur-tour2.json`, le nom que
 propose la demande). Les nombres de threads se disent par ce que la machine a (DEC-148) : un
 nombre, `fast` (les cœurs physiques du niveau le plus rapide, lus par `gdt-cpus` ; sur une
@@ -766,7 +766,7 @@ frames chronométrées entières ne comptant rien ; allocations de tout le proce
 gardée ; contrôle que chaque
 bloc et chaque tâche est pris une fois. Chaque participant est un thread neuf posé interactif.
 
-**Règle (Q-S5, seconde passe ; `ordonnanceur.md` §12), écrite avant la mesure.** 1. Une forme qui
+**Règle (Q-S5, seconde passe ; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/011-ordonnanceur-plan-de-tests-et-de-mesures.md` §12), écrite avant la mesure.** 1. Une forme qui
 alloue en régime établi (une allocation sur les frames gardées) ne peut pas être la file locale
 du moteur ; le résultat le dit par partie et par file (`admissibility`). 2. Sur C4, dans le
 bruit, Chase et Lev reste (T-NON-11) ; une file à blocs admissible plus rapide au-delà du bruit
@@ -828,7 +828,7 @@ porte **à titre d'information**, sans que sa règle les lise (`clock_tick_read_
 pour qu'on y voie l'écart dont parle la question 7. Le `decided_by` de Q-S2 dit ce qu'écrit la demande : la lecture par DEC-130, à la
 lettre de DEC-103, décide (le verdict, `dec_130`) ; celle avec le cas de l'horloge est publiée à
 côté et dépend de la question 7 ; le `reading` dit à quel bloc s'applique le cas de l'horloge. **La proposition (a) de la question 7**
-(`ordonnanceur.md`, « dans le bruit » un écart de quatre pas, les écarts interquartiles nuls) **n'est
+(`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, « dans le bruit » un écart de quatre pas, les écarts interquartiles nuls) **n'est
 pas ce que lit la règle commune**, qui ne range sous la résolution de l'horloge qu'un écart de
 moins de 1,5 pas : le banc ne l'implémente pas, et ne lui attribue aucune de ses lectures. C'est
 l'architecte qui accordera le design avec la règle commune, après la remesure au calme. Pour le
@@ -839,7 +839,7 @@ seconde passe : il est dans les remesures ci-dessous (B4, deux méthodes).
 
 ## Remesures avant la porte
 
-Demandées par `ordonnanceur.md` §3.25 et §12 (« Avant la porte »). Chacune a sa commande et son
+Demandées par `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 et §12 (« Avant la porte »). Chacune a sa commande et son
 résultat ; aucune n'écrase un résultat publié (le côté machine refuse un résultat qui existe). Le
 réglage `RUN` les nomme : `calm`, `bridled-utility`, `bridled-background`, `low-power-on-mains`
 (et `main`, `low-power`, `second-pass` ; `auto`, le défaut, déduit la course des parties comme
@@ -856,7 +856,7 @@ elle est nommée (`auto` garde les parties demandées). `RUN` prend un seul nom.
 | `bridled-background` | A5start | `bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-background.json` |
 | `low-power-on-mains` | E2 | `bench/resultats/P1/prep-ordonnanceur-basse-consommation-secteur.json` |
 
-**`calm` à une résolution qui rende le bruit lisible** (`ordonnanceur.md` §3.25 point 1,
+**`calm` à une résolution qui rende le bruit lisible** (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md` §3.25 point 1,
 question 7 (a) ; `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`). La mesure principale lisait des tranches de 200 µs :
 un pas d'horloge (41,67 ns) y pèse 0,02 %, et les médianes des vitesses des threads tombaient
 sur les mêmes valeurs arrondies au pas, d'où des écarts interquartiles nuls. La course `calm` a
@@ -955,7 +955,7 @@ référence, la **meilleure durée vue** depuis son départ, qui ne remonte jama
 REG-6 : un seuil dérivé au-dessus y est ramené, et le résultat le dit,
 `threshold.brought_back_to_the_most`).
 
-**Le rapport des niveaux de cœurs, jamais supposé** (`ordonnanceur.md` §3.25 point 3, amendement
+**Le rapport des niveaux de cœurs, jamais supposé** (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md` §3.25 point 3, amendement
 du 2026-11-19 : aucun repli chiffré ; le rapport supposé de 4 et les vitesses de référence de la
 partie A ne fixent plus le seuil, ces dernières venant d'un autre noyau que la boucle de la
 sonde). Il vient, dans cet ordre, la branche prise publiée (`threshold.branch`) avec sa source
@@ -1029,7 +1029,7 @@ ne parte ; la place est publiée (`room_by_participant`, `room_bytes`). Les comp
 réels ne se convertissent qu'arrondis au-dessus et bornés (`whole_count`), jamais tronqués en
 silence. La boucle mesurée (`one_probe`) est celle des sondes, inchangée.
 
-**La comparaison à une mesure longue, dans Aprobe de `calm` seulement** (`ordonnanceur.md`
+**La comparaison à une mesure longue, dans Aprobe de `calm` seulement** (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md`
 §3.25 point 3, « Ce que le banc doit changer » (3), et le `to_measure` de
 `task.throttle.level_calibration_ms`). Une fois la boucle étalonnée, **avant les phases**, Aprobe
 joue jusqu'à `PROBE_LEVEL_STARTS` (5) mesures saturées à `PROBE_LEVEL_CALIBRATION_MS` (20 ms),
@@ -1257,7 +1257,7 @@ garde le sien.
   prochaine mesure. Aucun verdict ne change.
   Ce que lit chaque règle : **médianes** de vitesses par tranche, avec le pas de A (Q-S1 : les
   p10 par thread, au-delà du bruit par la règle commune, cas de l'horloge compris, une seule
-  lecture — la question 7 ne porte que sur la lecture de Q-S2 (`ordonnanceur.md`, §13, point 7) —,
+  lecture — la question 7 ne porte que sur la lecture de Q-S2 (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/012-ordonnanceur-ecarts-risques-questions-ouvertes.md`, §13, point 7) —,
   son verdict en mots dans `read` — « below the clock's resolution » distinct de « in the noise »
   — et `slice_us` à côté de `clock_step` ; Q-S2 : les médianes des threads de frame,
   dans A et dans Aservice, et leur lecture à la lettre sans le pas) ; **médianes** de durées, sans
@@ -1498,7 +1498,7 @@ endroit) :
 | 256 et 2^20 (1 048 576), les itérations la plus petite et la plus grande de la boucle de la sonde (`LEAST_PROBE_ITERATIONS`, `MOST_PROBE_ITERATIONS`) | `src/params.rs` | bornes de `task.throttle.probe_iterations` dans le design : ce que les réglages sont, pas des réglages ; `PROBE_ITERATIONS` et `PROBE_MOST_ITERATIONS` hors de ces bornes sont refusés à la lecture des réglages |
 | 5 et 1 000 ms, la durée la plus courte et la plus longue de la mesure saturée du rapport des niveaux (`LEAST_LEVEL_CALIBRATION_MS`, `MOST_LEVEL_CALIBRATION_MS`) | `src/params.rs` | bornes de `task.throttle.level_calibration_ms` dans le design ; `PROBE_LEVEL_CALIBRATION_MS` hors de ces bornes est refusé à la lecture des réglages |
 | 100, le plus haut seuil de la sonde (`MOST_SLOWDOWN_FACTOR`) | `probe/src/throttle.rs` | borne haute de `task.throttle.slowdown_factor` dans le design (REG-6) : un seuil dérivé au-dessus (un rapport des niveaux très haut, une marge haute) y est ramené, et le résultat le dit (`brought_back_to_the_most`, avec le seuil dérivé) |
-| `level_ratio_unmeasured`, la raison d'une sonde bloquée faute de rapport des niveaux (`LEVEL_RATIO_UNMEASURED`) | `probe/src/throttle.rs` | le nom que le design donne à ce blocage (`ordonnanceur.md` §3.25 point 3) |
+| `level_ratio_unmeasured`, la raison d'une sonde bloquée faute de rapport des niveaux (`LEVEL_RATIO_UNMEASURED`) | `probe/src/throttle.rs` | le nom que le design donne à ce blocage (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md` §3.25 point 3) |
 | 4, la place que chaque participant de la mesure saturée réserve, en multiple des durées que la durée attendue de la boucle laisse jouer (`LEVEL_ROOM_FACTOR`) | `probe/src/throttle.rs` | ce que la mesure est : rien n'est alloué pendant que tous les cœurs tournent ; au-delà, le participant continue de jouer la boucle et compte ce qu'il ne garde plus (`probes_not_kept`) ; la coupure en deux groupes et la règle du bruit sont celles de l'étalonnage saturé de la partie A et de `bench_runner` |
 | 8, les octets d'une durée gardée (`DURATION_BYTES`, la taille d'un `f64`, qu'un test vérifie) | `probe/src/throttle.rs` | ce qu'une durée est, pour compter la place en octets contre `PROBE_LEVEL_MOST_ROOM_BYTES` |
 | 1 Tio, la plus haute valeur de `PROBE_LEVEL_MOST_ROOM_BYTES` (`MOST_LEVEL_ROOM_BYTES`) | `src/params.rs` | une garde contre une valeur absurde, au-delà de ce que demandent les maxima des autres réglages, sans rien supposer d'une machine : au plus haut de `PROBE_LEVEL_CALIBRATION_MS` (1 000 ms), une boucle à son plancher avec le `PROBE_RESOLUTION_MULTIPLE` par défaut (100 pas d'une horloge lue en nanosecondes entières, 100 ns) demande 4 × 10 000 000 + 1 durées de 8 octets par participant, environ 320 Mo : 1 Tio en tient 3 435 processeurs logiques (343 au plus petit `PROBE_RESOLUTION_MULTIPLE`, 10) ; au-delà, refusé à la lecture des réglages, un test le vérifie |
@@ -1817,7 +1817,7 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
   - Le rapport n'est lu qu'au pas de l'horloge près (environ 0,5 % à 8 000 ns, 1 % à 4 000) ;
     ses valeurs d'un essai à l'autre, et les taux sous `-b` (d'aucune suite à 68 % de suites de
     3 selon l'essai et sa charge), ne concluent rien : la conclusion, et le point ouvert de
-    `ordonnanceur.md` §3.25 point 3, attendent la mesure au calme.
+    `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md` §3.25 point 3, attendent la mesure au calme.
 - **La série de nuit du 2026-11-19 a mesuré avec l'ancien seuil** : le rapport des vitesses de
   référence de la partie A (son noyau, 4,03 à 4,11), ou le rapport supposé de 4 sans elles, et
   non le rapport de la boucle de la sonde. Ses lectures de la sonde (Aprobe, A5, A5start, E2 et
@@ -1842,10 +1842,10 @@ et les deux commandes autour du mode basse consommation : ce ne sont plus des é
 | B4, un démarrage | 200 **et** 400 allers et retours à chaque démarrage (la règle se lit sans relancer le banc) | un démarrage est deux lancements du programme mesuré, un par nombre, dans le même lancement du banc ; l'ordre des deux tourne d'un démarrage au suivant | dans un seul processus, le second étalonnage tourne à chaud après le premier : ce n'est plus un démarrage (relecture du 2026-11-17) |
 | E2, étalonnage du jour qui ne sépare pas | « si aucune ne sépare, la partie A s'arrête » | avec les références de la mesure principale, E2 publie son étalonnage comme non concluant et lance quand même ses séries ; sans elles, il s'arrête | le mode basse consommation peut empêcher la séparation alors que les références de la mesure principale, faites mode inactif, sont là pour classer les tranches |
 | Toolchain | 1.99.1 (l. 48) | 1.100.0, celle du dépôt | DEC-118 : la toolchain du dépôt est 1.100.0 (`rust-toolchain.toml`) ; manifestes en `rust-version = "1.100"` |
-| B4, un démarrage (remesure) | — | quatre lancements : deux nombres d'allers et retours × deux méthodes, l'ordre de chacun tourné d'un démarrage au suivant | la méthode « après un court sommeil » demandée par `ordonnanceur.md` §3.25 point 5 ; chaque étalonnage dans un processus neuf, comme avant |
-| C4, file à blocs | une file à blocs publiée en Rust | aucune : C4 et C5 mesurent `crossbeam-deque` et `st3` | aucune n'est publiée (recherche du 2026-11-18, « Seconde passe ») ; retenu par `ordonnanceur.md` §12 |
+| B4, un démarrage (remesure) | — | quatre lancements : deux nombres d'allers et retours × deux méthodes, l'ordre de chacun tourné d'un démarrage au suivant | la méthode « après un court sommeil » demandée par `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md` §3.25 point 5 ; chaque étalonnage dans un processus neuf, comme avant |
+| C4, file à blocs | une file à blocs publiée en Rust | aucune : C4 et C5 mesurent `crossbeam-deque` et `st3` | aucune n'est publiée (recherche du 2026-11-18, « Seconde passe ») ; retenu par `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/011-ordonnanceur-plan-de-tests-et-de-mesures.md` §12 |
 | D2nd, nombres de threads | 1, 2, 4, 8 et 12 en D | 1, 2, 4, `fast`, `all`, lus sur la machine ; efficacité et montée à `fast` | DEC-148 et la seconde passe de la demande : les nombres se disent par ce que la machine a |
 | Sonde de bridage, cas « -c utility » et « -b » | — | joués dans les séries de A5 d'aujourd'hui, que la commande lance sous `taskpolicy` (le processus mesuré, jamais un réglage du système) ; le lancement déjà bridé, tapé par le mainteneur | A5 « comme aujourd'hui » |
 | Rapport des niveaux de la sonde (« À remesurer », point 4), les démarrages | sa dispersion sur plusieurs démarrages | dans un seul processus : `PROBE_LEVEL_STARTS` (5) mesures à `PROBE_LEVEL_CALIBRATION_MS`, séparées par `PROBE_LEVEL_START_PAUSE_MS` ; **ce ne sont pas des démarrages du processus** | l'état de la machine (chaleur, fréquence, files du système) passe d'une mesure à l'autre, et la pause n'en efface qu'une part ; des démarrages au sens strict, chacun avec son processus et son étalonnage, restent possibles par plusieurs courses `calm` |
-| Rapport des niveaux de la sonde (`ordonnanceur.md` §3.25 point 3, « Ce que le banc doit changer » (3)), la mesure longue | la dispersion des mesures courtes « comparée par la règle commune à celle d'un étalonnage saturé long » | une seule mesure longue : sa dispersion n'est pas mesurée (écart interquartile pris nul) ; le jugement porte sur les rapports seuls ; l'écart de chaque médiane en pas de l'horloge (`steps_apart`) est publié sans verdict | une dispersion de la mesure longue demanderait plusieurs mesures de 10 s ; c'est à l'architecte de dire s'il la veut |
+| Rapport des niveaux de la sonde (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md` §3.25 point 3, « Ce que le banc doit changer » (3)), la mesure longue | la dispersion des mesures courtes « comparée par la règle commune à celle d'un étalonnage saturé long » | une seule mesure longue : sa dispersion n'est pas mesurée (écart interquartile pris nul) ; le jugement porte sur les rapports seuls ; l'écart de chaque médiane en pas de l'horloge (`steps_apart`) est publié sans verdict | une dispersion de la mesure longue demanderait plusieurs mesures de 10 s ; c'est à l'architecte de dire s'il la veut |
 | Comparaison des mesures courtes à la longue : la règle (DEC-103, `bench_runner`) | la règle commune, `noise_gap` | **une variante, à l'architecte** : `compare_long` n'appelle pas `noise_gap` ; « apart » seulement au-delà de la plus grande de deux bornes, deux fois l'écart interquartile des rapports courts et une marge d'horloge (un pas et demi sur chaque médiane de la mesure longue, ramené au rapport), appliquée **même quand l'écart interquartile des mesures courtes n'est pas nul**, quand la règle commune ne tient compte de l'horloge que si les deux écarts sont nuls | le rapport est le quotient de deux médianes lues chacune au pas de l'horloge : un seul pas sur l'une suffisait à donner « apart » par la règle commune ; sous les bornes, rien n'est tranché, le défaut reste (DEC-103) |

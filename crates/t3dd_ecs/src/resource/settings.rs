@@ -1,4 +1,4 @@
-//! The settings, seen from the world (docs/design/ecs.md §3.10; `reglages.md` §3.9): each set
+//! The settings, seen from the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.10; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.9): each set
 //! a system of the world reads is a resource of the world, its published copy, placed when its
 //! module is installed. A version of the settings is applied at step 1c of the step, in the
 //! node of the boundary: the changed fields of each copy are written, the version of the
@@ -25,7 +25,7 @@ use crate::settings::{EcsRelationSettings, EcsSettings, EcsSpatialSettings};
 type SocleRules = fn(&mut World) -> Result<(), EcsError>;
 
 /// The sets of settings of the modules of the socle a world reads besides its own (`ecs.*`),
-/// each with what takes its rules (docs/design/ecs.md amendment 27 point 8): the placement and
+/// each with what takes its rules (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 8): the placement and
 /// the hierarchy (`ecs.spatial.*`), and the rule of each type of link (`ecs.relation.*`,
 /// amendment 79 point 1). Compared by the address of the declaration of the set
 /// (`SettingSetDecl::address`), once per set applied.

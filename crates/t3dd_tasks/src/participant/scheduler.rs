@@ -26,7 +26,7 @@ use super::post::{Placed, Poster, post, post_fixed_outside, post_to_inbox};
 use super::rest::{end_wait, pose_wait, waiter_to_wake, write_stop};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
-use super::worker::spawn_worker;
+use super::worker::{BirthPlacement, spawn_worker};
 use super::{
     AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
@@ -58,7 +58,7 @@ pub struct WorkerCounts {
     pub service: u32,
     /// The blocking tasks allowed at once.
     pub blocking_allowed: u32,
-    /// The waited workers of the service family (`task.waited_workers`, `ordonnanceur.md`
+    /// The waited workers of the service family (`task.waited_workers`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// amendment 42): counted apart from `service`, which the rule of the numbers gives.
     pub waited: u32,
 }
@@ -230,7 +230,30 @@ fn counts_of(shared: &Shared) -> WorkerCounts {
     }
 }
 
+/// Whether a new worker may take the place of `slot`: nobody occupies it, and its queues are empty.
+fn takes_a_worker(slot: &ParticipantSlot) -> bool {
+    slot.occupant() == Occupant::Free && slot.queues_empty()
+}
+
+/// The refusal of a worker of the two families for want of a free place.
+fn no_place_for_a_worker() -> TaskError {
+    TaskError::TooManyThreads {
+        places: t3dd_base::joined_text!(
+            "the workers (`",
+            crate::TaskSettings::MAX_PARTICIPANTS_NAME,
+            "`)"
+        ),
+    }
+}
+
 impl SchedulerControl {
+    /// The control of the scheduler of `shared`.
+    pub(crate) fn of(shared: &Arc<Shared>) -> Self {
+        Self {
+            shared: Arc::clone(shared),
+        }
+    }
+
     /// The topology the scheduler runs on now: a copy taken under its lock, off the frame. What
     /// an application of settings that fails part way reads to know whether the scheduler took
     /// the topology it was given.
@@ -298,10 +321,6 @@ impl SchedulerControl {
     fn grow(&self, family: Family, count: u32, resolved: &Resolved) -> Result<(), TaskError> {
         let shared = &self.shared;
         let plan = &resolved.plan;
-        let domains = match family {
-            Family::Frame => &plan.frame_domains,
-            Family::Service => &plan.service_domains,
-        };
         let occupant = Occupant::of_family(family);
         let mut started = self.keep_leaving(occupant, count);
         if started == count {
@@ -322,8 +341,7 @@ impl SchedulerControl {
             if started == count {
                 break;
             }
-            let slot = &shared.slots[place];
-            if slot.occupant() != Occupant::Free || !slot.queues_empty() {
+            if !takes_a_worker(&shared.slots[place]) {
                 continue;
             }
             let rank = taken.iter().position(|held| !held).unwrap_or(taken.len());
@@ -335,27 +353,7 @@ impl SchedulerControl {
             if shared.stopping.load(Ordering::Acquire) {
                 return Err(TaskError::Stopping);
             }
-            let domain = domains.get(rank).copied().unwrap_or(0);
-            let placed_on = worker_placement(
-                &shared.topology.locked(),
-                plan,
-                resolved.placement,
-                family == Family::Frame,
-                rank,
-            );
-            slot.state
-                .rank
-                .store(t3dd_base::saturated_u32(rank), Ordering::Relaxed);
-            for mask in shared.domain_masks.iter() {
-                mask.remove(place, Ordering::Relaxed);
-            }
-            if let Some(mask) = shared.domain_masks.get(usize::from(domain)) {
-                mask.insert(place, Ordering::Relaxed);
-            }
-            slot.state
-                .domain
-                .store(u32::from(domain), Ordering::Relaxed);
-            spawn_worker(shared, place, family, placed_on, false)?;
+            self.start_at(place, family, rank, plan, resolved.placement)?;
             started += 1;
             // The first worker of service, the keeper of time among its family, comes with the
             // timekeeper that wakes it at its deadline (amendment 38): once.
@@ -367,15 +365,113 @@ impl SchedulerControl {
             }
         }
         if started < count {
-            return Err(TaskError::TooManyThreads {
-                places: t3dd_base::joined_text!(
-                    "the workers (`",
-                    crate::TaskSettings::MAX_PARTICIPANTS_NAME,
-                    "`)"
-                ),
-            });
+            return Err(no_place_for_a_worker());
         }
         Ok(())
+    }
+
+    /// Starts a worker of `family` in the free place `place`, of rank `rank` in its family, with
+    /// the domain `plan` gives it and the units `placement` gives it.
+    fn start_at(
+        &self,
+        place: usize,
+        family: Family,
+        rank: usize,
+        plan: &WorkerPlan,
+        placement: Placement,
+    ) -> Result<(), TaskError> {
+        let shared = &self.shared;
+        let slot = &shared.slots[place];
+        let domains = match family {
+            Family::Frame => &plan.frame_domains,
+            Family::Service => &plan.service_domains,
+        };
+        let domain = domains.get(rank).copied().unwrap_or(0);
+        // The number before the units: a placement changed from here on is taken by the worker at
+        // its first rest. Read by the worker itself, at its birth, the number would already be that
+        // of the change, and the units those of before.
+        let epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
+        let units = worker_placement(
+            &shared.topology.locked(),
+            plan,
+            placement,
+            family == Family::Frame,
+            rank,
+        );
+        slot.state
+            .rank
+            .store(t3dd_base::saturated_u32(rank), Ordering::Relaxed);
+        for mask in shared.domain_masks.iter() {
+            mask.remove(place, Ordering::Relaxed);
+        }
+        if let Some(mask) = shared.domain_masks.get(usize::from(domain)) {
+            mask.insert(place, Ordering::Relaxed);
+        }
+        slot.state
+            .domain
+            .store(u32::from(domain), Ordering::Relaxed);
+        spawn_worker(
+            shared,
+            place,
+            family,
+            BirthPlacement { units, epoch },
+            false,
+        )
+    }
+
+    /// Starts a new worker of `family` when the last one just left on a panic not taken up: work
+    /// that a stop in order waits for (a file of the player being written by the service, a lot of
+    /// the conductor in flight) would otherwise be played by nobody. The service does not stand in
+    /// for the frame: it may never help it, and leaves the last task of a queue to it when it does.
+    /// Called by the thread that leaves, its place given back. Nothing when another worker of the
+    /// family stays, when none is asked, or once the scheduler stops. `played`: whether the worker
+    /// that leaves played anything since its birth. One that played nothing is not replaced: a new
+    /// one would meet the same panic, without end. That, like a thread refused, is said in the
+    /// journal: the family then has no worker.
+    pub(crate) fn replace_last_of(&self, family: Family, played: bool) {
+        let shared = &self.shared;
+        // As an application does, one at a time: the count read and the worker made belong
+        // together. An application that ran first made the missing worker itself.
+        let _applying = shared.applying.locked();
+        if shared.stopping.load(Ordering::Acquire)
+            || shared.family_size(family) == 0
+            || shared.workers_of(family) > 0
+        {
+            return;
+        }
+        if !played {
+            t3dd_journal::journal!(
+                error,
+                crate::CHANNEL,
+                "the last worker of the family {} left on a panic before it played anything: it is not replaced, the work of the family waits",
+                family.name()
+            );
+            return;
+        }
+        // No worker of the family stays: the lowest free rank is the first.
+        let plan = shared.plan.locked().clone();
+        let placement = shared.tunables.placement();
+        let started = (0..shared.family_places)
+            .find(|place| takes_a_worker(&shared.slots[*place]))
+            .ok_or_else(no_place_for_a_worker)
+            .and_then(|place| self.start_at(place, family, 0, &plan, placement));
+        match started {
+            Ok(()) => t3dd_journal::journal!(
+                info,
+                crate::CHANNEL,
+                "the last worker of the family {} left on a panic: a new one takes up the work of the family that waits",
+                family.name()
+            ),
+            // The stop came meanwhile: nothing is left to play.
+            Err(TaskError::Stopping) => {}
+            Err(refused) => t3dd_journal::journal!(
+                error,
+                crate::CHANNEL,
+                "the last worker of the family {} left on a panic and no new one could start, the work of the family waits: {}",
+                family.name(),
+                refused.to_string()
+            ),
+        }
     }
 
     /// Keeps up to `count` workers occupied by `occupant` asked to leave and not gone yet: no
@@ -433,7 +529,7 @@ impl SchedulerControl {
                 break;
             }
             let slot = &shared.slots[place];
-            if slot.occupant() != Occupant::Free || !slot.queues_empty() {
+            if !takes_a_worker(slot) {
                 continue;
             }
             if shared.stopping.load(Ordering::Acquire) {
@@ -443,7 +539,8 @@ impl SchedulerControl {
                 mask.remove(place, Ordering::Relaxed);
             }
             slot.state.domain.store(super::NO_DOMAIN, Ordering::Relaxed);
-            spawn_worker(shared, place, Family::Service, None, true)
+            let unplaced = BirthPlacement::default();
+            spawn_worker(shared, place, Family::Service, unplaced, true)
                 .map_err(|error| (started, error))?;
             started += 1;
             held += 1;
@@ -752,6 +849,13 @@ impl SchedulerControl {
         // The numbers that run, not those asked: a growth that failed part way tells what
         // it reached.
         let applied = counts_of(shared);
+        // A family left without a worker: the loops play its work from now on, and one asleep on
+        // the counts of before is woken to read them again.
+        if (applied.frame == 0 && before.frame != 0)
+            || (applied.service == 0 && before.service != 0)
+        {
+            super::wake_loops(shared);
+        }
         if applied != before {
             shared.signals.raise(
                 crate::diagnostics::Signal::WorkersChanged,
@@ -870,10 +974,13 @@ fn resolve_all(
         config.max_blocking,
         crate::commands::blocking_within(plan.blocking),
     );
-    let service_helps = choose(
-        config.service_helps_frame,
-        crate::commands::service_helps_on(topology, rules.fast_level_min_capacity),
-    );
+    // Without a worker of service, nobody helps: a post of the frame then tells no sleeper of the
+    // service, among which the loop that plays its work sleeps (`loop_player`).
+    let service_helps = service > 0
+        && choose(
+            config.service_helps_frame,
+            crate::commands::service_helps_on(topology, rules.fast_level_min_capacity),
+        );
     let rule = placement_rule(SystemKind::current(), topology);
     let placement = config.pin_workers.unwrap_or(rule);
     let service_class = config.service_class.unwrap_or_else(|| {
@@ -1362,7 +1469,7 @@ fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
 /// left since (`waited_entered_gone`) —, or left: those still alive at most (`waited_live`); a
 /// worker that came then left never stands for one that has not come yet. In what is left of
 /// the bound of the wait begun at `started`
-/// (`005-ordonnanceur-de-taches/amendements/056-les-preparations-du-lancement-sont-du-travail-attendu.md`, which precises amendment 53). The first work a person waits
+/// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, which precises amendment 53). The first work a person waits
 /// for — the preparations of the launch — then finds a waited worker in its turns. Past the
 /// bound, the start goes on and says so once to the journal; a waited worker that left is no
 /// reason to say anything.
@@ -1503,12 +1610,12 @@ impl Scheduler {
         )?;
         let counts = resolved.counts;
         // The participants judged are taken as they are: nothing raises them. The waited workers
-        // asked each hold a place of their own beside them (`005-ordonnanceur-de-taches/amendements/046-l-ouvrier-de-l-attente-tel-que-le-lot-15-l-ecrit.md`), as
+        // asked each hold a place of their own beside them (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), as
         // the places kept below: never one the rule of the numbers gives to the two families.
         let families = participants as usize + config.waited_workers as usize;
         // The places of the helpers of preparation, after them: two sets of the most helpers
         // `task.preparation.max_helpers` asks, `P` at least — none where no thread can be made
-        // (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4).
+        // (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 4).
         let helpers_per_set = if provider.max_threads() == 0 {
             0
         } else {
@@ -1666,6 +1773,7 @@ impl Scheduler {
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
             applying: Mutex::new(()),
+            loops: Mutex::new(Vec::new()),
             attachments: AtomicU64::new(0),
             waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
@@ -1895,12 +2003,10 @@ impl Scheduler {
     /// A handle that applies new settings or a new topology to this scheduler from a job of
     /// the background, never from the cycle of the conductor: a clone of its shared state.
     pub fn control(&self) -> SchedulerControl {
-        SchedulerControl {
-            shared: Arc::clone(&self.shared),
-        }
+        SchedulerControl::of(&self.shared)
     }
 
-    /// The period of the image aimed at (from the conductor, frame.md §3.5): the budgets of
+    /// The period of the image aimed at (from the conductor, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.5): the budgets of
     /// a batch and of a background step, and the cap of the spinning, are fractions of it.
     pub fn set_target_frame_period(&self, period: NanoDuration) {
         let shared = &self.shared;
@@ -1992,11 +2098,12 @@ impl Scheduler {
         attach(&self.shared, role, occupancy)
     }
 
-    /// Attaches the calling thread, which holds the attachment of a conductor, a second time as a
-    /// `Participant` named `name`, to play what has no worker (`002-boucle-d-image` A34): on the
-    /// place of participant kept for it, out of the count of `task.attached_participants_max`,
-    /// so that a conductor without a worker of a family always finds one; that place taken (a
-    /// second conductor on the same scheduler), on a place of the attached threads.
+    /// Attaches the calling thread, that of a loop — the conductor, attached a second time, or the
+    /// loop of a host without a track — as a `Participant` named `name`, to play
+    /// what has no worker (`002-boucle-d-image` A34): on the place of participant kept for it, out
+    /// of the count of `task.attached_participants_max`, so that a conductor without a worker of a family always finds one; that place taken (a
+    /// second conductor on the same scheduler), on a place of the attached threads. The class of
+    /// the thread is left as it is.
     ///
     /// # Errors
     ///
@@ -2023,7 +2130,7 @@ impl Scheduler {
         crate::threads::spawn_dedicated(&self.shared, spec, body)
     }
 
-    /// Opens a window of preparation of `kind` (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 2): while one
+    /// Opens a window of preparation of `kind` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 2): while one
     /// is open, the steps of preparation are taken by the workers of service and by the helpers
     /// of preparation, every hardware thread at the screen of loading. A second opening during an
     /// open window counts one more on the same window, the strictest kind winning; the window
@@ -2152,6 +2259,13 @@ impl Scheduler {
     /// pause while it asks so.
     pub fn set_energy_state(&self, state: &EnergyState) {
         crate::job::set_energy_state(&self.shared, state);
+    }
+
+    /// The host stops: the jobs of priority `Background` paused for the energy go on, and none
+    /// pauses for it any more, so that the stop never waits for a job that would not run — the
+    /// write of a file of the player is one.
+    pub fn lift_energy_pause_for_the_stop(&self) {
+        crate::job::lift_pause_for_the_stop(&self.shared);
     }
 
     /// Opens a lane (§3.14): off the frame, it allocates the queue of the lane.
@@ -2329,8 +2443,9 @@ impl Scheduler {
     /// first core it gets, having run nothing more — no task, no deadline it kept, no call to
     /// the sink of the performance hint, no measure — and
     /// `StopReport::workers_left` counts it. The jobs in steps and the boxed tasks still
-    /// queued are dropped by the stop, never run; the other tasks still queued, which hold
-    /// only words, go with the last holder of the scheduler's state.
+    /// queued are dropped by the stop, never run; the jobs of the commands still queued go back to
+    /// their registry (`Registry::keep_job_of_a_stopped_runner`); the other tasks still queued,
+    /// which hold only words, go with the last holder of the scheduler's state.
     ///
     /// Asked inside a task or on a worker — of this scheduler or another —, the stop never
     /// waits for itself: it waits for no worker, returns at once, and `workers_left` counts each
@@ -2405,7 +2520,8 @@ impl Scheduler {
         // wakes no one. A stop that did not wait leaves the wait of another as it is.
         end_wait::<Hardware>(waits, &shared.waiter_waits);
         if first || waits {
-            // The jobs in steps left in the table, and the boxed tasks left queued, fall now,
+            // The jobs left in the table (those of the commands go back to their registry), and
+            // the boxed tasks left queued, fall now,
             // not with the shared state, which one of them may hold; whoever waits for a boxed
             // task dropped is woken, and reads it finished.
             crate::job::drop_left(shared);
@@ -2541,7 +2657,7 @@ pub(crate) fn close_frame_run(shared: &Shared) {
         crate::preparation::at_run_end(shared);
     }
     // Without a worker of service, the indivisible steps posted during the run are an attached
-    // participant's again (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1): after the same barrier, facing the
+    // participant's again (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 1): after the same barrier, facing the
     // post of such a step (its token pushed, a barrier, the runs read), one of the two wakes it.
     // So are the steps of preparation, within the bound of memory (amendment 76 point 6 (c)).
     if before == Ok(1)
@@ -2553,7 +2669,7 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     }
 }
 
-/// The timer slack of the calling thread (frame.md §3.16): under Linux and Android, by
+/// The timer slack of the calling thread (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.16): under Linux and Android, by
 /// `rustix`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn set_current_timer_slack(ns: Option<NonZeroU64>) -> Result<(), TaskError> {
@@ -2583,7 +2699,7 @@ mod tests {
     use t3dd_base::NanoDuration;
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Lift, held_until};
-    use t3dd_topology::ThreadClass;
+    use t3dd_topology::{Placement, ThreadClass};
 
     use super::{
         AttachedThread, Scheduler, look_at_workers, perf_hint_wake_at, searchers_of,
@@ -2591,6 +2707,7 @@ mod tests {
     };
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
     use crate::participant::test_waits::until;
+    use crate::participant::worker::tests::HeldThreads;
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
         TaskContext, TaskError,
@@ -2598,7 +2715,7 @@ mod tests {
     use crate::queue::Band;
     use crate::test_support::TEST_POLL;
     use crate::test_support::{threadless_on, threadless_on_one_core};
-    use crate::threads::{DedicatedRole, NativeThreads, ThreadProvider};
+    use crate::threads::{DedicatedRole, NativeThreads, PinState, ThreadKind, ThreadProvider};
     use crate::timer::TimerSpec;
     use t3dd_topology::test_support::{levels_machine, one_level_machine};
 
@@ -2725,6 +2842,39 @@ mod tests {
         fn caller_may_block(&self) -> bool {
             NativeThreads.caller_may_block()
         }
+    }
+
+    /// A worker of the frame, held at its birth.
+    fn holds_a_worker_of_frame(name: &str) -> bool {
+        name.strip_prefix(crate::participant::worker::WORKER_THREAD_PREFIX)
+            .is_some_and(|role| role.starts_with(Family::Frame.name()))
+    }
+
+    /// A placement applied while a worker is being born — its units computed by the thread that
+    /// makes it, its own thread not begun yet — is taken at its first rest: it never keeps the
+    /// placement of before. Fault caught: the worker reads the number of the placements itself,
+    /// after the change, and takes it for the one its units were computed from.
+    #[test]
+    fn a_placement_changed_during_a_birth_reaches_the_worker() {
+        let held = HeldThreads::new(holds_a_worker_of_frame);
+        let let_go = Arc::clone(&held.let_go);
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.pin_workers = Some(Placement::Off);
+        let (scheduler, topology) = started_with_provider(&config, Box::new(held));
+        let _released = Lift::releasing(&let_go);
+        config.frame_workers = Count::Set(1);
+        assert!(scheduler.apply(&config, &topology).is_ok());
+        config.pin_workers = Some(Placement::Core);
+        assert!(scheduler.apply(&config, &topology).is_ok());
+        let_go.store(true, Ordering::Release);
+        // Placed, or refused by the system: either way it was asked.
+        assert!(
+            until(|| scheduler.thread_list().iter().any(|thread| {
+                thread.kind == ThreadKind::Worker(Family::Frame)
+                    && thread.pinned != PinState::NotAsked
+            })),
+            "the worker keeps the placement of before its birth"
+        );
     }
 
     /// The cost of a wake is a property of the machine, calibrated once at the start: without a
@@ -3597,6 +3747,48 @@ mod tests {
         );
     }
 
+    /// The last worker of service, the keeper of time, taken away while a loop sleeps until the
+    /// same deadline: one posed nearer meanwhile is told to that worker, which leaves and wakes the
+    /// loop for it. Without the thread of the timekeeper, which would keep it. Fault posed: the
+    /// worker leaves without passing the time on → the loop sleeps past the nearer deadline.
+    #[test]
+    fn the_last_worker_of_service_passes_the_time_to_the_loop() -> Result<(), TaskError> {
+        let (scheduler, place) = one_worker_of_service_on(
+            SchedulerConfig::for_tests(0, 0),
+            Box::new(crate::test_support::WithoutTimekeeper),
+        );
+        let shared = &*scheduler.shared;
+        let pose = |at| {
+            let due = (t3dd_base::Nanos(at), &COUNT_FIRED, TaskPayload::default());
+            crate::sleep::Sleep::set_deadline(shared, Some(due));
+        };
+        // Never due in the test.
+        let far = shared.clock.now().0 + t3dd_base::NS_PER_SECOND * 3_600;
+        pose(far);
+        assert!(until(|| shared.sleep.has_keeper()), "nobody keeps the time");
+        // The count alone, the worker not asked to leave yet: it keeps the time a while longer.
+        shared.tunables.wanted[Family::Service.rank()].store(0, Ordering::Release);
+        let wakes = Arc::new(crate::participant::loop_player::tests::Wakes::default());
+        let waker = std::task::Waker::from(Arc::clone(&wakes));
+        let mut player =
+            crate::LoopPlayer::new(&scheduler, "test-loop-player", Family::Service, waker);
+        assert!(
+            player
+                .pump(&scheduler, t3dd_base::NanoDuration(u64::MAX))?
+                .idle
+        );
+        let _asleep = player.falls_asleep(None).ok_or(TaskError::Stopping)?;
+        pose(far - 1);
+        assert_eq!(wakes.taken(), 0, "the keeper is told, not the loop");
+        assert!(shared.slots[place].state.ask_to_leave());
+        crate::participant::unpark_participant(shared, place);
+        assert!(
+            until(|| wakes.taken() > 0),
+            "the nearer deadline left to nobody"
+        );
+        Ok(())
+    }
+
     /// The timers of the test of the stop with the timekeeper that fired: never one.
     static FIRED_ON_THE_TIMEKEEPER: AtomicU64 = AtomicU64::new(0);
 
@@ -3613,7 +3805,7 @@ mod tests {
     const STOP_STILL_WAITS: core::time::Duration = core::time::Duration::from_millis(50);
 
     /// A timer due at the stop never fires after it, on the thread of the timekeeper
-    /// (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md`): the timekeeper is held as it finds the deadline passed,
+    /// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`): the timekeeper is held as it finds the deadline passed,
     /// the stop read before it; the stop comes and waits for it — it has not returned while the
     /// timekeeper is held —; let go, the timekeeper takes what is due, reads the stop, lets it
     /// go and leaves; the stop returns, the place of the timekeeper given back, nothing fired.
@@ -3989,6 +4181,66 @@ mod tests {
             until(|| ended.load(Ordering::Acquire) == 1),
             "the worker the start began never ended"
         );
+    }
+
+    /// A worker asked once the stop is written — its caller read the stop just before — makes no
+    /// thread and gives its place back: none is born behind a stop that said every worker left.
+    /// Fault posed: the stop not read again once the place is taken → a thread is asked.
+    #[test]
+    fn no_worker_is_born_behind_a_stop() {
+        let config = SchedulerConfig::for_tests(0, 0);
+        let (scheduler, _) = started_with_provider(&config, Box::new(NativeThreads));
+        assert_eq!(scheduler.stop_here().workers_left, 0);
+        let shared = &scheduler.shared;
+        let holds = Arc::strong_count(shared);
+        for (family, waited) in [
+            (super::Family::Frame, false),
+            (super::Family::Service, false),
+            (super::Family::Service, true),
+        ] {
+            assert!(matches!(
+                super::spawn_worker(shared, 0, family, super::BirthPlacement::default(), waited),
+                Err(TaskError::Stopping)
+            ));
+            assert_eq!(workers_in_place(shared), 0);
+            assert_eq!(Arc::strong_count(shared), holds, "a thread was made");
+        }
+        assert_eq!(shared.live_workers.load(Ordering::Acquire), 0);
+    }
+
+    /// The system refuses the thread that would replace the last worker of service lost to a
+    /// panic: the place is given back, no worker is counted, the work of the service waits, and
+    /// the stop ends with no worker left. Fault posed: the worker refused still counted → the
+    /// count of live workers stays at one.
+    #[test]
+    fn a_replacement_of_service_refused_by_the_system_leaves_a_clean_stop() {
+        let mut config = SchedulerConfig::for_tests(0, 1);
+        config.graph.panic_on_system = crate::graph::PanicPolicy::Stop;
+        let provider = FirstThreadOnly {
+            asked: AtomicU32::new(0),
+            ended: Arc::new(AtomicU32::new(0)),
+        };
+        let (scheduler, _) = started_with_provider(&config, Box::new(provider));
+        let shared = &scheduler.shared;
+        // The thread of the one worker holds the state of the scheduler until its last act.
+        let holds = Arc::strong_count(shared);
+        let service = |run: Box<dyn FnOnce(&crate::TaskContext<'_>) + Send>| {
+            scheduler
+                .spawn_boxed(Band::Service, TaskTraits::default(), run)
+                .unwrap_or_else(|error| panic!("{error}"))
+        };
+        service(Box::new(|_| {
+            panic!("a task of the service panics under stop")
+        }));
+        let waits = service(Box::new(|_| {}));
+        assert!(
+            until(|| Arc::strong_count(shared) < holds),
+            "the worker that panicked never ended"
+        );
+        assert_eq!(shared.live_workers.load(Ordering::Acquire), 0);
+        assert_eq!(workers_in_place(shared), 0);
+        assert!(!scheduler.is_finished(waits), "nobody could play it");
+        assert_eq!(scheduler.stop().workers_left, 0);
     }
 
     /// A configuration no registry resolved (a test, a bench) has no class of service: the

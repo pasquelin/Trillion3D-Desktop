@@ -226,7 +226,7 @@ par le conseil ; la voie prévue n'emploie pas de superposition synchrone à la 
 
 **Calcul exact d'une limite.** Avec un tempo `T` battements par minute (rationnel), un taux `R` et une
 position de départ `p0` en trames, la limite du battement `k` tombe à `p0 + k × 60 × R / T` trames, calculé en
-`RationalTime` puis arrondi **une seule fois** à la trame la plus proche (`Rounding` de `core.md`) : aucune
+`RationalTime` puis arrondi **une seule fois** à la trame la plus proche (`Rounding` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) : aucune
 erreur ne s'accumule d'une mesure à l'autre (contre un compteur en flottant). Un triolet divise la croche par
 3 dans le même calcul ; une pointée multiplie par 3/2.
 
@@ -266,7 +266,7 @@ Essai `quantized_start_on_sample` (10⁴ transitions, écart nul) ; essai `music
 
 - **Même chaîne** : le même planificateur, le même `MixProgram`, le même rappel, appelés par un **pilote hors
   temps réel** au lieu du périphérique. Aucune autre mise en œuvre.
-- **Pas fixe** : la boucle est en `lockstep` (`frame.md` §3.16 point 2) ; à chaque image de sortie, le pilote
+- **Pas fixe** : la boucle est en `lockstep` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 2) ; à chaque image de sortie, le pilote
   rend exactement les trames de l'image ; à une cadence non entière, la longueur suit la suite exacte de la
   cadence rationnelle : à 30000/1001 et 48 kHz, `1602, 1601, 1602, 1601, 1602` pour 8 008 trames en cinq
   images (`005-…` §2.15, calcul vérifié : 48 000 × 1001 / 30 000 = 1 601,6) ; à 24000/1001, exactement 2 002.

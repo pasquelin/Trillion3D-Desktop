@@ -1,4 +1,4 @@
-//! The commands of the domain `present` this lot carries (`docs/design/presentation.md` §9):
+//! The commands of the domain `present` this lot carries (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/026-presentation-surface-de-commande.md` §9):
 //! `present.status`, `present.path.list`, `present.output.list`, `present.output.reread`,
 //! `present.output.run`, and the events of an output that fails or starts again.
 
@@ -7,11 +7,11 @@ mod status;
 #[cfg(test)]
 pub(crate) use set::PresentOutputRereadCommand;
 pub(crate) use set::{
-    HDR_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, PresentOutputListCommand,
-    PresentOutputRunCommand, SET,
+    HDR_CHANGED, IN_FLIGHT_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED,
+    PresentOutputListCommand, PresentOutputRunCommand, SET,
 };
 #[cfg(test)]
-pub(crate) use status::{OutputAsked, OutputStatus};
+pub(crate) use status::{OutputAsked, OutputEntry, OutputStatus};
 pub(crate) use status::{PRESENT_RESOURCES, PresentState, STATE_RESOURCE};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
@@ -57,7 +57,7 @@ mod set {
         ctx.with_module_state::<PresentState, _>(|state| state.status(output))?
     }
 
-    /// The table of the paths: each path of the clock, taken or blocked, and why.
+    /// The paths of the clock and the profiles of the final pass, taken or blocked, and why.
     #[command(
         name = "present.path.list",
         effect = observe,
@@ -69,7 +69,9 @@ mod set {
         Ok(PresentState::paths())
     }
 
-    /// The outputs: window, state, the failure and the restarts.
+    /// The outputs: window, state, the failure, the restarts, and where the graph of each stands.
+    ///
+    /// `graph_output` names the output for the commands `render_graph.*`: its passes, its times.
     #[command(
         name = "present.output.list",
         effect = observe,
@@ -220,6 +222,15 @@ mod set {
     /// carried by the surface); `present.status` says both by name.
     #[event_topic(name = "present.mode_changed")]
     pub(crate) type ModeChanged;
+
+    /// The images an output keeps in flight changed.
+    ///
+    /// Its words: the window, then the images in flight now, then their reason by its number (0
+    /// chosen, 1 `auto` with one image, the work holds in a refresh, 2 `auto` with two, images
+    /// were late, 3 `auto` with two, the work is long, 4 held under the images of the layer, 5
+    /// held under the capacity of the device); `present.status` says it by name.
+    #[event_topic(name = "present.in_flight_changed")]
+    pub(crate) type InFlightChanged;
 }
 
 /// The public names of the commands `present.*`, written in clear: besides their declarations, the

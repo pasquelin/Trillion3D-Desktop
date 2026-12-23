@@ -1,5 +1,5 @@
 //! The text of the window: smoothed, in the sizes and weights of the style of the editor
-//! (`theme.rs`, and `docs/references/trillion3d-interface.md` §2.6), drawn from the vector fonts
+//! (`theme.rs`, and `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md` §2.6), drawn from the vector fonts
 //! of the system: the sans-serif for the text (the sans-serif of the interface of the system,
 //! asked by its generic family, or a file the host gives), the monospace for the values (the
 //! family `controls.text.mono_family` names, else the monospace of the system). No path of a font
@@ -20,6 +20,8 @@
 //!   quarter of a pixel, in another: past the first image, a text already seen is measured and
 //!   drawn with no allocation. The signs of the interface are laid out when a density is
 //!   prepared.
+//! - A letter none of the fonts asked has is drawn as a box; the text says once, for each writing,
+//!   that a font is lacking (the module `lacking`).
 //! - A line is placed by its top (`draw`, `centred`); [`Text::ascent`] gives its baseline.
 //! - The digits of a readout that changes have one width (the feature `tnum` of the font); the
 //!   title of a section is drawn in capitals, spaced by the style; a text too wide is cut between
@@ -27,6 +29,7 @@
 
 mod direct;
 mod glyphs;
+mod lacking;
 mod layouts;
 
 use std::borrow::Cow;
@@ -49,6 +52,7 @@ use crate::settings::TextValues;
 use direct::{CharGlyph, Chars, is_direct};
 use glyphs::{GlyphKey, Glyphs, MAX_COORDS, digest_coords};
 pub use glyphs::{REGRETS_SHARE, SUBPIXEL_STEPS};
+use lacking::Lacking;
 use layouts::Layouts;
 
 /// A style of text: its size in points and its weight.
@@ -556,6 +560,9 @@ struct Smooth {
     sans: String,
     /// The family of the monospace read, if any.
     mono: Option<String>,
+    /// The writings none of the fonts asked has, said already, by this text or another of the
+    /// same fonts.
+    lacking: Lacking,
     /// The lines laid out.
     layouts: Layouts,
     /// The glyphs drawn.
@@ -604,12 +611,14 @@ impl Text {
         match Self::try_load(path, values) {
             Ok(text) => {
                 if !text.has_mono() {
-                    eprintln!("t3dd_controls: no monospace font read; the sans-serif instead");
+                    t3dd_base::say_error!(
+                        "t3dd_controls: no monospace font read; the sans-serif instead"
+                    );
                 }
                 text
             }
             Err(error) => {
-                eprintln!("t3dd_controls: {error}; the font of dots instead");
+                t3dd_base::say_error!("t3dd_controls: {error}; the font of dots instead");
                 Self::dots(values)
             }
         }
@@ -630,10 +639,16 @@ impl Text {
                 })?
             }
         };
+        Ok(Self::of_fonts(fonts, sans, values))
+    }
+
+    /// The text of the fonts `fonts`, its sans-serif the family `sans`, the monospace of `values`
+    /// found among them, made with `values`. Off the images.
+    fn of_fonts(mut fonts: FontContext, sans: String, values: &TextValues) -> Self {
         let system_fallbacks = system_fallbacks(&mut fonts);
         prefer_fallbacks(&mut fonts, &system_fallbacks, &values.han_families());
         let mono = monospace(&mut fonts, values);
-        Ok(Self {
+        Self {
             smooth: Some(RefCell::new(Smooth::new(
                 (fonts, system_fallbacks),
                 sans,
@@ -641,7 +656,7 @@ impl Text {
                 values,
             ))),
             ..Self::dots(values)
-        })
+        }
     }
 
     /// A text of the same fonts (shared, not read again), at the same scale of the text and with a
@@ -652,12 +667,15 @@ impl Text {
             smooth: self.smooth.as_ref().map(|smooth| {
                 let smooth = smooth.borrow();
                 let fonts = (smooth.fonts.clone(), smooth.system_fallbacks.clone());
-                RefCell::new(Smooth::new(
-                    fonts,
-                    smooth.sans.clone(),
-                    smooth.mono.clone(),
-                    &self.values,
-                ))
+                RefCell::new(Smooth {
+                    lacking: smooth.lacking.clone(),
+                    ..Smooth::new(
+                        fonts,
+                        smooth.sans.clone(),
+                        smooth.mono.clone(),
+                        &self.values,
+                    )
+                })
             }),
             text_scale: self.text_scale,
             icons: RefCell::new(self.icons.borrow().emptied()),
@@ -1268,6 +1286,7 @@ impl Smooth {
             shaper: LayoutContext::new(),
             sans,
             mono,
+            lacking: Lacking::default(),
             layouts: Layouts::new(values.cache_layouts as usize),
             glyphs: glyphs_of(values),
             chars: Chars::new(values.cache_direct as usize),
@@ -1486,6 +1505,7 @@ impl Smooth {
             shaper,
             sans,
             mono,
+            lacking,
             layouts,
             capitals,
             ..
@@ -1541,8 +1561,61 @@ impl Smooth {
         }
         builder.build_into(layout, shown);
         layout.break_all_lines(None);
+        for character in letters_lacking(layout, shown) {
+            lacking.say(character);
+        }
         place
     }
+}
+
+/// Fixed (format): the glyph every font keeps for a letter it does not have, drawn as a box.
+const GLYPH_OF_NONE: u32 = 0;
+
+/// The character lacking in each cluster of `layout`, laid out from `shown`, drawn as a box.
+fn letters_lacking(layout: &Layout<()>, shown: &str) -> impl Iterator<Item = char> {
+    layout
+        .lines()
+        .flat_map(|line| line.runs())
+        .flat_map(|run| run.clusters())
+        .filter(|cluster| cluster.glyphs().any(|glyph| glyph.id == GLYPH_OF_NONE))
+        .filter_map(|cluster| {
+            let run = cluster.run();
+            let font = run.font();
+            letter_lacking(
+                shown.get(cluster.text_range())?,
+                (font.data.data(), font.index),
+            )
+        })
+}
+
+/// The first character of `cluster` the font `index` of the file `data` lacks, those that draw
+/// nothing apart: a letter may be there and its mark lack. The first of all when none is found.
+fn letter_lacking(cluster: &str, (data, index): (&[u8], u32)) -> Option<char> {
+    use skrifa::MetadataProvider as _;
+    let first = cluster.chars().next()?;
+    if cluster.len() == first.len_utf8() {
+        return Some(first);
+    }
+    let Ok(face) = skrifa::FontRef::from_index(data, index) else {
+        return Some(first);
+    };
+    let letters = face.charmap();
+    cluster
+        .chars()
+        .find(|character| !draws_nothing(*character) && letters.map(*character).is_none())
+        .or(Some(first))
+}
+
+/// Whether `character` only tells how its neighbours are drawn (joiners, marks of direction,
+/// selectors of variant): a font may lack it, and no box is drawn for it.
+fn draws_nothing(character: char) -> bool {
+    matches!(
+        character,
+        '\u{200B}'..='\u{200F}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
 }
 
 /// The bounds of the cache of the glyphs in `values`: what makes it again when they change.
@@ -1645,14 +1718,18 @@ fn register(fonts: &mut FontContext, path: &Path) -> Result<String, TextError> {
         reason,
     };
     let bytes = std::fs::read(path).map_err(|error| failed(error.to_string()))?;
-    skrifa::FontRef::from_index(&bytes, 0).map_err(|error| failed(error.to_string()))?;
+    register_bytes(fonts, bytes).map_err(failed)
+}
+
+/// Reads the font whose file holds `bytes` into `fonts`: its family, or why it is not read.
+fn register_bytes(fonts: &mut FontContext, bytes: Vec<u8>) -> Result<String, String> {
+    skrifa::FontRef::from_index(&bytes, 0).map_err(|error| error.to_string())?;
     let families = fonts.collection.register_fonts(Blob::from(bytes), None);
-    let family = families
+    families
         .first()
         .and_then(|(id, _)| fonts.collection.family_name(*id))
-        .ok_or_else(|| failed("no family of fonts in it".to_owned()))?
-        .to_owned();
-    Ok(family)
+        .map(str::to_owned)
+        .ok_or_else(|| "no family of fonts in it".to_owned())
 }
 
 /// Paints the glyphs of `layout` from `x`, its first baseline on the line `baseline`, in `color`,
@@ -1896,5 +1973,7 @@ fn blend(
     }
 }
 
+#[cfg(test)]
+mod test_font;
 #[cfg(test)]
 mod tests;

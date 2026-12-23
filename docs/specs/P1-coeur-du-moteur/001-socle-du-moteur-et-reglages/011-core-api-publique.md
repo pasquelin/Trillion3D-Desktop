@@ -80,6 +80,11 @@ impl ThreadStopwatch {
 }
 pub struct ErrorCode(&'static str);                                    // snake_case, domain-prefixed
 #[macro_export] macro_rules! error_code { ($name:ident = $text:literal) => { /* static ErrorCode */ } }
+impl CodeList { pub fn number_of(&self, code: ErrorCode) -> u64; }      // in an event: rank + 1; 0: a code of another list
+pub fn say(line: fmt::Arguments<'_>);                                  // `say!`: standard output; a closed stream loses the line
+pub fn say_error(line: fmt::Arguments<'_>);                            // `say_error!`: stream of errors; never waits once held
+pub fn hold_errors() -> Option<(HeldErrors, ErrorsWriter)>;            // once in a program: HeldErrors::close(most), ErrorsWriter::run()
+pub fn settle_errors(most: Duration);                                  // before an end by force: waits for the lines
 pub trait HasErrorCode: Copy { fn code(&self) -> ErrorCode; }        // hot-path errors: no allocation
 // amendment 2 (§3.3): encoded arguments, messages, the engine error, the field path
 pub struct EncodedArgs { kinds: u64, slots: [u8; 96] }                 // 104 bytes, 12 slots of 8 bytes, a 4-bit kind per slot; the log's
@@ -236,12 +241,19 @@ pub fn read_memory_allowance() -> u64;                                // re-read
 pub type FastMap<K, V> = hashbrown::HashMap<K, V, FastHash>;           // FastHash = rustc_hash::FxBuildHasher (Q-F1)
 pub type SeededMap<K, V> = hashbrown::HashMap<K, V, SeededHash>;       // SeededHash = foldhash with an explicit seed: keys chosen outside the process
 pub fn table_bytes(count: usize, entry_size: usize, entry_align: usize) -> usize; // block bytes of a table of `count` entries (0 if none), no table made; the ECS asks it before remaking one smaller
+// (the group of control bytes it counts follows the target: A71.13 of the frame-loop spec, 002/012)
 pub fn install_hash_seed(seed: u64);                                   // once, by the facade at start, from system entropy (getrandom)
 // tables facing an attacker on the network: std's SipHash RandomState (§3.4)
 pub struct NameId(u32);
 pub fn intern(text: &str) -> Result<NameId, NameError>;                // never in a frame
 pub fn name_text(id: NameId) -> &'static str;                         // lock-free read
 pub fn find_name(text: &str) -> Option<NameId>;                       // lookup without interning (`name.get`)
+pub struct NewNames { /* the new names one source may still give */ } // one per source, from its own setting; never in a frame
+impl NewNames {
+    pub const fn at_most(limit: u32) -> Self;
+    pub fn name(&mut self, text: &str) -> Result<NameId, NewNameError>; // a known name is not counted, nor a text the table refuses
+}
+pub enum NewNameError { NoneLeft, Refused(NameError) }                 // NoneLeft: the text was not interned
 pub struct BoundedQueue<T> { /* crossbeam ArrayQueue */ }
 pub struct SpscRing<T> { /* rtrb: the pushing end */ }               // amendment 10: SpscRing::new(capacity) -> (SpscRing<T>, SpscConsumer<T>)
 pub struct SpscConsumer<T> { /* rtrb: the receiving end */ }        // each end goes to its own thread, no unsafe
@@ -305,7 +317,7 @@ pub struct StartOutput { /* systems (&'static SystemDecl), graph nodes, resource
 pub struct StopContext<'a> { /* remove own systems, resources, runtime components; close lanes; disarm timers */ }
 pub struct ServiceContext<'a> { /* what an exclusive node of the service batch receives: &mut of the batch's owned input (worlds of the tracks at home, lent modules) */ }
 pub trait RunningModule: Send {
-    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport);    // S5's exclusive node, module after module: own possessions only, never the world
+    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport, gone: &mut RoomToFree); // S5's exclusive node, module after module: own possessions only, never the world; frees nothing itself: each block it gives up goes whole into `gone` (t3dd_ecs), freed by a worker of the background after the batch (issue 51)
     fn settings_changed(&mut self, set: &'static SettingSetDecl, changed: &FieldBits,
                         values: &dyn SettingSetValue, ctx: &mut ServiceContext<'_>) {}           // reglages.md; optional
     fn stop(self: Box<Self>, context: &mut StopContext<'_>);

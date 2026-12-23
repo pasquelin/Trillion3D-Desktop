@@ -1,6 +1,6 @@
 //! The registry of the types of components, its freeze, the graph of the archetypes, the
 //! detached columns, the values of the settings of the world and its errors
-//! (docs/design/ecs.md §3.4, §3.5, §3.8, §9).
+//! (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.4, §3.5, §3.8, §9).
 
 pub(crate) mod archetype;
 pub(crate) mod decl;
@@ -21,7 +21,7 @@ pub const ROLLBACK_BUILT: bool = cfg!(feature = "rollback");
 pub const REPLICATION_BUILT: bool = cfg!(feature = "replication");
 
 /// The marker of the option `replication`, read by its code (the freeze of a type
-/// `replicated`): in the bytes of a build if and only if that code is (frame.md §12).
+/// `replicated`): in the bytes of a build if and only if that code is (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §12).
 #[cfg(feature = "replication")]
 pub(crate) const REPLICATION_MARKER: &str = "t3dd-option:t3dd_ecs:replication";
 

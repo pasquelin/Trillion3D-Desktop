@@ -1,4 +1,4 @@
-//! The rules of the derivation that the review of `ecs-L2` set (docs/design/ecs.md,
+//! The rules of the derivation that the review of `ecs-L2` set (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md,
 //! `004-monde-entites-et-composants` 9.1): bounds through a wrapper, starting values field by field, variants of
 //! several fields without a starting value, names in `snake_case`, defaults that name `Self`.
 

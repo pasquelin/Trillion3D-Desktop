@@ -1,4 +1,4 @@
-//! The settings of `t3dd_command` (docs/design/commandes.md §9.4; core.md §9):
+//! The settings of `t3dd_command` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §9):
 //! `t3dd_settings` depends on `t3dd_command`, so the facade declares them, in its own sets,
 //! each default and each bound named by the constants `t3dd_command` publishes for them.
 //! `CommandCoreSettings` gathers them; its values become `CommandSettingsValues` at the
@@ -200,12 +200,24 @@ pub struct CommandSettings {
     /// How long the calls asked before `engine.stop` may stay stuck for want of room, none of
     /// them moving on, before the stop passes ahead of them; 0: at the first look. A reader
     /// that only reads slowly moves them on, and the stop waits its turn; answers read that
-    /// leave them stuck (those of other tracks) do not hold the stop back.
+    /// leave them stuck (those of other tracks) do not hold the stop back. It also bounds the
+    /// time the HTTP server of the tool gives, at its stop, to the answers of the calls it
+    /// accepted.
     #[reflect(range(b::STOP_WAIT_MAX_MS_LEAST..=b::STOP_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = d::STOP_WAIT_MAX_MS, machine = none,
               origin = "reasoning: calls that do not move for a second are held by a reader that reads no more; a person who asked the stop waits no longer than that for it",
               sources = "project, session", writer = author)]
     pub stop_wait_max_ms: u32,
+
+    /// Bytes of the JSON of one value whose type the call names (a value of a component, of a
+    /// resource, of an event; the arguments a batch or `command.call` carries): past it, the
+    /// call is refused at the place of that value. Read by the gate for the commands that carry
+    /// such values only.
+    #[reflect(range(b::VALUE_MAX_BYTES_LEAST..=b::VALUE_MAX_BYTES_MOST), unit = "bytes")]
+    #[setting(default = d::VALUE_MAX_BYTES, machine = none,
+              origin = "reasoning: a value of a component, of a resource or of an event makes a few hundred bytes; a heavier datum is an asset",
+              sources = "project", writer = author)]
+    pub value_max_bytes: u64,
 }
 
 /// The page of a list is at most its greatest page.
@@ -415,7 +427,7 @@ pub struct CommandLocalSettings {
     /// of a place is made at its opening only. At 0, no local source opens.
     #[reflect(range(b::LOCAL_SOURCES_MAX_LEAST..=b::LOCAL_SOURCES_MAX_MOST), unit = "count(sources)")]
     #[setting(default = d::LOCAL_SOURCES_MAX, machine = none,
-              origin = "reasoning: the editor opens three local sources (its window, the window of the settings, the reader of the schema), and one more for a tool in the same process",
+              origin = "reasoning: the editor holds six local sources (the link of its host, its session, the module of the window, the view in space, the debugging, the reader of the schema at the start), and sixteen leave room for its next readers and for the tools in the same process",
               sources = "project", writer = author,
               takes_effect = reload(resource("command_registry"), reason = "the index of the places is made when the registry freezes"))]
     pub sources_max: u32,
@@ -432,7 +444,7 @@ pub struct CommandLocalSettings {
 }
 
 /// The settings `command.provider.*`: the providers outside the host whose commands the registry
-/// inscribes (docs/design/commandes.md, §3.14.1). Declared under the option
+/// inscribes (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). Declared under the option
 /// `federation` of the facade only: a shipped game holds neither them nor the commands of the
 /// federation.
 #[cfg(feature = "federation")]
@@ -468,14 +480,14 @@ pub struct JobSettings {
     /// The longest wait for a job.
     #[reflect(range(b::JOB_WAIT_MAX_MS_LEAST..=b::JOB_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = d::JOB_WAIT_MAX_MS, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6, a wait under a delay of transport of 60 s",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, a wait under a delay of transport of 60 s",
               sources = "project, user, session", writer = author)]
     pub wait_max_ms: u32,
 
     /// The ended jobs kept.
     #[reflect(range(b::JOB_FINISHED_KEPT_LEAST..=b::JOB_FINISHED_KEPT_MOST), unit = "count(jobs)")]
     #[setting(default = d::JOB_FINISHED_KEPT, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md",
               sources = "project", writer = author)]
     pub finished_kept: u32,
 
@@ -555,7 +567,7 @@ pub struct EventSettings {
     /// The longest wait of a read.
     #[reflect(range(b::EVENT_READ_WAIT_MAX_MS_LEAST..=b::EVENT_READ_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = d::EVENT_READ_WAIT_MAX_MS, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6, the reason of job.wait_max_ms",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, the reason of job.wait_max_ms",
               sources = "project, user, session", writer = author)]
     pub read_wait_max_ms: u32,
 
@@ -655,6 +667,14 @@ pub struct ScriptSettings {
               origin = "reasoning: a replay that goes on past an error plays another game",
               sources = "session", writer = author)]
     pub stop_on_error: bool,
+
+    /// The longest a track waits, in a replay at its recorded steps, for the line of its next
+    /// step; past it, the track goes on and the line comes late. 0: it never waits.
+    #[reflect(range(b::SCRIPT_HOLD_MAX_MS_LEAST..=b::SCRIPT_HOLD_MAX_MS_MOST), unit = "ms")]
+    #[setting(default = d::SCRIPT_HOLD_MAX_MS, machine = none,
+              origin = "reasoning: as frame.command.hold_stall_ms, the time a track waits for what may not come before it goes on; a replay whose job is that late gives its lines late, and says how many",
+              sources = "project, session", writer = author)]
+    pub hold_max_ms: u32,
 }
 
 /// The settings `gesture.*`.
@@ -899,6 +919,7 @@ impl CommandCoreSettings {
             local_answers_capacity: self.local.answers_capacity,
             provider_read_bytes_max: self.provider_read_bytes_max(),
             provider_commands_max: self.provider_commands_max(),
+            value_max_bytes: self.command.value_max_bytes,
             confirmation_ttl_ms: self.confirmation.ttl_ms,
             confirmation_max_pending: self.confirmation.max_pending,
             gesture_max_duration_ms: self.gesture.max_duration_ms,
@@ -917,6 +938,7 @@ impl CommandCoreSettings {
             persist_backup_dir: path_of(&self.persist.backup_dir),
             job_checkpoint_dir: path_of(&self.job.checkpoint_dir),
             script_stop_on_error: self.script.stop_on_error,
+            script_hold_max_ms: self.script.hold_max_ms,
             search: SearchSettings {
                 synonyms: parse_synonyms(&search.synonyms).unwrap_or_default(),
                 stemming: search.stemming,
@@ -957,6 +979,7 @@ t3dd_base::named_below! {
     CommandSearchSettings::SYNONYMS_NAME => n::COMMAND_SEARCH_SYNONYMS,
     CommandSettings::STOP_WAIT_MAX_MS_NAME => n::COMMAND_STOP_WAIT_MAX_MS,
     CommandSettings::SUGGESTIONS_NAME => n::COMMAND_SUGGESTIONS,
+    CommandSettings::VALUE_MAX_BYTES_NAME => n::COMMAND_VALUE_MAX_BYTES,
     ConfirmationSettings::MAX_PENDING_NAME => n::CONFIRMATION_MAX_PENDING,
     ConfirmationSettings::TTL_MS_NAME => n::CONFIRMATION_TTL_MS,
     EventSettings::MAX_SOURCE_SUBSCRIPTIONS_NAME => n::EVENT_MAX_SOURCE_SUBSCRIPTIONS,
@@ -980,6 +1003,7 @@ t3dd_base::named_below! {
     PersistSettings::BACKUP_DIR_NAME => n::PERSIST_BACKUP_DIR,
     PersistSettings::BACKUPS_KEPT_NAME => n::PERSIST_BACKUPS_KEPT,
     PersistSettings::LOCK_ATTEMPTS_NAME => n::PERSIST_LOCK_ATTEMPTS,
+    ScriptSettings::HOLD_MAX_MS_NAME => n::SCRIPT_HOLD_MAX_MS,
     SessionSettings::ARGS_LOG_BYTES_NAME => n::SESSION_ARGS_LOG_BYTES,
     SessionSettings::CALLS_CAPACITY_NAME => n::SESSION_CALLS_CAPACITY,
     SessionSettings::CALLS_FILE_NAME => n::SESSION_CALLS_FILE,

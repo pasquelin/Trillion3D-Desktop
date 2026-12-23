@@ -224,11 +224,11 @@ dans la sauvegarde : on retrouve ses flaques en revenant.
 
 **Sans coût quand rien ne change (`OCI-INV-11`).** Une tuile au climat, sèche, sans cellule n'existe pas
 dans la table creuse des tuiles actives. Sans cellule, sans tuile humide et sans région modifiée, les
-systèmes n'ont rien à faire : la piste peut s'endormir (`frame.md` §3.10).
+systèmes n'ont rien à faire : la piste peut s'endormir (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10).
 
 **La fenêtre de la carte.** Une texture `weather.window_tiles` × `weather.window_tiles` (64 × 64 : 32 km
 de côté) d'entiers 32 bits à quatre canaux (16 octets par tuile, 64 Kio), centrée sur la caméra principale,
-adressée en anneau. Seules les tuiles changées partent, par l'anneau d'envoi de `gpu.md`, dans la section
+adressée en anneau. Seules les tuiles changées partent, par l'anneau d'envoi de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, dans la section
 `Scene`. Le fait `weather_window_version` monte quand une tuile visible change.
 
 ### 3.41 Le vent
@@ -348,7 +348,7 @@ baisser pendant sa vie (réglage de la cellule).
 | persistance | `GroundTile` est sauvé avec la scène, comme l'humidité (§3.40) | — |
 
 **La requête processeur.** `WeatherQueries::snow_cover_at(at: DVec2) -> SnowCover { depth_m,
-water_equivalent_mm, age_h }` : valeurs de la tuile, bilinéaires, sans verrou (emplacements de `frame.md`).
+water_equivalent_mm, age_h }` : valeurs de la tuile, bilinéaires, sans verrou (emplacements de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`).
 
 **La requête de la carte.** Fonction Slang `snow_at(position, normale) -> SnowSample { depth_m, cover,
 wetness }`, lue à la résolution de l'appelant (sommet ou pixel du terrain de `030`) :

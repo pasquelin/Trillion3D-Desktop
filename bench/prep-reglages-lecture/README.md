@@ -2,7 +2,7 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), demandé pour `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (T-REG-5, §3.9, §3.19, §8, §12) par la seconde
-passe du 2026-11-18 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/020-bancs-preparatoires-reglages.md`, « Seconde passe
+passe du 2026-11-18 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Seconde passe
 (2026-11-18) : `bench/prep-reglages-lecture/` (T-REG-5) » : la demande fait foi ; ligne du banc
 dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8). Il ne mesure que la bibliothèque standard et une bibliothèque
 tierce, `arc-swap` ; il ne contient aucune logique du moteur et n'entre dans aucune crate. La
@@ -11,7 +11,7 @@ copie publiée y est **modélisée** : un champ ordinaire d'une structure, comme
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; la preuve chiffrée de T-REG-5 (MUST) ; la contribution de `reglages.md` à C-2 (aucune allocation par passe) |
+| **Critères couverts** | aucun critère chiffré ; la preuve chiffrée de T-REG-5 (MUST) ; la contribution de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` à C-2 (aucune allocation par passe) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-reglages-lecture/Cargo.toml --target-dir target/bench/prep-reglages-lecture --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-reglages-lecture.json` avec les réglages par défaut ; dès qu'un réglage de la mesure diffère de son défaut, le résultat prend un autre nom (« Réglages », « Variantes ») ; sorties brutes (journal du build, un JSON par nombre de lecteurs et toutes ses passes) dans `bench/resultats/brut/prep-reglages-lecture/<date>/`, ignoré par git |
@@ -38,7 +38,7 @@ de six façons :
 | Id | Lecture du réglage | Écritures du réglage |
 |----|--------------------|----------------------|
 | `R0` | témoin : une valeur dans une variable locale, passée une fois par `std::hint::black_box` avant la boucle | aucune |
-| `R1` | **copie publiée** : une `&Published` prise une fois par passe, son champ lu dans la boucle (le compilateur peut le garder dans un registre : c'est ce que le design attend) | entre deux passes seulement, en exclusif, par le meneur (comme l'étape 1c, `reglages.md` §3.9) : jamais pendant une lecture |
+| `R1` | **copie publiée** : une `&Published` prise une fois par passe, son champ lu dans la boucle (le compilateur peut le garder dans un registre : c'est ce que le design attend) | entre deux passes seulement, en exclusif, par le meneur (comme l'étape 1c, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/167-reglages-lire-sans-cout.md` §3.9) : jamais pendant une lecture |
 | `R2-relaxed` | `AtomicU64::load`, ordre `Relaxed`, à chaque lecture | par un thread écrivain, pendant les lectures (`store`, ordre `Release`) ; sa toute première écriture remet la valeur déjà en place et n'est pas comptée : elle donne seulement à `arc-swap` sa place sur ce thread, hors du calendrier |
 | `R2-acquire` | `AtomicU64::load`, ordre `Acquire`, à chaque lecture (pour information, comme la demande le dit) | idem |
 | `R3` | `RwLock::read` à chaque lecture | idem (`RwLock::write`) |
@@ -61,10 +61,10 @@ décision ») : il dit si `R1` est dans le bruit de `R0`, publie `R2` à `R4` fa
 l'effet de l'écrivain sur chaque forme. Il ne décide rien : l'architecte lit.
 
 Il ne mesure pas : le coût d'obtenir la référence de la copie publiée (l'accès à une ressource
-de l'ECS, `ecs.md` §3.10, payé une fois par exécution d'un système, mesuré par les bancs de
+de l'ECS, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md` §3.10, payé une fois par exécution d'un système, mesuré par les bancs de
 l'ECS ; ici un verrou du banc en tient lieu, pris hors de la mesure du temps) ; l'application
 d'une version à l'étape 1c, la résolution, la bascule de profil (banc annoncé `bench/reglages`,
-après l'implémentation, `reglages.md` §12) ; le code du moteur.
+après l'implémentation, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/172-reglages-plan-de-tests-et-de-mesures.md` §12) ; le code du moteur.
 
 ### Le meneur, les lecteurs, l'écrivain
 
@@ -95,8 +95,8 @@ partage donc jamais la ligne du champ qu'un autre lecteur lit encore, chronomét
 |--------|---------|---------|----|----------|
 | `arc-swap` | 1.9.5 | MIT OR Apache-2.0 | programme mesuré | `R4`, la rivale que la demande nomme ; **dans ce banc seulement**, jamais dans le workspace |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 | programme mesuré | tiré par `arc-swap` |
-| `allocation-counter` | 0.8.1 | MIT/Apache-2.0 | programme mesuré | les allocations de chaque passe, comptées sur le thread qui les fait (la version que `core.md` retient pour le compte par thread, Q-E2) ; il pose son propre allocateur global, sans `unsafe` chez nous |
-| `serde_json` | 1.0.154 | MIT OR Apache-2.0 | les deux | paramètres et résultats |
+| `allocation-counter` | 0.8.1 | MIT/Apache-2.0 | programme mesuré | les allocations de chaque passe, comptées sur le thread qui les fait (la version que `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` retient pour le compte par thread, Q-E2) ; il pose son propre allocateur global, sans `unsafe` chez nous |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | les deux | paramètres et résultats |
 | `gdt-cpus` | 0.2606.1, sans options par défaut | MIT OR Apache-2.0 | commande | les niveaux de cœurs, lus au départ (la version de DEC-108 et des autres bancs de P1) |
 | `bench-runner` | `bench/shared` | — | les deux | la partie « machine » (commande) ; le pas de l'horloge (programme mesuré) |
 
@@ -111,7 +111,7 @@ dans l'étape `tools/check.sh bench`, pour la commande et pour le programme mesu
   faites une fois au lancement, avant toute série.
 - **Valeurs écrites** : 1,0 puis 2,0, en alternance (constantes de la charge, ci-dessous).
 - **Lecteurs** : par défaut 1, la moitié et la totalité des processeurs logiques du niveau de
-  cœurs le plus rapide, **lus au départ** par `gdt-cpus` (DEC-148 ; `reglages.md` §12, « Question
+  cœurs le plus rapide, **lus au départ** par `gdt-cpus` (DEC-148 ; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/172-reglages-plan-de-tests-et-de-mesures.md` §12, « Question
   ouverte de la fiche de banc : réponse ») : sur le M2 Max de la mesure du moment, 1, 4 et 8, les
   valeurs du design. Une machine à un seul niveau prend tous ses cœurs ; un niveau d'un cœur donne
   1 seul. Si `gdt-cpus` ne lit pas les niveaux, tous les processeurs logiques, et le résultat le
@@ -196,7 +196,7 @@ dans l'étape `tools/check.sh bench`, pour la commande et pour le programme mesu
 
 ## Règle de décision
 
-Écrite avant la mesure (`reglages.md` §12 ; demande, « Règle de décision ») : **publié sans
+Écrite avant la mesure (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/172-reglages-plan-de-tests-et-de-mesures.md` §12 ; demande, « Règle de décision ») : **publié sans
 seuil** ; la copie publiée ne doit coûter qu'un chargement : un écart **au-delà du bruit entre
 `R1` et `R0`** se dit et se corrige avant la porte (l'architecte en cherche la cause, par exemple
 un champ que le compilateur ne peut plus garder dans un registre). `R2` à `R4` sont publiés : ils
@@ -310,9 +310,9 @@ après, `machine_at_rest`), et sous `result` :
 
 | Métrique | Seuil | Source |
 |----------|-------|--------|
-| `R1` face à `R0` | aucun seuil : un écart au-delà du bruit se dit et se corrige avant la porte | `reglages.md` §12 ; DEC-103, DEC-130 |
-| `R2` à `R4` | aucun : publiés | `reglages.md` §12 |
-| allocations par passe | 0 attendu ; un écart est listé, pas jugé ici | `reglages.md` §12 (C-2) |
+| `R1` face à `R0` | aucun seuil : un écart au-delà du bruit se dit et se corrige avant la porte | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/172-reglages-plan-de-tests-et-de-mesures.md` §12 ; DEC-103, DEC-130 |
+| `R2` à `R4` | aucun : publiés | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/172-reglages-plan-de-tests-et-de-mesures.md` §12 |
+| allocations par passe | 0 attendu ; un écart est listé, pas jugé ici | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/172-reglages-plan-de-tests-et-de-mesures.md` §12 (C-2) |
 
 ## Conçu, non mesurable ici
 
@@ -320,7 +320,7 @@ après, `machine_at_rest`), et sous `result` :
 DEC-142, DEC-148) :
 
 - **x86-64** (l'architecture que la machine n'a pas) : l'ordre de la mémoire y diffère ; la copie
-  publiée ne dépend d'aucun ordre (`reglages.md` §3.19), les rivales atomiques si. Le banc se
+  publiée ne dépend d'aucun ordre (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/169-reglages-le-multijoueur-par-defaut-reglage.md` §3.19), les rivales atomiques si. Le banc se
   construit et tourne tel quel **sur un Mac x86-64**. Sur un autre système (Linux, Windows), le
   programme mesuré et la commande sont portables, mais la partie « machine » de `bench/shared` lit
   des outils de macOS (`sysctl`, `pmset`, `notifyutil`) : il faudrait d'abord lire autrement la

@@ -1,4 +1,4 @@
-//! The test pattern shown in a window, under Metal (`docs/design/gpu.md` §3.20; `metal-L1`, the
+//! The test pattern shown in a window, under Metal (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/012-gpu-suite-la-surface-ne-peut-pas-survivr.md` §3.20; `metal-L1`, the
 //! first window on the path `copy`).
 //!
 //! The main thread runs the loop of the window; the conductor of the engine runs on a thread of

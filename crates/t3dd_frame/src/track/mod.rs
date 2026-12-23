@@ -2,7 +2,7 @@
 //! the groups of tracks paused and resumed together, the dated queue of each track, and
 //! the table of tracks, which grows without a restart.
 //!
-//! Written by the lot frame-L1 (`docs/design/frame.md` §3.4, §3.15; `reglages.md` §3.10).
+//! Written by the lot frame-L1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.4, §3.15; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.10).
 //!
 //! A track is a world of the ECS that advances by fixed steps at its own rate, in parallel
 //! with the others: there is no "current" world. Its role says what its world is to the

@@ -25,13 +25,15 @@ use std::f32::consts::TAU;
 use t3dd_math::projection::perspective_infinite_reverse;
 use t3dd_math::transcendental::{atan_f32, pow_f32, sin_f32, tan_f32};
 use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
+use t3dd_renderer::{GridLines, HelperBatch, HelperDepth, HelperItem, HelperKind};
 
 use crate::bands::Bands;
 use crate::numbers::{AXES, BACK, HALF, RGB_CHANNELS, SPAN_ENDS, TWICE_F32, TWICE_F64};
 use crate::swarm::Swarm;
 use crate::theme;
 use crate::ui::Rect;
-use t3dd_controls::canvas::{Canvas, Pixel};
+use crate::view::in_world;
+use t3dd_controls::canvas::{CHANNELS, Canvas, Pixel};
 use t3dd_controls::numbers::centred_in;
 
 /// The vertical field of view of the camera, in radians: the one the bar of the view starts on.
@@ -757,7 +759,7 @@ impl FloorGrid {
 }
 
 /// Fixed (structure): data of drawing, the shape of the web editor's handle, as the shapes of the
-/// icons (docs/design/editeur.md §9, the constants kept). The handles that move the entity
+/// icons (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9, the constants kept). The handles that move the entity
 /// chosen, as the web editor's (its unit handle, an arrow, is a shaft to its tip and a cone): the
 /// share of the height of the view a handle stands, far from
 /// a small entity, seen straight ahead (a gizmo of the size the handles prefer, a quarter of it
@@ -793,6 +795,31 @@ fn handle_lit() -> Pixel {
     theme::chart().handle_lit
 }
 
+/// The colour each handle is drawn in, the axis `lit` in its own.
+fn handle_inks_lit(lit: Option<usize>) -> [Pixel; AXES] {
+    let mut inks = handle_inks();
+    if let Some(ink) = lit.and_then(|axis| inks.get_mut(axis)) {
+        *ink = handle_lit();
+    }
+    inks
+}
+
+/// The handle of one axis: its shaft, from the centre of the entity to the base of its tip, then its
+/// tip and the one on the other side, each from its base to its point.
+#[derive(Debug, Clone, Copy)]
+struct AxisParts {
+    shaft: (Vec3, Vec3),
+    tips: [(Vec3, Vec3); SPAN_ENDS],
+}
+
+/// The handles of the three axes, and the radii of a shaft and of the base of a tip, in metres.
+#[derive(Debug, Clone, Copy)]
+struct HandleParts {
+    shaft_radius: f32,
+    tip_radius: f32,
+    axes: [AxisParts; AXES],
+}
+
 /// Where the fixed light comes from (towards it), in the world; made of unit length at its use.
 fn light_towards() -> Vec3 {
     Vec3::new(
@@ -816,7 +843,7 @@ fn diffuse() -> f32 {
 
 /// Past this many entities, each is drawn as a dot rather than a cube: the cubes of millions of
 /// entities, filled by the processor, would take seconds an image.
-fn cubes_at_most() -> u64 {
+pub(crate) fn cubes_at_most() -> u64 {
     theme::chart().view_boxes_at_most
 }
 
@@ -2236,19 +2263,11 @@ impl Scene {
         }
     }
 
-    /// The outline of the cube of the entity chosen, at `at`, over everything.
-    fn chosen(&self, target: &mut impl Draw, (at, half): (Vec3, Vec3), scale: f64) {
+    /// The outline of the cube of the entity `chosen`, over everything.
+    fn chosen(&self, target: &mut impl Draw, chosen: (Vec3, Vec3), scale: f64) {
         let size = to_pixels(chosen_points(), scale);
-        for corner in 0..CORNERS {
-            for bit in CORNER_BITS {
-                if corner & bit == 0 {
-                    let edge = (
-                        at + corner_offset(corner) * half,
-                        at + corner_offset(corner | bit) * half,
-                    );
-                    self.segment(target, edge, chosen_ink(), size, true);
-                }
-            }
+        for edge in box_edges(chosen) {
+            self.segment(target, edge, chosen_ink(), size, true);
         }
     }
 
@@ -2277,18 +2296,33 @@ impl Scene {
         }
     }
 
+    /// The handles of the entity chosen at `at` (of half size `half`), in the world: what every view
+    /// draws, and what the pointer takes.
+    fn handle_parts(&self, (at, half): (Vec3, Vec3)) -> HandleParts {
+        let length = self.handle_length((at, half));
+        let base = length * (1.0 - HANDLE_TIP);
+        HandleParts {
+            shaft_radius: HANDLE_SHAFT_RADIUS * length,
+            tip_radius: HANDLE_TIP_RADIUS * length,
+            axes: AXIS_DIRECTIONS.map(|axis| AxisParts {
+                shaft: (at, at + axis * base),
+                tips: [1.0, BACK]
+                    .map(|side| (at + axis * (side * base), at + axis * (side * length))),
+            }),
+        }
+    }
+
     /// Where the entity chosen at `at` (of half size `half`) is in the view, and for each of its
     /// three axes the end of its arrow and the base and the end of its tip on the other side, as
     /// [`axis_under`] takes them; `None` when it is behind the eye.
     pub(crate) fn axis_handles(&self, (at, half): (Vec3, Vec3)) -> Option<AxisHandles> {
         let centre = self.screen_of(at)?;
-        let length = self.handle_length((at, half));
-        let back = length * (1.0 - HANDLE_TIP);
-        let ends = AXIS_DIRECTIONS.map(|axis| {
+        let ends = self.handle_parts((at, half)).axes.map(|parts| {
+            let [front, back] = parts.tips;
             Some([
-                self.screen_of(at + axis * length)?,
-                self.screen_of(at - axis * back)?,
-                self.screen_of(at - axis * length)?,
+                self.screen_of(front.1)?,
+                self.screen_of(back.0)?,
+                self.screen_of(back.1)?,
             ])
         });
         Some((centre, ends))
@@ -2299,25 +2333,14 @@ impl Scene {
     /// tip, and a tip alone on the other side; the axis `lit` (under the pointer or dragged) in
     /// yellow.
     fn handles(&self, target: &mut impl Draw, (at, half): (Vec3, Vec3), lit: Option<usize>) {
-        let length = self.handle_length((at, half));
+        let handles = self.handle_parts((at, half));
         let (_, per_metre) = self.height_at(at);
-        let shaft = ((TWICE_F32 * HANDLE_SHAFT_RADIUS * length * per_metre).round() as i64).max(1);
-        let radius = HANDLE_TIP_RADIUS * length * per_metre;
-        let base = length * (1.0 - HANDLE_TIP);
-        for (index, (axis, ink)) in AXIS_DIRECTIONS.into_iter().zip(handle_inks()).enumerate() {
-            let ink = if lit == Some(index) {
-                handle_lit()
-            } else {
-                ink
-            };
-            self.segment(target, (at, at + axis * base), ink, shaft, true);
-            for side in [1.0, BACK] {
-                self.tip(
-                    target,
-                    (at + axis * (side * base), at + axis * (side * length)),
-                    radius,
-                    ink,
-                );
+        let shaft = ((TWICE_F32 * handles.shaft_radius * per_metre).round() as i64).max(1);
+        let radius = handles.tip_radius * per_metre;
+        for (parts, ink) in handles.axes.into_iter().zip(handle_inks_lit(lit)) {
+            self.segment(target, parts.shaft, ink, shaft, true);
+            for tip in parts.tips {
+                self.tip(target, tip, radius, ink);
             }
         }
     }
@@ -2540,6 +2563,101 @@ fn corner_offset(corner: usize) -> Vec3 {
     Vec3::new(side(x), side(y), side(z))
 }
 
+/// The twelve edges of the box of centre `at` and of half size `half`.
+fn box_edges((at, half): (Vec3, Vec3)) -> impl Iterator<Item = (Vec3, Vec3)> {
+    let corner_at = move |corner: usize| at + corner_offset(corner) * half;
+    (0..CORNERS).flat_map(move |corner| {
+        let ends = CORNER_BITS.into_iter().filter(move |bit| corner & bit == 0);
+        ends.map(move |bit| (corner_at(corner), corner_at(corner | bit)))
+    })
+}
+
+/// An ink as the engine takes it: red, green, blue, opaque.
+fn engine_ink([blue, green, red, _]: Pixel) -> [u8; CHANNELS] {
+    [red, green, blue, u8::MAX]
+}
+
+/// The grid of the floor as the engine draws it: the measures of [`Scene::floor_grid`], the engine
+/// reading the camera itself. `scale` pixels to the point, its finest cells `step` metres wide.
+fn engine_grid(scale: f64, step: f64) -> GridLines {
+    let pixels = |points: f64| (points * scale) as f32;
+    let ends = |(first, last): (f64, f64)| [first as f32, last as f32];
+    let [(_, axis_z), (_, axis_x)] = floor_axes();
+    GridLines {
+        step: step as f32,
+        sizes: grid_sizes(),
+        major: t3dd_base::saturated_u32_of(grid_major().unsigned_abs()),
+        shares: [grid_ink_share(), AXIS_INK_SHARE],
+        widths_px: [pixels(grid_points()), pixels(axis_points())],
+        softness: grid_softness(),
+        fade_px: [pixels(floor_fade().0), pixels(floor_fade().1)],
+        faintest: grid_faintest(),
+        haze: ends(floor_far()),
+        haze_least_m: floor_far_least() as f32,
+        inks: [grid_ink(), grid_major_ink()].map(engine_ink),
+        axes: [axis_x, axis_z].map(engine_ink),
+        tinted: grid_average_tint(),
+    }
+}
+
+/// What the engine draws over the entities of the view: the grid and the axes of the floor, which
+/// they hide, then the outline of the entity chosen and its handles, seen through them. The room of
+/// the lists is used again from one image to the next.
+#[derive(Debug, Default)]
+pub(crate) struct ViewAids {
+    batches: [HelperBatch; AID_BATCHES],
+}
+
+/// Fixed (structure): the grid, the outline, the handles.
+const AID_BATCHES: usize = 3;
+
+impl ViewAids {
+    /// What `shot` shows in `view`, `scale` pixels to the point. Allocates nothing once warm.
+    pub(crate) fn of(&mut self, view: Rect, scale: f64, shot: &Shot<'_>) -> &[HelperBatch] {
+        let [floor, outline, handles] = &mut self.batches;
+        floor.kind = HelperKind::Grid;
+        floor.origin = in_world(Vec3::new(0.0, axis_lift(), 0.0));
+        floor.grid = engine_grid(scale, shot.grid_step);
+        outline.kind = HelperKind::Lines;
+        handles.kind = HelperKind::Handles;
+        for batch in [&mut *outline, &mut *handles] {
+            batch.depth = HelperDepth::OnTop;
+            batch.items.clear();
+        }
+        let Some((centre, half)) = shot.chosen else {
+            return &self.batches;
+        };
+        // Their points are counted from the centre of the entity: a move alone changes that.
+        outline.origin = in_world(centre);
+        handles.origin = outline.origin;
+        let item = |(from, to): (Vec3, Vec3), ink, widths| HelperItem {
+            from,
+            to,
+            color: engine_ink(ink),
+            widths,
+        };
+        let around = (Vec3::ZERO, half);
+        let size = to_pixels(chosen_points(), scale) as f32;
+        let edges = box_edges(around).map(|edge| item(edge, chosen_ink(), [size; SPAN_ENDS]));
+        outline.items.extend(edges);
+        if shot.handles {
+            let scene = Scene::new(shot.camera, view, None);
+            let parts = scene.handle_parts((centre, half));
+            let shaft = [TWICE_F32 * parts.shaft_radius; SPAN_ENDS];
+            let tip = [TWICE_F32 * parts.tip_radius, 0.0];
+            for (axis, ink) in parts.axes.into_iter().zip(handle_inks_lit(shot.lit)) {
+                let from_centre = |(from, to): (Vec3, Vec3)| (from - centre, to - centre);
+                handles
+                    .items
+                    .push(item(from_centre(axis.shaft), ink, shaft));
+                let tips = axis.tips.map(|ends| item(from_centre(ends), ink, tip));
+                handles.items.extend(tips);
+            }
+        }
+        &self.batches
+    }
+}
+
 /// What the view draws, besides the world: the camera, the entity chosen (its centre and half
 /// size), the direction towards the sun; whether the handles that move the entity chosen show
 /// (the tool that moves is armed: the tool that chooses arms none), and the axis of the one lit;
@@ -2651,6 +2769,13 @@ impl Space {
     }
 }
 
+/// Leaves nothing painted in `area` of `canvas`: the view of the engine shows through it, under what
+/// the interface draws there next, each pixel by its opacity.
+pub(crate) fn clear(canvas: &mut Canvas, area: Rect) {
+    let (x, y, w, h) = area.numbers();
+    canvas.fill(x, y, w, h, Pixel::default());
+}
+
 /// A fingerprint of the pixels of `viewport` in `canvas`: one in [`FINGERPRINT_STRIDE`] across and
 /// down. Two images that differ in what the view shows differ in it, but for a change smaller than
 /// its stride.
@@ -2674,6 +2799,7 @@ mod tests {
     use super::*;
     use t3dd_controls::canvas::rgb;
     use t3dd_controls::widgets::test_kit::{canvas as test_canvas, count_of};
+    use t3dd_renderer::helpers::grid::{GridView, Inks, color_at};
 
     const VIEW: Rect = Rect {
         x: 10,
@@ -3522,6 +3648,129 @@ mod tests {
         };
         target.floor(grid);
         (floor, ground)
+    }
+
+    /// The grid the engine draws, reckoned as its shader does, is that of this view: pixel by pixel,
+    /// from near and from far, the inks mixed as they are written. Fault to see failing: the fade of
+    /// the lines read in points, not in pixels; the two axes exchanged.
+    #[test]
+    fn the_grid_of_the_engine_is_that_of_this_view() {
+        /// Fixed (test): the most a channel may differ on average, and at the pixels that differ
+        /// most, one in a hundred, in steps of eight bits.
+        const MEAN: f32 = 1.0;
+        const FAR_OFF: f32 = 24.0;
+        let view = Rect {
+            x: 0,
+            y: 0,
+            w: 600,
+            h: 400,
+        };
+        let step = theme::chart().grid_step;
+        for (mut camera, name) in floor_cameras() {
+            camera.set_lens(camera.field(), view.w as f32 / view.h as f32);
+            let grid = Scene::new(&camera, view, None).floor_grid(2.0, step);
+            let (floor, _) = floor_of(&grid, view);
+            let mut sky = test_canvas(view.w as u32, view.h as u32);
+            let mut depth = vec![FAR; (view.w * view.h) as usize];
+            let mut kept = FloorKept::default();
+            if let Some(mut target) = Target::new(&mut sky, (&mut depth, &mut kept), view) {
+                target.ground(None);
+            }
+            let lines = engine_grid(2.0, step);
+            let seen_from = GridView {
+                extent: [600, 400],
+                rotation: camera.rotation(),
+                vertical_fov_rad: camera.field(),
+                origin: Vec3::new(0.0, axis_lift(), 0.0) - camera.eye(),
+            };
+            let (mut sum, mut far_off) = (0.0, 0);
+            for (x, y) in (0..view.h).flat_map(|y| (0..view.w).map(move |x| (x, y))) {
+                let (Some(here), Some(under)) = (floor.pixel(x, y), sky.pixel(x, y)) else {
+                    panic!("a pixel of the view");
+                };
+                let at = [x as u32, y as u32];
+                let [red, green, blue, opacity] =
+                    color_at(&lines, &seen_from, at, (true, Inks::Shown));
+                let laid = [blue, green, red].map(|channel| channel * f32::from(u8::MAX));
+                let mut worst = 0.0_f32;
+                for channel in 0..RGB_CHANNELS {
+                    let drawn = f32::from(under[channel]) * (1.0 - opacity) + laid[channel];
+                    worst = worst.max((drawn - f32::from(here[channel])).abs());
+                }
+                sum += worst;
+                far_off += i64::from(worst > FAR_OFF);
+            }
+            let mean = sum / (view.w * view.h) as f32;
+            assert!(mean <= MEAN, "{name}: {mean} on average");
+            assert!(
+                far_off * 100 <= view.w * view.h,
+                "{name}: {far_off} pixels far off"
+            );
+        }
+    }
+
+    /// Each part of a handle the engine draws is taken by the pointer, for its axis; the outline has
+    /// its twelve edges; without the tool that moves, no handle is drawn. Fault to see failing: the
+    /// points of the handles given in the world, not from the entity.
+    #[test]
+    fn the_handles_the_engine_draws_are_those_the_pointer_takes() {
+        let camera = Camera::start();
+        let chosen = (start_target(), Vec3::splat(0.5));
+        let mut shot = Shot {
+            camera: &camera,
+            grid_step: 1.0,
+            chosen: Some(chosen),
+            towards_light: None,
+            handles: true,
+            lit: Some(1),
+        };
+        let mut aids = ViewAids::default();
+        let scene = Scene::new(&camera, VIEW, None);
+        let Some((centre, ends)) = scene.axis_handles(chosen) else {
+            panic!("the entity is before the eye");
+        };
+        let [floor, outline, handles] = aids.of(VIEW, 2.0, &shot) else {
+            panic!("three batches");
+        };
+        assert_eq!(floor.kind, HelperKind::Grid);
+        assert_eq!(floor.depth, HelperDepth::Tested);
+        assert_eq!((outline.items.len(), handles.items.len()), (12, 9));
+        assert_eq!(handles.depth, HelperDepth::OnTop);
+        for (rank, part) in handles.items.iter().enumerate() {
+            // Near its end: at the centre the three shafts meet.
+            let near_end = part.from + (part.to - part.from) * 0.9;
+            let Some(point) = scene.screen_of(chosen.0 + near_end) else {
+                panic!("the part is before the eye");
+            };
+            assert_eq!(axis_under(centre, ends, point, 1.0), Some(rank / 3));
+            let is_lit = part.color == engine_ink(handle_lit());
+            assert_eq!(is_lit, rank / 3 == 1, "the part {rank}");
+        }
+        shot.handles = false;
+        assert!(aids.of(VIEW, 2.0, &shot)[2].items.is_empty());
+        shot.chosen = None;
+        assert!(aids.of(VIEW, 2.0, &shot)[1].items.is_empty());
+    }
+
+    /// What the engine draws over the view is written again at each image without an allocation.
+    /// Fault to see failing: the lists made again at each image.
+    #[test]
+    fn the_aids_of_the_engine_allocate_nothing_once_warm() {
+        let camera = Camera::start();
+        let shot = Shot {
+            camera: &camera,
+            grid_step: 1.0,
+            chosen: Some((start_target(), Vec3::splat(0.5))),
+            towards_light: None,
+            handles: true,
+            lit: None,
+        };
+        let mut aids = ViewAids::default();
+        let _ = aids.of(VIEW, 2.0, &shot);
+        let made = t3dd_base::test_support::allocations_of!(|| {
+            let _ = aids.of(VIEW, 2.0, &shot);
+        });
+        assert_eq!(made, 0);
     }
 
     #[test]

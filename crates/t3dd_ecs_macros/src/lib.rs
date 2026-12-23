@@ -2,7 +2,7 @@
 //! `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SameBits)]`, `#[derive(SystemNeeds)]`,
 //! `component_set!` and `#[system]`.
 //!
-//! Work package P1, lots L6a and L6b. Design: `docs/design/ecs.md` (§3.4, §3.6, §3.9,
+//! Work package P1, lots L6a and L6b. Design: `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md` (§3.4, §3.6, §3.9,
 //! §3.17.1, §3.18 to §3.22, §4; amendments 20 and 24, §15).
 //!
 //! The expansion writes what a person would write by hand against `t3dd_ecs`, which

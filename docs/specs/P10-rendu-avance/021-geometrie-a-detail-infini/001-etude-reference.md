@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules de l'app de référence parcourus** | constructeur et outils de la géométrie virtualisée (survol), Engine (partie de la géométrie virtualisée de l'app de référence : ressources, streaming, proxy de scène), RenderCore (aptitude de plateforme), Renderer (partie de la géométrie virtualisée de l'app de référence : culling, rastérisation, shading, ray tracing), shaders la géométrie virtualisée de l'app de référence, MetalRHI (exigences seulement) |
-| **Design associé** | `docs/design/geometrie-virtualisee.md` |
+| **Design associé** | `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 

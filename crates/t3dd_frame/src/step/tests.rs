@@ -1,5 +1,5 @@
 //! The step on the test's thread: a scheduler with no worker of frame, so that every node of
-//! the step runs where the allocations are counted (`docs/design/frame.md` §6, C-2).
+//! the step runs where the allocations are counted (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §6, C-2).
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -68,12 +68,10 @@ use super::{
     StepTemplate,
 };
 use crate::clock::{RateAnchor, SimClock, SimStep};
-use crate::conductor::{LotKind, TrackLot};
+use crate::conductor::TrackLot;
 use crate::family::{Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota};
-use crate::ring::FrameSlot;
 use crate::settings::{FrameFamilyBudgets, FrameFamilySettings};
 use crate::test_support::declare_test_family;
-use crate::track::DatedQueue;
 
 /// A value the system of the test reads.
 #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, Component)]
@@ -143,34 +141,7 @@ pub(crate) fn play(
     )?)
 }
 
-/// The lot of steps of the track of the tests in `world`, at 120 steps a second, with a slot,
-/// and the dated queue the conductor gives a lot of steps: the queue of the track, reserved at
-/// its birth to the room of its list of returns.
-pub(crate) fn step_lot(world: World) -> TrackLot {
-    let rate = Rate::whole(120);
-    let track = TrackId::MAIN;
-    let mut lot = TrackLot::new(
-        track,
-        world,
-        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock),
-        RateAnchor::at_birth(rate),
-        SimStep::of_rate(rate),
-        8,
-    );
-    lot.queue = DatedQueue::with_capacity(lot.returns.free());
-    lot.slot = Some(FrameSlot::new(track, 64));
-    lot
-}
-
-/// Arms `lot` for `ticks` steps from `first`, as the conductor does at a launch.
-pub(crate) fn arm(lot: &mut TrackLot, first: TickIndex, ticks: u32) {
-    lot.prepare(LotKind::Step, true);
-    lot.plan.first = first;
-    lot.plan.ticks = ticks;
-    if let Some(slot) = lot.slot.as_mut() {
-        slot.restart(first);
-    }
-}
+pub(crate) use crate::test_support::{arm, step_lot};
 
 /// The lot of a track, in an input.
 pub(crate) fn lot_in(input: &mut dyn RunInput) -> Outcome<&mut TrackLot> {
@@ -624,6 +595,58 @@ fn boundary_steps_allocate_nothing() -> Outcome {
     let mut input = tally_lots(unlimited_boundary, &calls, &|count, _| count == 3)?;
     let lot = lot_in(&mut *input)?;
     // Each step played the two digits the system sent at the step before.
+    assert!(lot.world.resource::<tally::Tally>()?.digits > 0);
+    Ok(())
+}
+
+/// A sampler that presses once a step.
+struct Pressing(t3dd_command::CommandId);
+
+impl crate::input::BoundarySampler for Pressing {
+    fn sample(
+        &mut self,
+        _: crate::input::BoundaryAt,
+        sink: &mut dyn t3dd_command::PlayActionSink,
+    ) -> crate::input::SampleReport {
+        let written = tally::push_press(self.0, sink);
+        crate::input::SampleReport {
+            written: u32::from(written),
+            refused: u32::from(!written),
+        }
+    }
+}
+
+#[test]
+fn sampled_steps_allocate_nothing() -> Outcome {
+    let registry = Arc::new(tally::tally_commands());
+    let command = registry.find("tally.press.run").ok_or("the press")?;
+    let reader = BoundarySettingsReader {
+        read: unlimited_boundary,
+        ..tally::TALLY_READER
+    };
+    let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
+    let mut world = tally_world()?;
+    let (_, limits) = (tally::TALLY_READER.read)(&world, Rate::whole(120));
+    let mut players = t3dd_command::PlayerTable::new(&limits).map_err(|error| error.0)?;
+    players.add(true).ok_or("player 0")?;
+    world.insert_resource(players)?;
+    let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
+        if round == 0 {
+            let (track, rate) = (lot.track(), lot.plan.anchor.rate);
+            // Placed before the table opens: the opening makes its reserve.
+            lot.boundary.set_sampler(Some(Box::new(Pressing(command))));
+            lot.boundary.open(track, &mut lot.world, rate)?;
+        }
+        Ok(())
+    };
+    let mut after = |lot: &mut TrackLot, _: u32| -> Outcome {
+        let last = lot.boundary.last_sample().ok_or("a sampling")?;
+        assert_eq!((last.written, last.refused), (1, 0));
+        assert!(registry.take_outbound().is_none(), "nobody waits");
+        Ok(())
+    };
+    let mut input = counted_lots(world, template, &[], &mut before, &mut after)?;
+    let lot = lot_in(&mut *input)?;
     assert!(lot.world.resource::<tally::Tally>()?.digits > 0);
     Ok(())
 }
@@ -1409,7 +1432,7 @@ fn a_change_at_the_same_version_is_seen() -> Outcome {
 
 /// A boundary its world refuses to open — the deadline of its reads not declared — leaves no
 /// table open at the registry: a call to its track is refused at the gate, never left in a queue
-/// no boundary reads (`docs/design/frame.md` amendment 46).
+/// no boundary reads (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_boundary_its_world_refuses_leaves_no_table_open() -> Outcome {
     static WITHOUT_DEADLINE: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {

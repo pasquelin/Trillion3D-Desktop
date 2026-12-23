@@ -1,6 +1,6 @@
 //! Engine facade assembling the runtime crates.
 //!
-//! Work package P1. Design: `docs/design/core.md` (§3.7, §9, §14).
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` (§3.7, §9, §14).
 //!
 //! The facade starts a host: it reads the machine once, builds the registry of settings with
 //! every set, reads the files of the project, of the player and of the session, then the
@@ -30,6 +30,8 @@
 //!   there (`clippy::print_stdout` refused); what the start says goes to the standard error.
 
 #![deny(clippy::print_stdout)]
+// A line for the person goes by `t3dd_base::say!` and `say_error!`, which no closed stream stops.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
 
 mod boot;
 mod engine_commands;
@@ -60,7 +62,7 @@ pub use host::{
     HostState, HostStatus, LaunchGrants, ProgramBoundaryReport, ProgramStep, ProgramTrack,
     ProgramTrackOpener, ProgramTrackRefused, Serve, ServedBy, ServerCounters, SetFollower,
 };
-pub use run::{Engine, EngineBuilder, ExitCause, ExitReport};
+pub use run::{Engine, EngineBuilder, ExitCause, ExitReport, MainThreadEngine};
 pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_its_way};
 #[cfg(unix)]
 pub use signals::stop_signals_listened;

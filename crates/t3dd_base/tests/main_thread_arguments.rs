@@ -1,5 +1,5 @@
 //! The reading of the arguments of the test programs without the standard harness, before
-//! `libtest-mimic` (`tests/common/main_thread_arguments.rs`, `010-carte-graphique/amendements/054-les-programmes-d-essai-sans-le-harnais-standard-lisent-leurs.md`),
+//! `libtest-mimic` (`tests/common/main_thread_arguments.rs`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`),
 //! under the standard harness, on every system: the reading holds no call that wants the main
 //! thread. The own flags a program declares are an argument of the reading: these tests give
 //! flags of their own, of the two forms, and include nothing of a crate above this one; they live

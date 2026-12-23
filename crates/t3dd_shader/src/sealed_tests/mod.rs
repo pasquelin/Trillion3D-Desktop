@@ -1,5 +1,5 @@
 //! The tests of the module that read the package of test shaders the tooling seals
-//! (`docs/design/shaders-et-pipelines.md` §12, §14): its artifacts, its signed table and its
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/007-plan-de-tests-et-de-mesures.md` §12, §14): its artifacts, its signed table and its
 //! signature, verified for real under the key of the build, put into a package of the format of the
 //! engine, loaded and prepared by the system on a device the module `gpu` opens and arms. Each is
 //! ignored by default and run by the step `sealed-draw` of `tools/check.sh`, which exports the folder
@@ -16,19 +16,8 @@ pub(crate) mod load;
 pub(crate) mod loading;
 mod system;
 
-use std::path::{Path, PathBuf};
-
-use t3dd_collections::ContentHash;
+use t3dd_gpu::conformance::SealedPackage;
 use t3dd_shader_package::format::SIGNATURE_BYTES;
-
-/// Fixed (format): the variable that names the folder of the package (`008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md`
-/// point 5).
-const PACKAGE_VARIABLE: &str = "T3DD_TEST_SHADERS";
-
-/// Fixed (format): what a sealed test says without the package (`008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md`
-/// point 1).
-const NO_PACKAGE: &str = "skipped: no sealed test shaders (run cargo xtask call \
-                          dev.test_shaders.generate and export what it says)";
 
 /// The package of test shaders: its signed table, its signature, and its artifacts in the order
 /// of its table.
@@ -40,49 +29,36 @@ struct TestShaders {
 }
 
 impl TestShaders {
-    /// The package of the folder the variable names; none, said, without it.
+    /// The package of the folder the variable names; none, said, without it. Each artifact is
+    /// placed at the rank of its hash in the table.
     fn read() -> Option<Self> {
-        let found =
-            std::env::var_os(PACKAGE_VARIABLE).map(|folder| Self::read_in(&PathBuf::from(folder)));
-        if found.is_none() {
-            eprintln!("{NO_PACKAGE}");
-        }
-        found
-    }
-
-    /// The package of `folder`: a file that cannot be read fails the test, the package was asked
-    /// for and is not there. Each artifact is placed at the rank of its hash in the table.
-    fn read_in(folder: &Path) -> Self {
-        let read = |name: &str| {
-            std::fs::read(folder.join(name)).unwrap_or_else(|error| {
-                panic!("{PACKAGE_VARIABLE} names {folder:?}, whose {name} is unreadable: {error}")
-            })
-        };
-        let table = read("table");
-        let signature: [u8; SIGNATURE_BYTES] = read("signature")
-            .try_into()
-            .unwrap_or_else(|_| panic!("the signature of {folder:?} has not its length"));
-        let Some(head) = t3dd_gpu_words::SealTable::open(&table) else {
-            panic!("the table of {folder:?} is not one");
-        };
-        let mut hashes: Vec<ContentHash> = Vec::new();
-        let Some(()) = head.read(&mut |entry| hashes.push(entry.hash)) else {
-            panic!("the table of {folder:?} cannot be read");
-        };
-        let mut artifacts: Vec<Option<(String, Vec<u8>)>> = vec![None; hashes.len()];
-        for name in ["depth_pair", "read_texels", "triangle", "write_args"] {
-            let bytes = read(&format!("{name}.metallib"));
-            let hash = ContentHash::of(&bytes);
-            let Some(rank) = hashes.iter().position(|listed| *listed == hash) else {
-                panic!("{name}.metallib of {folder:?} is not in its table");
-            };
-            artifacts[rank] = Some((name.to_owned(), bytes));
-        }
-        Self {
-            table,
-            signature,
-            artifacts: artifacts.into_iter().flatten().collect(),
-        }
+        let package = SealedPackage::for_a_test()?;
+        let mut artifacts: Vec<(u32, String, Vec<u8>)> = [
+            "depth_pair",
+            "read_span",
+            "read_texels",
+            "sample_case",
+            "triangle",
+            "write_args",
+            "write_id",
+        ]
+        .into_iter()
+        .map(|name| {
+            let (bytes, rank) = package
+                .artifact(name)
+                .unwrap_or_else(|fault| panic!("{fault}"));
+            (rank, name.to_owned(), bytes)
+        })
+        .collect();
+        artifacts.sort_by_key(|(rank, _, _)| *rank);
+        Some(Self {
+            table: package.table().to_vec(),
+            signature: *package.signature(),
+            artifacts: artifacts
+                .into_iter()
+                .map(|(_, name, bytes)| (name, bytes))
+                .collect(),
+        })
     }
 
     /// The rank of the artifact `name` in the table.

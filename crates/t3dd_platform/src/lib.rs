@@ -1,9 +1,9 @@
 //! Windowing and OS event pump: the module `window`.
 //!
-//! Work package P2. Design: `docs/design/presentation.md` (§3.6, §3.7, §3.8, §3.20, §4, §9).
+//! Work package P2. Design: `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` (§3.6, §3.7, §3.8, §3.20, §4, §9).
 //!
 //! The loop of the system's events runs on the main thread, given by the facade through its door
-//! (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md`): only that thread speaks to the window system. Every other thread asks
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): only that thread speaks to the window system. Every other thread asks
 //! through a bounded queue of requests (`WindowClient`), which wakes the loop once per batch; the
 //! loop creates, changes and destroys the windows between two of its turns, dates each event at
 //! its receipt and writes it into the ring of the window that the module `input` offers. The table
@@ -26,9 +26,12 @@ pub(crate) mod commands;
 pub mod conformance;
 pub mod cursor;
 pub mod display;
+pub mod event_line;
 pub(crate) mod facts;
 pub mod full_screen_exit;
+pub mod header;
 pub mod keepalive;
+pub mod keys;
 pub mod line;
 pub mod menu_band;
 pub mod module;
@@ -52,15 +55,22 @@ pub use backend::{
 };
 pub use button_plan::{ButtonsOnRow, HeadOnRow, PlaceBack, SystemButtonsRow, button_group};
 pub use client::{
-    AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec, WindowView,
+    AttentionKind, ChildRole, ChildWindow, WindowChange, WindowClient, WindowId, WindowMode,
+    WindowPlace, WindowPlacement, WindowSpec, WindowView,
 };
 pub use cursor::{CursorIcon, CursorMode};
 pub use display::{
     DisplayInfo, DisplayKey, DisplayListView, DisplayReadOutcome, DisplayReads, DisplaySource,
     DisplayTable, HdrCaps,
 };
+pub use event_line::{EventLine, EventLineMaker, EventWindows, WindowFrame};
 pub use full_screen_exit::{GiveBackOnExit, bar_window_to_put_away};
+pub use header::{
+    HeaderLine, HeaderLineMaker, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows,
+    PublishOutcome, WindowHeader, WindowPart, WindowPartCell, WindowPartWriter, WindowPartZone,
+};
 pub use keepalive::{HeldWindow, WindowKeepAlive};
+pub use keys::{KeyModifiers, KeyPlace, LogicalKey, NamedKey};
 pub use line::{LineWindows, NoticeRing, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};
 pub use module::{BackendMaker, MODULE, MODULE_NAME, WindowModule, window_client};
@@ -89,5 +99,17 @@ pub mod codes {
         /// The system does not give the focus to a window hidden or minimised: show it, or give it
         /// back, in the same call.
         pub FOCUS_REFUSED = "window.focus_refused";
+        /// A header of the interface was asked, and no module serves it: switch the module
+        /// `system_ui` on, or ask the header of the system.
+        pub HEADER_NEEDS_SYSTEM_UI = "window.header_needs_system_ui";
+        /// A header of the interface is not available on this system yet: ask the header of the
+        /// system.
+        pub HEADER_UNAVAILABLE = "window.header_unavailable";
+        /// A window whose header is the interface's has no frame drawn by the system: give one of
+        /// the two, not both.
+        pub HEADER_CONFLICT = "window.header_conflict";
+        /// This system puts no menu nor tooltip over a window where it is asked: draw it inside the
+        /// window.
+        pub CHILD_UNAVAILABLE = "window.child_unavailable";
     }
 }

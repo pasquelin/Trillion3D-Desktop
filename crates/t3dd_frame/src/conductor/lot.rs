@@ -1,21 +1,23 @@
-//! What a lot carries (`docs/design/frame.md` §3.6, §3.8): the owned input of
+//! What a lot carries (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.6, §3.8): the owned input of
 //! the lots of a track — steps and service — and of the images of an output stage. Each input
 //! is boxed once, when its owner is born, and the box moves between the conductor and the
 //! workers at each lot, without allocation; the nodes reach it in `&mut` through
 //! `RunInput::as_any_mut`.
 
 use core::any::Any;
+use core::num::NonZeroUsize;
+use std::sync::Arc;
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{ErrorCode, FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_base::{ErrorCode, FrameIndex, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::{InlineVec, SequencedRing};
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
 use t3dd_ecs::change::{NodeSet, UnnamedWrites};
 use t3dd_ecs::spatial::PropagationCosts;
-use t3dd_ecs::{AuthorityCheck, World};
+use t3dd_ecs::{AuthorityCheck, RoomToFree, World};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
-use t3dd_tasks::{BoundGraph, RunInput};
+use t3dd_tasks::{BoundGraph, RunInput, SuspensionMark};
 
 use super::activity::OutputBoard;
 use super::consumers::{ConsumerEntry, FeedScratch, LateChannel, LateFiller};
@@ -24,18 +26,42 @@ use super::mail::{
     SettingsRoute, exchange_room, reserve_total,
 };
 use super::output::{ImageRequest, OutputId};
-use super::port::LotKind;
+use super::port::{FrameCompletionPort, LotKind, RetiredPort};
 use super::service::ServiceBundle;
+use super::waiter::WakeHandle;
+use crate::cadence::{ImagePlacing, UNPLACED};
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
 use crate::commands::{MainServiceCounts, TrackControl};
 use crate::history::{HistoryWaits, ImageRecord, ImageShown};
 use crate::idle::ImagesWanted;
 use crate::interp::DisplayInstant;
 use crate::publish::{FeedReport, FreeTask, PublishCursor};
-use crate::ring::{FrameRing, FrameSlot, RingOrder};
+use crate::ring::{FrameRing, FrameSlot, JoinRoom, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
-use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
+use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary, Waiting};
 use crate::track::{DatedQueue, FrameError, GROUP_TRACKS, GroupCheck};
+
+/// Where the publication of a lot starts from, when it does not go on from its cursor. Both may
+/// wait at once; the lot holds them in one field, so an ordinary lot reads one empty field.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct PublishFrom {
+    /// The resume of a run of publications the conductor repaired (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21
+    /// point 4 (d)): node 1 gives it to the publication at the first step of the lot. Kept by a
+    /// lot without a step for the next one.
+    resume: Option<PublishCursor>,
+    /// Where the last two steps of the lot publish from while a view is late, set by the
+    /// conductor at each lot of steps (`FrameRing::late_since`): node 1 gives it to the
+    /// publication at the last step but one, or at the only one.
+    rejoin: Option<PublishCursor>,
+}
+
+impl PublishFrom {
+    /// Whether it holds neither a resume nor a rejoin.
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.resume.is_none() && self.rejoin.is_none()
+    }
+}
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
 /// the lot comes back: decided by the closing node, node 10.
@@ -87,13 +113,13 @@ pub struct TrackLot {
     /// The state of the boundary of the track: the table of its commands, the history of its
     /// documents, the hook of its boundary, and what node 1 read of its settings.
     pub boundary: TrackBoundary,
-    /// The resume of a run of publications the conductor repaired (`frame.md` amendment 21
-    /// point 4 (d)): node 1 gives it to the publication at the first step of the lot, and
-    /// empties it. None in an ordinary lot; kept by a lot without a step for the next one.
-    pub(crate) resume: Option<PublishCursor>,
+    /// Where the publication of the lot starts from, when it does not go on from its cursor: a
+    /// resume or a rejoin (`PublishFrom`). One field, empty in an ordinary lot, the only one
+    /// node 1 reads there (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (e), (k), S10).
+    publish_from: Option<PublishFrom>,
     /// Set by the conductor on the first lot of steps after the track was resumed from a pause
     /// (`SimTrack::resume`) or woken by the loop (`Rest::wake`): the steps the sleep would have
-    /// skipped end there, since either wakes an asleep track (`docs/design/frame.md` amendment
+    /// skipped end there, since either wakes an asleep track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` amendment
     /// 13 point 99 (b), amendment 63).
     pub(crate) resumed: bool,
     /// The steps of a turn of its clock in lockstep, set by the conductor at each lot of steps;
@@ -116,22 +142,29 @@ pub struct TrackLot {
     /// Under `frame.idle.verify`, what wrote in that step without naming a system, by cause
     /// (`World::unnamed_writes_in`), read by node 10 with `writers`.
     pub(crate) unnamed: UnnamedWrites,
-    /// The cell of control of the track (`frame.md` amendment 14 point 121): what the conductor
+    /// The cell of control of the track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 121): what the conductor
     /// tells the handlers of `frame.pause`, `frame.step` and `frame.resume`, the order they
     /// leave, and the ends node 1 gives back. Node 1 lends it to the handlers of its boundary.
     pub control: TrackControl,
     /// The writer of the history of the steps of the track, set when the track is born
-    /// (`docs/design/frame.md` amendment 17 point 157 (b)).
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 157 (b)).
     pub(crate) history: Option<crate::history::StepHistory>,
     /// The systems present that kept the track awake at the last decision of node 10, filled
-    /// again only when they change (`docs/design/frame.md` amendment 14 point 137 (a)).
+    /// again only when they change (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)).
     pub(crate) awake_by: crate::idle::AwakeBy,
-    /// The lanes the publication of its steps keeps ready (`frame.md` amendment 71): marked by
+    /// The systems suspended after a panic, as node 10 of its last step read them: changed since,
+    /// they wake the track asleep (`SleepRule::follow_suspensions`).
+    pub(crate) suspensions: Option<SuspensionMark>,
+    /// The lanes the publication of its steps keeps ready (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71): marked by
     /// node 10 of each step, brought down by the trim of its lot of service, off the steps.
     pub(crate) reserves: crate::publish::PublishReserves,
     /// The publication of the graph of steps the track last published by, held by node 10:
     /// what the trim of its lot of service brings the cases of (`PublishFeed::bring_cases`).
     pub(crate) publication: Option<std::sync::Arc<crate::publish::PublishFeed>>,
+    /// The rows the steps of the track published sheared, since its birth: node 10 adds what
+    /// its round counted, only when a part counted one
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`, A21.17).
+    pub(crate) sheared_rows: u64,
 }
 
 impl TrackLot {
@@ -162,7 +195,7 @@ impl TrackLot {
             wait_retry: false,
             service: ServiceLoad::default(),
             boundary,
-            resume: None,
+            publish_from: None,
             resumed: false,
             turn_steps: 0,
             images_wanted: None,
@@ -172,8 +205,10 @@ impl TrackLot {
             control: TrackControl::default(),
             history: None,
             awake_by: crate::idle::AwakeBy::default(),
+            suspensions: None,
             reserves: crate::publish::PublishReserves::default(),
             publication: None,
+            sheared_rows: 0,
         }
     }
 
@@ -214,7 +249,74 @@ impl TrackLot {
     /// Whether the lot carries the resume of a run of publications: what the tests read.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn carries_resume(&self) -> bool {
-        self.resume.is_some()
+        self.resume_waits()
+    }
+
+    /// Whether the lot carries the resume of a run of publications not given yet.
+    #[inline]
+    pub(crate) fn resume_waits(&self) -> bool {
+        self.publish_from.is_some_and(|from| from.resume.is_some())
+    }
+
+    /// Adds `resume` to the resume the lot carries (`PublishCursor::merge`): a lot without a
+    /// step keeps it for the next one.
+    pub(crate) fn add_resume(&mut self, resume: PublishCursor) {
+        let from = self.publish_from.get_or_insert_default();
+        from.resume = Some(PublishCursor::merge(from.resume, resume));
+    }
+
+    /// Sets the resume the lot carries to `resume`, in place of any: what the tests write.
+    #[cfg(test)]
+    pub(crate) fn set_resume(&mut self, resume: PublishCursor) {
+        self.publish_from.get_or_insert_default().resume = Some(resume);
+    }
+
+    /// Sets where the last two steps of the lot publish from while a view is late
+    /// (`FrameRing::late_since`), at each lot of steps; `None` when no view is late. A resume
+    /// the lot carries stays.
+    #[inline]
+    pub(crate) fn set_rejoin(&mut self, rejoin: Option<PublishCursor>) {
+        match (self.publish_from.as_mut(), rejoin) {
+            (Some(from), _) => {
+                from.rejoin = rejoin;
+                if from.is_empty() {
+                    self.publish_from = None;
+                }
+            }
+            (None, Some(_)) => {
+                self.publish_from = Some(PublishFrom {
+                    resume: None,
+                    rejoin,
+                });
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Node 1, at a step of a lot that carries a `PublishFrom`: takes its resume, and its rejoin
+    /// when `rejoin_due`, the step being the last but one or the only one. The field is emptied
+    /// once both are taken.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn take_publish_from(
+        &mut self,
+        rejoin_due: bool,
+    ) -> (Option<PublishCursor>, Option<PublishCursor>) {
+        let Some(from) = self.publish_from.as_mut() else {
+            return (None, None);
+        };
+        let resume = from.resume.take();
+        let rejoin = if rejoin_due { from.rejoin.take() } else { None };
+        if from.is_empty() {
+            self.publish_from = None;
+        }
+        (resume, rejoin)
+    }
+
+    /// Whether the lot carries a resume or a rejoin: one test, what an ordinary lot reads.
+    #[inline]
+    pub(crate) fn publishes_from(&self) -> bool {
+        self.publish_from.is_some()
     }
 
     /// Sets what the next lot is, and whether its end wakes the conductor.
@@ -273,6 +375,10 @@ pub struct ServiceLoad {
     /// while the ring grew (`FrameRing::take_back_lent`): the list keeps its room then, never
     /// given back on the thread of the conductor, until the next lot that trims takes it.
     pub trim_slots: Vec<FrameSlot>,
+    /// The room of the joins of the track (`JoinRoom`), lent with the free slots to a lot of
+    /// service that trims (`FrameRing::lend_room`): node S5 gives it all back below the whole
+    /// share, on the worker. Empty in every other lot.
+    pub(crate) join_room: JoinRoom,
     /// Whether the lot gives back the memory a peak of publication took (`PeakWatch`): node S5
     /// trims the lanes of the publication alone, unless its demand carries the whole trim, and
     /// lets it down.
@@ -296,7 +402,7 @@ pub struct ServiceLoad {
     /// read by the conductor on the return. Zero: the lot ran for nothing
     /// (`ConductorStatus::service_lots_idle`).
     pub progress: u32,
-    /// In a lot launched for the check of a group (`ServiceDemand::GROUP_CHECK`, `frame.md`
+    /// In a lot launched for the check of a group (`ServiceDemand::GROUP_CHECK`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 17 point 153): the lots of the other tracks of the group, lent by the conductor
     /// and given back to their tracks on the return; empty in any other lot.
     pub(crate) group_lots: InlineVec<Box<dyn RunInput>, { GROUP_TRACKS - 1 }>,
@@ -318,8 +424,27 @@ pub struct ServiceLoad {
     /// What node S0 found; none where no node S0 ran.
     pub(crate) group_verdict: Option<Result<(), FrameError>>,
     /// The reserve anew of the rings of the history of the track the conductor asks: node S6
-    /// reserves them (`docs/design/frame.md` amendment 67 point 8).
+    /// reserves them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67 point 8).
     pub(crate) history_reserve: Option<HistoryReserve>,
+}
+
+impl ServiceLoad {
+    /// Hands `room`, what a node of the lot gave up (the trim of the modules), to the worker of
+    /// the background that frees what node S5 gave up, after it: the lot frees nothing of it, nor
+    /// of the task node S5 made, which the new task holds and runs first. One box made, off the
+    /// steady state; nothing for an empty `room`.
+    pub fn free_apart(&mut self, room: RoomToFree) {
+        if room.is_empty() {
+            return;
+        }
+        let before = self.gone.take();
+        self.gone = Some(Box::new(move |context| {
+            if let Some(before) = before {
+                before(context);
+            }
+            drop(room);
+        }));
+    }
 }
 
 /// A reserve anew of the rings of the history of a track, made by node S6 of its lot of
@@ -370,6 +495,49 @@ impl ImageRings {
         self.fresh
             .extend((0..count).map(|_| SequencedRing::new(records)));
         self.retired.reserve(count);
+        true
+    }
+}
+
+/// The port of end the lot of service of the main track reserves for a new `frame.tracks.limit`
+/// (node S6), and what the conductor gives back to be dropped there: no port, nor the list of
+/// the ports replaced, is reserved or dropped on the thread of the conductor.
+#[derive(Default)]
+pub(crate) struct PortOrder {
+    /// The order of the conductor it is made for.
+    pub(crate) generation: u64,
+    /// The lots the port holds and the wake of the conductor, as the conductor asks at the
+    /// launch.
+    pub(crate) wanted: Option<(NonZeroUsize, WakeHandle)>,
+    /// The places the list of the ports replaced needs, as the conductor asks with the port.
+    pub(crate) retired_places: usize,
+    /// The port reserved, which the conductor takes on the return.
+    pub(crate) fresh: Option<Arc<FrameCompletionPort>>,
+    /// An empty list of the ports replaced, of `retired_places` places at least: the conductor
+    /// takes it in exchange for its own, full, and gives its own back here.
+    pub(crate) retired_room: Vec<RetiredPort>,
+    /// A port the conductor let go, or one made for an order it no longer holds: dropped by
+    /// node S6.
+    pub(crate) dropped: Option<Arc<FrameCompletionPort>>,
+    /// A port replaced, unregistered once its lots all came back, given at the launch: dropped by
+    /// node S6, the lot asked for it.
+    pub(crate) released: Option<Arc<FrameCompletionPort>>,
+}
+
+impl PortOrder {
+    /// Node S6: what the conductor gave back dropped, the port asked reserved, with room for the
+    /// list of the ports replaced. Off the steps; a test of three `Option`s when none is asked.
+    /// Whether a port was reserved; a port replaced dropped is counted as the lot leaves.
+    pub(crate) fn reserve(&mut self) -> bool {
+        drop(self.dropped.take());
+        drop(self.released.take());
+        let Some((capacity, wake)) = self.wanted.take() else {
+            return false;
+        };
+        self.fresh = Some(Arc::new(FrameCompletionPort::new(capacity, wake)));
+        if self.retired_room.capacity() < self.retired_places {
+            self.retired_room = Vec::with_capacity(self.retired_places);
+        }
         true
     }
 }
@@ -442,7 +610,7 @@ pub struct MainServiceLoad {
     /// The hook of the service lot: the swap of the game code, between two steps.
     pub hook: Option<ServiceHook>,
     /// The board of the outputs of the conductor, lent to the modules installed in the lot
-    /// (`ServiceContext::output`, `frame.md` amendment 24 point 4).
+    /// (`ServiceContext::output`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 24 point 4).
     pub output: Option<OutputBoard>,
     /// The counts of the main service, read by `frame.status`: the swaps of the game code the
     /// hook made, failed or let pass their cap, written by the hook; the lots whose node S2
@@ -473,11 +641,16 @@ pub struct MainServiceLoad {
     /// reload of the rings of the history that began, changed or ended in the series, as node S2
     /// read them: the conductor follows them.
     pub(crate) history_waits: HistoryWaits,
+    /// The wait of `frame.tracks.limit` for the reload of the port of end that began, changed or
+    /// ended in the series, as node S2 read it: the conductor follows it.
+    pub(crate) limit_wait: Waiting<u16>,
     /// The rings of images node S6 reserves anew for the stages.
     pub(crate) image_rings: ImageRings,
+    /// The port of end node S6 reserves for a new `frame.tracks.limit`.
+    pub(crate) port_order: PortOrder,
     /// The tracks the conductor removed since the last lot of the main track, in exchange for its
     /// own list when the lot leaves: node S2 takes their values out of the registry of the
-    /// settings (`track_removed`) before any birth, and leaves it empty (`frame.md` amendment 46).
+    /// settings (`track_removed`) before any birth, and leaves it empty (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
     pub(crate) removed: Vec<TrackId>,
 }
 
@@ -522,7 +695,9 @@ impl MainServiceLoad {
             budget_step_ns: 0,
             clock_waits: Vec::with_capacity(tracks),
             history_waits: HistoryWaits::default(),
+            limit_wait: Waiting::Nothing,
             image_rings: ImageRings::default(),
+            port_order: PortOrder::default(),
             removed: Vec::with_capacity(tracks),
         }
     }
@@ -592,12 +767,19 @@ pub(crate) const fn asks_service(wants_service: bool, wait_retry: bool) -> bool 
     wants_service || wait_retry
 }
 
-/// The room of a list of the rings and clocks said reloaded, for `tracks` tracks: each of the
-/// reloads of the clock of each; a stage is never reloaded.
+/// The room of a list of the rings, clocks and ports said reloaded, for `tracks` tracks: each of
+/// the reloads of the clock of each; a stage is never reloaded.
 pub(crate) fn reloads_for(tracks: usize) -> usize {
-    // And the rings of the history, said reloaded once for every track.
-    tracks.saturating_mul(CLOCK_RELOADS.len()).saturating_add(1)
+    // And the rings of the history, the port of end and the window of the delays, each said
+    // reloaded once for every track.
+    tracks
+        .saturating_mul(CLOCK_RELOADS.len())
+        .saturating_add(COMMON_RELOADS)
 }
+
+/// Fixed (structure): the reloads said once for every track, not per track: the rings of the
+/// history, the port of end and the window of the delays.
+const COMMON_RELOADS: usize = 3;
 
 /// The lists of the main service state, reserved off the frame while it is out in a lot of
 /// service, when a track or a stage is added: the state that comes back
@@ -639,11 +821,13 @@ impl SpareOwnerLists {
 pub struct ImageInput {
     notify: bool,
     output: OutputId,
-    /// The generation of the place of the stage (`frame.md` amendment 39 point 5): with
+    /// The generation of the place of the stage (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 5): with
     /// `output`, the identity of the stage for its whole life, which a stage taking the place
     /// again does not share.
     pub(crate) generation: u32,
     applied: u32,
+    /// Whether every consumer returned from its call at this image.
+    fed: bool,
     /// The number of the image.
     pub image: FrameIndex,
     /// What the stage asked for this image.
@@ -662,15 +846,21 @@ pub struct ImageInput {
     /// What the head node of the image said of the instant it shows (`note_shown`), for the
     /// history of the images of the stage; none when it said nothing.
     shown: Option<ImageShown>,
+    /// The main track and its rate, written by the conductor as an image that has consumers
+    /// leaves: what `place_image` follows.
+    pub(crate) main: Option<(TrackId, Rate)>,
+    /// Where the images of the stage fall between the steps, made by the conductor at the first
+    /// inscription of a consumer (`ready_placing`); none on a stage that never had one.
+    pub(crate) placing: Option<Box<ImagePlacing>>,
     /// The consumers of the slots of the stage, in the order of their inscription, the list
-    /// reserved when the stage is added (`frame.md` amendment 55 point 2 (b)).
+    /// reserved when the stage is added (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 2 (b)).
     pub(crate) consumers: Vec<ConsumerEntry>,
     /// The most consumers the stage holds (`frame.consumers.max_per_stage` when it was added).
     pub(crate) consumers_most: usize,
     /// What the head node of the image hands the consumers, reserved off the image.
     pub(crate) feed: FeedScratch,
     /// The channel presented late of this image, and the one of the image before: what its
-    /// version is moved by (`frame.md` amendment 55 point 4).
+    /// version is moved by (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 4).
     pub(crate) late: LateChannel,
 }
 
@@ -689,6 +879,7 @@ impl ImageInput {
             output,
             generation: 0,
             applied: 0,
+            fed: false,
             image: FrameIndex(0),
             request: ImageRequest::at(Nanos(0)),
             taken: Vec::with_capacity(slots),
@@ -697,6 +888,8 @@ impl ImageInput {
             copies,
             gpu_ns: None,
             shown: None,
+            main: None,
+            placing: None,
             consumers: Vec::with_capacity(consumers),
             consumers_most: consumers,
             feed: FeedScratch::new(slots),
@@ -714,12 +907,92 @@ impl ImageInput {
         self.late.filler()
     }
 
+    /// Makes what places the images of the stage, for steps at `steps`, at its first consumer;
+    /// already made, reads its rules again: they moved unread while the stage had no consumer.
+    /// Off the image: it allocates.
+    ///
+    /// # Errors
+    ///
+    /// `setting.out_of_range`: a rule of the delay of display out of the range of its setting.
+    pub(crate) fn ready_placing(&mut self, steps: Rate) -> Result<(), FrameError> {
+        match self.placing.as_deref_mut() {
+            Some(placing) => placing.read_again(&self.copies, self.request.at),
+            None => {
+                let made = ImagePlacing::new(self.output, &self.copies, steps)?;
+                self.placing = Some(Box::new(made));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the ring of the delays of the stage waits to be reserved anew off the image: its
+    /// window moved. Two reads.
+    #[inline]
+    pub(crate) fn window_moved(&self) -> bool {
+        self.placing
+            .as_deref()
+            .is_some_and(ImagePlacing::window_moved)
+    }
+
+    /// The steps the ring of the delays of the stage holds, none without a consumer yet: what the
+    /// tests read.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn delay_window_ticks(&self) -> Option<u32> {
+        self.placing.as_deref().map(ImagePlacing::window_ticks)
+    }
+
+    /// Places the image: the instant it shows, its start less the delay measured on the steps of
+    /// the main track it took, said in the history of the images (`note_shown`). What the head
+    /// node of the image calls once, after `apply_settings` and before `feed_consumers`, which is
+    /// given the instant. No allocation, no lock, no wait; without a consumer, one read of a
+    /// length, and nothing is placed: the instant 0, at the end of its step, as before the first
+    /// step.
+    pub fn place_image(&mut self) -> DisplayInstant {
+        if self.consumers.is_empty() {
+            return UNPLACED;
+        }
+        let (Some(placing), Some(main)) = (self.placing.as_deref_mut(), self.main) else {
+            return UNPLACED;
+        };
+        let Some((instant, shown)) =
+            placing.place(main, self.request.at, &self.taken, &self.copies)
+        else {
+            return UNPLACED;
+        };
+        self.note_shown(shown);
+        instant
+    }
+
+    /// Makes the room `feed_consumers` needs for the slots taken, before the image leaves, so that it
+    /// allocates nothing: the steps an image lends, for slots of more steps than before
+    /// (`frame.pipeline.max_pending_ticks` raised), and in each slot the marks of the keys that take
+    /// channels alone (`FrameSlot::ready_marks`). A comparison or two per slot once the room is
+    /// there; without a consumer, one read of a length.
+    #[inline]
+    pub(crate) fn ready_feed(&mut self) {
+        if self.consumers.is_empty() {
+            return;
+        }
+        let steps = self.taken.iter().map(FrameSlot::room).max().unwrap_or(0);
+        self.feed.reserve(self.taken.capacity(), steps);
+        let alone = self
+            .consumers
+            .iter()
+            .filter(|entry| entry.takes_channels_alone())
+            .count();
+        if alone > 0 {
+            for slot in &mut self.taken {
+                slot.ready_marks(alone);
+            }
+        }
+    }
+
     /// Feeds each consumer of the slots of the stage, in the order of their inscription, once
-    /// per image, slots or not (`frame.md` amendment 55 point 3): what the head node of the image
-    /// calls after `apply_settings`, once `instant`, the instant the image shows, is computed, and
-    /// before any node that plans the image. For each slot taken, of a track a consumer follows
-    /// and that its key did not take yet, the families it wants are exchanged against empty ones
-    /// of its reserve, without a copy; a reserve short lends the slot for the call. Never waits,
+    /// per image, slots or not (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 3): what the head node of the image
+    /// calls after `apply_settings`, once `instant`, the instant the image shows, is computed
+    /// (`place_image`), and before any node that plans the image. For each slot taken, of a track
+    /// a consumer follows and that its key did not take yet, the families it wants are exchanged
+    /// against empty ones of its reserve, without a copy; a reserve short lends the slot for the call. Never waits,
     /// never allocates; without a consumer, one read of a length.
     pub fn feed_consumers(&mut self, instant: DisplayInstant) -> FeedReport {
         self.feed.throw_left();
@@ -738,7 +1011,15 @@ impl ImageInput {
                 &mut report,
             );
         }
+        self.fed = true;
         report
+    }
+
+    /// Whether it has a consumer that was not called, or did not return, at the image just home:
+    /// the slots it took are gone for that one.
+    #[inline]
+    pub(crate) fn left_unfed(&self) -> bool {
+        !self.fed && !self.consumers.is_empty()
     }
 
     /// The stage of the image.
@@ -766,6 +1047,7 @@ impl ImageInput {
     pub(crate) fn prepare(&mut self, notify: bool) {
         self.notify = notify;
         self.applied = 0;
+        self.fed = false;
         self.gpu_ns = None;
         self.shown = None;
         self.late.restart();

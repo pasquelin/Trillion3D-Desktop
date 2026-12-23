@@ -1,4 +1,4 @@
-//! The commands `gpu.validate.*` (`docs/design/gpu.md` §9, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` lines 6 (f) and 7): what
+//! The commands `gpu.validate.*` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/017-gpu-surface-de-commande.md` §9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 6 (f) and 7): what
 //! the strict verifier found, and the mark of what was read.
 
 use crate::commands::memory::{handle_text, resource_handle};

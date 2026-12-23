@@ -1,4 +1,4 @@
-//! The settings `shader.*` of the lot `shader-L1` (`docs/design/shaders-et-pipelines.md` §9):
+//! The settings `shader.*` of the lot `shader-L1` (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/006-surface-de-commande.md` §9):
 //! each declared once with its default, its bounds, its sources and when it takes effect. Those of
 //! the reading (a) of question 1 (`shader.ahead.*`, `shader.release.after_unload_ms`) are not
 //! declared while the question is open (§9).
@@ -203,7 +203,7 @@ pub(crate) struct ShaderPrepareSettings {
     /// instead. Never a period: no due while nothing is refused.
     #[reflect(range(1..=60_000), unit = "ms")]
     #[setting(default = 100, machine = none,
-              origin = "reasoning: (shaders-et-pipelines.md amendment 4 line 5): a refusal of the scheduler or a full queue of retirements clears within a few images; 100 ms tries again at most ten times a second, never at each image",
+              origin = "reasoning: (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md amendment 4 line 5): a refusal of the scheduler or a full queue of retirements clears within a few images; 100 ms tries again at most ten times a second, never at each image",
               sources = "project, user", writer = author)]
     pub retry_ms: u32,
 }
@@ -330,10 +330,11 @@ pub(crate) const LIST_LIMIT_HIGHEST: u32 = 1_000;
 #[reflect(name = "shader.commands_settings", version = 1, default)]
 #[settings(domain = "shader.commands", group = none)]
 pub(crate) struct ShaderCommandsSettings {
-    /// The entries of a page of `shader.pipeline.list` when the call names none.
+    /// The entries of a page of `shader.pipeline.list` when the call names none, and the most
+    /// packages refused kept for `shader.package.list`.
     #[reflect(range(LIST_LIMIT_LOWEST..=LIST_LIMIT_HIGHEST), unit = "count(entries)")]
     #[setting(default = 100, machine = none,
-              origin = "reasoning: the page of command.list_limit, which a crate of a module does not read; an entry of shader.pipeline.list holds under 200 bytes in JSON, a page under 20 KiB",
+              origin = "reasoning: the page of command.list_limit, which a crate of a module does not read; an entry of shader.pipeline.list holds under 200 bytes in JSON, a page under 20 KiB; a package refused is rarer than a pipeline, and its entry holds a path, a cause and what to do",
               sources = "project, platform, user, session", writer = author)]
     pub list_limit: u32,
 }
@@ -432,6 +433,11 @@ impl HostRules {
 }
 
 impl ShaderSettings {
+    /// The most packages refused kept: `shader.commands.list_limit`.
+    pub(crate) fn refusals_kept(&self) -> usize {
+        usize::try_from(self.commands.list_limit).unwrap_or(usize::MAX)
+    }
+
     /// The configuration of the system, the rules `auto` resolved by `rules`.
     pub(crate) fn config(&self, rules: HostRules) -> ShaderConfig {
         ShaderConfig {

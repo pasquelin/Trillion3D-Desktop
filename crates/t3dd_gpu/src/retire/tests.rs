@@ -28,10 +28,11 @@ use crate::backend::surface::{
     TargetTime, WindowKind,
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
-use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
+use crate::binding::{SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource};
 use crate::commands::memory::{
     ENTRIES_BUILT, MemoryGroup, MemoryGrouping, ResourceEntry, ResourceSort,
 };
+use crate::conformance::distinct_samplers;
 use crate::device::GpuDevice;
 use crate::handle_table::HandleTable;
 use crate::memory::budget::MemoryPressure;
@@ -43,6 +44,7 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
+use crate::memory::upload_ring::VIEW_SETS;
 use crate::model::capability::{CapabilityProfile, GpuCapabilities, step_of_limit};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
@@ -52,7 +54,9 @@ use crate::queue::{QueueRole, QueueService};
 use crate::reference::{
     ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_profile,
 };
-use crate::retire::{INFO_LOCKS, ObjectSlots, generation_of, widen};
+use crate::retire::{
+    COUNT_MAX, INFO_LOCKS, LIVE, ObjectSlots, count_of, generation_of, widen, word_of,
+};
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
 use crate::settings::memory::{
     GpuHandleSettings, GpuHeapSettings, GpuTableSettings, GpuUploadSettings, PERMILLE,
@@ -106,7 +110,7 @@ pub(crate) const STEPPED_ROWS_TEXEL_STEPS: [u32; 3] = [1, 1, 256];
 
 /// A device of the reference backend on a simulated adapter of Vulkan's column whose steps of
 /// the copies between a buffer and a texture are `steps`: the offset of a copy from a texture,
-/// that of a copy to a texture, and the rows (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2).
+/// that of a copy to a texture, and the rows (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2).
 pub(crate) fn device_with_texel_steps(steps: [u32; 3], options: &DeviceOptions) -> GpuDevice {
     device_on(
         Box::new(reference_backend_on(texel_steps_profile(steps))),
@@ -115,8 +119,8 @@ pub(crate) fn device_with_texel_steps(steps: [u32; 3], options: &DeviceOptions) 
 }
 
 /// A device as `device_with_texel_steps`, whose slices of the upload ring step on a multiple of
-/// the step of a copy to a texture, as every realization's do (`docs/design/gpu.md`
-/// `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2 (b)): a slice is the source of a copy to a texture.
+/// the step of a copy to a texture, as every realization's do (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2 (b)): a slice is the source of a copy to a texture.
 pub(crate) fn device_with_uploads_on_texel_steps(
     steps: [u32; 3],
     options: &DeviceOptions,
@@ -1765,7 +1769,7 @@ fn small_resources_share_a_block_and_large_ones_have_their_own() {
 #[test]
 fn a_range_given_back_is_taken_before_a_new_block() {
     let device = device(&DeviceOptions::default());
-    let block = device.objects.sizes.block_bytes;
+    let block = device.objects.sizes.first_block_bytes;
     let quarter = block / 4;
     assert!(
         quarter < device.objects.dedicated_min_bytes(),
@@ -1794,6 +1798,76 @@ fn a_range_given_back_is_taken_before_a_new_block() {
     };
     assert_eq!(heap_of(again), heap_of(first[0]));
     assert_ne!(heap_of(spill), heap_of(first[0]));
+}
+
+/// Fixed (test): the buffers a small scene keeps in the blocks, and the bytes of one.
+const SCENE_BUFFERS: u64 = 48;
+const SCENE_BUFFER_BYTES: u64 = 256 << 10;
+
+/// A device whose largest block is far larger than the first one: the first of the smallest size,
+/// the budget cut in the fewest blocks.
+fn device_of_growing_blocks() -> GpuDevice {
+    let mut options = DeviceOptions::default();
+    options.objects.heap.first_block_bytes = *GpuHeapSettings::FIRST_BLOCK_BYTES_RANGE.start();
+    options.objects.heap.blocks_per_budget = *GpuHeapSettings::BLOCKS_PER_BUDGET_RANGE.start();
+    let device = device(&options);
+    let sizes = &device.objects.sizes;
+    assert!(sizes.block_bytes >= 4 * sizes.first_block_bytes);
+    device
+}
+
+/// The blocks follow the need: whatever the budget, what is open is at most the first block and
+/// twice what is taken, by a few creations. Faults not posed yet: a first block of the largest
+/// size; blocks that never grow, one creation per first block of content.
+#[test]
+fn the_blocks_open_follow_the_need() {
+    let device = device_of_growing_blocks();
+    let first = device.objects.sizes.first_block_bytes;
+    for _ in 0..SCENE_BUFFERS {
+        device
+            .create_buffer(&buffer_desc(SCENE_BUFFER_BYTES), None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        let report = device.memory_report();
+        assert!(
+            report.block_open_bytes <= first + 2 * report.block_taken_bytes,
+            "{} open for {} taken",
+            report.block_open_bytes,
+            report.block_taken_bytes
+        );
+    }
+    let taken = device.memory_report().block_taken_bytes;
+    assert!(taken > 2 * first, "the scene passes the first block");
+    // n blocks, each twice the one before, hold first x (2^n - 1).
+    let doublings = (taken / first + 1).ilog2() + 1;
+    assert!(device.memory_report().blocks <= doublings);
+}
+
+/// The empty blocks past one per kind go back at the service point, without any pressure: the
+/// memory a scene no longer needs is not held; the smallest stays. Fault not posed yet: nothing
+/// given back outside a critical pressure.
+#[test]
+fn the_empty_blocks_past_one_are_given_back() {
+    let device = device_of_growing_blocks();
+    let buffers: Vec<_> = (0..SCENE_BUFFERS)
+        .map(|_| {
+            device
+                .create_buffer(&buffer_desc(SCENE_BUFFER_BYTES), None)
+                .unwrap_or_else(|error| panic!("a buffer: {error}"))
+        })
+        .collect();
+    assert!(device.memory_report().blocks > 1, "several blocks");
+    for buffer in buffers {
+        device
+            .destroy(DeviceObject::Buffer(buffer))
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+    assert_eq!(device.serve_objects().trim, TrimReport::default());
+    device.serve_objects();
+    let report = device.memory_report();
+    assert_eq!(
+        (report.blocks, report.block_open_bytes),
+        (1, device.objects.sizes.first_block_bytes)
+    );
 }
 
 #[test]
@@ -1831,7 +1905,7 @@ fn memory_pressure_trims() {
     assert_eq!(report.budget.pressure, Some(MemoryPressure::Critical));
     assert_eq!(
         report.trim.given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     // No queue holds the block: it is released by the same service point.
     assert_eq!(report.released, 1, "the block retires and is released");
@@ -1927,7 +2001,7 @@ fn budget_unread_is_said_unread() {
     let taken = device.memory_status().taken_bytes;
     assert_eq!(
         taken,
-        ring_bytes + own_bytes + device.objects.sizes.block_bytes,
+        ring_bytes + own_bytes + device.objects.sizes.first_block_bytes,
         "the engine counts the ring, the buffer of its own and the block"
     );
     // What the engine took fills the budget: critical, though the system said nothing.
@@ -2046,7 +2120,7 @@ fn waiting_resource_costs_nothing_per_service_point() {
 
 #[test]
 fn waiting_resource_returns_even_when_the_queue_is_full() {
-    // The fewest places the setting admits, and one view per place but the buffer's.
+    // The fewest places the setting admits, and one object with a case per place but the buffer's.
     let mut options = DeviceOptions::default();
     options.objects.retire.capacity = RETIRE_CAPACITY_LOWEST;
     let device = device(&options);
@@ -2061,13 +2135,13 @@ fn waiting_resource_returns_even_when_the_queue_is_full() {
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     // The view, the buffer and these take every place.
     let others: Vec<_> = (2..capacity)
-        .map(|_| view_of(&device, ViewResource::Texture(texture)))
+        .map(|_| cased(&device, ViewResource::Texture(texture)))
         .collect();
     let main = device.queues().native(QueueRole::Main);
     let value = reference(&device).simulate_submission(main);
     let destroyed = [DeviceObject::View(view), DeviceObject::Buffer(buffer)]
         .into_iter()
-        .chain(others.iter().map(|&other| DeviceObject::View(other)));
+        .chain(others.iter().copied());
     for object in destroyed {
         device
             .destroy(object)
@@ -2097,17 +2171,59 @@ fn waiting_resource_returns_even_when_the_queue_is_full() {
     assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
 }
 
-/// Takes every place of the queue of retirements of `device` by the views of a texture of its
-/// own, destroyed: two service points give them back.
+/// An object of `device` with a case of its own, released in two calls: a view of `texture`, or a
+/// sampler no one holds once the resource table is full, which holds the cases of the upload ring too.
+fn cased(device: &GpuDevice, texture: ViewResource) -> DeviceObject {
+    let view = device.create_view(&ViewDesc {
+        resource: texture,
+        writable: false,
+    });
+    match view {
+        Ok(view) => DeviceObject::View(view),
+        Err(GpuError::TableFull { .. }) => distinct_samplers()
+            .find_map(|description| {
+                let held = device.objects.samplers.held_count();
+                let sampler = device
+                    .create_sampler(&description)
+                    .map(DeviceObject::Sampler)
+                    .unwrap_or_else(|error| panic!("a sampler: {error}"));
+                if device.objects.samplers.held_count() > held {
+                    return Some(sampler);
+                }
+                // The case of an equal one: its use is given back.
+                assert_eq!(device.destroy(sampler), Ok(()));
+                None
+            })
+            .unwrap_or_else(|| panic!("a description no sampler has")),
+        Err(error) => panic!("a view: {error}"),
+    }
+}
+
+/// Takes every place of the queue of retirements of `device` by objects with a case, the views of a
+/// texture of its own first, destroyed: two service points give them back.
 pub(crate) fn fill_the_retire_queue(device: &GpuDevice) {
     let texture = device
         .create_texture(&own_texture(device), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     for _ in 0..device.objects.sizes.retire_capacity {
-        let view = view_of(device, ViewResource::Texture(texture));
         device
-            .destroy(DeviceObject::View(view))
+            .destroy(cased(device, ViewResource::Texture(texture)))
             .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+}
+
+/// The cases of the resource table of `device` its upload ring holds: two sets, one per region.
+fn ring_cases(device: &GpuDevice) -> u32 {
+    let ring = &device.objects.upload;
+    t3dd_base::saturated_u32(VIEW_SETS) * (ring.regions() + ring.background_regions())
+}
+
+/// The two service points of the upload ring of `device`, asked to shrink when `shrink`: those of a
+/// change, its buffer made then the ring switched to it; or those of the return of the buffer it
+/// left, on a card that passed it, its views emptied then given back with it.
+pub(crate) fn serve_ring_steps(device: &GpuDevice, shrink: bool) {
+    for _ in 0..2 {
+        device.serve_upload_ring(shrink);
     }
 }
 
@@ -2131,6 +2247,7 @@ fn trim_under_a_full_queue_keeps_the_block_and_counts_nothing() {
         device.trim(false),
         TrimReport {
             given_back_bytes: 0,
+            given_back_blocks: 0,
             refused_blocks: 1,
         }
     );
@@ -2141,7 +2258,8 @@ fn trim_under_a_full_queue_keeps_the_block_and_counts_nothing() {
     assert_eq!(
         device.trim(false),
         TrimReport {
-            given_back_bytes: device.objects.sizes.block_bytes,
+            given_back_bytes: device.objects.sizes.first_block_bytes,
+            given_back_blocks: 1,
             refused_blocks: 0,
         }
     );
@@ -2155,7 +2273,7 @@ fn a_view_destroyed_twice_never_reaches_the_next_owner() {
         .create_texture(&texture_desc(4), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     // Every case held but one, so that the next view takes the case of the one released.
-    let slots = device.objects.sizes.resource_slots;
+    let slots = device.objects.sizes.resource_slots - ring_cases(&device);
     let held: Vec<_> = (1..slots)
         .map(|_| view_of(&device, ViewResource::Texture(texture)))
         .collect();
@@ -2619,13 +2737,13 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
     );
     // Made again, the change keeps the size its refusals wanted.
     REFUSED.store(RING_CHANGES, Ordering::SeqCst);
-    device.serve_upload_ring(false);
+    serve_ring_steps(&device, false);
     assert!(ring.region_bytes() >= past, "the ring grew for the refusal");
     assert_eq!((ring.switched(), ring.switch_refused()), (1, 2));
     // The footprint of the new buffer of a growth refused: a refused change, never a growth
     // held by the budget; its line is that of a refusal. The buffer the growth left given back
     // first.
-    device.serve_upload_ring(false);
+    serve_ring_steps(&device, false);
     let grown = ring.region_bytes();
     refuse_past(&device, grown.saturating_mul(2));
     REFUSED.store(RING_NOT_MEASURED, Ordering::SeqCst);
@@ -2646,19 +2764,250 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
             .unwrap_or_else(|error| panic!("the journal read: {error}"))
     };
     assert_eq!(lines(), 1);
-    // The switch to a new buffer refused: counted, the new buffer left without a byte of the
-    // budget, the background regions put back; the same run of refusals, said once.
+    // The switch to a new buffer refused: counted, the new buffer left with the bytes the budget
+    // took for it, the background regions put back; the same run of refusals, said once.
     let taken = device.memory_status().taken_bytes;
     let ready = ring.background_ready();
     REFUSED.store(RING_NOT_SWITCHED, Ordering::SeqCst);
-    device.serve_upload_ring(true);
+    serve_ring_steps(&device, true);
     assert_eq!(
         (ring.region_bytes(), ring.switched(), ring.switch_refused()),
         (grown, 1, 4)
     );
-    assert_eq!(device.memory_status().taken_bytes, taken, "nothing taken");
     assert_eq!(ring.background_ready(), ready, "the regions put back");
     assert_eq!(lines(), 1);
+    // The buffer that never served is given back, no other made meanwhile.
+    REFUSED.store(RING_NOT_MADE, Ordering::SeqCst);
+    serve_ring_steps(&device, false);
+    assert_eq!(device.memory_status().taken_bytes, taken, "nothing kept");
+}
+
+/// A buffer twice the size the realization refuses is not asked again: the ring takes at the next
+/// service points what was refused alone. Fault not posed yet: the double asked at each point.
+#[test]
+fn a_double_the_card_refuses_leaves_the_need() {
+    static REFUSED: AtomicU8 = AtomicU8::new(RING_CHANGES);
+    let device = device_on(
+        Box::new(ring_changes_refused_by(&REFUSED)),
+        &DeviceOptions::default(),
+    );
+    let ring = device.upload_ring();
+    device.serve_upload_ring(false);
+    refuse_past(&device, ring.region_bytes().saturating_mul(2));
+    serve_ring_steps(&device, false);
+    serve_ring_steps(&device, false);
+    let grown = ring.region_bytes();
+    let past = grown + grown / 4;
+    refuse_past(&device, past);
+    REFUSED.store(RING_NOT_MADE, Ordering::SeqCst);
+    device.serve_upload_ring(false);
+    assert_eq!((ring.region_bytes(), ring.switch_refused()), (grown, 1));
+    REFUSED.store(RING_CHANGES, Ordering::SeqCst);
+    serve_ring_steps(&device, false);
+    let now = ring.region_bytes();
+    assert!(now >= past && now < grown * 2, "{now}");
+}
+
+/// `a_ring_not_resident_is_not_read` (G-R3.6): before the views of the ring are written, no service
+/// point having found its buffer resident, a span is refused (`gpu.not_resident_yet`) and nothing is
+/// recorded: the tape names no ring. The first service point that finds it resident writes the
+/// views. Then the refusals by name: a range outside the ring, a pass without a region, a range of
+/// another region. Fault seen failing: the case out of service given before its view is written.
+#[test]
+fn a_ring_not_resident_is_not_read() {
+    use crate::commands::memory::memory_status_of;
+    use crate::memory::upload_ring::UploadSpan;
+    use crate::tape::format::{BufferRange, BufferRef};
+    use crate::tape::recorder::{PassHeader, PassRegion};
+
+    let watch = Arc::new(Watch::default());
+    let device = watched_device(&watch);
+    let bytes = device.upload_ring().region_bytes();
+    let at = |offset| BufferRange {
+        buffer: BufferRef::Upload,
+        offset,
+        bytes: 16,
+    };
+    // The answer of a pass of `region` to a span of `range`, and whether its tape names the ring.
+    let asked = |region, range: BufferRange| {
+        let mut pass = device
+            .begin_compute(&PassHeader::main(1, region))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let answer = pass.upload_span(&range);
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        assert_eq!(tape.commands(), 0, "a span is no command");
+        (answer, tape.names_upload_ring())
+    };
+    let image = PassRegion::image(1);
+    let not_yet = (Err(GpuError::NotResidentYet), false);
+    assert_eq!(asked(image, at(bytes)), not_yet, "before any service point");
+    watch.unready.store(true, Ordering::Relaxed);
+    device.serve_upload_ring(false);
+    assert_eq!(asked(image, at(bytes)), not_yet, "not resident");
+    assert!(!memory_status_of(&device, None).upload.readable);
+    watch.unready.store(false, Ordering::Relaxed);
+    device.serve_upload_ring(false);
+    let status = memory_status_of(&device, None).upload;
+    assert_eq!((status.readable, status.view_bytes), (true, u64::MAX));
+    let (Ok(UploadSpan { index, offset }), true) = asked(image, at(bytes + 32)) else {
+        panic!("the ring is read once resident");
+    };
+    assert_eq!(offset, 32, "counted from the region, never from the ring");
+    assert!(matches!(
+        reference(&device).resource_case(index),
+        Some(CaseContent::Object { .. })
+    ));
+    // Each refusal by its name, nothing recorded.
+    let buffer = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let outside = BufferRange {
+        buffer: BufferRef::Buffer(buffer),
+        ..at(0)
+    };
+    for (region, range) in [(image, outside), (PassRegion::without(), at(0))] {
+        let (answer, named) = asked(region, range);
+        assert!(
+            matches!(answer, Err(GpuError::UsageMismatch { .. })),
+            "{answer:?}"
+        );
+        assert!(!named);
+    }
+    for offset in [0, 2 * bytes - 8, 2 * bytes, u64::MAX - 8] {
+        let (answer, named) = asked(image, at(offset));
+        assert!(
+            matches!(answer, Err(GpuError::OutOfBounds { .. })),
+            "{offset}: {answer:?}"
+        );
+        assert!(!named);
+    }
+}
+
+/// `the_cases_a_card_may_read_are_never_written` (G-R3.4, G-R3.5): a growth takes two service points:
+/// the first makes the buffer and changes nothing a shader reads; the second writes the views of
+/// the new buffer into the set of cases out of service, the case an image in flight reads keeping
+/// its view until the card passed it; a second growth takes the first set again only after. Fault
+/// seen failing: one set of cases, the case of the image in flight written again.
+#[test]
+fn the_cases_a_card_may_read_are_never_written() {
+    use crate::tape::format::{BufferRange, BufferRef};
+    use crate::tape::recorder::{PassHeader, PassRegion};
+
+    let device = device(&DeviceOptions::default());
+    let ring = device.upload_ring();
+    let main = device.queues().native(QueueRole::Main);
+    let index = || {
+        let mut pass = device
+            .begin_compute(&PassHeader::main(1, PassRegion::image(0)))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        pass.upload_span(&BufferRange {
+            buffer: BufferRef::Upload,
+            offset: 0,
+            bytes: 16,
+        })
+        .unwrap_or_else(|error| panic!("a span: {error}"))
+        .index
+    };
+    let case = |index| reference(&device).resource_case(index);
+    device.serve_upload_ring(false);
+    let (before, held) = (index(), case(index()));
+    assert!(matches!(held, Some(CaseContent::Object { .. })));
+    // An image in flight reads the case when the ring grows.
+    let in_flight = reference(&device).simulate_submission(main);
+    refuse_past(&device, ring.region_bytes() * 2);
+    device.serve_upload_ring(false);
+    assert_eq!(ring.switched(), 0, "the buffer made alone");
+    assert_eq!((index(), case(before)), (before, held));
+    device.serve_upload_ring(false);
+    assert_eq!(ring.switched(), 1);
+    let after = index();
+    assert_ne!(after, before, "the other set in service");
+    assert_ne!(case(after), held, "a view of the new buffer");
+    // As long as the image runs, its case keeps its view, and no other growth begins.
+    refuse_past(&device, ring.region_bytes() * 2);
+    for _ in 0..4 {
+        device.serve_upload_ring(false);
+    }
+    assert_eq!(
+        case(before),
+        held,
+        "the case the card reads is never written"
+    );
+    assert_eq!(ring.switched(), 1, "two buffers at most");
+    // The card passed: the views leave with their buffer, then the ring grows into their cases.
+    reference(&device).simulate_progress(main, in_flight);
+    for _ in 0..4 {
+        device.serve_upload_ring(false);
+    }
+    assert_eq!((ring.switched(), index()), (2, before));
+    assert_ne!(case(before), held);
+}
+
+/// `a_region_never_passes_the_view_of_the_card` (G-R3.3): under the smallest bound Vulkan guarantees,
+/// 2^27 bytes a view, a region asked larger is brought to it at the opening, said once in the
+/// journal; the size is rounded to the step of a view; and a growth wanted past the bound stops at
+/// it, said once, and asks nothing more. Fault seen failing: the bound not read, the region as asked.
+#[test]
+fn a_region_never_passes_the_view_of_the_card() {
+    use crate::module::GPU_CHANNEL;
+    use crate::module::tests::journal_lines_after;
+
+    /// Fixed (standard): the smallest `maxStorageBufferRange` Vulkan guarantees, and the largest
+    /// `minStorageBufferOffsetAlignment`.
+    const VULKAN_VIEW: (u64, u32) = (1 << 27, 256);
+    let bounded = |(bytes, align): (u64, u32), asked: Option<u64>| {
+        let mut profile = simulated_profile(ApiFamily::Vulkan, ALL_LINKS);
+        profile.limits.buffer_view_bytes = bytes;
+        profile.limits.buffer_view_align_bytes = align;
+        let mut options = DeviceOptions::default();
+        options.objects.upload.bytes_per_image = asked;
+        device_on(Box::new(reference_backend_on(profile)), &options)
+    };
+    let lines = |before, said: &str| {
+        journal_lines_after(before, GPU_CHANNEL, said)
+            .unwrap_or_else(|error| panic!("the journal read: {error}"))
+    };
+    let before = t3dd_journal::newest_sequence();
+    let device = bounded(VULKAN_VIEW, Some(VULKAN_VIEW.0 + 4_096));
+    assert_eq!(device.upload_ring().region_bytes(), VULKAN_VIEW.0);
+    let said = format!(
+        "asks {} bytes; a view of the card reads {} bytes at most",
+        VULKAN_VIEW.0 + 4_096,
+        VULKAN_VIEW.0
+    );
+    assert_eq!(lines(before, &said), 1);
+    drop(device);
+    // The region on the step of a view, the slices of the realization counted from there.
+    let set = bounded((u64::MAX, 1), None).upload_ring().region_bytes();
+    let device = bounded((u64::MAX, 256), Some(set + 16));
+    assert_eq!(device.upload_ring().region_bytes(), set + 256);
+    for region in [0, 1] {
+        assert_eq!(
+            device.begin_upload_region(region),
+            Ok(RegionOutcome::Opened)
+        );
+        let chunk = device
+            .take_upload_chunk(region, 16, &mut no_write)
+            .unwrap_or_else(|error| panic!("a chunk: {error}"));
+        assert_eq!(chunk.offset, u64::from(region) * (set + 256));
+    }
+    drop(device);
+    // A growth past the bound stops there, and nothing wants more.
+    let bound = set + set / 2;
+    let device = bounded((bound, 256), Some(set));
+    let ring = device.upload_ring();
+    device.serve_upload_ring(false);
+    let before = t3dd_journal::newest_sequence();
+    for _ in 0..2 {
+        refuse_past(&device, set * 4);
+        serve_ring_steps(&device, false);
+        serve_ring_steps(&device, false);
+        assert_eq!((ring.region_bytes(), ring.switched()), (bound, 1));
+    }
+    let said = format!("a view of the card reads {bound} bytes at most");
+    assert_eq!(lines(before, &said), 1);
 }
 
 /// Fixed (test): the threads that take slices of one region at once.
@@ -3682,6 +4031,127 @@ fn a_slot_not_announced_is_never_released() {
     assert_eq!(device.buffer_state(small), ResourceState::Ready);
 }
 
+/// The sampler `device` gives for `desc`.
+fn sampler_of(device: &GpuDevice, desc: &SamplerDesc) -> SamplerId {
+    device
+        .create_sampler(desc)
+        .unwrap_or_else(|error| panic!("a sampler: {error}"))
+}
+
+/// A thousand equal requests take one case, which leaves after the last use and once the card is past
+/// the images submitted until then; another description, or the same one while the first retires, has
+/// a case of its own. Faults to be seen: a case per request; the case given back at the first
+/// destruction; a use taken on a sampler that retires.
+#[test]
+fn equal_descriptions_of_samplers_share_one_case_until_the_last_use() {
+    const USES: usize = 1_000;
+    let device = device(&every_queue_native());
+    let samplers = &device.objects.samplers;
+    let desc = SamplerDesc {
+        magnify: SamplerFilter::Linear,
+        ..SamplerDesc::default()
+    };
+    let sampler = sampler_of(&device, &desc);
+    for _ in 1..USES {
+        assert_eq!(sampler_of(&device, &desc), sampler);
+    }
+    assert_eq!(samplers.held_count(), 1);
+    let other = sampler_of(&device, &SamplerDesc::default());
+    assert_ne!(other.index(), sampler.index());
+    // Every use given back but one: the sampler stays, and nothing waits.
+    let leaves = || device.destroy(DeviceObject::Sampler(sampler));
+    for _ in 1..USES {
+        assert_eq!(leaves(), Ok(()));
+    }
+    pass_every_queue(&device);
+    let report = device.serve_objects();
+    assert_eq!((report.released, report.nulled, report.waiting), (0, 0, 0));
+    assert!(samplers.live(sampler.raw(), "sampler").is_ok());
+    // The last use, an image still on each queue: the case holds the sampler until the card is past.
+    let submitted = submit_everywhere(&device);
+    assert_eq!(leaves(), Ok(()));
+    assert_eq!(leaves(), Err(GpuError::AlreadyRetiring));
+    let case = || reference(&device).sampler_case(sampler.index());
+    let again = sampler_of(&device, &desc);
+    assert_ne!(
+        again.index(),
+        sampler.index(),
+        "one that retires is not taken again"
+    );
+    for _ in 0..3 {
+        assert_eq!(device.serve_objects().released, 0);
+    }
+    assert_eq!(samplers.held_count(), 3, "the case stays taken");
+    for (queue, value) in submitted {
+        reference(&device).simulate_progress(queue, value);
+    }
+    // The realization proves it in two calls: the neutral value, then the object.
+    let released: u32 = (0..3)
+        .map(|_| {
+            pass_every_queue(&device);
+            device.serve_objects().released
+        })
+        .sum();
+    assert_eq!(released, 1);
+    assert!(!matches!(case(), Some(CaseContent::Object { .. })));
+    assert_eq!(samplers.held_count(), 2);
+    assert!(samplers.live(again.raw(), "sampler").is_ok());
+}
+
+/// Equal descriptions asked by several threads together take one case, and as many destructions give
+/// it back. Fault to be seen: two creations that run together, each finding no sampler.
+#[test]
+fn equal_descriptions_asked_together_take_one_case() {
+    const THREADS: usize = 4;
+    const ROUNDS: usize = 200;
+    let device = device(&every_queue_native());
+    let desc = SamplerDesc::default();
+    for _ in 0..ROUNDS {
+        let together = Barrier::new(THREADS);
+        let made: Vec<SamplerId> = std::thread::scope(|scope| {
+            let asked: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        together.wait();
+                        sampler_of(&device, &desc)
+                    })
+                })
+                .collect();
+            asked
+                .into_iter()
+                .map(|thread| thread.join().unwrap_or_else(|_| panic!("a thread ends")))
+                .collect()
+        });
+        assert!(made.iter().all(|sampler| *sampler == made[0]), "{made:?}");
+        assert_eq!(device.objects.samplers.held_count(), 1);
+        for sampler in made {
+            assert_eq!(device.destroy(DeviceObject::Sampler(sampler)), Ok(()));
+        }
+        for _ in 0..3 {
+            pass_every_queue(&device);
+            let _ = device.serve_objects();
+        }
+        assert_eq!(device.objects.samplers.held_count(), 0);
+    }
+}
+
+/// A sampler whose count of uses is at its end is not shared once more: the next equal request takes
+/// a case of its own. Fault to be seen: the count carried out of its word, a sampler in use given
+/// back at its next destruction.
+#[test]
+fn a_full_count_of_uses_is_never_passed() {
+    let device = device(&DeviceOptions::default());
+    let desc = SamplerDesc::default();
+    let sampler = sampler_of(&device, &desc);
+    let word = &device.objects.samplers.words[widen(sampler.raw().index())];
+    word.store(
+        word_of(sampler.raw().generation().get(), LIVE, COUNT_MAX),
+        Ordering::Release,
+    );
+    assert_ne!(sampler_of(&device, &desc).index(), sampler.index());
+    assert_eq!(count_of(word.load(Ordering::Acquire)), COUNT_MAX);
+}
+
 #[test]
 fn a_neutral_case_is_said_by_release() {
     let device = device(&DeviceOptions::default());
@@ -3751,14 +4221,14 @@ fn a_placed_resource_keeps_its_heap() {
 
 #[test]
 fn a_resource_no_empty_block_holds_takes_its_own_allocation() {
-    // A block that is no power of two, and a footprint whose rounding passes it.
+    // A block that is no power of two, and a footprint one step past it.
     let mut options = DeviceOptions::default();
     let block = *GpuHeapSettings::BLOCK_BYTES_RANGE.start() + PROBE_ALIGN * 3 + 7;
     options.objects.heap.block_bytes = Some(block);
     options.objects.heap.dedicated_min_bytes =
         Some(*GpuHeapSettings::DEDICATED_MIN_BYTES_RANGE.end());
     let device = probe_device(PROBE_ALIGN, false, &Arc::default(), &options);
-    let bytes = block - PROBE_ALIGN;
+    let bytes = block + PROBE_ALIGN;
     assert!(!SubAllocator::empty_block_holds(block, bytes, PROBE_ALIGN));
     for _ in 0..2 {
         let buffer = device
@@ -3891,7 +4361,7 @@ fn a_critical_pressure_trims_only_once_a_block_empties() {
     assert_eq!(walks(), 1);
     assert_eq!(
         report.trim.given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     device.serve_objects();
     assert_eq!(walks(), 1);
@@ -3935,7 +4405,7 @@ fn a_refused_creation_leaves_the_blocks_as_they_were() {
     // Still among the empty ones, as a trim counts them.
     assert_eq!(
         device.trim(true).given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     // The range the refused creation took is back in its block: the next one takes the block
     // from its start.
@@ -3954,7 +4424,7 @@ fn a_refused_creation_leaves_the_blocks_as_they_were() {
     // The block is still among the empty ones: a trim gives it back.
     assert_eq!(
         device.trim(false).given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     assert_eq!(device.memory_report().blocks, 0);
 }
@@ -3973,7 +4443,7 @@ fn a_trim_says_the_bytes_the_blocks_took() {
         .and_then(|entry| entry.taken_bytes)
         .unwrap_or_else(|| panic!("the bytes the block took"));
     assert_ne!(
-        taken, device.objects.sizes.block_bytes,
+        taken, device.objects.sizes.first_block_bytes,
         "made past its bytes"
     );
     assert_eq!(device.trim(true).given_back_bytes, taken, "counted");
@@ -4014,7 +4484,7 @@ fn a_block_the_queue_refuses_is_given_back_later() {
     let given_back = device.trim(false);
     assert_eq!(
         given_back.given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     assert_eq!(device.memory_report().blocks, 0);
     // The realization refuses `retire`.
@@ -4027,7 +4497,7 @@ fn a_block_the_queue_refuses_is_given_back_later() {
     watch.refuse.store(false, Ordering::Relaxed);
     assert_eq!(
         device.trim(false).given_back_bytes,
-        device.objects.sizes.block_bytes
+        device.objects.sizes.first_block_bytes
     );
     assert_eq!(device.memory_report().blocks, 0);
 }
@@ -4079,7 +4549,7 @@ fn a_full_queue_makes_the_service_point_trim_again() {
     let given_back: u64 = (0..CRITICAL_SERVICE_POINTS)
         .map(|_| device.serve_objects().trim.given_back_bytes)
         .sum();
-    assert_eq!(given_back, device.objects.sizes.block_bytes);
+    assert_eq!(given_back, device.objects.sizes.first_block_bytes);
     assert_eq!(device.memory_report().blocks, 0);
 }
 
@@ -4141,10 +4611,15 @@ fn every_table_fills_to_its_own_bound() {
             })
             .map(|_| ())
     });
-    assert_eq!(made, resource_slots);
+    assert_eq!(made + ring_cases(&device), resource_slots);
     full(refused, crate::GpuTableSettings::RESOURCE_SLOTS_NAME);
+    // One case per description: as many descriptions as the table and the refusal take.
+    let mut descriptions = distinct_samplers();
     let (made, refused) = fill(sampler_slots, || {
-        device.create_sampler(&SamplerDesc::default()).map(|_| ())
+        let desc = descriptions
+            .next()
+            .unwrap_or_else(|| panic!("a description left"));
+        device.create_sampler(&desc).map(|_| ())
     });
     assert_eq!(made, sampler_slots);
     full(refused, crate::GpuTableSettings::SAMPLER_SLOTS_NAME);
@@ -4265,7 +4740,7 @@ fn a_dry_trim_changes_nothing() {
     let places = device.objects.places.load(Ordering::Relaxed);
     // Counted, nothing given back.
     let dry = device.trim(true);
-    assert_eq!(dry.given_back_bytes, device.objects.sizes.block_bytes);
+    assert_eq!(dry.given_back_bytes, device.objects.sizes.first_block_bytes);
     assert_eq!(device.memory_report(), before);
     assert_eq!(device.objects.places.load(Ordering::Relaxed), places);
     // The same block, given back for real afterwards.
@@ -4382,13 +4857,13 @@ fn a_destruction_the_layer_refuses_gives_its_place_back() {
     let texture = device
         .create_texture(&texture_desc(4), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
-    // Every place but one taken: a buffer retiring and views of the texture.
+    // Every place but one taken: a buffer retiring and objects with a case, views of the texture.
     let views: Vec<_> = (2..capacity)
-        .map(|_| view_of(&device, ViewResource::Texture(texture)))
+        .map(|_| cased(&device, ViewResource::Texture(texture)))
         .collect();
     let taken = [DeviceObject::Buffer(retiring)]
         .into_iter()
-        .chain(views.iter().map(|&view| DeviceObject::View(view)));
+        .chain(views.iter().copied());
     for object in taken {
         device
             .destroy(object)
@@ -4400,10 +4875,7 @@ fn a_destruction_the_layer_refuses_gives_its_place_back() {
             device.destroy(DeviceObject::Buffer(retiring)),
             Err(GpuError::AlreadyRetiring)
         );
-        assert_eq!(
-            device.destroy(DeviceObject::View(views[0])),
-            Err(GpuError::AlreadyRetiring)
-        );
+        assert_eq!(device.destroy(views[0]), Err(GpuError::AlreadyRetiring));
         assert_eq!(
             device.destroy(DeviceObject::Buffer(gone)),
             Err(GpuError::StaleHandle { object: "buffer" })
@@ -4580,7 +5052,7 @@ fn a_page_of_resources_takes_no_lock_of_the_blocks() {
 }
 
 /// Fixed (test): the most a slot of the table of buffers keeps beyond the common part, for its
-/// uses (`gpu.md` §9, the kept shape).
+/// uses (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §9, the kept shape).
 const BUFFER_SHAPE_BYTES_AT_MOST: usize = 8;
 /// Fixed (test): the most a slot of the table of textures keeps beyond the common part, for its
 /// shape laid flat beside it.
@@ -4614,7 +5086,7 @@ const NAME_READ_RUNS: usize = 20;
 /// thread that makes and destroys beside it.
 const NAME_READ_SLOTS: u32 = 1_024;
 
-/// The time of reading a name in the image (`ObjectSlots::live`, `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md`
+/// The time of reading a name in the image (`ObjectSlots::live`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
 /// line 4): a million reads, the median of twenty runs, alone and with a thread that makes and
 /// destroys in a loop on other slots of the same table. Said on the error output, for the report of
 /// the lot: before and after a change of the table, the two medians agree within the noise of
@@ -4700,8 +5172,11 @@ fn the_tables_of_names_take_nothing_at_the_opening() {
             _ => objects.samplers.fresh_taken(),
         }
     };
+    // Two cases per region of the upload ring, taken from the table of views alone.
+    let ring_cases = t3dd_base::saturated_u32_of(device.upload_ring().region_count()) * 2;
     for table in ["buffers", "textures", "heaps", "views", "samplers"] {
-        assert_eq!(fresh(table), 0, "the table of {table} at the opening");
+        let taken = if table == "views" { ring_cases } else { 0 };
+        assert_eq!(fresh(table), taken, "the table of {table} at the opening");
     }
     // The reference made the buffer of the upload ring at the opening, and nothing else: no
     // slot of its table follows its capacity.
@@ -4847,7 +5322,7 @@ fn epoch_hold(epoch: u64, held_ms: u64, open: u64, background: u64) -> crate::Ep
     }
 }
 
-/// `an_epoch_held_past_its_delay_is_said_once` (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2): the
+/// `an_epoch_held_past_its_delay_is_said_once` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2): the
 /// reference set to say the epoch 7 held by one batch of an image, `gpu.epoch.stall_ms` at 10.
 /// Held 5 ms: nothing said, a deadline of service set. Held 12 ms: said once, of the delay of an
 /// image, `epochs.stalls` at 1; three service points more, a note without a hold, the epoch 7

@@ -2,12 +2,59 @@
 //! without a window nor a system. The keys are read by the table of commands (`command.rs`); what
 //! the system alone tells of a key is read here.
 
-use winit::dpi::PhysicalPosition;
+use t3dd_platform::{KeyModifiers, LogicalKey, NamedKey, WheelUnit};
+
+/// Fixed (format): the main button of the mouse, as `t3dd_platform` numbers it.
+pub(crate) const LEFT_BUTTON: u8 = 0;
+/// Fixed (format): the second button.
+pub(crate) const RIGHT_BUTTON: u8 = 1;
+/// Fixed (format): the button of the wheel.
+pub(crate) const MIDDLE_BUTTON: u8 = 2;
 
 /// The place in the image of a position of the mouse in the window: both in pixels, from the top
 /// left corner, so one is the other.
-pub(crate) fn cursor_in_image(position: PhysicalPosition<f64>) -> (f64, f64) {
-    (position.x, position.y)
+pub(crate) fn cursor_in_image([x, y]: [f64; t3dd_math::PAIR_PARTS]) -> (f64, f64) {
+    (x, y)
+}
+
+/// The pointer at `at`, in the pixels of its window, as the controls read it.
+pub(crate) fn point_of(at: (f64, f64)) -> (f32, f32) {
+    (at.0 as f32, at.1 as f32)
+}
+
+/// The lines `delta` moves the wheel by, upward positive: its notches, or the move of two fingers
+/// on a trackpad, a line each `points` points (`editor.wheel.points_per_step`) of a screen of
+/// `scale` pixels a point.
+pub(crate) fn lines_moved((down, unit): (f64, WheelUnit), (scale, points): (f64, f64)) -> f32 {
+    match unit {
+        WheelUnit::Lines => down as f32,
+        WheelUnit::Pixels => (down / (points * scale)) as f32,
+    }
+}
+
+/// The distance `delta` scrolls a window down by, a line `control` high: its lines
+/// ([`lines_moved`], with the pixels a point of the window and the points of a line,
+/// `scale_points`: the system gives the move of two fingers in real pixels already, never to be
+/// multiplied by the scale again).
+pub(crate) fn wheel_down(delta: (f64, WheelUnit), scale_points: (f64, f64), control: i64) -> f32 {
+    -lines_moved(delta, scale_points) * control as f32
+}
+
+/// The text the key `logical` types with `held`, given to the control that has the focus: its sign,
+/// or that of the space bar; none with Command or Control, which make a shortcut, nor for a key of
+/// a name, which a control reads by its name.
+pub(crate) fn typed_by<'k>(logical: &LogicalKey<'k>, held: KeyModifiers) -> Option<&'k str> {
+    match *logical {
+        _ if makes_shortcut(held) => None,
+        LogicalKey::Sign(sign) => Some(sign),
+        LogicalKey::Named(NamedKey::Space) => Some(" "),
+        _ => None,
+    }
+}
+
+/// Whether a key pressed with `held` is a shortcut and types nothing.
+pub(crate) fn makes_shortcut(held: KeyModifiers) -> bool {
+    held.holds(KeyModifiers::SUPER) || held.holds(KeyModifiers::CONTROL)
 }
 
 /// When the bars of scrolling show, as the computer is set, read once at the opening: always, or
@@ -158,9 +205,38 @@ mod tests {
 
     #[test]
     fn a_position_in_the_window_is_the_same_place_in_the_image() {
-        assert_eq!(
-            cursor_in_image(PhysicalPosition::new(120.5, 80.0)),
-            (120.5, 80.0)
-        );
+        assert_eq!(cursor_in_image([120.5, 80.0]), (120.5, 80.0));
+    }
+
+    /// A key types its sign, Option and Shift held or not. Fault posed: Command or Control not read
+    /// → the letter of a shortcut typed in the field.
+    #[test]
+    fn a_key_types_its_sign_but_in_a_shortcut() {
+        let (sign, space) = (LogicalKey::Sign("é"), LogicalKey::Named(NamedKey::Space));
+        for held in [KeyModifiers::NONE, KeyModifiers::SHIFT, KeyModifiers::ALT] {
+            assert_eq!(typed_by(&sign, held), Some("é"));
+            assert_eq!(typed_by(&space, held), Some(" "));
+        }
+        for held in [KeyModifiers::SUPER, KeyModifiers::CONTROL] {
+            assert_eq!(typed_by(&sign, held), None);
+        }
+        let enter = LogicalKey::Named(NamedKey::Enter);
+        assert_eq!(typed_by(&enter, KeyModifiers::NONE), None);
+    }
+
+    /// A window: a notch scrolls a line, `control` high; two fingers scroll a line each
+    /// `editor.wheel.points_per_step` points, the same on a screen of one or two pixels a point
+    /// (the system gives their move in real pixels).
+    #[test]
+    fn two_fingers_scroll_a_window_by_their_points_whatever_the_scale() {
+        let control = 24;
+        let points = crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT;
+        let notch = (1.0, WheelUnit::Lines);
+        assert_eq!(wheel_down(notch, (2.0, points), control), -24.0);
+        for scale in [1.0, 2.0] {
+            let fingers = (points * scale, WheelUnit::Pixels);
+            let down = wheel_down(fingers, (scale, points), control);
+            assert_eq!(down, -24.0, "scale {scale}");
+        }
     }
 }

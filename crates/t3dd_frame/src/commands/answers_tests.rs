@@ -1,24 +1,30 @@
-//! The answers of `frame.status` that flatten parts of the records of the board (`frame.md`
+//! The answers of `frame.status` that flatten parts of the records of the board (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 //! amendment 53) keep the form they had when they wrote every field themselves: the conductor, a
 //! track and an output stage, the same schema, documentation included, the same fingerprint, the
 //! same JSON for the same values. Each form is kept in `forms/`: the form of the structures as
 //! `develop` held them at `c1b2614e5`, before the parts, passed through the `form_of` of this
 //! branch, for the values below and the default value. The form of a track gained since the four
-//! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `frame.md` amendment 14
+//! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14
 //! point 137 (e), amendment 19 point 177), written once more, then the values asked of its clock
 //! and the systems that keep it awake (spec 343), written once more,
-//! then the step mode asked (spec 343, precision 21), written once more; the
+//! then the step mode asked (spec 343, precision 21), written once more, then the rows it
+//! published sheared (`004-point-de-service-et-publication.md`, A21.17), written once more; the
 //! form of the conductor gained the time of its last cycle (`cycle_ns`, amendment 14 point 137
 //! (d)), written once more, then the name of the phase master asked (point 135, amendment 69
-//! point 11), written once more; then the names of stages not kept, written once more; the form of a
-//! stage gained its name (point 137 (c)), written once more, and says since why it may be empty.
+//! point 11), written once more; then the names of stages not kept, written once more; then the waits
+//! of a track for the line of a replay (`replay_waits`, spec 379), written once more; then the
+//! requests that replace the graph of a stage and the exchanges put off (`008-api-publique.md`
+//! F1.12), written once more; the form of a stage gained its name (point 137 (c)), written once
+//! more, and says since why it may be empty, then the exchanges of its graph (F1.12), written once
+//! more.
 
 use t3dd_command::test_support::written_as_kept;
 
 use super::{
     ActivityHolderEntry, ConductorCycle, ConductorEntry, ConductorEvents, ConductorHolds,
     ConductorTallies, CycleTally, MainServiceCounts, OutputEntry, OutputImages, OutputPlace,
-    SourceEntry, SourceTally, TrackAsked, TrackCounts, TrackEntry, TrackProgress, ViewRunEntry,
+    RequestImageResult, SourceEntry, SourceTally, TrackAsked, TrackCounts, TrackEntry,
+    TrackProgress, ViewRunEntry,
 };
 use crate::conductor::FrameLoad;
 
@@ -64,6 +70,7 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
             slot_blocked: 17,
             pending_blocked: 18,
             service_graphs_refused: 19,
+            replay_waits: 48,
         },
         main_track: Some(20),
         phase_master: Some(21),
@@ -97,11 +104,16 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
                 stages_added: 41,
                 stages_removed: 42,
                 stage_names_not_kept: 48,
+                graph_swaps_put_off: 49,
             },
             stage_requests_refused: 43,
             stage_requests_cancelled: 44,
             stage_requests_in_flight: 45,
             stage_requests_max: 46,
+            graph_requests_refused: 50,
+            graph_requests_cancelled: 51,
+            graph_requests_in_flight: 52,
+            graph_requests_max: 53,
             group_waits: 47,
         },
     };
@@ -152,6 +164,7 @@ fn a_track_is_answered_as_before() -> Result<(), String> {
             step_lots_refused: 22,
             service_lots_refused: 23,
             dated_entries: 24,
+            sheared_rows: 33,
         },
         due: "at".to_owned(),
         due_at_ns: Some(25),
@@ -188,6 +201,8 @@ fn an_output_stage_is_answered_as_before() -> Result<(), String> {
             leaving: true,
             group: Some(3),
             phase_master: true,
+            graphs_replaced: 14,
+            graph_waiting: true,
         },
         images: OutputImages {
             images: 4,
@@ -217,6 +232,19 @@ fn an_output_stage_is_answered_as_before() -> Result<(), String> {
     written_as_kept(
         &[&now, &OutputEntry::default()],
         include_str!("forms/frame.output_entry.json"),
+        &[],
+    )
+}
+
+/// What `frame.output.request_image` answers, kept as it was first written.
+#[test]
+fn a_request_of_an_image_is_answered_as_before() -> Result<(), String> {
+    let now = RequestImageResult {
+        outputs: vec![1, 2],
+    };
+    written_as_kept(
+        &[&now, &RequestImageResult::default()],
+        include_str!("forms/frame.output_request_image_result.json"),
         &[],
     )
 }

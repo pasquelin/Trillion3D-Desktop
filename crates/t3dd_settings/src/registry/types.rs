@@ -1,5 +1,5 @@
 //! The requests the settings task takes, and what it answers: the envelope of a write
-//! (`docs/design/reglages.md` §3.8), the provenance (§3.7), the events (§3.10).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8), the provenance (§3.7), the events (§3.10).
 
 use core::fmt::Write as _;
 
@@ -72,6 +72,18 @@ impl Position {
         )
     }
 
+    /// Whether [`Self::source`] alone says what gives the value: a value posed in a source, or the
+    /// default. A profile is named by its selector and a value imposed by its world, never by the
+    /// source they count for; a platform is one file among several. The one place of that rule:
+    /// the events, which carry the source and not the whole position, say it to their readers.
+    pub const fn told_by_source(&self) -> bool {
+        match self {
+            Self::Direct { source, .. } => !matches!(source, Source::Platform),
+            Self::Default { .. } => true,
+            Self::Profile { .. } | Self::Imposed { .. } => false,
+        }
+    }
+
     /// A direct entry of `source`.
     pub(crate) const fn direct(source: Source, addressed: bool) -> Self {
         Self::Direct {
@@ -92,7 +104,7 @@ pub enum SettingTarget {
     Ref(SettingRef, Address),
 }
 
-/// A write: the same function for every path (`docs/design/reglages.md` §3.8).
+/// A write: the same function for every path (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8).
 #[derive(Clone, Debug)]
 pub struct WriteRequest {
     /// The setting.
@@ -367,7 +379,7 @@ pub enum WriteStatus {
     Unchanged,
 }
 
-/// The state read back after a write (`docs/design/reglages.md` §3.8).
+/// The state read back after a write (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WriteOutcome {
     /// Done, or unchanged.
@@ -559,7 +571,8 @@ t3dd_base::define_choice_table!(pub(crate) Cause {
     Imposed
 } read byte);
 
-/// The event `setting.changed`, made only when a client follows it.
+/// The event `setting.changed`, made only when a client follows it; the same words make
+/// `setting.origin.changed`, without values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingChanged {
     /// The setting.
@@ -594,7 +607,7 @@ pub struct Note {
 /// What the settings task gives back besides the version: the answers, the events, the sets
 /// changed for the modules outside the worlds, and what is to be freed off the frame.
 ///
-/// The settings task frees nothing (`docs/design/reglages.md` §6): whatever it replaces or
+/// The settings task frees nothing (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §6): whatever it replaces or
 /// empties goes to a `released_*` list. At each batch it moves the former answers to
 /// `released_replies` and the former notes to `released_notes`, and empties the events and
 /// the changed sets, which hold no heap, keeping every capacity. It never empties a
@@ -606,6 +619,9 @@ pub struct VersionOut {
     pub replies: Vec<SettingsReply>,
     /// The events `setting.changed`.
     pub events: Vec<SettingChanged>,
+    /// The events `setting.origin.changed`: the origin of a value moved, the value stayed. Made
+    /// only when a client follows that topic; never a former nor a new value.
+    pub origin_events: Vec<SettingChanged>,
     /// The warnings of the batch.
     pub notes: Vec<Note>,
     /// The ranks of the sets whose common values changed (their modules' `settings_changed`),
@@ -656,6 +672,7 @@ impl VersionOut {
         self.released_replies.append(&mut self.replies);
         self.released_notes.append(&mut self.notes);
         self.events.clear();
+        self.origin_events.clear();
         self.changed_sets.clear();
     }
 }

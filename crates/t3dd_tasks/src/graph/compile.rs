@@ -14,6 +14,7 @@ use t3dd_collections::{FastMap, OnCycle, Ones, WORD_BITS, bit_place, stable_orde
 use super::body::{GraphBody, NodeBody, NodeTask};
 use super::error::{GraphError, codes};
 use super::spec::{BindError, Determinism, GraphSpec, NodeKind, NodeSpec, OrderConstraint};
+use super::table::keep_names;
 use crate::queue::Band;
 
 /// Fixed (structure): the most nodes of a graph: what the bits of node of a reference of a
@@ -120,6 +121,13 @@ impl BoundGraph {
     /// The nodes of the graph.
     pub fn node_count(&self) -> u32 {
         self.body.len()
+    }
+
+    /// Keeps the names of its nodes in the table of names now, off the frame, on the thread that
+    /// made the graph: `Scheduler::install_graph` then finds them kept, and neither locks that
+    /// table nor allocates for them. A name the table refuses is left to the installation.
+    pub fn keep_names(&self) {
+        keep_names(&self.body);
     }
 }
 

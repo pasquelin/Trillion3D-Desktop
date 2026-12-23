@@ -19,14 +19,14 @@ publish = false
 [features]
 count-allocations = ["prep-commandes-probe/count-allocations"]
 
-# The versions and options of the demand (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md).
+# The versions and options of the demand (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md).
 [dependencies]
 rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "io-util", "io-std", "time", "sync"] }
 hyper = { version = "=1.12.0", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio", "server", "http1"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # The glue between `hyper` and the service of `rmcp`, already in the graph of `rmcp`: the
 # types of a request and of a body, and the trait of its service. Pinned at the versions
 # `rmcp` resolves to.

@@ -1,4 +1,4 @@
-//! The graph of a step (docs/design/ordonnanceur.md §3.7, §3.8, §3.18, §3.23 point 8, §3.24
+//! The graph of a step (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/004-ordonnanceur-le-graphe-d-une-etape.md §3.7, §3.8, §3.18, §3.23 point 8, §3.24
 //! point 1; lot L3): compilation and its refusals, steps re-armed with their versions, the
 //! early end, the chain of exclusive nodes on one worker, absent modules, the binding,
 //! children, milestones, a run armed after another, the same results at any number of
@@ -31,7 +31,7 @@ use l3_common::{
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::test_support::{
     AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, bound, compiled, current_worker_role,
-    installed, pumped_until, reserved_slot,
+    installed, pose_wake_cost, pumped_until, reserved_slot,
 };
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,
@@ -2126,7 +2126,7 @@ fn overruns_are_counted_per_run() {
         let mut config = config(2);
         config.graph.node_timing = true;
         // The budget of a batch is a fraction of the period of the image: without one, no
-        // batch overruns (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 9). The period the conductor gives at 120 Hz.
+        // batch overruns (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 9). The period the conductor gives at 120 Hz.
         config.initial_frame_period = Some(image_period::IMAGE_PERIOD);
         let mut harness = Harness::new(&config, &one_level(4));
         // `SLOW` nodes of one batch each, slow in the first run only. A loaded machine may make
@@ -2304,7 +2304,7 @@ fn a_panicking_binding_gives_the_graph_back() {
             }
             Ok(_) => panic!("a binding that panicked was accepted"),
         }
-        // Written to the journal with its message (`005-ordonnanceur-de-taches/amendements/016-la-relecture-de-l3-second-tour.md` point 9).
+        // Written to the journal with its message (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 9).
         assert!(
             in_journal("the binding of the node `binds` panicked: a binding fails"),
             "the panic of a binding is not in the journal"
@@ -2355,7 +2355,7 @@ fn a_code_of_its_own_is_found_in_the_outcome() {
                 NodeKind::Parallel(Box::new(FailsWhile(Arc::new(AtomicBool::new(true))))),
             )],
         ));
-        // Numbered on the path of the run that fails (`005-ordonnanceur-de-taches/amendements/018-la-relecture-de-l3-troisieme-tour.md` point 8), and found again by
+        // Numbered on the path of the run that fails (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 8), and found again by
         // the wait and by the question that follows.
         let ticket = launch(&mut harness.me, slot, Band::Frame);
         let failed = RunOutcome::Failed {
@@ -2513,7 +2513,7 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
             !on_slow.load(Ordering::Acquire),
             "the last batch of a node ran on a slow helper while a fast one slept"
         );
-        // Given back once, and only once: no back and forth (`005-ordonnanceur-de-taches/amendements/018-la-relecture-de-l3-troisieme-tour.md` point 5).
+        // Given back once, and only once: no back and forth (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 5).
         assert_eq!(harness.scheduler.status().graph_tail_handoffs, 1);
     });
 }
@@ -2576,10 +2576,10 @@ fn light_nodes_stay_on_one_worker() {
         config.graph.node_timing = true;
         // The hundred released at once, planned by the one that releases them.
         config.graph.inline_plans_max = 128;
-        // Their sum stays below a wake on a loaded machine, which slows the stores it times
-        // as much as the wake it calibrated: the most worth of a wake its setting admits.
-        config.graph.wake_worth_ratio = *t3dd_tasks::TaskSettings::WAKE_WORTH_RATIO_RANGE.end();
         let mut harness = Harness::new(&config, &one_level(4));
+        // Never the wake the machine calibrated: two threads still awake that answer each other
+        // within a step of a coarse clock give it a cost below the sum of the stores.
+        pose_wake_cost(&harness.scheduler, LIGHT_WAKE);
         let seen = counter();
         // A gate first: whoever woke for the start is asleep again when the stores are
         // released, by the one that ends the gate.
@@ -2598,7 +2598,7 @@ fn light_nodes_stay_on_one_worker() {
         taught(&mut harness, slot);
         // The cost the plan weighs is learned by the stopwatch, which a preemption during the
         // timed stores can swell past a wake: a turn spread now and then says nothing of the
-        // rule (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 20 (e)). The rule shows in a clear majority of the turns.
+        // rule (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 20 (e)). The rule shows in a clear majority of the turns.
         let mut spread = 0;
         for _ in 0..LIGHT_TURNS {
             if quiet_turn(&mut harness, &quiet, &seen, slot) > 1 {
@@ -2611,6 +2611,10 @@ fn light_nodes_stay_on_one_worker() {
         );
     });
 }
+
+/// The cost of a wake `light_nodes_stay_on_one_worker` weighs its stores with: far above the sum
+/// of a hundred stores, a few microseconds.
+const LIGHT_WAKE: NanoDuration = NanoDuration(10_000_000);
 
 /// The turns `light_nodes_stay_on_one_worker` plays.
 const LIGHT_TURNS: u32 = 20;
@@ -2843,7 +2847,7 @@ fn still_waits(harness: &Harness, ticket: t3dd_tasks::RunTicket) -> bool {
 /// A milestone ended on the spot — its run failed before it, a node still in flight beside it
 /// — drops a signal that comes late in that run; the next run waits for its own. (A milestone
 /// never declares the presence of a module, and is never switched off: a failed run is what
-/// ends one on the spot, `005-ordonnanceur-de-taches/amendements/060-l-interrupteur-des-systemes-tel-que-le-lot-l-ecrit.md` points 6 and 7.)
+/// ends one on the spot, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` points 6 and 7.)
 #[test]
 fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
     within(|| {
@@ -3140,7 +3144,7 @@ fn ports_registered_meanwhile_never_take_an_input() {
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
             // Another thread registers and unregisters ports without end: its search passes
-            // the place of the port the runs end through (`005-ordonnanceur-de-taches/amendements/020-la-conformite-de-l3.md` point 1).
+            // the place of the port the runs end through (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 1).
             scope.spawn(|| {
                 while !done.load(Ordering::Acquire) {
                     if let Ok(other) = scheduler.register_port(Arc::new(CountsInputs(counter()))) {

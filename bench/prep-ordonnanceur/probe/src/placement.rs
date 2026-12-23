@@ -48,7 +48,7 @@ const MIXES: [&str; 2] = [MIX_UTILITY, MIX_BACKGROUND];
 /// what the order is, not a setting (README.md, « Ce qui n'est pas un réglage »).
 const SIDES_SEED: u64 = 0x5DE5_0FA1_0E5E_5EED;
 
-/// The service series of the calm remeasure (`ordonnanceur.md` §3.25 point 1): the frame threads
+/// The service series of the calm remeasure (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 1): the frame threads
 /// compute images at a pace, the service threads beside them in a class: by name, the class
 /// posed first, and whether it switches (`idle` while an image computes, `economy` otherwise).
 const SERVICE_KINDS: [(&str, Class, bool); 3] = [

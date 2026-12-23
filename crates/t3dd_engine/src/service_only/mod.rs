@@ -9,12 +9,12 @@
 //! A lot: S1 (`begin_lot`, `apply_waiting`, `start_due_saves`); the boundary « commands only »
 //! of the main track (`apply_surface_writes` on `TrackId::MAIN`, no simulation) and the reads of
 //! node 2, when the facade holds that track (a program that holds it plays them on its own
-//! thread, `docs/design/core.md` amendment 68); S2 (`apply_global_writes`, the lent state
+//! thread, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68); S2 (`apply_global_writes`, the lent state
 //! presenting `SettingsService` and `SchedulerHandle`); `close_pass`, `give_back_version`, the
 //! changed sets put in force;
 //! `free_released`, `service_storage`; then the scheduler's side: its topics and the facts it
 //! gives back; then the events of the lot sorted, after its last emitter, by the one sorter of
-//! the host, which the loop takes at its birth (`docs/design/core.md`, amendments 64 and 65): an
+//! the host, which the loop takes at its birth (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, amendments 64 and 65): an
 //! event emitted in a lot is numbered in that lot, and a reader of its topic is woken. An event
 //! another thread emits between two lots (a job, the gate) wakes the loop asleep without a mark:
 //! the loop sorts it alone, where it decides to sleep, and runs no lot for it. Nothing else runs
@@ -23,6 +23,8 @@
 //! band `Service`, which a lot posts at its end, and the loop where it decides to sleep; the
 //! journal wakes the loop asleep when a record comes (its armed wake), and a drain the scheduler
 //! refused there is posted again after `engine.post_retry_us`, still without a lot.
+//! Without a worker of service (`task.service_workers = 0`), the loop plays that work itself, by
+//! slices of at most the budget of a lot: after each lot, and where it decides to sleep.
 //! No file is written on the path of a lot. The main track has a state of
 //! commands without entities (`ServiceOnlyWorld`), not a world of the ECS: a host without a
 //! simulation pays for no storage. A lot where nothing changes allocates nothing.
@@ -36,7 +38,7 @@ mod world;
 use core::any::{Any, TypeId};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, OnceLock};
-use std::task::Wake;
+use std::task::{Wake, Waker};
 use std::thread::Thread;
 use std::time::Duration;
 
@@ -51,15 +53,17 @@ use t3dd_command::{
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 use t3dd_settings::{FactSet, FactValue, SettingSetDecl, SettingsEntry};
-use t3dd_tasks::{Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskKind, TaskPayload};
+use t3dd_tasks::{
+    Band, Family, LoopPlayer, LoopSleep, Scheduler, SchedulerHandle, TaskContext, TaskError,
+    TaskKind, TaskPayload,
+};
 
 pub use world::ServiceOnlyWorld;
 
-use crate::boot::MainTrackHolder;
 use crate::boot::limits::MemoryWatcher;
 use crate::engine_commands::StopAsk;
 use crate::events::{HostSorter, RestPass};
-use crate::host::{HostState, ProgramStep, rank_of};
+use crate::host::{HostState, ProgramStep};
 use crate::settings::apply::{ChangedParts, FoundationInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
@@ -148,6 +152,21 @@ impl LoopWaker {
     /// Whether a wake came since the last look, and forgets it.
     pub(crate) fn take(&self) -> bool {
         self.woken.swap(false, Ordering::AcqRel)
+    }
+}
+
+/// The waker of the player of the loop: a task of the service another thread posts, or a timer it
+/// arms, while the service has no worker, or a setting that takes its last worker away, unparks the
+/// loop, no mark raised, so that the loop runs no lot and counts no sleep: it decides its sleep
+/// again, and plays.
+pub(crate) struct PlayerWaker(pub(crate) Arc<LoopWaker>);
+
+impl Wake for PlayerWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
     }
 }
 
@@ -303,6 +322,61 @@ impl Drop for DisarmOnExit {
     }
 }
 
+/// Fixed (structure): the name of the participant the thread of the loop attaches as, to play the
+/// work of a family itself while it has no worker; named for the diagnostics.
+const PLAYER_NAME: &str = "service-loop-player";
+
+/// What plays the work of a family without a worker on the thread of the loop: made at each run of
+/// the loop, on its thread, and attached only once a family has no worker.
+struct ServicePlayer {
+    player: LoopPlayer,
+    /// A refusal of the scheduler was said: once per run of the loop.
+    refusal_told: bool,
+}
+
+impl ServicePlayer {
+    /// The player on `scheduler` of a run of the loop `waker` wakes, not attached yet.
+    fn new(scheduler: &Scheduler, waker: Waker) -> Self {
+        Self {
+            player: LoopPlayer::new(scheduler, PLAYER_NAME, Family::Service, waker),
+            refusal_told: false,
+        }
+    }
+
+    /// While a family of `scheduler` has no worker, plays one slice of at most `slice` of its work
+    /// — a drain of the journal, the write of a file of the player, a task of a frame another
+    /// thread posts —; with a worker in both, reads the counts and gives back the place it may
+    /// hold. Whether it played anything, a task that panicked included. Refused, the work waits,
+    /// and that is said.
+    fn play(&mut self, scheduler: &Scheduler, slice: NanoDuration) -> bool {
+        let workers = scheduler.worker_counts();
+        if workers.frame != 0 && workers.service != 0 {
+            self.player.leave();
+            return false;
+        }
+        match self.player.pump(scheduler, slice) {
+            Ok(report) => report.ran > 0,
+            Err(refused) => {
+                if !self.refusal_told {
+                    self.refusal_told = true;
+                    t3dd_journal::journal!(
+                        warn,
+                        crate::CHANNEL,
+                        "the loop does not play the work of a family without a worker: {}",
+                        refused.to_string()
+                    );
+                }
+                false
+            }
+        }
+    }
+
+    /// The loop is about to sleep until `until` at most (`LoopPlayer::falls_asleep`).
+    fn falls_asleep(&self, until: Option<Nanos>) -> Option<LoopSleep<'_>> {
+        self.player.falls_asleep(until)
+    }
+}
+
 /// What a try to post the drain of the journal did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DrainPost {
@@ -394,7 +468,7 @@ pub struct ServiceOnlyLoop {
     pub(crate) commands: Arc<Registry>,
     pub(crate) lent: Lent,
     /// The main track, when the facade holds it; none when the program holds it
-    /// (`docs/design/core.md` amendment 68 point 5): a lot then plays neither its boundary nor
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 5): a lot then plays neither its boundary nor
     /// its reads.
     pub(crate) facade_track: Option<FacadeTrack>,
     pub(crate) history: NoDocuments,
@@ -425,6 +499,8 @@ pub struct ServiceOnlyLoop {
     pub(crate) stopped_by: Option<crate::ExitCause>,
     pub(crate) clock: MonotonicClock,
     pub(crate) waker: Arc<LoopWaker>,
+    /// What wakes the loop for its player (`PlayerWaker`), made once: a run allocates none.
+    pub(crate) player_waker: Waker,
     pub(crate) upkeep: crate::tasks::upkeep::SchedulerUpkeep,
     /// The panics of the workers this loop read, at each lot.
     pub(crate) panics: crate::tasks::upkeep::WorkerPanicWatch,
@@ -438,10 +514,10 @@ pub struct ServiceOnlyLoop {
     pub(crate) host_sets: Arc<[&'static SettingSetDecl]>,
     /// The facts a lot gathers for the registry: none when nothing changed.
     pub(crate) pending_facts: Option<FactSet>,
-    /// Whether the files of the player that wait are written now, their delay ended: the
-    /// stop.
-    pub(crate) flush: bool,
-    /// The end of the wait of the stop for the files of the player
+    /// Whether the lots start the write of every file of the player that waits, whatever its
+    /// delay: the stop.
+    pub(crate) writes_saves: bool,
+    /// The end of the waits of the stop, for the files of the player and for the jobs
     /// (`engine.stop.user_files_budget_ms`): a due of the loop, which sleeps until it.
     pub(crate) stop_due: Option<Nanos>,
     /// Whether a lot applied a call or changed a set since the last reading of the pressure.
@@ -459,14 +535,15 @@ const NO_CALL: u32 = 0;
 /// Fixed (structure): the reads of a boundary are played from the first.
 const FIRST_READ: u32 = 0;
 
-/// One boundary « commands only » of the main track and the reads of node 2, whoever holds the
-/// track: the facade at each lot, the program on its own thread (`docs/design/core.md` amendment
-/// 68). Each boundary opens a step of the commands of the main track: the ranks of its calls start
+/// One boundary « commands only » of `track` — the main track, or that a program holds beside
+/// it — and the reads of node 2, whoever holds the track: the facade at each lot, the program on its own thread (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
+/// 68). Each boundary opens a step of the commands of the track: the ranks of its calls start
 /// again at each. Every read that waits in the table is played — those a former boundary left at
 /// the end of its budget with those of this one — until `reads_deadline`, or, `None`, the end the
 /// boundary leaves them. Nothing allocates when nothing comes.
-pub(crate) fn play_main_boundary(
+pub(crate) fn play_commands_boundary(
     registry: &Registry,
+    track: TrackId,
     world: &mut dyn WorldAccess,
     commands: &mut TrackCommands,
     step: ProgramStep<'_>,
@@ -479,7 +556,7 @@ pub(crate) fn play_main_boundary(
             steps: step.steps,
             tick: step.tick,
             opens_step: true,
-            track: TrackId::MAIN,
+            track,
             budget: step.budget,
             play_limits: step.limits,
             commands,
@@ -516,14 +593,18 @@ impl ServiceOnlyLoop {
         let service = &mut self.lent.service;
         service.begin_lot(now, &self.commands);
         service.apply_waiting();
-        let saves_due = if self.flush { Nanos(u64::MAX) } else { now };
-        service.start_due_saves(&self.commands, &mut self.saves, saves_due);
+        if self.writes_saves {
+            service.start_saves_at_the_stop(&self.commands, &mut self.saves);
+        } else {
+            service.start_due_saves(&self.commands, &mut self.saves, now);
+        }
         // The boundary of the main track and its reads, when the facade holds it; the program
         // that holds it plays them on its own thread.
         let boundary_applied = match &mut self.facade_track {
             Some(track) => {
-                let (boundary, reads) = play_main_boundary(
+                let (boundary, reads) = play_commands_boundary(
                     &self.commands,
+                    TrackId::MAIN,
                     &mut track.world,
                     &mut track.commands,
                     ProgramStep {
@@ -569,8 +650,8 @@ impl ServiceOnlyLoop {
         self.apply_topology_read(changed && !gave_read);
         self.lent.service.free_released();
         let _woken = self.commands.service_storage();
-        // The answers and the progress of the providers outside the host (docs/design/
-        // commandes.md, §3.14.1): one atomic read when none came.
+        // The answers and the progress of the providers outside the host (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
+        // , §3.14.1): one atomic read when none came.
         #[cfg(feature = "federation")]
         let _answered = self.commands.service_providers();
         let applied = boundary_applied.saturating_add(global.applied);
@@ -601,11 +682,7 @@ impl ServiceOnlyLoop {
             parts.mark(set);
         }
         for (set, _fields, values) in registry.changed_sets() {
-            if let Some(rank) = rank_of(&self.host_sets, set)
-                && let Some(follower) = self.state.followers.get(rank).and_then(|slot| slot.get())
-            {
-                follower(values);
-            }
+            self.state.tell_follower(&self.host_sets, set, values);
         }
         let mut memory = None;
         // The configuration given now holds the topology read again once its facts are
@@ -816,12 +893,12 @@ impl ServiceOnlyLoop {
         .min()
     }
 
-    /// Who holds the main track (amendment 68 point 5): the facade when its loop plays it.
-    pub(crate) fn main_track_holder(&self) -> MainTrackHolder {
-        if self.facade_track.is_some() {
-            MainTrackHolder::Facade
-        } else {
-            MainTrackHolder::Program
+    /// The track the program holds, if any (amendment 68 point 5): the main one when the facade
+    /// does not play it, or the one beside it.
+    pub(crate) fn track_of_program(&self) -> Option<TrackId> {
+        match self.facade_track {
+            Some(_) => self.commands.program_track(),
+            None => Some(TrackId::MAIN),
         }
     }
 
@@ -837,6 +914,7 @@ impl ServiceOnlyLoop {
             || self.pending_facts.is_some()
             || self.upkeep.topology_waits == TopologyWait::Pass
             || self.upkeep.reread_ended()
+            || (self.writes_saves && crate::stop::a_save_waits(self.lent.service.user_saves()))
             || self.next_due().is_some_and(|due| due <= self.clock.now())
     }
 
@@ -890,8 +968,8 @@ impl ServiceOnlyLoop {
         self.run_lots(done, true);
     }
 
-    /// `run_until` for the stop, while the files of the player are written: a stop asked
-    /// meanwhile is not taken, the lots end on `done` alone.
+    /// `run_until` for the stop, while the files of the player are written and the jobs ended: a
+    /// stop asked meanwhile is not taken, the lots end on `done` alone.
     pub(crate) fn run_at_the_stop(&mut self, done: &dyn Fn(&Self) -> bool) {
         let _disarm = DisarmOnExit;
         self.run_lots(done, false);
@@ -905,12 +983,15 @@ impl ServiceOnlyLoop {
         // The sorter sorts here from now on: an emitter of the lots of this thread wakes
         // nothing, one of another thread wakes the loop.
         self.commands.sort_on_this_thread();
+        let mut player = ServicePlayer::new(&self.scheduler, self.player_waker.clone());
         loop {
             self.lot();
             // A stop asked is taken first: what ended the loop decides the code of the host.
             if (takes_stop && self.stop_taken()) || done(self) {
                 return;
             }
+            // After each lot, so that lots in a row never keep work without a worker waiting.
+            let _played = player.play(&self.scheduler, self.lot_budget);
             while !self.has_work() {
                 self.sort_at_rest();
                 if done(self) {
@@ -921,6 +1002,11 @@ impl ServiceOnlyLoop {
                 // wakes the loop, or its drain is posted here.
                 t3dd_journal::arm_idle_wake();
                 self.post_drain_at_rest();
+                // It played: what it played may have left work, or more of it still waits.
+                // It decides again, and sleeps only once nothing is left for it to play.
+                if player.play(&self.scheduler, self.lot_budget) {
+                    continue;
+                }
                 if self.has_work() {
                     break;
                 }
@@ -931,8 +1017,14 @@ impl ServiceOnlyLoop {
                 if self.event_sort_due() {
                     continue;
                 }
+                // A task of a family without a worker posted from here on unparks the loop, and,
+                // without a worker of service, the deadline of the timers bounds its sleep; one
+                // posted since it played is played first.
+                let Some(asleep) = player.falls_asleep(self.sleep_due()) else {
+                    continue;
+                };
                 self.state.asleep.store(true, Ordering::Release);
-                match self.sleep_due() {
+                match asleep.until() {
                     Some(due) => {
                         let wait = due.0.saturating_sub(self.clock.now().0);
                         std::thread::park_timeout(Duration::from_nanos(wait));
@@ -940,6 +1032,7 @@ impl ServiceOnlyLoop {
                     None => std::thread::park(),
                 }
                 self.state.asleep.store(false, Ordering::Release);
+                drop(asleep);
                 if self.has_work() {
                     // Release: who reads this count (in acquire) reads the loop awake.
                     self.state.sleeps.fetch_add(1, Ordering::Release);
@@ -956,7 +1049,7 @@ impl ServiceOnlyLoop {
     /// least `event.sort_interval_us` apart: before the end of that
     /// interval, nothing here; the loop goes on deciding to sleep as ever (the stop looked at,
     /// the journal armed and drained) and sleeps until that end (`sleep_due`), so that an emitter
-    /// faster than a pass never keeps a core at work (`docs/design/core.md` amendment 65). It
+    /// faster than a pass never keeps a core at work (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 65). It
     /// never sleeps itself.
     fn sort_at_rest(&mut self) {
         let clock = &self.clock;
@@ -985,7 +1078,8 @@ impl ServiceOnlyLoop {
     /// From now on, the files of the player that wait are written at once, and the loop has a
     /// due at `deadline`, the end of the wait of the stop.
     pub fn flush_saves(&mut self, deadline: Nanos) {
-        self.flush = true;
+        self.lent.service.hold_user_saves();
+        self.writes_saves = true;
         self.stop_due = Some(deadline);
         self.waker.wake();
     }
@@ -998,16 +1092,6 @@ impl ServiceOnlyLoop {
     /// The clock of the loop.
     pub fn now(&self) -> Nanos {
         self.clock.now()
-    }
-
-    /// Whether no file of the player is being written, and none waits that a flush has not
-    /// tried once: written, or its write ended in failure.
-    pub fn saves_settled(&self) -> bool {
-        self.lent
-            .service
-            .user_saves()
-            .iter()
-            .all(|save| !save.writing && (!self.flush || save.due > self.clock.now()))
     }
 
     /// The waker of the loop.

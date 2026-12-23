@@ -40,7 +40,7 @@ const PROJECT_COUNT: &str = if cfg!(feature = "author-files") {
     "4"
 };
 
-/// The commands of `docs/design/reglages.md` §9, `setting.user.save` included, and the two of the
+/// The commands of `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9, `setting.user.save` included, and the two of the
 /// file for all the projects (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`), in the order of their names.
 const SECTION_9_COMMANDS: [&str; 52] = [
     "setting.all_projects.clear",
@@ -291,7 +291,7 @@ fn text_marks() -> BTreeSet<(&'static str, &'static str, bool)> {
 /// The mark each text field of the results must carry: `true` for what a person or a file
 /// wrote (a value, a path, an entry or a name read from a file, a platform, a user profile),
 /// `false` for what the code of the engine wrote (a name declared, a code, a kind, a moment).
-/// A field added to a result is added here, its mark chosen (`docs/design/reglages.md`,
+/// A field added to a result is added here, its mark chosen (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, points 9 and 15).
 const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.candidate", "origin", false),

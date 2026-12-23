@@ -434,16 +434,17 @@ pub struct ChainImage {
     pub generation: u32,
 }
 
-/// The last write of the output of an image: the layout it leaves the output in, its stages and
-/// its accesses. On `copy`, the realization orders its copy after it, and gives the output back
-/// in that layout.
+/// What the last work on the output of an image leaves it in: its layout, and the stages and the
+/// accesses to wait for, those of its last writes always among them: a card whose barriers order
+/// work, not other barriers, waits for nothing else. Said by whoever did that work, never supposed.
+/// On `copy`, the realization orders its copy after it, and gives the output back in that layout.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct OutputLastWrite {
-    /// The layout the last write leaves the output in.
+    /// The layout the output is left in.
     pub layout: Layout,
-    /// The stages of that write.
+    /// The stages to wait for.
     pub stages: StageMask,
-    /// Its accesses.
+    /// The accesses to wait for.
     pub accesses: AccessMask,
 }
 
@@ -536,7 +537,7 @@ pub trait SurfaceBackend: Send {
 
     /// Asks the system again what the surface carries (its formats with their colour spaces,
     /// its modes), which `formats` and `present_modes` say from then on: off the image, at a
-    /// read asked of the surface (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md` (h)). A realization whose
+    /// read asked of the surface (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (h)). A realization whose
     /// API fixes these lists for the life of a surface (a layer of Metal) keeps them: the
     /// default; one whose system may change them (a chain of Vulkan or of DXGI moved to another
     /// display, the reference set by a test) reads them again.

@@ -144,7 +144,8 @@ slept.
 
 A track sleeps only when its last step wrote nothing and no system keeps it awake: a
 system that reads the clock, for instance, is called at every step and keeps its track
-awake. A system that asks to be called back at a step (`WakeAt`) does not: the track sleeps
+awake; a system switched off (`system.disable`) or suspended after a panic never does, nor does its
+deadline. A system that asks to be called back at a step (`WakeAt`) does not: the track sleeps
 until the earliest step its systems asked for, its next dated setting, or the step of its
 nearest game action dated for a step, and plays that step on time; a game action dated by an
 instant of another time base (a sample, a time code) keeps it awake until it plays. If that system cannot run at that step because its family is off its cadence, the
@@ -153,6 +154,8 @@ next instant of the family's cadence, and the system is called there, as on a tr
 sleeps; a change of the track's rate while it sleeps moves that step with it. If the system
 cannot run for another reason (a quota of zero, a module off), its family keeps the track
 awake, and the system is called at the first step it can run. A setting changed wakes it.
+A module switched on wakes it too when it has a system in the step, and so does a new graph of
+steps: each system runs once as it comes in, then the track sleeps again unless one keeps it awake.
 A call waiting for the track keeps it awake; an answer that waits only for room in the
 outbound queue does not: while no program takes its answers, the track sleeps. Room comes
 back only when the queue has a free place and its overflow is empty (the answers sent past a
@@ -211,6 +214,24 @@ again. Elsewhere the system has no such slack: a value other than 0 is not posed
 says so, and the slack in force stays the system's: a slack the system refused is never said in
 force. When the loop goes away, its thread gets back the slack of its process.
 
+## Sampling the inputs
+
+The track of the inputs samples them at the start of each of its steps, so that an input acts on
+the step that opens next. A module places its sampler (`t3dd_frame::input::BoundarySampler`) on
+that track with `TrackBoundary::set_sampler`. The step calls it before any other work, and gives it
+a sink: `t3dd_command::PlayActionSink`.
+
+- `push` takes a game command (`play = input`), the source of the input, and one of four values:
+  `InputPress`, `InputScalar`, `InputPlanar`, `InputMotion`.
+- The action plays in the same step, under the quota of its player (`command.play.max_per_tick`).
+- `TrackBoundary::action_sources` binds a source to a player. A source not bound plays for the
+  first local player.
+- No answer goes out: `push` tells a refusal at once, and `last_sample` gives the counts of the last
+  step.
+
+A paused track samples nothing. A track without a sampler pays one test a step. The pacing marker
+`InputSample` follows `SimStart` for each lot of steps that samples.
+
 ## Images the system asks for
 
 Some images are needed although no step changed anything: a window shown again, resized,
@@ -237,6 +258,17 @@ of one output stage (`request`) or of every stage (`request_all`), from any thre
 `frame.status` counts the cycles that found an image asked for (`system_image_requests`), the
 requests that woke the loop at rest (`system_image_wakes`), and the sleeps the loop skipped
 because a lot was already back or, at rest, an image was already asked for (`sleeps_skipped`).
+
+**From a terminal or an agent.** `frame.output.request_image {output}` asks for one image of an
+output stage, by its name or its number, or of every stage without `output`, by the same route.
+It answers at once with the stages it asked (`outputs`, by their numbers); each draws its image at
+the next cycle of the loop. A dry run says what it would ask and asks nothing. A name or a number
+no stage held has gives `frame.unknown_output`.
+
+```sh
+t3dd call frame.output.request_image --args '{"output":"main"}'
+t3dd call frame.output.request_image --args '{}'
+```
 
 ### An image for a time of display
 
@@ -392,6 +424,62 @@ Before the loop runs, whoever holds the conductor adds a stage directly
 (`FrameConductor::add_output_stage(scheduler, name, stage, graph)`, which gives the stage and
 the generation of its place), by the same steps.
 
+### Replacing the graph of an output
+
+A module whose image takes another form (a pass switched on, another level of rendering, its code
+reloaded) replaces the graph of its stage without removing it: the stage keeps its place, its
+generation, its settings, its consumers, its history and its publications. No image is black, none
+is skipped, and nothing waits.
+
+1. The module compiles the new graph with the compiler the board lends and binds it, on its own
+   thread, as for a new stage.
+2. It deposits it with the lease of the stage (`OutputBoard::replace_graph(&lease, graph)`), from
+   any thread, never from inside an image. The deposit never waits. It keeps the names of the nodes
+   there, so that the loop has nothing left to allocate.
+3. The loop takes the graph when the lot of service of the main track is home, and exchanges it
+   between two images of the stage. An image in flight ends with the graph before, from its first
+   pass to its last. Then the loop asks one image, so that a still scene shows the new graph.
+4. At its next point of service, the module reads the answer (`StageLease::graph_state()`):
+   `Waiting`, the graph before still draws; `InForce`, the exchange is done; `Refused` with its
+   code, the graph before stays. A final answer is read once, then the state is `Idle`.
+
+- **The graph comes back.** `replace_graph` gives the graph back whole, counted, when the stage is
+  not added yet, refused or gone, when every place is taken, when the loop closed, or when the
+  lease is of another board. The module deposits it again at its next point of service, unless its
+  stage left.
+- **The bound.** `frame.output.graph_requests_max` (16 by default, 1 to 256) bounds the graphs in
+  flight: deposited, and whose answer the module has not read yet. Not in effect yet: the board
+  keeps the declared value.
+- **One deposit at a time.** A lease deposits one graph at a time, from any thread. Two deposits
+  made at the same time with one lease have no order: none is the last.
+- **Two graphs in a row.** The last one wins. The one before is let go if it is not exchanged yet
+  (`frame.output_graph_superseded` when the loop met both first); if it is in force already, it may
+  draw an image before the second takes its place. An image is never made of two graphs.
+- **Put off.** When the scheduler still holds the place of the graph for an instant, or its list of
+  retired graphs is full, the graph before goes on drawing and the loop tries again at each cycle,
+  and at the latest after `frame.output.graph_retry_ms` (1 ms by default, 1 to 1,000), at rest
+  too. Each time is counted (`graph_swaps_put_off`).
+- **Refused.** A refusal for good (`task.inbox_too_small`…) changes nothing: the graph before stays
+  in place, and the journal says why.
+- **An image of the new graph fails.** The loop says it as for any image (`frame.stage_failed`) and
+  keeps the new graph: the module may have given back what the graph before drew with. A module
+  that kept its form before deposits it again.
+- **A hidden stage** takes its new graph at once and draws nothing; it draws by the new graph when
+  it is shown again.
+- **A stage removed, a loop closed.** The graph that waits goes with the lease of its stage. At the
+  close, it is refused with `frame.conductor_closed`.
+- **Where the graph before falls.** On a worker of the service, once no worker keeps it in its
+  cache, never on the loop. The exchange does not wait for the graphics card: the `Drop` of a node
+  destroys no object of the card itself, it gives it to the retirement queue of the graphics layer.
+
+Each exchange emits `frame.output_graph_replaced {output, generation, replaced, image}`: how many
+times the graph of the stage was replaced, this one included, and the first image the new graph
+draws. `frame.status` says, per stage, `graphs_replaced` and `graph_waiting` (a graph taken waits
+for its exchange); and for the loop, `graph_requests_refused`, `graph_requests_cancelled`,
+`graph_requests_in_flight`, `graph_requests_max` and `graph_swaps_put_off`. No command replaces a
+graph, on purpose: a graph is the code of a module, which replaces it by its own action, itself a
+command.
+
 ### Two outputs on one graphics card
 
 A graphics card encodes and submits one image at a time. The stages that draw on one card say
@@ -419,28 +507,38 @@ them:
   from its first image that reads it. A track asleep because nothing moved wakes for that one
   step, its game time unchanged, and falls asleep again; a paused track sends it at its next
   step.
-- **A display that may skip steps** (one slower than the simulation, which shows only its newest
-  steps) receives again, one image later, what the steps it skipped changed. Until then, every
-  step publishes what changed since the last step that display holds: the cost is the entities
-  that changed in that window, each once, never the whole scene.
-- **The same goes for a display whose waiting steps were taken back** because the simulation
-  needed their room: the steps that take them back publish their changes again.
+- **A display that may skip steps**, the main window included, never slows the simulation down.
+  Late, it joins the recent state: the track keeps the last two states of each entity for it, not
+  one per step, so it does not show the positions in between. Every entity created or removed and
+  every event of the channels still reaches it, once, in order. Until it draws again, each step
+  that changes something publishes again what changed since its last image: the cost is the
+  entities that changed in that window, each once per step. A still scene publishes nothing.
+  - The memory of the states does not grow with the delay. That of the events follows their
+    number, until the display counts as hidden.
+  - After steps left out, an entity is placed at its new state and does not slide into it.
+  - A consumer added to or removed from a display while a display behind it is late changes
+    nothing for the track: the slots read before and after the change join all the same. A
+    consumer of the late display gets the latest state: within a joined slot, its key holds
+    every step older than the last one it took, given as taken already; it receives the steps
+    after it.
+- **A display that must show every step** (a recording: `OutputStage::every_step`) receives each
+  step. Too slow, it holds the track. It reads the steps before the windows, which then show them
+  one of its images later.
 - **A hidden display** (a window reduced, a view nobody shows) that draws no image of a step
   for `frame.output.hidden_after_ms` (500 ms by default), nor for
   `frame.output.hidden_after_periods` of its own periods (2 by default), costs nothing more:
   nothing is published again for it. A display that draws slowly is never taken for hidden while
-  it draws. When it shows again after it lost steps, it receives the whole scene at the next
-  step of each track after it draws again, as a display just added; a display that only had nothing to draw
+  it draws. It does not receive the events of that time. When it shows again, it receives the whole scene at
+  the next step of each track after it draws, as a display just added; a display that only had nothing to draw
   receives nothing more than the changes.
-- **A track that owes a display what it skipped** plays until the display has it, then sleeps.
-  A display that may skip takes every step of a paused or asleep track: it loses nothing there.
+- **A paused or asleep track** has nothing more to give a late display: what waits for it is whole.
 - **A world emptied of all its entities** empties every display at its next complete
   publication, a display that draws only on news included.
 - **A change of the systems of a track** (a module turned on or off, a system added, a change
   of the mode of authority) goes on from the last step published: no display receives the whole
   scene again.
 
-Nothing of this costs anything to a step where no display was added, skipped or taken back.
+Nothing of this costs anything to a step where no display was added or is late.
 
 ## Slot consumers
 
@@ -467,11 +565,32 @@ allocating, and without copying a single record.
   whole state of the track, and its real anchor), the lanes of each step (the head lane first:
   the disappearance of an index always comes before the record of its new owner) and the values
   of each channel it wants, step by step.
+- **The instant shown.** The head node of the image asks it once, by `ImageInput::place_image`,
+  after `apply_settings`, and hands it to `ImageInput::feed_consumers`. It is the start of the image
+  less the **delay of display**, in the simulated time of the main track; its `fraction` says where
+  it falls in its step, and a consumer mixes the state before that step and the state after it by
+  it. The delay is measured on the steps the images take (`frame.interpolation.delay_*`), so motion
+  is even at any rate of the images. An image ahead of the newest step raises the delay by a step
+  divided by `frame.interpolation.starved_raise_fraction`, once per step received: a scene at rest
+  does not raise it. A paused track leaves the instant past the newest step: a consumer shows the
+  end of that step, and goes on from it at the resume. A new speed or a new rate of the steps
+  neither holds nor hurries what is shown: an image placed before the change goes on at the pace
+  the track had then. Under `as_fast_as_possible`, `lockstep` or `external`, the steps do not
+  follow the real time: the image shows the end of the newest step, with no delay and a fraction
+  of 1. A new `frame.interpolation.delay_window_ticks` takes effect while the game
+  runs: the ring of the delays is reserved anew between two images, and the delay is kept. Before
+  the first step, the instant is 0 and the fraction 1. The delay, the fraction and the case are in the history of the images (`frame.history.read`, `kind: "image"`).
+  `frame.interpolation.mode` is obeyed; `follow_sim`, which needs a display that allows it, keeps
+  the case before, and the journal says it once. Not in effect yet: `frame.cadence.lock` and
+  `frame.cadence.lock_tolerance_ppm`, the delay being always measured.
 - **Nothing is copied.** The lanes the steps wrote are handed over whole: the vector of the
   lanes of a slot is exchanged against an empty one of the reserve, three words whatever the
   number of lanes. The consumer then holds them — its **packages** — until it gives them back
   (`ConsumerReserve::release_through`, with the last image the graphics card finished): their
-  lanes are emptied and kept with their room, ready for the next exchange.
+  lanes are emptied and kept with their room, ready for the next exchange. Until then it reads
+  them again by the number of their image (`ConsumerReserve::kept`), without a copy: a consumer
+  whose image was lost before its passes copied them applies them again at a later one. Given
+  back, they are read no more: the answer is `None`. A slot lent for its call only is not kept.
 - **A short reserve makes nothing wait.** When a reserve has no empty package (more images in
   flight than it said), the slot is lent for the call only (`TakenSlot::held` is false): the
   consumer copies what it keeps of it. It is counted, said once per image
@@ -486,7 +605,11 @@ allocating, and without copying a single record.
 - **A panic in a call.** The packages a consumer was handed at the image its call panicked never
   reach its reserve: they are thrown when the image is home, and `frame.consumer.list` counts them
   (`packages_thrown`) and the calls that panicked (`consumer_panics`). The journal says the first
-  panic of a consumer, and nothing more until one of its calls returns.
+  panic of a consumer, and nothing more until one of its calls returns. The report of the image
+  given to its stage says it too (`ImageReport::consumer_fault`). The consumers after it are not
+  called at that image: each track gives a complete publication at its next step, so that none of
+  them keeps a scene without the steps of the image lost. An image that fails before its consumers
+  are called does the same.
 - **One taking per key.** What a key took of a slot is no longer in it for the stages after: a
   consumer of the same key on another stage of the same device receives the numbers of the steps
   (`already_taken`) and nothing else, its scene having them already. A key takes the same on
@@ -553,8 +676,9 @@ channel, without a copy.
 - **Since when.** `PublishSince` says since when the system publishes: `since()` is `None` for a
   **complete publication** — every row, which the system says in its head, even when there is no
   row — and `Some(version)` for the changes after that version, which its queries already read.
-  A complete publication comes at the first step, when a consumer is added, when a display that
-  skipped slots needs them again, and after a gap of the structure log.
+  A complete publication comes at the first step, when a consumer is added, when a hidden display
+  shows again, and after a gap of the structure log. A late display has the changes since its
+  last image published again (`PublishFeed::rejoin`), never a complete publication.
 - **Only when it can be handed.** The system runs only at a step that has a slot to hand its
   values to (and, for a track that publishes only the last step of each lot, at that step), and
   only when something it reads changed, a removal happened, or a round must be written again.
@@ -584,7 +708,8 @@ leaves `frame.consumer_removed {output, consumer, generation, cause}`, its cause
 `frame.consumer_reserve_short {output, consumer, image}`; a channel presented late past its
 reserve `frame.late_overflow {output, image, records}`.
 
-Each costs, per image: nothing without a consumer but one read of a length; per consumer, one
+Each costs, per image: nothing without a consumer but two reads of a length; with one, the instant
+shown (a record per step received, at most 65 counters read, no allocation); per consumer, one
 call; per slot taken, an exchange of three words for the lanes and one per channel wanted, and
 the copy of the index of its steps (a few numbers, never a record).
 
@@ -601,7 +726,8 @@ leaves. When its queue is full, the loop frees it and the journal says so.
 
 The steps of the track wait for its lot of service. That lot only sets the buffers of the publication
 aside: a background worker frees them, so that no step waits for the system to take them back. The
-memory of the stores and of the world, when the trim asks them, goes to that worker too.
+memory of the stores and of the world, when the trim asks them, goes to that worker too, and so
+does the memory the modules give up at their trim (see the modules).
 
 - **The stores of its world.** A graph of service compiled for the world of the track
   (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of
@@ -654,16 +780,17 @@ memory of the stores and of the world, when the trim asks them, goes to that wor
   slot that was away then allocates nothing when a late image makes a step take it. Several deep
   backlogs in a row allocate nothing either:
   - The reserve holds those steps of lanes for every backlog the ring may hold at once: one without
-    a stage; two when every stage shows every step (one waits, one is read); one per slot of the
-    ring when a stage may skip steps.
+    a stage; two when every stage shows every step (one waits, one is read); when a stage may skip
+    steps, one that waits and one per stage, never more than the slots.
   - The lanes of a backlog already read go back to the reserve when the next lot of steps starts.
   - The channels the modules write have a reserve of the same kind, one per channel. After a stage
     is added, the next step makes its added lanes, once.
   - **Its memory** is about `(max_pending_ticks − 1) × backlogs + slots` times the largest step
     published since the last trim, rounded up to a power of two. For a million entities published at
     each step (64 bytes each), a 16-step index and 3 slots, that is about 2.1 GB when every stage
-    shows every step, and 3.1 GB when a stage may skip. These figures are computed, not measured.
-    The first stage, the phase master, shows every step; a stage added after it may skip by default.
+    shows every step or for one window alone, and 3.1 GB for a window and another stage, whose ring
+    holds 4 slots at least. These figures are computed, not measured.
+    Any stage may skip by default, the phase master included.
   - Nothing is taken at the start: a step that publishes more than every step before takes the
     memory for its size. Opening a scene publishes its whole world in one step, so a large scene
     takes the reserve of its whole world too, and gives it back by itself once the peak is gone.
@@ -749,6 +876,36 @@ gives `frame.unknown_track`.
 Both commands exist in every host that runs modules. They act only when that host also runs
 the frame loop; otherwise they answer `command.unavailable`. A host without modules does not
 have them (`command.unknown_command`).
+
+### Changing the most tracks while running
+
+`frame.tracks.limit` (256 by default, from 1 to 65 535) is the most tracks that may live at
+once. You can change it while the engine runs, with `setting.set` or a project file. The new
+value waits a few lots of service of the main track, then runs:
+
+1. The next lot of service of the main track reads the new value.
+2. When the loop needs room for another count of lots, the lot after reserves it on a worker.
+3. The loop takes the new room and the new limit, and the value is in force at the lot after.
+
+The value is in force only once the loop holds it: `setting.get` shows the value before until
+then. Nothing stops a step or an image meanwhile, and the loop allocates nothing on its own
+thread for it.
+
+A raised limit lets more tracks be born at once, and more births wait for
+`world.track.open`. A lowered limit removes no track: every track that lives plays on, even past
+the new limit, and `world.track.close` can still close it. No track is born until fewer tracks
+live than the limit; until then a birth is refused with `frame.track_limit`. As many births may
+wait as the limit in force: births that already wait stay in the queue. Births asked by calls
+that follow one another are taken in their order; two calls made at the same time from two
+threads have no order between them.
+
+The scheduler can refuse the new room, when its table of ports is full. Then the limit before
+stays in force, and the journal of the channel `frame` says so with a warning
+(`frame.tracks.limit stays at …: the scheduler refused the port of end of … lots`). The new
+value stays waiting and never runs on its own. To try once more, write the value again, the
+same or another, with `setting.project.set`: the new room is asked again. A file of the project
+read again unchanged asks nothing, and a limit already in force, written again, asks nothing
+either.
 
 ## Swapping the game code
 
@@ -994,7 +1151,7 @@ the centiles of the precision of the wait — is computed by the reading, not by
 
 | Command | What it tells |
 |---------|---------------|
-| `frame.status` | every track, the main one marked `main`; with `track`, that track alone. Per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, how many entries wait in its dated queue, when its next step is due, and, in lockstep, whether it waits for an output stage (`waits_for_output`: none is held, it plays no step); the control that holds it (`hold`: `none`, `stepping` or `idle_checking` for a track alone, `group_stopping`, `group_stepping`, `group_checking` or `group_failing` for its group), the step it pauses or stops at under it (`hold_until`) and the answers it holds for the calls the track received (`held_answers`); for a track of a group wholly paused, whether its tracks are paused at the same step (`aligned`: not after a control that failed or stalled, or a fault; the next step or resume realigns them); the values asked of the settings of its clock that may be `auto` (`max_ticks_per_job_asked`, `max_backlog_ticks_asked`, `max_pending_ticks_asked`, `max_step_ticks_asked`, `lockstep_substeps_asked`: none is the rule `auto`), beside the values in effect; the systems that kept it awake at the end of its last lot of steps (`awake_systems`: those present that run at each step, in the order they were placed, at most 16 named) and how many there were (`awake_system_count`); its lots of service that failed in a row, its next one held back by a wait while not 0 (`service_failures`). Per output stage: its name, the generation of its place, whether it leaves (its lease dropped, it goes once its image is home), its group of images, its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card; for a stage that may skip, whether it counts as hidden now (`hidden`), and, per track, its run of publications (`runs`: `open`, it holds every change; `owing`, it lost something every step of the track publishes again until it reads it; `awaiting`, a complete publication is on its way to it; `closed`, hidden, it holds nothing sure and asks the whole scene when it draws again) with the complete publications that run opened on (`complete_publications`: one when the display is added, one more each time it comes back from hidden). The conductor: its cycles and wakes, the time its last cycle took (`cycle_ns`, when `frame.history.step_times` is on), the sleeps it skipped, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, or to the first stage, beside the name that setting asks (`phase_master_asked`, which may name no stage), the precision of its wait (the 99th and 99.9th centiles of the lateness of its wakes, computed when read) and how it waits, the external source, the swaps of the game code, the lots of service of the main track that overran their budget and what the last one took, the tracks born and the births refused, the graphs of steps refused, the reloads of the clocks of the tracks put in place and refused, the cycles that found an image asked for by the system, the requests of the system that woke it at rest, the lots of service of the main track that did nothing (`service_lots_idle`: a source of lots for nothing, the first of each series said in the journal with why the lot ran), the stages added and removed, the names of stages not kept (`stage_names_not_kept`), the requests of stages refused, cancelled and in flight with their bound (`stage_requests_max`), and the cycles a stage waited for its group (`group_waits`). A stage removed is no longer listed. |
+| `frame.status` | every track, the main one marked `main`; with `track`, that track alone. Per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, how many entries wait in its dated queue, the rows its steps published sheared since its birth, each shown by the nearest position, rotation and scale (`sheared_rows`), when its next step is due, and, in lockstep, whether it waits for an output stage (`waits_for_output`: none is held, it plays no step); the control that holds it (`hold`: `none`, `stepping` or `idle_checking` for a track alone, `group_stopping`, `group_stepping`, `group_checking` or `group_failing` for its group), the step it pauses or stops at under it (`hold_until`) and the answers it holds for the calls the track received (`held_answers`); for a track of a group wholly paused, whether its tracks are paused at the same step (`aligned`: not after a control that failed or stalled, or a fault; the next step or resume realigns them); the values asked of the settings of its clock that may be `auto` (`max_ticks_per_job_asked`, `max_backlog_ticks_asked`, `max_pending_ticks_asked`, `max_step_ticks_asked`, `lockstep_substeps_asked`: none is the rule `auto`), beside the values in effect; the systems that kept it awake at the end of its last lot of steps (`awake_systems`: those present that run at each step, in the order they were placed, at most 16 named) and how many there were (`awake_system_count`); its lots of service that failed in a row, its next one held back by a wait while not 0 (`service_failures`). Per output stage: its name, the generation of its place, whether it leaves (its lease dropped, it goes once its image is home), its group of images, the times its graph was replaced and whether a new one waits (`graphs_replaced`, `graph_waiting`), its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card; for a stage that may skip, whether it counts as hidden now (`hidden`), and, per track, its run of publications (`runs`: `open`, it holds every change; `owing`, it lost something every step of the track publishes again until it reads it; `awaiting`, a complete publication is on its way to it; `closed`, hidden, it holds nothing sure and asks the whole scene when it draws again) with the complete publications that run opened on (`complete_publications`: one when the display is added, one more each time it comes back from hidden). The conductor: its cycles and wakes, the time its last cycle took (`cycle_ns`, when `frame.history.step_times` is on), the sleeps it skipped, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, or to the first stage, beside the name that setting asks (`phase_master_asked`, which may name no stage), the precision of its wait (the 99th and 99.9th centiles of the lateness of its wakes, computed when read) and how it waits, the external source, the swaps of the game code, the lots of service of the main track that overran their budget and what the last one took, the tracks born and the births refused, the graphs of steps refused, the reloads of the clocks of the tracks put in place and refused, the cycles that found an image asked for by the system, the requests of the system that woke it at rest, the lots of service of the main track that did nothing (`service_lots_idle`: a source of lots for nothing, the first of each series said in the journal with why the lot ran), the stages added and removed, the names of stages not kept (`stage_names_not_kept`), the requests of stages refused, cancelled and in flight with their bound (`stage_requests_max`), the graphs that replace the one of a stage, likewise (`graph_requests_refused`, `graph_requests_cancelled`, `graph_requests_in_flight`, `graph_requests_max`), and their exchanges put off (`graph_swaps_put_off`), and the cycles a stage waited for its group (`group_waits`). A stage removed is no longer listed. |
 | `frame.track.list` | one line per track: number, name, role, group, state, next step, rate |
 | `frame.track.describe` | one track, by its name or its number: what `frame.status` says of it. The track of that exact name comes first, then the track of that number, so a track named `7` is reached by its name even when track 7 exists; the same holds for the `track` of `frame.status` |
 | `frame.history.read` | the history of the steps of a track (`track`, the main track by default), after a number (`after`, by default the oldest still kept), at most `limit` records (`frame.history.read_limit`, 240 by default; at most `frame.history.read_limit_max`, 16 000 by default). Each record: its `number`, the step, the instant it was due at (in real time), the instants it began and ended (when `frame.history.step_times` is on: by default in a development build, off in a game shipped), whether it wrote the world, whether settings were applied at it, the calls applied at its boundary, its lot and its rank there, the steps slept just before it, and its duration; a step a pause cut before it was played says `cut`; on the main track, each pass of the global commands is a record of its own (`service`). The answer gives `last`, the number to read after next time, and `lost`, the records the history no longer held: read again from `last` to follow it, nothing is ever skipped in silence. The history keeps `frame.history.span_ms` of steps (16 s by default), reserved when the track is born. A new `frame.history.span_ms` or `frame.history.image_rate_ceiling_hz` waits until every ring is reserved again for it: each track at its next point of service, the rings of the images of the stages with the point of service of the main track, never on the thread of the loop; then the value is in force. A new `frame.sim.rate_hz` reserves again the ring of that track alone, at the point of service where its clock takes the rate. The limits of a read are the same for every read, of a track, of its quotas or of a stage, whether or not a main track is there; the copies of the main track say them. The numbers go on from one ring to the next: a read that spans the change reads on, and what the smaller ring no longer holds is said `lost`. With `kind: "image"`, the history of the images of a stage (`output`, by its name or its number; the stage that sets the phase by default): each image that came back, with its `number`, the number of the image, the instant it started at, the steps it took (`first_tick`, `last_tick`, `slots`; `starved` when it took none) and those the stage skipped at it, its load (`cpu_ns`, `gpu_ns`, `period_ns`), and, when the head node of the image said them (`ImageInput::note_shown`), the delay of display it was placed by, where its instant fell in its step (`fraction`) and the case of its cadences (`case`). The ring of a stage is reserved once when the stage is added, for `frame.history.span_ms` of images at `frame.history.image_rate_ceiling_hz` (1 000 by default), so that no change of the rate of a display grows it: at a lower rate it reaches back further. With `kind: "quota"`, the quotas of the families of a track (`track`): a record each time the quota of a family changes, at its first step and after (`tick`, the rank of the `family` in the graph of the steps, `quota`), so that the quota in force at a step is the last one written before it. Every family is written again once each `frame.history.span_ms`, so that a family whose quota never changes stays in the history; a track without a family keeps an empty history, which grows when a graph of steps with families is bound, at most 65 535 families (a record names its family in 16 bits; the journal says when more are left out). With `kind: "fingerprint"`, the fingerprints of the world of a track (`track`): the fingerprint `layout` of its world (every entity, its generation and its values) at the end of each step whose number `frame.fingerprint.every_ticks` divides (120 by default in a development build, 0 in a game shipped: none), with its step (`tick`) and in hexadecimal (`fingerprint`). Two runs of the same replay give the same fingerprints at the same steps; the first that differs says where they parted. Its ring holds the fingerprints of `frame.history.span_ms` at the interval in force when the track is born or its history reserved again; a shorter interval set later reaches back less far until then. `track` with `kind: "image"`, or `output` without it, is refused. |
@@ -1037,10 +1194,11 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.activity_modules_full` | the board of the outputs counts no more module: the activity of a module it never saw is refused |
 | `frame.unknown_activity_holder` | no place of the stage has this holder of this module (or the place was given back and taken again since): `frame.output.activity.list` names each module and holder |
 | `frame.activity_holder_taken` | the module already holds a place of the stage under this holder: a place is named by its module and its holder, once |
-| `frame.unknown_output` | no output stage has this number, or the stage of an activity left (its place may be held by another stage since); `frame.consumer.list` gives it for a stage named that does not exist, and an inscription for a stage gone |
+| `frame.unknown_output` | no output stage has this name or this number, or the stage of an activity left (its place may be held by another stage since); `frame.consumer.list` gives it for a stage named that does not exist, and an inscription for a stage gone |
 | `frame.scheduler_refused` | the scheduler refused what the loop asked: a slot of graph, the installation of a graph, the port, a thread, at its start or when a track or a stage was added; the code of the scheduler is in the message |
 | `frame.output_places_full` | every one of the 65 536 places of an output stage is held: the stage asked is refused, nothing of it kept |
-| `frame.conductor_closed` | the loop closed: the stage asked is refused, and every stage it held left |
+| `frame.conductor_closed` | the loop closed: the stage asked, or the graph that waited to replace the one of a stage, is refused, and every stage it held left |
+| `frame.output_graph_superseded` | the graph a module deposited for its stage gave way, before its exchange, to one deposited after it: the last one draws |
 | `frame.board_of_another_wait` | the board of the outputs given to the loop was made with the wake of another wait: its requests would never wake the loop |
 | `frame.board_served` | the board of the outputs given to the loop was served by another loop already: a board serves one loop, its requests closed with it; make one board per loop |
 | `frame.consumer_conflict` | a consumer of another key already takes the same lanes on a track the consumer follows, or the same channel; or a consumer of its own key takes other lanes or other channels (a key takes the same on every stage): the inscription is refused, and the journal names the key. A consumer whose lease dropped holds nothing any more |

@@ -1,4 +1,4 @@
-//! What is gone is said (`docs/design/frame.md` amendment 21 points 2, 13, 14 and 23): the
+//! What is gone is said (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` amendment 21 points 2, 13, 14 and 23): the
 //! disappearances and the exits by removal read in the removals of the structure log, at the
 //! head of the first case, which node 10 hands over before every other; a gap of the log that
 //! makes the publication complete; a refused borrow of the log, a fault; the consumer that
@@ -231,7 +231,7 @@ fn a_vanished_index_comes_before_its_new_owner() -> Outcome {
 
 /// Why the processor's interpolation searches the entities it holds for a record of a member
 /// without an entry: such a record comes for an entity it does not hold, whose disappearance
-/// queued behind it must be kept (`frame.md` amendment 45 point 5).
+/// queued behind it must be kept (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 45 point 5).
 #[test]
 fn a_member_without_entry_comes_for_an_entity_not_held() -> Outcome {
     let mut world = world(SMALL_L1D)?;

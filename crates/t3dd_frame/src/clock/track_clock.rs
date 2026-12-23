@@ -1,5 +1,5 @@
 //! The clock of a track: its rate anchor and its real anchor, its clock mode and step mode,
-//! catching up and dropping time, and the plan of each lot (`docs/design/frame.md` §3.3,
+//! catching up and dropping time, and the plan of each lot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.3,
 //! §3.6, §3.16). Kept by the conductor; a lot carries only its plan.
 
 use core::num::NonZeroU32;
@@ -324,6 +324,14 @@ impl TrackClock {
     #[inline]
     pub fn real_anchor(&self) -> RealAnchor {
         self.real
+    }
+
+    /// The real anchor its steps are due under, none in the modes whose steps do not follow the
+    /// real time (`as_fast_as_possible`, `lockstep`, `external`): the instant a step is due at says
+    /// nothing there, and an image placed by it would drift from the steps.
+    #[inline]
+    pub(crate) fn real_pace(&self) -> Option<RealAnchor> {
+        (self.mode == ClockMode::Realtime).then_some(self.real)
     }
 
     /// The clock mode.

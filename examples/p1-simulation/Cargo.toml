@@ -20,8 +20,8 @@ requires = []
 initial-state = { development = "on", shipped = "on" }
 definition = "world_demo::MODULE"
 
-# Every dependency the lots that write in this example need, written once here (docs/specs/000-suivi/
-# P1-lots.md §3.3): the facade and the contract of the modules, the allocator its generated list
+# Every dependency the lots that write in this example need, written once here (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/
+# 005-table-des-lots.md §3.3): the facade and the contract of the modules, the allocator its generated list
 # installs, the world (`world_demo`), the loop and its output stages (`output_stage`), the
 # commands, the settings, the reflection, the maths of the moves of the world and the journal
 # (what the stop of the module of the game says); the graph of the image of the stage of trial
@@ -62,6 +62,9 @@ t3dd_ecs = { path = "../../crates/t3dd_ecs", features = ["test-support"] }
 t3dd_command = { path = "../../crates/t3dd_command", features = ["test-support"] }
 t3dd_settings = { path = "../../crates/t3dd_settings", features = ["test-support"] }
 t3dd_tasks = { path = "../../crates/t3dd_tasks", features = ["allocation-probe"] }
+# The measure by thread the programs of the probe give it (`alloc_per_task`, `world_demo`): it is the
+# global allocator of a program that names it, so those that install the one of `t3dd_alloc` never do.
+allocation-counter = { workspace = true }
 
 # For the test of the stop on a signal only (`tests/stop_on_signal.rs`, Unix): the number of
 # `SIGTERM`, which the code of a process forced out by it is made of.

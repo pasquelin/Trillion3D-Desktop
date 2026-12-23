@@ -1,4 +1,4 @@
-//! The commands the tool serves itself (docs/design/commandes.md §9.1): `host.list`,
+//! The commands the tool serves itself (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md §9.1): `host.list`,
 //! `host.launch`, `utcp.get_manual` and `utcp.export_manual`, `mcp.get_client_config`,
 //! `http.enable`, `http.disable` and `http.status`. They read what the tool knows of its process — the private
 //! folder where the hosts announce themselves, the gate it serves — through [`ToolContext`], set
@@ -95,13 +95,22 @@ impl ToolContext {
             std::mem::take(&mut stops.actions)
         };
         // Taken after the mark is raised: an `http.enable` that holds the server now reads the
-        // mark before it keeps a server it started. Let go once the lock is given back: its stop
-        // closes its sources, which waits for a call in flight, and such a call (`http.status`)
-        // may wait for this lock.
-        let running = self.http.locked().take();
-        drop(running);
+        // mark before it keeps a server it started.
+        self.stop_http();
         for action in actions {
             action();
+        }
+    }
+
+    /// The server of HTTP stops with the tool, waiting for nothing here (`run` waits for its
+    /// answers); one that `http.disable` stopped before has what it cuts said by the process too.
+    pub(crate) fn stop_http(&self) {
+        // Let go once the lock is given back, which a call in flight (`http.status`) may wait for.
+        let running = self.http.locked().take();
+        if let Some(running) = running {
+            running.stop_with_the_tool();
+        } else {
+            crate::http::tool_stops();
         }
     }
 
@@ -941,9 +950,10 @@ pub(crate) mod tool_commands {
 
     /// Switch off the HTTP server of the tool.
     ///
-    /// Its announcement and its token are removed first; then its connections are cut and its
-    /// calls in flight let go, without waiting for them: called through the server itself, it
-    /// ends all the same. The answer gives the port it had, which `http.enable` takes again.
+    /// Its announcement and its token are removed first; then it accepts no more, and the command
+    /// ends without waiting. The calls it accepted are answered, this one included, within
+    /// `command.stop_wait_max_ms`; what is left then is cut. The answer gives the port it had,
+    /// which `http.enable` takes again.
     #[command(
         name = "http.disable",
         effect = control,
@@ -973,7 +983,8 @@ pub(crate) mod tool_commands {
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         Ok(Plan {
-            summary: "switch off the HTTP server of the tool, its connections cut".to_owned(),
+            summary: "switch off the HTTP server of the tool, the calls it accepted answered"
+                .to_owned(),
             ..Plan::default()
         })
     }

@@ -1,4 +1,4 @@
-//! The nodes of the photo of a step (docs/design/ecs.md §3.17.2): one parallel node per store
+//! The nodes of the photo of a step (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2): one parallel node per store
 //! `predicted`, at the end of the step, next to the publication, each taking its own store; then
 //! one exclusive node that closes the step: the switches of the scope `marked`, the resources
 //! `predicted`, the records of the structure and the graveyard closed under the label of the
@@ -49,7 +49,7 @@ impl CaptureNodes {
 /// The nodes of the photo of the world `world`, of the types `types`, for the scope `scope`:
 /// compiled without the world, refused at their binding for other types (`ecs.types_changed`).
 /// The marker of the option is read here, so that a build holds it if and only if this code is
-/// (frame.md §12).
+/// (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §12).
 pub fn capture_nodes(world: WorldId, types: &FrozenTypes, scope: RollbackScope) -> CaptureNodes {
     core::hint::black_box(super::OPTION_MARKER);
     let stamp = types.stamp();

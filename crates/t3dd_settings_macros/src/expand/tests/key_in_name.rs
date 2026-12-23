@@ -1,4 +1,4 @@
-//! The key of a setting per key placed in its name by `name = "…"` (`docs/design/reglages.md`,
+//! The key of a setting per key placed in its name by `name = "…"` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`,
 //! amendment 20, point 4): what the derivation writes, and each of its refusals, whose text
 //! says what to write.
 

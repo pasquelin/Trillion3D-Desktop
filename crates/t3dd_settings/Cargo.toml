@@ -23,9 +23,9 @@ web-target = true
 # settings is a content hash. t3dd_math is public: its small vectors are types a setting
 # holds. t3dd_settings_macros is public: its two derivations are re-exported, so that a crate
 # that declares settings takes them from this crate; it also depends on t3dd_reflect for the
-# reflection every set derives, and on t3dd_base for a default `by_host` (reglages.md,
+# reflection every set derives, and on t3dd_base for a default `by_host` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md,
 # `001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 4). t3dd_command is public: the files of settings are read and written
-# through its storage, its logical paths and its errors (reglages.md §3.11, lot L3); its three
+# through its storage, its logical paths and its errors (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.11, lot L3); its three
 # closed choices a setting holds implement `SettingType` here (`001-socle-du-moteur-et-reglages/235-reglages-decision-057-la-forme-de-reglage-des-choix-fermes-des-crat.md`). t3dd_alloc and
 # t3dd_journal are public: the choices of the memory and the level of the journal implement
 # `SettingType` here, since neither crate sees the settings (`001-socle-du-moteur-et-reglages/235-reglages-decision-057-la-forme-de-reglage-des-choix-fermes-des-crat.md`).

@@ -1,4 +1,4 @@
-//! The boundary of a track (docs/design/commandes.md §5, §3.15, §3.16): the work of the two
+//! The boundary of a track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md §5, §3.15, §3.16): the work of the two
 //! nodes of the graph of a step, which `t3dd_frame` builds; this crate knows the world only
 //! through `WorldAccess` and `WorldRead`. Node 1 ("boundary and clock", exclusive) gives back
 //! the envelopes left waiting, takes the calls of the surfaces, applies the game actions of
@@ -319,7 +319,7 @@ pub struct TrackCommands {
     ranked_step: Option<TickIndex>,
     /// The number of the last pass of node S2 begun when the boundary began, read once per
     /// boundary (`ranks_of_step`): what its records keep, so that a boundary ranks after the
-    /// passes begun before it (docs/design/commandes.md, §3.8.3).
+    /// passes begun before it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3).
     pass_seen: u64,
     /// The budget whose delay of `busy` the track published last: published again only when
     /// it changes.
@@ -342,7 +342,7 @@ pub struct TrackCommands {
     stop: StopWait,
     /// The changes of players dated for a group this world has still to apply, taken from the
     /// queue of the place of the track (`DatedChanges`), and those of its calls this world ends
-    /// (docs/design/commandes.md, §5).
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md, §5).
     #[cfg(feature = "paired-tracks")]
     dated_changes: DatedChangeTables,
     /// The calls whose handler held its answer (`CallSite::hold_answer`), each in its place until
@@ -352,6 +352,9 @@ pub struct TrackCommands {
     /// The spare envelopes its boundary hands the calls it holds over to (`SpareEnvelopes`): its
     /// own, which no other table takes from; none for a table without a place for an answer held.
     pub(crate) spares: Option<std::sync::Arc<SpareEnvelopes>>,
+    /// The reserve of the actions sampled from the inputs (`TrackCommands::reserve_actions`);
+    /// none for a track no input is sampled on.
+    pub(crate) sampled: Option<Box<crate::play_sink::ActionReserve>>,
 }
 
 /// The calls that wait, in the boundary under way, for an undo or a redo cut between two
@@ -511,7 +514,7 @@ impl WaitingCall {
 }
 
 /// The receipt of a call whose handler held its answer (`CallSite::hold_answer`;
-/// docs/design/commandes.md, §3.7.1): the call and the place of the table of the
+/// docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): the call and the place of the table of the
 /// answers held of its track. Given back to `TrackCommands::answer_held`, once. Holds no
 /// pointer: a holder keeps it where it likes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -569,7 +572,7 @@ pub(crate) enum HeldPlace {
 
 /// The answers held of a track: a place per answer its opener asked, each free, taken by the
 /// handler of a call not over yet, or holding the envelope of a call held until its end
-/// (docs/design/commandes.md, §3.7.1). Reserved at the opening, never grown.
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1). Reserved at the opening, never grown.
 pub(crate) struct HeldAnswers {
     places: Box<[HeldPlace]>,
     /// The free places, a stack made full at the opening, never grown: a place is taken and
@@ -1164,7 +1167,7 @@ impl TrackCommands {
     }
 
     /// The step of the nearest game action waiting for its date, when every action waiting is
-    /// dated by a step: what a track may sleep until (`docs/design/commandes.md` §3.7.1). None when no action waits, or when one is dated by an instant, whose step only its
+    /// dated by a step: what a track may sleep until (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1). None when no action waits, or when one is dated by an instant, whose step only its
     /// time base says, or by nothing, which only a walk judges. Kept as the table changes: one
     /// comparison, no walk.
     pub fn next_dated_step(&self) -> Option<TickIndex> {
@@ -1242,7 +1245,7 @@ impl TrackCommands {
     }
 
     /// A call of a change of players the hook dated for a group, with the receipt of its deposit
-    /// (docs/design/commandes.md, §5): what the boundary does for a job
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md, §5): what the boundary does for a job
     /// started at the boundary. The call is handed over to an envelope that keeps its arguments
     /// and its result and waits in the table of the calls held, for its end when its change
     /// applies in this world; the envelope given back goes out `pending`, marked that its answer
@@ -1359,7 +1362,7 @@ impl TrackCommands {
     }
 
     /// Gives the answer of the call `held` names, held by its handler (`CallSite::hold_answer`;
-    /// docs/design/commandes.md, §3.7.1): called by the holder
+    /// docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): called by the holder
     /// of the boundary of this track on node 1, at the step `tick` (in a lot without a step, the
     /// step still to open), at the rank of an end of a job applied: after the commands its
     /// systems sent, before the calls of the surfaces. A done or unchanged end writes its values
@@ -1456,9 +1459,15 @@ impl TrackCommands {
 
     /// Puts `envelope` out at the boundary of its track, the one way an envelope leaves it: the
     /// place of answer held its handler took and did not hand over is given back first
-    /// (`release_place`).
+    /// (`release_place`). That of an action sampled goes back to its reserve.
     fn out(&mut self, registry: &Registry, mut envelope: Box<Envelope>, woke: &mut bool) {
         self.release_place(&mut envelope);
+        if envelope.kind == CallKind::Sampled {
+            if let Some(reserve) = self.sampled.as_deref_mut() {
+                reserve.give_back(envelope);
+            }
+            return;
+        }
         put_out(registry, &mut self.waiting, envelope, woke);
     }
 
@@ -1507,8 +1516,23 @@ impl TrackCommands {
         envelope.applied_at_tick = None;
     }
 
+    /// The track it was opened for.
+    pub(crate) fn track(&self) -> TrackId {
+        self.track
+    }
+
+    /// The game actions one step may play: the places of the table of their order.
+    pub(crate) fn actions_of_a_step(&self) -> usize {
+        self.order.capacity()
+    }
+
+    /// Whether the table of dated actions has a place left.
+    pub(crate) fn has_place_for_an_action(&self) -> bool {
+        self.dated.len() < self.dated.capacity()
+    }
+
     /// Puts a game action in the table of dated actions, its date noted.
-    fn date(&mut self, envelope: Box<Envelope>) {
+    pub(crate) fn date(&mut self, envelope: Box<Envelope>) {
         note_date(
             &mut self.dated_steps,
             &mut self.dated_by_instant,
@@ -1594,7 +1618,7 @@ pub struct BoundaryInput<'w> {
     /// for a track alone.
     pub hook: Option<&'w mut dyn BoundaryHook>,
     /// What the holder of the boundary lends the handlers of the calls of the surfaces of the
-    /// track, for the boundary (docs/design/commandes.md, §3.7.1): they reach it
+    /// track, for the boundary (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): they reach it
     /// by `ControlCtx::owner_state` and `ObserveCtx::owner_state`, knowing its type. This crate
     /// does not know the type, never reads it, never keeps it. `None` for a holder that lends
     /// nothing.
@@ -1631,7 +1655,7 @@ pub struct BoundaryReport {
     /// Whether the boundary left work its track takes up at once (calls cut by the budget or run
     /// again, the stop that waits for reads, a read of the queue bounded by the tables, room
     /// come for the answers that wait): what it asks a lot of its track for, which a holder of a
-    /// track with its own wake, never woken by its own boundary, reads here (commandes.md §3.5.1).
+    /// track with its own wake, never woken by its own boundary, reads here (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     /// Always false in the report of a pass of node S2, which asks through its own mark.
     pub goes_on: bool,
 }
@@ -1645,7 +1669,7 @@ pub struct ReadReport {
     pub left: u32,
     /// Whether node 2 left work its track takes up at once (reads left, room come for the answers
     /// it set aside for want of room): what it asks a lot of its track for, which a holder of a
-    /// track with its own wake, never woken by its own node 2, reads here (commandes.md §3.5.1).
+    /// track with its own wake, never woken by its own node 2, reads here (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     pub goes_on: bool,
 }
 
@@ -1677,7 +1701,7 @@ impl Registry {
     }
 
     /// `open_track`, with `held_places` places for the answers its handlers hold
-    /// (`CallSite::hold_answer`; docs/design/commandes.md, §3.7.1): as many as the opener needs (the loop asks its own count), reserved now with as many
+    /// (`CallSite::hold_answer`; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): as many as the opener needs (the loop asks its own count), reserved now with as many
     /// places more in the table of the answers that wait for room, whatever the options of the
     /// crate. The registry does not know why.
     pub fn open_track_holding(
@@ -1687,7 +1711,7 @@ impl Registry {
         held_places: usize,
     ) -> Result<TrackCommands, CommandError> {
         limits.checked()?;
-        // A track with its own wake opens again on its holder's thread only (commandes.md §3.5.1).
+        // A track with its own wake opens again on its holder's thread only (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
         self.check_holder(track)?;
         // The live value, converted and judged at each opening: 0 is refused with its range,
         // never raised to one place. It makes the inbound queue at the first opening of the
@@ -1763,6 +1787,9 @@ impl Registry {
                 sleepers.set(place, due);
             }
         }
+        // A replay asleep until a step of the table before, which this opening may have closed
+        // itself: its lines count from the first step of this one, read at its next turn.
+        self.wake_replays_asleep_on(track);
         Ok(TrackCommands {
             track,
             generation,
@@ -1798,6 +1825,7 @@ impl Registry {
             },
             held_answers: HeldAnswers::new(held_places),
             spares,
+            sampled: None,
         })
     }
 
@@ -1811,8 +1839,11 @@ impl Registry {
         if !(is_open(state) && self.close_state(inbound, state)) {
             return false;
         }
-        // The calls still in its queue answer that it closed (`commandes.md` §3.9.2).
+        // The calls still in its queue answer that it closed (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
         self.answer_left(inbound, &crate::gate::track_closed(track));
+        // The ends of jobs that wait for room in it: no boundary makes any for them now.
+        self.wake_every_end_waiting_room(inbound);
+        self.wake_replays_asleep_on(track);
         self.closed_main_wakes_the_service(track);
         true
     }
@@ -1868,7 +1899,7 @@ impl Registry {
         true
     }
 
-    /// Closes the track of `commands` for good, its track removed (`docs/design/frame.md`
+    /// Closes the track of `commands` for good, its track removed (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 46): its calls are refused afterwards, as `close_track` does; each call still in
     /// its inbound queue answers that its track closed (`command.unavailable`), as a track opened
     /// again answers the calls left (`open_track`); each call its boundary held — deferred by the
@@ -1902,7 +1933,7 @@ impl Registry {
         // The table of the track, its queue and its ends, only in its own generation: closed now,
         // or closed before in it (the calls refused at the removal, `close_track_of`); a track
         // born at the place since keeps its own. The calls still in its queue answer that it
-        // closed (`commandes.md` §3.9.2).
+        // closed (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
         let inbound = self.close_in_generation(track, generation);
         if let Some(inbound) = inbound {
             #[cfg(test)]
@@ -1914,6 +1945,9 @@ impl Registry {
         if let Some(inbound) = inbound {
             self.wake_every_end_waiting_room(inbound);
         }
+        // The replays asleep until one of its steps: none comes any more. Here, off the frame,
+        // and not at the refusal of its calls (`close_track_of`), which takes no lock.
+        self.wake_replays_asleep_on(track);
         if let Some(reads) = reads {
             while let Some(read) = reads.pending.pop() {
                 self.answer_gone(read, &gone);
@@ -1926,12 +1960,14 @@ impl Registry {
             .into_iter()
             .chain(again)
             .chain(dated)
-            .chain(order.into_iter().map(|(_, envelope)| envelope));
+            .chain(order.into_iter().map(|(_, envelope)| envelope))
+            // An action sampled answers nobody.
+            .filter(|envelope| envelope.kind != CallKind::Sampled);
         for envelope in held {
             self.answer_gone(envelope, &gone);
         }
         // The calls held for the end of a change of players dated for a group: refused
-        // `command.cancelled`, their track closed or replaced (docs/design/commandes.md,
+        // `command.cancelled`, their track closed or replaced (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md,
         // §5); the change, deposited, is never taken back.
         #[cfg(feature = "paired-tracks")]
         if !dated_changes.held.is_empty() {
@@ -1941,7 +1977,7 @@ impl Registry {
             }
         }
         // The answers held by its handlers: refused `command.cancelled`, their track closed or
-        // replaced before their holder gave them (docs/design/commandes.md, §3.7.1
+        // replaced before their holder gave them (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1
         // (d)); what the call did is not undone.
         if held_answers.holding() > 0 {
             let replaced = held_answer_cancelled();
@@ -1953,7 +1989,7 @@ impl Registry {
     }
 
     /// The main track of a host whose program holds it closed: the service is woken, whose next
-    /// lot releases a stop held in its place (`release_stop_without_main_track`, commandes.md §3.5.1), after every call of the track answered. Nothing for any other track or host.
+    /// lot releases a stop held in its place (`release_stop_without_main_track`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1), after every call of the track answered. Nothing for any other track or host.
     fn closed_main_wakes_the_service(&self, track: TrackId) {
         if track == TrackId::MAIN && self.main_held_by_program().is_some() {
             self.wake_service();
@@ -1985,9 +2021,12 @@ impl Registry {
         }
     }
 
-    /// Answers `envelope` with `gone`: the track it was sent to is no more.
-    fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
-        self.fail_and_finish(&mut envelope, gone.clone());
+    /// Answers `envelope` with `gone`: the track it was sent to is no more. The end of a job that
+    /// failed keeps its own error.
+    pub(crate) fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
+        let own = envelope.error.take();
+        let own = own.filter(|_| envelope.kind == CallKind::JobEnd);
+        self.fail_and_finish(&mut envelope, own.unwrap_or_else(|| gone.clone()));
         self.send_out(envelope);
     }
 
@@ -2667,7 +2706,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         },
     );
     // A track with its own wake hands its global calls to node S2, which its thread does not
-    // run: it wakes the service, through the mark of the global work, never lost (commandes.md §3.5.1). A track without one: its thread runs node S2 itself.
+    // run: it wakes the service, through the mark of the global work, never lost (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1). A track without one: its thread runs node S2 itself.
     if report.global > 0 && inbound.own_waker.get().is_some() {
         registry.wake_service();
     }
@@ -2873,7 +2912,7 @@ fn play_actions(
 
 /// Applies the changes of players dated for a group whose step came, at `tick`, in the order
 /// `(at, call)`, sorted in place without allocation: the same order in every world and on every
-/// machine, whatever the order the deposits came in (docs/design/commandes.md, §5). Each passes by the one function of a change of players, as alone; its place is
+/// machine, whatever the order the deposits came in (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md, §5). Each passes by the one function of a change of players, as alone; its place is
 /// given back, the hook of the world told what it did here, and the world that answers its call
 /// ends that call. A change that came after its step applies at the first step opened, late.
 /// Nothing when no change waits: one test of an empty table. The calls it ended.
@@ -3844,14 +3883,14 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     registry.global_pass_begins();
     // The stop of the host held when the main track is closed, released here, once the mark of
     // the global work is down: a gate that deposits it after this read finds the mark down and
-    // wakes the service again (commandes.md §3.5.1).
+    // wakes the service again (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
     registry.release_stop_without_main_track();
     // The waits of an end gone without the registry at hand: their modules told first.
     registry.end_owed_endings();
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
     // The answers and the progress of the providers outside the host: one atomic read when
-    // none came (docs/design/commandes.md, §3.14.1).
+    // none came (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
     #[cfg(feature = "federation")]
     registry.service_providers();
     // `confirmation.max_pending` changed: the table takes its size here, off the frame;
@@ -3932,7 +3971,26 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         };
         if envelope.kind == CallKind::JobEnd {
             pass.end_applied(envelope, decl);
-        } else if decl.prepare.is_some() {
+            continue;
+        }
+        // A call that needs the worlds of tracks the lot does not lend yet asks for them and
+        // waits at the head, the pass stopped there: never applied nor refused for that, the
+        // calls behind it kept in their order.
+        let envelope = if decl.lends_tracks.is_empty() {
+            envelope
+        } else {
+            match pass.worlds_for(envelope) {
+                Lending::Ready(envelope) => envelope,
+                Lending::Ended => continue,
+                Lending::Waits(envelope) => {
+                    pass.global_taken -= 1;
+                    pass.leave(LEFT_GLOBAL, left + 1);
+                    pass.hold_at_head(envelope);
+                    break;
+                }
+            }
+        };
+        if decl.prepare.is_some() {
             // What an end applied gave back goes first to the commands that waited for it,
             // oldest first, before a newer one; so do the starts held for room.
             pass.restart_held();
@@ -4020,6 +4078,16 @@ const LEFT_LATER: usize = 3;
 /// Fixed (structure): the lists node S2 serves from their head: the global queue, the ends
 /// applied in several slices, the starts held, the commands waiting for a retry.
 pub(crate) const LEFT_LISTS: usize = 4;
+
+/// What node S2 does with a call that needs the worlds of tracks.
+enum Lending {
+    /// Every world it needs is lent: it is served now.
+    Ready(Box<Envelope>),
+    /// A world it needs is not lent yet: it waits at the head of the global queue.
+    Waits(Box<Envelope>),
+    /// It ended (a track closed since its acceptance): its answer is out.
+    Ended,
+}
 
 /// What a list of node S2 alone could not take back (its places full, which no pass ever
 /// makes): given back by the caller, never lost.
@@ -4246,7 +4314,7 @@ impl<'w> ServicePass<'w> {
     /// stop: the boundary of the main track counts them, then releases the stop, never during a
     /// pass. Both are lots of the main track (its lot of steps, or of a host without a track,
     /// and its lot of service), and a track has one lot in flight at most: in the conductor, a
-    /// lot is given only to a track at home (`frame.md` §6, the completion port); in a host
+    /// lot is given only to a track at home (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §6, the completion port); in a host
     /// without a track, the one lot plays the boundary, then the pass. A stop found released
     /// by this pass was so before it began, and what it took was counted in `stop_ahead`.
     fn run_the_stop(&mut self) {
@@ -4461,7 +4529,7 @@ impl<'w> ServicePass<'w> {
     /// its entry in the record with the number of the pass, `command.applied`, counted. A
     /// prepared command whose job started is applied at its preparation, not again at its
     /// end: its end, a continuation of that call, enters the record alone, never counted nor
-    /// said as a call (docs/design/commandes.md, §3.8.3).
+    /// said as a call (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3).
     fn applied(&mut self, envelope: &mut Envelope) {
         let again = core::mem::replace(&mut envelope.recorded, true);
         if again && envelope.kind != CallKind::JobEnd {
@@ -4878,6 +4946,47 @@ impl<'w> ServicePass<'w> {
         self.out(envelope);
     }
 
+    /// What a call of a command that declares `lends_tracks` finds at node S2: it reads again
+    /// the tracks its arguments name; a track closed since its acceptance ends it `not_found`;
+    /// a world the lot does not lend is asked for (`LentWorlds::want`), and the call waits for
+    /// the next pass. A lot that lends no world besides its own lets the call run, and its
+    /// handler meets `LendRefusal::NotLent`.
+    fn worlds_for(&mut self, mut envelope: Box<Envelope>) -> Lending {
+        let registry = self.registry;
+        let read = match (
+            envelope
+                .command
+                .and_then(|id| registry.commands.get(id.index())),
+            envelope.args.as_deref(),
+        ) {
+            (Some(command), Some(args)) => registry.open_lent_tracks(command, args),
+            _ => return Lending::Ready(envelope),
+        };
+        let tracks = match read {
+            Ok(tracks) => tracks,
+            Err(error) => {
+                finish(&mut envelope, Err(error));
+                self.out(envelope);
+                return Lending::Ended;
+            }
+        };
+        let Some(lent) = self.lent.lent_worlds() else {
+            return Lending::Ready(envelope);
+        };
+        let mut waits = false;
+        for &track in tracks.iter().flatten() {
+            if !lent.has(track) {
+                lent.want(track);
+                waits = true;
+            }
+        }
+        if waits {
+            Lending::Waits(envelope)
+        } else {
+            Lending::Ready(envelope)
+        }
+    }
+
     /// Runs a global command that is not prepared on what the lot lends; a dry run is
     /// planned here, on the same state, in its rank.
     fn run(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
@@ -4972,7 +5081,7 @@ pub trait SentCommandSink {
         self.registry().find_decl(decl)
     }
     /// The registry, with what the holder of the boundary lends the handlers of the commands
-    /// the systems sent (docs/design/commandes.md, §3.7.1), borrowed together: a
+    /// the systems sent (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1), borrowed together: a
     /// `control` handler reaches it by `ControlCtx::owner_state`. Nothing lent by default.
     fn registry_and_owner_state(
         &mut self,

@@ -1,4 +1,4 @@
-//! The run of a host that runs a conductor (`docs/design/core.md` §4, amendment 28 points 3 and
+//! The run of a host that runs a conductor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/011-core-api-publique.md` §4, amendment 28 points 3 and
 //! 4): a game, an editor, `p1-simulation`. [`EngineBuilder`] fills the launch and starts the
 //! host — the start common to every host, then the conductor, its attachment, its service hooks,
 //! the modules and the first image —; [`Engine::run`] runs the conductor on the calling thread
@@ -20,11 +20,12 @@ mod start;
 mod world;
 
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use t3dd_base::{
-    ArgValue, EngineError, HostKind, HostProfile, KnownModule, NO_MODULES, SessionSeed, TrackId,
+    ArgValue, EngineError, HostKind, HostProfile, KnownModule, NO_MODULES, Nanos, SessionSeed,
+    TrackId,
 };
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
@@ -32,7 +33,9 @@ use t3dd_frame::conductor::{ConductorStatus, FrameConductor};
 use t3dd_frame::track::FrameError;
 use t3dd_journal::IdleWakerHold;
 use t3dd_module::{BuildMark, ChangeCause, PresentModule, ServiceContext};
-use t3dd_tasks::{Scheduler, codes as scheduler_codes};
+use t3dd_settings::SettingSetDecl;
+use t3dd_settings::commands::{SettingsService, UserSave};
+use t3dd_tasks::{DedicatedThread, Scheduler, codes as scheduler_codes};
 
 pub(crate) use main_thread::{MainThreadWait, takes_the_main_thread};
 pub(crate) use modules::{
@@ -43,9 +46,13 @@ pub(crate) use world::{main_rate, main_types, step_period, world_declarations};
 
 use self::source::FacadeServices;
 use crate::boot::files::host_storage;
-use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, start_parts};
+use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, StartParts, start_parts};
 use crate::engine_commands::StopAsk;
-use crate::stop::{StopReport, finish};
+use crate::host::{ServedBy, SetsOfProgram};
+use crate::stop::{
+    LotsAtTheStop, StopReport, ask_threads_to_end, every_save_tried, finish, serve_the_stop,
+    threads_running,
+};
 
 /// Puts `value` in the passage of one place `queue`, in place of a value not taken yet: the
 /// last wins.
@@ -149,6 +156,8 @@ fn conductor_without_modules() -> ConductorLaunch {
 pub struct EngineBuilder {
     launch: HostLaunch,
     conductor: ConductorLaunch,
+    /// Whether the main track starts paused.
+    paused: bool,
 }
 
 impl EngineBuilder {
@@ -164,6 +173,7 @@ impl EngineBuilder {
                 program: ProgramCommands::NONE,
             },
             conductor: conductor_without_modules(),
+            paused: false,
         }
     }
 
@@ -208,13 +218,30 @@ impl EngineBuilder {
         self
     }
 
-    /// The commands and the codes of the program (`docs/design/core.md` amendment 68): its sets
+    /// The commands and the codes of the program (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68): its sets
     /// inscribed after those of the foundation and before those of the modules, its codes in the
     /// table of the host. The start refuses `MainTrackHolder::Program` (`engine.main_track_held`),
-    /// before any thread: a conductor holds its tracks. `ProgramCommands::NONE` by default.
+    /// before any thread: a conductor holds the main track. `MainTrackHolder::Beside` gives the
+    /// program a track of its own ([`Engine::served`]). `ProgramCommands::NONE` by default.
     #[must_use]
     pub fn program(mut self, program: ProgramCommands) -> Self {
         self.launch.program = program;
+        self
+    }
+
+    /// The sets of settings of the program itself, inscribed with those of the foundation. None by
+    /// default: those of the modules are inscribed by their declarations.
+    #[must_use]
+    pub fn sets(mut self, sets: &'static [&'static SettingSetDecl]) -> Self {
+        self.launch.sets = sets;
+        self
+    }
+
+    /// Starts the main track paused, as `frame.pause` leaves it: an editor, whose world does not play
+    /// until it is asked to, takes no step at rest. The commands are served all the same.
+    #[must_use]
+    pub fn paused(mut self) -> Self {
+        self.paused = true;
         self
     }
 
@@ -237,17 +264,22 @@ impl EngineBuilder {
     /// declaration or preparation failed, the conductor or its main track refused.
     pub fn start(mut self) -> Result<Engine, EngineError> {
         let mut parts = start_parts(&self.launch, &self.conductor, host_storage)?;
+        parts.paused = self.paused;
         // The values the program offers, given the host of the modules before any preparation.
         if let Some(host) = parts.modules.as_mut() {
             for (name, value) in self.conductor.host_offers.drain(..) {
                 host.host_offer(name, value);
             }
         }
+        let served = parts
+            .commands
+            .program_track()
+            .map(|track| Box::new(served_beside(track, self.launch.sets, &mut parts)));
         let side = match parts.main_thread.take() {
             None => EngineSide::Here(Box::new(start::with_conductor(parts)?)),
             Some(wait) => EngineSide::Away(Box::new(main_thread::start_away(parts, wait)?)),
         };
-        Ok(Engine { side })
+        Ok(Engine { side, served })
     }
 
     /// The whole life of a program that runs the engine: starts it, runs its conductor until a
@@ -259,12 +291,12 @@ impl EngineBuilder {
         let mut engine = match self.start() {
             Ok(engine) => engine,
             Err(refused) => {
-                eprintln!("{}", crate::error_text(&refused));
+                t3dd_base::say_error!("{}", crate::error_text(&refused));
                 return ExitCode::FAILURE;
             }
         };
         if let Err(failed) = engine.run() {
-            eprintln!("{}", crate::error_text(&failed));
+            t3dd_base::say_error!("{}", crate::error_text(&failed));
             let _report = engine.stop();
             return ExitCode::FAILURE;
         }
@@ -335,6 +367,29 @@ struct Running {
 /// its own when a loop of the system takes the main thread.
 pub struct Engine {
     side: EngineSide,
+    /// What the program beside the conductor serves with, until it takes it or the conductor runs.
+    served: Option<Box<ServedBy>>,
+}
+
+/// An engine whose conductor runs on a thread of its own, sent by the thread that started it to the
+/// main thread of the program ([`Engine::given_to_main`]), which gives itself to the loop a module
+/// asks: an editor starts its engine beside what it opens. Dropped, it stops the host in order.
+pub struct MainThreadEngine(Box<main_thread::AwayEngine>);
+
+impl MainThreadEngine {
+    /// Runs the conductor and, on the calling thread, the loop a module gave: as [`Engine::run`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Engine::run`].
+    pub fn run(&mut self) -> Result<ExitReport, EngineError> {
+        self.0.run()
+    }
+
+    /// Stops the host in order, unless its run did: as [`Engine::stop`].
+    pub fn stop(self) -> ExitReport {
+        (*self.0).stop()
+    }
 }
 
 /// Where the conductor of an engine runs.
@@ -346,6 +401,37 @@ enum EngineSide {
 }
 
 impl Engine {
+    /// What the program that holds a track beside the main one serves with
+    /// (`MainTrackHolder::Beside`), given once, before the run: the registry, the opener of its
+    /// track, the values and the changes of its sets and of those of its modules, and dedicated
+    /// threads, which the stop asks to end. Its follower of a set is called where the conductor
+    /// passes the settings, off the steps: it posts and wakes, never more. The thread that holds
+    /// the track plays its boundary at its own turn while the conductor runs. The stop of the host
+    /// closes the track: the calls of its queue are answered `command.unavailable`, those its guard
+    /// holds when its holder lets it go; no lot, no image and no stop waits for that thread.
+    /// Until the run begins, nothing plays the main track nor the global commands: a call of one of
+    /// them (`setting.list`) gets no answer, and is not waited for.
+    /// `None`: the program asked for no track of its own, it was given already, or the conductor
+    /// ran.
+    pub fn served(&mut self) -> Option<ServedBy> {
+        self.served.take().map(|served| *served)
+    }
+
+    /// The engine for the main thread, when its conductor runs on a thread of its own: started on
+    /// any thread, it is run on the one the system wants its loop on. What the program serves with
+    /// ([`Self::served`]) is taken before.
+    ///
+    /// # Errors
+    ///
+    /// The engine itself, whose conductor runs on the thread that started it: no loop of the system
+    /// takes the main thread.
+    pub fn given_to_main(self) -> Result<MainThreadEngine, Box<Self>> {
+        match self.side {
+            EngineSide::Away(engine) => Ok(MainThreadEngine(engine)),
+            EngineSide::Here(_) => Err(Box::new(self)),
+        }
+    }
+
     /// Runs the conductor until a stop is asked; gives the cause. When the conductor runs on a
     /// thread of its own, the calling thread runs the loop a module gave it meanwhile, and the stop
     /// of the host is done before the run returns, the loop still running while the modules stop
@@ -358,6 +444,8 @@ impl Engine {
     /// while the run of the conductor ended well: that fault, with its own code, and the stop then
     /// gives the cause `ExitCause::LoopFailed`.
     pub fn run(&mut self) -> Result<ExitReport, EngineError> {
+        // Left there, it would hold the registry of commands past the stop.
+        drop(self.served.take());
         match &mut self.side {
             EngineSide::Here(engine) => engine.run(),
             EngineSide::Away(engine) => engine.run(),
@@ -367,6 +455,7 @@ impl Engine {
     /// Stops the host in order; gives the cause of the last run, or `Asked` without a run, the
     /// report of the stop and the last counts of the conductor.
     pub fn stop(self) -> ExitReport {
+        drop(self.served);
         match self.side {
             EngineSide::Here(engine) => (*engine).stop(),
             EngineSide::Away(engine) => (*engine).stop(),
@@ -374,10 +463,42 @@ impl Engine {
     }
 }
 
+/// What the program that holds `track` beside the conductor of `parts` serves with, the sets
+/// `passed` its own; the pass of the settings of the conductor told which sets it may follow.
+fn served_beside(
+    track: TrackId,
+    passed: &[&'static SettingSetDecl],
+    parts: &mut StartParts,
+) -> ServedBy {
+    let SetsOfProgram {
+        sets,
+        resolved,
+        modules_on,
+    } = SetsOfProgram::read(passed, &parts.declared, parts.service.registry());
+    parts.followed = Some(Arc::clone(&sets));
+    ServedBy {
+        commands: Arc::clone(&parts.commands),
+        program_track: Some(track),
+        opener_closed: AtomicBool::new(false),
+        track_opened: Arc::new(AtomicBool::new(false)),
+        loop_waker: None,
+        agent: parts.agent,
+        scheduler: Arc::downgrade(&parts.scheduler),
+        grants: parts.grants,
+        sets,
+        resolved,
+        modules_on,
+        state: Arc::clone(&parts.state),
+        threads: Arc::clone(&parts.threads),
+    }
+}
+
 /// A host whose conductor runs on the thread that holds it.
 pub(crate) struct LocalEngine {
     running: Option<Running>,
     main: TrackId,
+    /// The dedicated threads of a program beside the conductor: none in a game.
+    threads: Arc<Mutex<Vec<DedicatedThread>>>,
     /// Whether the journal writes a file the stop closes.
     journal_file: Arc<AtomicBool>,
     /// The limit of the waits of the stop, in nanoseconds, as the settings said it last.
@@ -454,10 +575,11 @@ impl LocalEngine {
         }
     }
 
-    /// The stop, once: no application of `task.*` is posted any more and the one in flight is
-    /// awaited; the modules stopped, in the reverse order of the sort, in the main world at
-    /// home; the conductor closed, every lot taken back; the host of the modules let go; then
-    /// the end common to every host.
+    /// The stop, once, its waits within one due taken as it begins: no application of `task.*` is
+    /// posted any more and the one in flight is awaited; the files of the player written and the
+    /// jobs of the commands ended (`serve_the_stop`); the modules stopped, in the reverse order of
+    /// the sort, in the main world at home; the conductor closed, every lot taken back; the host
+    /// of the modules let go; then the end common to every host.
     fn stop_in_order(&mut self) -> (StopReport, Option<ConductorStatus>) {
         let mut report = StopReport::default();
         // From now on a stop signal asks nothing more: it is a signal during a stop, which may
@@ -474,6 +596,17 @@ impl LocalEngine {
         else {
             return (report, None);
         };
+        // The track of the program closed, whether a job goes on or not: the calls of its queue are
+        // answered, no boundary of a thread this stop does not wait for would. Before its threads
+        // are asked to end: none starts any more once it is closed.
+        if let Some(track) = commands.program_track() {
+            let _closed = commands.close_track(track);
+        }
+        let mut threads = ask_threads_to_end(&self.threads);
+        // One due for the waits of the stop, all together, from here.
+        let clock = commands.clock();
+        let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));
+        let deadline = clock.now().saturating_add(limit);
         // The last run told its panic already: one read by this stop is not told again. Read
         // from the last run alone: the cause a run that failed leaves is an older run's.
         if self.run_said_a_panic
@@ -531,6 +664,12 @@ impl LocalEngine {
                 );
             }
         }
+        let mut lots = ConductorAtTheStop {
+            conductor: &mut conductor,
+            scheduler: &scheduler,
+            commands: &commands,
+        };
+        serve_the_stop(&mut lots, &commands, deadline, &mut report);
         if let (Some(host), Some(lot)) = (services.host_mut(), conductor.track_lot(self.main)) {
             let mut ctx = ServiceContext {
                 track: self.main,
@@ -566,19 +705,90 @@ impl LocalEngine {
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
         // worker read by the last look of the common end, once the scheduler stopped —: told by
         // `engine.stopped_on_panic` already, the exit fails for it too.
-        let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));
+        // What the files of the player and the jobs left of the due.
+        let left = move || deadline.saturating_since(clock.now());
         if finish(
             scheduler,
             commands,
             &panics,
             sorter.as_mut(),
-            || limit,
+            left,
             close_here,
             &mut report,
         ) {
             self.cause = ExitCause::StoppedOnPanic;
         }
+        // One that found the track open just before it closed is asked too.
+        threads.append(&mut ask_threads_to_end(&self.threads));
+        report.threads_left = threads_running(&threads);
         (report, status)
+    }
+}
+
+/// The conductor at the stop, its loop ended: it plays no step any more, and its main track, at
+/// home, still serves its calls, the global commands and the ends of the jobs
+/// (`FrameConductor::end_global_work`), the modules still there.
+struct ConductorAtTheStop<'a> {
+    conductor: &'a mut FrameConductor,
+    scheduler: &'a Scheduler,
+    commands: &'a Registry,
+}
+
+impl ConductorAtTheStop<'_> {
+    /// Serves until `ended`, or until `until`; a refusal of the scheduler is said, what it leaves
+    /// is told by the common end.
+    fn serve(
+        &mut self,
+        until: Nanos,
+        starts_saves: bool,
+        ended: &mut dyn FnMut(Option<&SettingsService>) -> bool,
+    ) {
+        let served = self.conductor.end_global_work(
+            self.scheduler,
+            self.commands,
+            until,
+            starts_saves,
+            ended,
+        );
+        if let Err(refused) = served {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the stop did not wait for the files of the player nor for the jobs of the commands: {}",
+                refused.to_string()
+            );
+        }
+    }
+}
+
+impl LotsAtTheStop for ConductorAtTheStop<'_> {
+    fn lift_the_energy_pause(&self) {
+        self.scheduler.lift_energy_pause_for_the_stop();
+    }
+
+    fn user_saves(&mut self) -> &[UserSave] {
+        self.conductor
+            .main_service_load()
+            .and_then(|load| load.settings.as_deref())
+            .map_or(&[], SettingsService::user_saves)
+    }
+
+    fn write_saves(&mut self, deadline: Nanos) {
+        self.serve(deadline, true, &mut |service| {
+            service.is_none_or(|service| every_save_tried(service.user_saves()))
+        });
+    }
+
+    fn end_the_jobs(&mut self, deadline: Nanos) {
+        let commands = self.commands;
+        commands.close_every_other_track();
+        self.serve(deadline, false, &mut |_service| {
+            commands.cancel_jobs_for_the_stop() == 0
+        });
+        let load = self.conductor.main_service_load();
+        if let Some(service) = load.and_then(|load| load.settings.as_deref_mut()) {
+            service.try_user_saves_again();
+        }
     }
 }
 
@@ -590,7 +800,7 @@ impl Drop for LocalEngine {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{TestFolder, until_within};
@@ -771,6 +981,202 @@ mod tests {
         );
     }
 
+    /// The stop of a host with a conductor tells the end of each job once, no step played any
+    /// more: the end deposited after the last lot, finished; the job that waits, cancelled.
+    /// Faults posed: no pass at the stop and no last telling → neither end is told; the last
+    /// telling alone → the job that had finished is told cancelled.
+    #[test]
+    fn the_stop_tells_the_end_of_each_job_once() {
+        use crate::service_only::test_host::{TRIAL_PROGRAM, end_told, trial_job};
+        use t3dd_command::JobState;
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-jobs-at-the-stop");
+        let mut launch = launch_in(folder.path(), None);
+        launch.program = TRIAL_PROGRAM;
+        let engine = engine_of(&launch);
+        let commands = commands_of(&engine);
+        let mut heard =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.finished"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let ended = trial_job(&commands, "session.trial.run", JobState::Finishing);
+        let _report = engine.stop();
+        assert_eq!(
+            end_told(&mut heard, &commands, ended),
+            (1, Some(JobState::Finished))
+        );
+        assert_eq!(
+            end_told(&mut heard, &commands, waiting),
+            (1, Some(JobState::Cancelled))
+        );
+    }
+
+    /// An engine of the program of the trials with the arguments `more`.
+    fn trial_engine(folder: &TestFolder, more: &[&str]) -> super::LocalEngine {
+        let mut launch = launch_in(folder.path(), None);
+        launch.program = crate::service_only::test_host::TRIAL_PROGRAM;
+        launch
+            .arguments
+            .extend(more.iter().map(|argument| String::from(*argument)));
+        engine_of(&launch)
+    }
+
+    /// The file of the user of `engine` changed now, its write waiting for its delay.
+    fn change_the_user_file(engine: &mut super::LocalEngine) {
+        engine
+            .running
+            .as_mut()
+            .and_then(|running| running.conductor.main_service_load())
+            .and_then(|load| load.settings.as_deref_mut())
+            .unwrap_or_else(|| panic!("the settings service is at home"))
+            .mark_user_changed(None);
+    }
+
+    /// The files of the player `engine` wrote and left at its stop.
+    fn files_at_the_stop(engine: super::LocalEngine) -> (usize, usize) {
+        let report = engine
+            .stop()
+            .stop
+            .unwrap_or_else(|| panic!("the stop gives its report"));
+        (report.user_files_written, report.user_files_failed)
+    }
+
+    /// The stop of a host with a conductor writes the file of the player that waits for its delay,
+    /// with workers of the service or without, a job of a command going on beside it. Fault posed:
+    /// no write started at the stop → the file is not written.
+    #[test]
+    fn the_stop_writes_the_file_of_the_player_that_waits() {
+        use crate::service_only::test_host::trial_job;
+        let _alone = ONE_AT_A_TIME.locked();
+        for workers in [
+            "--set=task.service_workers=1",
+            "--set=task.service_workers=0",
+        ] {
+            let folder = TestFolder::new("t3dd-files-at-the-stop");
+            let mut engine = trial_engine(
+                &folder,
+                &["--set=setting.user_save_delay_ms=60000", workers],
+            );
+            let commands = commands_of(&engine);
+            let _waiting = trial_job(
+                &commands,
+                "session.trial.wait",
+                t3dd_command::JobState::Running,
+            );
+            drop(commands);
+            change_the_user_file(&mut engine);
+            assert_eq!(files_at_the_stop(engine), (1, 0), "{workers}");
+        }
+    }
+
+    /// A machine that saves its energy pauses the background jobs, the write of a file of the
+    /// player among them: the stop of a host with a conductor writes the file all the same. Fault
+    /// posed: the pause not lifted → the stop waits its whole due and the file is left.
+    #[test]
+    fn the_stop_writes_the_file_of_the_player_while_the_machine_saves_energy() {
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-files-saving-energy");
+        let mut engine = trial_engine(&folder, &["--set=setting.user_save_delay_ms=60000"]);
+        let Some(running) = engine.running.as_ref() else {
+            panic!("the engine runs");
+        };
+        let saving =
+            t3dd_topology::test_support::energy_state(true, t3dd_topology::ThermalLevel::Cool);
+        running.scheduler.set_energy_state(&saving);
+        change_the_user_file(&mut engine);
+        assert_eq!(files_at_the_stop(engine), (1, 0));
+    }
+
+    /// A value of the player still to be applied when a host with a conductor stops, no file
+    /// waiting then, is served with the jobs and its file written after them. Fault posed: the
+    /// files written before the jobs alone → the value answered done is lost.
+    #[test]
+    fn a_value_of_the_player_applied_with_the_jobs_is_written() {
+        use crate::service_only::test_host::trial_job;
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-value-at-the-stop");
+        let engine = trial_engine(&folder, &["--set=setting.user_save_delay_ms=60000"]);
+        let commands = commands_of(&engine);
+        let _waiting = trial_job(
+            &commands,
+            "session.trial.wait",
+            t3dd_command::JobState::Running,
+        );
+        let set = called(
+            &commands,
+            t3dd_settings::commands::commands::UserSetCommand::NAME,
+            r#"{"name":"setting.list_page_size","value":"42"}"#,
+        );
+        assert!(
+            matches!(set, t3dd_command::CallTicket::Queued(_)),
+            "the value waits for a lot"
+        );
+        drop(commands);
+        assert_eq!(files_at_the_stop(engine), (1, 0));
+    }
+
+    /// With no time at all for the waits of the stop, the file of the player whose write had not
+    /// ended is counted, and named in the journal. Fault posed: nothing said of the files left.
+    #[test]
+    fn the_stop_names_the_file_of_the_player_it_leaves() {
+        use t3dd_journal::test_support::{messages_after, settle};
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-file-left");
+        let mut engine = trial_engine(
+            &folder,
+            &[
+                "--set=setting.user_save_delay_ms=60000",
+                "--set=engine.stop.user_files_budget_ms=0",
+            ],
+        );
+        change_the_user_file(&mut engine);
+        settle();
+        let before = messages_after(0, None).1.last;
+        assert_eq!(files_at_the_stop(engine), (0, 1));
+        settle();
+        let told = messages_after(before, Some(crate::CHANNEL)).0;
+        assert_eq!(
+            told.iter()
+                .filter(|told| told.contains("the file of the player of the user was not written"))
+                .count(),
+            1,
+            "{told:?}"
+        );
+    }
+
+    /// The due of the stop is taken as it begins: a task of the service played first, longer than
+    /// the whole due, leaves nothing to the waits after it. Fault posed: the due taken once the
+    /// tasks are played → the waits have it whole.
+    #[test]
+    fn the_due_of_the_stop_counts_from_its_start() {
+        /// Fixed (test): a due no slower than the task, which is what the test compares.
+        const TASK: std::time::Duration = std::time::Duration::from_millis(40);
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-due-of-the-stop");
+        let engine = trial_engine(
+            &folder,
+            &[
+                "--set=engine.stop.user_files_budget_ms=40",
+                "--set=task.service_workers=0",
+            ],
+        );
+        let Some(running) = engine.running.as_ref() else {
+            panic!("the engine runs");
+        };
+        let posted = running.scheduler.spawn_boxed(
+            t3dd_tasks::Band::Service,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| std::thread::sleep(TASK)),
+        );
+        assert!(posted.is_ok(), "the task of the service is posted");
+        let _report = engine.stop();
+        assert_eq!(
+            crate::stop::LAST_STACKS_LIMIT.get(),
+            Some(t3dd_base::NanoDuration(0)),
+            "the due is taken after the tasks of the service"
+        );
+    }
+
     /// A host with a conductor: an image holds the stack of a panic at a pass of the pump, and
     /// nothing asks the pump again; the stop writes the stack. Fault posed: no last writing at
     /// the stop → no stack told.
@@ -866,6 +1272,14 @@ mod tests {
         )
     }
 
+    /// The count `field` of the conductor, as `frame.status` answers it.
+    fn conductor_count(commands: &t3dd_command::Registry, field: &str) -> Option<u64> {
+        answer(commands, "frame.status", "{}")?["result"]["conductor"][field]
+            .as_str()?
+            .parse()
+            .ok()
+    }
+
     /// `name` called with the arguments `args` by a person granted every class: its ticket.
     fn called(
         commands: &t3dd_command::Registry,
@@ -879,7 +1293,7 @@ mod tests {
     }
 
     /// The answer of `ticket` as JSON: at once, or taken from the answers sent since.
-    fn answer_of(
+    pub(super) fn answer_of(
         commands: &t3dd_command::Registry,
         ticket: t3dd_command::CallTicket,
     ) -> Option<serde_json::Value> {
@@ -899,8 +1313,8 @@ mod tests {
     /// the service nor a place of attached thread, plays its cycles, then stops on `engine.stop`
     /// and stops in order: the tasks of the service its facade posted —
     /// the pump of the scheduler at each return of the main lot — are played by the conductor,
-    /// between two images and before the stop, which awaits them (`frame.md` §3.5, amendment
-    /// 34; `ordonnanceur.md` §9, `task.service_workers`: "0: the service passes on the caller
+    /// between two images and before the stop, which awaits them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.5, amendment
+    /// 34; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §9, `task.service_workers`: "0: the service passes on the caller
     /// between two images"). Bounded in time: a stop held fails the test, it never holds it.
     #[test]
     fn a_host_without_workers_plays_and_stops_on_engine_stop() {
@@ -932,15 +1346,7 @@ mod tests {
                 .recv_timeout(BOUND)
                 .unwrap_or_else(|_| panic!("{arguments:?}: the engine did not start"));
             crate::engine_commands::wait_until(
-                || {
-                    answer(&commands, "frame.status", "{}")
-                        .and_then(|status| {
-                            status["result"]["conductor"]["cycles"]
-                                .as_str()
-                                .and_then(|cycles| cycles.parse::<u64>().ok())
-                        })
-                        .is_some_and(|cycles| cycles >= CYCLES)
-                },
+                || conductor_count(&commands, "cycles").is_some_and(|cycles| cycles >= CYCLES),
                 &format!("{arguments:?}: {CYCLES} cycles played"),
                 BOUND,
             );
@@ -958,6 +1364,88 @@ mod tests {
                 "{arguments:?}: {cycles:?} cycles"
             );
         }
+    }
+
+    /// The one worker of the frame panics under `task.panic.on_system = stop` while a lot of the
+    /// conductor is in flight, a worker of service at rest that never helps the frame: the lot comes
+    /// back, the run ends on the panic, and the engine stops. Fault posed: no worker takes the place
+    /// of the one lost → the lot never comes back, and the run never ends.
+    #[test]
+    fn a_lot_in_flight_comes_back_after_the_one_worker_of_the_frame_panics() {
+        let _alone = ONE_AT_A_TIME.locked();
+        // Removed whatever ends the test.
+        let folder = TestFolder::new("t3dd-frame-worker-lost");
+        let (lent, held) = std::sync::mpsc::channel();
+        let (done, ended) = std::sync::mpsc::channel();
+        let launched = folder.path().to_path_buf();
+        // The engine runs on a thread of its own, so that a run held never holds the test.
+        let _engine = std::thread::spawn(move || {
+            // A setting of the project alone.
+            let project = "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_helps_frame\" = \"never\"\n";
+            let mut launch = launch_in(&launched, Some(project));
+            launch.arguments.extend(
+                [
+                    "--set=frame.idle.sleep=false",
+                    "--set=task.frame_workers=1",
+                    "--set=task.service_workers=1",
+                    "--set=task.panic.on_system=stop",
+                ]
+                .map(String::from),
+            );
+            let mut engine = engine_of(&launch);
+            if let Some(running) = engine.running.as_ref() {
+                let _sent = lent.send((
+                    std::sync::Arc::clone(&running.commands),
+                    std::sync::Arc::clone(&running.scheduler),
+                ));
+            }
+            let run = engine
+                .run()
+                .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+            let _report = engine.stop();
+            let _sent = done.send(run.cause);
+        });
+        let (commands, scheduler) = held
+            .recv_timeout(BOUND)
+            .unwrap_or_else(|_| panic!("the engine did not start"));
+        crate::engine_commands::wait_until(
+            || conductor_count(&commands, "cycles").is_some_and(|cycles| cycles >= CYCLES),
+            "the conductor plays",
+            BOUND,
+        );
+        // The worker held in a task until a lot is out, which it alone may play, then lost.
+        let panics = std::sync::Arc::new(AtomicBool::new(false));
+        let holding = std::sync::Arc::new(AtomicBool::new(false));
+        let (told, holds) = (
+            std::sync::Arc::clone(&panics),
+            std::sync::Arc::clone(&holding),
+        );
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Urgent,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(move |_context| {
+                holds.store(true, Ordering::Release);
+                t3dd_base::test_support::held_until(&told);
+                panic!("the trial panic of the one worker of the frame");
+            }),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        crate::engine_commands::wait_until(
+            || holding.load(Ordering::Acquire),
+            "the worker of the frame is held",
+            BOUND,
+        );
+        crate::engine_commands::wait_until(
+            || conductor_count(&commands, "in_flight").is_some_and(|lots| lots > 0),
+            "a lot of the conductor is in flight",
+            BOUND,
+        );
+        panics.store(true, Ordering::Release);
+        drop((commands, scheduler));
+        let cause = ended
+            .recv_timeout(BOUND)
+            .unwrap_or_else(|_| panic!("the run and its stop did not end within {BOUND:?}"));
+        assert_eq!(cause, ExitCause::StoppedOnPanic);
     }
 
     /// What came of the runs of an engine and of its stop after a panic of a worker.
@@ -1058,7 +1546,7 @@ mod tests {
 
     /// A panic of a worker under `task.panic.on_system = stop` that came after the end of the
     /// last run, which ended on a stop asked — no cycle of the conductor reads it —, is read by
-    /// the stop, told once, sorted by the host after that last look (`core.md` amendments 65
+    /// the stop, told once, sorted by the host after that last look (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendments 65
     /// point 3 and 66), and fails the exit: the stop on a panic it asks is taken at the end of
     /// the stop. Fault posed: the common end given no sorter → the event never numbered, none
     /// heard.
@@ -1202,7 +1690,7 @@ mod tests {
     }
 
     /// The resources a module present declares — switched off at the start — are declared in
-    /// the types of the main world before they are frozen (`core.md` amendment 25 point 194).
+    /// the types of the main world before they are frozen (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 194).
     #[test]
     fn a_module_resource_is_declared_before_the_freeze() {
         let _alone = ONE_AT_A_TIME.locked();
@@ -1215,7 +1703,7 @@ mod tests {
     }
 
     /// A resource a module declares outside its domain is refused when the types freeze, the
-    /// refusal naming the module (`core.md` amendment 25 point 194).
+    /// refusal naming the module (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 194).
     #[test]
     fn a_module_resource_outside_its_domain_is_refused() {
         let _alone = ONE_AT_A_TIME.locked();
@@ -1281,7 +1769,7 @@ mod tests {
 
     /// The costs of the propagation of the placement are measured once per process, on the
     /// workers of the frame, then again at each change of the topology the scheduler runs on
-    /// (`core.md` amendment 25 point 15): the first host measures them, and its conductor gives
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 15): the first host measures them, and its conductor gives
     /// them to its worlds, completed by the frame workers; a change of the topology measures
     /// them again; a second host of the process takes the measure kept, without measuring.
     #[test]
@@ -1363,7 +1851,7 @@ mod tests {
 
     /// A host started with one worker of the frame measures nothing: its propagation stays in
     /// series, which no measure changes. Its second worker of the frame added in play, the
-    /// measure is made, handed to the conductor and completed (`core.md` amendment 38 point 9).
+    /// measure is made, handed to the conductor and completed (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 38 point 9).
     #[test]
     fn one_worker_of_the_frame_measures_nothing_until_a_second_comes() {
         measured_once_the_frame_shares_work(1);

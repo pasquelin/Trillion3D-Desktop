@@ -1,5 +1,5 @@
 //! The speed probe against a bridled process and the measure of the ratio of the levels of
-//! cores (docs/design/ordonnanceur.md §3.25 point 3), on clocks and speeds of a test: the
+//! cores (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md §3.25 point 3), on clocks and speeds of a test: the
 //! loop's length follows the resolution of the clock, a run stops at its cut, an injected
 //! slowdown is seen, a launch already bridled is seen by the class of the main thread; the
 //! ratio is measured with the probe's own loop, the interrupted loops left out first, cut in
@@ -168,6 +168,24 @@ fn probe_length_follows_clock_resolution() {
     assert!(slow.iterations < windows.iterations);
 }
 
+/// A clock that steps by 100 ns and is said to step by 1 ns (a scheduler made by hand under
+/// Windows): the length grows until its best run is read as something. Fault seen failing: the
+/// length kept as soon as its median is long enough, its best run read as nothing — a reference
+/// of 1 ns, from which the room of a measure of the levels came to gigabytes.
+#[test]
+fn a_length_whose_best_run_reads_as_nothing_is_not_kept() {
+    const CLOCK_STEP_NS: u64 = 100;
+    // The least length lasts less than a step of the clock: most runs read one, some none.
+    let clock = TestClock::new(PS_PER_NS * 3 / 10, CLOCK_STEP_NS);
+    let length = calibrated(&clock, 1);
+    assert!(length.iterations > LENGTH_RULE.least_iterations);
+    assert!(
+        length.reference.0 >= CLOCK_STEP_NS,
+        "{:?}",
+        length.reference
+    );
+}
+
 /// `task.throttle.calibration_runs`: the runs of each length tried. One run in three loses
 /// its core: five runs a length never let an interruption be the median, one run does, and
 /// the length then stops short.
@@ -275,10 +293,32 @@ fn throttle_probe_detects_injected_slowdown() {
     assert!(release > 1.0 && release < factor);
 }
 
+/// A run the clock reads as nothing is never the reference: the best seen stays, and a run as
+/// long as it is not judged slow. Fault seen failing: the run kept as a best of 1 ns, against
+/// which every later run is slower than any factor.
+#[test]
+fn a_run_read_as_nothing_is_never_the_reference() {
+    const CLOCK_STEP_NS: u64 = 100;
+    let clock = TestClock::new(PS_PER_NS, CLOCK_STEP_NS);
+    let length = calibrated(&clock, CLOCK_STEP_NS);
+    let mut reference = ProbeReference::new(length);
+    let factor = 1.7;
+    // The clock does not move during the run.
+    clock.picos.set(0);
+    let nothing = run_probe_loop(length.iterations, &clock, None);
+    assert_eq!(nothing.duration, NanoDuration(0));
+    assert!(!reference.judge(&nothing, factor).slower_than_factor);
+    assert_eq!(reference.best(), length.reference);
+    clock.picos.set(PS_PER_NS);
+    let sound = run_probe_loop(length.iterations, &clock, None);
+    let verdict = reference.judge(&sound, factor);
+    assert!(!verdict.slower_than_factor, "{verdict:?}");
+}
+
 #[test]
 fn throttled_from_start_seen_by_main_thread_class() {
     // Launched under a cap of class, the main thread reads `utility`: bridled from start.
-    // Read on the Apple systems only (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 16): elsewhere no sign.
+    // Read on the Apple systems only (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, point 16): elsewhere no sign.
     if !cfg!(target_vendor = "apple") {
         assert_eq!(
             main_thread_says_throttled(ReadBack::Exact(ThreadClass::Economy)),

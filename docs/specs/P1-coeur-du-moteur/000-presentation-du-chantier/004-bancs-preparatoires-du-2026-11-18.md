@@ -11,15 +11,15 @@ design : c'est elle que le mainteneur lit pour savoir ce que la mesure tranchera
 
 | Fichier | Design | Bancs demandés |
 |---------|--------|----------------|
-| `core.md` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | `bench/prep-maths/` (et son complément B5), `bench/prep-memoire/` (et ses compléments 1, 2, B1, B3), `bench/prep-temps-rationnel/` (seconde passe) |
-| `commandes.md` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `bench/prep-commandes-reveil/`, `bench/prep-commandes-socket/`, `bench/prep-commandes-mcp-liste/`, `bench/prep-commandes-compilation/`, `bench/prep-commandes-recherche/` (seconde passe) |
-| `ecs.md` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | `bench/prep-ecs/` (et son second tour) ; seconde passe : `bench/prep-ecs-contention/`, `prep-ecs-masse/`, `prep-ecs-photo-grain/`, `prep-ecs-groupes/`, `prep-ecs-xarch/` (test de CI), `prep-ecs-simd/` (constat du code machine), `prep-ecs-relations/`, `prep-ecs-positions/`, `prep-ecs-classique/`, `prep-grande-maquette/` (partagé avec `scene.md`) ; troisième passe : `prep-monde-cle/` |
-| `frame.md` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | `bench/prep-frame-attente/` (et sa partie « Windows et Linux », conçue, non mesurée), `bench/prep-image-par-image/` (seconde passe) ; lit `prep-temps-rationnel` (fiche dans `core.md`) |
-| `ordonnanceur.md` | `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | `bench/prep-ordonnanceur/` (parties A à F ; seconde passe : C4, C5 et deux candidates de plus en D) ; troisième passe : `bench/prep-panne-systeme/` |
-| `reglages.md` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | `bench/prep-reglages-formats/`, `bench/prep-reglages-lecture/` (seconde passe) ; `prep-durable-plateforme` : fiche dans `scene.md` |
-| `scene.md` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | `bench/prep-scene-formats/` ; seconde passe : `bench/prep-scene-fusion/`, `bench/prep-pistes/`, `bench/prep-durable-plateforme/` (conçu, non mesuré) ; lit `prep-grande-maquette` (fiche dans `ecs.md`) |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | `bench/prep-maths/` (et son complément B5), `bench/prep-memoire/` (et ses compléments 1, 2, B1, B3), `bench/prep-temps-rationnel/` (seconde passe) |
+| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `bench/prep-commandes-reveil/`, `bench/prep-commandes-socket/`, `bench/prep-commandes-mcp-liste/`, `bench/prep-commandes-compilation/`, `bench/prep-commandes-recherche/` (seconde passe) |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | `bench/prep-ecs/` (et son second tour) ; seconde passe : `bench/prep-ecs-contention/`, `prep-ecs-masse/`, `prep-ecs-photo-grain/`, `prep-ecs-groupes/`, `prep-ecs-xarch/` (test de CI), `prep-ecs-simd/` (constat du code machine), `prep-ecs-relations/`, `prep-ecs-positions/`, `prep-ecs-classique/`, `prep-grande-maquette/` (partagé avec `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) ; troisième passe : `prep-monde-cle/` |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | `bench/prep-frame-attente/` (et sa partie « Windows et Linux », conçue, non mesurée), `bench/prep-image-par-image/` (seconde passe) ; lit `prep-temps-rationnel` (fiche dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) |
+| `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | `bench/prep-ordonnanceur/` (parties A à F ; seconde passe : C4, C5 et deux candidates de plus en D) ; troisième passe : `bench/prep-panne-systeme/` |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | `bench/prep-reglages-formats/`, `bench/prep-reglages-lecture/` (seconde passe) ; `prep-durable-plateforme` : fiche dans `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` |
+| `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | `bench/prep-scene-formats/` ; seconde passe : `bench/prep-scene-fusion/`, `bench/prep-pistes/`, `bench/prep-durable-plateforme/` (conçu, non mesuré) ; lit `prep-grande-maquette` (fiche dans `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) |
 
-Les contraintes communes de la seconde passe (2026-11-18) sont écrites une fois, dans `core.md`
+Les contraintes communes de la seconde passe (2026-11-18) sont écrites une fois, dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 (« Contraintes communes de la seconde passe ») ; les autres fiches y renvoient. Un banc qui ne se
 mesure que sur une machine absente (Windows, Linux, x86-64, téléphone, beaucoup de cœurs) s'écrit
 maintenant et se marque « conçu, non mesuré » (DEC-142, DEC-148).
@@ -143,7 +143,7 @@ attente**. Quel moyen, pour chacune des trois formes de point d'entrée ?
   que de cœurs logiques lus sur la machine, priorité normale, boucle de calcul sans
   mémoire partagée) occupent tous les cœurs. Publier la latence de réveil p50, p99, max.
 - **Classes des threads, dans toutes les séries** (cœurs libres et saturés) : le réveillé et
-  les threads des formes au repos dans la classe `economy` d'`ordonnanceur.md`, celle que le
+  les threads des formes au repos dans la classe `economy` d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, celle que le
   design donne toujours au point d'entrée (`link.thread_class`) ; le réveilleur dans la
   classe `critical`, celle des workers de frame qui exécutent la frontière et appellent le
   réveil. Si une candidate ne tient pas sa latence sur cœurs libres en `economy`, la même
@@ -318,7 +318,7 @@ chaque banc doit changer est dit ici ; le reste de la demande l'écrit déjà.
 |:---:|----------|-------------------------|-----------------------|
 | 1 | `prep-commandes-reveil` : « 100 000 réveils », par cadence, candidate et charge (environ 9 h) ? | non : **10 000 réveils chronométrés par série** (candidate, cadence, charge), tous lancements réunis ; la règle lit le **p99** à chaque cadence ; 99,9e centile et max publiés sans seuil ; cadences 60, 120 et 1 000 gardées (banc 1) | défaut de `T3DD_PREP_REVEIL_WAKES` à `10000` ; la fiche cite la demande nouvelle et la durée (environ 1 h 20) ; ajouter la série de contrôle en `standard` pour une candidate qui ne tient pas sa latence en `economy` sur cœurs libres, publiée sans changer le verdict (réglage du banc, avec un défaut) |
 | 2 | `prep-commandes-mcp-liste` : la règle lit une réponse de 2 000 outils, et la règle d'allocations mène au plan B quoi qu'il arrive | la règle est réécrite (banc 3) : elle lit **une page de 100 outils** et **le parcours par curseur** dans un catalogue de 2 000, temps serveur au p99 (2 ms et 20 ms), plan B seulement s'il fait mieux au-delà du bruit ; la règle d'allocations est retirée, les allocations publiées sans seuil ; un témoin « sérialisé à la requête » s'ajoute, publié | `rules.list_time` lit `page` et `cursor` à 2 000 outils (plus `full`) et la comparaison au plan B par la règle de bruit ; `rules.allocation_growth` devient une publication sans verdict ; `plan_b_pre_serialized_pages` ne dépend plus que du temps ; nouveau témoin `serialize` (`serde_json` à chaque requête, tampon neuf par réponse, mêmes types, mêmes transports), dont les réponses sont comparées comme celles du témoin `bytes` ; `T3DD_PREP_MCP_LISTE_PAGE_SIZE` reste à 100 (= `mcp.list_page_size` du design) |
-| 3 | classe `economy` du point d'entrée même sur cœurs libres, réveilleur en `critical` | **acceptées** : le design donne `economy` au point d'entrée en toute circonstance, et le réveil est appelé par la frontière, qui tourne sur un worker de frame (`critical`, `ordonnanceur.md`) ; la demande l'écrit (banc 1) | rien, sauf la série de contrôle en `standard` du point 1 ; la fiche retire « choix faits sans la demande » pour ces deux classes |
+| 3 | classe `economy` du point d'entrée même sur cœurs libres, réveilleur en `critical` | **acceptées** : le design donne `economy` au point d'entrée en toute circonstance, et le réveil est appelé par la frontière, qui tourne sur un worker de frame (`critical`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) ; la demande l'écrit (banc 1) | rien, sauf la série de contrôle en `standard` du point 1 ; la fiche retire « choix faits sans la demande » pour ces deux classes |
 | 4 | `prep-commandes-socket` : verdicts lus sur la socket de domaine Unix, TCP publié | **accepté**, pour (a) et (c) ; (b) compare les deux transports ; TCP renseigne sur Windows, non mesuré (banc 2) | rien ; la fiche cite la demande au lieu d'une lecture choisie |
 
 ---
@@ -383,7 +383,7 @@ recherche n'est mesurée que sur la machine de mesure.
 **Sorties et nettoyage.** Le JSON (rangs par intention, catalogues résumés par leur empreinte) ; le
 catalogue synthétique se regénère par sa graine et n'est pas gardé.
 
-### Questions ouvertes de la seconde passe (`commandes.md`)
+### Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`)
 
 1. **Quand** : une partie avant la porte (catalogue des designs, BM25 de référence) et le verdict après
    `commandes-L9` (lecture proposée), ou seulement après `commandes-L9`, comme le design l'écrit ?
@@ -602,7 +602,7 @@ Aucun nouveau banc n'est lancé avant la validation ; `prep-commandes-recherche`
 Le fait que le banc a fait changer : sa grammaire synthétique prend `vegetation`, et les domaines
 réservés de `commandes.md` §9.3 sous leur forme courte ; le design le dit désormais au §9.3.
 
-## Demande de bancs préparatoires — design `core.md` (P1)
+## Demande de bancs préparatoires — design `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (P1)
 
 Auteur : l'architecte de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, le 2026-11-17 (mise à jour à la quatrième
 passe du design ; le 2026-11-18, après la mesure de `prep-memoire` : version de Rust fixée par
@@ -647,7 +647,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | [01-contraintes-communes.md](004-bancs-preparatoires-du-2026-11-18.md) | 295 | Contraintes communes … Complément 2 — Q-A3 bis : ce que rend une purge provoquée, et ce qu'elle coûte (question 11) |
 | [02-seconde-passe-2026-11-18-un-banc-neu.md](004-bancs-preparatoires-du-2026-11-18.md) | 231 | Seconde passe (2026-11-18) : un banc neuf et trois compléments … Questions ouvertes de la seconde passe (core.md) |
 
-## Demande de bancs préparatoires — design `core.md` (P1) — partie 1/2
+## Demande de bancs préparatoires — design `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (P1) — partie 1/2
 Index : [core.md](004-bancs-preparatoires-du-2026-11-18.md)
 
 ## Contraintes communes
@@ -812,7 +812,7 @@ hasard ; parcourir tous les vivants ; réinsérer (réutilisation des emplacemen
 
 | Question | Règle de décision |
 |----------|-------------------|
-| Q-C1 : le pool générationnel de `t3dd_alloc` s'écrit-il chez nous en Rust sûr, ou enveloppe-t-il `slotmap` ? | tranchée par DEC-129, écrite selon DEC-130 : **chez nous** ; chaque opération où `slotmap` est plus rapide au-delà du bruit se corrige, en reprenant au besoin son idée ; `bench/pool`, lot L9 de `core.md`, vérifie qu'il n'en reste aucune. La règle d'origine (« à 10 % près » de `slotmap`) est retirée |
+| Q-C1 : le pool générationnel de `t3dd_alloc` s'écrit-il chez nous en Rust sûr, ou enveloppe-t-il `slotmap` ? | tranchée par DEC-129, écrite selon DEC-130 : **chez nous** ; chaque opération où `slotmap` est plus rapide au-delà du bruit se corrige, en reprenant au besoin son idée ; `bench/pool`, lot L9 de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, vérifie qu'il n'en reste aucune. La règle d'origine (« à 10 % près » de `slotmap`) est retirée |
 | Q-C2 : le pool par blocs coûte-t-il à la lecture et au parcours face au témoin à plat ? Et que coûte une croissance (à plat : réallocation et déplacement ; par blocs : un bloc), mesurée en µs **au moment où elle arrive** ? | la forme la plus rapide au-delà du bruit sur chaque opération (DEC-130) ; quand chaque forme gagne sur un point, on combine ; on publie aussi le pire temps d'une insertion qui fait grandir, pour les deux formes (D15). Mesuré : la forme à plat gagne en lecture et en parcours, les blocs à la croissance ; combinaison : blocs par défaut, forme à plat au choix par pool. La règle d'origine (« à 10 % près ») est retirée ; même résultat |
 
 ### Partie D — horloge (priorité 2)
@@ -838,7 +838,7 @@ comprises.
 | Question | Règle |
 |----------|-------|
 | Q-E1 : quelle bibliothèque compte les allocations de **tout le processus** dans le test global de C-2 ? | celle qui compte juste ; à exactitude égale, celle qui enveloppe mimalloc (le test voit l'allocateur livré) |
-| Q-E2 : `allocation-counter` compte-t-il juste **par thread**, y compris quand d'autres threads allouent en même temps (essai de l'architecte : oui sur un cas), et que coûte-t-il par allocation à 1 et 8 threads ? | il sert le test par thread de C-2 et le test de frontière de `commandes.md` s'il compte juste ; son coût est publié, sans seuil (test seulement) |
+| Q-E2 : `allocation-counter` compte-t-il juste **par thread**, y compris quand d'autres threads allouent en même temps (essai de l'architecte : oui sur un cas), et que coûte-t-il par allocation à 1 et 8 threads ? | il sert le test par thread de C-2 et le test de frontière de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` s'il compte juste ; son coût est publié, sans seuil (test seulement) |
 
 ### Partie F — tables de hachage (priorité 2)
 
@@ -876,7 +876,7 @@ Pour chaque question Q-…, la réponse que donne la règle, avec les chiffres (
 prep-maths, Q-…]` ou `[à mesurer : banc préparatoire prep-memoire, Q-…]` ; un amendement
 du design, ou la passe qui suit la mesure avant la porte, y reporte les réponses.
 
-Reporté : `prep-maths` (`core.md` §3.11.3) ; `prep-memoire` le 2026-11-18 (`core.md` §12,
+Reporté : `prep-maths` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/007-core-t3dd-math-ce-dont-le-moteur-a-b.md` §3.11.3) ; `prep-memoire` le 2026-11-18 (`core.md` §12,
 « Résultats de `prep-memoire` »).
 
 ## Suite de la mesure du 2026-11-18
@@ -942,7 +942,7 @@ pouce et de l'appel `collect()`.
 |----------|-------|
 | Q-A3 bis : la purge provoquée rend-elle la mémoire ? | une voie convient si elle rend **au moins 90 %** de la mémoire libérée en empreinte **à 1,5 s** ; et « réutilisable » se vérifie comme Q-A4 : la hausse de `Reclaimable` couvre au moins 90 % de ce qui a quitté l'empreinte en restant résident (ce qui confirme ou non la lecture de `Q-6` faite sur snmalloc) ; pour `purge-zero`, en plus, A3 et A4 ne sont pas plus lents hors du bruit qu'avec le délai par défaut (« sans ralentir le reste », DEC-129 ; DEC-130 : tout ralentissement lisible compte). Parmi les voies qui conviennent, la première dans l'ordre de la question 11 (le délai à zéro, puis le coup de pouce) ; si aucune ne convient, la question 11 revient au mainteneur avec ces chiffres |
 
-## Demande de bancs préparatoires — design `core.md` (P1) — partie 2/2
+## Demande de bancs préparatoires — design `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (P1) — partie 2/2
 Index : [core.md](004-bancs-preparatoires-du-2026-11-18.md)
 
 ## Seconde passe (2026-11-18) : un banc neuf et trois compléments
@@ -953,7 +953,7 @@ Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui cond
 §12. **Rien de ce qui précède ne change** : les parties déjà mesurées gardent leurs règles et leurs
 verdicts. Aucun chiffre ci-dessous n'est une mesure. Là où le design ne dit pas assez pour écrire
 une règle chiffrée, la fiche le dit comme **question ouverte** et donne une lecture proposée, que
-l'architecte de `core.md` confirme ou corrige avant la mesure.
+l'architecte de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` confirme ou corrige avant la mesure.
 
 ### Contraintes communes de la seconde passe
 
@@ -998,7 +998,7 @@ autres fiches y renvoient.
 
 | | |
 |---|---|
-| **Demandé par** | `core.md` §3.13 et §12 (DEC-181) ; lu aussi par `frame.md` §3.16, point 1 ; étude `etude-usages-hors-jeu.md` §12, B1 |
+| **Demandé par** | `core.md` §3.13 et §12 (DEC-181) ; lu aussi par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16, point 1 ; étude `etude-usages-hors-jeu.md` §12, B1 |
 | **Informe** | `core-L1` (`Rate`, `RationalTime`, `Timecode`), qui ne l'attend plus (DEC-223) : il code les défauts des points C-M1 et C-M2 de `core.md` §13, revus par amendement après la mesure ; `frame-L1` le lit (`rational_rate_never_drifts`) |
 | **Sortie** | `bench/resultats/P1/prep-temps-rationnel.json` |
 
@@ -1154,7 +1154,7 @@ même protocole. Les formes `wide` de M5 et M6 en `f64`, que le premier lancemen
 
 **Règle de décision, écrite avant la mesure** (DEC-130, `core.md` §12) : par série et par type, la
 plus rapide au-delà du bruit aux quatre tailles. `fearless_simd` plus rapide : son entrée se décide
-par amendement de `core.md` (licence et chaîne vérifiées) ; dans le bruit ou `wide` plus rapide :
+par amendement de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (licence et chaîne vérifiées) ; dans le bruit ou `wide` plus rapide :
 `wide` reste. Si les tailles se contredisent sur une série, le banc publie la table et l'architecte
 cherche la combinaison (DEC-130). Une forme moins exacte que la forme scalaire au-delà de ce que le
 banc 1 admettait est signalée, quelle que soit sa vitesse.
@@ -1165,7 +1165,7 @@ un verdict « `wide` reste » rendu sur NEON seul ferme-t-il T-CPU-12, ou la que
 ouverte pour x86-64 jusqu'à une machine qui le mesure (le niveau x86-64-v3 livré à côté du niveau de
 base, T-BUILD-2, couvre déjà une partie du besoin) ?
 
-### Questions ouvertes de la seconde passe (`core.md`)
+### Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`)
 
 1. **B3** : que compare « coût dans le bruit du banc d'allocation courant » ? Lecture proposée
    ci-dessus (le cycle complet face au même tampon sur mimalloc, et le seuil comme combinaison).
@@ -1174,12 +1174,12 @@ base, T-BUILD-2, couvre déjà une partie du besoin) ?
    (purge provoquée), mesuré sur 3.3.2, vaut-il encore ? Recommandé : jouer les modes `purge-zero` et
    `nudge` avec les deux versions dans la même session ; coût : dix processus de plus par mode.
 
-## Demande de bancs préparatoires — design `ecs.md` (P1)
+## Demande de bancs préparatoires — design `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (P1)
 
 Auteur : l'architecte de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, le 2026-11-17 ; version à jour de la relecture de conformité du design (quatrième version : DEC-105, tranches suivies, découpage laissé à l'ordonnanceur, somme de flottants par arbre aligné, Q-ECS11) ; puis, le 2026-11-18, la toolchain 1.100.0 (DEC-118) et la mesure avec les réponses de l'auteur (dernière section). Ce fichier se lit seul ; il est versé ici, dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`. Pour l'agent de mesures
 (rôle `mesures`, modèle `opus` pour écrire le banc). Règles : `docs/regles/03-techniques-de-pointe/00-sommaire.md`
 (« Mesurer avant la porte »), `docs/regles/05-criteres-chiffres.md`, `bench/README.md`,
-`docs/regles/gabarits/banc.md`. Les contraintes communes sont **celles de la demande de `core.md`**
+`docs/regles/gabarits/banc.md`. Les contraintes communes sont **celles de la demande de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`**
 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, section « Contraintes communes ») : aucune logique du moteur,
 aucun `unsafe` dans le code du banc, aucun nom venu du moteur de référence ; profil `release` du workspace,
 sans instrumentation, niveau de CPU de la machine de mesure, lu sur elle (DEC-148 ; `apple-m2` sur le
@@ -1212,7 +1212,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [11-01-second-tour-dec-128.md](004-bancs-preparatoires-du-2026-11-18.md) | 160 | Second tour (DEC-128) … Ce qui revient à l'architecte |
-| [12-01-seconde-passe-2026-11-18-dix-bancs-neu.md](004-bancs-preparatoires-du-2026-11-18.md) | 517 | Seconde passe (2026-11-18) : dix bancs neufs … Questions ouvertes de la seconde passe (`ecs.md`) |
+| [12-01-seconde-passe-2026-11-18-dix-bancs-neu.md](004-bancs-preparatoires-du-2026-11-18.md) | 517 | Seconde passe (2026-11-18) : dix bancs neufs … Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) |
 
 ## Candidates
 
@@ -1220,8 +1220,8 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 |-----------|---------|---------|----------|
 | `bevy_ecs` | 0.20.1 | `default-features = false`, `features = ["std"]` ; `+ "multi_threaded"` pour A7 seulement | tables par archétype, colonnes qui grandissent par réallocation (`storage/blob_array.rs`) ; versions de changement par ligne sur 32 bits et, depuis 0.20, un résumé par colonne (`#[component(summary_tick)]`) ; son parcours parallèle passe par son propre réservoir de threads (`ComputeTaskPool`) : le banc le dit dans la fiche |
 | `hecs` | 0.11.2 | `default-features = false`, `features = ["std"]` | tables par archétype, colonnes contiguës qui grandissent par copie (`archetype.rs`, `grow_exact`) ; requêtes concurrentes sur `&World` par emprunts atomiques ; pas de détection de changement intégrée (`ChangeTracker` compare des copies et exige `&mut World`) ; parcours par lots (`iter_batched`) |
-| témoin T1 « colonnes par type, en blocs, Rust sûr » | écrit dans le banc, `#![forbid(unsafe_code)]` | — | **boucle de référence** au sens de la demande de `core.md` : un magasin par type de composant (`Vec` de colonnes, une par archétype), chaque colonne faite de blocs `Vec<T>` de capacité fixe ; déplacement d'une ligne entre deux colonnes par `<[T]>::get_disjoint_mut` ; accès typé par `dyn Any` (conversion d'un objet de trait vers `dyn Any`, stable depuis Rust 1.86) ; une colonne de marques de version par ligne (`u32`, décalage depuis une époque par bloc) activable ; parallélisme par `std::thread::scope` sur des plages de blocs. L'architecte a compilé et testé cette forme dans un essai hors du dépôt (8 tests, toolchain 1.99.1 à la date de l'essai, avant DEC-118, édition 2024, `unsafe_code = "forbid"`) ; l'agent l'écrit à neuf, au plus court, et le banc se construit en Rust 1.100.0 (DEC-118) |
-| témoin T1-B « le même, blocs derrière des emprunts vérifiés à l'exécution » | écrit dans le banc ; `atomic_refcell` 0.1.14 (Apache-2.0 OR MIT, aucune dépendance) | — | la forme retenue par le design (§3.9, forme B, alignée sur `ordonnanceur.md`) : magasins derrière `AtomicRefCell`, pris en partagé par chaque tâche ; chaque bloc derrière son `AtomicRefCell`, pris en exclusif (écrit) ou en partagé (lu) ; tâches `'static` sur des threads **persistants** (créés une fois, nourris par une file), monde partagé par un seul `Arc` ; l'architecte a compilé et testé cette forme (essai B, 3 tests) |
+| témoin T1 « colonnes par type, en blocs, Rust sûr » | écrit dans le banc, `#![forbid(unsafe_code)]` | — | **boucle de référence** au sens de la demande de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : un magasin par type de composant (`Vec` de colonnes, une par archétype), chaque colonne faite de blocs `Vec<T>` de capacité fixe ; déplacement d'une ligne entre deux colonnes par `<[T]>::get_disjoint_mut` ; accès typé par `dyn Any` (conversion d'un objet de trait vers `dyn Any`, stable depuis Rust 1.86) ; une colonne de marques de version par ligne (`u32`, décalage depuis une époque par bloc) activable ; parallélisme par `std::thread::scope` sur des plages de blocs. L'architecte a compilé et testé cette forme dans un essai hors du dépôt (8 tests, toolchain 1.99.1 à la date de l'essai, avant DEC-118, édition 2024, `unsafe_code = "forbid"`) ; l'agent l'écrit à neuf, au plus court, et le banc se construit en Rust 1.100.0 (DEC-118) |
+| témoin T1-B « le même, blocs derrière des emprunts vérifiés à l'exécution » | écrit dans le banc ; `atomic_refcell` 0.1.14 (Apache-2.0 OR MIT, aucune dépendance) | — | la forme retenue par le design (§3.9, forme B, alignée sur `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) : magasins derrière `AtomicRefCell`, pris en partagé par chaque tâche ; chaque bloc derrière son `AtomicRefCell`, pris en exclusif (écrit) ou en partagé (lu) ; tâches `'static` sur des threads **persistants** (créés une fois, nourris par une file), monde partagé par un seul `Arc` ; l'architecte a compilé et testé cette forme (essai B, 3 tests) |
 | témoin T0 « un `Vec<T>` par type, un seul archétype » | écrit dans le banc | — | borne haute du parcours : aucune table, aucun bloc |
 | `flecs_ecs` | 0.2.2 | défaut | **pour information seulement**, et seulement si sa construction ne demande rien hors de Cargo (bibliothèque C compilée par son script de build) ; sinon l'écarter et le dire |
 
@@ -1305,7 +1305,7 @@ T1, A1 à 1 000 000, 8 threads (sur une autre machine : le nombre de cœurs du n
 rapide). Deux répartitions : chaque thread prend une plage contiguë de blocs (vol seulement en
 fin de plage) ; ou les blocs sont distribués un à un, en tourniquet. Plus le nombre minimal de
 **blocs** par lot (l'élément que l'ordonnanceur découpe, `task.min_blocks_per_batch`) : 1, 2,
-4, 8, 16, à deux tailles de bloc. Le résultat va à `ordonnanceur.md` : le découpage est le
+4, 8, 16, à deux tailles de bloc. Le résultat va à `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` : le découpage est le
 sien.
 
 ## Partie F — somme de flottants indépendante de la taille des blocs (priorité 2)
@@ -1330,12 +1330,12 @@ Les questions portent le préfixe `Q-ECS` pour ne pas se confondre avec celles d
 
 | Question | Comparaison | Règle de décision d'origine (écrite dans le design avant DEC-130 ; **la règle qui décide aujourd'hui est la lecture DEC-130**, table « Seuil retiré » plus bas) |
 |----------|-------------|---------------------------------------------------------------|
-| Q-ECS1 : le stockage des composants s'écrit-il chez nous, en Rust sûr ? | T1 face à la meilleure de `bevy_ecs` et `hecs`, A1, A2, A3, A7 (opérations chaudes) et A4, A5 (changements de structure) | **D'abord la capacité** (table du design, §10) : aucune bibliothèque ne gagne sur sa seule vitesse. Puis, **décidé (DEC-114)** : T1 est retenu s'il est **à 10 % près** de la meilleure sur chaque opération chaude ; au-delà, **le seul stockage est pris à une bibliothèque éprouvée** (`ecs.md` §10, « Si le seul stockage bascule »), sans question au mainteneur et sans `unsafe` chez nous. **Lectures de l'architecte, à confirmer par le mainteneur** (DEC-114 ne les dit pas) : (a) T1 doit aussi être **à 25 % près** sur les changements de structure, et au-delà la même bascule s'applique ; (c) avant la bascule, l'agent qui conduit le chantier fait optimiser le témoin et remesure une fois, puis la bascule prend la candidate admissible la plus rapide sur l'opération en cause, si elle n'est pas plus lente de plus de 10 % sur les autres ; (b) si aucune candidate admissible ne fait mieux que le témoin optimisé, notre stockage reste et l'écart est publié. Pour cela, le banc mesure `hecs` aussi dans la forme qu'aurait la bascule : accès concurrent par `&World`, parcours par paquets sur nos workers |
+| Q-ECS1 : le stockage des composants s'écrit-il chez nous, en Rust sûr ? | T1 face à la meilleure de `bevy_ecs` et `hecs`, A1, A2, A3, A7 (opérations chaudes) et A4, A5 (changements de structure) | **D'abord la capacité** (table du design, §10) : aucune bibliothèque ne gagne sur sa seule vitesse. Puis, **décidé (DEC-114)** : T1 est retenu s'il est **à 10 % près** de la meilleure sur chaque opération chaude ; au-delà, **le seul stockage est pris à une bibliothèque éprouvée** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §10, « Si le seul stockage bascule »), sans question au mainteneur et sans `unsafe` chez nous. **Lectures de l'architecte, à confirmer par le mainteneur** (DEC-114 ne les dit pas) : (a) T1 doit aussi être **à 25 % près** sur les changements de structure, et au-delà la même bascule s'applique ; (c) avant la bascule, l'agent qui conduit le chantier fait optimiser le témoin et remesure une fois, puis la bascule prend la candidate admissible la plus rapide sur l'opération en cause, si elle n'est pas plus lente de plus de 10 % sur les autres ; (b) si aucune candidate admissible ne fait mieux que le témoin optimisé, notre stockage reste et l'écart est publié. Pour cela, le banc mesure `hecs` aussi dans la forme qu'aurait la bascule : accès concurrent par `&World`, parcours par paquets sur nos workers |
 | Q-ECS2 : quelle **fraction** du cache L1 de données vise un bloc ? | partie B1, A1 à A4 | la plus **petite** fraction dont A1 et A2 sont à 5 % du meilleur temps, si A4 n'y est pas plus de 10 % au-dessus du meilleur ; c'est le défaut de `ecs.chunk.l1_fraction` (la taille en octets en sort sur chaque machine) |
 | Q-ECS3 : la tranche suivie est-elle la forme par défaut, et le marquage par ligne le défaut ? | partie B2 | (1) la **tranche suivie** est la forme par défaut des boucles par tranche si son écrivain coûte au plus 10 % de plus que la tranche brute, **ou** si la somme écrivain + lecteur aval est plus petite que celle de la tranche brute à 1 % et à 10 % ; sinon, la tranche brute reste la forme par défaut et la tranche suivie se déclare ; (2) le marquage par ligne est le défaut si la ligne par ligne coûte au plus 10 % de plus que sans marques ; sinon le défaut devient le marquage par bloc, et le marquage par ligne reste déclaré pour les composants répliqués et spatiaux ; (3) publié : à 100 %, ce que la tranche suivie coûte de plus que la tranche brute |
 | Q-ECS4 : la détection de changement à trois niveaux tient-elle ses promesses ? | A6 | à 0 % de lignes modifiées, le lecteur de T1 coûte **moins d'1 µs pour 1 000 000 d'entités** (il saute colonnes et blocs) ; à 1 %, il fait au moins aussi bien que `bevy_ecs` avec son résumé par colonne. Sinon, la forme des marques est revue avant la porte |
-| Q-ECS5 : combien de blocs au moins par lot ? | partie E | information pour `ordonnanceur.md` (`task.min_blocks_per_batch`) : le plus petit nombre qui atteint 90 % de l'efficacité du plus grand, à chacune des deux tailles de bloc |
-| Q-ECS6 : plages contiguës ou blocs entrelacés ? | partie E | information pour `ordonnanceur.md` : plages contiguës (son découpage) sauf si l'entrelacement est **plus rapide de 5 %** hors du bruit |
+| Q-ECS5 : combien de blocs au moins par lot ? | partie E | information pour `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (`task.min_blocks_per_batch`) : le plus petit nombre qui atteint 90 % de l'efficacité du plus grand, à chacune des deux tailles de bloc |
+| Q-ECS6 : plages contiguës ou blocs entrelacés ? | partie E | information pour `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` : plages contiguës (son découpage) sauf si l'entrelacement est **plus rapide de 5 %** hors du bruit |
 | Q-ECS7 : les positions `f64` en une colonne ou en trois ? | partie C | une colonne (`[f64; 3]` par ligne) sauf si les trois colonnes sont **au moins 1,3 fois plus rapides** sur deux des trois boucles à 1 048 576 ; dans ce cas la dérivation de composant offre une disposition « champs séparés » pour les positions. Le surcoût `f64` face à `f32` est publié, sans seuil |
 | Q-ECS8 : quel budget de compilation pour notre dérivation de réflexion ? | partie D | information : le temps par type de `serde` (a) devient le budget de notre dérivation, vérifié après l'implémentation par le banc annoncé `bench/macros-expansion` ; le nombre de versions de `syn` est publié |
 | Q-ECS9 : que coûte la mémoire par entité ? | A8 | information : publié pour les quatre formes |
@@ -1377,7 +1377,7 @@ règles, avec leurs chiffres, sont dans `docs/specs/P1-coeur-du-moteur/004-monde
    s'efface, alors que c'est lui que la règle doit voir. L'autre lecture, publiée à côté, donne ici
    les mêmes nombres (8 blocs à 16 Kio, 1 bloc à 256 Kio).
 
-**Lectures de règle restées au mainteneur** (questions 6 et 7 de `ecs.md` §13) : le tour
+**Lectures de règle restées au mainteneur** (questions 6 et 7 de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §13) : le tour
 d'optimisation du témoin et la seconde mesure avant la bascule de DEC-114 (lecture (c) de
 Q-ECS1) ; et, pour Q-ECS2, Q-ECS3 (1), Q-ECS4 (à 1 %) et Q-ECS10, toutes dans le bruit, la
 lecture « le défaut écrit reste, et se remesure ». Le mainteneur a répondu (a) aux deux le
@@ -1427,7 +1427,7 @@ lecture « le défaut écrit reste, et se remesure ». Le mainteneur a répondu 
 [12-01-seconde-passe-2026-11-18-dix-bancs-neu.md](004-bancs-preparatoires-du-2026-11-18.md)
 ### `bench/prep-monde-cle/` (troisième passe : T-MON-1, DEC-217)
 [12-01-seconde-passe-2026-11-18-dix-bancs-neu.md](004-bancs-preparatoires-du-2026-11-18.md)
-### Questions ouvertes de la seconde passe (`ecs.md`)
+### Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`)
 [12-01-seconde-passe-2026-11-18-dix-bancs-neu.md](004-bancs-preparatoires-du-2026-11-18.md)
 
 ## ecs — Second tour (DEC-128) … Ce qui revient à l'architecte
@@ -1444,7 +1444,7 @@ mesure (DEC-078), comme la première fois. L'architecte n'écrit rien dans `benc
 
 ### Les trois corrections de la maquette T1
 
-Ce sont trois écarts de la maquette au design (`ecs.md` §3.5, §3.7, §3.8), pas des changements du
+Ce sont trois écarts de la maquette au design (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.5, §3.7, §3.8), pas des changements du
 design. La forme actuelle de chaque charge **reste mesurée**, sous son nom, à côté de la forme
 corrigée : la fiche publie les deux, et la règle lit la meilleure forme de T1, comme au premier tour.
 
@@ -1469,7 +1469,7 @@ corrigée : la fiche publie les deux, et la règle lit la meilleure forme de T1,
    actuelle).
 3. **Créations, destructions, ajouts et retraits (A4, A5).** Aujourd'hui, T1 crée une entité à la
    fois et rend tout bloc vidé au-delà du premier (`spare_per_column` = 1). Corrections, comme le
-   design : (a) **création par lots** (`ecs.md` §3.8, `CreationBatch`) : les handles sont pris dans
+   design : (a) **création par lots** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.8, `CreationBatch`) : les handles sont pris dans
    l'ordre en une passe sur la table des entités, puis chaque magasin pousse ses lignes d'un coup
    (remplissage du dernier bloc, puis blocs neufs ou de réserve) ; (b) **destruction groupée par
    magasin** : le plan (séquentiel) range les lignes à retirer, puis chaque magasin les retire par
@@ -1503,7 +1503,7 @@ elle entre dans la règle de structure comme meilleure forme possible de `hecs`.
 | Q-ECS7 (rouvert par DEC-130) | C, aux deux tailles | aucune ; au premier tour, trois colonnes gagnaient la distance à 65 536 au-delà du bruit (1,31 fois), tout le reste dans le bruit : sans le seuil de 1,3 fois, la question n'est plus tranchée |
 
 Les chiffres de Q-ECS5 et Q-ECS6 sortent de E avec Q-ECS10 : publiés comme information, ils ne
-changent rien à `ordonnanceur.md` sauf écart au-delà du bruit, que la fiche signale.
+changent rien à `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` sauf écart au-delà du bruit, que la fiche signale.
 
 ### Ce qui ne se remesure pas
 
@@ -1530,7 +1530,7 @@ tour est donc :
    la taille du gain, et que T1 ne l'est sur **aucune** : le stockage est pris à `hecs`, sans
    revenir au mainteneur.
 3. Si chacun gagne au-delà du bruit sur des lignes différentes : **combinaison d'abord**
-   (DEC-130) ; l'agent de mesures le signale, l'architecte conçoit dans `ecs.md` la combinaison qui
+   (DEC-130) ; l'agent de mesures le signale, l'architecte conçoit dans `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` la combinaison qui
    garde les deux gains (notre stockage reprenant l'idée de `hecs`, ou `hecs` sous nos couches),
    et elle est représentée au mainteneur avec le design (DEC-107).
 4. Si aucune ligne n'est lisible au-delà du bruit en faveur de `hecs` : notre stockage reste.
@@ -1559,7 +1559,7 @@ premier tour, marquées comme telles).
 | Q-ECS3 (1) | 10 % sur l'écrivain | la forme dont écrivain plus lecteur aval coûte le moins au-delà du bruit à 1 % et à 10 % devient le défaut ; dans le bruit, la tranche suivie |
 | Q-ECS3 (2) | 10 % | non remesuré (tranché au-delà du bruit, même conclusion sans seuil) |
 | Q-ECS4 | aucun ; 1 µs à 0 % est un budget absolu, gardé | à 1 %, si le résumé par colonne de `bevy_ecs` gagne au-delà du bruit, son idée est reprise dans nos marques |
-| Q-ECS5 | 90 % de l'efficacité du plus grand lot | le plus petit lot minimal qu'aucun autre ne bat au-delà du bruit, à chaque taille de bloc ; dans le bruit, 1 (le défaut de `ordonnanceur.md`) |
+| Q-ECS5 | 90 % de l'efficacité du plus grand lot | le plus petit lot minimal qu'aucun autre ne bat au-delà du bruit, à chaque taille de bloc ; dans le bruit, 1 (le défaut de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) |
 | Q-ECS6 | 5 % | l'entrelacement est pris s'il gagne au-delà du bruit, quel que soit le gain |
 | Q-ECS7 | 1,3 fois sur deux boucles | trois colonnes si elles gagnent au-delà du bruit ; si chaque disposition gagne une boucle différente, la dérivation offre les deux (combinaison), avec un défaut mesuré ; dans le bruit, une colonne |
 | Q-ECS10 | 1 % du temps de la boucle | la forme B reste si son coût (T1-B contre T1 ; emprunts nets de l'envoi en A7 et de l'ordonnancement en E) n'est pas lisible au-delà du bruit ; dès qu'il l'est, la prise du magasin passe au nœud |
@@ -1593,7 +1593,7 @@ représenté au mainteneur (DEC-107).
 
 ---
 
-## ecs — Seconde passe (2026-11-18) : dix bancs neufs … Questions ouvertes de la seconde passe (`ecs.md`)
+## ecs — Seconde passe (2026-11-18) : dix bancs neufs … Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`)
 Index : [ecs.md](004-bancs-preparatoires-du-2026-11-18.md)
 
 ## Seconde passe (2026-11-18) : dix bancs neufs
@@ -1612,7 +1612,7 @@ l'architecte, il ne se corrige pas ici.
 - **Celles de la seconde passe** de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md` (« Contraintes
   communes de la seconde passe »), et celles du premier tour de cette page : toolchain 1.100.0,
   `apple-m2`, `criterion` ou `divan`, projet Cargo autonome hors du workspace, `#![forbid(unsafe_code)]`.
-- **Machine au repos** (`ecs.md` §14 : « un à la fois, machine au repos ») ; pour B8, **aucun chiffre
+- **Machine au repos** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §14 : « un à la fois, machine au repos ») ; pour B8, **aucun chiffre
   n'est retenu sans machine au repos** (étude, §7) : un lancement sous charge se publie comme
   indicatif et se refait.
 - **Aucune logique du moteur.** Comme le témoin T1 du premier tour, chaque mécanisme du design que ces
@@ -1631,7 +1631,7 @@ l'architecte, il ne se corrige pas ici.
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §3.6, §3.9 (« L'emprunt du magasin, une fois par nœud »), §9 (`ecs.borrow.per_task`), §12 ; étude B1 (R1) |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.6, §3.9 (« L'emprunt du magasin, une fois par nœud »), §9 (`ecs.borrow.per_task`), §12 ; étude B1 (R1) |
 | **Informe** | `ecs-L4` (version de type lue avant d'être écrite) ; `ecs-L6` (emprunt par nœud, option de build `borrow-per-task` en repli) |
 
 **Question tranchée.** Quand toutes les tâches d'un nœud écrivent le même type, que coûte la ligne de
@@ -1665,7 +1665,7 @@ x86-64 (ligne de cache et cohérence d'un autre fabricant).
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §3.19 (« Opérations en masse, au niveau du bloc ») ; étude B2 (R3) |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19 (« Opérations en masse, au niveau du bloc ») ; étude B2 (R3) |
 | **Informe** | `ecs-L5` (opérations en masse et leurs chemins par bloc) |
 
 **Question tranchée.** Détruire, ajouter ou retirer un marqueur ou un composant, créer N entités : la
@@ -1689,7 +1689,7 @@ cas). Le temps du pire pas est publié sans seuil.
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §3.17.2 (« La ligne ou le bloc, choisi par une part étalonnée »), §9 (`ecs.rollback.block_copy_margin`), §12 ; étude B3 (R5) |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2 (« La ligne ou le bloc, choisi par une part étalonnée »), §9 (`ecs.rollback.block_copy_margin`), §12 ; étude B3 (R5) |
 | **Informe** | `ecs-L10` (photo par bloc ou par ligne, étalonnage, photo complète) ; le défaut 1 de `ecs.rollback.block_copy_margin` |
 
 **Question tranchée.** Pour la photo d'un pas, laquelle coûte le moins selon la part de lignes
@@ -1707,7 +1707,7 @@ l'étalonnage ; résultat du retour identique au bit près quelle que soit la fo
 chronométrage, comme `photo_forms_agree`) ; pour information, l'hybride aux marges 0,25, 0,5, 2 et 4
 (bornes du réglage).
 
-**Règle de décision, écrite avant la mesure** (`ecs.md` §3.17.2, DEC-130) : l'hybride (marge 1) reste
+**Règle de décision, écrite avant la mesure** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2, DEC-130) : l'hybride (marge 1) reste
 s'il n'est battu **nulle part** au-delà du bruit ; si une forme gagne partout, elle reste seule, par
 amendement ; si chacune gagne quelque part sans que l'hybride suive, l'architecte cherche la
 combinaison (une autre marge ne change de défaut que par amendement). Le cas à 100 % doit marcher
@@ -1717,7 +1717,7 @@ combinaison (une autre marge ne change de défaut que par amendement). Le cas à
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §3.19 (« Regrouper par clé, parcourir un seul groupe »), la phase d'une famille (« B4 dit laquelle coûte le moins »), §14 (L7) ; étude B4 (R4) |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19 (« Regrouper par clé, parcourir un seul groupe »), la phase d'une famille (« B4 dit laquelle coûte le moins »), §14 (L7) ; étude B4 (R4) |
 | **Informe** | `ecs-L3`, `ecs-L4` (groupes, `Query::groups`, `Query::group`) ; `ecs-L7` (la profondeur comme clé de groupe, **seulement si** ce banc le justifie) |
 
 **Question tranchée.** Parcourir un seul groupe d'une clé coûte-t-il moins que parcourir tout
@@ -1733,7 +1733,7 @@ niveau avec la profondeur en clé, face au parcours filtré par profondeur ; une
 **Mesures.** ns par entité visitée et par passe ; coût d'un changement de groupe (une ligne déplacée) ;
 place perdue dans le dernier bloc de chaque groupe.
 
-**Règle de décision, écrite avant la mesure** (`ecs.md` §3.19, DEC-130) : `group_by` est gardé s'il
+**Règle de décision, écrite avant la mesure** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19, DEC-130) : `group_by` est gardé s'il
 gagne au-delà du bruit, sinon retiré par amendement ; la profondeur devient la clé de la propagation
 seulement si elle gagne au-delà du bruit (`ecs-L7`), sinon rien ne change ; pour la phase, les deux
 formes restent offertes au choix du module, et le banc dit laquelle coûte le moins (publié, pour la
@@ -1743,14 +1743,14 @@ documentation).
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §3.20, §3.21, §8, §12 (« identité entre architectures ») ; étude B5 (R6) |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.20, §3.21, §8, §12 (« identité entre architectures ») ; étude B5 (R6) |
 | **Informe** | tout type `predicted` ou `replicated` : un échec est **bloquant** |
 
 **Question tranchée.** Après 100 pas du script d'invariance, avec les seules fonctions de `t3dd_math`,
 les empreintes par composant sont-elles égales au bit près sur arm64, x86-64 et WebAssembly ?
 
 **Ce qui ne peut pas être préparatoire.** Le test demande `t3dd_math` et le script d'invariance du
-monde : du code du moteur, qui n'existe qu'après les lots (`core-L2`, lots de `ecs.md`). Il vit donc en
+monde : du code du moteur, qui n'existe qu'après les lots (`core-L2`, lots de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`). Il vit donc en
 CI, après eux (question ouverte n° 4). Ce qui peut se faire avant la porte, sans code du moteur : une
 **maquette** en bibliothèque standard qui intègre des positions `f64` avec les seules opérations que
 la norme IEEE 754 arrondit exactement (addition, soustraction, multiplication, division, racine carrée,
@@ -1772,7 +1772,7 @@ d'exécution WebAssembly, en CI de préférence (question ouverte n° 4).
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §3.21, §8 (« largeur des instructions vectorielles ») ; étude B6 (R7) |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.21, §8 (« largeur des instructions vectorielles ») ; étude B6 (R7) |
 | **Informe** | la ligne T-ECS-7 du design (constat) ; aucune forme du code ne dépend de ce banc |
 
 **Question tranchée.** Les boucles de bloc — tranche brute, tranche suivie, pose de positions `f64`,
@@ -1796,7 +1796,7 @@ résultat, le reste effacé). Aucune vitesse n'est publiée pour x86-64.
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §3.18 (liens entre entités) ; étude B7 (R2) |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.18 (liens entre entités) ; étude B7 (R2) |
 | **Informe** | `ecs-L3` (magasin de paires et ses index), `ecs-L5` (`relate`, `unrelate`, nettoyage au nœud de plan) |
 
 **Question tranchée.** Le magasin de paires hors archétype, avec son index inverse et le nettoyage au
@@ -1810,7 +1810,7 @@ rien, publiée pour information).
 **Mesures.** Temps de pose des 10⁵ liens, de la liste des sources, du nettoyage ; nombre d'archétypes
 créés ; mémoire ; allocations par passe.
 
-**Règle de décision, écrite avant la mesure** (`ecs.md` §3.18, DEC-130) : le magasin de paires est
+**Règle de décision, écrite avant la mesure** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.18, DEC-130) : le magasin de paires est
 gardé s'il gagne au-delà du bruit ; s'il perd sur un point, on combine ; dans le bruit, il reste (forme
 du design, qui ne fragmente pas les archétypes) et se remesure.
 
@@ -1818,7 +1818,7 @@ du design, qui ne fragmente pas les archétypes) et se remesure.
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §3.12, §8 (ligne « Cellules entières plus décalage `f32` »), §12 ; étude B8 |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12, §8 (ligne « Cellules entières plus décalage `f32` »), §12 ; étude B8 |
 | **Informe** | `ecs-L2` (une disposition « champs séparés » offerte par la dérivation, ou non) ; `ecs-L7` (propagation) |
 
 **Question tranchée.** Les positions du monde en `f64` : une colonne (`[f64; 3]` par ligne, la forme
@@ -1839,7 +1839,7 @@ formes au choix du composant, avec un défaut mesuré ; dans le bruit, une colon
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §8 (T-ECS-9), §12 ; étude B9 |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §8 (T-ECS-9), §12 ; étude B9 |
 | **Informe** | rien n'est décidé : un point de référence avec la littérature |
 
 **Question tranchée.** Où se placent nos mesures face aux charges classiques des bancs d'ECS publiés ?
@@ -1857,8 +1857,8 @@ reprend ses charges, pas son code, sauf licence admise) ; candidates : `bevy_ecs
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §3.20 (« Un monde ne contient pas tout un document »), §12 ; `scene.md` §3.20 (charge différée), §12 ; étude `etude-usages-hors-jeu.md` §3.2, §12 |
-| **Informe** | `ecs.md` §14 : un levier décidé par amendement s'il le faut (ne pas garder de `GlobalPlacement` à part pour une racine immobile) ; la règle de projection partielle de `scene.md` |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.20 (« Un monde ne contient pas tout un document »), §12 ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20 (charge différée), §12 ; étude `etude-usages-hors-jeu.md` §3.2, §12 |
+| **Informe** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §14 : un levier décidé par amendement s'il le faut (ne pas garder de `GlobalPlacement` à part pour une racine immobile) ; la règle de projection partielle de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` |
 
 **Question tranchée.** Un monde tient-il 10⁶ et 10⁷ entités placées quand seule une part du document
 est projetée — quelle mémoire, quel temps de propagation ? Et quelle erreur fait une position `f32`
@@ -1900,18 +1900,18 @@ ci-dessous n'est une mesure.
 
 | | |
 |---|---|
-| **Demandé par** | `ecs.md` §3.22.1 (« le banc `prep-monde-cle` confirme ou fait changer par amendement »), §8 (T-MON-1), §12 ; DEC-217 |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.1 (« le banc `prep-monde-cle` confirme ou fait changer par amendement »), §8 (T-MON-1), §12 ; DEC-217 |
 | **Informe** | `ecs-L3` (« réponses de `prep-monde-cle` » : la forme de `CellKey`, ses deux largeurs, son ordre) ; l'index de cases du monde (§3.19), que les groupes d'un composant de case rangent par `CellKey` |
 | **Commande proposée** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-monde-cle/Cargo.toml --target-dir target/bench/prep-monde-cle --` ; parties choisies par `T3DD_PREP_MONDE_CLE_PARTS` (défaut : toutes) |
 | **Sortie** | `bench/resultats/P1/prep-monde-cle.json` |
 
 **Ce qui est en place, avant la mesure.** La clé tient en **64 bits** par défaut, découpés **6/20/18/20**
 (niveau, x, y, z) ; l'option de compilation `cell-key-128` la passe à **128 bits**, découpés
-**8/40/40/40** (DEC-217, `ecs.md` §3.22.1). L'index rangé par clé est une **table triée** (§3.19 :
+**8/40/40/40** (DEC-217, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.1). L'index rangé par clé est une **table triée** (§3.19 :
 « une recherche dans une petite table triée ») ; les groupes se rangent dans l'ordre du mot (niveau
 d'abord, puis x, y, z) ; un ordre en courbe de Morton n'entre que si ce banc le justifie (§3.22.1). Ce
 banc ne change rien de lui-même : il confirme ce défaut ou le rouvre, et un changement passe par un
-amendement de `ecs.md` (DEC-217).
+amendement de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (DEC-217).
 
 **Questions tranchées.** Q-MC1 : la clé de 128 bits coûte-t-elle plus que celle de 64 bits, et où ?
 Q-MC2 : la table triée ou une table de hachage, pour trouver une cellule et parcourir les cellules
@@ -1928,7 +1928,7 @@ Aucune logique du moteur (contraintes de la seconde passe, plus haut) : la clé 
 ou `u128` ; une construction `new(niveau, x, y, z)` qui refuse une coordonnée hors des bits ; des
 lectures par champ ; l'ordre du mot comme ordre de la clé. Les coordonnées signées sont rangées
 **décalées** (la valeur plus la moitié de la plage du champ), pour que l'ordre du mot soit celui des
-coordonnées (question n° 1, **tranchée** par `ecs.md` §3.22.1 : décalées).
+coordonnées (question n° 1, **tranchée** par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.1 : décalées).
 
 | Forme | Ce qui la porte dans ce banc | Rôle |
 |-------|------------------------------|------|
@@ -1936,17 +1936,17 @@ coordonnées (question n° 1, **tranchée** par `ecs.md` §3.22.1 : décalées).
 | clé de 128 bits, 8/40/40/40 | maquette, `u128` | l'option `cell-key-128` |
 | table triée | deux colonnes : les clés triées, puis les valeurs, dans le même ordre ; recherche par `binary_search` de la bibliothèque standard | en place (§3.19) |
 | table triée, recherche par plage | la même table ; pour une rangée de cellules voisines, une seule recherche, puis une lecture en suite tant que la clé reste dans la rangée | la meilleure forme de la table en streaming : la table de hachage n'a pas d'équivalent |
-| table de hachage | `hashbrown` 0.17.1 (options de `core.md` §10), hachage `rustc-hash` 2.1.3 : la `FastMap` de `core.md` §3.4, aucun paquet de plus pour le moteur | candidate |
-| table de hachage, `foldhash` | `hashbrown` avec `foldhash` 0.2.0 à graine fixe (la `SeededMap` de `core.md`) | **pour information** : les clés de cellule sont choisies par le moteur, la `FastMap` est la forme qui s'appliquerait |
+| table de hachage | `hashbrown` 0.17.1 (options de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §10), hachage `rustc-hash` 2.1.3 : la `FastMap` de `core.md` §3.4, aucun paquet de plus pour le moteur | candidate |
+| table de hachage, `foldhash` | `hashbrown` avec `foldhash` 0.2.0 à graine fixe (la `SeededMap` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | **pour information** : les clés de cellule sont choisies par le moteur, la `FastMap` est la forme qui s'appliquerait |
 | témoin T0, sans recherche | la même boucle qui fabrique les clés demandées et les additionne, sans rien chercher | le plancher : le coût de la boucle elle-même, publié à côté de chaque ligne |
 | témoin dense | une grille indexée directement par (x, y, z) dans la boîte du jeu de clés | **pour information**, borne haute de la recherche ; seulement pour les jeux de clés qui sont des boîtes (S et V ci-dessous) |
 
 Valeur rangée avec chaque clé : **une plage de blocs, deux `u32` (premier bloc, nombre de blocs), 8 octets**
-(question n° 2, **tranchée** par `ecs.md` §3.22.1 ; la case de la table compte ces 8 octets en K1 et K2).
-Versions de `hashbrown`, `foldhash` et `rustc-hash` : celles de `core.md` §10 ; l'auteur du banc refait
+(question n° 2, **tranchée** par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.1 ; la case de la table compte ces 8 octets en K1 et K2).
+Versions de `hashbrown`, `foldhash` et `rustc-hash` : celles de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §10 ; l'auteur du banc refait
 `cargo deny check licenses bans sources` avec le `deny.toml` du dépôt et l'écrit dans la fiche.
 
-#### Jeux de clés (10⁶ cellules ; question n° 3 tranchée par `ecs.md` §12 : retenus tels quels)
+#### Jeux de clés (10⁶ cellules ; question n° 3 tranchée par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §12 : retenus tels quels)
 
 | Jeu | Contenu | Pourquoi |
 |-----|---------|----------|
@@ -2008,11 +2008,11 @@ pas, les cellules qui entrent sont ajoutées, celles qui sortent retirées : dan
 **une fusion par pas** (les entrées triées, les sorties marquées, une passe) ; dans la table de hachage,
 par ajouts et retraits. Aux deux vitesses de K1, 10 000 pas. Mesures : ns par cellule entrée ou sortie ;
 temps d'un pas (p50, p99) ; allocations par pas en régime établi. Ajouté par cette fiche : le design ne le
-nomme pas (question n° 4, **tranchée** par `ecs.md` §12 : mesurée et publiée, combinaison si la table de hachage gagne sur K5 seul).
+nomme pas (question n° 4, **tranchée** par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §12 : mesurée et publiée, combinaison si la table de hachage gagne sur K5 seul).
 
 #### Protocole
 
-- Contraintes de la seconde passe de cette page et de `core.md` : Rust 1.100.0, profil `release` du
+- Contraintes de la seconde passe de cette page et de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : Rust 1.100.0, profil `release` du
   workspace recopié (`lto = "fat"`, `codegen-units = 1`, `panic = "abort"`), `apple-m2`, sans
   instrumentation, projet Cargo autonome hors du workspace, `#![forbid(unsafe_code)]`.
 - **Machine au repos demandée** ; sinon, la levée du refus est décidée par l'agent qui conduit le
@@ -2044,7 +2044,7 @@ bruit : il se compare tel quel.
 | Question | Lignes lues | Règle |
 |----------|-------------|-------|
 | Q-MC1, largeur | K1 (toutes les lignes : table, accès, jeu), K3 | (1) si la clé de 128 bits n'est plus rapide au-delà du bruit sur **aucune** ligne, le défaut de 64 bits est **confirmé** ; ce que coûte l'option `cell-key-128` (rapport des médianes, octets par cellule) est publié, sans seuil, pour sa documentation ; (2) si elle est plus rapide au-delà du bruit sur **au moins une** ligne et la clé de 64 bits sur **aucune**, le défaut est **rouvert** : l'architecte écrit l'amendement, avec la mémoire de K2, et le design revient au mainteneur (DEC-107, DEC-217) ; (3) si chacune gagne sur des lignes différentes, l'architecte cherche la combinaison ; d'ici là, 64 bits reste |
-| Q-MC2, structure | K1 et K3 (b) : les opérations courantes ; K5 : la structure | à largeur de 64 bits (le défaut ; les lignes de 128 bits sont publiées) : la table triée est lue dans sa meilleure forme (point par point ou par plage). (1) Si la table de hachage est plus rapide au-delà du bruit sur **au moins une** ligne courante et la table triée sur **aucune**, la table de hachage (la `FastMap` de `core.md`) entre par amendement ; (2) si la table triée gagne ou si tout est dans le bruit, elle reste ; (3) si chacune gagne sur des lignes différentes (par exemple la table de hachage en accès aléatoire, la table triée en streaming ou dans le parcours ordonné), **combinaison d'abord** : l'architecte la conçoit dans `ecs.md` ; (4) K5 est publié ; un gain de la table de hachage sur K5 seul ne change pas la structure, il se traite par combinaison (même lecture que la règle de structure du second tour de `prep-ecs`) ; (5) K2 est publiée et ne décide rien seule (question n° 5, **tranchée** par `ecs.md` §12) |
+| Q-MC2, structure | K1 et K3 (b) : les opérations courantes ; K5 : la structure | à largeur de 64 bits (le défaut ; les lignes de 128 bits sont publiées) : la table triée est lue dans sa meilleure forme (point par point ou par plage). (1) Si la table de hachage est plus rapide au-delà du bruit sur **au moins une** ligne courante et la table triée sur **aucune**, la table de hachage (la `FastMap` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) entre par amendement ; (2) si la table triée gagne ou si tout est dans le bruit, elle reste ; (3) si chacune gagne sur des lignes différentes (par exemple la table de hachage en accès aléatoire, la table triée en streaming ou dans le parcours ordonné), **combinaison d'abord** : l'architecte la conçoit dans `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; (4) K5 est publié ; un gain de la table de hachage sur K5 seul ne change pas la structure, il se traite par combinaison (même lecture que la règle de structure du second tour de `prep-ecs`) ; (5) K2 est publiée et ne décide rien seule (question n° 5, **tranchée** par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §12) |
 | Q-MC3, ordre de Morton | K4 (b) et (c), table triée, 64 bits | l'ordre de Morton entre par amendement s'il est plus rapide au-delà du bruit en streaming sur S **et** sur H, et plus lent au-delà du bruit sur **aucune** autre ligne de K4 ; s'il gagne le streaming et perd ailleurs, l'architecte cherche la combinaison ; sinon, l'ordre du mot reste. Si Q-MC2 retient la table de hachage, Q-MC3 ne se lit que sur le parcours ordonné |
 
 Contrôles qui arrêtent la lecture s'ils échouent (défaut de la maquette, corrigé avant toute
@@ -2065,7 +2065,7 @@ l'ordre est le même, pas ce qu'il coûte.
 **Sorties et nettoyage (DEC-131).** Le résultat JSON seul ; les jeux de clés sont fabriqués en mémoire
 à chaque lancement, aucun n'est gardé ; le dossier de build du banc s'efface après la mesure versée.
 
-#### Questions (`prep-monde-cle`), tranchées par `ecs.md` (§3.22.1 et §12, troisième passe)
+#### Questions (`prep-monde-cle`), tranchées par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (§3.22.1 et §12, troisième passe)
 
 Réponses : (1) rangement **décalé** ; (2) une **plage de blocs**, deux `u32`, 8 octets ; (3) jeux S, V,
 H, r = 8, vitesses 0,1 et 2 **retenus** ; (4) K5 **mesurée et publiée**, combinaison si la table de
@@ -2078,7 +2078,7 @@ fiche les posait :
    coordonnées négatives se classent après les positives : l'ordre reste total et le même partout,
    mais x = −1 et x = 0 ne sont plus voisins dans la table. Recommandé : le rangement décalé de la
    maquette, où l'ordre du mot est celui des coordonnées, ce qui garde voisines dans la table les
-   cellules voisines dans le monde. À confirmer dans `ecs.md` §3.22.1.
+   cellules voisines dans le monde. À confirmer dans `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.1.
 2. **La valeur rangée avec la clé** : un `u32` (le rang d'un groupe) est-il la bonne taille, ou l'index
    range-t-il autre chose (une liste de blocs, une plage) ? Elle change la taille d'une case, donc K2
    et un peu K1.
@@ -2096,7 +2096,7 @@ fiche les posait :
    voulait dire une grille dense indexée directement (une fenêtre qui suit le point, sans recherche),
    le témoin dense devient une candidate, et ses règles se relisent.
 
-### Questions ouvertes de la seconde passe (`ecs.md`)
+### Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`)
 
 1. **B2** : quelles sont les « trois formes d'archétype » de l'étude ? Le design ne les nomme pas.
    Lecture proposée : un archétype entier visé ; une part d'un archétype ; plusieurs archétypes.
@@ -2104,7 +2104,7 @@ fiche les posait :
    (⅛, ½, 2), comme le veut la règle de taille de bloc (DEC-105, DEC-148) ? Et combien de lignes ?
 3. **B4** : quelle valeur de n pour la phase « un pas sur n », et quelle forme de hiérarchie pour la
    profondeur de 1 à 6 ?
-4. **B5** : le test réel est-il un test de CI après `core-L2` et les lots de `ecs.md` (seul possible :
+4. **B5** : le test réel est-il un test de CI après `core-L2` et les lots de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (seul possible :
    il demande `t3dd_math`), et la maquette en bibliothèque standard part-elle avant la porte ?
    Recommandé : les deux. Qui ajoute le travail de CI (x86-64 et WebAssembly), et sur quel moteur
    d'exécution WebAssembly ?
@@ -2233,10 +2233,10 @@ l'amendement « colonnes à double tampon » de son §11 avec ce chiffre.
 | Question | Ce que la mesure tranche | Règle de décision |
 |----------|--------------------------|-------------------|
 | Q-W1 | méthode d'attente par défaut du conducteur (`frame.wait.method`, `frame.wait.spin_margin_us`) | **W1** si, sur A-repos et A-charge, le retard p99 est ≤ 250 µs et le p99,9 ≤ 1 ms pour toutes les échéances de 1 à 33 ms, et la dérive sur la grille nulle (aucune accumulation). Sinon **W3** avec la plus petite marge qui donne un retard p99 ≤ 50 µs, **à condition** que son coût CPU à 120 Hz reste ≤ 2 % d'un cœur. Sinon, c'est un **défaut ouvert, pas une limite** (`002-boucle-d-image` A22.6 et A22.8, ligne réécrite le 2026-12-21 avant la mesure du lot `frame-attente-mesure`, spec 380) : le banc lit le même budget sur chaque voie de A22.7 (A1, A2, A2', A4') ; la voie qui le tient au moindre coût devient le défaut (lot `frame-attente-precise`) ; aucune ne le tient : la question va au mainteneur, chiffres à l'appui. W4 n'est retenue que si elle bat W3 à coût CPU égal **et** qu'elle peut être interrompue : elle ne le peut pas, elle reste un témoin de l'état de l'art |
-| Q-W2 | la précision de W1 sous charge pleine (A-charge-12) | publiée ; si le p99 dépasse 1 ms, le design note que le thread du conducteur demande la classe de qualité de service la plus haute (`ordonnanceur.md`) et la mesure est refaite avec elle dès que le moyen existe |
+| Q-W2 | la précision de W1 sous charge pleine (A-charge-12) | publiée ; si le p99 dépasse 1 ms, le design note que le thread du conducteur demande la classe de qualité de service la plus haute (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) et la mesure est refaite avec elle dès que le moyen existe |
 | Q-W3 | le réveil du conducteur par la fin d'un lot et par une commande | B1 retenu si sa latence p99 ≤ 50 µs et son coût côté réveilleur ≤ 1 µs conducteur endormi, ≤ 50 ns éveillé ; au-delà, le design réduit les réveils (réveil seulement sur demande, déjà prévu) et publie le chiffre |
 | Q-W4 | B2 et B3 face à B1 | témoins : B1 doit être au moins aussi rapide côté réveilleur ; si B2 était plus rapide **et** sans verrou dans le cas mesuré, le design le reconsidère (il ne l'est pas d'après le source) |
-| Q-W5 | le coût d'un réveil d'un processus endormi | sert à valider le seuil C-5 du design (`frame.md` §3.10 : ≤ 1 réveil par seconde pour tout le processus, 0,1 attendu du socle, le journal étant réveillé par celui qui écrit ; ≤ 1 ms de CPU par seconde sur la machine de mesure) : si le réveil mesuré rend le seuil en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les seuils en comptes ne bougent pas |
+| Q-W5 | le coût d'un réveil d'un processus endormi | sert à valider le seuil C-5 du design (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10 : ≤ 1 réveil par seconde pour tout le processus, 0,1 attendu du socle, le journal étant réveillé par celui qui écrit ; ≤ 1 ms de CPU par seconde sur la machine de mesure) : si le réveil mesuré rend le seuil en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les seuils en comptes ne bougent pas |
 | Q-W7 | débit mémoire du processeur (partie D) | voir la règle de la partie D |
 | Q-W6 | `spin_sleep` : stratégie « céder le cœur » face à « indication de boucle » | publié comme état de l'art : confirme ou infirme, sur la machine, le conseil d'Apple de ne pas céder le cœur dans une attente |
 
@@ -2244,7 +2244,7 @@ l'amendement « colonnes à double tampon » de son §11 avec ce chiffre.
 
 - l'effet d'une classe de qualité de service sur ces chiffres : la poser demande un appel C
   (aucune bibliothèque sûre lue ne l'offre : `thread-priority` 3.1.1 n'a rien pour les
-  classes de macOS, lu dans son source) ; c'est `ordonnanceur.md` qui en décide ;
+  classes de macOS, lu dans son source) ; c'est `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` qui en décide ;
 - la cadence d'affichage (synchronisation verticale, lien d'affichage du système) : P2.
 
 ---
@@ -2265,13 +2265,13 @@ ses règles. Aucun chiffre ci-dessous n'est une mesure. Contraintes : celles de 
 La fiche est dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md` (« Banc neuf —
 `bench/prep-temps-rationnel/` ») : la cadence rationnelle est un type de `t3dd_base`. Ce design en
 lit le coût par pas et la dérive sur 24 h pour `frame.sim.rate_hz` et `frame.output.rate_hz` en
-`Rate` (§3.16, point 1) ; sa règle est celle de `core.md` §12, que `frame.md` §12 reprend.
+`Rate` (§3.16, point 1) ; sa règle est celle de `core.md` §12, que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §12 reprend.
 
 ### Banc neuf — `bench/prep-image-par-image/`
 
 | | |
 |---|---|
-| **Demandé par** | `frame.md` §3.16, points 2 et 4, et §12 (DEC-181) ; étude `etude-usages-hors-jeu.md` §12, B2 |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16, points 2 et 4, et §12 (DEC-181) ; étude `etude-usages-hors-jeu.md` §12, B2 |
 | **Informe** | `frame-L2` (le cycle `lockstep` : « réponses de `prep-image-par-image` ») |
 | **Sortie** | `bench/resultats/P1/prep-image-par-image.json` |
 
@@ -2308,7 +2308,7 @@ instants demandés sans leurs deux états voisins ; délai entre la fin de l'ét
 premier pas suivant (p50, p99, maximum) et temps CPU du thread qui attend, par seconde ; mémoire des
 publications gardées par image (N × E × octets par entité).
 
-**Règle de décision, écrite avant la mesure** (`frame.md` §12) : empreintes **identiques au bit près**
+**Règle de décision, écrite avant la mesure** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §12) : empreintes **identiques au bit près**
 dans toutes les configurations, **0** image sautée, **0** temps abandonné, **0** instant d'obturateur
 sans ses deux états. Un seul écart : défaut de la forme du cycle, revu par l'architecte avant la
 porte (`frame-L2` attend). Le délai d'attente et la mémoire gardée sont publiés **sans seuil** (le
@@ -2325,7 +2325,7 @@ d'images qui diffèrent ; jamais les 10⁵ empreintes) ; aucun fichier d'image n
 
 | | |
 |---|---|
-| **Demandé par** | `frame.md` §3.16, point 7 (T-CPU-17, DEC-154), §9 (`frame.wait.method`, `frame.wait.timer_slack_ns`), §10 ; étude `etude-p1-ordonnanceur-frame.md` §6, B1 |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16, point 7 (T-CPU-17, DEC-154), §9 (`frame.wait.method`, `frame.wait.timer_slack_ns`), §10 ; étude `etude-p1-ordonnanceur-frame.md` §6, B1 |
 | **Informe** | aucun lot : **conçue, non mesurée** tant qu'aucune machine Windows ou Linux n'existe ; le jour où elle tourne, les défauts de `frame.wait.method` et `frame.wait.timer_slack_ns` sur ces systèmes |
 | **Sortie, le jour où elle tourne** | `bench/resultats/P<n>/prep-frame-attente-windows.json` et `…-linux.json`, avec la machine ; jamais un chiffre de macOS présenté pour ces systèmes |
 
@@ -2345,7 +2345,7 @@ Linux, que change la marge de minuterie du thread qui attend ?
 | les deux | W2 | `std::thread::sleep` (témoin ; sous Windows, il prend le minuteur à haute résolution) |
 | les deux | W3 | W1 puis rotation courte, marges de la partie A |
 | Windows | W5 | maquette du repli `HelperSleepWaiter`, écrite d'après §3.16 (deux threads d'aide, une aide libre pour chaque échéance) |
-| Linux | W1 à W3 | chacun avec la marge de minuterie héritée (lue et écrite dans le résultat), puis posée sur le thread qui attend par l'interface sûre de `rustix` 1.1.6 que nomme `ordonnanceur.md` §10 ; valeurs : héritée, 1 ns, 50 µs* |
+| Linux | W1 à W3 | chacun avec la marge de minuterie héritée (lue et écrite dans le résultat), puis posée sur le thread qui attend par l'interface sûre de `rustix` 1.1.6 que nomme `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §10 ; valeurs : héritée, 1 ns, 50 µs* |
 
 **Hors banc, et pourquoi.** Le minuteur à haute résolution **réveillable** (un minuteur et un
 événement attendus ensemble) demande des appels `unsafe` : il est mesuré en P2, avec la crate-frontière
@@ -2358,7 +2358,7 @@ relatives de la partie A et **grille absolue à 120 et 480 Hz** pendant 60 s (48
 CPU du thread qui attend par seconde ; pour W5, réveils de plus par échéance et CPU des aides. Le
 résultat écrit la version du système, du noyau sous Linux, et la marge effective.
 
-**Règle de décision, écrite avant la mesure** (`frame.md` §3.16, point 7 ; étude §6) : par système, si
+**Règle de décision, écrite avant la mesure** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16, point 7 ; étude §6) : par système, si
 W1 garde un retard p99 **≤ 250 µs sans dérive** sur la grille à 120 et à 480 Hz, l'attente seule
 suffit (`frame.wait.method = park`) ; sinon l'attente propre à la plateforme est obligatoire. Sous
 Windows, W5 est jugé par la même règle : tenue, il reste le défaut tant que la crate-frontière de P2
@@ -2369,7 +2369,7 @@ changé par amendement (lecture DEC-130 proposée, question ouverte n° 2).
 **Conçu, non mesurable ici.** Toute la partie : aucune machine Windows ni Linux. Elle s'écrit
 maintenant dans le banc ; sur la machine de mesure, elle ne produit aucun chiffre.
 
-### Questions ouvertes de la seconde passe (`frame.md`)
+### Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`)
 
 1. **`prep-image-par-image`** : le délai entre la fin de l'étage de sortie et le pas suivant a-t-il
    un budget, ou se publie-t-il seulement (lecture de la fiche : publié, le mode sert au rendu hors
@@ -2524,8 +2524,8 @@ remesure au calme.
 
 ### Ce que ces mesures obligent à changer dans les designs
 
-Voir le message de remise : amendements proposés pour `frame.md` (§3.5, §3.9, §9) et pour
-`commandes.md` (le seuil de réveil, qui lit le même appel). `ordonnanceur.md` : la partie D de sa
+Voir le message de remise : amendements proposés pour `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (§3.5, §3.9, §9) et pour
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (le seuil de réveil, qui lit le même appel). `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` : la partie D de sa
 demande (bibliothèques de tâches) n'a aucun rapport avec ces chiffres ; seul le choix d'une classe
 pour le conducteur (partie A du banc `prep-ordonnanceur`, non versé) peut les expliquer.
 
@@ -2577,8 +2577,8 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 |---|---|---|
 | [02-01-partie-a-ou-le-systeme-place-un-thread.md](004-bancs-preparatoires-du-2026-11-18.md) | 97 | Partie A — Où le système place un thread selon sa classe (priorité 1) |
 | [03-01-partie-b-cout-d-un-reveil-priorite-1.md](004-bancs-preparatoires-du-2026-11-18.md) | 87 | Partie B — Coût d'un réveil (priorité 1) |
-| [12-01-seconde-passe-2026-11-18-parties-c-et.md](004-bancs-preparatoires-du-2026-11-18.md) | 108 | Seconde passe (2026-11-18) : parties C et D élargies (B3 et B2 de l'étude) … Questions ouvertes de la seconde passe (`ordonnanceur.md`) |
-| [13-01-troisieme-passe-2026-11-18-bench-prep.md](004-bancs-preparatoires-du-2026-11-18.md) | 246 | Troisième passe (2026-11-18) : `bench/prep-panne-systeme/` … Questions de la troisième passe (`ordonnanceur.md`) — tranchées par `ordonnanceur.md` §3.24, point 1 |
+| [12-01-seconde-passe-2026-11-18-parties-c-et.md](004-bancs-preparatoires-du-2026-11-18.md) | 108 | Seconde passe (2026-11-18) : parties C et D élargies (B3 et B2 de l'étude) … Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) |
+| [13-01-troisieme-passe-2026-11-18-bench-prep.md](004-bancs-preparatoires-du-2026-11-18.md) | 246 | Troisième passe (2026-11-18) : `bench/prep-panne-systeme/` … Questions de la troisième passe (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) — tranchées par `ordonnanceur.md` §3.24, point 1 |
 | [14-01-depouillement-de-la-mesure-2026-11-18.md](004-bancs-preparatoires-du-2026-11-18.md) | 413 | Dépouillement de la mesure (2026-11-18) … À remesurer |
 
 ## Contraintes communes
@@ -2777,7 +2777,7 @@ la taille des files à 64 et 256 participants (plages coupées à la demande, §
 exactitude par tests, vitesse au banc annoncé) ; le surcoût d'une barrière ; le chargement
 découpé en pas sur les workers de frame (« fond », §3.13) ; l'aide des cœurs lents à la
 frame ; l'inversion bornée par le budget de lot ; les fils matériels ; et, depuis le tour d'accord
-final, le **pas vide** (graphe du pas de `frame.md`, au moins six nœuds exclusifs — 1, 4, 6, 8a, 8b
+final, le **pas vide** (graphe du pas de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, au moins six nœuds exclusifs — 1, 4, 6, 8a, 8b
 et 10, compte corrigé le 2026-11-19 — enchaînés sur un
 même worker quand les nœuds parallèles qui les séparent ont un plan nul : CPU de tous les
 threads par pas contre le seuil de 25 µs, réveils par lot, avec puis sans
@@ -2823,7 +2823,7 @@ relecture de la topologie), Q-S8 (poids), Q-S9 (étalonnage de la rotation, B4),
 [12-01-seconde-passe-2026-11-18-parties-c-et.md](004-bancs-preparatoires-du-2026-11-18.md)
 ### C4 et C5, partie C élargie (B3) : file à blocs, Chase et Lev, `crossbeam-deque`
 [12-01-seconde-passe-2026-11-18-parties-c-et.md](004-bancs-preparatoires-du-2026-11-18.md)
-### Questions ouvertes de la seconde passe (`ordonnanceur.md`)
+### Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`)
 [12-01-seconde-passe-2026-11-18-parties-c-et.md](004-bancs-preparatoires-du-2026-11-18.md)
 ## Troisième passe (2026-11-18) : `bench/prep-panne-systeme/`
 [13-01-troisieme-passe-2026-11-18-bench-prep.md](004-bancs-preparatoires-du-2026-11-18.md)
@@ -2851,7 +2851,7 @@ relecture de la topologie), Q-S8 (poids), Q-S9 (étalonnage de la rotation, B4),
 [13-01-troisieme-passe-2026-11-18-bench-prep.md](004-bancs-preparatoires-du-2026-11-18.md)
 ### Machine et plateformes (DEC-148)
 [13-01-troisieme-passe-2026-11-18-bench-prep.md](004-bancs-preparatoires-du-2026-11-18.md)
-### Questions de la troisième passe (`ordonnanceur.md`) — tranchées par `ordonnanceur.md` §3.24, point 1
+### Questions de la troisième passe (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) — tranchées par `ordonnanceur.md` §3.24, point 1
 [13-01-troisieme-passe-2026-11-18-bench-prep.md](004-bancs-preparatoires-du-2026-11-18.md)
 ## Dépouillement de la mesure (2026-11-18)
 [14-01-depouillement-de-la-mesure-2026-11-18.md](004-bancs-preparatoires-du-2026-11-18.md)
@@ -3070,7 +3070,7 @@ le dit par amendement, avec l'écart mesuré à 50 µs et à 1 ms. Le banc publi
 la part des démarrages où le 10ᵉ centile a remplacé la médiane, et l'écart entre ce centile
 et la médiane de B1. **Repli si dans le bruit** : étalonnage gardé.
 
-## ordonnanceur — Seconde passe (2026-11-18) : parties C et D élargies (B3 et B2 de l'étude) … Questions ouvertes de la seconde passe (`ordonnanceur.md`)
+## ordonnanceur — Seconde passe (2026-11-18) : parties C et D élargies (B3 et B2 de l'étude) … Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`)
 Index : [ordonnanceur.md](004-bancs-preparatoires-du-2026-11-18.md)
 
 ## Seconde passe (2026-11-18) : parties C et D élargies (B3 et B2 de l'étude)
@@ -3157,7 +3157,7 @@ vide ; part des vols à vide ; allocations par frame en régime établi (`stats_
    `07-conventions-rust.md`) ; sa vitesse est publiée, elle n'entre pas dans la règle.
 2. **Sur C4** (charge réelle) : dans le bruit, **Chase et Lev reste** (T-NON-11). Si une file à blocs
    admissible est plus rapide **au-delà du bruit**, T-NON-11 est rouvert : l'architecte amende
-   `ordonnanceur.md`, chiffres à l'appui (DEC-130 : tout gain lisible compte).
+   `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, chiffres à l'appui (DEC-130 : tout gain lisible compte).
 3. **C5** est publié : un gain sur C5 seul ne change pas la file du moteur (ce n'est pas sa charge),
    il se note pour un usage qui en aurait (aucun en P1).
 4. Les temps de C4 et C5 s'ajoutent à la barre de C : la file fixe du moteur, mesurée dans
@@ -3170,7 +3170,7 @@ où le gain des files à blocs sur les barrières du propriétaire n'est pas le 
 **Sorties et nettoyage.** Dans le résultat de la mesure principale (ou le fichier à part
 ci-dessus) ; rien d'autre ne reste.
 
-### Questions ouvertes de la seconde passe (`ordonnanceur.md`)
+### Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`)
 
 1. **C4 et C5 sans file à blocs publiée** : la comparaison attend-elle `bench/ordonnanceur`, ou une
    maquette d'une file à blocs (plus qu'une « boucle de référence », donc contraire à la règle de
@@ -3181,7 +3181,7 @@ ci-dessus) ; rien d'autre ne reste.
 
 ---
 
-## ordonnanceur — Troisième passe (2026-11-18) : `bench/prep-panne-systeme/` … Questions de la troisième passe (`ordonnanceur.md`) — tranchées par `ordonnanceur.md` §3.24, point 1
+## ordonnanceur — Troisième passe (2026-11-18) : `bench/prep-panne-systeme/` … Questions de la troisième passe (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) — tranchées par `ordonnanceur.md` §3.24, point 1
 Index : [ordonnanceur.md](004-bancs-preparatoires-du-2026-11-18.md)
 
 ## Troisième passe (2026-11-18) : `bench/prep-panne-systeme/`
@@ -3244,7 +3244,7 @@ binaires et fausserait la taille et l'optimisation.
 |----------|--------|:---:|------|
 | A | `release` recopié du workspace (`panic = "abort"`) | non | **témoin** : les outils et les bancs aujourd'hui |
 | B | le même | oui | le code de la frontière compilé là où rien ne déroule (outils, bancs ; le profil `web-release` aussi, en natif) |
-| C | `game-release` recopié de `workspace.md` §15.18 (`inherits = "release"`, `panic = "unwind"`) | non | le déroulement seul |
+| C | `game-release` recopié de `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.18 (`inherits = "release"`, `panic = "unwind"`) | non | le déroulement seul |
 | D | le même | oui | **la forme de DEC-204** : le jeu livré |
 
 | Comparaison | Ce qu'elle isole |
@@ -3317,7 +3317,7 @@ récupération n'existe que si le binaire déroule (§3.24).
 
 ### Protocole
 
-- Contraintes de la seconde passe de `core.md` et des « Contraintes communes » de cette page : Rust
+- Contraintes de la seconde passe de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` et des « Contraintes communes » de cette page : Rust
   1.100.0, `apple-m2`, sans instrumentation, projet Cargo autonome hors du workspace.
 - **Machine au repos demandée** ; sinon la levée du refus est décidée par l'agent qui conduit le chantier
   (DEC-103), et le résultat le dit, charge avant et après.
@@ -3369,12 +3369,12 @@ p99.
 ### Le lot qu'il précède
 
 Aucun lot ne le nomme dans sa colonne « Dépend de » (`ordonnanceur.md` §14, `005-table-des-lots.md` §1.8) : il
-précède **la porte de `ordonnanceur.md`**, donc tous ses lots. Le code dont il confirme le choix vit
+précède **la porte de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`**, donc tous ses lots. Le code dont il confirme le choix vit
 dans trois lots, qui changeraient par amendement avant leur lancement si le mainteneur choisissait
 autrement après une mesure hors du bruit : `ordonnanceur-L3` (le `catch_unwind` par lot de système, la
 suspension, `panicking_system_is_suspended_others_run`, `panic_in_template_node_stops_in_order`),
 `ordonnanceur-L5` (`task.system_suspended`, `task.system.resume`, `task.panic.on_system`,
-`suspended_system_listed_and_resumed`) et `core-L0` (la table du profil `game-release`, `workspace.md`
+`suspended_system_listed_and_resumed`) et `core-L0` (la table du profil `game-release`, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`
 §15.18), avec l'étape `game-release` de LT6.
 
 ### Le chemin web (`abort`)
@@ -3384,7 +3384,7 @@ code de la frontière quand rien ne déroule (règle 4) ; c'est le cas du profil
 compilé pour la machine, pas pour WebAssembly.
 
 **Conçu, non mesuré** : le module WebAssembly compilé avec `web-release`. La cible WebAssembly et un
-moteur d'exécution ne sont installés qu'en CI, jamais sur la machine du mainteneur (`workspace.md`
+moteur d'exécution ne sont installés qu'en CI, jamais sur la machine du mainteneur (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`
 §15.18) ; la taille du `.wasm` est la question de `prep-web-wasm-compile` (étude de l'export web, §8),
 pas de ce banc. Le déroulement sous WebAssembly n'est pas mesuré : ce n'est pas une option du chemin
 web (DEC-215, T-WEB-2 : `panic = "abort"`, une panique arrête la page ou le module de jeu, et rien du
@@ -3402,14 +3402,14 @@ plateforme quand une machine la mesure.
 des variantes et de la masse de code s'effacent après la mesure versée ; la sortie d'erreur du crochet
 par défaut, s'il est lancé, va dans un dossier temporaire effacé à la fin de la commande.
 
-### Questions de la troisième passe (`ordonnanceur.md`) — tranchées par `ordonnanceur.md` §3.24, point 1
+### Questions de la troisième passe (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) — tranchées par `ordonnanceur.md` §3.24, point 1
 
 Réponses, dans l'ordre : (1) lecture stricte gardée : tout écart de taille va au mainteneur, sans seuil ni
 catégorie, toujours présenté de la même façon ; (2) les charges de `prep-ecs` conviennent avant la porte, `p1-simulation`
 à LT6 ensuite ; (3) récupération publiée sans seuil ; (4) frontière par nœud valable à deux conditions
 (lots réservés comptés finis, un seul événement par nœud et par pas) ; (5) oui, la pile est capturée
 sans être résolue, la mesure avec capture est la principale. **Aucun lot n'attend ce banc** : il
-précède la porte de `ordonnanceur.md`. Les questions telles qu'elles étaient posées :
+précède la porte de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`. Les questions telles qu'elles étaient posées :
 
 
 1. **La taille et DEC-204.** Une taille n'a pas de bruit : lue strictement, DEC-204 renvoie au mainteneur
@@ -3832,7 +3832,7 @@ sur machine calme sont listées plus bas.)
    (surtout A, B, C3 et le p99 de D). Les verdicts sensibles : Q-S2, Q-S3 (5 µs), Q-S9, C3 (20 µs).
 2. **E2 secteur branché**, mode basse consommation actif : séparer l'effet du mode de celui de la batterie.
 3. **Seconde passe** (`forte`, `bevy_tasks`, file à blocs, C4, C5) : le banc n'a pas ces parties.
-4. **Rapport entre niveaux de la sonde** (demandé par l'architecte le 2026-11-19, `ordonnanceur.md`
+4. **Rapport entre niveaux de la sonde** (demandé par l'architecte le 2026-11-19, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
    §3.25 point 3) : le design remplace le défaut fixe `task.throttle.assumed_level_ratio` = 4 par une
    règle dérivée qui mesure le rapport au démarrage, par la méthode saturée, **avec la boucle de la
    sonde**. Le banc, qui lit aujourd'hui ce réglage comme `PROBE_ASSUMED_LEVEL_RATIO` = 4, devra :
@@ -3871,7 +3871,7 @@ avec la machine, la commande et le commit, au format JSON des bancs du dépôt.
 
 | Candidate | Version | Options | Rôle visé |
 |-----------|---------|---------|-----------|
-| `toml_edit` | 0.25.19+spec-1.1.0 | sans défaut ; `parse`, `display` (**sans** `serde`) ; **et `toml_parser` avec son option `simd`** (donc `winnow/simd` et `memchr` 2.8.3), la chaîne réelle de `t3dd_settings` : `scene.md` prend `simd` (règle 7 de `prep-scene-formats`) et Cargo unit les options d'une crate partagée (amendement du 2026-11-17, ci-dessous) | **la candidate retenue** (même `toml_parser` 1.1.5 que la scène, accord final du 2026-11-17) : lire (arbre de valeurs avec positions), écrire, éditer sans perdre commentaires ni ordre, dans le jeu livré et dans les outils |
+| `toml_edit` | 0.25.19+spec-1.1.0 | sans défaut ; `parse`, `display` (**sans** `serde`) ; **et `toml_parser` avec son option `simd`** (donc `winnow/simd` et `memchr` 2.8.3), la chaîne réelle de `t3dd_settings` : `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` prend `simd` (règle 7 de `prep-scene-formats`) et Cargo unit les options d'une crate partagée (amendement du 2026-11-17, ci-dessous) | **la candidate retenue** (même `toml_parser` 1.1.5 que la scène, accord final du 2026-11-17) : lire (arbre de valeurs avec positions), écrire, éditer sans perdre commentaires ni ordre, dans le jeu livré et dans les outils |
 | `toml` | 1.2.1+spec-1.1.0 | sans défaut ; `std`, `parse`, `serde`, `display` | **témoin** : la lecture par `serde` qu'on n'emploie plus, pour chiffrer ce que coûte le passage par un arbre |
 | `serde_json` | 1.0.154 | défaut | témoin : déjà lié par `t3dd_command` dans chaque hôte |
 | `ron` | 0.12.3 | défaut | candidate écartée sur le papier (pas d'édition qui garde la forme) : mesurée pour que l'écart soit chiffré |
@@ -3899,7 +3899,7 @@ Fichiers générés par le banc, avec une graine écrite dans le banc :
 
 **Amendement du 2026-11-17 (après la mesure de `prep-scene-formats`).** F1 à F6 mesurent la
 chaîne réelle de `t3dd_settings` : `toml_edit` avec `toml_parser/simd` (donc `winnow/simd` et
-`memchr`), puisque `scene.md` prend l'option `simd` et que Cargo unit les options du
+`memchr`), puisque `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` prend l'option `simd` et que Cargo unit les options du
 `toml_parser` partagé. F5 (temps de build) et F6 (poids) **se lisent sur cette chaîne** : c'est
 elle que les règles de décision ci-dessous comparent à leurs seuils. La variante **sans `simd`**
 est mesurée et publiée à côté, **sans verdict** (aucune règle ne la lit). Les autres candidates
@@ -3977,7 +3977,7 @@ passe »).
 | | |
 |---|---|
 | **Demandé par** | `reglages.md` §3.9, §3.19, §8, §12 |
-| **Informe** | les lots de `reglages.md` qui écrivent la copie publiée et sa lecture (§14) ; la preuve de T-REG-5 (MUST) |
+| **Informe** | les lots de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` qui écrivent la copie publiée et sa lecture (§14) ; la preuve de T-REG-5 (MUST) |
 | **Sortie** | `bench/resultats/P1/prep-reglages-lecture.json` |
 
 **Question tranchée.** Lire un réglage dans une boucle chaude par un champ de la **copie publiée** (une
@@ -4023,10 +4023,10 @@ autre machine (précisé le 2026-11-19, fiche du banc, « Conçu, non mesurable 
 
 `005-table-des-lots.md` §1.8 le range sous ce design (« demande de l'autre architecte ») ; sa fiche est dans
 `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md` (« Banc conçu, non mesuré »), là où le design le décrit
-(`scene.md` §3.21 ; `reglages.md` §3.19 y renvoie). Conçu, non mesuré : aucune machine Linux ni
+(`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.21 ; `reglages.md` §3.19 y renvoie). Conçu, non mesuré : aucune machine Linux ni
 Windows.
 
-### Question ouverte de la seconde passe (`reglages.md`)
+### Question ouverte de la seconde passe (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`)
 
 1. Les nombres de threads 1, 4 et 8 viennent du design : se lisent-ils, sur une autre machine, comme
    « 1, la moitié et la totalité du niveau le plus rapide » (lecture de la fiche, DEC-148) ?
@@ -4134,7 +4134,7 @@ Chaque bloc qui commence par une ligne `[[object]]` (commentaires qui le précè
 est un document TOML valide à lui seul : c'est ce qui permet la lecture en parallèle.
 
 **Le récepteur de référence** (le même travail pour toutes les candidates, boucle de
-référence au sens de la demande de `core.md`) : pour chaque objet, décoder chaque nombre dans
+référence au sens de la demande de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) : pour chaque objet, décoder chaque nombre dans
 son type (`f64` pour la position, `f32` ailleurs, entiers), chaque texte en `&str` ou
 `String`, et accumuler une somme de contrôle (somme des bits des nombres, longueur des
 textes, nombre d'objets et de blocs) ; les sommes doivent être **égales** entre candidates,
@@ -4145,7 +4145,7 @@ le décodeur de la crate ; pour les candidates `serde`, une structure dérivée.
 valeurs dans le récepteur de `toml_parser` : une couche de la scène traduit ses événements en
 événements de valeur (début et fin de table, clé, début et fin de liste, scalaire typé avec son
 empan) qu'elle pousse, **un appel indirect par événement**, à un lecteur derrière un
-`&mut dyn` (`ReflectReader` de `t3dd_reflect`, `ecs.md` §3.14). Le banc reproduit cette forme
+`&mut dyn` (`ReflectReader` de `t3dd_reflect`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14). Le banc reproduit cette forme
 sans code du moteur : un trait d'objet à une méthode `push(event, span)`, un consommateur qui
 fait la somme de contrôle, appelé par `&mut dyn`. Il publie l'écart avec la lecture directe.
 
@@ -4197,7 +4197,7 @@ fait la somme de contrôle, appelé par `&mut dyn`. Il publie l'écart avec la l
    (a), triée par identifiant. Si deux champs voisins du même bloc changés par deux auteurs
    donnent un conflit dans plus de la moitié des essais, le design le dit comme limite
    (conflit réel à résoudre) et renvoie l'outil de fusion par champ à P8.
-6. **Durabilité** : `persist.sync` (`commandes.md` §3.4.1) vaut `full` par défaut si (i) tient
+6. **Durabilité** : `persist.sync` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1) vaut `full` par défaut si (i) tient
    en **≤ 200 ms** pour 16 fichiers de 1 Mio ; sinon `once` (ii), s'il fait mieux que `full`
    au-delà du bruit, et `rustix` entre alors dans les dépendances de `t3dd_command`, pour les
    seules plateformes Apple ; sinon `full`, et `rustix` n'entre pas. Le coût de la
@@ -4232,7 +4232,7 @@ par le design. Le design se retouche peut-être en ce moment : la fiche suit le 
 
 | | |
 |---|---|
-| **Demandé par** | `scene.md` §3.19 (« Juste, prouvé »), §8, §12 (ligne « pilote, mesuré »), §14 ; étude `etude-p1-commandes-reglages-scene.md` §6, banc 2 |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.19 (« Juste, prouvé »), §8, §12 (ligne « pilote, mesuré »), §14 ; étude `etude-p1-commandes-reglages-scene.md` §6, banc 2 |
 | **Informe** | `scene-L10` (la fusion à trois voies `merge3` et le pilote `t3dd merge-driver`) : la barre qu'il doit passer |
 | **Sortie** | `bench/resultats/P1/prep-scene-fusion.json` (partie avant la porte) |
 
@@ -4250,7 +4250,7 @@ que les deux se comparent sur les mêmes données.
 **Jeu de données.** Le générateur de `prep-scene-formats` (même forme TOML, mêmes règles d'identité),
 une base de 10⁴ objets, deux auteurs à graines de session différentes ; ordre du fichier et ordre des
 frères tels que la règle 5 les a retenus (l'ordre de la hiérarchie, une clé d'ordre par enfant :
-`scene.md` §3.4, §12).
+`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.4, §12).
 
 **Scénarios** (1 000 essais chacun, graines écrites) :
 
@@ -4273,14 +4273,14 @@ plus les deux ensembles de changements) ; sorties qui ne sont pas du TOML valide
 (p50, p99) à 10⁴ objets ; et une fusion d'un fichier de 10⁶ objets (un changement de chaque côté),
 pour information.
 
-**Règle de décision, écrite avant la mesure** (`scene.md` §3.19, §12) : **avant la porte**, rien ne se
+**Règle de décision, écrite avant la mesure** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.19, §12) : **avant la porte**, rien ne se
 choisit : git et Mergiraf sont publiés comme étalons, Mergiraf « qu'il gagne ou non ». **Pour notre
 pilote** (après `scene-L10`) : **0** conflit sur S1, **0** fusion fausse sur S1 à S4 (S4 doit être
 listé en conflit dans le document, `[[merge_conflict]]`), et toujours un fichier valide. Un seul
 écart : défaut de `merge3`, revu avant de rendre le lot. Le temps d'une fusion de 10⁶ objets est
 publié `[à mesurer]` (design, §12), sans seuil.
 
-**Conçu, non mesurable ici.** Les fins de ligne et la casse des chemins de Windows (`scene.md` §3.21) ;
+**Conçu, non mesurable ici.** Les fins de ligne et la casse des chemins de Windows (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.21) ;
 git sous Windows et Linux.
 
 **Sorties et nettoyage.** Le JSON seul ; les dépôts git d'essai, les fichiers des trois versions et
@@ -4290,7 +4290,7 @@ l'installation de Mergiraf s'effacent à la fin de la commande.
 
 | | |
 |---|---|
-| **Demandé par** | `scene.md` §3.20 (« le temps en entiers », « la piste », « les types de courbes »), §12 ; étude `etude-usages-hors-jeu.md` §9.4, §12 |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20 (« le temps en entiers », « la piste », « les types de courbes »), §12 ; étude `etude-usages-hors-jeu.md` §9.4, §12 |
 | **Informe** | `scene-L1` (le schéma des pistes : ticks entiers et `Rate`) ; plus tard le séquenceur (P6e) |
 | **Sortie** | `bench/resultats/P1/prep-pistes.json` |
 
@@ -4327,7 +4327,7 @@ sans changer le format.
 
 | | |
 |---|---|
-| **Demandé par** | `scene.md` §3.21 et §12 (ligne « durabilité par plateforme ») ; `commandes.md` §3.4.1 (le mécanisme commun) ; `reglages.md` §3.19 y renvoie ; étude `etude-p1-commandes-reglages-scene.md` §6, banc 5. `005-table-des-lots.md` §1.8 le range sous `reglages.md` (« demande de l'autre architecte ») : sa fiche est ici, où le design le décrit |
+| **Demandé par** | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.21 et §12 (ligne « durabilité par plateforme ») ; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1 (le mécanisme commun) ; `reglages.md` §3.19 y renvoie ; étude `etude-p1-commandes-reglages-scene.md` §6, banc 5. `005-table-des-lots.md` §1.8 le range sous `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (« demande de l'autre architecte ») : sa fiche est ici, où le design le décrit |
 | **Informe** | aucun lot : **conçu, non mesuré** tant qu'aucune machine Linux ou Windows n'existe ; le jour où il tourne, le défaut de `persist.sync` sur ces systèmes |
 | **Sortie, le jour où il tourne** | `bench/resultats/P<n>/prep-durable-plateforme-<système>.json`, avec la machine, le système de fichiers et le type de disque |
 
@@ -4342,7 +4342,7 @@ renommage avec remplacement par la bibliothèque standard, sans écriture direct
 §3.21) ; aucune synchronisation (témoin). Charges de Q-SC6 : N ∈ {1, 16, 256} fichiers de {64 Kio,
 1 Mio} ; durée totale, médiane et p95.
 
-**Règle de décision, écrite avant la mesure** (`scene.md` §3.21, étude) : `persist.sync = full`
+**Règle de décision, écrite avant la mesure** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.21, étude) : `persist.sync = full`
 partout, sauf si une plateforme dépasse 200 ms pour 16 fichiers de 1 Mio ; le dépassement est publié.
 **Question ouverte n° 2** : sur une plateforme qui dépasse, quel défaut prend la place de `full` (sous
 macOS, la règle 6 avait `once` en réserve ; sous Linux et Windows, le design ne dit rien) ?
@@ -4351,12 +4351,12 @@ macOS, la règle 6 avait `once` en réserve ; sous Linux et Windows, le design n
 aucun chiffre sur la machine de mesure. Les téléphones (le dossier de l'application) et les consoles
 (l'interface de sauvegarde du constructeur, P7) ne sont pas dans ce banc.
 
-### Banc partagé avec `ecs.md` — `bench/prep-grande-maquette/`
+### Banc partagé avec `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` — `bench/prep-grande-maquette/`
 
 Sa fiche est dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md` (« `bench/prep-grande-maquette/` ») ; ce
 design en lit la projection partielle (`load = "deferred"`, §3.20) et la règle `[à mesurer]` de §12.
 
-### Questions ouvertes de la seconde passe (`scene.md`)
+### Questions ouvertes de la seconde passe (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`)
 
 1. **`prep-pistes`** : quelle règle pour le coût des ticks face aux secondes flottantes (lecture
    proposée ci-dessus) ? Et les secondes flottantes du témoin : `f32`, `f64`, ou les deux (la fiche

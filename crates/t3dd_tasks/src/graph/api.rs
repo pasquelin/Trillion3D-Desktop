@@ -9,12 +9,13 @@ use std::sync::Arc;
 use t3dd_base::{ModuleName, MonotonicClock};
 
 use super::GraphWork;
-use super::body::{NOT_TIMED, NodeTask, accept_signal, mark_as_range, withdraw_signal};
+use super::body::{GraphBody, NOT_TIMED, NodeTask, accept_signal, mark_as_range, withdraw_signal};
 use super::compile::{BoundGraph, CompiledGraph, compile};
 use super::error::GraphError;
 use super::run::{CompletionPort, MilestoneRef, NodeId, SuspendedSystem};
 use super::spec::{AccessSet, Determinism, GpuVariantId, GraphSpec, NodeOrigin};
-use super::table::{GraphSlot, PortId};
+use super::table::{GraphSlot, PortId, SlotState, SuspensionMark};
+use crate::diagnostics::HostWake;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
 use crate::participant::{
     NodeRank, Poster, Route, Scheduler, TaskContext, TaskError, post_ref, run_pooled,
@@ -78,7 +79,8 @@ pub struct NodeActivity {
     /// summed; 0 when it did not run in it (suspended, switched off, absent, its plan
     /// empty); none when `task.node_timing` was off at the start of that run.
     pub last_run_ns: Option<u64>,
-    /// The cost learnt per row, in nanoseconds; 0: not learnt.
+    /// The cost learnt per row, in nanoseconds; 0: not learnt. A batch read as taking no time
+    /// teaches the smallest cost there is, never 0.
     pub cost_per_row_ns: f64,
     /// The batches past their budget.
     pub overruns: u32,
@@ -350,7 +352,7 @@ impl Scheduler {
                         cost_per_row_ns: f64::from_bits(state.cost_per_row.load(Ordering::Relaxed)),
                         overruns: state.overruns.load(Ordering::Relaxed),
                         longest_ns: state.longest_ns.load(Ordering::Relaxed),
-                        suspended: state.is_suspended(),
+                        suspended: body.is_suspended(rank),
                         switched_off: state.is_switched_off(),
                         runs,
                         skips,
@@ -382,16 +384,18 @@ impl Scheduler {
             .collect())
     }
 
-    /// The systems suspended after a panic (§3.24), in every graph installed. Off
-    /// the frame: it allocates.
+    /// The systems suspended after a panic (§3.24), in every graph installed, one per node: a
+    /// system of several passes once per pass suspended. Off the frame: it allocates.
     pub fn suspended_systems(&self) -> Vec<SuspendedSystem> {
         let mut found = Vec::new();
         self.shared.graphs.each_body(|slot, _, body| {
-            for (rank, (node, node_state)) in body.nodes.iter().zip(body.state.iter()).enumerate() {
-                if node_state.is_suspended() {
+            for (rank, (node, node_state)) in
+                (0..body.len()).zip(body.nodes.iter().zip(body.state.iter()))
+            {
+                if body.is_suspended(rank) {
                     found.push(SuspendedSystem {
                         slot,
-                        node: NodeRank(t3dd_base::saturated_u32(rank)),
+                        node: NodeRank(rank),
                         name: node.name,
                         module: node.module,
                         step: node_state.suspended_step.load(Ordering::Relaxed),
@@ -402,8 +406,11 @@ impl Scheduler {
         found
     }
 
-    /// Resumes a system suspended after a panic: it runs again from the next step, unless it
-    /// is switched off, which a resume never undoes.
+    /// Resumes the system of node `node`, suspended after a panic: it runs again from the next
+    /// step, unless it is switched off, which a resume never undoes. Every pass of it suspended in
+    /// this graph is resumed at once, never in a step already begun: no step runs one without the
+    /// others. The host is woken (`HostWake::SystemResumed`): a graph no run of which is due may
+    /// owe that step.
     ///
     /// # Errors
     ///
@@ -412,15 +419,28 @@ impl Scheduler {
         let state = self.shared.graphs.reserved(slot)?;
         let body = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
         let body = body.as_ref().ok_or(GraphError::UnknownGraph)?;
-        let node_state = body
-            .state
-            .get(node.0 as usize)
-            .ok_or(GraphError::UnknownGraph)?;
-        if node_state.resume() {
+        if body.nodes.get(node.0 as usize).is_none() {
+            return Err(GraphError::UnknownGraph);
+        }
+        if body.resume(node.0) {
+            state.suspensions_changed();
+            self.shared.signals.wake_host(HostWake::SystemResumed);
             Ok(())
         } else {
             Err(GraphError::SystemNotSuspended)
         }
+    }
+
+    /// Whether what is suspended in the slot of `mark` changed since it was read
+    /// (`TaskContext::suspensions`): a system suspended or resumed, or gone with its graph while
+    /// suspended. `false` for a slot given back. Two atomic loads.
+    #[inline]
+    pub fn suspensions_moved(&self, mark: SuspensionMark) -> bool {
+        self.shared
+            .graphs
+            .slot(mark.slot.index)
+            .map(|state| state.suspension_mark(mark.slot.index))
+            .is_some_and(|now| now.slot == mark.slot && now != mark)
     }
 
     /// Switches system `node` of the graph installed in `slot` off (`on` false) or on again
@@ -463,6 +483,8 @@ pub(crate) struct NodeOfTask<'t> {
     pub(crate) slot: u32,
     pub(crate) node: u32,
     pub(crate) units: &'t core::sync::atomic::AtomicU32,
+    pub(crate) body: &'t GraphBody,
+    pub(crate) state: &'t SlotState,
 }
 
 /// Posts a child of the node `ctx` runs (§3.7, nesting): counted in the node, which ends only
@@ -472,7 +494,10 @@ pub(crate) fn spawn_child(
     kind: &'static TaskKind,
     payload: TaskPayload,
 ) -> Result<(), TaskError> {
-    let Some(NodeOfTask { slot, node, units }) = ctx.node else {
+    let Some(NodeOfTask {
+        slot, node, units, ..
+    }) = ctx.node
+    else {
         return ctx.spawn_fixed(kind, payload, ctx.band);
     };
     let shared = ctx.shared;

@@ -239,11 +239,15 @@ t3dd_base::error_codes! {
     /// names it as its fallback. Nothing was given back. What to do: give it back once its
     /// creation ended (`gpu.pipeline.list`), after the pipelines that fall back on it.
     pub PIPELINE_IN_USE = "gpu.pipeline_in_use";
+    /// The work of a node of the card panicked during an image (the lend of its tapes, their
+    /// encoding, their submission, their taking back): the image is lost and its run failed; the
+    /// next one runs. What to do: read the text of the panic in the journal, channel `task`.
+    pub NODE_PANICKED = "gpu.node_panicked";
 }
 
 // The codes a boundary gives that the layer does not declare (yet): each written once, here, in
 // their own list `BRIDGE_CODES`, outside `ALL` and `LIST`, so that the registry of the codes of
-// the layer stays the one its design declares (`010-carte-graphique/amendements/067-les-mots-du-gpu-ecrits-une-fois-la-crate-t3dd-gpu-words.md` line 4). The
+// the layer stays the one its design declares (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4). The
 // realization turns each into a refusal of the layer; `gpu-L5` and `metal-dessin` move theirs into
 // the list above, with what to do, when they declare them (`gpu-L6` moved those of the seal and of
 // the stencil, which the reference backend gives too; `gpu-L5` those of the check of the declared
@@ -369,6 +373,7 @@ mod tests {
             "gpu.retired_still_declared",
             "gpu.handoff_missing",
             "gpu.pipeline_in_use",
+            "gpu.node_panicked",
         ];
         assert_eq!(texts(ALL), layer);
         let bridge = [

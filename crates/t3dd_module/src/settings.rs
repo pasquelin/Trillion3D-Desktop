@@ -1,5 +1,5 @@
 //! The settings of the host of the modules that `t3dd_module` declares itself
-//! (`docs/design/core.md` §9): read by the host from its own sets, at node S3.
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md` §9): read by the host from its own sets, at node S3.
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::MANIFEST_ORIGIN_PREFIX;
@@ -101,7 +101,7 @@ pub struct ModuleStateSettings {
     /// step of the main track
     #[reflect(range(SERVICE_MIN_GAP_US_LEAST..=SERVICE_MIN_GAP_US_MOST), unit = "us")]
     #[setting(default = None, machine = none,
-              origin = "to_measure: a_due_in_the_past_is_served_once_per_gap of core.md amendment 31; a module served more often than the step changes nothing the world sees",
+              origin = "to_measure: the test a_due_in_the_past_is_served_once_per_gap; the loop it bounds: docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md A30.1 (d); a module served more often than the step changes nothing the world sees",
               sources = "project, session", writer = author, scope = global,
               takes_effect = next_boundary)]
     pub service_min_gap_us: Option<u64>,
@@ -110,7 +110,7 @@ pub struct ModuleStateSettings {
     /// looked at again, when neither ends sooner; empty: one nominal step of the main track
     #[reflect(range(START_WAIT_LOOK_US_LEAST..=START_WAIT_LOOK_US_MOST), unit = "us")]
     #[setting(default = None, machine = none,
-              origin = "to_measure: a_switch_on_waiting_for_an_earlier_thread_costs_no_spin of core.md amendment 31; a wait looked at more often than the step changes nothing the world sees",
+              origin = "to_measure: the test a_switch_on_waiting_for_an_earlier_thread_costs_no_spin; the loop it bounds: docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md A30.1 (d); a wait looked at more often than the step changes nothing the world sees",
               sources = "project, session", writer = author, scope = global,
               takes_effect = next_boundary)]
     pub start_wait_look_us: Option<u64>,

@@ -1,4 +1,4 @@
-//! The commands `task.*` (docs/design/ordonnanceur.md §9, lot L5), called through the gate of a
+//! The commands `task.*` (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/010-ordonnanceur-surface-de-commande.md §9, lot L5), called through the gate of a
 //! registry where the scheduler is published, as a person or an agent calls them: what they
 //! read, what the two of class `control` change, their plans, their refusals, and the topics
 //! the lot emits. Every test ends within a bound of time, or fails.
@@ -559,6 +559,47 @@ fn suspended_system_listed_and_resumed() {
             refused.error_code(),
             Some(graph_codes::SYSTEM_NOT_SUSPENDED)
         );
+        drop(me);
+    });
+}
+
+/// A system of two passes, both suspended, is one system: a call resumes it whole, once.
+#[test]
+fn a_system_of_two_passes_is_resumed_once() {
+    within(|| {
+        let scheduler = start(&test_config(), &one_level(4));
+        let registry = registry(Some(&scheduler));
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
+        let pass = || {
+            NodeSpec::new(
+                "test.failing",
+                TEST_MODULE,
+                NodeKind::Parallel(Box::new(Panics(ONE_BLOCK))),
+            )
+        };
+        install(
+            &scheduler,
+            slot,
+            GraphSpec::new("test.systems", vec![pass(), pass()]),
+        );
+        run_once(&mut me, slot);
+        assert_eq!(scheduler.suspended_systems().len(), 2);
+        let resume = r#"{"system":"test.failing"}"#;
+        let plan = call_admin(
+            &registry,
+            CallRequest::json(TaskSystemResumeCommand::NAME, resume).dry_run(),
+        );
+        let Some(plan) = plan.result_as::<Plan>() else {
+            panic!("a plan: {:?}", plan.error);
+        };
+        assert_eq!(plan.changes.len(), 1, "{:?}", plan.changes);
+        let resumed = call_admin(
+            &registry,
+            CallRequest::json(TaskSystemResumeCommand::NAME, resume),
+        );
+        assert_eq!(resumed.status, Status::Done, "{:?}", resumed.error);
+        assert!(scheduler.suspended_systems().is_empty());
         drop(me);
     });
 }

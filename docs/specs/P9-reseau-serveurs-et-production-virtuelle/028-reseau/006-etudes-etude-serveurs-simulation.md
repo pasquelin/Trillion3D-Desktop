@@ -1,12 +1,12 @@
 # Étude : le serveur de simulation et le protocole des services en ligne (P9)
 
 Étude de recherche et développement (DEC-140), écrite le 2026-12-05 par l'agent de recherche.
-Elle sert le design `serveurs.md` (P9), `reseau.md` (P9) et le projet Trillion3D Server
+Elle sert le design `serveurs.md` (P9), `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` (P9) et le projet Trillion3D Server
 (DEC-137). Lecture seule, sans code : rien n'a été compilé, mesuré ni lancé. **Aucun chiffre
 ci-dessous n'est une mesure de notre moteur** : ce sont des valeurs publiées par des tiers, avec
 leur matériel quand il est connu, ou des calculs d'hypothèse dits comme tels.
 
-**Ce que cette étude ajoute.** `etude-multijoueur.md` (2026-11-18) a posé le modèle (serveur qui
+**Ce que cette étude ajoute.** `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md` (2026-11-18) a posé le modèle (serveur qui
 fait foi, canaux, services autour) et gardé beaucoup de points « non vérifié ». Cette étude ne la
 refait pas : elle rouvre les sources, ajoute ce qui est paru en 2025 et 2026, chiffre ce qui peut
 l'être (coût d'une partie par cœur, joueurs par canal, mise à l'échelle), cherche les brevets du

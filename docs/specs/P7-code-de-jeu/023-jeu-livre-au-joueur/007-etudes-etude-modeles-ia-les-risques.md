@@ -39,7 +39,7 @@ Index : [etude-modeles-ia.md](005-etudes-etude-modeles-ia.md)
 9. **Permettre à la personne d'ajouter son propre modèle (rang 3 d'ADS) ?**
    Recommandation : **oui plus tard**, avec le même contrôle de format, une action explicite (jamais un clic sur « installer »), et une marque « non vérifié ». Pas dans la première version.
 10. **Un assistant LLM dans l'éditeur qui pilote les commandes (MCP) ?**
-    Recommandation : **oui comme usage de la deuxième étape** : c'est l'usage qui colle le mieux à PIL-4 et DEC-132. Toute action destructrice demandée par lui passe par une confirmation d'une personne (`commandes.md` Q4).
+    Recommandation : **oui comme usage de la deuxième étape** : c'est l'usage qui colle le mieux à PIL-4 et DEC-132. Toute action destructrice demandée par lui passe par une confirmation d'une personne (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` Q4).
 11. **Mesures acceptables pour dire qu'un modèle « marche » ?**
     Recommandation : un banc par modèle (temps de chargement à froid, jetons/s ou secondes par maillage, pic mémoire, impact sur le temps d'image de la vue 3D), sur la machine de référence, avec la commande et le commit (règle `AGENTS.md`). Tout ce qui est CUDA est écrit « conçu sans être mesuré ».
 

@@ -1,5 +1,5 @@
 //! The suite every producer of input that has a thread of its own plays
-//! (`docs/design/presentation.md` §3.20): gilrs, the raw input, the kit of a console; those of
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/023-presentation-la-latence-mesuree-marqueurs-er.md` §3.20): gilrs, the raw input, the kit of a console; those of
 //! the main thread are tried by the suites of their paths. Behind the option
 //! `conformance`, turned on by the tests of a realisation only: never in a shipped game.
 //!

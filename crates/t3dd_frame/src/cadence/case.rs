@@ -1,4 +1,4 @@
-//! The case the mode `auto` takes (`docs/design/frame.md` §3.9): from the cadence of the
+//! The case the mode `auto` takes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9): from the cadence of the
 //! display and the rate of the steps, whether the phase locks, how many images a step lasts or
 //! how many steps an image holds, or whether the delay is measured; and the mode that case
 //! shows an image in. Exact: the rate of the steps is rational, the period of the display in

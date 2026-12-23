@@ -1,5 +1,5 @@
 //! A sum of floats that enters the world, the same to the bit for any size of chunk, any count
-//! of workers and any cutting (docs/design/ecs.md §3.8, Q-ECS11): a sum by pairs aligned on
+//! of workers and any cutting (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8, Q-ECS11): a sum by pairs aligned on
 //! the rank of the row in its group (the row 2i is added to the row 2i + 1, then the pairs two
 //! by two, and so on; a row absent or filtered lets the other branch pass without an
 //! addition). A chunk has a power of two of rows and starts at a multiple of it, so each chunk
@@ -151,7 +151,7 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
             let couple = Some((node.archetype, node.group));
             if current != couple {
                 // The plan ranges its blocks by archetype (its rank of creation), then group
-                // (the order of its key), and only that order is admitted (docs/design/ecs.md
+                // (the order of its key), and only that order is admitted (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/009-operations-en-masse-et-plateformes.md
                 // §3.19). A couple that comes back cannot be known without a memory of the
                 // couples seen, so the check is the order itself: a couple that does not rise
                 // is refused.

@@ -1,6 +1,6 @@
 //! CPU topology detection and placement of critical threads.
 //!
-//! Work package P1. Design: `docs/design/ordonnanceur.md` (§3.3, §3.4, §3.21, §3.23,
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md` (§3.3, §3.4, §3.21, §3.23,
 //! §3.24 point 2, §3.25 point 3, §4; lot L1).
 //!
 //! What the process may use of the processor, by level of cores, read off the frame or
@@ -30,7 +30,7 @@ mod probe;
 mod rule;
 mod system;
 // The machines the tests of other crates are given. Exception (1) of the rule of the aids of
-// tests (docs/regles/07-conventions-rust.md; `005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point 1): under the
+// tests (docs/regles/07-conventions-rust.md; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 1): under the
 // option `test-support` alone, without the debug assertions, because the tests of
 // `t3dd_gpu_metal` call them under the profile `bridge-alloc`, which turns those off.
 #[cfg(any(test, feature = "test-support"))]
@@ -64,7 +64,7 @@ pub use probe::{
 };
 pub use rule::{SystemKind, WorkerPlan, WorkerRules, placement_rule, plan_workers};
 // The placement of the frame workers is held by the foundation, which the reflection and the
-// settings see without the detection of the processor (`001-socle-du-moteur-et-reglages/amendements/076-les-choix-fermes-d-une-crate-basse-tenus-par-leur-crate.md`).
+// settings see without the detection of the processor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub use t3dd_base::Placement;
 pub use topology::{
     CacheDomain, CoreLevel, CpuTopology, Reread, TopologyReader, TopologySource, read_topology,

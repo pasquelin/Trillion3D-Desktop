@@ -1,4 +1,4 @@
-//! The lots of service (`docs/design/frame.md` §3.8): the saves due started at S1, the lot of a
+//! The lots of service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8): the saves due started at S1, the lot of a
 //! deadline of the settings service launched at that deadline, the fan-out told at S2 of each
 //! buffer of a track with the step it applies at; a lot without graphs that allocates nothing;
 //! the budget of a lot read again on a change only, and an overrun counted; a track that plays
@@ -108,7 +108,22 @@ pub(crate) fn two_tracks_served(
     main: impl FnOnce(&Rig, ServiceTemplate) -> ServiceGraph,
     other: impl FnOnce(&Rig) -> ServiceGraph,
 ) -> (Rig, TrackId, TrackId) {
-    let mut rig = Rig::new(2, &FrameSettings::default());
+    let rig = Rig::new(2, &FrameSettings::default());
+    two_tracks_in(rig, sets, (prepare, fanout), systems, main, other)
+}
+
+/// `two_tracks_served`, on the scheduler and the conductor of `rig`.
+pub(crate) fn two_tracks_in(
+    mut rig: Rig,
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    (prepare, fanout): (
+        impl FnOnce(&mut SettingsService),
+        Option<Box<dyn SettingsFanout>>,
+    ),
+    systems: &[StepSystem],
+    main: impl FnOnce(&Rig, ServiceTemplate) -> ServiceGraph,
+    other: impl FnOnce(&Rig) -> ServiceGraph,
+) -> (Rig, TrackId, TrackId) {
     // The registry on the clock of the scheduler, as the facade builds it.
     let registry = Arc::new(test_commands(Some(rig.scheduler.clock())));
     let main_service = ServiceTemplate::main(Arc::clone(&registry));
@@ -617,7 +632,7 @@ const MORE_FRAME_WORKERS: u32 = 3;
 
 /// The costs of the propagation follow the frame workers in force: completed again with their
 /// number when it changes in play, and given again to the worlds — the measure itself does not
-/// depend on it (`core.md` amendment 38 point 9).
+/// depend on it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 38 point 9).
 #[test]
 fn propagation_costs_follow_the_frame_workers() {
     within(|| {
@@ -648,7 +663,7 @@ fn propagation_costs_follow_the_frame_workers() {
 
 /// Under two frame workers the costs of the propagation are taken back from every world, which
 /// goes back to its propagation in series, without a refusal said; two workers again, the
-/// costs come back, completed with them (`frame.md` amendment 35 point 9): 2, then 1, then 0,
+/// costs come back, completed with them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 35 point 9): 2, then 1, then 0,
 /// then 2 workers in play.
 #[test]
 fn propagation_costs_are_taken_back_under_two_frame_workers() {
@@ -801,7 +816,7 @@ impl ServiceSource for WaitFacade {
 }
 
 /// `frame.wait.method` and `frame.wait.spin_margin_us` changed in play take effect at the next
-/// boundary (`frame.md` §9): the lot of service of the main track that comes back makes the
+/// boundary (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §9): the lot of service of the main track that comes back makes the
 /// new wait, which the conductor and its window of lateness say from then on; the wait asked
 /// once is made once.
 #[test]
@@ -837,7 +852,7 @@ fn a_wait_changed_in_play_takes_effect_at_the_next_boundary() {
 /// Fixed (test): a slice of the play other than the default, within the bounds of its setting.
 const NEW_SLICE_US: u32 = 2_000;
 
-/// `frame.wait.play_slice_us` changed in play takes effect at the next boundary (`frame.md`
+/// `frame.wait.play_slice_us` changed in play takes effect at the next boundary (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 35 point 5): the slice is the one of the next play, and the wait, whose method and
 /// margin did not change, is not made again — the margin carried, past the bounds of its
 /// setting, would refuse a wait made again.
@@ -920,7 +935,7 @@ fn a_slice_or_a_slack_out_of_its_bounds_is_refused_in_play() {
 /// Fixed (test): a timer slack other than the default, within the bounds of its setting.
 const NEW_SLACK_NS: u32 = 1_000;
 
-/// `frame.wait.timer_slack_ns` changed in play takes effect at the next boundary (`frame.md`
+/// `frame.wait.timer_slack_ns` changed in play takes effect at the next boundary (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 69): posed on the conductor's thread where the system has a timer slack, said in
 /// the journal elsewhere; the wait, whose method did not change, is not made again.
 #[test]
@@ -966,7 +981,7 @@ fn a_timer_slack_changed_in_play_takes_effect_at_the_next_boundary() {
 
 /// Under `park_then_spin` with a margin of 0 — a wait that reads as a park —, a slice changed
 /// alone does not make the wait again: the conductor compares with the method it asked, not with
-/// the one its wait reads (`frame.md` amendment 35 point 5). The window carried, out of the
+/// the one its wait reads (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 35 point 5). The window carried, out of the
 /// bounds of its setting, would refuse a wait made again.
 #[test]
 fn a_slice_alone_under_a_spin_of_no_margin_keeps_the_wait() {
@@ -1010,7 +1025,7 @@ fn a_slice_alone_under_a_spin_of_no_margin_keeps_the_wait() {
 
 /// A wait refused in play (a margin past the bounds of its setting, refused on every system) is
 /// told to the facade, once, and the wait in force stays: the facade no longer takes it for the
-/// wait in force (`frame.md` amendment 34).
+/// wait in force (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 34).
 #[test]
 fn a_wait_refused_in_play_is_told_to_the_facade() {
     within(|| {

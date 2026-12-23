@@ -1,5 +1,5 @@
 //! The propagation of the placement compiled by the template in the passes of its setting
-//! (`docs/design/ecs.md` amendment 27 points 1 and 2, amendment 46 point 1): in a real graph of
+//! (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md` amendment 27 points 1 and 2, amendment 46 point 1): in a real graph of
 //! a step, played by a conductor on 1 then 8 workers of the frame, the form by depths shares its
 //! passes among the workers, and every global placement has the bits of the recursive
 //! computation.

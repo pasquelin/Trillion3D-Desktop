@@ -4,14 +4,21 @@
 
 use core::cell::Cell;
 
-use t3dd_base::{ErrorCode, NameKey};
-use t3dd_gpu::{BindIndex, BufferId, BufferRange, BufferRef, PassRecorder, PipelineId, TextureId};
+use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
+use t3dd_gpu::{
+    BindIndex, BufferId, BufferRange, BufferRef, PassRecorder, PipelineId, TextureId, UploadSpan,
+};
+use t3dd_module::ServiceRequester;
 
+use crate::compile::form::FormUse;
+use crate::current::{CurrentSlots, CurrentTexture, CurrentTextures};
 use crate::declare::{BufferRead, ContributionId, ImageBlockId, UseToken};
 use crate::error::{RenderGraphError, refused};
 
 /// The stamp of what a recording depends on besides the graph: equal stamps, same commands
-/// (§3.13).
+/// (§3.13). What the code of the pass reads outside the graph is in it; the content of the resources
+/// the pass reads is not, the graph follows it, nor is the size of the image. A code that names the
+/// number of the image, its case or its region gives `ALWAYS`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Stamp(pub u64);
 
@@ -25,7 +32,9 @@ impl Stamp {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ImageFacts {
     pub(crate) image: u64,
+    pub(crate) form: u64,
     pub(crate) extent: [u32; t3dd_gpu::EXTENT_AXES],
+    pub(crate) capacity: [u32; t3dd_gpu::EXTENT_AXES],
     pub(crate) region: u32,
     pub(crate) case: u32,
     pub(crate) layer: u32,
@@ -37,9 +46,21 @@ impl ImageFacts {
         self.image
     }
 
+    /// The number of the form of the graph, never 0 and never used again: a texture the graph keeps
+    /// is made with it, and holds nothing yet under a number not seen before.
+    pub const fn form(&self) -> u64 {
+        self.form
+    }
+
     /// The real extent of the output for this image, under the capacity of the form.
     pub const fn extent(&self) -> [u32; t3dd_gpu::EXTENT_AXES] {
         self.extent
+    }
+
+    /// The extent the form was compiled for: that of the textures that follow the whole output, which
+    /// a draw covers, at least [`Self::extent`].
+    pub const fn capacity(&self) -> [u32; t3dd_gpu::EXTENT_AXES] {
+        self.capacity
     }
 
     /// The region of the upload ring the image writes.
@@ -77,6 +98,23 @@ pub trait PassRecord: Send + Sync + 'static {
         Stamp::ALWAYS
     }
 
+    /// Whether an optional pass has something to do at this image: not due, it is skipped with
+    /// its group. Asked by the plan of each image, of an optional pass only: a few words read,
+    /// never a wait. Not written by its author: always due.
+    fn due(&self, image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
+        let _ = (image, current);
+        true
+    }
+
+    /// Whether a fault `code` of its recording counts against the form. Not for what an image finds
+    /// not there yet and a later one finds, nor for what is newer than the form while the passes that
+    /// follow, deposited, are on their way: it loses its image alone. Asked of a fault only. Not
+    /// written by its author: every fault counts.
+    fn blames(&self, code: ErrorCode) -> bool {
+        let _ = code;
+        true
+    }
+
     /// Records the commands of one unit: `items`, a range of the items of a pass cut into units,
     /// or the whole pass.
     ///
@@ -106,13 +144,26 @@ pub(crate) enum Bound {
     },
 }
 
-/// The address of an image block at one image: its region of the upload ring and its offset.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+impl Bound {
+    /// The index a shader reads it by.
+    const fn index(self) -> BindIndex {
+        match self {
+            Self::Texture { index, .. } | Self::Buffer { index, .. } => index,
+        }
+    }
+}
+
+/// The address of an image block at one image: its region of the upload ring and its offset, by
+/// which the lock of its owner rewrites it; and where a shader reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ImageBlockAddress {
     /// The region of the upload ring.
     pub region: u32,
     /// The offset in the ring.
     pub offset: u64,
+    /// Where a shader reads it: the index of the view of the region and the offset in the region,
+    /// to push with the other data of the pass.
+    pub shader: UploadSpan,
 }
 
 /// The neutral objects of a device, made once by the module, never objects of a form: a texture
@@ -174,15 +225,24 @@ pub struct PassContext<'r> {
     pub(crate) pipelines: &'r [PipelineId],
     pub(crate) facts: ImageFacts,
     /// Whether the pass read the address of an image block: its tape names the slice of this
-    /// image and is not kept (§3.16, until the root of the image, `gpu.md` demand G1).
+    /// image and is not kept (§3.16, until the root of the image, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand G1).
     pub(crate) read_block: Cell<bool>,
-    /// The tokens that did not resolve, counted.
+    /// Why the card refused the first image block a shader could not read: the pass is at fault,
+    /// whatever its code gives back.
+    pub(crate) block_fault: Option<ErrorCode>,
+    /// The tokens refused, counted: not resolved, or without what was asked of them.
     pub(crate) refused: Cell<u32>,
     /// Whether each use of the pass, at its rank, was bound: what says a use never bound.
     pub(crate) bound_uses: &'r [core::sync::atomic::AtomicBool],
     /// Whether each use of the pass, at its rank, names an import whose producer is gone at this
     /// image: read through the neutral object of its kind (§3.6).
     pub(crate) lost_uses: &'r [core::sync::atomic::AtomicBool],
+    /// The uses of the pass, by their rank: the import each names.
+    pub(crate) uses: &'r [FormUse],
+    /// The current textures of the form, as the plan of this image read them.
+    pub(crate) current: &'r CurrentSlots,
+    /// What asks the point of service.
+    pub(crate) service: Option<&'r ServiceRequester>,
 }
 
 impl core::fmt::Debug for PassContext<'_> {
@@ -198,6 +258,15 @@ impl<'r> PassContext<'r> {
     /// The recorder of the card: its cuts and its header are already set.
     pub fn recorder(&mut self) -> &mut PassRecorder<'r> {
         &mut self.recorder
+    }
+
+    /// Asks a point of service after this image. A pass whose bytes the upload ring had no room for
+    /// (`PassRecorder::upload`, `gpu.upload_full`) asks it: the ring grows there. One atomic word when
+    /// one is asked already; never a wait.
+    pub fn ask_service(&self) {
+        if let Some(service) = self.service {
+            service.request();
+        }
     }
 
     /// What `token` resolves to in this pass, `None` for a token of another pass or of another
@@ -225,7 +294,10 @@ impl<'r> PassContext<'r> {
     /// The index a shader reads the resource of `token` by, for this pass and this image: the
     /// one way to an index of a resource of the graph. A token of another pass gives the index
     /// of the neutral texture, counted; an import whose producer is gone, the index of the
-    /// neutral object of its kind.
+    /// neutral object of its kind. A resource no pass of the form reads or writes in a shader (a
+    /// target only drawn into, an imported buffer only copied or read as indirect arguments) gives
+    /// the index of the neutral object of its kind too, counted: to read it in a shader, declare
+    /// that use.
     ///
     /// Nothing else gives an index: a resource named without the token of a use of the pass does
     /// not compile (`undeclared_resource_cannot_be_bound`).
@@ -239,10 +311,18 @@ impl<'r> PassContext<'r> {
     /// }
     /// ```
     pub fn bind(&self, token: UseToken) -> BindIndex {
-        match self.object(token) {
-            Some(Bound::Texture { index, .. } | Bound::Buffer { index, .. }) => index,
-            None => self.neutral.texture_index,
+        let Some(bound) = self.resolve(token) else {
+            return self.neutral.texture_index;
+        };
+        let neutral = self.neutral.instead_of(bound).index();
+        if self.lost(token) {
+            return neutral;
         }
+        let index = bound.index();
+        if index == neutral {
+            self.refuse();
+        }
+        index
     }
 
     /// Whether the use of `token` names an import whose producer is gone at this image.
@@ -288,6 +368,15 @@ impl<'r> PassContext<'r> {
         }
     }
 
+    /// The current texture `token` names in this pass, its size and its format: the one reading
+    /// of its cell for this image, whatever its owner published since. `None` for a token of
+    /// another pass, counted, and for a use of a resource that is no current import.
+    pub fn current(&self, token: UseToken) -> Option<CurrentTexture> {
+        self.resolve(token)?;
+        let used = self.uses.get(usize::from(token.rank()))?;
+        self.current.texture(used.resource)
+    }
+
     /// The buffer of the card `token` names in this pass, for a copy; `None` for a token of
     /// another pass, of a texture, of a range of the upload ring or of an import whose producer
     /// is gone, counted.
@@ -309,7 +398,7 @@ impl<'r> PassContext<'r> {
         }
     }
 
-    /// Counts a token that did not resolve.
+    /// Counts a token refused.
     fn refuse(&self) {
         self.refused.set(self.refused.get().saturating_add(1));
     }
@@ -341,21 +430,37 @@ impl<'r> PassContext<'r> {
         self.recorder.set_pipeline(pipeline).map_err(refused)
     }
 
-    /// The address of the image block `id` at this image; `None` for a block of another
-    /// contribution, counted.
-    pub fn image_block(&self, id: ImageBlockId) -> Option<ImageBlockAddress> {
+    /// The address of the image block `id` at this image, a shader's included: the tape then names
+    /// the upload ring and is not kept. `None` for a block of another contribution, counted; and
+    /// for a block the card does not let a shader read yet (`gpu.not_resident_yet`): the pass is
+    /// then at fault with that code, skipped with its group and counted, whatever its code gives
+    /// back.
+    pub fn image_block(&mut self, id: ImageBlockId) -> Option<ImageBlockAddress> {
         let found = (id.contribution == self.contribution)
-            .then(|| self.blocks.get(usize::from(id.rank)))
+            .then(|| self.blocks.get(usize::from(id.rank)).copied())
             .flatten();
-        let Some(&(_, offset, _)) = found else {
+        let Some((_, offset, bytes)) = found else {
             self.refuse();
             return None;
         };
         self.read_block.set(true);
-        Some(ImageBlockAddress {
-            region: self.facts.region,
-            offset: self.block_base.saturating_add(offset),
-        })
+        let offset = self.block_base.saturating_add(offset);
+        let block = BufferRange {
+            buffer: BufferRef::Upload,
+            offset,
+            bytes: u64::from(bytes),
+        };
+        match self.recorder.upload_span(&block) {
+            Ok(shader) => Some(ImageBlockAddress {
+                region: self.facts.region,
+                offset,
+                shader,
+            }),
+            Err(error) => {
+                self.block_fault.get_or_insert(error.code());
+                None
+            }
+        }
     }
 
     /// The real extent of this image, under the capacity of the form.
@@ -379,15 +484,19 @@ mod tests {
     fn the_facts_give_what_the_plan_wrote() {
         let facts = ImageFacts {
             image: 9,
+            form: 7,
             extent: [4, 2],
+            capacity: [5, 3],
             region: 1,
             case: 0,
             layer: 3,
         };
         assert_eq!(facts.history_layer(), 3);
+        assert_eq!(facts.form(), 7);
         assert_eq!(facts.case(), 0);
         assert_eq!(facts.region(), 1);
         assert_eq!(facts.extent(), [4, 2]);
+        assert_eq!(facts.capacity(), [5, 3]);
         assert_eq!(facts.image(), 9);
     }
 }

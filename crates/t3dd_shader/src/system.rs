@@ -16,7 +16,7 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::{ErrorCode, HasErrorCode, MonotonicClock, NS_PER_US};
 use t3dd_collections::{ContentHash, FastMap, FastSet, NameId};
 use t3dd_gpu::{
-    ConstantValue, DeviceId, FixedState, GpuDevice, GpuError, PieceUse, PipelineDesc,
+    ConstantValue, DeviceId, FixedState, GpuDevice, GpuError, OwnerKey, PieceUse, PipelineDesc,
     PipelineFallbacks, PipelineId, PipelineKey, PipelineKind, PipelineReads, PipelineSort,
     PipelineState, SealedArtifact, StageEntry, TargetShape, VerifiedPackage,
 };
@@ -26,14 +26,15 @@ use t3dd_shader_package::format::{
 use t3dd_shader_package::{PackageBytes, read_package};
 
 use crate::durations::Durations;
-use crate::error::ShaderError;
+use crate::error::{LOADED_PART, SEAL_PART, ShaderError};
 use crate::fill;
 use crate::gate::LoadGate;
 use crate::known::{Drained, KnownCases};
 use crate::order::{PrepareItem, PrepareOrder, PrepareQueue};
 use crate::recipe::{
-    AxisKind, AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId, Resolved, axis_kind,
+    AxisKind, AxisValues, Need, PackageId, PipelineQuality, RecipeId, Resolved, axis_kind,
 };
+use crate::refusals::place_of;
 use crate::variants::{Candidate, UnforeseenFallback, UnforeseenQueue, VariantTableBuilder};
 
 /// What a creation asked after the loading does (`shader.after_load.policy`, §3.9).
@@ -461,7 +462,8 @@ pub(crate) struct NeedCounts {
 /// The system of the module.
 pub struct ShaderSystem {
     config: ShaderConfig,
-    layouts: &'static [(&'static str, ContentHash)],
+    /// The shared structures compiled in the game, as the recipes declared so far read them.
+    layouts: Vec<(&'static str, ContentHash)>,
     account: MemoryAccount,
     packages: Vec<Option<LoadedPackage>>,
     package_generations: Vec<u32>,
@@ -670,13 +672,10 @@ fn queue_key(recipe: RecipeId, variant: usize) -> u64 {
 }
 
 impl ShaderSystem {
-    /// A system configured by `config`; `layouts`, the shared structures compiled in the game
-    /// (their names and the hashes of their layouts), against which each package is compared at
-    /// its loading; `account`, what the memory of its pipelines counts against; `unforeseen`, the
-    /// queue its tables deposit their cases in.
+    /// A system configured by `config`; `account`, what the memory of its pipelines counts
+    /// against; `unforeseen`, the queue its tables deposit their cases in.
     pub(crate) fn new(
         config: ShaderConfig,
-        layouts: &'static [(&'static str, ContentHash)],
         account: MemoryAccount,
         unforeseen: std::sync::Arc<UnforeseenQueue>,
         clock: MonotonicClock,
@@ -687,7 +686,7 @@ impl ShaderSystem {
                 policy: AfterLoadPolicy::Never,
                 ..config
             },
-            layouts,
+            layouts: Vec::new(),
             account,
             packages: Vec::new(),
             package_generations: Vec::new(),
@@ -775,9 +774,19 @@ impl ShaderSystem {
         }
     }
 
-    /// The shared structures compiled in the game, each package is compared with.
-    pub(crate) fn layouts(&self) -> &'static [(&'static str, ContentHash)] {
-        self.layouts
+    /// The shared structures compiled in the game, each package is compared with at its loading:
+    /// those of the recipes declared before it.
+    pub(crate) fn layouts(&self) -> &[(&'static str, ContentHash)] {
+        &self.layouts
+    }
+
+    /// Notes shared structures compiled in the game, their names and the hashes of their layouts.
+    pub(crate) fn note_layouts(&mut self, structures: &[(&'static str, ContentHash)]) {
+        for structure in structures {
+            if !self.layouts.contains(structure) {
+                self.layouts.push(*structure);
+            }
+        }
     }
 
     /// The configuration in force.
@@ -801,7 +810,7 @@ impl ShaderSystem {
     }
 
     /// Whether `device` is the device the module serves, by its number (row 4 of
-    /// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`):
+    /// `010-carte-graphique/docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`):
     /// set by the first point of service or the first request that reaches one; one
     /// device at a time until several GPUs are served (lot `gpu-L9`).
     pub(crate) fn serves(&self, device: DeviceId) -> bool {
@@ -893,16 +902,16 @@ impl ShaderSystem {
             .flatten()
             .any(|decl| names.contains(&decl.name_id))
         {
-            return Err(refused("recipe name loaded already"));
+            return Err(refused(LOADED_PART));
         }
         let table = prepared
             .bytes
             .as_slice()
             .get(prepared.table.clone())
-            .ok_or(refused("seal"))?;
+            .ok_or(refused(SEAL_PART))?;
         let verified = device
             .verify_package(table, &prepared.signature)
-            .map_err(|_| refused("seal"))?;
+            .map_err(|_| refused(SEAL_PART))?;
         let package_index = free_slot(&mut self.packages, &mut self.package_generations);
         let generation = self.package_generations[package_index] + 1;
         let package = PackageId::from_raw(
@@ -1087,7 +1096,7 @@ impl ShaderSystem {
             .filter(|(_, held)| held.iter().any(|pipeline| theirs.contains(pipeline)))
             .map(|(owner, _)| *owner)
             .collect();
-        owners.sort_unstable_by_key(|owner| owner.0);
+        owners.sort_unstable();
         // The slots whose every neutral matter goes: no other takes over.
         let held_neutrals: FastSet<Slot> = self
             .neutrals
@@ -1408,7 +1417,8 @@ impl ShaderSystem {
     /// Binds the recipe `recipe` the code declares (generated from its manifest) to the recipe
     /// of the same name a loaded package declares, checked once: each entry point it names exists
     /// in a variant of the package at its stage, each shared structure it reads has the layout of
-    /// the package, and its axes, its fixed state and its targets are the package's.
+    /// the package, and its axes, its fixed state and its targets are the package's. A package
+    /// read later is compared with these structures at its loading, whatever this answers.
     ///
     /// # Errors
     ///
@@ -1419,6 +1429,7 @@ impl ShaderSystem {
     /// read, or axes, a fixed state or targets that differ.
     pub fn declare(&mut self, recipe: &RecipeDecl) -> Result<RecipeId, ShaderError> {
         let refused = |part: &'static str| ShaderError::PackageRefused { part };
+        self.note_layouts(recipe.structures);
         let found = self
             .recipe_named(recipe.name)
             .and_then(|id| self.recipe(id))
@@ -1503,6 +1514,19 @@ impl ShaderSystem {
     /// The line of the live `recipe`, read in its slot.
     pub(crate) fn recipe_line(&self, recipe: RecipeId) -> Option<RecipeLine> {
         self.recipe(recipe).map(line_of)
+    }
+
+    /// The file of the loaded `package`.
+    pub(crate) fn package_path(&self, package: PackageId) -> Option<&Path> {
+        package_in(&self.packages, package).map(|loaded| &*loaded.path)
+    }
+
+    /// Whether `prepared` is a loaded package read again from its own file, byte for byte: the hash
+    /// of its whole form, since the signature covers its programs alone.
+    pub(crate) fn holds(&self, prepared: &PreparedPackage) -> bool {
+        self.packages.iter().flatten().any(|loaded| {
+            loaded.hash == prepared.hash && place_of(&loaded.path) == place_of(&prepared.path)
+        })
     }
 
     /// The loaded packages.
@@ -1816,7 +1840,7 @@ impl ShaderSystem {
     }
 
     /// Takes the end of the loading of the layer (row 3 of
-    /// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`), said by the module `gpu`
+    /// `010-carte-graphique/docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`), said by the module `gpu`
     /// at the first closing of the window of loading (`GpuDevice::mark_loading_done`): the module
     /// holds none of its own, so that the two never differ. At the point of service.
     pub(crate) fn follow_loading(&mut self, device: &GpuDevice) {
@@ -2587,7 +2611,9 @@ impl ShaderSystem {
             .iter()
             .map(|pipeline| self.by_pipeline.get(pipeline).copied())
             .collect::<Option<Vec<usize>>>()
-            .ok_or(ShaderError::UnknownPipeline { owner: owner.0 })?;
+            .ok_or(ShaderError::UnknownPipeline {
+                owner: owner.word(),
+            })?;
         for rank in ranks {
             // During the loading, by the one rule: waited for while pending, its failure counted.
             if self.enters_gate(Need::ForLoad) {
@@ -2624,7 +2650,7 @@ impl ShaderSystem {
 
     /// One point of service: reads the ends of the creations that `ended` names (the layer gives
     /// them at each end, row 1 of
-    /// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`), or of every creation in flight
+    /// `010-carte-graphique/docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`), or of every creation in flight
     /// when
     /// `reread` (ends lost to a full ring, or the first watch of the device); gives back to the
     /// layer the pipelines forgotten that wait to be; hands the gate as many creations from its

@@ -2,7 +2,7 @@
 //! node, the state of the boundary of a track, the variants of the template, and the hook of end
 //! of the lots of steps.
 //!
-//! `docs/design/frame.md` §3.7, §3.15, §3.16.
+//! `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.15, §3.16.
 //!
 //! - **One graph per step, re-armed.** The template orders the phases `boundary`,
 //!   `simulate`, `react`, `publish` and `send`: node 1 (boundary and clock, exclusive), node 2
@@ -77,6 +77,11 @@ pub mod codes {
         pub NODE_INPUT_NOT_LOT = "frame.node_input_not_lot";
         /// A system declares a phase the template of the step does not have.
         pub UNKNOWN_PHASE = "frame.unknown_phase";
+        /// No system of the track has the name a command gives; a node of the template is none.
+        pub UNKNOWN_SYSTEM = "frame.unknown_system";
+        /// A predicted system, or one of the authority, is not switched while another world plays
+        /// the same steps: the two worlds would diverge.
+        pub SYSTEM_SWITCH_DIVERGES = "frame.system_switch_diverges";
         /// The constraints of order of the systems of a phase make a cycle.
         pub ORDER_CYCLE = "frame.order_cycle";
         /// A step closed past the room its slot reserved for the steps of a lot.
@@ -106,7 +111,7 @@ pub(crate) mod errors {
     use crate::track::FrameError;
 
     /// The system `system`, of the phase `publish`, is exclusive: it would change the structure
-    /// of the world at once (`frame.md` amendment 58 point 22).
+    /// of the world at once (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 22).
     pub(crate) fn structure_in_publish(system: &'static str) -> FrameError {
         EngineError::new(
             codes::STRUCTURE_IN_PUBLISH,
@@ -232,7 +237,7 @@ pub(crate) mod errors {
         MessageTemplate::checked("{what}", &["what"], None, None);
 
     /// The template of the refusal of the declaration of a system when it is built: the same
-    /// text, whose reason says what to change (`frame.md` amendment 57 point 11 (e)), and the hint
+    /// text, whose reason says what to change (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 11 (e)), and the hint
     /// that sends the author to it.
     static DECLARATION_REFUSED: MessageTemplate = MessageTemplate::checked(
         "{what}",

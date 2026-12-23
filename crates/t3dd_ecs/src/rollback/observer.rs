@@ -1,4 +1,4 @@
-//! The observer of the structure of the going back (docs/design/ecs.md §3.17.2, amendment 75
+//! The observer of the structure of the going back (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2, amendment 75
 //! points 4 and 15): at the end of each application it keeps the records of the entities
 //! followed, open until the photo of their step closes them; it notes the origin of the batch —
 //! a batch of a service raises the floor to its step, a batch `World` or `Cell` does not —; it

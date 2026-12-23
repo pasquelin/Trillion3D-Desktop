@@ -31,7 +31,7 @@ journal visuel exporté, au profil exporté et à la partie enregistrée.
 | Colonne | Contenu | Toujours ? |
 |---------|---------|:---:|
 | actions | commandes de jeu appliquées au pas, avec leur joueur (DEC-132, DEC-136) ; commandes de débogage qui changent le monde | oui |
-| environnement | valeurs non déterministes lues par la simulation (`frame.md`) | oui |
+| environnement | valeurs non déterministes lues par la simulation (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) | oui |
 | empreinte | empreinte du monde, tous les `M` pas (`replay.fingerprint_every_steps`) | selon `M` |
 | photo | photo du monde (P1), complète ou par écart | selon l'intervalle |
 | formes, messages, valeurs, événements | journal visuel | si allumé |
@@ -78,7 +78,7 @@ celle de P1. La compression tourne dans la famille `debug_capture`, à budget. S
 retard, une photo saute et le compte `lost_photos` monte : le pas n'attend jamais (D15).
 
 **L'écriture.** `replay.capture.save` écrit l'anneau entier sur disque en fond (`persist` de
-`commandes.md`), une fois le problème vu. Un point d'arrêt peut le faire seul (action `capture`, §3.8.1).
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), une fois le problème vu. Un point d'arrêt peut le faire seul (action `capture`, §3.8.1).
 Le plantage du jeu déclenche l'écriture par la sentinelle (029, 023) si le réglage
 `replay.capture.save_on_crash` est vrai.
 

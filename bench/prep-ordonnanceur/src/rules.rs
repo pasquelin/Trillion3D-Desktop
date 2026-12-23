@@ -1,4 +1,4 @@
-//! The demand's rules (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md`), as DEC-130 rewrote
+//! The demand's rules (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`), as DEC-130 rewrote
 //! them (2026-11-18), applied to what was measured: one verdict per question of the design (Q-S1
 //! to Q-S10), with the figures it reads. Between two measured options, no relative threshold: the
 //! one that wins beyond the noise of DEC-103 is taken, whatever the gain, the fallback in the
@@ -66,19 +66,19 @@ const REREAD_P99_US: f64 = 50.0;
 const WEIGHT_COLD_SECONDS: f64 = 3.0;
 /// What decides, as the demand writes it since DEC-130: the reading by DEC-130 (`verdict`, the
 /// same as `dec_130`), the absolute budgets unchanged.
-const DECIDED_BY: &str = "the demand as DEC-130 rewrote it (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md, 2026-11-18): its reading by DEC-130 decides (verdict, dec_130), whatever the gain beyond the noise; the absolute budgets are unchanged";
+const DECIDED_BY: &str = "the demand as DEC-130 rewrote it (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md, 2026-11-18): its reading by DEC-130 decides (verdict, dec_130), whatever the gain beyond the noise; the absolute budgets are unchanged";
 /// What decides Q-S10: no rule of the demand; the probe's rates are published for the architect.
-const DECIDED_BY_PROBE: &str = "no rule of the demand decides Q-S10 (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md, 2026-11-18): the probe's rates are published, the architect of ordonnanceur.md reads them; dec_130 is not read here";
+const DECIDED_BY_PROBE: &str = "no rule of the demand decides Q-S10 (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md, 2026-11-18): the probe's rates are published, the architect of ordonnanceur.md reads them; dec_130 is not read here";
 /// What decides Q-S5 in the second pass: the comparison waits for `bench/ordonnanceur`; the
 /// reading by DEC-130 of C4 is published for information.
 const DECIDED_BY_STEALING: &str = "the comparison of the local queues waits for bench/ordonnanceur (ordonnanceur.md §12), which decides it; here c4_compared.dec_130, the reading by DEC-130 of C4, is published for information and decides nothing";
 /// What decides Q-S5, its queues: the rule of the allocations; the reading by DEC-130 there gives
 /// the figures `bench/ordonnanceur` compares the engine's fixed queue to.
-const DECIDED_BY_QUEUES: &str = "the rule of the allocations of the demand (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md, 2026-11-18) decides the verdict: C1 allocating where it must grow and C2 for every producer count, the design keeps its own queues; the reading by DEC-130 (dec_130_rule) decides nothing here, it gives the figures (thresholds_for_bench_ordonnanceur) bench/ordonnanceur compares the engine's fixed queue to; the bounded queue (c3) has its own verdict, decided by an absolute budget, which its decided_by says";
+const DECIDED_BY_QUEUES: &str = "the rule of the allocations of the demand (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md, 2026-11-18) decides the verdict: C1 allocating where it must grow and C2 for every producer count, the design keeps its own queues; the reading by DEC-130 (dec_130_rule) decides nothing here, it gives the figures (thresholds_for_bench_ordonnanceur) bench/ordonnanceur compares the engine's fixed queue to; the bounded queue (c3) has its own verdict, decided by an absolute budget, which its decided_by says";
 /// What decides Q-S2, in part A and in Aservice: the reading by DEC-130 to the letter of DEC-103
 /// (`verdict`, `dec_130`); the one with the clock's case (`…_with_the_clock_case`), published
 /// beside, depends on question 7 of the design.
-const DECIDED_BY_SERVICE: &str = "the demand as DEC-130 rewrote it (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md, 2026-11-18): its reading by DEC-130, to the letter of DEC-103, decides (verdict, dec_130); the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case) is published beside and depends on ordonnanceur.md question 7";
+const DECIDED_BY_SERVICE: &str = "the demand as DEC-130 rewrote it (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md, 2026-11-18): its reading by DEC-130, to the letter of DEC-103, decides (verdict, dec_130); the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case) is published beside and depends on ordonnanceur.md question 7";
 /// The clock's case of the common noise rule (`bench_runner`), in words, its factor read there.
 fn clock_case() -> String {
     format!("a gap under {ONE_STEP_FACTOR} steps, both ranges zero, is {BELOW_THE_CLOCK}")
@@ -712,7 +712,7 @@ impl<'a> Outcome<'a> {
     }
 }
 
-/// Q-S2 of the calm remeasure: the three service series of Aservice (`ordonnanceur.md` §3.25
+/// Q-S2 of the calm remeasure: the three service series of Aservice (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25
 /// point 1), read by DEC-130 on the frame speed and on the progress of the service.
 fn service_series(s: &Value) -> Value {
     if s.is_null() {
@@ -915,7 +915,7 @@ fn probe_case(
     read
 }
 
-/// Q-S10 of the remeasures: the speed probe in each case this result holds (`ordonnanceur.md`
+/// Q-S10 of the remeasures: the speed probe in each case this result holds (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 /// §3.25 point 3): on the machine as it is and beside a load (Aprobe, one play, one reference),
 /// under each bridle of A5 and the low power mode on (E2), against Aprobe's reference; a launch
 /// already bridled (A5start), against that reference and against its own, a limit of the design.
@@ -1497,7 +1497,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     let share_at_least =
         |x: &Value, key: &str| x[key].as_f64().is_some_and(|s| s >= CALIBRATION_SHARE);
     let holds = |x: &Value| share_at_least(x, SHARE_WITHIN_THE_GAP);
-    // The two methods (`ordonnanceur.md` §3.25 point 5), on the calm starts, at the design's count.
+    // The two methods (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 5), on the calm starts, at the design's count.
     let calm_short = per_round_trips(calm, first, AFTER_A_SHORT_SLEEP);
     let under_the_duration = |x: &Value| share_at_least(x, "share_under_the_duration");
     let mut methods = methods_read(
@@ -1638,7 +1638,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     })
 }
 
-/// The two methods of B4 read by DEC-130 (`ordonnanceur.md` §3.25 point 5): the method nearer
+/// The two methods of B4 read by DEC-130 (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 5): the method nearer
 /// B1's median (frame to frame, asleep 50 µs) beyond the noise wins, whatever its lead; in the
 /// noise, the back-to-back method stays; a method that does not last under 20 ms in 90 % of the
 /// calm starts is out (a budget, absolute). `back` and `short`: the calm figures of each, at the
@@ -1689,7 +1689,7 @@ fn methods_read(
 }
 
 /// The C3 series: the worst p99.9 of a push and of a pop. The verdict comes from the series whose
-/// producers and consumers fit the processors (`ordonnanceur.md` §3.25 point 6), the rule applied
+/// producers and consumers fit the processors (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 6), the rule applied
 /// only if the series at [`C3_PRODUCERS`] producers misses the budget too; without that series
 /// (part C always runs it: without it, not measured). Every outcome says what decides it, not
 /// measured and not posed alike.
@@ -1702,7 +1702,7 @@ fn bounded_queue(c: &Value) -> Value {
 /// What decides the verdict of C3: the absolute budget, written from its constants.
 fn bounded_queue_decided_by() -> String {
     format!(
-        "the absolute budget of the demand (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md, 2026-11-18), unchanged by DEC-130: the worst p99.9 of a push and of a pop at most {} µs, read on the series that fits the processors, the rule applied only if the series at {C3_PRODUCERS} producers misses it too; no reading by DEC-130 here",
+        "the absolute budget of the demand (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md, 2026-11-18), unchanged by DEC-130: the worst p99.9 of a push and of a pop at most {} µs, read on the series that fits the processors, the rule applied only if the series at {C3_PRODUCERS} producers misses it too; no reading by DEC-130 here",
         QUEUE_P999_NS / 1e3
     )
 }

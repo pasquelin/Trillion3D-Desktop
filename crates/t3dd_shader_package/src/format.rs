@@ -1,4 +1,4 @@
-//! The archived types of a package of shaders (`docs/design/shaders-et-pipelines.md` §3.10): one
+//! The archived types of a package of shaders (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/003-porte-de-chargement-repli-et-paquets.md` §3.10): one
 //! package per API, written once by the tool that prepares the game and read in place by the
 //! module `shader`. No timestamp anywhere: the identity of a package is the hash of its content,
 //! and the same sources give the same bytes.
@@ -511,7 +511,8 @@ pub struct Recipe {
     /// package has one form only. The variant with branches is sorted with the others, by its own
     /// values: it is not taken out of the order.
     pub variants: Vec<Variant>,
-    /// The rank of its variant with branches in `variants`, once they are sorted.
+    /// The rank in `variants`, once they are sorted, of the variant the others fall back on: the
+    /// first the shipped game draws, among those with branches when there are some.
     pub branching: u32,
     /// The family and the pass it draws for, if any.
     pub slot: Option<DrawSlot>,

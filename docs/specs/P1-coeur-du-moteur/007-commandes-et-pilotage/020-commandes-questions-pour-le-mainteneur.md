@@ -35,8 +35,8 @@ E. **Relever `job.cancel`, `job.pause` et `job.resume` ?** Ces commandes `immedi
 
 **Les questions déjà tranchées, avec leur réponse** (1 à 6 tranchées, 7 à 10 devenues M1 à M4).
 Deux réponses attendues par ce design étaient posées ailleurs : le module `scene` (question
-1 de `scene.md`) et le refus d'une écriture de réglage par un système (question 6 de
-`reglages.md`) ; les deux suivent le conseil (DEC-108).
+1 de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) et le refus d'une écriture de réglage par un système (question 6 de
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) ; les deux suivent le conseil (DEC-108).
 
 1. **Vérifier que nos serveurs MCP et UTCP s'entendent avec les outils de référence**,
    qui ne sont pas en Rust (suite de conformité MCP en TypeScript, bibliothèque UTCP de
@@ -216,7 +216,7 @@ par la mesure » ci-dessus.
 
 - La conformité du manuel à UTCP n'est vérifiée que contre notre lecture des pages de la
   spécification ; aucun client UTCP n'a été lancé.
-- L'API de `rmcp` (lue sur 3.10.0 ; retenue : `=3.11.0`) n'a été lue qu'en partie (méthodes du gestionnaire, configuration
+- L'API de `rmcp` (lue sur 3.10.0 ; retenue : `=3.12.0`) n'a été lue qu'en partie (méthodes du gestionnaire, configuration
   du serveur HTTP, transport standard) ; la façon dont un outil émet une progression et
   dont l'extension des travaux se branche est à confirmer au premier lot de `t3dd_mcp`.
 - Les chiffres de §6 sont des budgets proposés ; seuls l'aller-retour (sur un serveur d'écho)
@@ -224,7 +224,7 @@ par la mesure » ci-dessus.
   mesure (DEC-105, DEC-148).
 - Le coût du plan nul du nœud de lecture n'est pas mesuré (`bench/commandes-latence`).
 - La lecture des arguments par `ReflectSeed` (dans `t3dd_reflect`) n'a pas été essayée.
-- La forme d'`ExclusiveTask` et de `FrameTask` est lue dans `ordonnanceur.md` (`13a337d`),
+- La forme d'`ExclusiveTask` et de `FrameTask` est lue dans `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (`13a337d`),
   non essayée avec une frontière de commandes.
 - Que `nix::unistd::getpeereid` (ou `peer_cred` de `tokio`) rende l'identifiant
   d'utilisateur du pair sous macOS 27 : documenté, non essayé.

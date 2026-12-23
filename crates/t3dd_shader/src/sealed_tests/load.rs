@@ -27,11 +27,11 @@ use t3dd_gpu::GpuDevice;
 
 use super::TestShaders;
 use super::system::{
-    PATH, config, kernel_of, load, loaded_triangle, none_shipped, on_device, one_shipped,
-    opened_triangle, system_of, triangle_of, twin_triangles, until_open,
+    HeldWorker, PATH, config, kernel_of, load, loaded_triangle, none_shipped, on_device,
+    one_shipped, opened_triangle, system_of, triangle_of, twin_triangles, until_open,
 };
 use crate::order::PrepareOrder;
-use crate::recipe::{AxisValues, Need, OwnerKey, PipelineQuality};
+use crate::recipe::{AxisValues, Need, PipelineQuality, owner_key};
 use crate::system::{AfterLoadPolicy, ShaderConfig, ShaderSystem, prepare_package};
 use crate::variants::{UnforeseenFallback, UnforeseenQueue};
 
@@ -203,7 +203,7 @@ pub(super) fn package_value(
     inventory: Vec<InventoryEntry>,
 ) -> Package {
     let interface_of = |name: &str| match name {
-        "write_args" | "read_texels" => 1,
+        "write_args" | "read_span" | "read_texels" | "sample_case" => 1,
         _ => 0,
     };
     Package {
@@ -252,16 +252,17 @@ pub(super) fn gpu_host_with(
     scheduler: &t3dd_tasks::Scheduler,
     extra: Vec<Box<dyn SettingSetValue>>,
 ) -> ModuleHost {
-    host_of_modules(scheduler, &[&GPU], extra)
+    host_of_modules(scheduler, &[&GPU], extra).0
 }
 
 /// A host of `modules` (the module `gpu` on the reference backend among them), prepared on
-/// `scheduler`, reading `extra` beside the choice of the backend of `gpu`.
+/// `scheduler`, reading `extra` beside the choice of the backend of `gpu`; with the registry of
+/// their commands.
 pub(crate) fn host_of_modules(
     scheduler: &t3dd_tasks::Scheduler,
     modules: &[&'static PresentModule],
     extra: Vec<Box<dyn SettingSetValue>>,
-) -> ModuleHost {
+) -> (ModuleHost, Arc<t3dd_command::Registry>) {
     let clock = MonotonicClock::start();
     let Ok(mut host) = ModuleHost::declare(
         modules,
@@ -298,10 +299,11 @@ pub(crate) fn host_of_modules(
         settings: &settings,
         clock,
     };
-    let Ok(()) = prepare(&mut host, scheduler, &Arc::new(registry), &given, &|_| true) else {
+    let registry = Arc::new(registry);
+    let Ok(()) = prepare(&mut host, scheduler, &registry, &given, &|_| true) else {
         panic!("the modules of the test are prepared, gpu on the reference backend");
     };
-    host
+    (host, registry)
 }
 
 /// One point of service of the host, as the facade makes it.
@@ -358,7 +360,6 @@ fn whole_inventory_prepared_before_load_done() {
     };
     let mut system = ShaderSystem::new(
         config,
-        &[],
         account,
         UnforeseenQueue::new(NonZeroUsize::MIN.saturating_add(15)),
         t3dd_base::MonotonicClock::start(),
@@ -381,18 +382,28 @@ fn whole_inventory_prepared_before_load_done() {
     assert_eq!(system.prepare_inventory(), 3);
     let gate = system.gate();
     assert_eq!(gate.pending(), 3);
+    // No creation ends before the gate is served below: the worker that makes them is held.
+    let worker = HeldWorker::default();
+    let let_go = worker.let_go();
+    worker.hold(&scheduler.job_spawner());
     let _ = system.serve(&device, &[], true);
     assert_eq!(system.waiting(), (2, 1));
 
     // The specialized triangle, still queued, is asked for the loading: it passes to the head with
     // its variant with branches, both created now, their places in the gate kept.
-    let Ok(resolved) = system.request(&device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(7))
-    else {
+    let Ok(resolved) = system.request(
+        &device,
+        triangle,
+        AxisValues(1),
+        Need::ForLoad,
+        owner_key(7),
+    ) else {
         panic!("the triangle is created at its request");
     };
     assert_eq!(resolved.quality, PipelineQuality::Specialized);
     assert_eq!(system.waiting(), (0, 3));
     assert_eq!(gate.pending(), 3);
+    drop(let_go);
 
     // Served until every creation ended: the gate opens, none failed.
     let opened = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
@@ -414,7 +425,7 @@ fn whole_inventory_prepared_before_load_done() {
         triangle,
         AxisValues(3),
         Need::OnDemand,
-        OwnerKey(8),
+        owner_key(8),
     ) else {
         panic!("the unforeseen value falls back");
     };
@@ -466,9 +477,13 @@ fn nothing_created_after_load_by_default() {
         device.mark_loading_done();
         let created = system.counts().created;
         // The variant 1 is declared but not in the inventory: nothing creates it now.
-        let Ok(drawn) =
-            system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(1))
-        else {
+        let Ok(drawn) = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(1),
+        ) else {
             panic!("the variant with branches answers");
         };
         assert_eq!(drawn.quality, PipelineQuality::Branching);
@@ -490,8 +505,13 @@ fn package_in_use_is_not_unloaded() {
         let triangle = triangle_of(&system);
         let _ = system.prepare_inventory();
         until_open(&mut system, device, host);
-        let Ok(_) = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(42))
-        else {
+        let Ok(_) = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::ForLoad,
+            owner_key(42),
+        ) else {
             panic!("the triangle is given");
         };
         assert_eq!(
@@ -501,9 +521,9 @@ fn package_in_use_is_not_unloaded() {
         let Ok((owners, recipes)) = system.package_holders(package) else {
             panic!("the package is loaded");
         };
-        assert_eq!(owners, vec![OwnerKey(42)]);
+        assert_eq!(owners, vec![owner_key(42)]);
         assert!(recipes.is_empty());
-        assert_eq!(system.release(device.id(), OwnerKey(42)), 1);
+        assert_eq!(system.release(device.id(), owner_key(42)), 1);
         assert_eq!(system.unload_package(package), Ok(()));
         assert!(system.recipe_named("test.triangle").is_none());
     });
@@ -544,7 +564,7 @@ fn shape_pipeline_list_admitted_into_the_gate() {
         let mut system = system_of(config());
         let _ = load(&mut system, device, none_shipped(shaders));
         let kernel = kernel_of(&system);
-        let Ok(asked) = system.request(device, kernel, AxisValues(0), Need::Ahead, OwnerKey(5))
+        let Ok(asked) = system.request(device, kernel, AxisValues(0), Need::Ahead, owner_key(5))
         else {
             panic!("the kernel is created ahead");
         };
@@ -555,12 +575,14 @@ fn shape_pipeline_list_admitted_into_the_gate() {
             core::num::NonZeroU32::MIN,
         ));
         assert_eq!(
-            system.admit_shape(device.id(), &[asked.pipeline, stranger], OwnerKey(9)),
-            Err(crate::ShaderError::UnknownPipeline { owner: 9 })
+            system.admit_shape(device.id(), &[asked.pipeline, stranger], owner_key(9)),
+            Err(crate::ShaderError::UnknownPipeline {
+                owner: owner_key(9).word()
+            })
         );
         assert!(gate.is_open(), "a list refused admits nothing");
         assert_eq!(
-            system.admit_shape(device.id(), &[asked.pipeline], OwnerKey(9)),
+            system.admit_shape(device.id(), &[asked.pipeline], owner_key(9)),
             Ok(())
         );
         assert_eq!(gate.pending(), 1, "the shape's pipeline enters the gate");
@@ -569,7 +591,7 @@ fn shape_pipeline_list_admitted_into_the_gate() {
         let Ok((owners, _)) = system.package_holders(system.packages()[0].id) else {
             panic!("the package is loaded");
         };
-        assert_eq!(owners, vec![OwnerKey(5), OwnerKey(9)]);
+        assert_eq!(owners, vec![owner_key(5), owner_key(9)]);
     });
 }
 
@@ -583,17 +605,25 @@ fn pipelines_stay_resident_by_default() {
         let mut system = system_of(config());
         let triangle = opened_triangle(&mut system, device, host, package_of(shaders));
         system.mark_loading_done();
-        let Ok(first) =
-            system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3))
-        else {
+        let Ok(first) = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(3),
+        ) else {
             panic!("the triangle is given");
         };
-        assert_eq!(system.release(device.id(), OwnerKey(3)), 1);
+        assert_eq!(system.release(device.id(), owner_key(3)), 1);
         assert_eq!(system.unowned(), 3);
         let created = system.counts().created;
-        let Ok(again) =
-            system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(4))
-        else {
+        let Ok(again) = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(4),
+        ) else {
             panic!("the triangle is given again");
         };
         assert_eq!(again, first);
@@ -632,9 +662,13 @@ fn prepared_key_is_the_drawn_key() {
         };
         assert_eq!(zero.pipeline, one.pipeline);
         assert_eq!(one.quality, PipelineQuality::Specialized);
-        let Ok(asked) =
-            system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(2))
-        else {
+        let Ok(asked) = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(2),
+        ) else {
             panic!("the variant is given");
         };
         assert_eq!(asked.pipeline, one.pipeline);
@@ -664,7 +698,7 @@ fn level_switch_creates_nothing() {
                 triangle,
                 AxisValues(level),
                 Need::OnDemand,
-                OwnerKey(6),
+                owner_key(6),
             ) else {
                 panic!("the level {level} is given");
             };
@@ -757,7 +791,7 @@ fn no_image_waits_on_a_pipeline() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
         let triangle = loaded_triangle(&mut system, device, none_shipped(shaders));
-        let Ok(_) = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1))
+        let Ok(_) = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1))
         else {
             panic!("the triangle is asked");
         };
@@ -827,9 +861,13 @@ fn the_pause_holds_only_what_is_outside_the_gate() {
         until_open(&mut system, device, host);
         system.mark_loading_done();
         let created = system.counts().created;
-        let Ok(fallback) =
-            system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(2))
-        else {
+        let Ok(fallback) = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(2),
+        ) else {
             panic!("the variant with branches answers while paused");
         };
         assert_eq!(fallback.quality, PipelineQuality::Branching);
@@ -859,7 +897,7 @@ fn a_declared_recipe_binds_to_its_package() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
         let triangle = opened_triangle(&mut system, device, host, package_of(shaders));
-        let Ok(made) = system.request(device, triangle, AxisValues(0), Need::ForLoad, OwnerKey(1))
+        let Ok(made) = system.request(device, triangle, AxisValues(0), Need::ForLoad, owner_key(1))
         else {
             panic!("the triangle is given");
         };
@@ -920,7 +958,7 @@ fn a_declared_structure_is_named_by_the_package() {
             .collect();
         let _ = load(&mut system, device, written(&package));
         let kernel = kernel_of(&system);
-        let Ok(made) = system.request(device, kernel, AxisValues(0), Need::OnDemand, OwnerKey(1))
+        let Ok(made) = system.request(device, kernel, AxisValues(0), Need::OnDemand, owner_key(1))
         else {
             panic!("the kernel is given");
         };

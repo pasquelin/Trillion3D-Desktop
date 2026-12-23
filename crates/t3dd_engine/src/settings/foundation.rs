@@ -1,5 +1,5 @@
 //! The settings of the journal, the names, the identities, the modules and the engine
-//! (docs/design/core.md §9): declared here for `t3dd_journal`,
+//! (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9): declared here for `t3dd_journal`,
 //! `t3dd_collections` and `t3dd_base`, which cannot see the registry, each default and each
 //! bound named by the constant of its crate.
 
@@ -439,7 +439,7 @@ pub struct ModuleSettings {
               takes_effect = reload(host, reason = "the shelves of the works of the background are made with the host"))]
     pub background_per_module: u32,
 
-    /// The places of a depot of loading (`docs/design/core.md` amendment 90 point 3): the values
+    /// The places of a depot of loading (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 90 point 3): the values
     /// posted its taker has not taken yet; past it, a post is given back to its poster, which
     /// posts it again. The registry takes a new value at once, but a depot reads it only at the
     /// installation of its taker: a depot keeps its places until its taker is switched on, or
@@ -512,7 +512,7 @@ pub struct EngineSettings {
     pub track_names: u32,
 }
 
-/// The settings `engine.loading.*`: the window of loading (`docs/design/core.md` amendment 90).
+/// The settings `engine.loading.*`: the window of loading (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 90).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "engine.loading_settings", version = 1, default)]
 #[settings(domain = "engine.loading", group = none)]
@@ -534,7 +534,8 @@ pub struct LoadingSettings {
 #[reflect(name = "engine.service_only_settings", version = 1, default)]
 #[settings(domain = "engine.service_only", group = none)]
 pub struct ServiceOnlySettings {
-    /// The budget of one lot of a host without a track, and the step its commands read.
+    /// The budget of one lot of a host without a track, and the step its commands read; without a
+    /// worker of service, that of a slice of the service its loop plays.
     #[reflect(range(LOT_BUDGET_US_LOWEST..=LOT_BUDGET_US_HIGHEST), unit = "us")]
     #[setting(default = derived(lot_budget_us, reads = [FrameSimSettings::RATE_HZ_NAME]),
               origin = "reasoning: a host without a track serves its commands at the rhythm of a host that has one",
@@ -580,8 +581,8 @@ pub struct StopSettings {
     pub second_signal_exit_ms: u32,
 
     /// How long a process forced out by a signal during a stop waits for the last records of its
-    /// journal to be written and its file closed, before it ends all the same. At 0, it ends at
-    /// once: the records not yet written are lost.
+    /// journal, and the last lines of its stream of errors, to be written, before it ends all the
+    /// same. At 0, it ends at once: what is not yet written is lost.
     #[reflect(range(STOP_LAST_DRAIN_MS_LOWEST..=STOP_LAST_DRAIN_MS_HIGHEST), unit = "ms")]
     #[setting(default = DEFAULT_STOP_LAST_DRAIN_MS, machine = none,
               origin = "reasoning: the last records say why the process was forced out; a drain that hangs must not hold the exit",
@@ -973,7 +974,7 @@ mod tests {
 
     /// A host launched with the former name of the delay, `engine.service_only.drain_retry_us`:
     /// the value goes to `engine.post_retry_us`, and to the loop without a track; the start is
-    /// not refused (`core.md` amendment 35 point 3 (e)).
+    /// not refused (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3 (e)).
     #[test]
     fn the_post_retry_reads_its_former_name() {
         let test = crate::service_only::test_host::host(&[
@@ -992,7 +993,7 @@ mod tests {
 
     /// The channels of the journal are frozen at the start, those of the foundation among them:
     /// `journal.level.<channel>` is a key, written on the command line, read back resolved, and
-    /// put in force on its channel (`core.md` §3.5).
+    /// put in force on its channel (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.5).
     #[test]
     fn a_key_of_the_journal_levels_is_read() {
         let test = crate::service_only::test_host::host(&["--set=journal.level.frame=warning"]);

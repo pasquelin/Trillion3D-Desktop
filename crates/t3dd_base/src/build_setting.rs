@@ -1,4 +1,4 @@
-//! The one reading of a numeric build setting (docs/design/reglages.md §3.13): a whole number given
+//! The one reading of a numeric build setting (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md §3.13): a whole number given
 //! by a variable of the build, read at compile time by `option_env!`, its default when the variable
 //! is not set. The variable may also give one of two words, [`BUILD_VALUE_LEAST`] and
 //! [`BUILD_VALUE_MOST`], which stand for the least and the most value the setting admits, whatever
@@ -18,7 +18,7 @@ use crate::text::{
 
 /// Fixed (format): what the variable of a build setting starts with, before its key in
 /// capitals, each dot an underscore: the form of the variables of the build that the
-/// configuration of a project writes (docs/design/reglages.md §3.13).
+/// configuration of a project writes (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md §3.13).
 pub const BUILD_VARIABLE_PREFIX: &str = "T3DD_";
 
 /// Fixed (format): the word the variable of a build setting gives for the least value the

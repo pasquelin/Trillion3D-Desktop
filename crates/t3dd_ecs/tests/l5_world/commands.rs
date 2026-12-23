@@ -1,4 +1,4 @@
-//! The commands systems send (docs/design/ecs.md §3.8): ranged in the lanes with the key of
+//! The commands systems send (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8): ranged in the lanes with the key of
 //! order of the deferred changes, run on the world at node 1 of the next step
 //! (`World::drain_sent_commands`) in that order, without serialization and without allocation.
 

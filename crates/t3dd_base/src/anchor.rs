@@ -1,6 +1,6 @@
 //! The simulated time of a track, below every crate that reads it: its instants, the anchor of
 //! its rate, and the exact integer conversions between an instant and a step
-//! (`docs/design/frame.md` §3.3, `docs/design/ecs.md` §3.6). Written once: the frame loop
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.3, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md` §3.6). Written once: the frame loop
 //! keeps the anchor, the world compares a deadline with it, and both read these.
 
 use crate::rate::Rate;

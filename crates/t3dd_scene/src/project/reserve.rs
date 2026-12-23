@@ -1,5 +1,5 @@
 //! The reservation of the handles of a projection, in slices, by the scene node of a track
-//! (docs/design/scene.md §3.11, step 2): the only place the loading holds the world. Each
+//! (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.11, step 2): the only place the loading holds the world. Each
 //! passage at the node reserves slices of `scene.load.reserve_chunk` entities while its budget
 //! lasts — twelve bytes written per entity, the clock read between two slices — and leaves the
 //! rest to the next passage. The buffer is only made room for at the start, never filled

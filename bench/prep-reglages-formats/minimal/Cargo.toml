@@ -28,7 +28,7 @@ toml = ["dep:toml", "dep:toml_parser"]
 ron = ["dep:ron"]
 kdl = ["dep:kdl"]
 kdl-span = ["kdl", "kdl/span"]
-# The parser of TOML with its `simd` option, as the engine links it (`scene.md` takes it):
+# The parser of TOML with its `simd` option, as the engine links it (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` takes it):
 # the sets of `toml_edit` and `toml` of the main measure have it, the variant without it not.
 # Weak (`?`): the option alone takes no parser, which no source would use.
 simd = ["toml_parser?/simd"]

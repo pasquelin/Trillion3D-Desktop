@@ -1,4 +1,4 @@
-//! The strict verifier (`docs/design/gpu.md` §3.9, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 6): each list is judged as
+//! The strict verifier (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 6): each list is judged as
 //! it leaves on its native queue, against the state of every resource its passes declare, the
 //! state reserved at the opening, one writer at a time, never a lock nor an allocation.
 
@@ -95,7 +95,7 @@ struct Seen {
 
 /// The state of every resource the passes declared, reserved at the opening. A node is the
 /// rank of a buffer, or the count of buffers plus the rank of a texture. What the opening writes
-/// follows nothing of the capacity (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 15): the places
+/// follows nothing of the capacity (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 15): the places
 /// of the nodes are asked of the allocator at zero, and what is held of a node is pushed at its
 /// first sight, in room reserved untouched, so that a page is given once a node of it is seen.
 #[derive(Debug)]
@@ -606,7 +606,7 @@ impl Verifier {
         say_at_opening(validate.declared_accesses, validate.api, api_active);
         let tracking = validate.tracking;
         // The largest entry a list judged carries: that of an image, or of a background
-        // submission (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 6).
+        // submission (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 6).
         let (image, background) = (
             declared_entry_places(options)?,
             background_entry_places(options)?,
@@ -661,7 +661,7 @@ impl Verifier {
     }
 
     /// Whether it judges now.
-    fn tracks(&self) -> bool {
+    pub(crate) fn tracks(&self) -> bool {
         // Acquire: a judgement that reads it on reads the state the service point reserved.
         self.tracking.load(Ordering::Acquire)
     }
@@ -942,7 +942,7 @@ impl Verifier {
 
     /// Writes the facts of `object`, just made by the calling thread (`create_buffer`,
     /// `create_texture`): what the verifier reads at its first sight of it, without the lock of
-    /// the table of the objects (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 3). Nothing when it does
+    /// the table of the objects (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3). Nothing when it does
     /// not track, `facts` not read.
     pub(crate) fn born(&self, object: DeviceObject, facts: impl FnOnce() -> Facts) {
         self.births.write(object, facts);
@@ -961,6 +961,27 @@ impl Verifier {
             return None;
         }
         self.state.try_borrow_mut().ok()
+    }
+
+    /// For the tests: the layout of the first level of `texture`, seen in a list judged.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn layout_of(&self, texture: TextureId) -> Option<Layout> {
+        // A judgement of another thread holds it for the time of a send.
+        let state = loop {
+            if let Ok(state) = self.state.try_borrow() {
+                break state;
+            }
+            std::thread::yield_now();
+        };
+        let raw = texture.raw();
+        let tracked = state.held(Seat {
+            texture: true,
+            index: raw.index(),
+        })?;
+        (tracked.generation == raw.generation().get())
+            .then(|| state.cases.get(widen(tracked.first)))
+            .flatten()
+            .map(|case| case.layout)
     }
 
     /// Whether the queues must be reread: called by whoever gave the state back, after it did.
@@ -1186,23 +1207,8 @@ impl Judged<'_> {
 
     /// Replays the passes of `view`, each access against the state before its pass.
     fn replay(&mut self, queues: &QueueMap, view: DeclaredView<'_>) -> Result<(), GpuError> {
-        for (pass, uses, cuts) in view.each_pass() {
-            for cut in cuts {
-                match *cut {
-                    SyncCut::Layout {
-                        texture,
-                        range,
-                        from,
-                        to,
-                    } => self.change_layout(pass.pass, texture, range, (from, to))?,
-                    SyncCut::Discard { texture } => {
-                        if let Some(seat) = self.seat(DeviceObject::Texture(texture)) {
-                            self.change(seat, |tracked| tracked.produced = false);
-                        }
-                    }
-                    SyncCut::Stages { .. } | SyncCut::Alias { .. } | SyncCut::Handoff { .. } => {}
-                }
-            }
+        for (pass, uses, cuts, changes) in view.each_pass() {
+            self.change_textures(pass.pass, cuts)?;
             // Its cuts read once for the pass, every access judged against what they join.
             let border = Border::of(queues, view.waits, cuts, (pass.pass, pass.queue));
             for (rank, used) in (0_u32..).zip(uses) {
@@ -1210,6 +1216,29 @@ impl Judged<'_> {
             }
             for used in uses {
                 self.apply(pass.queue, used);
+            }
+            // What the pass leaves its textures in, after its accesses: what the next one finds.
+            self.change_textures(pass.pass, changes)?;
+        }
+        Ok(())
+    }
+
+    /// Replays the cuts of `cuts`, of the pass `pass`, that change what a texture holds.
+    fn change_textures(&mut self, pass: u32, cuts: &[SyncCut]) -> Result<(), GpuError> {
+        for cut in cuts {
+            match *cut {
+                SyncCut::Layout {
+                    texture,
+                    range,
+                    from,
+                    to,
+                } => self.change_layout(pass, texture, range, (from, to))?,
+                SyncCut::Discard { texture } => {
+                    if let Some(seat) = self.seat(DeviceObject::Texture(texture)) {
+                        self.change(seat, |tracked| tracked.produced = false);
+                    }
+                }
+                SyncCut::Stages { .. } | SyncCut::Alias { .. } | SyncCut::Handoff { .. } => {}
             }
         }
         Ok(())
@@ -1413,7 +1442,7 @@ impl Judged<'_> {
             None => None,
         };
         // Read once per generation of its slot, from the facts its creation wrote, without a
-        // lock (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 3); an object gone is not tracked.
+        // lock (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3); an object gone is not tracked.
         let facts = self.verifier.births.read(object)?;
         let place = match known {
             Some((place, first, class, placed)) => {
@@ -1539,7 +1568,7 @@ impl Judged<'_> {
     }
 
     /// Another object of the heap of `tracked`, `object`, that overlaps its range and took its
-    /// memory after its last access (`010-carte-graphique/amendements/078-le-verificateur-strict-fin-de-gpu-l5-depot-de-fond-faits.md` line 4). The list of the heap is kept in the
+    /// memory after its last access (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4). The list of the heap is kept in the
     /// order of the offsets: the walk stops at the first object that begins past the end of the
     /// range. `None` for an object not placed, or alone.
     fn alias_live(&self, object: DeviceObject, tracked: &Tracked) -> Option<DeviceObject> {

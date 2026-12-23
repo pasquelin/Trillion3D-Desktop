@@ -2,7 +2,7 @@
 //! target, end of the last image on the graphics card) and the pacing markers of each
 //! image.
 //!
-//! Written by the lot frame-L2 (`docs/design/frame.md` §3.9, §3.16 point 6).
+//! Written by the lot frame-L2 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, §3.16 point 6).
 //!
 //! Two hooks, without code of a platform here, so that the work package of presentation
 //! fills them without changing the loop: the presentation clock, which P2 fills per platform
@@ -43,6 +43,9 @@ pub trait PresentationClock: Send {
 /// A point of the life of an image that the pacing markers carry.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PacingMarker {
+    /// A lot of steps whose boundaries sample the inputs leaves for the workers: its first node
+    /// samples them. Set after `SimStart`; never set while no sampler is placed.
+    InputSample,
     /// A lot of steps leaves for the workers.
     SimStart,
     /// A lot of steps came back.

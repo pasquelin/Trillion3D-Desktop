@@ -163,6 +163,40 @@ the authority, and the refusal is counted (`authority_refused`) and written to t
 On its own entities, on the entities it predicts, and on a machine that holds the authority,
 every value is written.
 
+## The shape of a value
+
+Some arguments hold a value whose type another argument names: the value of a component, of
+a resource or of an event. Write such a value as plain JSON, an object most of the time, never
+as a text that holds JSON:
+
+```
+t3dd call component.add '{"entity": "17v3", "type": "game.health", "value": {"current": 80}}'
+```
+
+The answer gives a value back the same way. A field left out keeps the starting value of its
+type; `null` leaves the whole value out. A number of 64 bits without a narrow range is written
+as a decimal text (`"18446744073709551615"`), in a value as everywhere else, so that no client
+rounds it.
+
+A value is read once its type is known. A refusal names the field inside the value after the
+place of the value in the arguments: `"field": "/components/2/value/speed"`. One value takes at
+most `command.value_max_bytes` bytes of JSON (1 MiB by default, from 1 KiB to 64 MiB); a
+heavier datum is an asset. The same holds for the arguments that `command.batch` and
+`command.call` carry: write them as an object (`"args": {"value": 3}`); `null` or no `args`
+gives no argument.
+
+## Moving between worlds
+
+A command that moves entities from the world of one track to the world of another
+(`entity.move`) needs both worlds at once. It is a global command: the main track accepts it,
+in its order, and the service of the main track plays it, once both worlds are lent to it.
+
+- At its acceptance, each track it names must be open, and the two must differ.
+- When a world is not lent yet, the call waits at the head of the global commands, never
+  refused for that. The global calls after it keep their order behind it.
+- A track closed while the call waits ends it with `command.not_found`.
+- Its dry run reads both worlds and changes nothing.
+
 ## When a command is refused
 
 | Code | Why |
@@ -176,6 +210,8 @@ every value is written.
 | `ecs.parent_refused` | the parent is not alive, is the entity itself, one of its descendants, or makes a tree too deep |
 | `command.busy` | a part of the world is in use by a node of the step: call again |
 | `ecs.rekey_refused`, `ecs.binding_open`, `ecs.step_open` | the types cannot take new keys now |
+| `command.invalid_arguments` | a value is longer than `command.value_max_bytes`, a field inside it is refused, `args` is not an object, or a move names the same track twice |
+| `command.not_found` | a track a move names is not open, or closed while the move waited |
 
 The reference of every command, its arguments and its result is generated from the registry
 of the commands (`command.describe`).

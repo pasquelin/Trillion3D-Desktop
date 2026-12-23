@@ -1,4 +1,4 @@
-//! The clock of the effects (`docs/design/frame.md` §3.17, §4): the fixed step of the effects,
+//! The clock of the effects (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.17, §4): the fixed step of the effects,
 //! apart from the step of the game and from the image. Advanced at each image by the time shown
 //! times its scale, it gives the effect steps due, and the age of an effect, deduced from the
 //! steps elapsed since its birth, never written in the world.

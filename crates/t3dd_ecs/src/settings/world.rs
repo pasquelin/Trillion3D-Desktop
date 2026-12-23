@@ -1,8 +1,8 @@
-//! The settings of the world that the merged code reads (docs/design/ecs.md §9, amendment 25
+//! The settings of the world that the merged code reads (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, amendment 25
 //! points 1, 4, 5 and 7): the chunks, the table of the entities, the application of the
 //! deferred changes, the structure log, the archetypes, the events, the authority, and three
 //! build settings: the depth of the walk for references, the room of the verdicts kept by
-//! a judgment (docs/design/ecs.md amendment 34 point 11) and the size of the cache of the
+//! a judgment (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 11) and the size of the cache of the
 //! deferred writer (amendment 34 point 6). Each is declared once, here, its
 //! default and its bounds in its attributes: `EcsRules` is made from these sets
 //! (`EcsRules::from_settings`), never from a number of its own.
@@ -41,7 +41,7 @@ pub const REFERENCE_DEPTH_LEAST: u64 = 1;
 
 /// Setting bound (ecs.deferred.reference_depth): the deepest bound. The depth bounds three
 /// things of the walks of the references (the table of a freeze, made at its end, is exact and
-/// bounded by nothing but its types: docs/design/ecs.md amendment 34 point 12): in a walk out
+/// bounded by nothing but its types: docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 12): in a walk out
 /// of a step (a document, a composition), the composites a judgment enters and the chain of
 /// containers it follows, past which a part « may hold one », a walk more, never a wrong
 /// answer (amendment 25 points 23 and 27, amendment 34 point 10); and, in every walk, the
@@ -112,11 +112,11 @@ pub(crate) const CACHED_TYPES_SETTING: BuildSetting = build_setting!(
 // ----- the facts and the settings the rules read --------------------------------------------
 
 /// The first-level data cache a chunk is sized for: the smallest of the levels that carry frame
-/// workers (`CpuLevel::frame_workers` > 0, docs/design/ecs.md amendment 52 point 8), since a
+/// workers (`CpuLevel::frame_workers` > 0, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 8), since a
 /// chunk is read by a worker of any of them; when no level says its frame workers (before the
 /// facade fills them, or a fact given by hand without them), the fastest level in use
 /// (`cpu.levels` lists them from the fastest, and the scheduler puts its frame workers there
-/// first, docs/design/ordonnanceur.md §3.3). `None` when the system does not say the cache.
+/// first, docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md §3.3). `None` when the system does not say the cache.
 fn frame_level_l1d(view: &FactView<'_>) -> Option<u32> {
     let levels = view.levels(CPU_LEVELS);
     let cache = |level: &CpuLevel| {
@@ -305,7 +305,7 @@ pub struct EcsApplySettings {
     /// boundary: about 1 ms at 120 steps per second.
     #[reflect(range(0.01..=1.0), unit = "ratio")]
     #[setting(default = 0.125, machine = none,
-              origin = "to_measure: with scene.md, a share of the step",
+              origin = "to_measure: with docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md, a share of the step",
               scope = track, sources = "project, scene", writer = author)]
     pub batch_budget_fraction: f64,
 
@@ -646,7 +646,7 @@ impl EcsSettings {
     /// its fields given by the rule of their setting (`PublishedCopies::sets_with_origin`), over the
     /// rules `given` for a set it holds no copy of, on its `facts` (`World::apply_settings_delta`).
     /// The size of a chunk comes from the rule when its copy says so, never because the rule
-    /// gives the same: a size written that equals it is given (docs/design/ecs.md amendment 25
+    /// gives the same: a size written that equals it is given (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25
     /// point 34 (d)). Nothing allocated.
     pub(crate) fn rules_of_copies<'c>(
         given: &EcsRules,
@@ -957,7 +957,7 @@ mod tests {
     }
 
     /// The chunk rule takes the smallest first-level cache of the levels that carry frame
-    /// workers; with none said, the fastest level in use (docs/design/ecs.md amendment 52
+    /// workers; with none said, the fastest level in use (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52
     /// point 8).
     #[test]
     fn chunk_rule_takes_the_smallest_cache_of_the_frame_levels() -> Outcome {
@@ -1673,7 +1673,7 @@ mod tests {
     }
 
     /// A world that runs takes its rules when they change, each at the moment its declaration
-    /// says (docs/design/ecs.md amendment 25 points 2 and 31): at once, at the next step, for
+    /// says (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 points 2 and 31): at once, at the next step, for
     /// the archetypes made from then on, or kept waiting for a new world or for its graph
     /// released; and a refusal leaves it whole.
     #[test]
@@ -2509,7 +2509,7 @@ mod tests {
 
     /// A new rate of the track moves the step the budget of the batches of a service is drawn
     /// from (the budget itself is checked by `the_budget_of_a_batch_follows_the_step_taken`),
-    /// and the window `auto` of the log (amendment 25 point 2, `frame.md` amendment 11).
+    /// and the window `auto` of the log (amendment 25 point 2, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 11).
     #[test]
     fn step_rate_change_moves_the_step_and_the_window() -> Outcome {
         let mut world = world_of(&EcsSettings::default())?;

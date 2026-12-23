@@ -109,6 +109,32 @@ fn the_limit_of_the_card_wins_and_is_said() {
     assert_eq!(sizes.card_limited.resource_slots, None);
 }
 
+/// The table of samplers left to its rule takes the smaller of what the card holds and of its
+/// ceiling; set by its own setting, it passes the ceiling. Faults to be seen: the limit of the card
+/// alone, a table of half a million cases on some; the ceiling put on a size that is set.
+#[test]
+fn the_rule_of_the_sampler_table_stays_under_its_ceiling() {
+    let mut profile = profile();
+    let mut options = ObjectOptions::default();
+    let ceiling = options.table.sampler_slots_ceiling;
+    let slots = |options: &ObjectOptions, profile: &CapabilityProfile| {
+        let sizes = sizes_of(options, profile);
+        assert_eq!(
+            sizes.card_limited.sampler_slots, None,
+            "nothing brought down"
+        );
+        sizes.sampler_slots
+    };
+    profile.limits.sampler_slots = ceiling / 2;
+    assert_eq!(slots(&options, &profile), ceiling / 2);
+    profile.limits.sampler_slots = 500_000;
+    assert_eq!(slots(&options, &profile), ceiling);
+    options.table.sampler_slots_ceiling = ceiling * 2;
+    assert_eq!(slots(&options, &profile), ceiling * 2);
+    options.table.sampler_slots = Some(ceiling * 4);
+    assert_eq!(slots(&options, &profile), ceiling * 4);
+}
+
 /// Fixed (test): a budget no rule of the sizes falls on a bound or on a power of two with: six
 /// gibibytes and one byte.
 const ODD_BUDGET_BYTES: u64 = (6 << 30) + 1;
@@ -166,15 +192,32 @@ fn the_rules_of_the_sizes_read_the_profile() {
     let power = 1 << share.ilog2();
     assert!(strictly_inside(power, *block.start(), *block.end()));
     assert_eq!(sizes.block_bytes, power);
-    // The region of the upload ring: the share of the budget ÷ the images in flight.
+    // The first block of a kind: its setting, under the largest.
+    assert_eq!(
+        sizes.first_block_bytes,
+        options.heap.first_block_bytes.min(power)
+    );
+    // The region of the upload ring: the share of the budget ÷ the images in flight, under its
+    // ceiling.
     let per_image = budget / PERMILLE * u64::from(options.upload.memory_permille)
         / u64::from(options.flight.images_in_flight_capacity);
     let upload = GpuUploadSettings::BYTES_PER_IMAGE_RANGE;
     assert!(strictly_inside(per_image, *upload.start(), *upload.end()));
-    assert_eq!(sizes.upload_bytes_per_image, per_image);
-    // The heaps: the budget ÷ the block.
+    let mut unbound = options.clone();
+    unbound.upload.bytes_per_image_ceiling = *upload.end();
+    assert_eq!(
+        sizes_of(&unbound, &profile).upload_bytes_per_image,
+        per_image
+    );
+    assert_eq!(
+        sizes.upload_bytes_per_image,
+        per_image.min(options.upload.bytes_per_image_ceiling)
+    );
+    // The heaps: the budget ÷ the largest block, and the smaller blocks each kind begins with.
     let heaps = GpuHandleSettings::MAX_HEAPS_RANGE;
-    let rule = budget / sizes.block_bytes;
+    let doublings = (sizes.block_bytes / sizes.first_block_bytes).ilog2();
+    let rule = budget / sizes.block_bytes
+        + u64::from(doublings) * t3dd_base::saturated_u64(MemoryKind::ALL.len());
     assert!(strictly_inside(
         rule,
         u64::from(*heaps.start()),
@@ -190,7 +233,39 @@ fn the_rules_of_the_sizes_read_the_profile() {
     let mut options = options;
     let set = *block.start() + 1;
     options.heap.block_bytes = Some(set);
-    assert_eq!(sizes_of(&options, &profile).block_bytes, set);
+    let sizes = sizes_of(&options, &profile);
+    assert_eq!(sizes.block_bytes, set);
+    // Every block of that size, the first one too.
+    assert_eq!(sizes.first_block_bytes, set);
+}
+
+/// Fixed (test): what a simple scene keeps in the blocks of its card, and in textures of its own.
+const SCENE_BYTES: u64 = 96 << 20;
+/// Fixed (test): the budget of a large card, eighty gibibytes.
+const LARGE_BUDGET_BYTES: u64 = 80 << 30;
+/// Fixed (test): the most the engine reserves for a simple scene before its content, whatever
+/// the card: the bound of issue 178.
+const RESERVED_MOST: u64 = 128 << 20;
+
+/// What a card opens with for a simple scene does not follow its budget: the ring and the first
+/// block hold in a fixed bound. Faults seen failing: each ceiling left out of its rule, the ring
+/// of nine hundred mebibytes; the first block of the size of the largest.
+#[test]
+fn a_large_card_reserves_no_more_for_a_simple_scene() {
+    let mut profile = profile();
+    let options = ObjectOptions::default();
+    let reserved = |sizes: &ObjectSizes| {
+        let regions = sizes.images_in_flight + sizes.upload_background_regions;
+        sizes.upload_bytes_per_image * u64::from(regions) + sizes.first_block_bytes
+    };
+    profile.memory.budget_bytes = LARGE_BUDGET_BYTES;
+    let large = sizes_of(&options, &profile);
+    assert!(reserved(&large) <= RESERVED_MOST, "{}", reserved(&large));
+    // The largest block holds the scene more than once, and never takes a gibibyte.
+    assert!(SCENE_BYTES < large.block_bytes);
+    assert_eq!(large.block_bytes, options.heap.block_bytes_ceiling);
+    profile.memory.budget_bytes = LARGE_BUDGET_BYTES / 4;
+    assert_eq!(reserved(&sizes_of(&options, &profile)), reserved(&large));
 }
 
 #[test]

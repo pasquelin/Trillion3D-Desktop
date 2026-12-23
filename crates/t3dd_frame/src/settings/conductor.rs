@@ -1,4 +1,4 @@
-//! The settings the conductor reads (`docs/design/frame.md` §9): each default and each bound is
+//! The settings the conductor reads (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): each default and each bound is
 //! written once, here, and `FrameSettings::read` turns them into the plain values of the
 //! conductor. The nine settings of the clock of a track take effect as the §9 says: three at the
 //! next boundary of the track, the others when the loop reloads the ring or the clock of the
@@ -32,7 +32,7 @@ pub const MAX_TICKS_PER_JOB_MOST: u32 = 64;
 pub const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
 
 /// The name of `frame.sim.rate_hz`, which the rules of the settings of other modules read: the
-/// name its declaration holds, never a copy of it (`frame.md` amendment 54, point 1).
+/// name its declaration holds, never a copy of it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 54, point 1).
 pub const SIM_RATE_SETTING: &str = FrameSimSettings::RATE_HZ_NAME;
 
 /// Setting bound (frame.sim.rate_hz): the fewest steps per second of a track, one.
@@ -109,12 +109,13 @@ pub struct FrameTracksSettings {
     pub initial: u16,
 
     /// The most tracks; the port of end holds as many lots, plus one per output stage. At most
-    /// as many as there are identifiers of a track.
+    /// as many as there are identifiers of a track. A limit lowered removes no track: no track is
+    /// added until fewer live than it.
     #[reflect(range(1..=u16::MAX), unit = "count(tracks)")]
     #[setting(default = 256, machine = none,
               origin = "reasoning: a guard against a creation without end",
               sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = reload(resource("completion_port"), reason = "the completion port is reserved for it off the frame, the port before let go when no lot is in flight through it"))]
     pub limit: u16,
 }
 
@@ -256,7 +257,7 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 
 /// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, the bounds the
 /// declaration of `frame.sim.rate_hz` gives, by exact products: what a track asked at another rate
-/// than the main track's is held to (`docs/design/core.md` amendment 59).
+/// than the main track's is held to (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
 pub fn rate_within_bounds(rate: Rate) -> bool {
     rate_between(rate, SIM_RATE_LOWEST, SIM_RATE_HIGHEST)
 }
@@ -360,7 +361,7 @@ pub struct FrameOutputSettings {
     /// window reduced, a view nobody shows), beside `hidden_after_periods` of its own periods:
     /// every image launched, or a rest for want of news, shows it, and a stage at rest is never
     /// hidden. A hidden stage costs nothing more: its runs of publications close, and it receives
-    /// the whole scene when it draws again (`frame.md` amendment 38 point 2 (i)).
+    /// the whole scene when it draws again (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (i)).
     #[reflect(range(1..=600_000), unit = "ms")]
     #[setting(default = 500, machine = none,
               origin = "reasoning: half a second without being shown is no drawing a person follows, and bounds what a hidden stage costs; a stage slower than that is judged on its own periods",
@@ -370,7 +371,7 @@ pub struct FrameOutputSettings {
     /// The periods of its own a stage that may skip goes without being shown, past which, and
     /// past `hidden_after_ms`, it counts as hidden: one image late is a stage that lags, two in a
     /// row one that no longer draws at its cadence. At least two: at one, an image a hair late
-    /// would hide a stage that draws (`frame.md` amendment 38 point 9).
+    /// would hide a stage that draws (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 9).
     #[reflect(range(2..=1000), unit = "count(periods)")]
     #[setting(default = 2, machine = none,
               origin = "reasoning: one image late is a stage that lags; two in a row, one that no longer draws at its cadence",
@@ -389,11 +390,21 @@ pub struct FrameOutputSettings {
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub names_limit: u32,
+    /// How long after the graph of a stage a module replaces was put off the conductor tries its
+    /// exchange again at the latest: a worker held the place of the graph an instant more, or the
+    /// list of the graphs retired was full. It tries at each of its cycles, this one included; at
+    /// rest, this delay alone brings it. The graph before draws meanwhile.
+    #[reflect(range(1..=1000), unit = "ms")]
+    #[setting(default = 1, machine = none,
+              origin = "reasoning: a worker holds the place an instant only; a millisecond wakes a conductor at rest without a busy loop",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+    pub graph_retry_ms: u32,
 }
 
 /// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
-/// activity, read when a stage is added, and the requests of stages it holds in flight, read when
-/// it is made.
+/// activity, read when a stage is added, and the requests of stages and of graphs it holds in
+/// flight, read when it is made.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.output_board_settings", version = 1, default)]
 #[settings(domain = "frame.output", group = none)]
@@ -405,7 +416,7 @@ pub struct OutputBoardSettings {
     /// (`frame.activity_holders_full`) and draws by its requests.
     #[reflect(range(1..=1024), unit = "count(holders)")]
     #[setting(default = 32, machine = none,
-              origin = "reasoning: a few modules per stage hold an activity (camera, effects, interface, temporal render), and each place comes back when its key drops at the end of its module: stops and restarts never use them up (frame.md amendment 22 point 3)",
+              origin = "reasoning: a few modules per stage hold an activity (camera, effects, interface, temporal render), and each place comes back when its key drops at the end of its module: stops and restarts never use them up (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 22 point 3)",
               scope = output, sources = "project", writer = author,
               takes_effect = reload(resource("output_activity"), reason = "the places of a stage are reserved when the stage is added"))]
     pub activity_holders_max: u32,
@@ -418,10 +429,22 @@ pub struct OutputBoardSettings {
     /// keeps the declared value.
     #[reflect(range(1..=256), unit = "count(requests)")]
     #[setting(default = 16, machine = none,
-              origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (frame.md amendment 39 point 8)",
+              origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/010-reglages.md point A39.8)",
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its queue reserved when it is made"))]
     pub stage_requests_max: u32,
+
+    /// The graphs in flight on the board that replace the one of an output stage: deposited by a
+    /// module (`OutputBoard::replace_graph`) and whose answer the module has not read yet. It
+    /// bounds the queue of the requests and their cases of answer together. Past it, the graph
+    /// comes back whole to its module, which deposits it again at its next point of service. Not
+    /// in effect yet: the board keeps the declared value.
+    #[reflect(range(1..=256), unit = "count(requests)")]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: a change of the level of rendering compiles the graph of every window again at once, as many as the requests of stages frame.output.stage_requests_max bounds; a graph past the bound comes back to its module, never lost",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its queue reserved when it is made"))]
+    pub graph_requests_max: u32,
 }
 
 /// The settings `frame.pacing.*` that the conductor reads.
@@ -466,7 +489,7 @@ pub struct FrameWaitSettings {
     /// wait again.
     #[reflect(range(50..=50000), unit = "us")]
     #[setting(default = 500, machine = none,
-              origin = "to_measure: the loop without a worker, frame.md amendment 34; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
+              origin = "to_measure: the loop without a worker, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/010-reglages.md point A34.11; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
               sources = "project, platform", writer = author,
               takes_effect = next_boundary)]
     pub play_slice_us: u32,
@@ -556,6 +579,7 @@ mod tests {
     use t3dd_settings::{ReloadTarget, TakesEffect};
 
     use super::*;
+    use crate::conductor::COMPLETION_PORT;
     use crate::step::{FRAME_SLOTS, TRACK_CLOCK};
 
     /// The settings whose §9 says already that they take effect when the host starts.
@@ -566,9 +590,10 @@ mod tests {
     ];
 
     /// The eleven settings of the clock of a track, the four of the wait, the one of the trim of
-    /// the ring, the phase master and the clock mode, and when each takes effect (§9): eleven at
-    /// the next boundary, five with the ring of the track, two with a new anchor of its clock.
-    const OF_THE_CLOCK: [(&str, TakesEffectAt); 18] = [
+    /// the ring, the phase master, the clock mode and the most tracks, and when each takes effect
+    /// (§9): eleven at the next boundary, five with the ring of the track, two with a new anchor of
+    /// its clock, one with the port of end.
+    const OF_THE_CLOCK: [(&str, TakesEffectAt); 19] = [
         (
             FrameSimSettings::RATE_HZ_NAME,
             TakesEffectAt::Reload(TRACK_CLOCK),
@@ -587,7 +612,7 @@ mod tests {
             FrameWaitSettings::TIMER_SLACK_NS_NAME,
             TakesEffectAt::Boundary,
         ),
-        // Read in the copies of the main track (`frame.md` amendment 14 point 135).
+        // Read in the copies of the main track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 135).
         (
             FrameOutputSettings::PHASE_MASTER_NAME,
             TakesEffectAt::Boundary,
@@ -623,7 +648,7 @@ mod tests {
             FramePipelineSettings::MAX_PENDING_TICKS_NAME,
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
-        // Read by node S5 at the next trim (`frame.md` amendment 21 point 5 (d)).
+        // Read by node S5 at the next trim (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 5 (d)).
         (
             FramePipelineSettings::TRIM_KEEP_PERMILLE_NAME,
             TakesEffectAt::Boundary,
@@ -631,6 +656,11 @@ mod tests {
         (
             FrameLockstepSettings::SUBSTEPS_NAME,
             TakesEffectAt::Reload(TRACK_CLOCK),
+        ),
+        // Reloaded while the loop runs: a port of end reserved for it (§9).
+        (
+            FrameTracksSettings::LIMIT_NAME,
+            TakesEffectAt::Reload(COMPLETION_PORT),
         ),
     ];
 
@@ -641,10 +671,10 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The ten settings the conductor reads when it is made take effect when the host starts,
+    /// The eleven settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
-    /// clock of a track and the clock mode take effect as the §9 says, by the resources the loop
-    /// reloads, and the share a trim keeps at the next trim.
+    /// clock of a track, the clock mode and the most tracks take effect as the §9 says, by the
+    /// resources the loop reloads, and the share a trim keeps at the next trim.
     #[test]
     fn each_setting_takes_effect_when_the_conductor_is_made() {
         let (mut at_start, mut of_the_clock) = (0, 0);
@@ -683,8 +713,8 @@ mod tests {
             "the settings the conductor reads when it is made"
         );
         assert_eq!(
-            of_the_clock, 18,
-            "the settings of the clock of a track, of the wait, of the trim of the ring, the phase master and the clock mode"
+            of_the_clock, 19,
+            "the settings of the clock of a track, of the wait, of the trim of the ring, the phase master, the clock mode and the most tracks"
         );
     }
 }

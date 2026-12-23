@@ -1,4 +1,4 @@
-//! Where the deferred changes wait (docs/design/ecs.md §3.8): in the world, not in the state
+//! Where the deferred changes wait (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8): in the world, not in the state
 //! of the systems, so that the nodes of application and the boundary of the next step reach
 //! them. Per system that writes (`Writer`), one lane per participant of the scheduler — a
 //! storage, not a reduction: the order is never read in the lanes — and an output ranged by
@@ -32,7 +32,7 @@ use crate::storage::StoreOp;
 /// A writer registered with a world (`World::add_writer`): its rank in the table of writers,
 /// and the generation of that place, which moves when its writer is retired: an identity kept
 /// by an old node, or through the low-level writes, is found stale (`ecs.stale`), never
-/// another's writer (docs/design/ecs.md amendment 24 point 13).
+/// another's writer (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 13).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct WriterId(pub(crate) u32, pub(crate) u32);
 
@@ -213,7 +213,7 @@ pub(crate) struct LaneLog {
     /// The changes refused when they were recorded (a type of another build, a value refused,
     /// a pending entity of another block, a row not said in a cut node): counted at the plan.
     pub(crate) refused: u32,
-    /// The records made while no row was said, in a cut node (docs/design/ecs.md amendment 35
+    /// The records made while no row was said, in a cut node (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35
     /// point 1 (d)): refused, counted in `refused` too (a creation by the plan, which refuses
     /// it), and on their own by the plan (`WorldStatus::rows_unsaid`).
     pub(crate) rows_unsaid: u32,
@@ -451,7 +451,7 @@ pub(crate) mod round {
 
 /// A system that writes deferred changes: its lanes, its cases, its round. A writer is the
 /// one of a node of one graph, found by (graph, rank): two graphs bound at once never share
-/// one (docs/design/ecs.md amendment 24 point 12).
+/// one (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 12).
 pub(crate) struct Writer {
     pub(crate) system: SystemId,
     /// The graph of its node.
@@ -481,7 +481,7 @@ pub(crate) struct Writer {
 }
 
 /// The room of the largest of each list, and of each queue of values, among the lanes of a
-/// writer (docs/design/ecs.md amendment 84): what every lane is raised to, so that a task of the
+/// writer (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 84): what every lane is raised to, so that a task of the
 /// system run by a participant that never wrote as much (the share of the blocks between the
 /// participants changes from one step to the next) finds the room it needs. A mark only rises
 /// with what a lane held; a trim of the lanes forgets the marks.
@@ -562,7 +562,7 @@ impl LaneMarks {
 }
 
 impl Writer {
-    /// The marks of its lanes, by the node of application alone (docs/design/ecs.md amendment
+    /// The marks of its lanes, by the node of application alone (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment
     /// 84), and whether a lane may be below them without any rising (lanes added, keys given
     /// anew), which `raise_lanes` then evens: taken once.
     pub(crate) fn marks(&self) -> Option<(AtomicRefMut<'_, LaneMarks>, bool)> {
@@ -574,7 +574,7 @@ impl Writer {
     /// Raises every lane to `marks`, a queue of values made where a lane has none: when a mark
     /// rose, or lanes were added. The share of the blocks between the participants changes from
     /// one step to the next: without it, a participant that never wrote as much grows its lane
-    /// in the task of the system (docs/design/ecs.md amendment 84). By the node of application.
+    /// in the task of the system (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 84). By the node of application.
     #[cold]
     #[inline(never)]
     pub(crate) fn raise_lanes(&self, marks: &LaneMarks, types: &FrozenTypes) {
@@ -697,7 +697,7 @@ pub(crate) struct DeferredCells {
     /// emptied every lane (`World::drop_deferred`). Down, the point has nothing to apply: it
     /// reads this mark, counts itself among the points passed, marks where the step is when
     /// one is open, and gives the observers the moves an earlier change left them, without a
-    /// plan (docs/design/ecs.md §5).
+    /// plan (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §5).
     pub(crate) waiting: AtomicBool,
     /// The count of the points of application passed: a quiet point, or a plan that reached
     /// every writer. Each closes the rounds begun before it and left empty

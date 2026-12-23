@@ -44,7 +44,7 @@ pub const WAKER_STATES: [&str; 2] = [fields::IDLE, fields::COMPUTING];
 pub const CONDUCTOR_STATES: [&str; 2] = [fields::ASLEEP, fields::AWAKE];
 pub const PASSES: [&str; 2] = [fields::D1, fields::D2];
 /// The classes of the waiting threads of part A, one thread each: none posed (the class of a new
-/// thread), the highest of the platform (`frame.md` §3.5, Q-W2), or a POSIX policy of fixed
+/// thread), the highest of the platform (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.5, Q-W2), or a POSIX policy of fixed
 /// priority at its highest priority (`002-boucle-d-image` A22.7, way A4'). Several classes are
 /// measured in the same launch, in turn; `critical` is read against `unset` (`rules.rs`,
 /// `conductor_class`). The load threads take their classes among the same.
@@ -444,7 +444,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         None | Some(DERIVED) => (1..=cores).collect(),
         Some(_) => wholes_setting_in(&setting_text, d_threads, "", 1)?,
     };
-    // The frame workers take every performance core (`ordonnanceur.md`, DEC-108 Q4).
+    // The frame workers take every performance core (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, DEC-108 Q4).
     let performance = performance_cores();
     let (frame_workers, mut frame_workers_from) = count(
         "T3DD_PREP_FRAME_D_FRAME_WORKERS",

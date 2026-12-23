@@ -21,10 +21,12 @@ mod birth;
 mod boundary;
 mod clock;
 mod clock_mode;
+mod delay_window;
 mod foundation;
 mod global;
 mod history_reload;
 mod home_settings;
+mod inputs;
 mod passes;
 mod phase_master;
 mod propagation_passes;
@@ -32,6 +34,7 @@ mod run_stop;
 mod service;
 mod service_nodes;
 mod tally;
+mod tracks_limit;
 
 /// The steps a track of nothing plays before it falls asleep, at most: it falls asleep at the
 /// first step that writes nothing, this is only the margin of the tests.

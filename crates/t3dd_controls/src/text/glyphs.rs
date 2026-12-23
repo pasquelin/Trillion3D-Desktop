@@ -202,7 +202,7 @@ impl Generations {
                 (TWICE_USIZE * self.bound.0).min(self.most.0),
                 (TWICE_USIZE * self.bound.1).min(self.most.1),
             );
-            eprintln!(
+            t3dd_base::say_error!(
                 "t3dd_controls: the glyphs drawn do not fit the cache: it grows to {} glyphs",
                 self.bound.0
             );

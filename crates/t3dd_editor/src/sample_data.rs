@@ -11,7 +11,7 @@ use t3dd_reflect::Unit;
 use t3dd_settings::SettingValue;
 
 use crate::command::Rgb;
-use crate::settings::ReduceMotion;
+use crate::settings::{NavigationSettings, ReduceMotion};
 
 /// The pages of the window of settings, in the order of its list (the editor of the style's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,10 +227,12 @@ const RULES: &[Choice] = &[
     Choice::Word(Label::RuleStopQuietest),
 ];
 const VIEWS: &[Choice] = &[Choice::Word(Label::ViewBeauty)];
+/// The choices of the navigation, in the order of their settings (`navigation_profile.rs`).
 const SCHEMES: &[Choice] = &[
     Choice::Word(Label::NavStudio),
-    Choice::Word(Label::NavBlender),
+    Choice::Name(crate::navigation_profile::SHOWN_NAME_OF_WALK_AND_FLY),
     Choice::Word(Label::NavUnity),
+    Choice::Word(Label::NavBlender),
     Choice::Word(Label::NavRoblox),
     Choice::Word(Label::NavCustom),
 ];
@@ -238,6 +240,19 @@ const ORBITS: &[Choice] = &[
     Choice::Word(Label::OrbitLeftAlt),
     Choice::Word(Label::OrbitLeft),
     Choice::Word(Label::OrbitMiddle),
+];
+const PANS: &[Choice] = &[
+    Choice::Word(Label::OrbitMiddle),
+    Choice::Word(Label::PanMiddleShift),
+    Choice::Word(Label::PanLeftAltShift),
+];
+const DOLLIES: &[Choice] = &[
+    Choice::Word(Label::DollyRightAlt),
+    Choice::Word(Label::DollyMiddleControl),
+];
+const LEFT_DRAGS: &[Choice] = &[
+    Choice::Word(Label::GestureWalk),
+    Choice::Word(Label::GestureRectangle),
 ];
 const FLIES: &[Choice] = &[
     Choice::Word(Label::FlyAnyButton),
@@ -351,6 +366,46 @@ pub(crate) const MIRRORED: &[(&str, &str, Mirror)] = &[
         crate::settings::ChartValues::HANDLE_SIZE_NAME,
         Mirror::Number,
     ),
+    (
+        "view.scheme",
+        crate::settings::NavigationSettings::PROFILE_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.orbit_with",
+        crate::settings::NavigationSettings::CUSTOM_ORBIT_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.pan_with",
+        crate::settings::NavigationSettings::CUSTOM_PAN_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.dolly_with",
+        crate::settings::NavigationSettings::CUSTOM_DOLLY_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.left_drag",
+        crate::settings::NavigationSettings::CUSTOM_LEFT_DRAG_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.fly_keys",
+        crate::settings::NavigationSettings::CUSTOM_FLY_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "view.fly_speed",
+        crate::settings::NavigationSettings::FLY_SPEED_NAME,
+        Mirror::Number,
+    ),
+    (
+        "view.boost",
+        crate::settings::NavigationSettings::BOOST_FACTOR_NAME,
+        Mirror::Number,
+    ),
 ];
 
 /// Fixed (structure): data of example: the lines of example, page by page, in the order the window shows them.
@@ -403,11 +458,14 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Compiler, "compiler.simplification", (Label::RowSimplification, Some(Label::RowSimplificationHelp)), Kind::Toggle, Initial::Bool(true)),
     row(PageId::Three, "view.scheme", (Label::RowNavPreset, Some(Label::RowNavPresetHelp)), Kind::Choice(SCHEMES), Initial::Choice(0)),
     row(PageId::Three, "view.orbit_with", (Label::RowOrbitWith, Some(Label::RowOrbitWithHelp)), Kind::Choice(ORBITS), Initial::Choice(0)),
+    row(PageId::Three, "view.pan_with", (Label::RowPanWith, None), Kind::Choice(PANS), Initial::Choice(0)),
+    row(PageId::Three, "view.dolly_with", (Label::RowDollyWith, None), Kind::Choice(DOLLIES), Initial::Choice(0)),
+    row(PageId::Three, "view.left_drag", (Label::RowLeftDrag, None), Kind::Choice(LEFT_DRAGS), Initial::Choice(0)),
     row(PageId::Three, "view.fly_keys", (Label::RowFlyKeys, None), Kind::Choice(FLIES), Initial::Choice(0)),
     row(PageId::Three, "view.orbit_selection", (Label::RowOrbitSelection, Some(Label::RowOrbitSelectionHelp)), Kind::Toggle, Initial::Bool(true)),
     row(PageId::Three, "view.orbit_cursor", (Label::RowOrbitCursor, None), Kind::Toggle, Initial::Bool(false)),
-    row(PageId::Three, "view.fly_speed", (Label::RowFlySpeed, Some(Label::RowFlySpeedHelp)), Kind::Slider { min: 0.1, max: 20.0, step: 0.1 }, Initial::Number(4.0)),
-    row(PageId::Three, "view.boost", (Label::RowBoost, Some(Label::RowBoostHelp)), Kind::Slider { min: 1.0, max: 10.0, step: 0.5 }, Initial::Number(4.0)),
+    row(PageId::Three, "view.fly_speed", (Label::RowFlySpeed, Some(Label::RowFlySpeedHelp)), Kind::Slider { min: *NavigationSettings::FLY_SPEED_RANGE.start(), max: *NavigationSettings::FLY_SPEED_RANGE.end(), step: 0.5 }, Initial::Number(NavigationSettings::FLY_SPEED_DEFAULT)),
+    row(PageId::Three, "view.boost", (Label::RowBoost, Some(Label::RowBoostHelp)), Kind::Slider { min: *NavigationSettings::BOOST_FACTOR_RANGE.start(), max: *NavigationSettings::BOOST_FACTOR_RANGE.end(), step: 0.5 }, Initial::Number(NavigationSettings::BOOST_FACTOR_DEFAULT)),
     row(PageId::Three, "view.handle_size", (Label::RowHandleSize, Some(Label::RowHandleSizeHelp)), Kind::Slider { min: 0.75, max: 2.0, step: 0.05 }, Initial::Number(crate::settings::ChartValues::HANDLE_SIZE_DEFAULT)),
     row(PageId::Three, "view.surface_align", (Label::RowSurfaceAlign, Some(Label::RowSurfaceAlignHelp)), Kind::Toggle, Initial::Bool(false)),
     row(PageId::Three, "view.surface_offset", (Label::RowSurfaceOffset, Some(Label::RowSurfaceOffsetHelp)), Kind::Slider { min: 0.0, max: 1.0, step: 0.01 }, Initial::Number(0.0)),
@@ -1763,7 +1821,7 @@ impl Samples {
     }
 }
 
-/// A family of test scenes, one per phenomenon (docs/design/mires.md §3.2), in the order of the
+/// A family of test scenes, one per phenomenon (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/003-mires-architecture.md §3.2), in the order of the
 /// contract: the heading the debug menu and the list of the calibrator rank them under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SceneFamily {
@@ -1812,7 +1870,7 @@ pub(crate) struct SceneSample {
 
 /// Fixed (structure): data of example: what each test scene of [`SCENES`] shows and does not
 /// judge, what is right, and what it measures, in each language of the style, in the order of
-/// [`Language::ALL`] (the English words the contract's, docs/design/mires.md §3.5, §3.7), under
+/// [`Language::ALL`] (the English words the contract's, docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/003-mires-architecture.md §3.5, §3.7), under
 /// the name of its scene, in the order of [`SCENES`].
 #[rustfmt::skip]
 static SCENE_WORDS: [(&str, [[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]); SCENE_COUNT] = [
@@ -2244,7 +2302,7 @@ pub(crate) fn scene_words(place: usize, language: Language) -> [&'static str; SC
 pub(crate) const SCENE_COUNT: usize = 24;
 
 /// Fixed (structure): data of example: the test scenes of the catalogue, by family in the order
-/// of the contract, then in the order of their tables (docs/design/mires.md §3.5, §3.7). None
+/// of the contract, then in the order of their tables (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/003-mires-architecture.md §3.5, §3.7). None
 /// plays yet: each waits for the lots named.
 #[rustfmt::skip]
 pub(crate) static SCENES: [SceneSample; SCENE_COUNT] = [
@@ -2253,25 +2311,25 @@ pub(crate) static SCENES: [SceneSample; SCENE_COUNT] = [
     SceneSample { name: "idle-host", family: SceneFamily::Optimisation, waits_for: "mires-L5", concerns: &["gpu", "present", "window"], timed: true },
     SceneSample { name: "cadence-under-load", family: SceneFamily::Optimisation, waits_for: "mires-L6", concerns: &["present", "frame", "gpu"], timed: true },
     SceneSample { name: "latency", family: SceneFamily::Optimisation, waits_for: "mires-L7", concerns: &["present", "input", "frame"], timed: true },
-    SceneSample { name: "scale-render", family: SceneFamily::Optimisation, waits_for: "renderer.md (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "scale-render", family: SceneFamily::Optimisation, waits_for: "rendu-de-la-scene (P3)", concerns: &["gpu"], timed: false },
     SceneSample { name: "editor-cadence", family: SceneFamily::Optimisation, waits_for: "editeur-cadence (P3b)", concerns: &["editor", "controls"], timed: true },
-    SceneSample { name: "motion-reprojection", family: SceneFamily::Motion, waits_for: "upscaling.md (P3)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-resolve", family: SceneFamily::Ghosting, waits_for: "upscaling.md (P3)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-contact-shadow", family: SceneFamily::Ghosting, waits_for: "ombres.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-indirect", family: SceneFamily::Ghosting, waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-shadow-cache", family: SceneFamily::Ghosting, waits_for: "ombres.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-reflection", family: SceneFamily::Ghosting, waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-fog", family: SceneFamily::Ghosting, waits_for: "ciel-et-atmosphere.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "ghost-street", family: SceneFamily::Ghosting, waits_for: "image-finale.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "direct-light", family: SceneFamily::DirectLight, waits_for: "eclairage.md (P3)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "indirect-light", family: SceneFamily::IndirectLight, waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "reflections", family: SceneFamily::Reflections, waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "shadows", family: SceneFamily::Shadows, waits_for: "ombres.md (P3c)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "object-detail", family: SceneFamily::ObjectDetail, waits_for: "renderer.md (P3)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "texture-detail", family: SceneFamily::ObjectDetail, waits_for: "texturing-virtuel.md (P10)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "world-detail", family: SceneFamily::WorldDetail, waits_for: "monde.md (P6)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "fine-detail-flicker", family: SceneFamily::Flicker, waits_for: "upscaling.md (P3)", concerns: &["gpu"], timed: false },
-    SceneSample { name: "transparency", family: SceneFamily::Transparency, waits_for: "image-finale.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "motion-reprojection", family: SceneFamily::Motion, waits_for: "image-temporelle-et-montee-en-resolution (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-resolve", family: SceneFamily::Ghosting, waits_for: "image-temporelle-et-montee-en-resolution (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-contact-shadow", family: SceneFamily::Ghosting, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-indirect", family: SceneFamily::Ghosting, waits_for: "lumiere-indirecte (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-shadow-cache", family: SceneFamily::Ghosting, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-reflection", family: SceneFamily::Ghosting, waits_for: "lumiere-indirecte (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-fog", family: SceneFamily::Ghosting, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-street", family: SceneFamily::Ghosting, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "direct-light", family: SceneFamily::DirectLight, waits_for: "eclairage-et-matieres (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "indirect-light", family: SceneFamily::IndirectLight, waits_for: "lumiere-indirecte (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "reflections", family: SceneFamily::Reflections, waits_for: "lumiere-indirecte (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "shadows", family: SceneFamily::Shadows, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "object-detail", family: SceneFamily::ObjectDetail, waits_for: "rendu-de-la-scene (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "texture-detail", family: SceneFamily::ObjectDetail, waits_for: "textures-virtuelles (P10)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "world-detail", family: SceneFamily::WorldDetail, waits_for: "monde-ouvert (P6)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "fine-detail-flicker", family: SceneFamily::Flicker, waits_for: "image-temporelle-et-montee-en-resolution (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "transparency", family: SceneFamily::Transparency, waits_for: "ombres-ciel-et-image (P3c)", concerns: &["gpu"], timed: false },
 ];
 
 #[cfg(test)]

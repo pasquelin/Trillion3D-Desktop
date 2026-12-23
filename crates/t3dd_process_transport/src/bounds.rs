@@ -1,5 +1,5 @@
 //! The bounds of the settings that the programs taking the transport declare, written once here
-//! (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 14), and the names of the structure of the
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 14), and the names of the structure of the
 //! transport; under the option `runs`, the bounds of the one-shot launches (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8
 //! (j)), written the same way.
 //!
@@ -95,7 +95,7 @@ pub(crate) const OUTPUT_NAME_TRIES: u32 = 64;
 /// stream is awaited at least, whatever the deadline: after the last signal to the job, the pipe
 /// ends in a few milliseconds, the stop of a job being asynchronous; five seconds leave room to a
 /// loaded machine, and bound the wait of a call whose stream a holder outside the job keeps
-/// (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 8). It plays only after a call stopped or ended,
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 8). It plays only after a call stopped or ended,
 /// nothing a person tunes.
 #[cfg(all(windows, feature = "provider"))]
 pub(crate) const STREAM_END_WAIT: Duration = Duration::from_secs(5);
@@ -121,6 +121,6 @@ pub const RUNS_IN_FLIGHT_MOST: u32 = 1_024;
 
 /// Setting bound (dev.program.deadline_ms): the longest deadline of a one-shot launch, seven days;
 /// a longer one ends the launch `NotLaunched`, nothing launched. The range of the setting of a
-/// deadline reads this bound (`008-modules-et-compilation/amendements/052-lancer-l-editeur-ou-un-exemple-avec-la-cle-de-la-machine-dev.md`).
+/// deadline reads this bound (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`).
 #[cfg(all(feature = "runs", any(unix, windows)))]
 pub const RUN_DEADLINE_MOST: Duration = Duration::from_secs(7 * 24 * 60 * 60);

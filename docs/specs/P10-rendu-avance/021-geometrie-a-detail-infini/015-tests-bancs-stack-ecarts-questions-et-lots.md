@@ -109,7 +109,7 @@ livré, pris et non pris.
 | `R-GDI-9` | 369 | les colonnes « valeur par niveau » de la table des réglages, dans le groupe `detail` |
 | `R-GDI-11` | 025 | corriger l'attribution : la hiérarchie de paquets, le dessin des petits triangles et les niveaux continus sont à `014`, pas à 021 (025, partie `006` ligne des non-objectifs ; partie `008`, sélection des casseurs : « les paquets de `014`, avec la vue d'ombre de `021` si le module est pris ») ; `R-OM-11` est servie par §3.6 ter |
 | `R-GDI-12` | 022 | porter dans la structure partagée des rayons, sans les recalculer, ce que 021 cuit par maillage : positions décalées, micro-cartes d'opacité, drapeau de faces ; bits de masque par instance et par sorte de rayon pour les instances denses |
-| `R-GDI-10` | l'agent qui conduit | `tools/crates.tsv` et `docs/regles/16-decoupage-en-crates.md` : le design de `t3dd_virtual_geometry` est ce dossier, plus `docs/design/geometrie-virtualisee.md` ; le brief de P10 : nommer cette spec |
+| `R-GDI-10` | l'agent qui conduit | `tools/crates.tsv` et `docs/regles/16-decoupage-en-crates.md` : le design de `t3dd_virtual_geometry` est ce dossier, plus `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md` ; le brief de P10 : nommer cette spec |
 
 ### 13.4 Ce qui n'a pas pu être vérifié
 
@@ -178,5 +178,5 @@ jamais le même fichier. Tous partent après les lots de la géométrie dense de
 | bornes animées et de relief | `R/shaders/dense_traverse.slang` de `014` | la lecture des bornes, une ligne (`...-deformes-rendu`, `...-relief`) |
 | réserve | `R/src/dense/residency.rs` de `014` | la source « éparse » (`...-eparse`) |
 | modes de diagnostic | `R/src/diag/mod.rs` de `014` | une ligne par mode |
-| table des modules connus | `core.md` (P1) | le module `virtual_geometry` et ses sous-modules (`...-module`) |
+| table des modules connus | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (P1) | le module `virtual_geometry` et ses sous-modules (`...-module`) |
 | tables du monde | `t3dd_world_build` (372) | l'appel de `build_bricks` (lot de 372 `monde-ouvert-briques`) |

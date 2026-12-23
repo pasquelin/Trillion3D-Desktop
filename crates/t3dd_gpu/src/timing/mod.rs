@@ -1,4 +1,4 @@
-//! The times of the card (`docs/design/gpu.md` §3.21): the ranges of timing a tape opens and
+//! The times of the card (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/015-gpu-temps-gpu-marqueurs-diagnostic-en.md` §3.21): the ranges of timing a tape opens and
 //! closes (`PassRecorder::begin_timing`, `end_timing`), timed by the card itself.
 //!
 //! **The way of a timestamp.** At each `begin_timing` and `end_timing` the realization has the
@@ -60,9 +60,11 @@ use std::sync::Mutex;
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{
-    FrameIndex, MonotonicClock, NS_PER_MS, Nanos, low_half, saturated_u32, saturated_u64,
+    FrameIndex, HasErrorCode, MonotonicClock, NS_PER_MS, Nanos, low_half, saturated_u32,
+    saturated_u64,
 };
 use t3dd_collections::{FixedRecord, NameId, RingRead, RingReader, SequencedRing};
+use t3dd_journal::journal;
 use t3dd_profiling::{GpuApi, GpuClock, GpuTimeline};
 
 pub use calibrate::{ClockSample, TickPeriod};
@@ -72,6 +74,7 @@ use crate::backend::objects::NativeQueue;
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::model::identity::GpuApiLevel;
+use crate::module::GPU_CHANNEL;
 use crate::queue::QueueRole;
 use crate::retire::widen;
 use crate::settings::timing::{GpuTimingSettings, TimingScopes};
@@ -1114,7 +1117,14 @@ impl DeviceTiming {
                     break;
                 }
                 Ok(_) => {}
-                Err(_) => {
+                Err(error) => {
+                    // Said once: a realization that refuses is asked no more.
+                    journal!(
+                        warn,
+                        GPU_CHANNEL,
+                        "the card gives no time of its passes: {}",
+                        HasErrorCode::code(&error)
+                    );
                     self.calibration_carried
                         .store(NOT_CARRIED, Ordering::Relaxed);
                     return;
@@ -1377,8 +1387,8 @@ impl GpuDevice {
     /// is whole, so it may loop while the service point writes, and the image is that of any
     /// output. Never for a reader of each image (the clock of presentation, the dispatcher, the
     /// budget of the effects): such a reader takes the image of its own output, read a bounded
-    /// number of times, as `image_gpu_ns` does, written with the lot that calls it (`010-carte-graphique/amendements/074-le-temps-de-la-carte-contrat-etalonnage-appariement.md`
-    /// of `gpu.md`, lines 4 and 9 (c)).
+    /// number of times, as `image_gpu_ns` does, written with the lot that calls it (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/015-gpu-temps-gpu-marqueurs-diagnostic-en.md`
+    /// of `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, lines 4 and 9 (c)).
     pub(crate) fn last_image_gpu_time(&self) -> Option<GpuImageTime> {
         self.timing.last_image()
     }

@@ -181,7 +181,7 @@ fn deaf(mut pings: EventInbox<'_, Ping>) -> Result<(), EcsError> {
 }
 
 /// Records one creation at each pass of each block, at the first row of its run of movers (the
-/// row said by the view: docs/design/ecs.md amendment 35 point 1): the test of the allocations
+/// row said by the view: docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 1): the test of the allocations
 /// runs it step after step, and applies what it recorded out of the measure.
 #[crate::system(module = "unit", always)]
 fn spawner(movers: Query<'_, &Speed>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
@@ -611,6 +611,43 @@ fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     Ok(())
 }
 
+/// The deadline of a system switched off or suspended is one nothing waits for, at a fixed step
+/// and at a variable one, for as long as either holds; then it is the one asked before.
+#[test]
+fn a_deadline_switched_off_is_waited_for_by_nothing() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let types = world.types().clone();
+    let mut systems = GraphSystems::new(world.id(), &types);
+    let made = SLEEPER.build_for(&SystemSetup::new(world.id(), &types, NodeRank(0)))?;
+    systems.add(NodeRank(0), &SLEEPER, &made)?;
+    world.prepare_systems(GraphSlot(0), &systems)?;
+    let sleeper = bound_task(&mut world, made.node)?;
+    assert_eq!(play_step(&mut world, &*sleeper)?, 1);
+    let read = |world: &World| {
+        (
+            world.next_deadline(GraphSlot(0)),
+            world.next_deadlines(GraphSlot(0)),
+        )
+    };
+    let asked = Some(TickIndex(track_tick(&world) + 2));
+    assert_eq!(read(&world), (asked, (asked, None)));
+    systems.switch_deadline("unit.another", false);
+    assert_eq!(read(&world), (asked, (asked, None)));
+    systems.switch_deadline("unit.sleeper", false);
+    assert_eq!(read(&world), (None, (None, None)));
+    let suspend = |world: &World, node: Option<NodeRank>| {
+        t3dd_base::test_support::allocations_of!(|| {
+            world.suspend_deadlines(GraphSlot(0), &|rank| Some(rank) == node);
+        })
+    };
+    assert_eq!(suspend(&world, Some(NodeRank(0))), 0);
+    systems.switch_deadline("unit.sleeper", true);
+    assert_eq!(read(&world), (None, (None, None)));
+    assert_eq!(suspend(&world, None), 0);
+    assert_eq!(read(&world), (asked, (asked, None)));
+    Ok(())
+}
+
 #[test]
 fn failed_run_alone_gives_back_without_allocating() -> Result<(), EcsError> {
     let mut world = world(4)?;
@@ -874,7 +911,7 @@ fn plan_binds(
 }
 
 /// A graph keeps the mode of authority it was built for and compares it itself where it binds
-/// to the world, at its point of application (docs/design/ecs.md amendment 24 points 42 (b)
+/// to the world, at its point of application (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 points 42 (b)
 /// and 43): a graph whose every system is left out, without any node of system, is refused by
 /// a world of another mode as a system is, with the same code; and by another world.
 #[test]

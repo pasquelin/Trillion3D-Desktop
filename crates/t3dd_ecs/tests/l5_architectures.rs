@@ -1,4 +1,4 @@
-//! The same world on every architecture (lot L5 of `docs/design/ecs.md`): a hundred steps
+//! The same world on every architecture (lot L5 of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`): a hundred steps
 //! of a world whose system computes with the maths of `t3dd_math` only and draws from the
 //! generator of the world, positions in `f64`, its fingerprints by component compared with
 //! fingerprints of reference kept in the repository. A bit apart fails, and the message

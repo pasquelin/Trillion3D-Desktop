@@ -1,4 +1,4 @@
-//! The program `t3dd` from end to end (docs/design/commandes.md §3.12, §12): launched as a person
+//! The program `t3dd` from end to end (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12, §12): launched as a person
 //! would, its folders of the user and its private folder those of the test; its answer read as
 //! JSON, its exit status as §3.12.1 says it.
 
@@ -23,8 +23,9 @@ use support::{alive, pid_written};
 /// The program built for the tests.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
 
-// The exit statuses of the terminal (docs/design/commandes.md §3.12.1).
+// The exit statuses of the terminal (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.1).
 use t3dd_base::exit_status;
+#[cfg(unix)]
 use t3dd_command::{CALL_BY_NAME, JOB_WAIT};
 use t3dd_settings::commands::commands::UserSetCommand;
 
@@ -52,6 +53,26 @@ fn launched(folder: &Path, words: &[&str]) -> std::io::Result<std::process::Chil
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
+}
+
+/// The stream of errors closed by its reader: the message is lost, and the tool ends by the status of
+/// its refusal. Fault seen failing: the message written by `eprintln!`, which panics.
+#[test]
+fn a_message_no_one_reads_does_not_change_the_status() {
+    let Ok((reader, writer)) = std::io::pipe() else {
+        panic!("a pipe is made");
+    };
+    drop(reader);
+    let ended = Command::new(PROGRAM)
+        .args(["serve", "--launch", "a-host"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(writer)
+        .status();
+    assert_eq!(
+        ended.ok().and_then(|status| status.code()),
+        Some(i32::from(exit_status::USAGE))
+    );
 }
 
 /// How `child` ended, once it did within the wait of a test; `None` when it still runs.
@@ -225,15 +246,18 @@ fn http_disable_through_the_server_itself_ends() -> Outcome {
         folder.path(),
         &["--set", r#"http.grants=["observe","control","admin"]"#],
     )?;
-    // The answer may be cut with its connection: the server stops while it answers.
-    let _answered = request(
+    // The server stops while it answers: the answer comes whole all the same.
+    let (status, body) = request(
         &server.address,
         &format!(
             "POST /v1/commands/http.disable HTTP/1.1\r\nAuthorization: Bearer {}",
             server.token
         ),
         "{}",
-    );
+    )?;
+    assert!(status.contains("200"), "{status} {body}");
+    let envelope: Value = serde_json::from_str(&body)?;
+    assert_eq!(envelope["status"], "done", "{envelope}");
     let gone = seen(&mut || !server.announcement.exists());
     assert!(gone, "the announcement of the server stays");
     let pid = server.child.id().to_string();
@@ -334,6 +358,66 @@ fn the_bridge_of_mcp_serves_the_tools_commands() -> Outcome {
         call["result"]["structuredContent"]["status"], "done",
         "{call}"
     );
+    Ok(())
+}
+
+/// The build of the shaders is served by the tool as its other commands are: the terminal lists the
+/// sources of the project the line names, the bridge of MCP calls the same command, and the manual
+/// of UTCP names it. Faults: its set left out of the program; the folder of the tool read instead
+/// of that of the project.
+#[test]
+fn the_build_of_the_shaders_is_served_on_the_three_surfaces() -> Outcome {
+    let folder = TestFolder::new("cli-terminal-shader-build");
+    let shaders = folder.path().join("project/shaders");
+    std::fs::create_dir_all(&shaders)?;
+    std::fs::write(shaders.join("fill.slang"), "// A source.\n")?;
+    std::fs::write(
+        shaders.join("manifest.toml"),
+        "[[structure]]\nname = \"Fill\"\nsource = \"fill.slang\"\n",
+    )?;
+    let words = ["shader_build", "source", "list", "--json"];
+    let output = t3dd(folder.path(), &words, b"")?;
+    assert_eq!(status(&output), Some(exit_status::DONE), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        envelope["result"]["sources"][0]["source"], "shaders/fill.slang",
+        "{envelope}"
+    );
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"command.call","arguments":{"name":"shader_build.source.list","args":{}}}}"#,
+        "\n"
+    );
+    let output = t3dd(folder.path(), &["mcp"], input.as_bytes())?;
+    let answered = String::from_utf8_lossy(&output.stdout);
+    let call = answered
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|message| message["id"] == 1)
+        .ok_or("no answer to the call")?;
+    let content = &call["result"]["structuredContent"];
+    assert!(content["status"].is_string(), "{call}");
+    assert_ne!(content["status"], "failed", "{call}");
+    let server = server(folder.path(), &[])?;
+    let (status, manual) = request(
+        &server.address,
+        &format!(
+            "GET /utcp HTTP/1.1\r\nAuthorization: Bearer {}",
+            server.token
+        ),
+        "",
+    )?;
+    assert!(status.contains("200"), "{status}");
+    let manual: Value = serde_json::from_str(&manual)?;
+    let named = manual["tools"].as_array().is_some_and(|tools| {
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "shader_build.source.list")
+    });
+    assert!(named, "the manual names the command");
     Ok(())
 }
 
@@ -493,7 +577,7 @@ fn ctrl_c_gives_up_a_launch_and_stops_its_host() -> Outcome {
 }
 
 /// Ctrl-C while a federated call runs: the tool closes the transport of its provider, waits for
-/// the end of the tree of the call, then ends; no process of the tree lives after it (core.md,
+/// the end of the tree of the call, then ends; no process of the tree lives after it (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md,
 /// amendment 74 point 14).
 #[cfg(unix)]
 #[test]

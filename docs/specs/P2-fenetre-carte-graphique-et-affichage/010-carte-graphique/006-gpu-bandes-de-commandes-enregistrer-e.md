@@ -4,15 +4,15 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 ### 3.10 Bandes de commandes : enregistrer, encoder, garder (EX-2, Q-1, Q-2, RHI-F1, RHI-F3, RHI-F7)
 
 **Le format.** Une bande est une suite de **morceaux** de `gpu.tape.chunk_bytes` octets (règle
-sur le cache de second niveau lu, §9 ; amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 205, accordé en place le 2026-12-01, validé par DEC-233 : cette part devient un plafond, et la règle prend la plus petite d'elle et de la bande moyenne de la pire image), pris dans un réservoir de l'appareil (`BoundedQueue` de
-morceaux libres, sans verrou, rempli à l'ouverture ; amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 209, accordé en place le 2026-12-01, validé par DEC-233 : il grandit au point de service par segments posés une fois, jusqu'à `gpu.tape.max_growth_factor` fois, sans qu'aucun morceau vivant bouge, la file des libres réservée à sa borne de croissance). Une commande est un mot d'en-tête (code
+sur le cache de second niveau lu, §9 ; amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](001-gpu-sommaire-et-validation.md) ligne 205, accordé en place le 2026-12-01, validé par DEC-233 : cette part devient un plafond, et la règle prend la plus petite d'elle et de la bande moyenne de la pire image), pris dans un réservoir de l'appareil (`BoundedQueue` de
+morceaux libres, sans verrou, rempli à l'ouverture ; amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](001-gpu-sommaire-et-validation.md) ligne 209, accordé en place le 2026-12-01, validé par DEC-233 : il grandit au point de service par segments posés une fois, jusqu'à `gpu.tape.max_growth_factor` fois, sans qu'aucun morceau vivant bouge, la file des libres réservée à sa borne de croissance). Une commande est un mot d'en-tête (code
 d'opération et longueur), puis des mots : poignées (rang et génération), décalages, nombres,
 coupures, données poussées. Aucun pointeur, aucun objet natif, aucun destructeur ; une bande
 se jette en rendant ses morceaux. Le dernier mot d'un morceau enchaîne le suivant. La bande
 compte ses mots en s'écrivant : à sa fermeture, son coût d'encodage est connu sans estimation.
 
 **Réservoir vide.** Quand un enregistreur ne trouve plus de morceau
-libre, la bande passe à l'état **refusé** ; seule exception, `PassRecorder::send_ranges`, qui prend la place de chaque copie avant sa zone : sans morceau libre, il rend `gpu.tape_full` sans refuser la bande, et ses copies déjà écrites restent ; après ce refus, l'appelant n'enregistre plus rien dans la passe et la ferme (`finish`), sinon une commande qui demande un morceau refuse la bande et les zones déjà parties sont perdues (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 222 (4)) : les commandes suivantes ne s'écrivent plus (les
+libre, la bande passe à l'état **refusé** ; seule exception, `PassRecorder::send_ranges`, qui prend la place de chaque copie avant sa zone : sans morceau libre, il rend `gpu.tape_full` sans refuser la bande, et ses copies déjà écrites restent ; après ce refus, l'appelant n'enregistre plus rien dans la passe et la ferme (`finish`), sinon une commande qui demande un morceau refuse la bande et les zones déjà parties sont perdues (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](001-gpu-sommaire-et-validation.md) ligne 222 (4)) : les commandes suivantes ne s'écrivent plus (les
 méthodes d'enregistrement restent sans `Result`, pour que le chemin chaud ne paie pas un test
 par appel côté appelant), elles sont comptées, et `finish` rend
 `Err(GpuError::TapeFull { dropped, chunks })` au lieu d'une bande : **une passe n'est jamais
@@ -37,7 +37,7 @@ bandes de l'image. Le partage en blocs est fait pour nos bandes :
    données poussées comprises) ; une bande dont l'encodage est gardé (ci-dessous) compte pour
    zéro et n'entre dans aucun bloc ;
 2. la **cible d'un bloc** est la somme des mots de l'image divisée par le nombre de workers de
-   frame **réellement appliqué** à cet instant (`Scheduler::worker_counts()`, `ordonnanceur.md`
+   frame **réellement appliqué** à cet instant (`Scheduler::worker_counts()`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
    §4 ; jamais le réglage `task.frame_workers`, qui peut valoir 0 et différer du nombre
    appliqué), compté au moins 1, sans descendre sous `gpu.encode.min_block_words` ;
 3. les bandes sont prises **dans l'ordre de soumission** et ajoutées au bloc courant tant qu'il
@@ -74,12 +74,49 @@ validation revient à l'agent qui conduit, DEC-233), sans `WorkerLocal` ni accè
 l'appel par lequel le nœud de l'image fait prendre ses réserves se tranchent avant le code de
 `metal-L1`.)*
 
+**Une panique d'un nœud de la carte** (précision du 2026-12-22, #111, écrite avec le code ; la
+conformité la relit). Le prêt, l'encodage, la soumission et la reprise arrêtent leur panique dans le
+nœud (`t3dd_tasks::NodeCatch`). Le tour de l'image échoue par `gpu.node_panicked` ; son étage compte
+la perte. L'encodage est parallèle : le nœud de la soumission dit sa faute, une fois tous les workers
+finis. La région de l'anneau d'envoi est rendue aussitôt, sauf si un dépôt de l'image la tient encore ou si la carte la lit peut-être (ci-dessous) :
+tenue par une image perdue, elle empêcherait l'anneau de changer. L'image
+suivante retrouve tout : la liste prêtée, les lots dans leurs cases, les listes remplies, que le nœud
+jette. Les formes gardées déjà mises dans une liste ne sont jamais jetées deux fois.
+
+**La région que la carte lit peut-être.** Une panique pendant l'envoi ne dit pas si la carte a reçu la
+liste, ni à quelle valeur. La région n'est donc pas rendue : elle passe **en doute**. Le point de service
+envoie alors une liste vide sur chaque file native, la file principale en dernier, après les autres. Il
+scelle la région à la valeur de cet envoi : la carte l'atteint seulement une fois tout le reste fini. Une
+file occupée, ou une liste de l'image encore à envoyer, laisse la région en doute jusqu'au point suivant.
+L'anneau ne change pas pendant ce temps. La même règle vaut pour la région d'un envoi de fond qui panique,
+et pour une image dont une file refuse la liste alors qu'une autre file a déjà reçu la sienne. Sans
+panique, une image ne paie rien. Écarté : tenir la carte pour perdue, qui fermerait tout pour une seule
+image. Sous Metal, la panique rend aussi la place de sa file : perdue, la file resterait occupée pour
+toujours. Essais `a_region_the_card_may_read_waits_for_the_proof_of_its_end`,
+`a_panic_of_a_submission_gives_its_queue_back`.
+
+**La région d'une image n'a qu'une file lectrice** *(précision du 2026-12-22, issue #144)*. Seule la liste
+de la file principale lit la région de son image. Une passe d'une autre file native ne peut ni y prendre une
+tranche, ni la nommer dans une commande, ni obtenir son `UploadSpan` : chaque voie est refusée par
+`gpu.usage_mismatch`. Une bande dont l'en-tête ne dit aucune région (`PassRegion::without`) est refusée de même,
+sur toute file, dès qu'elle nomme l'anneau : rien ne retiendrait la région qu'elle lit. Avant, elle passait, et une
+autre file lisait par elle une région déjà rouverte. Un `UploadSpan` donné à la main à une passe d'une autre file est hors contrat : il vaut
+pour la file de la passe qui l'a pris. La région s'ouvre donc quand la file principale a fini, même si une file qui
+la suit travaille encore : cette file lit un tampon de la carte. Attendre toutes les files retiendrait l'anneau pour une
+lecture que personne ne fait. Une file nouvelle qui lirait la région devrait d'abord entrer dans le sceau. Essais
+`an_image_pass_off_the_main_queue_reads_no_region`, `a_region_waits_for_no_queue_that_cannot_read_it`.
+
+La panique de la soumission d'un **dépôt** refuse ce dépôt : sa case, ses comptes et sa région sont
+rendus, le drapeau du drainage aussi. Puis elle remonte à celui qui draine. Sans cela, chaque image
+suivante serait refusée avant son enregistrement, sans faute de personne. Essais
+`a_panic_of_a_node_of_the_card_fails_its_image_alone`, `a_panic_of_a_deposit_gives_its_queue_back`.
+
 **La règle des réserves natives, une seule pour tous les lots.** Une réserve (réserve de
 command buffers, allocateur de listes, allocateur de commandes de Metal 4) **n'est remise à
 zéro que si aucun lot pris chez elle n'est ouvert, gardé ou en vol**. La frontière tient, pour
 chaque réserve, un **compte de lots vivants** et, par file native, la plus haute valeur soumise
 par ses lots. **Un lot vit tant que ses pièces ne sont pas revenues à sa réserve** (retouches de
-le amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 20) : un ajout atomique à l'ouverture d'un lot (`open_batch`, qui lui donne
+le amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 20) : un ajout atomique à l'ouverture d'un lot (`open_batch`, qui lui donne
 un jeu de pièces de la réserve), un retrait seulement quand ses pièces lui reviennent (`recycle`
 pour un lot soumis, `discard` pour un lot jeté ; sans eux, à la poussée de ses pièces dans la
 boîte de retour de sa réserve, ou à la mort d'un lot ouvert, ci-dessous), **jamais à la seule fin de sa soumission sur le
@@ -96,7 +133,7 @@ retrait qu'avant, déplacés du retour du GPU au retour des pièces ; rien par i
 l'image suivante : sa réserve est échangée à `reserve_frame_pools`, aucune allocation, aucune
 pièce lâchée).
 
-**Les pièces qu'on ne rend pas rentrent seules** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 32). Une réserve n'a
+**Les pièces qu'on ne rend pas rentrent seules** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 32). Une réserve n'a
 qu'**un** jeu de pièces (fait à sa création, ou à sa première ouverture si elle est née vide),
 toujours à l'un de trois endroits : chez elle (rendu par `recycle` ou `discard`), dehors (dans un
 lot ouvert ou soumis), ou dans **sa boîte de retour**, une `ArrayQueue` d'une place de
@@ -113,7 +150,7 @@ que tant que ses pièces sont dehors ou leur valeur non atteinte. Les pièces ti
 par une **référence faible** (`std::sync::Weak`), et un compte de l'événement de leur file pour
 lire leur valeur ; la réserve tient sa boîte : aucun cycle. **La réserve morte avant ses
 pièces** : la référence faible ne se relève plus, et les pièces meurent seules, comme avant
-(rendues si elles sont libres de se rouvrir, sous Metal 3 leur valeur atteinte, sous Metal 4 le retour de leur envoi reçu ; sinon confiées à la garde des pièces en attente de retour, que le point de service rend, P4 ; amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md), ligne 134) ; une
+(rendues si elles sont libres de se rouvrir, sous Metal 3 leur valeur atteinte, sous Metal 4 le retour de leur envoi reçu ; sinon confiées à la garde des pièces en attente de retour, que le point de service rend, P4 ; amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](001-gpu-sommaire-et-validation.md), ligne 134) ; une
 réserve qui meurt pendant que ses pièces rentrent (référence relevée juste avant) est lâchée par
 le fil qui les rentrait, avec sa boîte et ce qu'elle tient, par la même règle. **Deux pièces qui
 meurent ensemble** sont celles de deux réserves (un seul jeu par réserve) : deux boîtes, aucune
@@ -125,7 +162,7 @@ l'amorçage, et seulement après une faute ; le ramener par la boîte demanderai
 le lot ouvert, donc un test de plus à chaque commande encodée, pour un chemin de faute (§11).
 **Ce que paie chaque chemin** : `submit`, rien de plus ; `recycle` vers sa réserve, rien de
 plus ; le retour d'un lot soumis lâché ou refusé, sur le fil qui le lâche, **huit opérations
-atomiques, dont trois qui lisent et écrivent** (recompte du amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 37, d'après le
+atomiques, dont trois qui lisent et écrivent** (recompte du amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 37, d'après le
 source de `crossbeam-queue` et de la bibliothèque standard) : la relève de la référence faible
 (une lecture, une comparaison-échange), la poussée dans la boîte (deux lectures, une
 comparaison-échange, une écriture), la baisse du drapeau (une écriture), le rendu de la
@@ -161,7 +198,7 @@ suspendues et reprises dans un même envoi, M6) ; sous Metal 3, par l'encodeur p
 Sous Metal 3, l'encodeur parallèle natif est ouvert et fermé par la frontière seule, chaque
 sous-encodeur fini avant lui (P141 de l'annexe du §10).
 
-**Un lot connaît sa réserve, et une réserve n'est jamais lâchée sous la carte** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md),
+**Un lot connaît sa réserve, et une réserve n'est jamais lâchée sous la carte** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md),
 lignes 1, 2 et 10) :
 - **un lot porte l'identité de sa réserve** (appareil, genre, rang) jusqu'à son retour : la
   frontière refuse de le rendre à une autre réserve (`gpu.pool_mismatch`), et la plus haute
@@ -172,16 +209,16 @@ lignes 1, 2 et 10) :
 - **un lot ou une réserve lâchés pendant que la carte travaille** (code appelant fautif, ou arrêt) :
   rien n'attend, puisque cela peut arriver sur un worker de frame, et rien ne s'alloue. Leurs
   objets natifs reviennent à la place que leur origine leur réserve depuis leur prise (un lot à
-  sa réserve, par la boîte de retour de celle-ci, amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 32 ; une réserve à son
+  sa réserve, par la boîte de retour de celle-ci, amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 32 ; une réserve à son
   réservoir) ; la réserve ne se remet à zéro, et le réservoir ne la
-  redonne, qu'une fois son dernier envoi fini pour Metal (P38 : sous Metal 3, sa valeur atteinte ; sous Metal 4, le retour de l'envoi, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md), ligne 55), et la destruction de l'appareil les rend avec
+  redonne, qu'une fois son dernier envoi fini pour Metal (P38 : sous Metal 3, sa valeur atteinte ; sous Metal 4, le retour de l'envoi, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](001-gpu-sommaire-et-validation.md), ligne 55), et la destruction de l'appareil les rend avec
   le reste. Apple le demande pour Metal 4 : un command buffer se rend « pendant l'encodage ou
   après que le GPU a fini de l'exécuter » (*Understanding the Metal 4 core API*, lu le
   2026-11-27), et un allocateur ne se remet à zéro que si « tous les command buffers dont la
   mémoire vient de lui sont finis » (fiche `MTL4CommandAllocator.reset()`, lue). Ce chemin est
   celui d'une faute : il est compté, le compte publié par `gpu.status`, et dit
   (`gpu.pool_dropped_in_flight`). **Cette garde reste, même là où la machine de mesure ne la
-  montre pas utile** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 22) : sous Metal 4, Apple n'autorise le rendu d'un
+  montre pas utile** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 22) : sous Metal 4, Apple n'autorise le rendu d'un
   command buffer que pendant l'encodage ou une fois fini, et ne dit rien d'un allocateur rendu en
   vol ; sous Metal 3, la fiche `MTLCommandBuffer` (lue le 2026-11-27) ne dit pas que la file
   retient un command buffer validé. Qu'une machine retienne ces objets elle-même n'est pas un
@@ -199,19 +236,19 @@ lignes 1, 2 et 10) :
   en redonne la garde au prochain point de service demandé, et ne le rend qu'à la destruction de
   l'appareil (F3, après l'attente unique). Que les files retiennent un ensemble attaché n'est
   écrit dans aucune page lue (non vérifié) : rien n'en dépend. Coût : nul sur le chemin d'une
-  image. Essai `service_point_dropped_in_flight_keeps_the_set`. **amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 3** : le
+  image. Essai `service_point_dropped_in_flight_keeps_the_set`. **amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md), ligne 3** : le
   point de service se prend par `take_service_point()` ; **une seule règle à sa mort** : tout ce
   qu'il tient revient à l'appareil par une `ArrayQueue` d'une place, l'ensemble, ses listes, la
   réception du retour des tas avec les tas encore dans le canal, et les tas en cours de rendu en
   deux temps ; le point de service suivant les reprend et finit leur rendu ; à F3, tout est vidé,
-  puis rendu après l'attente unique, ou gardé et compté (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 2 ; P182, P183) ;
+  puis rendu après l'attente unique, ou gardé et compté (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md), ligne 2 ; P182, P183) ;
 - **la destruction de l'appareil** (F3, P4), hors image (arrêt du module), dans cet ordre :
   (1) le veilleur cesse d'armer des notifications ; (2) **une seule** attente, au plus
   `gpu.device.close_wait_ms`, que chaque file atteigne sa dernière valeur soumise (elle couvre
   aussi les valeurs armées, qui n'en dépassent aucune), puis, sous Metal, que chaque bloc de
   notification armé ait fini, dans la même échéance (une valeur atteinte ne dit pas que le bloc a
   tourné : le fil qui détruit lit le compte des notifications en vol et, non nul, dort par pas de
-  `gpu.device.metal_close_step_us` ; §3.11, amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 34), puis, sous Metal 4, que Metal ait rendu le retour de chaque envoi (chaque marque de retour rendue jusqu'à sa valeur armée, relue au même pas, dans la même échéance) ; (3) atteinte : tout est rendu, lots et
+  `gpu.device.metal_close_step_us` ; §3.11, amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 34), puis, sous Metal 4, que Metal ait rendu le retour de chaque envoi (chaque marque de retour rendue jusqu'à sa valeur armée, relue au même pas, dans la même échéance) ; (3) atteinte : tout est rendu, lots et
   réserves revenus en vol compris, bloc et écouteur du veilleur en dernier. Délai dépassé (carte
   bloquée) : les objets natifs, bloc et écouteur compris, sont **gardés jusqu'à la fin du
   processus**, jamais rendus sous la carte ; leur nombre est dit par `gpu.device.closed`.
@@ -221,7 +258,7 @@ lignes 1, 2 et 10) :
   perdu sont gardés jusqu'à la fin du processus ; avec `gpu.lost.policy = reopen`, cela fait au
   plus les objets de `gpu.lost.max_reopens` + 1 appareils, dits par `gpu.device.closed`. Essai
   `device_dropped_with_work_in_flight_frees_nothing_early`. **Une surface encore vivante**
-  (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 6 ; demandé par `presentation.md`, dont l'arrêt n'attend plus la fin de ses
+  (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md), ligne 6 ; demandé par `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, dont l'arrêt n'attend plus la fin de ses
   surfaces) : F3 **n'attend pas** la surface. Le cœur natif de l'appareil (l'appareil, ses files,
   et ce qu'une surface emploie à sa fin) est possédé ensemble par l'appareil et ses surfaces
   vivantes (une possession partagée, comptée) ; F3 fait son attente unique, refuse toute soumission
@@ -247,12 +284,12 @@ lignes 1, 2 et 10) :
   réserve, une surface de plus, pour aucun gain : la prise d'une réserve coûte la même
   comparaison des deux côtés. Lots : `FramePool`, `BackgroundPool`, secours et emprunt dans la
   seconde partie de `metal-pont-L1` ; `KeptPool` et `encode_kept` avec `metal-pont-L2`.
-  **Rendre un lot à sa réserve** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 2) : deux fonctions de F15, un seul code de
+  **Rendre un lot à sa réserve** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 2) : deux fonctions de F15, un seul code de
   refus, `gpu.pool_mismatch` (le seul nom ; le code ne garde pas d'autre nom). `recycle` rend un
   lot soumis : ses pièces reviennent à sa réserve, qui ne les rouvre qu'une fois la valeur de ce
   lot atteinte ; refusé vers une autre réserve (`gpu.pool_mismatch` : une faute, ou le worker
   dont la réserve a été échangée), le lot rentre seul chez la sienne par sa boîte de retour, et
-  rien n'est lâché (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 32). `discard` rend un lot encodé qu'on ne soumet pas (la passe annulée du §3.11) : il
+  rien n'est lâché (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 32). `discard` rend un lot encodé qu'on ne soumet pas (la passe annulée du §3.11) : il
   ferme l'encodeur ouvert et le command buffer, suit la chaîne de ses cases de lecture (lien lu
   avant `Writing → Free`, §3.13), ferme son jeton d'époque et rend ses pièces, sans attente ni
   allocation ; rien n'a été soumis, la carte n'en a rien. Essais
@@ -282,14 +319,14 @@ ordre, de l'issue la moins chère pour le joueur à la plus chère :
    `d3d12-L1`) ; Metal 4 : qu'un allocateur de commandes ne soit lié à aucune file n'est pas
    vérifié (lot `metal-L1`), et d'ici là la même règle de famille s'y applique. **Sous Metal, la
    famille d'une réserve est le rang de sa file native** (Metal 3 : un command buffer naît de sa
-   file ; Metal 4 : la règle la plus stricte, tant que ce n'est pas vérifié ; amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md),
+   file ; Metal 4 : la règle la plus stricte, tant que ce n'est pas vérifié ; amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md),
    ligne 3). Chaque réserve
    porte la famille et le genre pour lesquels elle a été créée : une comparaison (P152). La
    règle des réserves n'en change pas : la réserve empruntée compte ses lots comme les autres,
    n'est remise à zéro qu'à compte nul et valeurs atteintes, et revient à son réservoir
    d'origine au point de service où c'est le cas. L'emprunt se fait **sans attente ni
    allocation** (une prise atomique sur la file sans verrou du réservoir). **Cette file**
-   (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 3) : une `ArrayQueue` de `crossbeam-queue` 0.3.14 (la clé du workspace que
+   (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md), ligne 3) : une `ArrayQueue` de `crossbeam-queue` 0.3.14 (la clé du workspace que
    `t3dd_collections` prend déjà), réservée à sa création à **la borne de croissance du
    réservoir** (sa taille de départ fois `gpu.pools.max_growth_factor`, une allocation, hors image ;
    ce réglage prend donc effet au rechargement du module, §9), pour qu'une croissance au point de
@@ -304,9 +341,9 @@ ordre, de l'issue la moins chère pour le joueur à la plus chère :
    `src/backoff.rs`, lu) : court, sans verrou ni sommeil ; aucune allocation. Les voies sans dépendance de plus sont écartées : `std::sync::mpsc` n'a
    qu'un receveur ; `arc-swap` veut des éléments `Sync` ; une case de la table des objets qui
    tiendrait une réserve demanderait un verrou par case ou une `UnsafeCell` (écartée par
-   le amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md), ligne 25). **Un fil qui meurt avec des réserves en main** : elles sont lâchées
+   le amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](001-gpu-sommaire-et-validation.md), ligne 25). **Un fil qui meurt avec des réserves en main** : elles sont lâchées
    en déroulant sa pile, donc reviennent à leur réservoir comme une réserve lâchée en vol
-   (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 1), la file ayant toujours la place de toutes les siennes ; un arrêt du
+   (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 1), la file ayant toujours la place de toutes les siennes ; un arrêt du
    processus sans déroulement n'a plus rien à rendre. **La réservation des réserves d'une
    image** se fait par `reserve_frame_pools(&self, pools: &mut [FramePool]) -> Result<(),
    PoolExhausted>` : l'appelant tient un tableau réservé, une case par worker de frame appliqué,
@@ -367,7 +404,7 @@ lus (nombre de workers appliqué, capacité d'images en vol), pas des nombres. *
 **Garder** (D16, EX-9). Une bande fermée peut être **gardée** : le render graph la reprend
 telle quelle pour une passe inchangée. Une bande qui écrit une case de lecture ne se garde pas
 (`gpu.kept_tape_writes_readback`, §3.13). Ses données poussées sont alors copiées une fois dans
-une plage durable (`RangeBuffer`), pour ne plus dépendre de l'anneau d'envoi d'une image. *(Précisé le 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 220 : les données poussées sont des mots de la bande, durables par construction, rien n'est copié ; une bande qui nomme l'anneau d'envoi ne se garde pas, `gpu.kept_tape_names_upload_ring` ; la forme native d'une bande gardée est faite au point de service du module, dans `gpu.kept.service_budget_us` ; elle part dans l'envoi unique de sa file, vérifiée au plan.)* L'attente entre deux essais faute de résidence double à chaque refus, jusqu'à `gpu.kept.residence_retry_max_points` points de service. La
+une plage durable (`RangeBuffer`), pour ne plus dépendre de l'anneau d'envoi d'une image. *(Précisé le 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](001-gpu-sommaire-et-validation.md) ligne 220 : les données poussées sont des mots de la bande, durables par construction, rien n'est copié ; une bande qui nomme l'anneau d'envoi ne se garde pas, `gpu.kept_tape_names_upload_ring` ; la forme native d'une bande gardée est faite au point de service du module, dans `gpu.kept.service_budget_us` ; elle part dans l'envoi unique de sa file, vérifiée au plan.)* L'attente entre deux essais faute de résidence double à chaque refus, jusqu'à `gpu.kept.residence_retry_max_points` points de service. La
 réalisation garde aussi son **encodage natif** :
 
 - **Vulkan et Direct3D 12** : le command buffer (ou la liste) déjà enregistré se soumet de
@@ -434,7 +471,7 @@ les ressources d'une panne (le rapport lit la bande fautive), et de donner à un
 console **une seule fonction à écrire** (encoder un bloc de bandes). Son coût est l'écriture
 puis la lecture de quelques mots par commande ; avec un rendu piloté par le GPU, une image
 **typique** compte des centaines de commandes processeur, pas des centaines de milliers. Le
-réservoir, lui, est réservé pour le **pire cas** que l'on accepte sans refus *(porté en place le 2026-12-03 depuis le amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 224, validée ; le report écrit par l'architecte, validé par DEC-233 après deux lectures de sa conformité, ses écarts versés)*, tant que `gpu.tape.chunk_bytes`, `gpu.tape.chunks` et `gpu.tape.reservoir_max_bytes` suivent leurs règles ; un de ces réglages posé à la main peut la faire refuser, ce que la préparation dit (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 224)
+réservoir, lui, est réservé pour le **pire cas** que l'on accepte sans refus *(porté en place le 2026-12-03 depuis le amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](001-gpu-sommaire-et-validation.md) ligne 224, validée ; le report écrit par l'architecte, validé par DEC-233 après deux lectures de sa conformité, ses écarts versés)*, tant que `gpu.tape.chunk_bytes`, `gpu.tape.chunks` et `gpu.tape.reservoir_max_bytes` suivent leurs règles ; un de ces réglages posé à la main peut la faire refuser, ce que la préparation dit (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](001-gpu-sommaire-et-validation.md) ligne 224)
 (`gpu.tape.commands_per_image`, 65 536 par défaut : la chaîne de repli du pilotage par le GPU,
 qui peut finir en boucle de dessins indirects, l'interface et les dessins de débogage d'un
 éditeur) ; les deux chiffres ne se contredisent pas, le premier est l'usage attendu, le second

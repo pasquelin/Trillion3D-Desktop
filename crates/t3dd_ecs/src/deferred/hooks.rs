@@ -1,4 +1,4 @@
-//! The generic points of hold of the node of plan (docs/design/ecs.md §3.17.1, DEC-136),
+//! The generic points of hold of the node of plan (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1, DEC-136),
 //! empty by default and without any code of an option: the mode of authority of the world
 //! (a world in `remote` refuses the structure of an entity of another machine), the sink of
 //! the rows a store drops (and the index it may hold), and the check of the records. Without
@@ -29,7 +29,7 @@ pub enum AuthorityCheck {
 }
 
 /// A system that writes deferred changes, by its rank in the graph of its step: the first
-/// term of the key of order of its records (docs/design/ecs.md §3.8).
+/// term of the key of order of its records (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct SystemId(pub NodeRank);
 
@@ -128,13 +128,13 @@ pub(crate) struct Hooks {
     /// (`SinkTarget`), their room kept from one change to the next.
     pub(crate) taken_sinks: Vec<(ComponentKey, SinkSlot)>,
     /// The entities whose index a sink held, with the archetype they left, in the order they
-    /// left: what the graveyard of the rollback brings them back into (docs/design/ecs.md
+    /// left: what the graveyard of the rollback brings them back into (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md
     /// amendment 75 point 4), taken by it after each application.
     #[cfg(feature = "rollback")]
     pub(crate) deaths: Vec<(EntityHandle, ArchetypeId)>,
     /// Whether the graveyard of the rollback takes `deaths` after each application: written
     /// there only then, so that a sink of a host that holds an index never makes them grow
-    /// (docs/design/ecs.md amendment 82, draft).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft).
     #[cfg(feature = "rollback")]
     pub(crate) keep_deaths: bool,
     /// The switches of the row a change made at once is taking out, by type, read before the
@@ -144,7 +144,7 @@ pub(crate) struct Hooks {
 
 impl Hooks {
     /// The sinks of the world, as a change reaches them: the node of plan to ask them the fate
-    /// of an index, a change made at once also to hand them its rows (docs/design/ecs.md
+    /// of an index, a change made at once also to hand them its rows (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md
     /// amendment 75 point 4). Read only when `any_sink` is true.
     pub(crate) fn sinks<'h>(&'h mut self, cells: &'h WorldCells) -> SinkTarget<'h> {
         SinkTarget {
@@ -157,7 +157,7 @@ impl Hooks {
     }
 }
 
-/// The sinks of removed rows as a change reaches them (docs/design/ecs.md amendment 75 point
+/// The sinks of removed rows as a change reaches them (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point
 /// 4): what the sinks say of the index of an entity that leaves (`fate`, the one judgement of
 /// the node of plan and of the changes made at once), and, for a change made at once, where the
 /// values it takes out of a row go: the column of one row of the sink of each store, the slot
@@ -330,7 +330,7 @@ impl World {
     }
 
     /// The mode of authority received through the rules that waits for the graph bound to be
-    /// let go; `None` when none waits (docs/design/ecs.md amendment 25 point 34 (c)). One
+    /// let go; `None` when none waits (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 34 (c)). One
     /// comparison, without the state of the world: what a host reads at each batch, to release
     /// the graph, set the mode (`set_authority_check`) and prepare the world again.
     /// `world.status` gives the same, through this.
@@ -342,7 +342,7 @@ impl World {
     /// Sets the mode of authority of the world at once: refused (`AuthorityWhileBound`, under
     /// `ecs.binding_open`) while a graph is bound to it, built for the mode it binds with;
     /// release the graph first, then prepare the world for one built again
-    /// (docs/design/ecs.md amendment 24 point 42 (c)). `World::apply_rules` keeps a mode
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 42 (c)). `World::apply_rules` keeps a mode
     /// given while a graph is bound waiting instead. The last call wins (amendment 25 point 34
     /// (c)): set here, with no graph bound, the mode replaces one received through the rules
     /// that waited, and nothing waits any more (`world.status`, `authority_check_waiting`).
@@ -364,14 +364,14 @@ impl World {
     /// at once (`destroy_now` and its cascade, `remove_now`, `remove_all_now`, the commands of
     /// the boundary that call them); a row a passage moves into another world does not
     /// (`extract`). A store of columns or a store keyed by entity takes one; a link takes none
-    /// (`WrongType`): its pairs are not rows (docs/design/ecs.md amendment 75 point 4).
+    /// (`WrongType`): its pairs are not rows (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 4).
     pub fn set_removed_row_sink(
         &mut self,
         store: ComponentKey,
         sink: Option<Box<dyn RemovedRowSink>>,
     ) -> Result<(), EcsError> {
         // The window of the going back holds a sink on every store: one plugged over it would
-        // take the place of its graveyard (docs/design/ecs.md amendment 82, draft).
+        // take the place of its graveyard (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft).
         #[cfg(feature = "rollback")]
         if self.rollback.active {
             return Err(EcsError::RollbackSinkWindowOpen);

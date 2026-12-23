@@ -2,8 +2,8 @@
 
 The editor of the engine, the program `t3dd-editor` (crate `t3dd_editor`): a real window laid out
 as the web editor of Trillion3D (its panels, its layout, its components and its words), that shows a scene of the engine's ECS
-in 3D, composed on the processor until the engine renders it, and presented through the engine's
-bridge to Metal (`t3dd_metal_bridge`). It runs on macOS; elsewhere the program says that it has
+in 3D, drawn by the engine on the graphics card, under an interface composed on the processor, and
+presented by the engine's module `present`. It runs on macOS; elsewhere the program says that it has
 no display yet, and stops.
 
 ```sh
@@ -48,6 +48,11 @@ was not composed because the window shows nothing); each window over the content
 closed. The lines are written by a thread of their own: the window never waits for the disk.
 Without the option nothing is written and nothing allocated.
 
+The messages of the editor go to its stream of errors, by a thread of their own too: no image waits
+for the program that reads them. When that program is gone (`t3dd-editor 2>&1 | head -1`), the
+messages are lost and the editor goes on. As it closes, the last messages have a second to be
+written, whatever the limit of the close.
+
 ## What it shows
 
 - **The header** (`src/shell.rs`, `src/readout.rs`): the mark, and at its end the readout of the
@@ -73,15 +78,16 @@ Without the option nothing is written and nothing allocated.
   built from one table (`shell::MENUS`), each row a command of the registry. What the window of the
   system offers (full screen, minimize, close, quit) is not drawn again either: the full screen is
   the system's (the green button of the window), and the header has no button for it. On macOS the header is the bar of
-  the title of the window (its three buttons at its start, its title hidden: `winit`, no `unsafe`).
+  the title of the window (its three buttons at its start, its title hidden: the own header of `t3dd_platform`, no `unsafe`).
   Its band is the bar of the title, as high as the head of the window (`theme::header_band`): its
   line (a control high, one pixel higher where the room left is odd) with as much air under it as
-  over it; the rails and the panels start right under. The three
-  buttons of the system are moved onto that line by the bridge (`place_system_buttons`,
-  `src/system_buttons.rs`), their first one where the buttons of the rails start; asked again at
-  the opening, at its first showing, and whenever the system may have put them back (a new size,
-  full screen in or out, a new density or theme, the focus); a call when they are in place only
-  reads. In full screen they are the system's.
+  over it; the rails and the panels start right under. The module
+  `system_ui` keeps the three buttons of the system on that line, in and out of full screen, their
+  first one as far from the side as they are from the top (`src/own_header.rs`,
+  [the header of a window](../gpu-and-display/window-header.md)). Drag the window by any place of
+  the header where nothing is drawn. A double click there does what you chose in the settings of the
+  system. With the module off (`module.system_ui.initial_state`, read when the editor opens), the
+  buttons stay where the system puts them.
 - **The two rails of icons**: on the left the « + » that makes a box, the palette, and at the
   bottom the files; on the right the tree, the properties, and at the bottom the log. A button is
   raised while its panel is open; a click opens or closes it.
@@ -134,6 +140,26 @@ off every line, which fades to nothing without a step. With `editor.chart.floor_
 by default), the lines of a size that fade leave their average tint on the floor, which then keeps
 its light as the camera comes closer or goes away, darker far away. All three are on the page
 "view" of the window Settings.
+
+**Who draws the view.** The engine draws the 3D view on the graphics card (its module `render`): each
+entity that has a shape is a box of its size and its colour, seen from the camera of the editor. The
+processor draws the view until the engine has an image of it with all the entities, on a machine
+without a graphics card, while the module `render` is off, and past
+`editor.chart.view_boxes_at_most` entities. The engine draws the grid and the
+axes of the floor too, which the objects hide, then the outline of the entity chosen and the handles
+that move it, seen through the objects. Drag a handle to move the entity along its axis: both views
+take the pointer at the same places. Their inks are mixed as light is, so that a faint line may look a
+little lighter than the processor draws it. Put `editor.view.drawn_by_engine` off to have the view
+drawn by the processor; the change is taken at once.
+The bars of tools and the mark of the axes lie over the view: it shows through their shadows, their round
+corners and between the axes. [The panel of measures](../tools/debug-panel.md) (images per second,
+memory) lies at the top right of the view: Window › Show › Engine statistics shows or hides it.
+
+The engine draws with the packages of shaders of the project (`shader.package.dir`, in
+`settings/project.toml`), sealed by the key the editor was built with (`T3DD_GPU_SHADER_TRUST_KEY`,
+see [the shaders](../rendering/shaders.md)). Without them the processor keeps drawing the view. The
+log of the editor says it once, with the package refused, why, and what to do. `shader.status` lists
+every package refused.
 
 **What the engine has not yet** (the other things to place, the lights and the camera as objects
 of a renderer, the background and the sky, the rotation and the scale, the steps of the bar of the
@@ -197,6 +223,8 @@ of the host (see « From a terminal » below).
 | `editor.camera.move`, `.restore` | Option and a drag of the left button (it turns around what it looks at), Option and a drag of the right button, the wheel (closer); C |
 | `editor.camera.move_head` | a drag of the left button alone (it walks: up and down forward and back along the floor, left and right it turns its head), a drag of the right button alone (it looks around where it stands) |
 | `editor.camera.move_across` | a drag of the middle button, or of Shift, Option and the left button: the view slides |
+| `editor.navigation.list` | nothing changes: the profiles of the navigation, the one chosen, what each press does and the keys each changes. `setting.set` on `editor.navigation.profile` chooses one for the session, and `setting.save` keeps it for the next opening, as the list « navigation » of the column of the view does; `editor.navigation.custom_orbit`, `custom_pan`, `custom_dolly`, `custom_left_drag` and `custom_fly` set the profile `custom` |
+| `editor.shortcut.list`, `editor.shortcut.restore` | the page of the shortcuts: the keys of every action; its button that puts back the keys of the profile |
 | `editor.camera.step` | while a button holds the drag (the left, or the right alone), the shortcuts of the flight (by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down; others on the page of the shortcuts, read by the place of the key on the keyboard whatever the layout types there, with Option or Shift held when that is not the key of the boost), the key of `editor.navigation.boost_key` held faster (Shift by default, or Option; a press during a flight starts no other gesture, Option held or not), never with Cmd or Control, and a way is never given the key of the boost, at the speed of the camera; out of it these letters are not the camera's |
 | `editor.camera_speed.set` | the list « vitesse » of the bar of the view: the speed of a flight and of a walk |
 | `editor.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its entity |
@@ -225,7 +253,7 @@ of the host (see « From a terminal » below).
 | `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one. Asked while the editor closes, it answers once the file is written, or why it is not (`editor.not_written`) |
 | `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box, open on the folder of the project, names the file; refused for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved): nothing is written |
 | `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
-| `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since; refused when there is none (`editor.no_rescue`) |
+| `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since, whether it is offered without its lock (`unlocked`, a disk that keeps none); refused when there is none (`editor.no_rescue`) |
 | `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them |
 | `editor.rescue.remove` | Delete the Copy, in the same question: this cannot be undone; refused without a copy (`editor.no_rescue`) |
 
@@ -256,7 +284,8 @@ are forgotten, and the editor says how many.
 
 The editor has one registry of commands: the one of the host of the engine it carries. Its own
 commands (`editor.*`) are written in it beside those of the engine (`setting.*`, `command.*`…),
-and the entry point of the host, the module `link`, opens once the window holds the main track,
+and the entry point of the host, the module `link`, opens once the window holds the track of its
+commands,
 when that module is on: `module.link.initial_state` says it (on by default in development, off by
 default in a shipped profile); off, nothing opens and nothing runs for it. A terminal, an agent
 (MCP) or a tool (UTCP) reaches both by that one entry point, as it reaches any host:
@@ -350,14 +379,21 @@ Every word the window shows is in one table (`src/labels.rs`), in the fifteen la
 editor; `--language` chooses one, by default the language of the system. The words are those of
 the web editor; the names of the code are ours.
 
+The letters come from the fonts of the system. When none of the fonts asked has a letter, a box
+is drawn in its place, and the text says it on the error output, once for each writing: the writing
+that lacks, the letter, and what to install. A Linux with no font added often lacks Hindi, Japanese,
+Korean and Chinese; install a font that has them with the package manager, then open the program
+again.
+
 ## What is of the engine, what is not
 
-Of the engine: the window library the design chose (`winit`), the maths of the view (`t3dd_math`),
+Of the engine: the loop, the windows, their children and the events of the system (`t3dd_platform`), the maths of the view (`t3dd_math`),
 the ECS of the scene (`t3dd_ecs`, with the reflection its components carry, `t3dd_reflect`), the
 registry of commands (`t3dd_command`), the host of the engine (`t3dd_engine`), which the editor
 starts on the project it opens and whose registry of settings the window of settings reads and
-writes, and the bridge to Metal. Not of the engine: the image itself,
-the 3D view included, drawn on the processor (the bridge has no shader nor render pipeline yet);
+writes, its conductor of images, whose module `window` runs the loop of the editor (`window.list`
+shows its main window), and the bridge to Metal. Not of the engine: the image
+of the interface, drawn on the processor;
 the panels and their pieces, the text and the icons, the editor's own (the engine has no interface
 nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design
 Icons 7.4.47, filled by their coverage (`crates/t3dd_controls/src/icons.rs`): each icon is the glyph the web draws for
@@ -368,8 +404,11 @@ behaviour (`editor.*`: the history, the readout, the bubbles of help, a click, t
 window, the project, the font, the presentation, the view, the measures, the navigation and the
 camera), its appearance (`editor.look.theme`, `.density`, `.reduce_motion`, with the accent of the
 controls, `controls.look.accent`), its chart (`editor.chart.*`, `editor.chart_light.*`,
-`editor.chart_compact.*`), the head of its window in full screen (`system_ui.full_screen.*`) and
-how it follows its buttons of the system (`editor.system_buttons.*`). A setting has one name: a
+`editor.chart_compact.*`) and the header of its window (`system_ui.buttons.*`,
+`system_ui.header.*`, `system_ui.full_screen.*`: three sections of the page General). The three
+settings `editor.system_buttons.*` of before are now `system_ui.full_screen.pointer_recalls`,
+`.settle_looks` and `.settle_every_ms`: a value you kept under a former name is read under the new
+one. A setting has one name: a
 line of the window that shows it is written by the setting's name, never by its own. The command
 line is one of their sources: `--history`, `--readout-period`, `--width`, `--height`, `--language`,
 `--project`, `--font`, `--zoom`, `--swarm`, `--icons`, `--icon-bytes`, `--least-presented`,
@@ -384,16 +423,55 @@ The host reads the machine, the files of settings of the project, the file of th
 project and the command line; it knows the settings of every module the editor links (the GPU, the
 input, the window, the presentation, the link), which it declares without running them. The editor
 waits for it before its first image, at most `editor.engine_host.start_wait_ms` (`--host-wait <ms>`,
-default 10 000). At its close, the editor waits for the stop of its host at most the budget the
+default 10 000). The same wait holds for the buttons of its window: past it, the window shows
+without them and the journal of the events says so. When the engine stops while the editor is open
+(`engine.stop` from a terminal, a fault), the editor goes on without it and its log says so: you can
+save your scene and close the window; the settings of the engine no longer change, and a terminal no
+longer reaches the editor. At its close, the editor waits for the stop of its host at most the budget the
 host keeps for the files of the person (`engine.stop.user_files_budget_ms`) and a margin
 (`editor.engine_host.stop_margin_ms`, `--host-stop-margin <ms>`, default 2 000), both as the host
 holds them when the editor waits: a value the person's file or the window gives counts, the command
 line before them. Before it writes its layout and its preferences, the window plays the calls
 that still wait on its main track (a burst of a terminal or an agent), a boundary after the other,
 at most `editor.engine_host.close_boundaries` boundaries (default 64); what still waits past that
-bound is answered by the closing of the track, and the journal of the editor says so. Started again on another project, the editor first says it waits for the end of
-the host before, at most `editor.engine_host.restart_wait_factor` times that bound
-(`--host-restart-factor <n>`, default 4); a host that does not stop leaves the editor without a
+bound is answered by the closing of the track, and the journal of the editor says so. Each file
+of your preferences (the layout, the shortcuts, the recent projects) is written the safe way, as a
+scene is: into a file beside it, renamed over it. A scene is synced to the disk, then its folder,
+as `editor.scene_file.durable` says; a file of your preferences, as `editor.preferences.durable`
+says (default on). A crash never leaves it half written; synced, a cut of the power never leaves
+it empty. On a disk that keeps no lock (a network share without its service of locks), a scene
+is refused, as another editor may write it; your preferences are written anyway, without the
+lock, and so is a rescue copy, as its name is new to the session of its editor and no other editor
+writes it: the journal of the events then says "rescue copy written without a lock (the disk keeps
+none)". At the next launch, such a copy is read without its lock: one that the file of its scene
+holds is removed; another is offered all the same, as losing your work is worse than a question
+asked twice. Its question warns you: "This disk keeps no lock: another editor open may offer the
+same copy." The journal and the messages name it: "rescue copy offered without a lock: the disk
+keeps none", and `editor.rescue.get` answers `unlocked`. A copy restored without its lock is never written over: another editor may have restored it too, so a later rescue copy of that scene gets a name of its own. Once that copy is written whole, the copy restored is removed: the new one holds all it held.
+A copy read without its lock is removed only if nothing changed it since: written by another editor, it
+stays, and the journal says "rescue copy not removed" with why. A copy restored that is still there
+but does not read any more is said in the journal too, with why. Some disks that keep locks have none
+to give for a moment ("no locks available"): the editor waits `editor.lock_pause_ms` (default 25)
+and asks again. It waits at most one time fewer than `editor.lock_tries_most` for all the copies
+together, before it takes the disk for one that keeps no lock. When that disk already gave a lock,
+or another editor holds one there, the copy is not offered: it stays for the next launch, and the
+log says why. Two editors of yours may write the same file of your preferences on such a disk at the
+same instant: the file stays whole, and one of the two writings says that it failed. A folder of the
+preferences that is missing is made by that writing; it is synced only when
+`editor.preferences.durable` is on. A folder of the rescue copies that is missing is made by the
+writing of a copy, and always synced, as a copy always is. An editor of an earlier version wrote
+each file of your preferences into `<file>.writing` first, without a lock, and a close cut short
+left that file. At its launch, before it reads your preferences, the editor removes it when no
+program holds it and it is unchanged for `editor.preferences.leftover_quiet_ms` (default 60 000):
+a file changed since may be another editor's writing it still. The journal of the events says what
+became of each. The lock of the folder of the test images and that of a rescue copy are made
+again when another editor's cleaning removes them as they are taken, at most
+`editor.lock_tries_most` times (default 16); past that, or when the system cannot say whether it
+holds the lock, the taking is refused and says why: the pane of the test image, or the log for a
+rescue copy, which is then not offered. Started again on another project, the editor
+first says it waits for the end of the host before, at most
+`editor.engine_host.restart_wait_factor` times that bound (`--host-restart-factor <n>`, default
+4); a host that does not stop leaves the editor without a
 host, said as a start refused. A host not ended within its bound is left to the end of the program,
 and the journal of the editor says so. The window of settings reads the events of the settings
 changed at most `editor.engine_host.events_per_read` at once (default 64). A host that
@@ -403,7 +481,11 @@ engine did not start, and why.
 
 The window of settings is a client of that host, as a terminal or an agent is: it reads the
 settings by `setting.get_schema` and `setting.list`, and follows what another writer changes by the
-topic `setting.changed`. It never waits for an answer: a line shows the value the host gives back.
+topic `setting.changed`. When another writer moves only the origin of a value (it writes the
+default's value, or clears a level that held it), the topic `setting.origin.changed` tells the
+window: the line then shows the new level and its « modified » mark at once. When a profile gives
+the value, the line names the profile, not the level where its selector is chosen. It never waits for an
+answer: a line shows the value the host gives back.
 
 **Where a value is kept.** The head of the window chooses it: « Auto », « Global », « This
 project », « Trial » (the setting `editor.settings.save_target`, default `auto`). The levels go

@@ -1,7 +1,7 @@
 //! The engine's log: what the engine says of itself, written without allocation and without
 //! contention between threads.
 //!
-//! Work package P1. Design: `docs/design/core.md` (§3.5, §4, §9; amendments 2 and 3, §15).
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md` (§3.5, §4, §9; amendments 2 and 3, §15).
 //!
 //! `journal!` writes a record from any thread. A record left out by the level of its channel
 //! costs two relaxed loads and a branch, and its values are not even evaluated. A record kept

@@ -1,4 +1,4 @@
-//! The swap of the game code between two steps (`docs/design/frame.md` §3.17 point 5,
+//! The swap of the game code between two steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.17 point 5,
 //! amendment 12 points 65 and 66): a double of `CodeSwap`, without the host of the modules; its
 //! caps read in the copies of the main world at each swap; the hook kept in the state of the
 //! service of the main track, even when it is placed while that state is out.

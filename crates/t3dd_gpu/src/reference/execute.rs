@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 
 use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_collections::{BoundedQueue, NameId, RankStock};
+use t3dd_collections::{BoundedQueue, RankStock};
 use t3dd_math::half::to_half;
 
 use crate::UploadBytes;
@@ -69,8 +69,9 @@ use crate::backend::submit::{
     KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT,
     READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId,
     SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
-    SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination, check_copy_source,
-    check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
+    SlotRead, SubmitBackend, WaitOutcome, check_apart, check_clear, check_copy_destination,
+    check_copy_source, check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command,
+    misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -81,7 +82,7 @@ use crate::reference::open::ReferenceDevice;
 use crate::reference::readback::{CHAIN_END, ReadRing, ReferenceReadback};
 use crate::reference::retire::ReferenceObjects;
 use crate::reference::surface::CasePresent;
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 use crate::reference::surface::{COPY_STEPS, CopyStep};
 use crate::retire::widen;
 use crate::settings::validate::GpuValidateSettings;
@@ -749,6 +750,8 @@ fn clear_texel(format: TextureFormat, colour: [f32; CHANNELS]) -> ([u8; MAX_TEXE
             }
         }
         TextureFormat::R32Float | TextureFormat::Depth32Float => put(&r.to_le_bytes()),
+        // Cleared to zero alone (`check_clear`, at the encoding).
+        TextureFormat::R32Uint => put(&0_u32.to_le_bytes()),
     }
     (texel, at)
 }
@@ -802,7 +805,7 @@ pub(super) struct ReferenceExecution {
     #[cfg(test)]
     fills_by_bytes: AtomicBool,
     /// For the tests: the steps the last present submitted noted in the case of its batch.
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     last_copy: Mutex<Option<[CopyStep; COPY_STEPS]>>,
     /// For the tests: the marks of a head cut `encode` received; running in order, the
     /// reference writes nothing for them.
@@ -961,7 +964,7 @@ impl ReferenceExecution {
             parts_asked: AtomicU32::new(0),
             #[cfg(test)]
             fills_by_bytes: AtomicBool::new(false),
-            #[cfg(test)]
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             last_copy: Mutex::new(None),
             #[cfg(test)]
             head_cuts: AtomicU64::new(0),
@@ -995,7 +998,7 @@ impl ReferenceExecution {
 
     /// The execution, its encoding testing the declaration of each pass against `room` live
     /// buffers and textures, the accesses of the declared entry of a list, which its passes share
-    /// (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 8), or testing nothing for `None`
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8), or testing nothing for `None`
     /// (`gpu.validate.declared_accesses` off). The list of the declaration of each case is
     /// reserved now to `room` entries, off the image: one pass may take the whole place.
     pub(super) fn checking_declared(mut self, room: Option<u32>) -> Self {
@@ -1031,9 +1034,10 @@ impl ReferenceExecution {
                 cell.format.store(desc.format.word(), Ordering::Relaxed);
                 (Sort::Texture, desc.packed_bytes(), desc.usage.bits())
             }
-            CreateRequest::Heap(_) | CreateRequest::View { .. } | CreateRequest::Sampler { .. } => {
-                (Sort::None, 0, 0)
-            }
+            CreateRequest::Heap(_)
+            | CreateRequest::View { .. }
+            | CreateRequest::UploadView { .. }
+            | CreateRequest::Sampler { .. } => (Sort::None, 0, 0),
         };
         publish(cell, slot, (sort, bytes, usage));
     }
@@ -1572,6 +1576,31 @@ impl ReferenceDevice {
         *self.execution.last_copy.locked()
     }
 
+    /// For the tests: the state the last present submitted took its output from, and the layout it
+    /// gave it back in; `None` before any.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn last_present_state(&self) -> Option<(crate::OutputLastWrite, crate::Layout)> {
+        let steps = (*self.execution.last_copy.locked())?;
+        let (stages, accesses) = steps.iter().find_map(|step| match step {
+            CopyStep::Stages {
+                before,
+                before_access,
+                ..
+            } => Some((*before, *before_access)),
+            CopyStep::Layout { .. } | CopyStep::Copy => None,
+        })?;
+        let mut layouts = steps.iter().filter_map(|step| match step {
+            CopyStep::Layout { from, to, .. } => Some((*from, *to)),
+            CopyStep::Stages { .. } | CopyStep::Copy => None,
+        });
+        let taken = crate::OutputLastWrite {
+            layout: layouts.next()?.0,
+            stages,
+            accesses,
+        };
+        Some((taken, layouts.next()?.1))
+    }
+
     /// For the tests: where the case `slot` of the ring `ring` starts in its native object.
     #[cfg(test)]
     pub(crate) fn readback_slot_start(&self, ring: ReadRingId, slot: u32) -> Option<u64> {
@@ -1759,7 +1788,7 @@ impl ReferenceDevice {
     /// The rows `rows` of a buffer checked to hold `extent` texels of `texel` bytes, and the
     /// shape of the buffer: the range inside the buffer, each row as long as a row of the region,
     /// the rows inside the range, their start and their step on a texel; then the steps of the
-    /// limits of its profile (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2), as a realization checks
+    /// limits of its profile (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2), as a realization checks
     /// them, at the same rank: the offset on the step of the copy `way`, the rows on the step of
     /// the rows.
     fn native_rows(
@@ -1991,7 +2020,7 @@ impl ReferenceDevice {
                 sink.word(stride);
                 Ok(())
             }
-            // One draw whose arguments the card reads (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8
+            // One draw whose arguments the card reads (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8
             // (b); spec `331-carte-graphique-metal-dessin-et-calcul` point 12): its range inside
             // its buffer, the use `INDIRECT`, its offset on a word, its four words inside the
             // range; then its buffer declared read by the pass.
@@ -2231,6 +2260,7 @@ impl ReferenceDevice {
                         {
                             return Err(faulty_command(ATTACHMENT_WITHOUT_TARGET_USE));
                         }
+                        check_clear(shape.format, load)?;
                         let transient = shape.usage & TextureUsage::TRANSIENT.bits() != 0;
                         if transient && (load == LoadAction::Load || stored) {
                             return Err(misused_command("a transient attachment loaded or stored"));
@@ -2629,9 +2659,8 @@ impl ReferenceDevice {
             }
             Opcode::ReadBack => self.execute_read_back(words),
             Opcode::BeginTiming => {
-                let label = NameId::from_raw(words.word())?;
-                self.timing
-                    .write(queue, value, TimestampMark::Begin(TimingLabel(label)));
+                let label = TimingLabel::from_word(words.word())?;
+                self.timing.write(queue, value, TimestampMark::Begin(label));
                 Some(())
             }
             Opcode::EndTiming => {
@@ -2908,7 +2937,7 @@ impl SubmitBackend for ReferenceDevice {
                 let present = held.present.take();
                 drop(held);
                 if let Some(present) = present {
-                    #[cfg(test)]
+                    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
                     {
                         *execution.last_copy.locked() = Some(present.steps());
                     }

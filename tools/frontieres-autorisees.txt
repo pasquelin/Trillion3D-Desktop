@@ -13,7 +13,7 @@
 #
 # Une ligne par crate : son nom, puis la bibliothèque enveloppée et le design qui la
 # demande. Exemple de forme :
-#   t3dd_exemple    bibliotheque-enveloppee    docs/design/exemple.md
+#   t3dd_exemple    bibliotheque-enveloppee    docs/specs/P#-<chantier>/NNN-<sujet>/NNN-<nom>.md
 #
 # Inscrite le 2026-11-27 par l'agent qui conduit le chantier : design validé par le
 # mainteneur (DEC-241), dossier fait (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, §10 et son annexe : la recherche

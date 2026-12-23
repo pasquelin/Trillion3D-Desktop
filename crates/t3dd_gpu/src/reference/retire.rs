@@ -488,6 +488,41 @@ impl ReferenceObjects {
                 let cell = self.case(&self.resource_cases, case.0)?;
                 self.write_case(cell, case.0, kind, word.memory, Some(named))
             }
+            CreateRequest::UploadView {
+                ring,
+                offset,
+                bytes,
+                case,
+            } => {
+                let (named, word) = self.live(ring, "upload ring")?;
+                // Its kind and its use: the reference keeps no mark of the ring in its table, a
+                // buffer the processor writes and a shader reads.
+                let read = BufferUsage::SHADER_READ.bits();
+                if word.kind != NativeKind::Buffer
+                    || !word.memory.visible_to_processor()
+                    || self.usage[named].load(Ordering::Relaxed) & read != read
+                {
+                    return Err(GpuError::UsageMismatch {
+                        what: "a view of a region of a buffer that is not an upload ring",
+                    });
+                }
+                let inside = offset
+                    .checked_add(bytes)
+                    .is_some_and(|end| end <= self.bytes[named].load(Ordering::Relaxed));
+                if bytes == 0 || !inside {
+                    return Err(GpuError::OutOfBounds {
+                        what: "a view of a region outside its upload ring",
+                    });
+                }
+                let cell = self.case(&self.resource_cases, case.0)?;
+                self.write_case(
+                    cell,
+                    case.0,
+                    NativeKind::BufferView,
+                    word.memory,
+                    Some(named),
+                )
+            }
             CreateRequest::Sampler { case, .. } => {
                 let cell = self.case(&self.sampler_cases, case.0)?;
                 self.write_case(cell, case.0, NativeKind::Sampler, MemoryKind::Device, None)
@@ -851,7 +886,7 @@ mod tests {
     /// Fixed (test): the bytes of the buffer of the test.
     const BYTES: u64 = 256;
 
-    /// `spent_slots` of `native_table` (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 9 (d)): a slot
+    /// `spent_slots` of `native_table` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 9 (d)): a slot
     /// led to the end of its generations, then released, is counted once and never given back.
     /// Fault seen failing: the counter never written, `spent_slots` stays 0.
     #[test]

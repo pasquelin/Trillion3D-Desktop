@@ -2,7 +2,7 @@
 //! closed and published once per lot, the global commands, the swap of game code between two
 //! steps, the trim and the end of the lot.
 //!
-//! `docs/design/frame.md` §3.8; `reglages.md` §3.8.
+//! `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.8.
 //!
 //! - **The graph of service, in its order**, one node after the other so that the order is
 //!   the same at each run: S1 (the settings service takes the lot: `begin_lot`, the buffers the
@@ -38,7 +38,7 @@
 //!   of the tracks and stages when the lot comes back.
 
 mod birth;
-// The context of the main track without a board, for the tests (frame.md amendment 60).
+// The context of the main track without a board, for the tests (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 60).
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 mod context;
 mod nodes;
@@ -49,6 +49,7 @@ mod tests;
 
 pub(crate) use birth::errors::not_prepared as birth_not_prepared;
 pub use birth::{BornTrack, CompiledTrackGraphs, TrackBirth};
+pub(crate) use nodes::global_pass_at_the_stop;
 pub use swap::{CodeSwap, ServiceContext, ServiceHook, SwapReport};
 pub use template::{
     CompiledService, GROUP_CHECK_NODE, ServiceBindRefused, ServicePlace, ServiceTemplate,

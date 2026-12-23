@@ -1,4 +1,4 @@
-//! The calibrator of the test scenes (`011-affichage-a-l-ecran-et-latence`; docs/design/editeur.md
+//! The calibrator of the test scenes (`011-affichage-a-l-ecran-et-latence`; docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md
 //! §3.12, step 7): the submenu Tools › Debug, the tab « Test scene calibrator » among the
 //! documents, split in one to four panes, and the windows of their own of the views past them.
 //!
@@ -40,7 +40,7 @@ pub(crate) const TEST_IMAGE: &str = "test-image";
 
 /// Fixed (structure): the backends a row of the test image is written for, in the order of the
 /// menu: those `gpu.backend` names, but the automatic choice, which is no backend, and a
-/// console's, which comes with the crate of its maker (docs/design/gpu.md).
+/// console's, which comes with the crate of its maker (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md).
 pub(crate) const TEST_IMAGE_BACKENDS: [BackendChoice; 4] = [
     BackendChoice::Reference,
     BackendChoice::Metal,
@@ -350,7 +350,7 @@ pub(crate) struct View {
 
 impl View {
     /// Whether its program runs: a test image whose backend the program takes, in a pane. A view
-    /// in a window of its own plays nothing until that window shows it (docs/design/editeur.md,
+    /// in a window of its own plays nothing until that window shows it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md,
     /// amendment 23, point 10): no program makes an image nothing shows.
     pub(crate) fn plays(&self) -> bool {
         self.subject.plays() && !self.apart
@@ -653,7 +653,7 @@ pub(crate) const CALIBRATOR_DOCUMENT: usize = crate::sample_data::DOCUMENT_COUNT
 
 impl MenuRow {
     /// Its words in `language`; a row greyed says why after its name, the menu of the system
-    /// having no bubble on a row (`muda`, docs/design/mires.md A1.14).
+    /// having no bubble on a row (`muda`, docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md A1.14).
     pub(crate) fn words(self, language: Language) -> String {
         match self {
             Self::Calibrator => Label::CalibratorTitle.text(language).to_owned(),
@@ -1094,15 +1094,8 @@ pub(crate) fn paint(paint: &mut Paint<'_>, rect: Rect, kept: &CalibratorKept) {
                 paint_list(paint, *pane);
             }
             None => {
-                let words = paint.word(Label::PaneFree);
                 t3dd_controls::widgets::Ground::flat(paint.canvas, *pane, look.panel);
-                t3dd_controls::widgets::EmptyState::draw(
-                    paint.canvas,
-                    paint.text,
-                    &look,
-                    *pane,
-                    (Icon::Square, words, None),
-                );
+                paint.empty(*pane, (Icon::Square, Label::PaneFree), None);
             }
         }
     }
@@ -1186,7 +1179,7 @@ fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
         // Greyed while the four panes are taken, its bubble saying why; its command refuses too.
         let full = kept.room_for(Some(Place::Pane)).is_err();
         let hit = if full {
-            Hit::Refused(Label::PanesTakenHint)
+            Hit::Refused(0, Label::PanesTakenHint)
         } else {
             Hit::Act(Action::CalibratorToPane(first))
         };

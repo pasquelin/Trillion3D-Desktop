@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::labels::Language;
+use crate::test_kit::lock_tries;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 use t3dd_base::test_support::{TestFolder, until_within};
@@ -59,7 +60,10 @@ fn children(program: PathBuf, folder: &Path) -> (Children, Arc<std::sync::atomic
 
 /// The launch `at` (view, launch) of `children` on `backend`, in a pane of the tests: never refused.
 fn launch_at(children: &mut Children, at: (u32, u32), backend: BackendChoice) {
-    assert_eq!(children.launch(at, (backend, said_bytes()), pane()), Ok(()));
+    assert_eq!(
+        children.launch(at, (backend, said_bytes(), lock_tries()), pane()),
+        Ok(())
+    );
 }
 
 /// The launches of `program`, writing under `folder`, whose wakes are counted; the first launch
@@ -294,10 +298,11 @@ fn no_child_outlives_the_editor() {
     let folder = TestFolder::new("calibrator-outlive");
     let pid = folder.path().join("pid");
     let args = folder.path().join("args");
+    // Its number written whole beside, then named: the file named is never seen empty.
     let body = format!(
-        "echo \"$@\" > '{}'\necho $$ > '{}'\nexec sleep 30",
+        "echo \"$@\" > '{}'\necho $$ > '{pid}.part'\nmv '{pid}.part' '{pid}'\nexec sleep 30",
         args.display(),
-        pid.display()
+        pid = pid.display()
     );
     let program = script(folder.path(), "long", &body);
     let (mut children, _) = children(program, folder.path());
@@ -559,7 +564,7 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
     // An editor that lives: its lock held.
     let alive = named("103");
     make(&alive);
-    let Some(alive_held) = take_lock(&lock_beside(&alive)) else {
+    let Ok(Some(alive_held)) = take_lock(&lock_beside(&alive), lock_tries()) else {
         panic!("the lock of the editor that lives is taken");
     };
     // An editor killed once its lock was made, its folder not: the lock alone, older than the
@@ -571,7 +576,7 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
     assert!(aged.is_ok(), "a lock of the test: {aged:?}");
     // The same, held by an editor that lives.
     let alone_held = lock_beside(&named("106"));
-    let Some(alone_alive) = take_lock(&alone_held) else {
+    let Ok(Some(alone_alive)) = take_lock(&alone_held, lock_tries()) else {
         panic!("a lock of the test is taken");
     };
     assert!(alone_alive.set_modified(an_hour_ago).is_ok());
@@ -614,30 +619,6 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
     drop((alive_held, alone_alive));
 }
 
-/// The fault: a lock removed by a sweep then made again by another editor within one tick of the
-/// clock bore the same dates, and was taken for the one held: two editors each believed they held
-/// it.
-#[test]
-fn a_lock_made_again_with_the_same_dates_is_another() {
-    let folder = TestFolder::new("calibrator-lock-dates");
-    let path = folder.path().join("held");
-    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
-    // The date of the making follows, on macOS, a date of writing set before it.
-    let made = || match std::fs::File::create(&path)
-        .and_then(|lock| lock.set_modified(an_hour_ago).map(|()| lock))
-    {
-        Ok(lock) => lock,
-        Err(error) => panic!("a lock of the test: {error}"),
-    };
-    let held = made();
-    assert!(still_named(&held, &path));
-    assert!(std::fs::remove_file(&path).is_ok());
-    assert!(!still_named(&held, &path), "removed");
-    let again = made();
-    assert!(!still_named(&held, &path), "made again by another editor");
-    assert!(still_named(&again, &path));
-}
-
 /// The fault: the first launch could not make the lock of the folder of its images, and the editor
 /// kept that failure for its whole life: its folder stood without a lock, for the next editor to
 /// sweep while it worked. The next launch takes the lock again, then sweeps.
@@ -663,4 +644,139 @@ fn a_lock_not_taken_by_the_first_launch_is_taken_by_the_next() {
     let _came = delivered(&mut children);
     assert!(!dead.exists(), "the next launch took the lock and swept");
     assert!(own_lock.is_file(), "the lock of its own folder is held");
+}
+
+/// A taking of the lock at a path of `folder` whose check of the path answers `answers` at each
+/// call, counted; answered false, the lock was removed: its file is, as a sweep does. A copy of
+/// each lock taken stays held until the taking ends, as a program another test spawns at that
+/// moment holds it an instant more: the lock made again is a file of its own, which no such copy
+/// holds. The test fails past the bound of the takings (`editor.lock_tries_most`), so that a
+/// taking without end stops there. The answer, and the calls of the check.
+fn taken_with(
+    folder: &TestFolder,
+    answers: impl Fn(u32) -> std::io::Result<bool>,
+) -> (std::io::Result<Option<std::fs::File>>, u32) {
+    let lock = folder.path().join("held");
+    let asked = std::cell::Cell::new(0_u32);
+    let copies = Mutex::new(Vec::new());
+    let taken = take_lock_by(&lock, lock_tries(), |held, path| {
+        asked.set(asked.get() + 1);
+        assert!(
+            asked.get() <= lock_tries(),
+            "the lock is taken again past the bound of its takings"
+        );
+        copies.locked().push(held.try_clone()?);
+        let named = answers(asked.get())?;
+        if !named {
+            std::fs::remove_file(path)?;
+        }
+        Ok(named)
+    });
+    (taken, asked.get())
+}
+
+/// The fault (issue #65): a system that could not say whether the path still named the lock taken
+/// held `take_lock` in a loop without end. Its error comes back at the first taking.
+#[test]
+fn a_lock_whose_path_the_system_cannot_read_is_refused_at_once() {
+    let folder = TestFolder::new("lock-unread");
+    let (taken, asked) = taken_with(&folder, |_| {
+        Err(std::io::Error::other("the disk does not answer"))
+    });
+    assert!(
+        taken.is_err_and(|error| error.to_string() == "the disk does not answer"),
+        "the error of the system is given back"
+    );
+    assert_eq!(asked, 1);
+}
+
+/// The fault (issue #65): a lock removed under each of its takings was made and taken again
+/// without end. Past the bound of its takings, the taking is refused and names the setting.
+#[test]
+fn a_lock_removed_under_each_taking_is_refused_past_its_bound() {
+    let folder = TestFolder::new("lock-removed");
+    let (taken, asked) = taken_with(&folder, |_| Ok(false));
+    assert!(
+        taken.is_err_and(|error| error.to_string().contains("editor.lock_tries_most")),
+        "the refusal names the setting of its bound"
+    );
+    assert_eq!(asked, lock_tries());
+}
+
+/// A lock removed under two takings, then kept, is taken at the third: the bound stops only a
+/// taking that never ends.
+#[test]
+fn a_lock_removed_under_a_few_takings_is_taken_after_them() {
+    let folder = TestFolder::new("lock-removed-twice");
+    let (taken, asked) = taken_with(&folder, |asked| Ok(asked > 2));
+    assert!(matches!(taken, Ok(Some(_))), "the lock is taken: {taken:?}");
+    assert_eq!(asked, 3);
+}
+
+/// A lock another program tries to remove as it is taken is, once taken, the file its path names:
+/// on Unix the removal is seen and the lock taken again; on Windows the removal is refused. The
+/// fault (issue #77): on Windows the removal passed unseen, and the lock taken was of no place.
+#[test]
+fn a_lock_removed_during_its_taking_is_never_believed_held() {
+    let folder = TestFolder::new("lock-removed-as-taken");
+    let lock = folder.path().join("held");
+    let asked = std::cell::Cell::new(0_u32);
+    let taken = take_lock_by(&lock, lock_tries(), |held, path| {
+        if asked.replace(asked.get() + 1) == 0 {
+            // Refused or not, the path is asked next.
+            let _ = std::fs::remove_file(path);
+        }
+        t3dd_base::still_names(held, path)
+    });
+    let Ok(Some(held)) = taken else {
+        panic!("the lock is taken: {taken:?}");
+    };
+    assert!(lock.exists(), "the lock taken is of no place");
+    assert!(matches!(take_lock(&lock, lock_tries()), Ok(None)), "held");
+    let_go(held, &lock);
+    assert!(!lock.exists(), "let go, its file is removed");
+}
+
+/// A lock that the disk does not keep (a network share without its service of locks) is told by
+/// its error, its file removed when the taking made it, kept when it was there; one that another
+/// program holds is none, its file kept. The fault (issue #70): both were none, so a rescue copy on
+/// such a disk was taken for another editor's, never told.
+#[test]
+fn a_disk_without_locks_is_told_from_a_lock_held() {
+    let folder = TestFolder::new("lock-not-kept");
+    let lock = folder.path().join("held");
+    let not_kept = || {
+        let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        std::fs::TryLockError::Error(unsupported)
+    };
+    for (made, kept) in [(true, false), (false, true)] {
+        assert!(std::fs::write(&lock, "").is_ok());
+        let told = refused(&lock, made, not_kept());
+        assert!(
+            told.as_ref().is_err_and(t3dd_base::keeps_no_lock),
+            "told: {told:?}"
+        );
+        assert_eq!(lock.exists(), kept, "made by the taking: {made}");
+    }
+    assert!(std::fs::write(&lock, "").is_ok());
+    let held = refused(&lock, true, std::fs::TryLockError::WouldBlock);
+    assert!(matches!(held, Ok(None)), "held by another: {held:?}");
+    assert!(lock.exists(), "another's lock kept");
+}
+
+/// The file of a lock the system had none to give for is left, though this taking made it: another
+/// editor may have taken it since, the want passed. The fault (issue #80): its lock was removed
+/// under it.
+#[cfg(unix)]
+#[test]
+fn the_file_of_a_lock_wanted_for_a_moment_is_left() {
+    let folder = TestFolder::new("lock-wanted");
+    let lock = folder.path().join("held");
+    let Ok(Some(_theirs)) = take_lock(&lock, lock_tries()) else {
+        panic!("the lock is taken by the other editor");
+    };
+    let want = std::io::Error::from_raw_os_error(t3dd_base::NO_LOCK_ERRORS[0]);
+    let told = refused(&lock, true, std::fs::TryLockError::Error(want));
+    assert!(told.as_ref().is_err_and(t3dd_base::keeps_no_lock));
+    assert!(lock.is_file(), "the other editor's lock stays");
 }

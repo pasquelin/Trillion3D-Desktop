@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
+use crate::desk::SystemWindow;
 use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
-use winit::window::Window;
 
 use t3dd_controls::widgets::DialogWords;
 
@@ -70,7 +70,7 @@ pub(crate) fn answered_now<T: Send + 'static>(answer: T) -> Pending<T> {
 
 /// Shows `question` as an alert of the system attached to `parent`: its first button, the one
 /// Enter plays, keeps; its second acts. Answers `true` when the second was pressed.
-pub(crate) fn alert(question: &Question, parent: &Window) -> Pending<bool> {
+pub(crate) fn alert(question: &Question, parent: &SystemWindow) -> Pending<bool> {
     let confirm = question.confirm;
     let shown = AsyncMessageDialog::new()
         .set_level(MessageLevel::Warning)
@@ -106,7 +106,7 @@ pub(crate) enum Keep {
 #[derive(Debug)]
 pub(crate) struct SaveQuestion {
     pub(crate) title: String,
-    pub(crate) message: &'static str,
+    pub(crate) message: String,
     pub(crate) save: &'static str,
     pub(crate) discard: &'static str,
     pub(crate) stay: &'static str,
@@ -115,12 +115,12 @@ pub(crate) struct SaveQuestion {
 /// Shows `question` as an alert of the system attached to `parent`, its three buttons in the
 /// order the systems give them (Save, Don't Save, Cancel): the first, the one Enter plays, saves
 /// and loses nothing; closed by other means, it stays.
-pub(crate) fn save_alert(question: &SaveQuestion, parent: &Window) -> Pending<Keep> {
+pub(crate) fn save_alert(question: &SaveQuestion, parent: &SystemWindow) -> Pending<Keep> {
     let (save, discard) = (question.save, question.discard);
     let shown = AsyncMessageDialog::new()
         .set_level(MessageLevel::Warning)
         .set_title(question.title.as_str())
-        .set_description(question.message)
+        .set_description(question.message.as_str())
         .set_buttons(MessageButtons::YesNoCancelCustom(
             save.to_owned(),
             discard.to_owned(),
@@ -146,7 +146,7 @@ fn kept_by(answer: &MessageDialogResult, (save, discard): (&str, &str)) -> Keep 
 /// `title`, open on `folder` with `name` written. Answers the path chosen, or `None` when it was
 /// cancelled.
 pub(crate) fn save_file(
-    parent: &Window,
+    parent: &SystemWindow,
     title: &str,
     (folder, name): (&std::path::Path, &str),
 ) -> Pending<Option<PathBuf>> {
@@ -164,7 +164,7 @@ pub(crate) fn save_file(
 /// Shows the system's box to open files, one or several, attached to `parent`, titled `title`:
 /// the one function every box of files passes through (a folder has its own, [`folder`]). Answers
 /// the paths chosen, or `None` when it was cancelled.
-pub(crate) fn files(parent: &Window, title: &str) -> Pending<Option<Vec<PathBuf>>> {
+pub(crate) fn files(parent: &SystemWindow, title: &str) -> Pending<Option<Vec<PathBuf>>> {
     let dialog = AsyncFileDialog::new().set_title(title).set_parent(parent);
     let path = |chosen: &rfd::FileHandle| chosen.path().to_path_buf();
     let shown = dialog.pick_files();
@@ -175,7 +175,7 @@ pub(crate) fn files(parent: &Window, title: &str) -> Pending<Option<Vec<PathBuf>
 
 /// Shows the system's box to choose a folder, attached to `parent`, titled `title`: the folder
 /// of a project to open. Answers the folder chosen, or `None` when it was cancelled.
-pub(crate) fn folder(parent: &Window, title: &str) -> Pending<Option<PathBuf>> {
+pub(crate) fn folder(parent: &SystemWindow, title: &str) -> Pending<Option<PathBuf>> {
     let shown = AsyncFileDialog::new()
         .set_title(title)
         .set_parent(parent)

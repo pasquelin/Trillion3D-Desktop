@@ -3,7 +3,7 @@
 //! them, the readings of the machine and of its memory pressure, the trimming of what the
 //! engine keeps, and the counting allocator of the tests.
 //!
-//! Work package P1. Design: `docs/design/core.md`.
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.
 //!
 //! A lifetime, a type: the data of a task lives in its worker's arena (`TaskScratch`); the
 //! data of a frame in flight in a `FrameBuffer` whose capacity is kept; an object of the
@@ -30,12 +30,15 @@ pub mod counting;
 mod direct;
 mod frame_buffer;
 mod machine;
+// Absent from the web, as `system_reads`: a page has neither a file of the kernel nor a process.
+#[cfg(not(target_family = "wasm"))]
 pub mod own_groups;
 mod pool;
 mod pressure;
 pub mod rules;
 pub mod settings;
 mod status;
+#[cfg(not(target_family = "wasm"))]
 pub mod system_reads;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;

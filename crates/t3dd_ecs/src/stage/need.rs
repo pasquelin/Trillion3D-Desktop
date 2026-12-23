@@ -1,4 +1,4 @@
-//! The parameters of a system (docs/design/ecs.md §3.9): real types of the engine, whose
+//! The parameters of a system (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): real types of the engine, whose
 //! accesses go through the trait `SystemNeed`, never through a reading of the signature.
 //!
 //! A parameter is named, by the expansion of `#[system]`, by its type with every lifetime made
@@ -27,7 +27,9 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::StructureKind;
 use crate::entity::world::{StorageShare, WorldId};
 use crate::event::{Event, EventCells, EventInbox, EventKey, EventOutbox, EventReaderId};
-use crate::query::{AccessMode, Query, QueryRun, QueryState, RowAccess, RowFilter};
+use crate::query::{
+    AccessMode, Query, QueryRun, QueryState, RowAccess, RowCut, RowFilter, RowSpan,
+};
 use crate::registry::ComponentKey;
 use crate::registry::decl::Component;
 use crate::registry::error::{BorrowNow, EcsError};
@@ -72,7 +74,7 @@ pub trait SystemNeed {
     /// Whether the system may run at this plan: read once, before the versions are compared,
     /// so that a node whose gate is shut plans no block for the cost of this read (a family
     /// of systems off its cadence, or whose quota of the step is zero: `StepQuota` of
-    /// `frame.md`). Open by default.
+    /// `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). Open by default.
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
         let _ = (state, plan);
         true
@@ -133,6 +135,10 @@ pub struct NeedBuild<'s> {
     /// Whether a parameter asked the node to be called once when the query that gives the
     /// blocks plans none (`call_without_blocks`).
     pub(crate) without_blocks: bool,
+    /// Whether a parameter may narrow the query that gives the blocks to a window of rows at its
+    /// plan (`want_row_window`): the node then keeps the ranks of its archetypes in a vector of
+    /// its own.
+    pub(crate) row_window: bool,
 }
 
 impl<'s> NeedBuild<'s> {
@@ -149,6 +155,7 @@ impl<'s> NeedBuild<'s> {
             single_task: false,
             block_runs: false,
             without_blocks: false,
+            row_window: false,
         }
     }
 
@@ -185,14 +192,14 @@ impl<'s> NeedBuild<'s> {
     }
 
     /// The count of the passes of the step the node is compiled in (`SystemSetup::passes`): 1
-    /// for a system compiled in one node per step (docs/design/ecs.md amendment 46 point 1).
+    /// for a system compiled in one node per step (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point 1).
     pub fn passes(&self) -> u32 {
         self.setup.passes
     }
 
     /// Whether the queries of the system that write keep the rows of the entities predicted
     /// only: a system `predicted`, not `derived`, in a resimulation in the scope `marked` or in
-    /// the step of a world whose authority is elsewhere (docs/design/ecs.md §3.17.1, amendment
+    /// the step of a world whose authority is elsewhere (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1, amendment
     /// 24 point 34). A query that only reads sees every entity.
     pub fn keeps_predicted_rows(&self) -> bool {
         self.decl.classes.predicted
@@ -247,6 +254,17 @@ impl<'s> NeedBuild<'s> {
         self.without_blocks = true;
     }
 
+    /// The parameter may narrow, at a plan, the query that gives the blocks of the node to a
+    /// window of its rows (`NeedPlan::narrow_rows`): the node keeps the ranks of the archetypes
+    /// of that query in a vector of its own, written only when the query sums its archetypes
+    /// again. Refused, once every parameter is built, to a system whose blocks no query gives,
+    /// and to one a parameter of which reads the rows per block of the plan (`want_block_runs`):
+    /// its outputs are by block of the plan, its tasks by block of the window
+    /// (`ecs.declaration_refused`). A system whose parameters do not ask pays nothing.
+    pub fn want_row_window(&mut self) {
+        self.row_window = true;
+    }
+
     /// What the one that assembles the graph lends every building of its systems
     /// (`SystemSetup::with_host`): a parameter that knows it converts it, the others leave it.
     /// `None` without a host.
@@ -288,6 +306,15 @@ pub struct NeedPlan<'s> {
     /// The version the run reads the changes after, when a parameter gave one; the oldest of
     /// those given.
     pub(crate) reads_since: Option<WorldVersion>,
+    /// The vector of the node the query that gives the blocks fills with the ranks of its
+    /// archetypes, for a node a parameter of which may narrow it (`NeedBuild::want_row_window`);
+    /// `None` otherwise.
+    pub(crate) row_spans: Option<&'s mut Vec<RowSpan>>,
+    /// The window of rows a parameter asked at this plan (`narrow_rows`): its first rank and its
+    /// count of rows.
+    pub(crate) window: Option<(u64, u32)>,
+    /// The stable name of the system, for the refusal of a window it did not declare.
+    pub(crate) system: &'static str,
 }
 
 impl<'s> NeedPlan<'s> {
@@ -305,7 +332,22 @@ impl<'s> NeedPlan<'s> {
             query_blocks: None,
             block_runs,
             reads_since: None,
+            row_spans: None,
+            window: None,
+            system: "",
         }
+    }
+
+    /// The plan of a run of the system `system`, whose first query fills `row_spans`, the vector
+    /// of the node a parameter that may narrow it asked (`NeedBuild::want_row_window`).
+    pub(crate) fn with_row_spans(
+        mut self,
+        system: &'static str,
+        row_spans: Option<&'s mut Vec<RowSpan>>,
+    ) -> Self {
+        self.system = system;
+        self.row_spans = row_spans;
+        self
     }
 }
 
@@ -344,7 +386,53 @@ impl NeedPlan<'_> {
     pub fn read_changes_since(&mut self, since: WorldVersion) {
         self.reads_since = Some(self.reads_since.map_or(since, |given| given.min(since)));
     }
+
+    /// Narrows the query that gives the blocks of the node (its first query) to `len` of its rows
+    /// from the rank `start` in its order — archetypes in their order of creation, then their
+    /// groups by key, then their rows, the same for any size of block — for this run; the rows
+    /// are counted before the filters of rows of the query, which then apply inside the window.
+    /// `start` is taken modulo the rows of the query, and the window runs on past its last row to
+    /// its first, one lap at most; its rows are walked in the order of the query all the same,
+    /// those at its start first. The node finds the window after the plans of all its parameters:
+    /// it plans the blocks the window touches and no other, and each task walks its range of
+    /// them, the rows of the first and of the last block cut; no row out of the window is
+    /// visited. A window of at least every row walks the query whole, in its order; one of no row
+    /// plans no block. Other queries of the system, reads by handle and `NeedPlan::blocks` are
+    /// not narrowed.
+    ///
+    /// The last run of the node moves on for every row: a change made out of the window is not
+    /// seen by the filters of changes of a later run, unless a parameter gives the version its lap
+    /// reads from (`read_changes_since`). A rank names another row once the count of rows changed,
+    /// and where a system `predicted` keeps the rows of the entities predicted only.
+    ///
+    /// # Errors
+    ///
+    /// `ecs.declaration_refused` when no parameter of the system asked it at its building
+    /// (`NeedBuild::want_row_window`), or when a window was already asked at this plan.
+    pub fn narrow_rows(&mut self, start: u64, len: u32) -> Result<(), EcsError> {
+        if self.row_spans.is_none() {
+            return Err(EcsError::DeclarationRefused {
+                ty: self.system,
+                reason: WINDOW_UNDECLARED,
+            });
+        }
+        if self.window.is_some() {
+            return Err(EcsError::DeclarationRefused {
+                ty: self.system,
+                reason: WINDOW_TWICE,
+            });
+        }
+        self.window = Some((start, len));
+        Ok(())
+    }
 }
+
+/// Why a window of rows is refused to a system none of whose parameters asked it.
+const WINDOW_UNDECLARED: &str = "a window of rows is asked by a parameter that said so at its building: call `NeedBuild::want_row_window` there";
+
+/// Why a second window of rows is refused at one plan.
+const WINDOW_TWICE: &str =
+    "one window of rows per plan: a second would narrow the query the first narrowed";
 
 /// What a task of a system gives its parameters: the share of its node, the version of its
 /// run and of the last run, its range of blocks, and the deferred writer of its block for a
@@ -358,6 +446,9 @@ pub struct RunCtx<'c, 'b> {
     /// The cursor of the row of the block the task is at, in a node cut into blocks that
     /// changes the structure: given to the query that gives the blocks, at its opening.
     pub(crate) rows: Option<&'c Cell<u32>>,
+    /// The window of rows of the run (`NeedPlan::narrow_rows`): given to the query that gives
+    /// the blocks, at its opening, whose blocks are then those of the window.
+    pub(crate) cut: Option<RowCut>,
 }
 
 impl<'c, 'b> RunCtx<'c, 'b> {
@@ -377,7 +468,9 @@ impl<'c, 'b> RunCtx<'c, 'b> {
         self.since
     }
 
-    /// The blocks of the task, in the order of the first query.
+    /// The blocks of the task, in the order of the first query; for a run narrowed to a window
+    /// of rows (`NeedPlan::narrow_rows`), the blocks of the window in the order of the query, 0
+    /// the first of them.
     pub fn blocks(&self) -> Range<u32> {
         self.blocks.clone()
     }
@@ -446,12 +539,15 @@ where
 
     fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
         // Only the query that gives the blocks fills the rows per block a parameter asked.
-        let runs = if state.drives {
-            plan.block_runs.as_deref_mut()
+        let (runs, spans) = if state.drives {
+            (
+                plan.block_runs.as_deref_mut(),
+                plan.row_spans.as_deref_mut(),
+            )
         } else {
-            None
+            (None, None)
         };
-        let work = state.state.plan_filling(&plan.share.cells, runs)?;
+        let work = state.state.plan_filling(&plan.share.cells, runs, spans)?;
         state.blocks = work.blocks;
         if state.drives {
             plan.work = Some(work);
@@ -479,11 +575,15 @@ where
                 blocks,
             },
         )?;
-        // Only the query that gives the blocks says the rows of its block.
-        if state.drives
-            && let Some(rows) = ctx.rows
-        {
-            query.say_rows_in(rows);
+        // Only the query that gives the blocks says the rows of its block, and is narrowed to
+        // the window of its node.
+        if state.drives {
+            if let Some(rows) = ctx.rows {
+                query.say_rows_in(rows);
+            }
+            if let Some(cut) = ctx.cut {
+                query.cut_rows(cut);
+            }
         }
         Ok(query)
     }
@@ -699,13 +799,14 @@ impl<'w> SystemNeed for Random<'w> {
     }
 }
 
-/// The step at which a system asks to be called back (docs/design/ecs.md §3.6): its plan
+/// The step at which a system asks to be called back (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6): its plan
 /// gives no block before it, unless a type it reads moved. A step is a step of the track the
 /// world plays (`StepTime::tick`), given at each step it opens: a track that slept over some
 /// steps opens the next with its own number, and a deadline among the steps skipped is due at
 /// once. A system run alone reads the step of the last step its track opened. A run that does
-/// not ask again has no deadline; the earliest asked in a run holds. A step and a duration
-/// asked in one run are both kept, and the system runs at the first of the two that comes.
+/// not ask again has no deadline; a run left by a panic gives back the one it had; the earliest
+/// asked in a run holds. A step and a duration asked in one run are both kept, and the system runs
+/// at the first of the two that comes.
 pub struct WakeAt<'w> {
     cell: &'w DeadlineCell,
     versions: &'w RunVersions,
@@ -716,6 +817,14 @@ impl WakeAt<'_> {
     /// The step of the track now.
     pub fn now(&self) -> TickIndex {
         self.now
+    }
+
+    /// The instant of simulated time the step of the track starts at, in every step mode; 0 for a
+    /// world no track ever stepped. Read here, it keeps nothing awake, unlike the clock of the
+    /// steps, whose readers run at each step: a system that moves something for a while asks its
+    /// next step (`after(1)`) while it moves, and lets its track sleep after.
+    pub fn start(&self) -> SimInstant {
+        self.versions.instant_of(self.now).unwrap_or(SimInstant(0))
     }
 
     /// Calls the system back at the step `tick`, whatever the rate or the step mode after.
@@ -781,7 +890,9 @@ const COMPARE_INSTANT: u64 = 0;
 /// (`after_duration`); and the step due, the one word a plan and `World::next_deadline` read at
 /// a fixed step: the earlier of the step asked and of the step the instant falls on, or
 /// `COMPARE_INSTANT` while an instant is compared under a variable step. `NO_DEADLINE` for none.
-/// And two flags, out of the words: whether the words are the step a gate shut by a cadence
+/// And four flags, out of the words: whether its system is switched off (`off`), and whether it is
+/// suspended after a panic (`suspended`), so that nothing waits for it while either holds;
+/// whether the words are the step a gate shut by a cadence
 /// reopens at (`reopen`), found under the anchor and the step mode of the world, so found again
 /// when either changes; and whether its node waits for its gate in a world no track stepped
 /// yet, which has no anchor to make a step of the reopening (`held`), seen by
@@ -795,10 +906,12 @@ pub struct DeadlineCell {
     instant: AtomicU64,
     held: AtomicBool,
     reopen: AtomicBool,
+    off: AtomicBool,
+    suspended: AtomicBool,
 }
 
 /// Fixed (structure): the alignment of `DeadlineCell`, in bytes: the least power of two that
-/// holds its three words of 8 bytes and its two flags. A block of a power of two of bytes,
+/// holds its three words of 8 bytes and its four flags. A block of a power of two of bytes,
 /// aligned on its size, lies within one line of cache of any size from it up; every line of
 /// cache known is at least this long. The shared block of the cell of a system that asks to be called back takes
 /// 64 bytes: its two counts, then the cell on its own alignment.
@@ -891,7 +1004,28 @@ impl DeadlineCell {
             instant: AtomicU64::new(NO_DEADLINE),
             held: AtomicBool::new(false),
             reopen: AtomicBool::new(false),
+            off: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
         }
+    }
+
+    /// Its system is switched off (`off`) or on again: its words are kept, so that a system
+    /// switched on finds its deadline where it left it, due at once when its step has passed.
+    /// One store, out of a step or at its first node, when no task of it runs.
+    pub(crate) fn set_off(&self, off: bool) {
+        self.off.store(off, Ordering::Release);
+    }
+
+    /// Its system is suspended after a panic (`suspended`) or runs again: its words are kept, as
+    /// for a switch. One store, at the last node of a step, when no task of it runs.
+    pub(crate) fn set_suspended(&self, suspended: bool) {
+        self.suspended.store(suspended, Ordering::Release);
+    }
+
+    /// Whether its system does not run, switched off or suspended: nothing waits for its
+    /// deadline. Two reads.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.off.load(Ordering::Acquire) || self.suspended.load(Ordering::Acquire)
     }
 
     /// Its node waits for its gate in a world without an anchor (`held`), or no longer does:
@@ -901,8 +1035,8 @@ impl DeadlineCell {
     }
 
     /// Its words are the step a gate shut by a cadence reopens at (`reopen`), or no longer
-    /// are: one store, made by the plan of the node, or as a step abandoned gives its words
-    /// back.
+    /// are: one store, made by the plan of the node, or as a step abandoned or a run that
+    /// panicked gives its words back.
     pub(crate) fn set_reopen(&self, reopen: bool) {
         self.reopen.store(reopen, Ordering::Release);
     }
@@ -912,7 +1046,8 @@ impl DeadlineCell {
         self.reopen.load(Ordering::Acquire)
     }
 
-    /// It holds no deadline and no flag, as the plan of its node leaves it: five stores.
+    /// It holds no deadline and neither flag of its gate, as the plan of its node leaves it: five
+    /// stores. Whether its system is switched off or suspended stays.
     pub(crate) fn clear(&self) {
         self.store(DeadlineWords::NONE);
         self.set_held(false);
@@ -933,6 +1068,13 @@ impl DeadlineCell {
         self.due.store(words.due, Ordering::Release);
         self.tick.store(words.tick, Ordering::Release);
         self.instant.store(words.instant, Ordering::Release);
+    }
+
+    /// It holds the earliest of what it holds and of `words`, each in its word.
+    pub(crate) fn keep_earliest(&self, words: DeadlineWords) {
+        self.tick.fetch_min(words.tick, Ordering::AcqRel);
+        self.instant.fetch_min(words.instant, Ordering::AcqRel);
+        self.due.fetch_min(words.due, Ordering::AcqRel);
     }
 
     /// A run asks the step `tick`: kept as a step, whatever the rate or the step mode after.
@@ -1098,7 +1240,7 @@ impl<'w> SystemNeed for WakeAt<'w> {
     }
 }
 
-/// The rows of `T` added since the last run of the system (docs/design/ecs.md §3.6, amendment
+/// The rows of `T` added since the last run of the system (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, amendment
 /// 20 point 18): read in the log of the structure, never in the marks — a component added to
 /// an entity, or an entity created with it. A reaction.
 pub struct RowsAdded<'w, T> {

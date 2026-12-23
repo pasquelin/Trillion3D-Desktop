@@ -287,7 +287,7 @@ pub const WARMUP_FRAMES: &str = "warmup-frames";
 pub const WARMUP_MS: &str = "warmup-ms";
 pub const WARMUP_READS: &str = "warmup-reads";
 pub const WARMUP_WAKES: &str = "warmup-wakes";
-/// The two methods of B4 (the remeasures of `ordonnanceur.md` §3.25): back to back, and each
+/// The two methods of B4 (the remeasures of `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25): back to back, and each
 /// wake after a short sleep.
 pub const BACK_TO_BACK: &str = "back-to-back";
 pub const AFTER_A_SHORT_SLEEP: &str = "after-a-short-sleep";

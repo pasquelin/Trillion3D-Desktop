@@ -1,5 +1,5 @@
 //! Reading a document again from the disk (`scene.reload {document, backup?}`,
-//! docs/design/scene.md §3.13): refused while the document has unsaved changes; without `backup`,
+//! docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13): refused while the document has unsaved changes; without `backup`,
 //! nothing done when its files still hold what was read or written last; otherwise the files
 //! are read again by a job, like an opening, and the document read takes the place of the open
 //! one at the boundary, its revision following.

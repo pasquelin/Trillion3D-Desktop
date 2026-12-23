@@ -27,7 +27,7 @@ allocation) :
      écrit son image, ni la profondeur, l'éclairage ou le culling qui ne servent qu'à elle. Coût : une
      seconde boucle sur les passes et leurs consommateurs, sans allocation (les listes de
      consommateurs sont des tables de la forme). Essai `unchanged_view_submits_none_of_its_passes` ;
-   - **reprendre la bande gardée** : empreinte inchangée et bande gardée présente (pour une passe qui
+   - **reprendre la bande gardée** : **clé d'encodage** inchangée (ci-dessous) et bande gardée présente (pour une passe qui
      nomme une importation variable ou une couche d'historique, la bande gardée **de cette case** :
      une bande par case d'image en vol ou par rang de couche, §6) ;
    - **enregistrer** : tout le reste ; l'unité entre au plan de `RecordPassesTask`.
@@ -46,6 +46,48 @@ allocation) :
    (redessin à la demande), que le graphe ne contredit jamais (il ne demande une image que quand une
    contribution change).
 
+**La clé d'encodage** (précision du 2026-12-22, écrite avec le code ; la conformité la relit). Une
+passe a deux mots à chaque image, et chacun répond à une seule question.
+
+| Mot | Ce qu'il mélange | La question |
+|-----|------------------|-------------|
+| la clé d'encodage | l'empreinte ; l'étendue réelle de l'image ; pour chaque importation courante touchée, sa texture, sa taille et son format ; pour chaque importation fixe, le compte de ses pertes et de ses retours | les commandes gardées sont-elles encore justes ? |
+| l'entrée | la clé d'encodage, puis les versions des ressources lues, puis le compte de publications des importations courantes écrites | la sortie gardée est-elle encore juste ? |
+
+- L'entrée décide de **sauter** une passe `keeps_output`, et donne la version de ce que la passe écrit.
+- La clé d'encodage décide seule entre **reprendre** et **enregistrer**. Un contenu neuf ne change
+  pas les commandes : la bande gardée lit le contenu neuf par le même objet. Une caméra qui bouge
+  n'enregistre donc que les passes dont l'empreinte la suit.
+- Ce qu'une bande nomme et qui n'est pas dans la clé est fixe pour sa case. Les objets du graphe,
+  une importation variable et une couche d'historique tournent avec la case, et chaque case a sa
+  bande. Une forme neuve n'a aucune bande gardée.
+- Une bande qui lit un bloc de l'image ne se garde pas : son adresse change à chaque image.
+- La passe qui porte la première entrée d'une texture (R5.1 (f)) s'enregistre toujours : sa bande
+  gardée part d'une autre disposition.
+- Une passe qui s'enregistre vide les places de sa case au rassemblement, une fois la liste de
+  l'image prise : la liste d'une image perdue vient d'y rendre ses bandes. Sans cela, l'ancienne bande garderait la place, la neuve serait lâchée, et l'image suivante reprendrait l'ancienne.
+- Le contrat d'une empreinte ne change pas : elle suit tout ce que le code de la passe lit hors du
+  graphe. Le numéro de l'image, sa case et sa région n'entrent pas dans la clé.
+
+Essais : `a_moved_camera_records_its_own_pass_alone`, `what_the_commands_name_records_the_pass_again`,
+`a_first_entry_is_never_a_kept_tape`, `a_tape_taken_back_is_the_last_recorded`.
+
+**Ce que font les autres** (lu sur internet le 2026-12-22). La règle commune : la clé d'une commande
+gardée est ce que la commande nomme, jamais le contenu de ce qu'elle nomme.
+
+- Unreal garde ses commandes de dessin entre les images. Sa documentation dit : ce que l'enregistrement
+  lit est une dépendance de la commande gardée ; quand elle change, la commande est à refaire. Une vue
+  qui bouge n'en est pas une
+  (<https://dev.epicgames.com/documentation/en-us/unreal-engine/mesh-drawing-pipeline-in-unreal-engine>).
+- WebGPU a les paquets de rendu : leurs commandes sont fixes, mais tout tampon et toute texture qu'ils
+  lisent peut changer de contenu sans réencodage. Une texture d'un autre objet oblige à refaire le paquet
+  (<https://toji.dev/webgpu-best-practices/render-bundles.html>).
+- Direct3D 12 permet d'exécuter une liste de commandes plusieurs fois, une fois l'exécution d'avant
+  finie (<https://learn.microsoft.com/en-us/windows/win32/direct3d12/recording-command-lists-and-bundles>).
+
+Nous faisons mieux qu'un cache par objet dessiné : la clé couvre une passe entière, elle se calcule
+sans allocation dans la boucle du plan, et l'auteur n'a aucune invalidation à appeler.
+
 **La bande gardée** est celle de `gpu.md` §3.10 (`CommandTape::keep`, rendue par `TakeBackTapesTask`
 à son rang de l'`ImageTapesSlot`, reprise par `take_kept`). Une bande qui nomme l'anneau d'envoi ne se
 garde pas (`gpu.kept_tape_names_upload_ring`) : c'est pourquoi les blocs de l'image passent par une
@@ -58,7 +100,9 @@ le nombre d'unités d'une passe suit la cible d'un bloc (le nombre de mots de l'
 participants, la règle de `gpu.md` §3.10), mesurée au dernier enregistrement de la passe ; aucun
 nombre n'est écrit par l'auteur ; sur une carte à tuiles, le nombre d'unités d'une passe de rendu est
 borné par ce que B-GPU-4 montre sans perte (§3.11). Une unité inchangée garde sa bande comme une
-passe.
+passe. Les coupures d'entrée de la passe sont dans la bande de sa première unité ; les autres unités
+disent qu'elles la continuent, et la carte juge la passe une fois *(précision du 2026-12-22)*. Les unités
+d'une passe écrivent donc des parties séparées.
 
 **Ce que coûte une image immobile mais demandée** (un panneau de l'éditeur a changé, la vue non) :
 `PlanImageTask` (P empreintes, A versions, le passage en arrière), aucun enregistrement, le
@@ -141,7 +185,7 @@ bloc a donc, à chaque image, **une adresse dans l'anneau** (`ImageBlockAddress`
 
 ### 3.17 La sortie de `present` et la vue 3D de l'éditeur
 
-**La sortie de `present`.** `present` reste le possesseur de l'étage et de son bail (`002-boucle-d-image` A39). Au lot `graphe-sortie` (§14), au lieu de construire lui-même sa chaîne (`build_graph`,
+**La sortie de `present`** (précisée par [R5.1 à R5.11](005-api-publique.md) et par P1 de la spec de la présentation, qui font foi). `present` reste le possesseur de l'étage et de son bail (`002-boucle-d-image/001-frame-sommaire-et-validation.md` A39). Au lot `graphe-sortie` (§14), au lieu de construire lui-même sa chaîne (`build_graph`,
 `image_nodes` de `crates/t3dd_present/src/stage.rs`), il :
 
 1. ouvre une sortie du graphe (`RenderGraphs::open_output(OutputDesc)`) avec sa porte de l'image et
@@ -155,8 +199,8 @@ bloc a donc, à chaque image, **une adresse dans l'anneau** (`ImageBlockAddress`
 4. reçoit la forme liée à son point de service et la dépose (`add_stage`), ou la remplace
    (`replace_graph`, demande F1).
 
-La reprise d'une faute de la liste des bandes reste celle de `gpu.md` amendement [`047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46.md) et de
-`presentation.md` amendement [`023-comment-present-pose-ses-etages-et-atteint-l-appareil`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/023-comment-present-pose-ses-etages-et-atteint-l-appareil.md) ligne 5 : le premier nœud de l'image qui touche la case est ici
+La reprise d'une faute de la liste des bandes reste celle de `gpu.md` amendement `047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46` et de
+`presentation.md` amendement `023-comment-present-pose-ses-etages-et-atteint-l-appareil` ligne 5 : le premier nœud de l'image qui touche la case est ici
 `GatherTapesTask`, qui la prend par `take_for_new_image`.
 
 **La vue 3D de l'éditeur** (`editeur.md` §3.10, pas 10). Le renderer contribue, à la sortie de la
@@ -210,7 +254,22 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     (`GpuDevice::begin_upload_region`, « au point de service seulement ») pour chaque appareil dont
     une forme porte des blocs de l'image ; la tranche des blocs est prise par le plan de chaque image
     dans la bande de tête. `reserve_frame_pools`, que nomme le §3.5, n'existe pas dans `t3dd_gpu` :
-    seul `claim_image_cases` est appelé.
+    seul `claim_image_cases` est appelé. Toutes les régions libres sont ouvertes d'avance. Une région
+    ouverte et inutilisée ne retient pas la taille de l'anneau (`gpu.md`, G-R3.19). Une image dont la
+    tranche de blocs est refusée, ou qu'une passe en faute perd avant sa soumission, rend sa région
+    (`GpuDevice::abandon_upload_region`) et demande le service : l'anneau grandit pour ce qu'elle a
+    demandé, et une image suivante passe.
+    **L'image ouvre aussi sa région elle-même** (précision du 2026-12-22, issue 162). Le point de service
+    ouvre d'avance ; il ne suffit pas. S'il passe avant que la carte ait fini l'image d'avant, la région
+    reste fermée, puis l'image suivante s'enregistre. Le plan de chaque image tient donc sa région après
+    `claim_image_cases` (`GpuDevice::hold_image_region`, `gpu.md` G-R3.20), que sa forme porte des blocs
+    ou non. La carte lit encore la région : l'image est perdue avant tout enregistrement, sans attente.
+    Elle est comptée (`images_lost`, `ImageLoss::NoReserve`), sa prise est rendue, et la fenêtre garde la
+    dernière bonne image. Si la fin de l'image d'avant n'est pas prouvée (la soumission a paniqué), la
+    perte est `ImageLoss::Interrupted` : elle compte contre la borne. Une carte qui échoue à chaque
+    soumission fait donc échouer la sortie, et le dit. Le rythme des images en vol attend déjà la fin de l'image d'avant : cette perte
+    n'arrive pas en régime établi avec une fenêtre. Ce rythme est par fenêtre et les régions sont à l'appareil : des
+    fenêtres qui ont ensemble plus d'images en vol que de régions perdent des images, comptées de même.
 
 **R1.17** **Le nombre d'unités au plus d'une passe longue** est le plus petit de ses éléments et des
     participants de la machine, lus à l'ouverture des sorties (`available_parallelism`) : il fixe
@@ -232,9 +291,9 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     `gpu.md` (G8, faible) : une texture et un tampon neutres publics de la couche rendraient ceux-ci
     inutiles.
 
-**R1.31** **Les régions de l'anneau d'envoi des images** ne s'ouvrent qu'au point de service (`gpu.md`
-    §3.8) ; chaque image d'une forme qui porte des blocs demande donc le service du module, qui les
-    rouvre. **Demande à `gpu.md` (G9)** : que la couche rouvre elle-même la région d'une image une fois
+**R1.31** **Les régions de l'anneau d'envoi des images** s'ouvrent d'avance au point de service (`gpu.md`
+    §3.8), et par l'image qui s'enregistre quand ce point est passé trop tôt (R1.12) ; chaque image
+    d'une forme qui porte des blocs demande encore le service du module, qui les rouvre. **Demande à `gpu.md` (G9)** : que la couche rouvre elle-même la région d'une image une fois
     la carte passée (à la reprise des bandes, ou au service de `gpu`), ce qui retirerait cette demande
     par image. Une image perdue après la prise de ses cases rend sa prise (`claims`) : l'image suivante
     reprend la même région, dans l'ordre ; les réserves prises restent à la région, libres pour son

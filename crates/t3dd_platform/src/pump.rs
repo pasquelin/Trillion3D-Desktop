@@ -1,5 +1,5 @@
-//! The loop of the system's events, on the main thread (`docs/design/presentation.md` §3.6, §3.7,
-//! §4; 16.17 (n) (3); `001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md` point 10): the code every realisation shares. It
+//! The loop of the system's events, on the main thread (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, §3.7,
+//! §4; 16.17 (n) (3); `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 10): the code every realisation shares. It
 //! receives each event, dated at its receipt, and writes it into the ring of the window or into
 //! the table; between two turns it applies the requests of the other threads, reads the displays
 //! again when an event may have changed them, and keeps the turns asked for the windows, the
@@ -8,7 +8,7 @@
 //!
 //! **Nothing at rest**: no request, no turn asked, no event, no wake of the loop; no clock read.
 //!
-//! **One loop per engine, the lives of the module after it** (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md`): the
+//! **One loop per engine, the lives of the module after it** (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`): the
 //! loop keeps the main thread for the life of the engine; a module switched off closes its
 //! windows through it, and a module switched on again hands it the state of its new life (its
 //! table, its ring, its settings) by the link of the loop, which it takes at its next turn.
@@ -28,13 +28,19 @@ use crate::backend::{
     NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
 };
 use crate::client::{
-    LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowSpec,
+    LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode,
+    WindowPlace, WindowSpec,
 };
+use crate::cursor::CursorMode;
 use crate::display::{DisplayChanges, DisplayKeeper, DisplayKey};
+use crate::event_line::{EventLine, EventWindows, WindowFrame};
 use crate::facts;
+use crate::header::{
+    HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowHeader,
+};
 use crate::keepalive::WindowKeepAlive;
 use crate::line::{LineWindows, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
-use crate::settings::ClosePolicy;
+use crate::settings::{ClosePolicy, WindowModeKind};
 use crate::translate::Translator;
 use crate::window::{Described, SlotState, WindowTable, compact, flag, index_of};
 
@@ -251,7 +257,7 @@ impl WindowPump {
     /// engine from the loop (a window closed under `window.close_policy = stop`). Returns when the
     /// loop leaves; never on iOS, whose callback of exit closes the windows and waits
     /// for the stop of the engine. A request to leave received before the loop starts makes it
-    /// leave as it starts (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md` point 10 (d)). A loop that leaves on a fault
+    /// leave as it starts (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 10 (d)). A loop that leaves on a fault
     /// says so on its link: every client refuses then (`window.loop_failed`).
     ///
     /// # Errors
@@ -261,6 +267,10 @@ impl WindowPump {
     pub fn run(self, end: &dyn EngineEnd) -> Result<(), WindowError> {
         let Self { backend, mut core } = self;
         let link = Arc::clone(&core.shared.link);
+        link.no_floating
+            .store(!backend.floats_children(), Ordering::Release);
+        link.no_hiding
+            .store(!backend.hides_windows(), Ordering::Release);
         // The waker set, a fence, then the request to leave read: one of the two sides sees the
         // other (`LoopLink::ask_leave` stores, fences, then reads the waker).
         let _set = link.waker.set(backend.waker());
@@ -299,7 +309,7 @@ pub(crate) trait TurnWriter {
 /// The state of the loop, on the main thread.
 pub(crate) struct PumpCore {
     /// The attachment of the main thread, the loop's across its lives: none until a life that
-    /// lives attaches it (`011-affichage-a-l-ecran-et-latence/amendements/027-la-boucle-des-fenetres-s-attache-a-la-premiere-vie-qui-vit.md`).
+    /// lives attaches it (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`).
     attached: Option<AttachedThread>,
     /// The refusal of the attachment by a next life, for another cause than its end: the loop
     /// leaves on it.
@@ -320,6 +330,14 @@ pub(crate) struct PumpCore {
     /// The lines of the main thread registered (`SurfaceLine`), kept from one life to the next;
     /// reserved at `LINES_HELD` places.
     lines: Vec<Box<dyn SurfaceLine>>,
+    /// The line that serves the headers the interface draws, kept from one life to the next; none,
+    /// and a window costs a test.
+    header: Option<Box<dyn HeaderLine>>,
+    /// The line of the events, kept from one life to the next; none, and an event costs a test.
+    events: Option<Box<dyn EventLine>>,
+    /// The parent of the window of each slot, when it is a child: closed after it. One place per
+    /// slot, reserved with the table.
+    parents: Vec<Option<WindowId>>,
     /// Whether the system took back the surface of the window of each slot and has not given it
     /// back: the loop's own word, which no state a line writes ever clears. One place per slot,
     /// reserved with the table.
@@ -365,6 +383,9 @@ impl PumpCore {
             attached: None,
             fault: None,
             lines: Vec::with_capacity(LINES_HELD),
+            header: None,
+            events: None,
+            parents: vec![None; settings.max.get()],
             taken_back: vec![false; settings.max.get()],
             suspended: false,
             closing: vec![None; settings.max.get()],
@@ -434,8 +455,12 @@ impl PumpCore {
         #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
         let writer = self.turn_writer.take();
         let lines = core::mem::take(&mut self.lines);
+        let header = self.header.take();
+        let events = self.events.take();
         *self = Self::new(*next, self.clock);
         self.lines = lines;
+        self.header = header;
+        self.events = events;
         self.attached = attached;
         #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
         {
@@ -519,6 +544,187 @@ impl PumpCore {
         self.with_lines(None, |line, view| line.notice(notice, view));
     }
 
+    /// Tells the facts and the lines whether the window `id` is hidden from sight now.
+    fn tell_hidden(&mut self, id: WindowId, hidden: bool) {
+        self.tell(facts::Topic::OcclusionChanged, id, u64::from(hidden));
+        self.notify_lines(WindowNotice::Occluded {
+            id,
+            occluded: hidden,
+        });
+    }
+
+    /// Calls `call` for the line of the events, when there is one, the loop's state lent through a
+    /// view. Nothing allocated: the line taken out and put back.
+    fn with_events(
+        &mut self,
+        out: Option<&mut (dyn NativeWindows + '_)>,
+        call: impl FnOnce(&mut dyn EventLine, &mut dyn EventWindows),
+    ) {
+        let Some(mut line) = self.events.take() else {
+            return;
+        };
+        let mut view = LineView {
+            table: &mut self.table,
+            shared: &self.shared,
+            outlets: &self.outlets,
+            out,
+        };
+        call(line.as_mut(), &mut view);
+        self.events = Some(line);
+    }
+
+    /// Takes the line of the events registered since the last batch, if one, the windows open told
+    /// to it, never one « closing »; then serves the line there is, let go once it ended.
+    fn serve_events(&mut self, out: &mut dyn NativeWindows) {
+        if let Some(maker) = self.shared.link.event_makers.pop() {
+            self.events = Some(maker());
+            for slot in 0..self.table.len() {
+                if let Some((_, id)) = self.table.open_at(slot)
+                    && self.closing.get(slot).copied().flatten().is_none()
+                {
+                    self.with_events(Some(&mut *out), |line, view| line.opened(id, view));
+                }
+            }
+        }
+        if self.events.is_none() {
+            return;
+        }
+        let now = self.clock.now();
+        self.with_events(Some(out), |line, view| line.serve(view, now));
+        if self.events.as_ref().is_some_and(|line| line.ended()) {
+            self.events = None;
+        }
+    }
+
+    /// Hands `event` to the line of the events, when there is one: the table holds it already. The
+    /// place of a pointer locked is nowhere: never told.
+    fn hand_event(&mut self, event: &PlatformEvent<'_>, at: Nanos) {
+        if self.events.is_none() {
+            return;
+        }
+        let found = event.window().and_then(|native| self.table.find(native));
+        if let (PlatformEvent::PointerMoved { .. }, Some((slot, _))) = (event, found)
+            && self
+                .table
+                .described(slot)
+                .is_some_and(|window| window.cursor == CursorMode::Locked)
+        {
+            return;
+        }
+        let window = found.map(|(_, id)| id);
+        self.with_events(None, |line, view| line.event(window, event, at, view));
+    }
+
+    /// The window `native` when its header is the interface's and a line serves it: its handle, the
+    /// line, and the window lent to it. Without a line, one test.
+    fn header_of<'a>(
+        &'a mut self,
+        out: &'a mut (dyn NativeWindows + '_),
+        native: NativeWindowId,
+    ) -> Option<(
+        WindowId,
+        &'a mut (dyn HeaderLine + 'static),
+        &'a dyn HeaderWindow,
+    )> {
+        let line = self.header.as_deref_mut()?;
+        let (slot, id) = self.table.find(native)?;
+        if self.table.described(slot)?.flags & flag::OWN_HEADER == 0 {
+            return None;
+        }
+        Some((id, line, out.header_window(native)?))
+    }
+
+    /// The moment `moment` of the window `native`, told to the line of the headers when it serves
+    /// that window.
+    fn header_moment(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+        moment: HeaderMoment,
+    ) {
+        let clock = self.clock;
+        if let Some((id, line, window)) = self.header_of(out, native) {
+            line.moment(id, moment, window, clock.now());
+        }
+    }
+
+    /// The pointer of the window `native`, told to the line of the headers when it serves that
+    /// window. Nothing allocated.
+    fn header_pointer(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+        at_px: Option<[f64; PAIR_PARTS]>,
+    ) {
+        if let Some((id, line, window)) = self.header_of(out, native) {
+            line.pointer(id, at_px, window);
+        }
+    }
+
+    /// The press of the main button in the window `native`: what its header asks, done; whether
+    /// the header took it.
+    fn header_pressed(&mut self, out: &mut dyn NativeWindows, native: NativeWindowId) -> bool {
+        // A pointer held in place is nowhere over the header: its presses are the game's.
+        if self.table.find(native).is_some_and(|(slot, _)| {
+            self.table
+                .described(slot)
+                .is_some_and(|window| window.cursor == CursorMode::Locked)
+        }) {
+            return false;
+        }
+        let Some((id, line, window)) = self.header_of(out, native) else {
+            return false;
+        };
+        let change = match line.pressed(id, window) {
+            HeaderPress::Passed => return false,
+            HeaderPress::Taken => return true,
+            HeaderPress::Drag => {
+                // A system that refuses leaves the window where it is: the press stays the
+                // header's.
+                let _refused = out.drag(native);
+                return true;
+            }
+            HeaderPress::ToggleMaximized => WindowChange::Maximized(!window.maximized()),
+            HeaderPress::Minimize => WindowChange::Minimized(true),
+        };
+        self.change(id, &[change], out);
+        true
+    }
+
+    /// Takes the line of the headers registered since the last batch, if one: the one before
+    /// served once more, so that it gives back what it holds, then let go; the windows open whose
+    /// header is the interface's told to the new one.
+    fn take_header_line(&mut self, out: &mut dyn NativeWindows) {
+        let Some(maker) = self.shared.link.header_makers.pop() else {
+            return;
+        };
+        self.serve_header(out);
+        self.header = Some(maker());
+        for slot in 0..self.table.len() {
+            if let Some((native, _)) = self.table.open_at(slot) {
+                self.header_moment(out, native, HeaderMoment::Opened);
+            }
+        }
+    }
+
+    /// The line of the headers served, then let go once it ended.
+    fn serve_header(&mut self, out: &mut dyn NativeWindows) {
+        let Some(line) = self.header.as_mut() else {
+            return;
+        };
+        let now = self.clock.now();
+        line.serve(
+            &mut HeaderView {
+                table: &self.table,
+                out,
+            },
+            now,
+        );
+        if line.ended() {
+            self.header = None;
+        }
+    }
+
     /// The description of the window `native` changed by `change`, written for the commands, and
     /// the slot and the handle of the window.
     fn describe(
@@ -533,29 +739,40 @@ impl PumpCore {
         Some((slot, id))
     }
 
-    /// An event of the system.
+    /// An event of the system: written into its ring or applied to the table, then handed to the
+    /// line of the events.
     fn event(&mut self, event: &PlatformEvent<'_>, at: Nanos, end: &dyn EngineEnd) {
         if !self.ended {
             self.start();
         }
+        self.apply(event, at, end);
+        self.hand_event(event, at);
+    }
+
+    /// Writes `event` into its ring, or applies it to the table of the windows.
+    fn apply(&mut self, event: &PlatformEvent<'_>, at: Nanos, end: &dyn EngineEnd) {
         match *event {
             PlatformEvent::Key {
                 window,
                 code,
+                logical: _,
                 down,
                 repeat,
                 synthetic,
             } => {
-                let window = self.compact_of(window);
-                self.translator.key(
-                    self.producers.ring(),
-                    window,
-                    code,
-                    down,
-                    repeat,
-                    synthetic,
-                    at,
-                );
+                // A key without a place has no code to be written under.
+                if let Some(code) = code {
+                    let window = self.compact_of(window);
+                    self.translator.key(
+                        self.producers.ring(),
+                        window,
+                        code,
+                        down,
+                        repeat,
+                        synthetic,
+                        at,
+                    );
+                }
                 if synthetic {
                     self.shared
                         .counts
@@ -622,22 +839,33 @@ impl PumpCore {
                     at,
                 );
             }
-            PlatformEvent::Focus { window, focused } => self.focus(window, focused, at),
+            PlatformEvent::Focus {
+                window,
+                focused,
+                minimized,
+            } => self.focus(window, focused && minimized != Some(true), focused, at),
             PlatformEvent::Resized {
                 window,
                 size_px,
                 minimized,
             } => {
+                let (mut was_hidden, mut hidden) = (false, false);
                 if let Some((slot, id)) = self.describe(window, |described| {
+                    was_hidden = flag::hidden(described.flags);
                     described.size_px = size_px;
                     // The state the system gives; a size of nothing where it gives none.
                     let minimized = minimized.unwrap_or(size_px == [0, 0]);
                     set_flag(&mut described.flags, flag::MINIMIZED, minimized);
+                    hidden = flag::hidden(described.flags);
                 }) {
                     self.tell(facts::Topic::Resized, id, t3dd_base::word_of_pair(size_px));
                     self.note_place(slot);
                     let scale = self.table.scale_of(slot);
                     self.notify_lines(WindowNotice::Resized { id, size_px, scale });
+                    // Windows says a window minimised, then given back, by its size alone.
+                    if hidden != was_hidden {
+                        self.tell_hidden(id, hidden);
+                    }
                 }
             }
             PlatformEvent::ScaleChanged { window, scale } => {
@@ -670,15 +898,17 @@ impl PumpCore {
                 occluded,
                 minimized,
             } => {
+                let mut hidden = occluded;
                 if let Some((_, id)) = self.describe(window, |described| {
                     set_flag(&mut described.flags, flag::OCCLUDED, occluded);
-                    // Minimised only: an occlusion that ends says nothing of the state.
-                    if minimized == Some(true) {
-                        described.flags |= flag::MINIMIZED;
+                    // Kept where the system does not say it: an occlusion alone says nothing of it.
+                    // One in sight is not minimised, though the system may say so as it opens.
+                    if let Some(minimized) = minimized {
+                        set_flag(&mut described.flags, flag::MINIMIZED, minimized && occluded);
                     }
+                    hidden = flag::hidden(described.flags);
                 }) {
-                    self.tell(facts::Topic::OcclusionChanged, id, u64::from(occluded));
-                    self.notify_lines(WindowNotice::Occluded { id, occluded });
+                    self.tell_hidden(id, hidden);
                 }
                 if !occluded {
                     self.displays_dirty = true;
@@ -698,6 +928,13 @@ impl PumpCore {
             // The system takes the surfaces back (Android in the background): each goes before
             // the callback returns, the window kept; it gives them back at `Resumed`.
             PlatformEvent::Suspended => self.revoke_surfaces(true),
+            // An interface's alone: no record of the input says them, nothing of the table changes.
+            PlatformEvent::Modifiers { .. }
+            | PlatformEvent::Composition { .. }
+            | PlatformEvent::PointerMoved { .. }
+            | PlatformEvent::PointerLeft { .. }
+            | PlatformEvent::RedrawRequested { .. }
+            | PlatformEvent::AppearanceChanged { .. } => {}
             PlatformEvent::Resumed => self.revoke_surfaces(false),
         }
     }
@@ -755,18 +992,30 @@ impl PumpCore {
 
     /// A window took or lost the focus (amendment 8 point 44): its table updated, then the bit of
     /// the focus of the process written, then, for a loss, `focus_lost`.
-    fn focus(&mut self, native: NativeWindowId, focused: bool, at: Nanos) {
+    /// A window that has the focus, and that the system does not say minimised, is `given_back`: its
+    /// lines are told it is in sight when it was not. Wayland says neither that a window is minimised
+    /// nor its return, and X11 may say the return late: the focus alone tells it.
+    fn focus(&mut self, native: NativeWindowId, given_back: bool, focused: bool, at: Nanos) {
         let Some((slot, id)) = self.table.find(native) else {
             return;
         };
         let any = self.table.set_focus(slot, focused);
+        let mut in_sight = false;
         if let Some(described) = self.table.described_mut(slot) {
+            if given_back {
+                let was_hidden = flag::hidden(described.flags);
+                set_flag(&mut described.flags, flag::MINIMIZED, false);
+                in_sight = was_hidden && !flag::hidden(described.flags);
+            }
             self.shared.board.describe(slot, described, None);
         }
         let lost = (!focused).then(|| compact(id));
         self.translator.focus(self.producers.ring(), any, lost, at);
         self.tell(facts::Topic::FocusChanged, id, u64::from(focused));
         self.notify_lines(WindowNotice::Focus { id, focused });
+        if in_sight {
+            self.tell_hidden(id, false);
+        }
     }
 
     /// The next life first, then the requests of the other threads, then (a) and (b) of the order
@@ -777,9 +1026,19 @@ impl PumpCore {
         if self.fault.is_some() {
             return;
         }
+        // Lowered before a line is served and before the queue is read, by an exchange, never a plain
+        // store, so that nothing handed to a line, nor any request, is left without a wake. Another
+        // thread writes, then raises the flag by an exchange. If its raise comes after this
+        // lowering, it reads the flag down and wakes the loop again. If it comes before, this
+        // exchange reads it (an exchange reads the last value written) and acquires what that thread
+        // wrote before, its request comprised, which the lines and the reads of the queue below then
+        // see. No fence: on the machines of the engine an exchange costs what a sequentially
+        // consistent store costs.
+        let _raised = self.shared.wake_posted.swap(false, Ordering::SeqCst);
         // The lines first: a surface lent comes back, or goes, before a request closes its window.
         self.take_lines();
         self.with_lines(Some(&mut *out), |line, view| line.serve(view));
+        self.serve_events(out);
         // The windows « closing » whose surfaces went since: destroyed now.
         self.finish_closings(out);
         // A life ended before its first turn (its start cancelled) attaches nothing on the ring
@@ -787,14 +1046,6 @@ impl PumpCore {
         if !self.ended && !self.shared.close_all.load(Ordering::Relaxed) {
             self.start();
         }
-        // Lowered before the queue is read, by an exchange, never a plain store, so that no
-        // request is left without a wake. A client pushes, then raises the flag by an exchange.
-        // If its raise comes after this lowering, it reads the flag down and wakes the loop
-        // again. If it comes before, this exchange reads it (an exchange reads the last value
-        // written) and acquires what the client wrote before, its request comprised, which the
-        // reads of the queue below then see. No fence: on the machines of the engine an exchange
-        // costs what a sequentially consistent store costs.
-        let _raised = self.shared.wake_posted.swap(false, Ordering::SeqCst);
         // A start blocked for want of a display waits, or a life running finds none: the
         // displays are read at each passage the system gives, none being told otherwise under
         // winit; never a timer. A life ended reads nothing more for it.
@@ -840,6 +1091,8 @@ impl PumpCore {
         if self.displays_dirty {
             self.reread_displays(out);
         }
+        self.take_header_line(out);
+        self.serve_header(out);
         // (a): the clock read only when a turn is kept.
         if self.table.nearest().is_some() {
             let now = self.clock.now();
@@ -902,6 +1155,7 @@ impl PumpCore {
         let display = on_display.unwrap_or(DisplayKey(0));
         self.tell(facts::Topic::WindowDisplayChanged, id, display.0);
         self.notify_lines(WindowNotice::DisplayChanged { id, display });
+        self.header_moment(out, native, HeaderMoment::Changed);
     }
 
     /// (b) of the order of a passage, by the writer of the tests.
@@ -963,15 +1217,24 @@ impl PumpCore {
         }
         // No display, or a display named that the list does not have: refused before anything
         // is taken from the list, the slot freed, its handle read as stale from now on.
-        let refused =
-            self.displays.kept().is_empty() || !spec.mode.names_one_of(self.displays.kept());
+        // A child whose parent went, or closes, since it was asked: refused as well; and a menu or a
+        // tooltip asked before the loop knew that its system floats none. A life ended opens nothing
+        // more: its line, still served, may ask.
+        let parent = spec.placement.child.map(|child| child.parent);
+        let native_parent = parent.and_then(|parent| self.open_native(parent));
+        let floats = spec.placement.floats();
+        let refused = self.ended
+            || self.displays.kept().is_empty()
+            || !spec.mode.names_one_of(self.displays.kept())
+            || parent.is_some() != native_parent.is_some()
+            || (floats && self.shared.link.no_floating.load(Ordering::Acquire));
         let made = if refused {
             Err(())
         } else {
             if spec.size_px.is_none() {
                 spec.size_px = self.initial_size();
             }
-            out.create(&spec).map_err(drop)
+            out.create(&spec, native_parent).map_err(drop)
         };
         match made {
             Ok(created)
@@ -980,9 +1243,16 @@ impl PumpCore {
                     .board
                     .move_state(id, SlotState::Asked, SlotState::Open) =>
             {
-                let mut flags = flag::VISIBLE;
+                let mut flags = 0;
+                set_flag(&mut flags, flag::VISIBLE, spec.placement.visible);
                 set_flag(&mut flags, flag::IME, spec.ime);
-                set_flag(&mut flags, flag::DECORATED, spec.decorations);
+                let own_header = spec.header == WindowHeader::Own;
+                set_flag(
+                    &mut flags,
+                    flag::DECORATED,
+                    spec.decorations && !own_header && !floats,
+                );
+                set_flag(&mut flags, flag::OWN_HEADER, own_header);
                 let mut described = Described {
                     size_px: created.size_px,
                     position_px: created.position_px,
@@ -999,6 +1269,9 @@ impl PumpCore {
                 described.set_mode(spec.mode);
                 let slot = index_of(id);
                 self.table.open(id, created.id, described);
+                if let Some(kept) = self.parents.get_mut(slot) {
+                    *kept = parent;
+                }
                 let key = out.display_of(created.id);
                 self.table.set_display(slot, key, self.displays.kept());
                 if let Some(described) = self.table.described_mut(slot) {
@@ -1008,6 +1281,8 @@ impl PumpCore {
                 }
                 self.tell(facts::Topic::Created, id, 0);
                 self.notify_lines(WindowNotice::Created { id });
+                self.with_events(Some(&mut *out), |line, view| line.opened(id, view));
+                self.header_moment(out, created.id, HeaderMoment::Opened);
                 // Created while the system holds the surfaces back: its surface is held back
                 // too, as those of the windows open at `Suspended`, and given back at `Resumed`.
                 if self.suspended
@@ -1020,10 +1295,14 @@ impl PumpCore {
                     });
                 }
             }
-            Ok(created) => out.destroy(created.id),
+            Ok(created) => {
+                out.destroy(created.id);
+                self.with_events(None, |line, _| line.closed(id));
+            }
             Err(()) => {
                 self.shared.counts.refused.fetch_add(1, Ordering::Relaxed);
                 self.shared.board.free(id);
+                self.with_events(None, |line, _| line.closed(id));
             }
         }
     }
@@ -1039,6 +1318,8 @@ impl PumpCore {
         };
         // Every change applied to one description, written to the board once when the system
         // took one, then told.
+        let own_header = described.flags & flag::OWN_HEADER != 0;
+        let was_hidden = flag::hidden(described.flags);
         let mut applied = false;
         let mut title = None;
         let mut visible = None;
@@ -1050,8 +1331,40 @@ impl PumpCore {
             {
                 continue;
             }
-            if out.change(native, change).is_err() {
+            // A header of the interface's leaves the window no frame to give or to take.
+            if own_header && matches!(change, WindowChange::Decorations(_)) {
                 continue;
+            }
+            // The full screen of a window whose header is the interface's: left by the line that
+            // holds its head, when it sees to it. An exclusive one is left by the system layer
+            // alone, which gives the display back.
+            let left_by_line = own_header
+                && *change == WindowChange::Mode(WindowMode::Windowed)
+                && described.mode != WindowModeKind::Exclusive
+                && self.header.as_mut().is_some_and(|line| {
+                    out.header_window(native)
+                        .is_some_and(|window| line.leave_full_screen(id, window, self.clock.now()))
+                });
+            let was_full = own_header
+                && out
+                    .header_window(native)
+                    .is_some_and(|window| window.full_screen());
+            if !left_by_line && out.change(native, change).is_err() {
+                continue;
+            }
+            let full_screen = match change {
+                WindowChange::Mode(WindowMode::Windowed) => {
+                    (was_full && !left_by_line).then_some(HeaderMoment::FullScreenLeft)
+                }
+                WindowChange::Mode(_) => Some(HeaderMoment::FullScreenAsked),
+                _ => None,
+            };
+            if own_header
+                && let Some(moment) = full_screen
+                && let Some(line) = self.header.as_mut()
+                && let Some(window) = out.header_window(native)
+            {
+                line.moment(id, moment, window, self.clock.now());
             }
             applied = true;
             match change {
@@ -1063,8 +1376,12 @@ impl PumpCore {
                     set_flag(&mut described.flags, flag::DECORATED, *on);
                 }
                 WindowChange::Visible(on) => {
-                    set_flag(&mut described.flags, flag::VISIBLE, *on);
-                    visible = Some(*on);
+                    // What the system shows, never what was asked.
+                    let shown = *on
+                        || (described.flags & flag::VISIBLE != 0
+                            && self.shared.link.no_hiding.load(Ordering::Acquire));
+                    set_flag(&mut described.flags, flag::VISIBLE, shown);
+                    visible = Some(shown);
                 }
                 WindowChange::Minimized(on) => {
                     set_flag(&mut described.flags, flag::MINIMIZED, *on);
@@ -1079,14 +1396,27 @@ impl PumpCore {
                 WindowChange::Size(_)
                 | WindowChange::Position(_)
                 | WindowChange::Focus
-                | WindowChange::Attention(_) => {}
+                | WindowChange::Attention(_)
+                | WindowChange::Place(_)
+                | WindowChange::LeastSize(_)
+                | WindowChange::CompositionArea { .. }
+                | WindowChange::DocumentEdited(_) => {}
             }
         }
+        let hidden = flag::hidden(described.flags);
         if applied {
             self.shared.board.describe(slot, described, title);
         }
+        // The system may lay its title bar out again; a size it changes comes by its event.
+        if title.is_some() || mode_changed {
+            self.header_moment(out, native, HeaderMoment::Changed);
+        }
         if let Some(on) = visible {
             self.tell(facts::Topic::VisibilityChanged, id, u64::from(on));
+        }
+        // Told here, never left to the system, which may have nothing to say (`flag::hidden`).
+        if hidden != was_hidden {
+            self.tell_hidden(id, hidden);
         }
         if mode_changed {
             self.tell(facts::Topic::ModeChanged, id, 0);
@@ -1117,13 +1447,39 @@ impl PumpCore {
         {
             *taken = false;
         }
+        // Its children first: a system may destroy them with it (Windows), their surfaces on them.
+        for slot in 0..self.parents.len() {
+            if self.is_child_at(slot, id)
+                && let Some((_, child)) = self.table.open_at(slot)
+            {
+                self.close_as(child, out, wait);
+            }
+        }
         // Its surface goes first: the window of the system is destroyed after, on this thread,
         // its last holder.
-        if self.release_surfaces(id, out, wait) {
+        if self.release_surfaces(id, out, wait) && self.child_of(id).is_none() {
             self.destroy_window(id, out);
         } else if let Some((slot, _)) = self.table.native_of(id) {
             self.set_closing(slot, true);
         }
+    }
+
+    /// The window of the system of `id`, open and not « closing ».
+    fn open_native(&self, id: WindowId) -> Option<NativeWindowId> {
+        let (slot, native) = self.table.native_of(id)?;
+        let closing = self.closing.get(slot).copied().flatten().is_some();
+        (!closing).then_some(native)
+    }
+
+    /// Whether the window of `slot` is a child of `id`.
+    fn is_child_at(&self, slot: usize, id: WindowId) -> bool {
+        self.parents.get(slot).copied().flatten() == Some(id)
+    }
+
+    /// The first child of `id` not destroyed yet.
+    fn child_of(&self, id: WindowId) -> Option<WindowId> {
+        let slot = (0..self.parents.len()).find(|&slot| self.is_child_at(slot, id))?;
+        self.table.open_at(slot).map(|(_, child)| child)
     }
 
     /// Asks every line to give back the surface of `id` as `wait` says: whether none holds the
@@ -1144,9 +1500,19 @@ impl PumpCore {
     /// The windows « closing » whose surfaces every line says gone: destroyed now. Nothing looked
     /// at when none closes.
     fn finish_closings(&mut self, out: &mut dyn NativeWindows) {
-        if self.closings == 0 {
-            return;
+        // A parent goes once its last child went, whatever their slots: looked at again while one
+        // goes.
+        while self.closings > 0 {
+            let before = self.closings;
+            self.finish_closings_once(out);
+            if self.closings == before {
+                return;
+            }
         }
+    }
+
+    /// One look at each window « closing »: destroyed when no surface holds it and no child is left.
+    fn finish_closings_once(&mut self, out: &mut dyn NativeWindows) {
         for slot in 0..self.closing.len() {
             if self.closing.get(slot).copied().flatten().is_none() {
                 continue;
@@ -1155,7 +1521,7 @@ impl PumpCore {
                 self.set_closing(slot, false);
                 continue;
             };
-            if self.release_surfaces(id, out, ReleaseWait::Begin) {
+            if self.release_surfaces(id, out, ReleaseWait::Begin) && self.child_of(id).is_none() {
                 self.set_closing(slot, false);
                 self.destroy_window(id, out);
             }
@@ -1211,6 +1577,14 @@ impl PumpCore {
     /// freed under a new generation; said.
     fn destroy_window(&mut self, id: WindowId, out: &mut dyn NativeWindows) {
         let was_focused = self.table.is_focused(id);
+        if let Some((_, native)) = self.table.native_of(id) {
+            self.header_moment(out, native, HeaderMoment::Closing);
+        }
+        if let Some((slot, _)) = self.table.native_of(id)
+            && let Some(parent) = self.parents.get_mut(slot)
+        {
+            *parent = None;
+        }
         if let Some(native) = self.table.close(id) {
             out.destroy(native);
         }
@@ -1223,6 +1597,7 @@ impl PumpCore {
         }
         self.tell(facts::Topic::Destroyed, id, 0);
         self.notify_lines(WindowNotice::Destroyed { id });
+        self.with_events(None, |line, _| line.closed(id));
     }
 
     /// Closes every window: the module `window` stops. Nothing allocated: one window after the
@@ -1230,15 +1605,23 @@ impl PumpCore {
     fn close_all(&mut self, out: &mut dyn NativeWindows) {
         // The life of the loop ends in this turn: every surface goes before it returns.
         while let Some(id) = self.table.first_open() {
-            self.close_as(id, out, ReleaseWait::UntilReleased);
-            // A window the board no longer says open (one « closing » comprised): its surface
-            // first, then its window of the system, destroyed as any other (its slot freed,
-            // `window.destroyed` said, the lines told), never left behind, never looped on.
-            if let Some((slot, _)) = self.table.native_of(id) {
-                self.release_surfaces(id, out, ReleaseWait::UntilReleased);
-                self.set_closing(slot, false);
-                self.destroy_window(id, out);
-            }
+            self.close_now(id, out);
+        }
+    }
+
+    /// Closes the window `id` in this turn, its children first.
+    fn close_now(&mut self, id: WindowId, out: &mut dyn NativeWindows) {
+        while let Some(child) = self.child_of(id) {
+            self.close_now(child, out);
+        }
+        self.close_as(id, out, ReleaseWait::UntilReleased);
+        // A window the board no longer says open (one « closing » comprised): its surface
+        // first, then its window of the system, destroyed as any other (its slot freed,
+        // `window.destroyed` said, the lines told), never left behind, never looped on.
+        if let Some((slot, _)) = self.table.native_of(id) {
+            self.release_surfaces(id, out, ReleaseWait::UntilReleased);
+            self.set_closing(slot, false);
+            self.destroy_window(id, out);
         }
     }
 }
@@ -1272,11 +1655,42 @@ fn tell(outlets: &PumpOutlets, topic: facts::Topic, id: WindowId, second: u64) {
 /// What the loop lends a line on the main thread (`LineWindows`).
 struct LineView<'a, 'w> {
     table: &'a mut WindowTable,
-    shared: &'a PumpShared,
+    shared: &'a Arc<PumpShared>,
     outlets: &'a PumpOutlets,
     /// The windows of the system, lent at a batch of requests and at a closing; absent at an
     /// event.
     out: Option<&'a mut (dyn NativeWindows + 'w)>,
+}
+
+/// The windows whose header is the interface's, lent to the line of the headers.
+struct HeaderView<'a, 'w> {
+    table: &'a WindowTable,
+    out: &'a mut (dyn NativeWindows + 'w),
+}
+
+impl HeaderWindows for HeaderView<'_, '_> {
+    fn window(&mut self, id: WindowId) -> Option<&dyn HeaderWindow> {
+        let (_, native) = self.table.native_of(id)?;
+        self.out.header_window(native)
+    }
+}
+
+impl EventWindows for LineView<'_, '_> {
+    fn client(&self) -> WindowClient {
+        WindowClient {
+            shared: Arc::clone(self.shared),
+        }
+    }
+
+    fn frame_of(&mut self, window: WindowId) -> Option<WindowFrame> {
+        let (_, native) = self.table.native_of(window)?;
+        self.out.as_mut()?.frame_of(native)
+    }
+
+    fn place_of(&mut self, window: WindowId) -> Option<WindowPlace> {
+        let (_, native) = self.table.native_of(window)?;
+        self.out.as_mut()?.place_of(native)
+    }
 }
 
 impl LineWindows for LineView<'_, '_> {
@@ -1300,7 +1714,7 @@ impl LineWindows for LineView<'_, '_> {
     fn hidden_of(&self, window: WindowId) -> Option<bool> {
         let (slot, _) = self.table.native_of(window)?;
         let flags = self.table.described(slot)?.flags;
-        Some(flags & (flag::OCCLUDED | flag::MINIMIZED) != 0)
+        Some(flag::hidden(flags))
     }
 
     fn set_surface(&mut self, window: WindowId, state: SurfaceState) {
@@ -1409,16 +1823,44 @@ impl PumpHost for RunningHost<'_> {
         self.core.requests(out);
     }
 
+    fn header_moment(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        moment: HeaderMoment,
+    ) {
+        self.core.header_moment(out, window, moment);
+    }
+
+    fn header_pointer(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        at_px: Option<[f64; PAIR_PARTS]>,
+    ) {
+        self.core.header_pointer(out, window, at_px);
+    }
+
+    fn header_pressed(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) -> bool {
+        self.core.header_pressed(out, window)
+    }
+
     fn displays_notified(&mut self) {
         self.core.displays_dirty = true;
     }
 
     fn next_turn_due(&self) -> Option<Nanos> {
-        let turn = self.core.table.nearest();
-        match (turn, self.core.closing_due()) {
-            (Some(turn), Some(closing)) => Some(turn.min(closing)),
-            (turn, closing) => turn.or(closing),
-        }
+        let header = self.core.header.as_ref().and_then(|line| line.due());
+        let events = self.core.events.as_ref().and_then(|line| line.due());
+        [
+            self.core.table.nearest(),
+            self.core.closing_due(),
+            header,
+            events,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn now(&self) -> Nanos {

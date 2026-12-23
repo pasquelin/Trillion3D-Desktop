@@ -1,4 +1,4 @@
-//! The images the system asks for (`docs/design/frame.md` §3.10, §3.16 point 5, §3.17 point 8):
+//! The images the system asks for (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10, §3.16 point 5, §3.17 point 8):
 //! one route, the loop's. A window exposed again, resized, moved to another scale or display, a
 //! surface made again, a resource of the graphics card made ready: each asks the stage it
 //! concerns, or every stage, for one image. The image is drawn from the last state published,
@@ -19,7 +19,7 @@
 //! request wakes nothing: the next cycle, which the deadline of a step, the return of a lot or
 //! the deadline of a stage brings, serves it. The bit of rest is never taken for a request.
 //!
-//! **The news of the stages** (`frame.md` amendment 39 point 2). The same word carries one more
+//! **The news of the stages** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 2). The same word carries one more
 //! bit, raised by a request of a stage deposited on the board of the outputs and by a lease that
 //! drops: the conductor reads it with the requests, in the read it already makes, and applies the
 //! news once the load of the main track is home. The first news not taken wakes the conductor, at
@@ -69,8 +69,9 @@ const ASKED_AGAIN: u32 = EVERY_STAGE << 1;
 /// request.
 const RESTING: u32 = ASKED_AGAIN << 1;
 /// Fixed (format): the bit of the summary word that says the board of the outputs has news of
-/// its stages, the next: a request of a stage deposited, or a lease dropped (`frame.md`
-/// amendment 39 point 2).
+/// its stages, the next: a request of a stage, of a graph that replaces its own or of a consumer
+/// deposited, or a lease dropped (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
+/// amendment 39 point 2, `008-api-publique.md` F1.4).
 const STAGE_NEWS: u32 = RESTING << 1;
 /// The bits a request of the system or a news of the stages raises: one that finds none of them
 /// raised, the conductor resting, wakes it.
@@ -126,7 +127,7 @@ pub(crate) struct SummaryTaken {
 }
 
 /// What a cycle takes of the case of one stage: whether it is asked an image now, and the time
-/// of display asked of it, if any (`frame.md` amendment 22 point 10 (c)).
+/// of display asked of it, if any (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 10 (c)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct Taken {
     /// An image is asked now.
@@ -374,10 +375,17 @@ impl ImageRequestHandle {
         Self { requests }
     }
 
+    /// What wakes the conductor without asking an image: a stage that waits for an event of its
+    /// own (the end of an image on the card) has it raised, and answers at its next look
+    /// (`OutputStage::image_due`). A wake without cause costs one look.
+    pub fn wake_handle(&self) -> WakeHandle {
+        self.requests.wake.clone()
+    }
+
     /// Asks one image of `stage`, drawn even without a new step: a window exposed, resized,
     /// moved to another scale or display, a surface made again. An identifier no stage of this
     /// conductor has asks nothing. An identifier kept past its stage, whose place another stage
-    /// took again, makes at most one image more of that stage: never a fault (`frame.md`
+    /// took again, makes at most one image more of that stage: never a fault (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 39 point 5).
     #[inline]
     pub fn request(&self, stage: OutputId) {

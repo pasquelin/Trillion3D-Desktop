@@ -1,5 +1,5 @@
 //! The pieces every panel of the window is drawn with, in the style of the editor
-//! (`docs/references/trillion3d-interface.md`, §2 to §4): the card of a panel and its line of
+//! (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md`, §2 to §4): the card of a panel and its line of
 //! title (§3.1), a button with an icon (§4.1), a search and a list to choose from as they look at
 //! rest (§4.2), the head of a section (§4.4), a switch, a rule. Drawn at once into a canvas, in
 //! points turned into pixels at the density; every piece the mouse can play is noted with what
@@ -118,9 +118,12 @@ pub(crate) enum Hit {
     /// The readout of the engine in the header: it does nothing; its tooltip says where the time
     /// of an image goes.
     Readout,
+    /// A piece of the debugging of the engine: its pill over the view, a line of its panel.
+    Debug(crate::debug::view::DebugHit),
     /// A control that cannot be played now, though the engine has it (nothing to clear): it does
-    /// nothing; its tooltip says why.
-    Refused(Label),
+    /// nothing; its tooltip says why. Its number tells it from the others refused for the same
+    /// reason: the tooltip lies beside the one under the pointer ([`Ui::rect_of`]).
+    Refused(u32, Label),
 }
 
 /// Fixed (structure): the faces of the status bar that open a flyout: the jobs, the activity.
@@ -147,6 +150,7 @@ pub(crate) const SEARCHES: [PanelId; crate::session::SEARCH_COUNT] = [
     PanelId::Files,
     PanelId::Library,
     PanelId::Log,
+    PanelId::Debug,
 ];
 
 /// The place of the search of `panel`, if it has one.
@@ -188,6 +192,19 @@ t3dd_base::define_choice_table!(pub(crate) Edge {
     LowEndSplit
 } read);
 
+impl Hit {
+    /// Whether the piece cannot be played now: the engine has not what it plays yet, or refuses it.
+    pub(crate) fn waits(self) -> bool {
+        matches!(self, Self::Inert(_) | Self::Refused(..))
+    }
+}
+
+/// The number of a piece that plays nothing, drawn at `rect`: two of them are told apart by where
+/// they lie.
+fn number_at(rect: Rect) -> u32 {
+    u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default()
+}
+
 /// How a button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Look {
@@ -197,6 +214,13 @@ pub(crate) enum Look {
     Hovered,
     /// Held down under the mouse.
     Pressed,
+}
+
+impl Look {
+    /// The state its button is drawn in: lit under the mouse, held down or not.
+    pub(crate) fn button(self) -> widgets::ButtonState {
+        widgets::ButtonState::hovering(self != Self::Resting)
+    }
 }
 
 /// The pieces drawn that the mouse can play, the one under it, and the one held.
@@ -236,9 +260,30 @@ impl Ui {
         pressed.filter(|_| pressed == self.hovered)
     }
 
+    /// Where the pieces drawn lie in `area`, each cut to it. Cost: one pass over the pieces.
+    pub(crate) fn pieces_in(&self, area: Rect) -> impl Iterator<Item = Rect> {
+        self.under
+            .iter()
+            .chain(&self.over)
+            .filter_map(move |(rect, _)| rect.cut_to(area))
+    }
+
     /// Notes `rect` as the piece `hit` of the layer.
     pub(crate) fn note(&mut self, rect: Rect, hit: Hit) {
         self.under.push((rect, hit));
+    }
+
+    /// Notes `rect` as a control that cannot be played now, `why` its reason.
+    pub(crate) fn note_refused(&mut self, rect: Rect, why: Label) {
+        self.note(rect, Hit::Refused(number_at(rect), why));
+    }
+
+    /// Whether a control refused for `why` is drawn.
+    #[cfg(test)]
+    pub(crate) fn refuses(&self, why: Label) -> bool {
+        let refused = |hit: &Hit| matches!(hit, Hit::Refused(_, said) if *said == why);
+        let mut drawn = self.over.iter().chain(&self.under);
+        drawn.any(|(_, hit)| refused(hit))
     }
 
     /// The layer is painted again: its pieces are noted again.
@@ -426,6 +471,8 @@ pub(crate) struct Inputs {
     pub(crate) colours: [widgets::ColorField; crate::panels::COLOUR_LABELS.len()],
     /// The shadow of the icon of a rail carried, kept while it keeps its size.
     pub(crate) carried_shadow: widgets::Shadow,
+    /// The words of the time of a step of the debugging, written again at each painting.
+    pub(crate) debug_time: String,
     /// The vectors of the entity chosen, by their places (`crate::panels::VECTOR_POSITION`…): its
     /// position, its rotation, its scale, its velocity. Only the position of an entity with a
     /// shape is moved by the engine; the others wait for it.
@@ -613,6 +660,7 @@ impl Inputs {
         Self {
             look,
             carried_shadow: widgets::Shadow::default(),
+            debug_time: String::new(),
             searches: std::array::from_fn(|_| {
                 widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
             }),
@@ -725,15 +773,13 @@ impl Paint<'_> {
 
     /// Notes `rect` as a control the engine has not yet.
     pub(crate) fn note_inert(&mut self, rect: Rect) {
-        let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
-        self.note(rect, Hit::Inert(number));
+        self.note(rect, Hit::Inert(number_at(rect)));
     }
 
     /// Notes the whole line at `rect` as one the editor cannot apply yet (`unbuilt`), `help` what
     /// the setting does: greyed by its caller, it still takes the pointer for its tooltip.
     pub(crate) fn note_unbuilt(&mut self, rect: Rect, help: Option<Label>) {
-        let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
-        self.note(rect, Hit::Unbuilt(number, help));
+        self.note(rect, Hit::Unbuilt(number_at(rect), help));
     }
 
     /// The ground of the frame at `rect` (a bar, a rail): the component of a ground.
@@ -828,6 +874,77 @@ impl Paint<'_> {
         }
     }
 
+    /// The state the button that plays `hit` is drawn in: greyed when it waits for the engine or is
+    /// refused ([`Hit::waits`]), else lit under the mouse. The one rule of every button of words.
+    pub(crate) fn button_state(&self, hit: Hit) -> widgets::ButtonState {
+        if hit.waits() {
+            widgets::ButtonState::GREYED
+        } else {
+            self.ui.look(hit).button()
+        }
+    }
+
+    /// Notes the button at `rect` as playing `hit`, or as waiting for the engine: its bubble says
+    /// why.
+    pub(crate) fn note_button(&mut self, rect: Rect, hit: Hit) {
+        if matches!(hit, Hit::Inert(_)) {
+            self.note_inert(rect);
+        } else {
+            self.note(rect, hit);
+        }
+    }
+
+    /// The button of `words`, of `kind`, at `rect`, playing `hit`: the component of a button of
+    /// words, noted and drawn, greyed when it waits.
+    pub(crate) fn button(
+        &mut self,
+        rect: Rect,
+        hit: Hit,
+        (words, kind): (&str, widgets::ButtonKind),
+    ) {
+        self.note_button(rect, hit);
+        let state = self.button_state(hit);
+        widgets::Button::draw(
+            self.canvas,
+            self.text,
+            &self.inputs.look,
+            rect,
+            (words, kind),
+            &state,
+        );
+    }
+
+    /// What an empty panel shows in `area` (§3.1 rule 6): its icon of 32 points in `muted` at 40 %,
+    /// its phrase under it, then the button of `action`, what gets out of it, if there is one.
+    pub(crate) fn empty(
+        &mut self,
+        area: Rect,
+        (icon, phrase): (Icon, Label),
+        action: Option<(Label, Hit)>,
+    ) {
+        let words = self.word(phrase);
+        let Some((label, hit)) = action else {
+            widgets::EmptyState::draw(
+                self.canvas,
+                self.text,
+                &self.inputs.look,
+                area,
+                (icon, words, None),
+            );
+            return;
+        };
+        let label = self.word(label);
+        let state = self.button_state(hit);
+        let button = widgets::EmptyState::draw_with(
+            self.canvas,
+            (self.text, &self.inputs.look),
+            area,
+            (icon, words),
+            (label, &state),
+        );
+        self.note_button(button, hit);
+    }
+
     /// A square button with an icon (§4.1) in the middle of `rect`, at `host`, playing `hit`
     /// unless inert: the component of a button with a glyph, lit under the mouse, in the accent
     /// when accented or held.
@@ -852,28 +969,30 @@ impl Paint<'_> {
     }
 
     /// The card of a panel at `rect` and its head (§3.1), the component of a head: its title, its
-    /// tools (a button the engine has not yet, `extra`, dim; the one that folds everything, when
+    /// tools (a button of its own, `extra`, dim while the engine has not what it plays or refuses
+    /// it, its bubble saying why; the one that folds everything, when
     /// the panel folds something, as `fold` says: two chevrons toward the middle while something
     /// is open, apart when all is folded, greyed with its reason when nothing folds), the rule
     /// and the button that closes it, each button noted as the piece it plays. The body under the
-    /// head.
+    /// head, and the room of a bar of the panel in the line of its title, from after the title to
+    /// before the tools.
     pub(crate) fn panel(
         &mut self,
         rect: Rect,
         (panel, title): (PanelId, Label),
         fold: Option<widgets::FoldShown>,
-        extra: Option<Icon>,
-    ) -> Rect {
+        extra: Option<(Icon, Hit)>,
+    ) -> (Rect, Rect) {
         self.card(rect);
         let look = self.inputs.look;
         let (head, body) = rect.split_top(widgets::PanelHead::height(&look));
         // In the order of the editor of the style: a new folder, then fold all.
-        let waiting = extra.map(|icon| {
+        let own = extra.map(|(icon, hit)| {
             let tool = widgets::Tool {
-                disabled: true,
+                disabled: hit.waits(),
                 ..widgets::Tool::new(icon)
             };
-            (tool, Hit::Inert(0))
+            (tool, hit)
         });
         let refusal = crate::panels::FoldRows::of(panel).refusal();
         let folding = fold.map(|shown| match (shown, refusal) {
@@ -886,7 +1005,7 @@ impl Paint<'_> {
                     disabled: true,
                     ..widgets::Tool::new(Icon::Collapse)
                 },
-                Hit::Refused(why),
+                Hit::Refused(t3dd_base::saturated_u32(panel.rank()), why),
             ),
             // All folded, or nothing that folds in a panel whose button is never greyed.
             (widgets::FoldShown::Folded | widgets::FoldShown::Bare, _) => {
@@ -896,13 +1015,16 @@ impl Paint<'_> {
         let mut tools = [widgets::Tool::new(Icon::Collapse); FOLD_TOOLS];
         let mut hits = [Hit::Inert(0); FOLD_TOOLS];
         let mut count = 0;
-        for (tool, hit) in [waiting, folding].into_iter().flatten() {
+        for (tool, hit) in [own, folding].into_iter().flatten() {
             tools[count] = tool;
             hits[count] = hit;
             count += 1;
         }
-        self.head(head, (panel, title), (&tools[..count], &hits[..count]));
-        body
+        let (title_end, tools_x) =
+            self.head(head, (panel, title), (&tools[..count], &hits[..count]));
+        let inset = self.p(theme::chart().inset);
+        let room = (tools_x - title_end - crate::numbers::TWICE * inset).max(0);
+        (body, Rect::new(title_end + inset, head.y, room, head.h))
     }
 
     /// The head of the panel `panel` at `head`, the component of a head: its title, its tools,
@@ -949,7 +1071,7 @@ impl Paint<'_> {
             if tool.disabled {
                 // Greyed for now: why, if its hit says it; else the engine has it not yet.
                 match hit {
-                    Hit::Refused(_) => self.note(place, *hit),
+                    Hit::Refused(..) => self.note(place, *hit),
                     _ => self.note_inert(place),
                 }
             } else {
@@ -976,7 +1098,10 @@ impl Paint<'_> {
     /// a field of text, its name typed kept by Enter, Tab or a press elsewhere; greyed while it is
     /// `refused` for now (why), an edit under way undone.
     pub(crate) fn entity_name(&mut self, rect: Rect, name: &str, refused: Option<Label>) {
-        self.note(rect, refused.map_or(Hit::EntityName, Hit::Refused));
+        match refused {
+            Some(why) => self.ui.note_refused(rect, why),
+            None => self.note(rect, Hit::EntityName),
+        }
         let field = &mut self.inputs.entity_name;
         field.disabled = refused.is_some();
         field.set(name);
@@ -992,7 +1117,7 @@ impl Paint<'_> {
         };
         match (field.disabled, refused) {
             (false, _) => self.note(rect, Hit::Colour(place)),
-            (true, Some(why)) => self.note(rect, Hit::Refused(why)),
+            (true, Some(why)) => self.ui.note_refused(rect, why),
             (true, None) => self.note_inert(rect),
         }
         let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
@@ -1013,7 +1138,8 @@ impl Paint<'_> {
 
     /// The head of a section (§4.4) at `rect`, open or folded, with its switch when it has one,
     /// on or off: the component of a head, `aside` its short value at its end. The head plays
-    /// `hit` (it folds or unfolds); its switch plays its own, never the head's.
+    /// `hit` (it folds or unfolds); its switch plays its own, never the head's, greyed when that
+    /// waits ([`Hit::waits`]).
     pub(crate) fn section(
         &mut self,
         rect: Rect,
@@ -1034,7 +1160,8 @@ impl Paint<'_> {
             aside,
             enable: switch.map(|(on, _)| on),
         };
-        widgets::SectionHead::new(open).draw(
+        let waits = switch.is_some_and(|(_, plays)| plays.waits());
+        widgets::SectionHead::new(open).with_switch(waits).draw(
             self.canvas,
             self.text,
             &self.inputs.look,

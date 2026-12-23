@@ -1,4 +1,4 @@
-//! The settings `window.*` of the loop and the table (`docs/design/presentation.md` §9): the class
+//! The settings `window.*` of the loop and the table (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/026-presentation-surface-de-commande.md` §9): the class
 //! of the main thread, the bounds of the table, of the queue of the requests and of the displays,
 //! the bounded reads, and what a window takes when it is created or closed.
 

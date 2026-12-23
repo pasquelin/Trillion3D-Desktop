@@ -96,7 +96,7 @@ de poids de 023, avec et sans lui.
 
 | Écart | Raison | Coût |
 |---|---|---|
-| le brief nomme le design `texturing-virtuel.md` et la crate pointe `docs/design/texturing-virtuel.md` | les specs vivent dans `docs/specs/` | précision de la ligne de `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md` et `crates/t3dd_virtual_texture/Cargo.toml` (§14.3) |
+| le brief nomme le design `docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md` et la crate pointe `docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md` | les specs vivent dans `docs/specs/` | précision de la ligne de `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md` et `crates/t3dd_virtual_texture/Cargo.toml` (§14.3) |
 | au chemin à table, niveaux `haut` et `sans plafond`, les pixels de la bande trilinéaire lisent 4 texels de sol, au-delà des « deux à trois lectures » de 030 | filtrage exact demandé à ces niveaux (§3.8.2) | promesse de 030 gardée (DEC-264) ; part mesurée par `prep-terrain-matiere` ; question Q-VT-6 ; écart borné accepté par le mainteneur le 2026-12-19 (DEC-367, Q-VT-6) : 4 lectures sur la bande de transition du filtrage trilinéaire, niveaux `haut` et `sans plafond`, chemin à table ; la promesse de 030 reste partout ailleurs |
 | la description de la crate dit encore « and sparse texture streaming » | le chemin éparse des mips entiers vit dans `t3dd_streaming` (DEC-336) ; 017 a déjà demandé ce retrait | même lot (§14.3) |
 

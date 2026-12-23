@@ -3,7 +3,7 @@ Index : [workspace.md](001-workspace-sommaire-et-validation.md)
 
 ## 9. Surface de commande
 
-Le registre de commandes n'existe pas encore (P1, `commandes.md`). Tout ce que P0 livre se
+Le registre de commandes n'existe pas encore (P1, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`). Tout ce que P0 livre se
 lance depuis le terminal, sans interaction, écrit sa progression et ses erreurs sur la
 sortie d'erreur, et sort avec un statut stable : 0 succès, 1 échec, 2 ligne de commande
 non comprise. Les mesures de `xtask`, sa vérification du graphe et l'exemple répondent en
@@ -11,7 +11,7 @@ JSON ; **les scripts de contrôle et les aides répondent en texte** (écart à 
 *L'§15 (§15.8, §15.12) remplace cette surface en P1 : commandes `dev.*` du
 registre (quinze, table du §15.12, dont `dev.module_presence.check` et
 `dev.settings_coverage.check` derrière les étapes du même nom), enveloppe JSON, statuts de
-`commandes.md` §3.12.1 ; `bench/temps-de-build/measure.sh` et `tools/check.sh conformity`
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.1 ; `bench/temps-de-build/measure.sh` et `tools/check.sh conformity`
 deviennent `dev.build_time.run_series` et le binaire `conformity-check` ; leurs réglages
 passent au registre (§15.12), sauf les listes qui disent une règle du mainteneur, écrites
 dans le code.*
@@ -31,7 +31,8 @@ Ce qui n'est pas encore exposé, et remonte à P1 :
 - **L'état de l'instrumentation** (compilée ou non, profileur connecté, port d'écoute) :
   pas encore exposé. Il ne se lit que dans le code et dans la première ligne de l'exemple.
   Il deviendra une requête du registre.
-- Le démarrage du client Tracy n'est pas une action : il démarre de lui-même.
+- Le démarrage du client Tracy n'est pas une action : il démarre de lui-même, ou, sous Apple,
+  le programme le démarre à son lancement (`t3dd_profiling::start_client`).
 - Rattachement en P1 (PIL-1 à PIL-7) : chaque commande ci-dessus devient une commande du
   registre, décrite par schéma. Reportés à ce moment : un identifiant stable par erreur,
   émis en JSON ; des champs structurés dans chaque violation ; un délai maximal sur un
@@ -40,13 +41,13 @@ Ce qui n'est pas encore exposé, et remonte à P1 :
 
 ### Réglages
 
-Le registre de réglages n'existe pas encore (P1, `reglages.md`). En P0, chaque valeur de
+Le registre de réglages n'existe pas encore (P1, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`). En P0, chaque valeur de
 comportement est une option avec son défaut, ou une valeur de configuration du build.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
 | feature `instrumentation` | booléen | coupée : coût nul par défaut (brief) | — | — | build | build | — |
-| options du client Tracy | liste | `enable`, `only-localhost` : le protocole de capture n'a pas d'authentification | options de `tracy-client` | — | build | build | — |
+| options du client Tracy | liste | `enable`, `only-localhost` : le protocole de capture n'a pas d'authentification ; sous Apple, `manual-lifetime` en plus (§5) | options de `tracy-client` | — | build | build | — |
 | `TRACY_PORT` | entier | premier port libre à partir de 8086 : défaut du client | port TCP | — | session | démarrage | — |
 | `--trials` | entier | 5 : C-1 se définit sur la médiane de 5 essais | ≥ 1 | essais | session | immédiat | — |
 | `--profile` | texte | `dev` : C-1 se mesure en profil dev | profils du workspace | — | session | immédiat | — |

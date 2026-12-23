@@ -1,4 +1,4 @@
-//! The structure log (docs/design/ecs.md §3.6): a record of 16 bytes for each change of
+//! The structure log (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6): a record of 16 bytes for each change of
 //! structure, in segments, one per step, never cut inside a step.
 //!
 //! In a step, its segment grows as much as needed and loses nothing: the readers of the same
@@ -20,7 +20,7 @@
 //!
 //! The removals — the destructions and the components removed — are written a second time in a
 //! ring of their own, segmented by the same marks, kept on the same window, counted in the same
-//! bound and read with the same rule of the gap (docs/design/ecs.md amendment 31 point 45): a
+//! bound and read with the same rule of the gap (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45): a
 //! reader of the removals alone (`World::removals_since`) walks them only, never the creations,
 //! the additions or the links. A creation writes nothing more.
 
@@ -206,7 +206,7 @@ fn reserve_in(
 
 /// The version of the last removal the log was given, in a word of the storage read without
 /// borrowing the log: a reader of the removals with nothing after its version returns at once
-/// (docs/design/ecs.md amendment 31 point 45). Written by the exclusive code once the records
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45). Written by the exclusive code once the records
 /// are in the log, or said a gap when the log could not take them; it only grows.
 #[derive(Debug, Default)]
 pub(crate) struct LastRemoval(AtomicU64);
@@ -361,7 +361,7 @@ impl StructureLog {
     /// steps finished, of the step under way and of the one that opens before the oldest goes,
     /// one of the boundary before each and one after the last; never past the segments
     /// `max_bytes` holds. A room that grows is reserved now, `Full` when the memory refuses it,
-    /// the room left as it was (docs/design/ecs.md amendment 25 point 34 (b)); one that
+    /// the room left as it was (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 34 (b)); one that
     /// shrinks is given back by the next `trim`. Out of a frame: when the world is made, when a
     /// reader asks, and when the world takes rules that move the window (`World::apply_rules`,
     /// `World::apply_step_facts`).
@@ -442,7 +442,7 @@ impl StructureLog {
     /// Longer than the bound of `ecs.log.retained_ticks`, it is refused (`WindowOutOfRange`) with
     /// that setting, the value and the range of a request, its request before left in place: a
     /// window brought back in silence would let it believe it has steps the log does not keep
-    /// (docs/design/ecs.md amendment 25 point 33 (c)). The room of the table follows the window
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 33 (c)). The room of the table follows the window
     /// then, the rule of the world `rule_ticks` and the readers living, up or down, bounded by
     /// `max_bytes`: out of a frame.
     pub(crate) fn require_window(

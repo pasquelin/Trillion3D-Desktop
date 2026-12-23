@@ -1,5 +1,5 @@
 //! The run of publications a view holds, repaired by the conductor when it breaks
-//! (`docs/design/frame.md` §3.9, amendment 21 points 1, 4 and 15, amendment 38): a stage added
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, amendment 21 points 1, 4 and 15, amendment 38): a stage added
 //! late receives what never moved, a stage that skips slots and a stage whose slot is taken back
 //! receive again what those slots published, a graph of steps installed for the same world goes
 //! on without a complete publication, an asleep track wakes for a stage added, a resume lost to
@@ -36,7 +36,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{result_at_once, test_registry};
-use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
+use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, Resource,
     ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, World, WorldId, component_set, system,
@@ -48,7 +48,7 @@ use t3dd_frame::publish::DISPLAY_SET_TYPES;
 use t3dd_frame::settings::PUBLISH_SETS;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::TrackState;
-use t3dd_math::WorldPosition;
+use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::SettingValue;
@@ -434,7 +434,7 @@ fn a_skipping_stage_gets_what_it_skipped() {
         let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let skipping = add_view(&mut rig, "suite_skipping", 15, false, start);
         // Played to the step after the last jump, then to the second image of the stage after
-        // it: the first may skip the last jump, the next holds it (`frame.md` amendment 38 point
+        // it: the first may skip the last jump, the next holds it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point
         // 2 (l)).
         let mut step = FIRST_HOP + u64::from(hops);
         play(&mut rig, start, 0, step);
@@ -919,7 +919,7 @@ fn a_lot_in_fault_never_opens_a_view_on_its_resume() {
         // one, not yet read (amendment 9 point 27). A view added, then the lot that carries its
         // resume « never » fails before it closes a step: the slot it continued holds only what
         // the lots before it published, never the whole scene, which the view must not take it
-        // for (`frame.md` amendment 38 point 15).
+        // for (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 15).
         let late = {
             let _held_master = Lift::holding(&master.probe.hold);
             for _ in 0..3 {
@@ -1313,8 +1313,8 @@ fn a_view_at_rest_is_not_hidden() {
         );
         let end = quiet + u64::from(hops);
         play(&mut rig, start, 0, end);
-        // A view on news draws only on news: it holds the last jumps at its third image after them.
-        play_images(&mut rig, start, end, &on_news, 3);
+        // A view on news draws only on news: it holds the last jumps at its second image after them.
+        play_images(&mut rig, start, end, &on_news, 2);
         assert_eq!(on_news.rows(), truth);
         assert_eq!(
             master.completes(),
@@ -1377,7 +1377,7 @@ fn a_hidden_view_does_not_starve_the_view_behind_it() {
 fn the_runs_are_read_by_command() {
     within(|| {
         // `frame.status` says, by stage and by track, the run of each view, whether the stage
-        // is hidden, and the complete publications each run opened on (`frame.md` amendment 38
+        // is hidden, and the complete publications each run opened on (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38
         // point 15 (e)): a hidden view before a view that draws, then back; a track named, its
         // runs alone.
         let hops = 80;
@@ -1416,7 +1416,7 @@ fn the_runs_are_read_by_command() {
         };
         let track = u32::from(track.to_raw());
         let master_said = of(&said, &master);
-        // Each stage is said by the name it was added with (`frame.md` amendment 14 point 137
+        // Each stage is said by the name it was added with (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137
         // (c)).
         assert_eq!(master_said.name, "suite_master");
         assert_eq!(of(&said, &hidden).name, "suite_hidden");
@@ -1480,6 +1480,86 @@ fn the_runs_are_read_by_command() {
     });
 }
 
+/// The step the sheared child jumps at: well past the first steps, whose first publication is
+/// read before it.
+const SHEARED_HOP: u64 = 60;
+
+/// A parent stretched twice on its first axis, and its child turned an eighth of a turn under it,
+/// which jumps once, at `SHEARED_HOP`: the global placement of the child is sheared.
+fn add_sheared_child(world: &mut World) {
+    let global = GlobalPlacement::default();
+    let stretched = Placement {
+        scale: Vec3::from_array([2.0, 1.0, 1.0]),
+        ..Placement::default()
+    };
+    let turned = Placement {
+        rotation: Quat::from_axis_angle(
+            Vec3::from_array([0.0, 0.0, 1.0]),
+            core::f32::consts::FRAC_PI_4,
+        ),
+        ..Placement::default()
+    };
+    let Ok(parent) = world.create_now(&mut ReflectedValues(&[
+        (Placement::DECL, &stretched),
+        (GlobalPlacement::DECL, &global),
+    ])) else {
+        panic!("the stretched parent");
+    };
+    let child = world.create_now(&mut ReflectedValues(&[
+        (Placement::DECL, &turned),
+        (GlobalPlacement::DECL, &global),
+        (ParentLink::DECL, &ParentLink { parent }),
+        (Hop::DECL, &Hop { at: SHEARED_HOP }),
+    ]));
+    assert!(child.is_ok(), "the child under it");
+}
+
+#[test]
+fn status_counts_sheared_rows() {
+    within(|| {
+        // Two tracks: a scene whose child is sheared, and one without a sheared row. The child is
+        // published at the first step, then at its jump, and never again.
+        let (mut world, _, _) = scene(0);
+        add_sheared_child(&mut world);
+        let (mut rig, sheared, start, _master) =
+            rig_with_master(&FrameSettings::default(), world, &systems());
+        let (still, _, _) = scene(0);
+        let service = idle(&rig);
+        let (straight, _) = add_track_in(
+            &mut rig,
+            "suite.straight",
+            StepTemplate::ordinary(),
+            &systems(),
+            false,
+            service,
+            still,
+        );
+        let (board, reader) = StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let registry = test_registry(&[&FRAME_SET], vec![Box::new(reader) as _])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let counted = |track: TrackId| -> Option<u64> {
+            let status: FrameStatus = result_at_once(&registry, FrameStatusCommand::NAME, "{}");
+            status
+                .tracks
+                .iter()
+                .find(|entry| entry.track == u32::from(track.to_raw()))
+                .map(|entry| entry.counts.sheared_rows)
+        };
+        play(&mut rig, start, 0, SHEARED_HOP / 2);
+        assert_eq!(counted(sheared), Some(1), "its first step published it");
+        play(&mut rig, start, SHEARED_HOP / 2, SHEARED_HOP + 10);
+        assert_eq!(counted(sheared), Some(2), "its jump published it again");
+        play(&mut rig, start, SHEARED_HOP + 10, SHEARED_HOP + 20);
+        assert_eq!(
+            counted(sheared),
+            Some(2),
+            "nothing published, nothing counted"
+        );
+        assert_eq!(counted(straight), Some(0), "each track counts its own rows");
+    });
+}
+
 #[test]
 fn a_new_loss_keeps_the_debt() {
     within(|| {
@@ -1539,9 +1619,8 @@ fn a_view_added_while_its_stages_are_held_gets_the_scene() {
         // B's and the master's images held out around the adding of C, which draws only on
         // news: its complete publication waits for B, kept. The lots then continue the last
         // slot of the master rather than take back (amendment 9 point 27), until the steps
-        // pending hold the track: no take back is forced here, a limit said at amendment 38
-        // point 14 (c); C still holds the scene, and costs a bounded number of complete
-        // publications.
+        // pending hold the track: no slot is taken back from a view (amendment 38 point 2 (d));
+        // C still holds the scene, and costs a bounded number of complete publications.
         let mut step = still;
         {
             let _held_b = Lift::holding(&b.probe.hold);
@@ -1691,7 +1770,7 @@ fn a_track_added_after_its_views_keeps_its_complete_publication() {
 
 #[test]
 fn a_view_on_news_at_rest_is_paid_by_a_lot_of_nothing() {
-    // C draws on news: the slots of nothing the lots that carry its debt publish pass it at rest.
+    // C draws on news: the slots of nothing pass it at rest.
     an_apparent_loss_is_paid_by_a_lot_of_nothing(OutputRedraw::OnDemand);
 }
 
@@ -1700,9 +1779,9 @@ fn a_debt_lot_that_publishes_nothing_pays_an_apparent_loss() {
     an_apparent_loss_is_paid_by_a_lot_of_nothing(OutputRedraw::WhileAwake);
 }
 
-/// An apparent loss for C, drawn by `rule`: the complete publication of a view back from hidden,
-/// placed before it. Nothing changes since: the lots that carry its debt publish nothing, and
-/// pay it (`frame.md` amendment 38 point 2 (f)).
+/// C, drawn by `rule`, behind a view back from hidden whose complete publication it reads too.
+/// Nothing changes since: nothing is published again for C, which is late no more (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
+/// amendment 38 point 2 (f)).
 fn an_apparent_loss_is_paid_by_a_lot_of_nothing(rule: OutputRedraw) {
     within(move || {
         let hops = 4;

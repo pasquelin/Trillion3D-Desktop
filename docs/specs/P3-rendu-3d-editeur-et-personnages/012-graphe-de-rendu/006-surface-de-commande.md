@@ -36,7 +36,7 @@ Domaine `render_graph` (le nom du module). Tous les verbes sont de la liste ferm
 `declared_unused`, `pass_state_changed`, `policy_measured`, `import_lost`).
 
 **Ce qui n'est pas une commande, et pourquoi** : déclarer une passe ou une contribution est du code
-d'un module (un objet `PassRecord`), comme un étage de `002-boucle-d-image` A39.10) ; une
+d'un module (un objet `PassRecord`), comme un étage de `002-boucle-d-image/009-surface-de-commande.md` A39.10) ; une
 commande porte des données, pas du code. La règle 09 est tenue par les commandes des modules qui
 contribuent (`window.create`, `renderer.view.*`, `module.enable`) et par toute la lecture ci-dessus.
 **Une IA peut lire le graphe entier, l'exporter, mesurer, et voir chaque ressource** (exportation dans
@@ -99,7 +99,7 @@ le graphe. `render_graph.async.min_gain_permille` n'existe pas : un gain au-del�
 |-----------|--------|--------|
 | taille d'une empreinte et d'une version | 64 bits | forme des tables ; un réglage changerait le format, pas un comportement |
 | taille d'un jeton | 32 bits (rang de passe sur 16, rang d'usage sur 16) | forme du type, bornée par `render_graph.limits.passes` |
-| ordre des nœuds de la carte dans le graphe de l'image | prêt, encodage, verrou, soumission, reprise, avis | contrat de `gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md) et de `presentation.md` §3.11 |
+| ordre des nœuds de la carte dans le graphe de l'image | prêt, encodage, verrou, soumission, reprise, avis | contrat de `gpu.md` amendement `046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image` et de `presentation.md` §3.11 |
 
 ### Dans l'éditeur
 

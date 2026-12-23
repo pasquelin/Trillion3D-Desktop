@@ -67,7 +67,7 @@ d'image que le port de fin rapporte. **Par défaut, une cale vide** sur toutes l
 trouvée le 2026-11-18 (`ndk` 0.9.0, MIT OR Apache-2.0, n'a pas de module de conseil de performance,
 https://docs.rs/ndk/latest/ndk/ ; l'interface est celle de l'en-tête C du NDK,
 https://developer.android.com/ndk/reference/group/a-performance-hint), donc un dossier DEC-083 à
-ce moment. Avant une rafale de resimulation (`frame.md` §3.15), le conducteur annonce sa durée par
+ce moment. Avant une rafale de resimulation (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15), le conducteur annonce sa durée par
 le même trait. Réglage `task.perf_hint` (`auto`, `off`). `task.status` dit l'état de la session
 (absente, active, refusée). Tests : `perf_hint_receives_targets_and_actuals` (cale d'essai),
 `perf_hint_empty_costs_nothing`. Banc B10 sur Android : conçu sans être mesuré.
@@ -96,11 +96,11 @@ entières (dans la bibliothèque standard de Rust 1.100.0, `park_timeout` passe 
 https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/sync/thread_parking/futex.rs,
 https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/sync/futex/windows.rs et
 https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/pal/windows/mod.rs, lus le 2026-11-18) :
-assez pour un service, jamais pour le conducteur, dont l'attente précise est à `frame.md` §3.16.
+assez pour un service, jamais pour le conducteur, dont l'attente précise est à `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16.
 **Le travail de fond cède quand l'énergie ou la chaleur le demandent** : quand le fait
 `power.thermal_state` atteint `task.background.pause_at_thermal` ou que le mode d'économie
 d'énergie est actif, les pas de la bande `Deferred` ne sont plus pris (les travaux en cours finissent
-leur pas, rien n'est perdu) jusqu'au retour ; réglage `task.background.respect_energy` (vrai). Le
+leur pas, rien n'est perdu) jusqu'au retour, ou jusqu'à l'arrêt de l'hôte, qui lève la pause ; réglage `task.background.respect_energy` (vrai). Le
 fait se lit sous macOS et iOS (`NSProcessInfo`, déjà) ; sous Linux, l'alimentation et la
 température par `/sys/class/power_supply` et `/sys/class/thermal` (conçu) ; sous Windows et Android,
 **absent en P1** (appels `unsafe` ou API native, P2 et P7), dit par `task.topology.get`. **Le seuil se lit sur une échelle à nous**, de quatre niveaux nommés
@@ -108,7 +108,7 @@ par ce qu'ils disent de la machine : `cool` (rien ne bride), `warm` (le système
 brider, sans gêne visible), `hot` (le système bride, le jeu doit alléger), `overheat` (le système fait
 tout pour refroidir). Chaque plateforme y range ses propres niveaux ; un niveau que la plateforme ne
 donne pas se lit comme le niveau inférieur. Le fait `power.thermal_state` de `reglages.md` §3 prend ces
-quatre noms (demande à l'architecte de `reglages.md`) :
+quatre noms (demande à l'architecte de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) :
 
 | Plateforme | Source | `warm` | `hot` | `overheat` | État |
 |------------|--------|--------|-------|------------|------|
@@ -126,7 +126,7 @@ faits, voir §12) ; banc « repos ».
 `DedicatedRole::Peripheral { clock }` : un thread qui attend un appareil (carte de capture, paquet du
 réseau, code temporel, casque). Il ne prend aucune tâche, se déclare `Sleeping`, rend ce qu'il lit par
 un `SpscRing` et un réveil. Sa classe est un réglage : `task.dedicated_class.peripheral` (`prompt`)
-et, pour une horloge extérieure qui dirige la boucle (`clock: true`, `frame.md` §3.16),
+et, pour une horloge extérieure qui dirige la boucle (`clock: true`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16),
 `task.dedicated_class.peripheral_clock` (`critical`) : un retard de ce fil est un retard de chaque
 image. Test : `peripheral_thread_declared_and_listed`.
 
@@ -140,7 +140,7 @@ de frame n'est prévu sur son cœur. Ce que la classe demande, par plateforme :
 
 | Plateforme | Ce qui est demandé | Voie | Repli quand c'est refusé | État en P1 |
 |------------|--------------------|------|--------------------------|------------|
-| macOS, iOS, iPadOS | rejoindre le **groupe de travail** du fil d'entrée-sortie de l'appareil, avec sa politique à contrainte de temps | appels du système, `unsafe` (aucune voie sûre trouvée, §10) | `Critical` | écrit en interface ; posé en P6b, dossier DEC-083 dans `audio.md` |
+| macOS, iOS, iPadOS | rejoindre le **groupe de travail** du fil d'entrée-sortie de l'appareil, avec sa politique à contrainte de temps | appels du système, `unsafe` (aucune voie sûre trouvée, §10) | `Critical` | écrit en interface ; posé en P6b, dossier DEC-083 dans `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` |
 | Windows | la tâche de classe « Pro Audio » du service multimédia du système (MMCSS), ou sa file de travail temps réel (étude, d'après Microsoft Learn) | appels du système, `unsafe` | `FixedRealtime` si le réglage le permet, sinon `Critical` | idem |
 | Linux | priorité temps réel par le service du bureau (rtkit) ou ordonnancement FIFO si le processus en a le droit | bus du bureau, ou appel du système `unsafe` | `Critical` | idem |
 | Android | le rappel à haute priorité que l'audio à faible latence du NDK donne lui-même | rien à poser : le système le fait | — | le module le constate et le relit |
@@ -154,7 +154,7 @@ est émis, le repli (`task.realtime_audio_fallback_class`, défaut `critical`) e
 voie n'est écrite : la pose rend « non disponible sur cette plateforme » partout, ce que le test
 `realtime_audio_refusal_is_visible` vérifie. `audio_thread_priority`, que l'étude a trouvée derrière
 l'option `realtime` de `cpal`, est sous MPL-2.0, refusée (DEC-061) ; `thread-priority` (MIT, 3.1.1)
-sera essayée par `audio.md` avant tout `unsafe`.
+sera essayée par `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` avant tout `unsafe`.
 
 **8. Une tâche qui a une version GPU (DEC-173 : la place en P1, le répartiteur en P2).** Un
 `NodeSpec` et un travail de fond peuvent **déclarer une version GPU** (`gpu_variant`, un identifiant
@@ -164,7 +164,7 @@ graphique) : la déclaration est gardée, compilée, et se lit par `task.graph.g
 graphe **refuse** une version GPU sur un nœud dont le déterminisme est exigé
 (`task.gpu_variant_on_deterministic_node`) : la simulation qui doit être identique d'une machine à
 l'autre reste sur le processeur (DEC-173, DEC-174). Ce que P2 en fera : son répartiteur lit le temps
-du GPU (que `frame.md` reçoit, §3.16) et déplace un nœud libre vers sa version GPU, sans jamais
+du GPU (que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` reçoit, §3.16) et déplace un nœud libre vers sa version GPU, sans jamais
 relire son résultat dans la même image. Tests : `gpu_variant_declared_never_chosen_in_p1`,
 `gpu_variant_refused_on_deterministic_node`.
 
@@ -184,8 +184,8 @@ relire son résultat dans la même image. Tests : `gpu_variant_declared_never_ch
   écrira ; plusieurs mondes en parallèle sont plusieurs pistes ; le regroupement par cache est le
   point 1.
 - **Lots de personnages** (étude `etude-animation.md` §6) : un nœud dont le plan découpe par groupe
-  (`group_by` d'`ecs.md`), avec une version GPU déclarée (point 8) ; son budget est celui de la
-  famille de systèmes à budget de `frame.md` §3.16.
+  (`group_by` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), avec une version GPU déclarée (point 8) ; son budget est celui de la
+  famille de systèmes à budget de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16.
 
 **10. Les chemins de l'ordonnanceur, par plateforme (DEC-142, DEC-148).** Rien ne suppose la
 machine de mesure ; ce qui ne s'y exécute pas est compilé et testé en CI par des topologies et des
@@ -213,7 +213,7 @@ les chantiers suivants.
 **1. Une panique dans un système est attrapée à la frontière du système (DEC-204, T-JEU-8).** Dans un
 jeu livré, un système fautif ne doit pas arrêter le jeu :
 - **où** : chaque exécution d'un lot d'un nœud de système (les nœuds que les modules déclarent par
-  `SystemDecl`, `ecs.md`) passe par `std::panic::catch_unwind`, en code sûr (`AssertUnwindSafe` autour
+  `SystemDecl`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) passe par `std::panic::catch_unwind`, en code sûr (`AssertUnwindSafe` autour
   de l'appel : les données du monde ne sont touchées que par les emprunts du nœud, rendus par `Drop`
   pendant le déroulement) ;
 - **ce qui se passe** : le lot rend « paniqué » au lieu de « fini » ; les lots du même nœud qui n'ont pas
@@ -224,22 +224,35 @@ jeu livré, un système fautif ne doit pas arrêter le jeu :
   (`stopped_module_node_plans_nothing`, §3.13). Le sujet `task.system_suspended` (système, module,
   pas, message de la panique) est émis une fois, le journal l'écrit au niveau `error`, `task.status`
   liste les systèmes suspendus, et `task.system.resume` en relance un (sur le poste ; sous la portée
-  `admin` dans un jeu livré). Le chemin de la panique peut allouer (le message en alloue déjà) : il
+  `admin` dans un jeu livré). La reprise réveille l'hôte au repos (`HostWake::SystemResumed`), et un
+  compte par place de graphe dit qu'une suspension a changé (`TaskContext::suspensions`,
+  `Scheduler::suspensions_moved`) : la boucle d'image y lit le sommeil de la piste
+  (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` A40.1, issue #95).
+  Un système en plusieurs passages se reprend entier (issue #124). Un appel vise tous ses passages
+  suspendus du graphe, et `task.system_resumed` part une fois par graphe. La reprise porte un numéro,
+  publié d'un coup. Chaque pas lit ce numéro à son début et ne suit que les reprises d'avant lui. Un
+  pas en cours ne relance donc aucun passage, et tous repartent au pas suivant. Ce que ce pas lit des
+  suspensions est aussi d'avant la reprise : une piste qui s'endort après lui voit la reprise et se réveille
+  (`a_resume_during_a_step_reaches_every_pass_from_the_next`, `graph_resume_reaches_every_pass_at_once`).
+  Une piste éveillée au pas variable demande l'image suivante à son maître au cycle qui voit la reprise :
+  son pas s'y joue, même si la sortie ne dessine qu'à la demande
+  (`a_resume_at_a_variable_step_asks_for_its_image`).
+  Le chemin de la panique peut allouer (le message en alloue déjà) : il
   n'est pas le chemin chaud ;
-- **ce qui n'est pas suspendu** : les nœuds du gabarit du pas (`frame.md` §3.7 : nœuds 1, 2, 9, 10) et
+- **ce qui n'est pas suspendu** : les nœuds du gabarit du pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 : nœuds 1, 2, 9, 10) et
   les nœuds exclusifs du lot de service ne sont pas des systèmes du jeu ; une panique là arrête le
   moteur dans l'ordre, avec son rapport (`engine.stopped_on_panic`) ;
 - **le réglage** `task.panic.on_system` (`suspend`, défaut ; `stop`, qui arrête le moteur dans l'ordre
   à la première panique d'un système, pour un banc ou une intégration continue qui veut échouer net) ;
 - **le profil** : la récupération n'existe que si le binaire déroule. Le jeu livré est compilé avec le
-  profil `game-release` (`panic = "unwind"`, `workspace.md` §15.18) ; les outils et les bancs gardent
+  profil `game-release` (`panic = "unwind"`, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.18) ; les outils et les bancs gardent
   `panic = "abort"` (T-BUILD-1 amendé), où une panique arrête le processus, comme avant. La bibliothèque
   de tests de Rust déroule toujours : les tests de ce point tournent dans tous les profils. Sous
-  WebAssembly, le profil `web-release` (`panic = "abort"`, `workspace.md` §15.18) ne déroule pas : la
+  WebAssembly, le profil `web-release` (`panic = "abort"`, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.18) ne déroule pas : la
   panique arrête la page (chemin 2) ou le module de jeu (chemin 1), et c'est dit ; rien du moteur ne
   dépend de la reprise, les erreurs restent des valeurs, la reprise n'est qu'un filet du jeu natif ;
 - **le multijoueur** : un système `predicted` ou d'autorité suspendu sur une seule machine fait
-  diverger ses mondes ; le contrôle d'empreintes de la paire le voit (`frame.md` §3.15) et le dit ; la
+  diverger ses mondes ; le contrôle d'empreintes de la paire le voit (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) et le dit ; la
   réponse du réseau (resynchroniser, quitter) est à P9 ;
 - **le coût** : aucun travail de plus sur le chemin heureux ; le prix est la taille de l'exécutable et
   ce que le déroulement empêche d'optimiser. Le banc `prep-panne-systeme` mesure la taille, la vitesse
@@ -249,19 +262,37 @@ Tests : `panicking_system_is_suspended_others_run` (L3 : trois systèmes, l'un p
 deux autres tournent 100 pas, le sujet est émis une fois, les emprunts sont rendus),
 `panic_in_template_node_stops_in_order` (L3), `suspended_system_listed_and_resumed` (L5).
 
-**1 bis. Une tâche de la réserve qui panique hors d'un nœud, et le worker qui la joue (amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md)).** La
+**1 bis. Une tâche de la réserve qui panique hors d'un nœud, et le worker qui la joue (amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](001-ordonnanceur-sommaire-et-validation.md)).** La
 fin d'une tâche de la réserve est un garde : quelle que soit sa sortie (retour, panique attrapée, panique qui
 traverse), sa place revient dans sa liste libre, qui l'attend est réveillé et reçoit `task.task_panicked`, sa
 place bloquante est rendue, sa marque `running` remise ; sans allocation, sans verrou, et sans une instruction
 de plus pour une tâche qui ne panique pas. Sur un fil attaché, la panique continue vers l'appelant de `pump`,
-`wait_task`, `wait` ou `run_here`, le fil sain (ses comptes de recherche rendus). Sur un worker, **le worker
+`wait_task`, `wait` ou `run_here`, le fil sain (ses comptes de recherche rendus). Le joueur d'une boucle (`LoopPlayer`)
+est un tel appelant : il a la frontière d'un worker (`002-architecture-conducteur-et-lots.md` §3.5). Sur un worker, **le worker
 survit** : une frontière par worker, autour de sa boucle de tours, écrit la panique au journal (`error`, avec
 la pile selon `task.panic.capture_backtrace`) et reprend au début d'un tour ; rien n'est payé par tâche.
 Elle ne reprend que la panique d'un appel au code de l'application qu'un garde a rendu ; une panique du code de
 la crate, ou d'un site non couvert, n'est pas reprise (le worker rend sa place et finit), et
 `task.panic.on_system = stop` ne reprend rien ; `worker_panics` et `task.worker_panicked` les montrent
-(amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) points 21 et 22).
-Essais : ceux du amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 13 (lot `tasks-fin-sans-blocage`).
+(amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](001-ordonnanceur-sommaire-et-validation.md) points 21 et 22).
+**Le dernier worker perdu d'une famille est remplacé** (issues #125 et #137). Une panique non reprise peut faire partir
+le dernier worker de service ou de frame ; le travail de sa famille en attente n'aurait alors plus de fil. L'arrêt
+attendrait en vain le fichier du joueur, et la boucle d'image un lot en vol. Le service ne remplace pas la frame : il
+peut ne jamais l'aider (`task.service_helps_frame = never`), et la règle de la queue lui fait laisser la dernière tâche.
+Le fil qui part rend sa place, puis fait naître un worker neuf de sa famille dans une place libre. Il ne le fait que si
+aucun autre worker de sa famille ne reste, si le nombre demandé pour elle n'est pas 0, et si
+l'ordonnanceur ne s'arrête pas. Un worker qui n'a joué ni tâche ni échéance depuis sa naissance n'est pas remplacé
+: le suivant rencontrerait la même panique du moteur, et les naissances n'auraient pas de fin. Chaque naissance
+suit donc un travail joué. Aucun worker ne naît derrière un arrêt : la naissance prend la place, puis relit l'arrêt
+; l'arrêt voit la place prise, ou la naissance voit l'arrêt et ne crée pas de fil. La panique n'est pas reprise
+pour autant : elle est comptée, dite, et arrête le moteur sous `stop`. Le remplacement est écrit au journal ; un
+fil refusé et un worker non remplacé y sont écrits en erreur. Aucun coût par tâche. Essais :
+`the_last_worker_of_service_lost_to_a_panic_is_replaced`, `the_last_worker_of_frame_lost_to_a_panic_is_replaced`,
+`a_worker_of_service_that_played_nothing_is_not_replaced`,
+`a_replacement_of_service_refused_by_the_system_leaves_a_clean_stop`, `no_worker_is_born_behind_a_stop`
+(`t3dd_tasks`), `a_panic_during_the_stop_of_a_host_without_a_track_fails_the_exit` (`t3dd_engine`, avec
+`task.service_workers=1`), `a_lot_in_flight_comes_back_after_the_one_worker_of_the_frame_panics` (`t3dd_engine`).
+Essais : ceux du amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](001-ordonnanceur-sommaire-et-validation.md) point 13 (lot `tasks-fin-sans-blocage`).
 
 **Ce que ce design tranche pour le banc `prep-panne-systeme`** (fiche `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/P1-bancs-preparatoires/
 ordonnanceur.md`, « Troisième passe », questions 1 à 5, tranchées avant la mesure) :
@@ -273,7 +304,7 @@ ordonnanceur.md`, « Troisième passe », questions 1 à 5, tranchées avant la 
    information : la maquette est trop petite pour une part qui veuille dire quelque chose.
 2. **La masse de code.** Les charges chronométrées de `prep-ecs` (bibliothèques tierces seulement, avec
    des génériques et des destructeurs comme notre code) **conviennent sans le code du moteur** (depuis DEC-223, mesurées après la validation, TM-12). Après les lots,
-   l'étape `game-release` de LT6 (`workspace.md` §15.18) construit `p1-simulation` dans les deux profils
+   l'étape `game-release` de LT6 (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.18) construit `p1-simulation` dans les deux profils
    et publie l'écart de taille réel, qui va au mainteneur, présenté comme au point 1.
 3. **La récupération** : publiée **sans seuil**. Le chemin de la panique n'est pas le chemin chaud ; une
    panique est rare et coupe déjà un système : un pas long ce pas-là est acceptable. Les contrôles de la
@@ -306,17 +337,17 @@ prévoit aucun worker de frame sur ce cœur. Là où la plateforme laisse placer
 Windows : masque et affinité souple), le cœur gardé est retiré du masque des workers de frame ; là où
 elle ne le laisse pas (macOS, iOS, Android), seul le compte des workers de frame baisse d'un. Rien
 n'est gardé quand le module du son est absent : aucun fil de cette classe n'existe. Le dossier
-d'`unsafe` de la priorité temps réel est à P6b (`audio.md`, DEC-083) ; `audio_thread_priority` reste
+d'`unsafe` de la priorité temps réel est à P6b (`docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md`, DEC-083) ; `audio_thread_priority` reste
 refusée (MPL-2.0, DEC-061). Test `audio_core_kept_free_of_frame_workers` (L1, sur topologies
 injectées : avec et sans placement).
 
 **3. L'écriture de fond ne touche jamais l'image (T-JEU-17, DEC-205).** Une écriture de sauvegarde
-(la photo de l'autorité, prise à la frontière du pas par `scene.md`, puis écrite par `persist`) est une
+(la photo de l'autorité, prise à la frontière du pas par `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, puis écrite par `persist`) est une
 **tâche déclarée bloquante** (`TaskFlags::BLOCKING`, §3.13) : seule la famille de service la prend, au
 plus `task.service.max_blocking` à la fois, jamais un worker de frame, et elle ne compte dans aucun
 budget de l'image. Rien de neuf : la règle existe ; la troisième passe la nomme pour la sauvegarde.
 **La bande de fond est `Deferred`** (§3.6) : elle sert les travaux de `JobPriority::Background` de
-`commandes.md` (import, cuisson, vignettes, indexation) et, par la famille de service, l'écriture des
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (import, cuisson, vignettes, indexation) et, par la famille de service, l'écriture des
 sauvegardes ; elle ne prend jamais une tranche d'une étape de frame. **Le lot qui la porte est
 `ordonnanceur-L2`** (les bandes et les files), qui porte aussi le cas « zéro fil de travail » (point 6) :
 `ecs-L5` en dépend, ainsi que `commandes-L8`, qui joue `background_job_on_real_band` sur la vraie
@@ -331,7 +362,7 @@ bande de plus :
   le jeu ont chacun leur ordonnanceur ; aucun worker n'est partagé, donc aucune tâche de l'éditeur ne
   peut prendre une tranche de la frame du jeu dans le même processus ;
 - **dans l'éditeur, son interface est sa frame** : elle passe par les bandes `Urgent` et `Frame` de
-  son propre graphe d'image (`frame.md` §3.17, point 8), et ses travaux longs (import, cuisson,
+  son propre graphe d'image (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.17, point 8), et ses travaux longs (import, cuisson,
   vignettes, indexation) par `Deferred`, annulables (§3.13) ;
 - **entre les deux processus**, c'est le système qui partage les cœurs : pendant que le jeu enfant
   tourne au premier plan, l'éditeur pose sur ses propres workers de frame la classe
@@ -344,8 +375,8 @@ et la fin d'un jeu enfant par commande). Coût dans un jeu : aucun, le réglage 
 simulation des effets est la tâche type de DEC-173 : son nœud déclare une version GPU (`gpu_variant`)
 et la version processeur à grille réduite, avec `Determinism::Free` (un effet est de la présentation,
 jamais de l'autorité, T-EFX-27). Son budget est celui d'une famille de la boucle,
-`frame.family.effects_sim.budget_permille` (`frame.md` §3.16, point 9), et son pas est l'horloge des
-effets (`frame.md` §3.17, point 3). Les effets de fond quand la carte graphique a du temps libre sont au
+`frame.family.effects_sim.budget_permille` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16, point 9), et son pas est l'horloge des
+effets (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.17, point 3). Les effets de fond quand la carte graphique a du temps libre sont au
 répartiteur de P2. Rien ne s'ajoute à l'ordonnanceur ; rien ne coûte sans le module `effects`.
 
 **6. Les fils viennent d'un fournisseur ; zéro fil de travail est un cas normal (DEC-211, DEC-215,
@@ -358,13 +389,13 @@ Trillion3D) s'il calcule, l'ordonnanceur ne crée plus ses threads lui-même : i
   `Participant`) est le seul participant : les graphes tournent sur lui, par tranches, et les tâches de
   service passent entre deux images, sous le budget du lot de service. Une tâche déclarée bloquante y
   est refusée (`task.blocking_without_worker`) : là où il n'y a pas de fil, il n'y a pas d'entrée-sortie
-  synchrone non plus (le stockage asynchrone de `reglages.md` et `scene.md`) ;
+  synchrone non plus (le stockage asynchrone de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) ;
 - **réserve de Workers du navigateur** (P8b) : des fils qui partagent la mémoire quand la page est
   isolée ; la variante à un seul fil de DEC-211 prend `NoThreads`.
 **Le fil principal du navigateur n'attend jamais** : `Atomics.wait` y est interdit. Le fournisseur dit
 si le fil appelant peut attendre (`caller_may_block`) ; s'il ne le peut pas, aucune attente bloquante
 n'y est faite : une attente coopérative exécute des tâches ou rend « pas encore » à l'hôte, et le
-conducteur n'y dort jamais (la boucle est conduite par l'hôte, `frame.md` §3.17, point 9). Les réglages
+conducteur n'y dort jamais (la boucle est conduite par l'hôte, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.17, point 9). Les réglages
 `task.frame_workers` et `task.service_workers` admettent **0** (le seul appelant). Tests
 `zero_worker_threads_run_everything_on_caller` (L2 : les graphes de frame et de service, un double de
 l'attente qui compte les attentes bloquantes, toutes à zéro) et `caller_that_may_not_block_never_waits`

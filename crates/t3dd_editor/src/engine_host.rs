@@ -1,4 +1,4 @@
-//! The host of the engine the editor opens on the project open (docs/design/editeur-reglages.md
+//! The host of the engine the editor opens on the project open (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md
 //! §3.2, amendment 1): started by the facade (`t3dd_engine::start_declaring`) on a thread the editor
 //! makes and names, the one it adds (`HOST_THREAD`), with the declarations of every module the
 //! editor links and the sets of the crates the facade does not link; joined once before the first
@@ -14,8 +14,11 @@
 //! Nothing here reads the memory of the registry of settings: commands only, no lock, no shared
 //! reference.
 //!
-//! **One registry in the process** (docs/design/editeur.md, step 3; `001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`): the
-//! host inscribes the commands of the editor (`EDITOR_PROGRAM`) and leaves the main track to it.
+//! **One registry in the process** (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): the
+//! host inscribes the commands of the editor. Beside the conductor of the engine
+//! (`EDITOR_BESIDE`), they are on a track of its own, and the module `window` runs the loop of the
+//! editor on the main thread ([`crate::app::WINDOW`]); in a host that serves the settings alone
+//! (`EDITOR_PROGRAM`: the module `window` switched off, the tests), on the main track, left to it.
 //! The session of the window opens that track on the window thread ([`TrackOpener`]) and plays its
 //! boundary there; a close or a restart plays it alone while it waits for the host. Once the track
 //! is held, the bridge opens the entry point of the host ([`crate::link`]): a terminal, MCP and
@@ -28,42 +31,54 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule};
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule};
 use t3dd_command::{
     AuthorKind, BoundaryBudget, CallOrigin, CallRequest, CallTicket, Envelope, EventsRead, Grants,
     InvocationId, LocalSource, NoDocuments, PlayLimits, Registry, ServiceWaker, SubscriptionId,
     TopicId, WorldAccess, WorldRead,
 };
 use t3dd_engine::{
-    HostLaunch, MainTrackHolder, ProgramCommands, ProgramStep, ProgramTrack, ProgramTrackOpener,
-    ServedBy, error_text, start_declaring,
+    EngineBuilder, HostLaunch, MainThreadEngine, MainTrackHolder, ProgramCommands, ProgramStep,
+    ProgramTrack, ProgramTrackOpener, ServedBy, error_text, start_declaring,
 };
-use t3dd_module::{InitialState, PresentModule};
+use t3dd_module::{
+    BuildMark, InitialState, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
+    PresentModule, RunningModule,
+};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
-use t3dd_settings::commands::{FILE_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
+use t3dd_settings::commands::{FILE_CHANGED, ORIGIN_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
 
 use crate::engine_settings::FollowBox;
 
 /// The name of the thread of the host the editor makes: the one thread this design adds, listed
-/// (docs/design/editeur-reglages.md §3.2, §5), until the facade opens the loop of service on a
-/// thread of its own scheduler (the demand H to core.md).
+/// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.2, §5), until the facade opens the loop of service on a
+/// thread of its own scheduler (the demand H to docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md).
 pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 
-/// Fixed (structure): what the editor brings to the one registry of its host (core.md amendment
+/// Fixed (structure): what the editor brings to the one registry of its host (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment
 /// 68, point 3): its commands, its codes, and the main track, which its window holds. Those of the
 /// entry point it opens ([`crate::link`]) enter the table of the host with the declaration of the
-/// module `link` (`001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`).
+/// module `link` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub(crate) const EDITOR_PROGRAM: ProgramCommands = ProgramCommands {
     sets: &[&crate::command::commands::SET],
     codes: &[&crate::command::codes::LIST],
     main_track: MainTrackHolder::Program,
 };
 
+/// Fixed (structure): the same program beside the conductor of the engine, in one host: its commands
+/// on a track of its own, which its window holds, the conductor keeping the main track
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1).
+pub(crate) const EDITOR_BESIDE: ProgramCommands = ProgramCommands {
+    main_track: MainTrackHolder::Beside,
+    ..EDITOR_PROGRAM
+};
+
 /// Fixed (structure): the topics the window follows: what an agent, a terminal or a file read again changes while it
 /// is open.
-pub(crate) const FOLLOWED_TOPICS: [&str; 5] = [
+pub(crate) const FOLLOWED_TOPICS: [&str; 6] = [
     SETTING_CHANGED_TOPIC,
+    ORIGIN_CHANGED.name,
     SETTING_PENDING_TOPIC,
     FILE_CHANGED.name,
     MODULE_TOPICS[0],
@@ -71,7 +86,7 @@ pub(crate) const FOLLOWED_TOPICS: [&str; 5] = [
 ];
 
 /// Fixed (structure): the topics whose events say a module was turned on or off: the lines of its
-/// settings say it (docs/design/editeur-reglages.md §3.5).
+/// settings say it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.5).
 const MODULE_TOPICS: [&str; 2] = [
     t3dd_module::commands::STARTED.name,
     t3dd_module::commands::STOPPED.name,
@@ -84,18 +99,43 @@ const SETTING_CHANGED_TOPIC: &str = SETTING_CHANGED.name;
 /// declares it.
 const SETTING_PENDING_TOPIC: &str = PENDING_CHANGED.name;
 
-/// The module `gpu`, for its declarations alone: no realization, the editor opens no device
-/// through it.
-static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
+/// A module for its declarations alone: its settings, its codes and its commands are in the host,
+/// whose conductor starts it as a module that does nothing; a command of it says its state is not
+/// there.
+struct Declared(&'static dyn ModuleDefinition);
 
-// The modules of the engine the editor links, declared to its host, never run: what each requires
-// and the hosts it lives on as its manifest says; on at the launch as the manifests say
-// (`initial-state`), which the test of their names reads: all of them.
+impl ModuleDefinition for Declared {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        self.0.declare()
+    }
+
+    fn prepare(&self, _: &mut PrepareContext<'_>) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(DoesNothing))
+    }
+}
+
+/// What a module [`Declared`] runs as.
+struct DoesNothing;
+
+impl PreparedModule for DoesNothing {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for DoesNothing {
+    t3dd_module::trims_nothing!();
+    t3dd_module::stops_nothing!();
+}
+
+// The modules of the engine the editor links, declared to its host: what each requires and the hosts
+// it lives on as its manifest says; on at the launch as the manifests say (`initial-state`), which
+// the test of their names reads: all of them. `input`, `window` and `system_ui` run; the others are
+// declared alone ([`Declared`]), the entry point of `link` being opened by the editor. Beside the
+// conductor, those that present the main window run too ([`RUNNING`]).
 static GPU: PresentModule = PresentModule::new(
     t3dd_gpu::MODULE_NAME,
     &[],
     HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Tool]),
-    &GPU_MODULE,
+    &Declared(&t3dd_gpu_module::MODULE),
 );
 static INPUT: PresentModule = PresentModule::new(
     t3dd_input::MODULE_NAME,
@@ -107,13 +147,62 @@ static WINDOW: PresentModule = PresentModule::new(
     t3dd_platform::MODULE_NAME,
     &[t3dd_input::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    &t3dd_platform::MODULE,
+    &crate::app::WINDOW,
+);
+static RENDER_GRAPH: PresentModule = PresentModule::new(
+    t3dd_render_graph::MODULE_NAME,
+    &[t3dd_gpu::MODULE_NAME.0],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &Declared(&t3dd_render_graph::MODULE),
 );
 static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
+    &[t3dd_gpu::MODULE_NAME.0, t3dd_render_graph::MODULE_NAME.0],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &Declared(&t3dd_present::MODULE),
+);
+/// The panel of measures: beside the conductor it draws in the view in space of the main window.
+static DEBUG_PANEL: PresentModule = PresentModule {
+    initial_state: InitialState {
+        development: true,
+        shipped: false,
+    },
+    ..PresentModule::new(
+        t3dd_debug_panel::MODULE_NAME,
+        &[
+            t3dd_present::MODULE_NAME.0,
+            t3dd_render_graph::MODULE_NAME.0,
+        ],
+        HostSet::of(&[HostKind::Game, HostKind::Editor]),
+        &Declared(&t3dd_debug_panel::MODULE),
+    )
+};
+static SHADER: PresentModule = PresentModule::new(
+    t3dd_shader::MODULE_NAME,
     &[t3dd_gpu::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    &t3dd_present::MODULE,
+    &Declared(&t3dd_shader::MODULE),
+);
+static SCREEN_PASS: PresentModule = PresentModule::new(
+    t3dd_screen_pass::MODULE_NAME,
+    &[
+        t3dd_present::MODULE_NAME.0,
+        t3dd_render_graph::MODULE_NAME.0,
+        t3dd_shader::MODULE_NAME.0,
+    ],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &Declared(&t3dd_screen_pass::MODULE),
+);
+static RENDER: PresentModule = PresentModule::new(
+    t3dd_renderer::MODULE_NAME,
+    &[
+        t3dd_present::MODULE_NAME.0,
+        t3dd_render_graph::MODULE_NAME.0,
+        t3dd_screen_pass::MODULE_NAME.0,
+        t3dd_shader::MODULE_NAME.0,
+    ],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &Declared(&t3dd_renderer::MODULE),
 );
 static LINK: PresentModule = PresentModule {
     switch_needs_admin: true,
@@ -125,25 +214,98 @@ static LINK: PresentModule = PresentModule {
         t3dd_link::MODULE_NAME,
         &[],
         HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Server]),
-        &t3dd_link::MODULE,
+        &Declared(&t3dd_link::MODULE),
     )
 };
 
+pub(crate) static SYSTEM_UI: PresentModule = PresentModule::new(
+    t3dd_system_ui::MODULE_NAME,
+    &[t3dd_platform::MODULE_NAME.0],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &crate::own_header::MODULE,
+);
+
 /// Fixed (structure): the modules of the engine the editor links, in the order of their
-/// requirements, declared to its host (`001-socle-du-moteur-et-reglages/amendements/061-un-hote-sans-piste-recoit-les-declarations-des-modules.md`): their sets, their keys, the
+/// requirements, declared to its host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): their sets, their keys, the
 /// channels of their journal, their codes. The editor opens the entry point of `link` itself
-/// ([`crate::link`]), on the values of its set and its switch as the host resolved them (`core.md`
-/// `001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`).
-pub(crate) static MODULES: [&PresentModule; 5] = [&GPU, &INPUT, &WINDOW, &PRESENT, &LINK];
+/// ([`crate::link`]) and serves the header of its window by `system_ui` ([`crate::own_header`]),
+/// on the values of their sets and their switches as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
+/// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
+pub(crate) static MODULES: [&PresentModule; 11] = [
+    &GPU,
+    &INPUT,
+    &WINDOW,
+    &RENDER_GRAPH,
+    &PRESENT,
+    &DEBUG_PANEL,
+    &SHADER,
+    &SCREEN_PASS,
+    &RENDER,
+    &LINK,
+    &SYSTEM_UI,
+];
+
+/// The module `gpu` running: its device, the one the render of the engine draws on.
+static GPU_RUNNING: PresentModule = running(&GPU, &t3dd_gpu_module::MODULE);
+static RENDER_GRAPH_RUNNING: PresentModule = running(&RENDER_GRAPH, &t3dd_render_graph::MODULE);
+static PRESENT_RUNNING: PresentModule = running(&PRESENT, &t3dd_present::MODULE);
+static SHADER_RUNNING: PresentModule = running(&SHADER, &t3dd_shader::MODULE);
+static SCREEN_PASS_RUNNING: PresentModule = running(&SCREEN_PASS, &t3dd_screen_pass::MODULE);
+/// The module `render` running: what draws the view in space ([`crate::view`]).
+static RENDER_RUNNING: PresentModule = running(&RENDER, &t3dd_renderer::MODULE);
+
+/// The module `debug_panel` running: it measures the images and the memory and draws nothing over
+/// the view: the editor shows its figures in its own interface ([`crate::debug`]).
+static DEBUG_PANEL_RUNNING: PresentModule = running(&DEBUG_PANEL, &t3dd_debug_panel::MEASURING);
+
+/// What gives the main window its output ([`crate::display`]).
+static DISPLAY: PresentModule = PresentModule::new(
+    crate::display::MODULE_NAME,
+    &[
+        t3dd_present::MODULE_NAME.0,
+        t3dd_render_graph::MODULE_NAME.0,
+    ],
+    HostSet::of(&[HostKind::Editor]),
+    &crate::display::MODULE,
+);
+
+/// `declared`, run by `module` instead of declared alone.
+const fn running(declared: &PresentModule, module: &'static dyn ModuleDefinition) -> PresentModule {
+    PresentModule {
+        module,
+        ..*declared
+    }
+}
+
+/// Fixed (structure): the modules of the host beside the conductor: those of [`MODULES`], the ones
+/// that draw and present the main window running; `editor_display` comes after `render`, whose views
+/// it gives, and does without it when it is switched off (docs/specs/P3-rendu-3d-editeur-et-personnages/359-editeur-affichage/001-editeur-affichage.md).
+static RUNNING: [&PresentModule; 12] = [
+    &GPU_RUNNING,
+    &INPUT,
+    &WINDOW,
+    &RENDER_GRAPH_RUNNING,
+    &PRESENT_RUNNING,
+    &SHADER_RUNNING,
+    &SCREEN_PASS_RUNNING,
+    &RENDER_RUNNING,
+    &DEBUG_PANEL_RUNNING,
+    &DISPLAY,
+    &LINK,
+    &SYSTEM_UI,
+];
 
 /// The directory of the modules of the engine the editor knows: none beyond those it links.
 static DIRECTORY: [KnownModule; 0] = [];
 
+/// Fixed (format): the build mark of the editor, which no tool generates: none.
+const NO_MARK: BuildMark = BuildMark("");
+
 /// The sets of settings of the crates the facade does not link, passed by the editor
 /// (`HostLaunch::sets`): its own and the controls' (which it follows), the scene's (its documents,
-/// its loading, its edits), the server of MCP's, the render graph's and the shaders' (carried for
-/// their declarations alone: the editor runs neither yet); never those of the tool `t3dd_project`,
-/// which no host links
+/// its loading, its edits), the server of MCP's and those of the build of the shaders, which the tool
+/// `t3dd` runs (carried for their declarations alone: the editor does not run them yet); never those
+/// of the tool `t3dd_project`, which no host links
 /// (`engine_settings::LEFT_OUT`). Made once per process: the facade takes a list that lives as
 /// long as it.
 pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
@@ -170,11 +332,17 @@ pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
             )
             .chain([t3dd_scene::settings::SceneEditSettings::DECL])
             .chain([t3dd_mcp::McpSettings::DECL])
-            .chain(t3dd_render_graph::settings::SETTING_SETS.iter().copied())
-            .chain(t3dd_shader::settings::SETTING_SETS.iter().copied())
+            .chain(t3dd_shader_build::settings::SETTING_SETS.iter().copied())
             .collect()
     })
 }
+
+/// The sets the editor follows, each with its type and its copier.
+pub(crate) type Follows = &'static [(
+    &'static SettingSetDecl,
+    &'static t3dd_reflect::TypeDesc,
+    Copier,
+)];
 
 /// What copies the values of a set the editor follows, as the follower of the facade gives them,
 /// into a value the main thread takes: `None` for values of another type (never: the facade gives
@@ -293,8 +461,8 @@ enum BridgeOrder {
     Stop,
 }
 
-/// What opens the main track of the host for the window, when the editor holds it (core.md
-/// `001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (i)): handed by the bridge with the registry, sent to the window, opened
+/// What opens the main track of the host for the window, when the editor holds it (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
+/// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 6 (i)): handed by the bridge with the registry, sent to the window, opened
 /// there by its session ([`crate::session::Host::open`]), on the thread that plays it.
 pub(crate) struct TrackOpener {
     opener: ProgramTrackOpener,
@@ -410,6 +578,13 @@ pub(crate) struct Served {
     /// What opens the main track, when the editor holds it: taken by the session of the window
     /// ([`crate::session::Host::open`]); none when the facade holds it.
     pub(crate) track: Option<TrackOpener>,
+    /// Whether the module `system_ui` is on: the window then has its header served.
+    pub(crate) system_ui_on: bool,
+    /// The engine whose conductor plays the main track, when the editor is beside it: its module
+    /// `window` runs the loop of the editor. None in a host that serves the settings alone.
+    pub(crate) engine: Option<MainThreadEngine>,
+    /// What opens the tasks of the scheduler of the host, taken by its join.
+    tasks: Option<t3dd_tasks::TaskOpener>,
 }
 
 /// A host started on its thread, not yet joined. Dropped unjoined (a launch that stops early), its
@@ -479,7 +654,7 @@ impl HostEnd {
             let _ = thread.join();
             true
         } else {
-            eprintln!(
+            t3dd_base::say_error!(
                 "t3dd-editor: the host of the engine did not end within {} ms: left to the end of the program",
                 self.bound.as_millis()
             );
@@ -547,12 +722,19 @@ impl HostStart {
     /// once: the start goes on beside what the editor opens. At the opening: it allocates.
     pub(crate) fn begin(
         arguments: Vec<String>,
+        waits: (Duration, Duration),
+        follow: Follows,
+        hands: (Arc<HostWake>, ProgramCommands),
+    ) -> Self {
+        Self::begin_with(passed_sets(), arguments, waits, follow, hands)
+    }
+
+    /// [`Self::begin`], the host given the sets `sets` in place of [`passed_sets`].
+    pub(crate) fn begin_with(
+        sets: &'static [&'static SettingSetDecl],
+        arguments: Vec<String>,
         (bound, stop_wait): (Duration, Duration),
-        follow: &'static [(
-            &'static SettingSetDecl,
-            &'static t3dd_reflect::TypeDesc,
-            Copier,
-        )],
+        follow: Follows,
         (wake, program): (Arc<HostWake>, ProgramCommands),
     ) -> Self {
         let (ready_given, ready) = channel();
@@ -572,8 +754,24 @@ impl HostStart {
                     kind: HostKind::Editor,
                     profile: HostProfile::Development,
                     arguments,
-                    sets: passed_sets(),
+                    sets,
                     program,
+                };
+                let launch = if program.main_track == MainTrackHolder::Beside {
+                    match start_beside(launch) {
+                        Ok(Beside::Conductor(served, engine)) => {
+                            let ready = (&ready_given, Some(engine));
+                            bridge(&served, follow, (&woken, opens_link), ready, &orders);
+                            return;
+                        }
+                        Ok(Beside::NoWindow(launch)) => launch,
+                        Err(why) => {
+                            let _ = ready_given.send(Err(why));
+                            return;
+                        }
+                    }
+                } else {
+                    launch
                 };
                 let host = match start_declaring(launch, &MODULES, &DIRECTORY) {
                     Ok(host) => host,
@@ -582,30 +780,12 @@ impl HostStart {
                         return;
                     }
                 };
-                let bridge = Box::new(move |served: ServedBy| {
-                    serve_the_editor(&served, follow, (&woken, opens_link), &ready_given);
-                    // Until the editor closes or drops its end (its order `Stop`), even while an
-                    // opener of the track is held and never opened: the entry point opened once the
-                    // session holds the main track, when the module `link` is on, and stopped with
-                    // the bridge.
-                    let mut entry = None;
-                    while let Ok(BridgeOrder::TrackTaken) = orders.recv() {
-                        if entry.is_none() {
-                            entry = crate::link::LinkServing::open(&served, &woken).unwrap_or_else(
-                                |why| {
-                                    eprintln!(
-                                        "t3dd-editor: the host of the engine opens no entry \
-                                         point: {why}"
-                                    );
-                                    None
-                                },
-                            );
-                        }
-                    }
-                    drop(entry);
+                let serve = Box::new(move |served: ServedBy| {
+                    let ready = (&ready_given, None);
+                    bridge(&served, follow, (&woken, opens_link), ready, &orders);
                     Ok(())
                 });
-                let (_code, _report) = host.serve_and_report(bridge);
+                let (_code, _report) = host.serve_and_report(serve);
             });
         let thread = match thread {
             Ok(thread) => Some(thread),
@@ -670,7 +850,85 @@ impl HostStart {
         )
         .map_err(absent)?;
         link.schema = served.schema.take();
+        // The works of the loop, whose thread joins the host, are tasks of its scheduler.
+        if let Some(tasks) = served.tasks.take() {
+            crate::answering::run_on(tasks);
+        }
         Ok((link, served))
+    }
+}
+
+/// What [`start_beside`] started.
+enum Beside {
+    /// A host with a conductor: what the editor serves with, and the engine its main thread runs.
+    Conductor(Box<ServedBy>, MainThreadEngine),
+    /// Nothing: the module `window` is switched off at the start, and the loop of the editor would
+    /// have no engine to run it. The launch, for a host that serves the settings alone.
+    NoWindow(HostLaunch),
+}
+
+/// Starts, on the calling thread, a host whose conductor runs the modules of the editor beside it.
+/// Without what the display of the engine needs (no card), it starts again with those modules
+/// declared alone: the editor then presents its main window itself.
+fn start_beside(launch: HostLaunch) -> Result<Beside, String> {
+    let start = |modules: &'static [&'static PresentModule]| {
+        EngineBuilder::new(launch.kind, launch.profile)
+            .arguments(launch.arguments.clone())
+            .sets(launch.sets)
+            .program(launch.program)
+            .modules(modules, &DIRECTORY, NO_MARK)
+            .paused()
+            .start()
+            .map_err(|error| error_text(&error))
+    };
+    let mut engine = start(&RUNNING).or_else(|why| {
+        t3dd_base::say_error!("t3dd-editor: the engine does not present the main window: {why}");
+        start(&MODULES)
+    })?;
+    let served = engine.served();
+    match (served, engine.given_to_main()) {
+        (Some(served), Ok(engine)) => Ok(Beside::Conductor(Box::new(served), engine)),
+        (served, engine) => {
+            // The registry let go before the stop.
+            drop(served);
+            let _report = match engine {
+                Ok(engine) => engine.stop(),
+                Err(engine) => engine.stop(),
+            };
+            Ok(Beside::NoWindow(HostLaunch {
+                program: ProgramCommands {
+                    main_track: MainTrackHolder::Program,
+                    ..launch.program
+                },
+                ..launch
+            }))
+        }
+    }
+}
+
+/// The bridge between the host and the editor, on the thread of the server: what `served` gives is
+/// handed to the editor, then its orders are followed until it closes or drops its end (its order
+/// `Stop`), even while an opener of the track is held and never opened. The entry point is opened
+/// once the session holds the track of the editor, when the module `link` is on, and stopped with
+/// the bridge.
+fn bridge(
+    served: &ServedBy,
+    follow: Follows,
+    (wake, opens_link): (&Arc<HostWake>, Sender<BridgeOrder>),
+    ready: (&Sender<Result<Served, String>>, Option<MainThreadEngine>),
+    orders: &Receiver<BridgeOrder>,
+) {
+    serve_the_editor(served, follow, (wake, opens_link), ready);
+    let mut entry = None;
+    while let Ok(BridgeOrder::TrackTaken) = orders.recv() {
+        if entry.is_none() {
+            entry = crate::link::LinkServing::open(served, wake).unwrap_or_else(|why| {
+                t3dd_base::say_error!(
+                    "t3dd-editor: the host of the engine opens no entry point: {why}"
+                );
+                None
+            });
+        }
     }
 }
 
@@ -679,13 +937,9 @@ impl HostStart {
 /// the editor; then the schema read.
 fn serve_the_editor(
     served: &ServedBy,
-    follow: &'static [(
-        &'static SettingSetDecl,
-        &'static t3dd_reflect::TypeDesc,
-        Copier,
-    )],
+    follow: Follows,
     (wake, opens_link): (&Arc<HostWake>, Sender<BridgeOrder>),
-    ready: &Sender<Result<Served, String>>,
+    (ready, engine): (&Sender<Result<Served, String>>, Option<MainThreadEngine>),
 ) {
     let commands = served.commands();
     let follows = FollowBox::new();
@@ -729,6 +983,9 @@ fn serve_the_editor(
         follows,
         schema: Some(schema),
         track,
+        system_ui_on: served.module_initially_on(t3dd_system_ui::MODULE_NAME),
+        engine,
+        tasks: served.task_opener(),
     }));
     // The schema (some hundreds of kilobytes) read and its lines made here, after the editor was
     // told the host serves: never on the way to its first image.
@@ -746,9 +1003,9 @@ fn serve_the_editor(
 }
 
 /// A local source of calls of the person on `commands`, with `grants`, its answers waking the loop
-/// of the window by `wake` (docs/design/commandes.md, §3.5.1): they come to it apart,
+/// of the window by `wake` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): they come to it apart,
 /// never through the outbound queue the entry point of the host reads.
-fn local_source(
+pub(crate) fn local_source(
     commands: &Registry,
     grants: Grants,
     wake: &Arc<HostWake>,
@@ -779,6 +1036,8 @@ pub(crate) struct EngineHostLink {
     subscription: Option<SubscriptionId>,
     /// The topic `setting.changed`: the one whose events carry a value of a setting.
     changed: Option<TopicId>,
+    /// The topic `setting.origin.changed`: a value stayed, where it comes from moved.
+    origin: Option<TopicId>,
     /// The topic `setting.pending.changed`: a value began or ceased to wait for a reload.
     pending: Option<TopicId>,
     /// The topics that say a module was turned on or off.
@@ -795,7 +1054,7 @@ pub(crate) struct EngineHostLink {
     written_user: Vec<String>,
     /// The answers the window reads after the events read with them (the readings of the session
     /// before a save), held and read within the same look; the table keeps its room from one look
-    /// to the next, emptied, never made again (docs/design/editeur-reglages.md §6).
+    /// to the next, emptied, never made again (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md §6).
     held: HeldAnswers,
     /// Every call sent, but the dry runs, in its order, with its arguments: what a test replays.
     #[cfg(test)]
@@ -823,7 +1082,7 @@ impl EngineHostLink {
     ) -> Result<Self, String> {
         let mut source = local_source(&commands, Grants::NONE.grant_all(), &wake)?;
         // The window gives back what it reads: its reserve and its journal of arguments made now,
-        // before any call (docs/design/commandes.md, §3.5.1).
+        // before any call (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
         source
             .reserve_envelopes(&commands)
             .map_err(|error| format!("the reserve of the window: {error}"))?;
@@ -833,6 +1092,7 @@ impl EngineHostLink {
             .collect();
         let subscription = commands.subscribe(source.id(), &topics);
         let changed = commands.topic(SETTING_CHANGED_TOPIC);
+        let origin = commands.topic(ORIGIN_CHANGED.name);
         let pending = commands.topic(SETTING_PENDING_TOPIC);
         let modules = MODULE_TOPICS.map(|name| commands.topic(name));
         Ok(Self {
@@ -840,6 +1100,7 @@ impl EngineHostLink {
             source: Some(source),
             subscription,
             changed,
+            origin,
             pending,
             modules,
             schema: None,
@@ -880,7 +1141,7 @@ impl EngineHostLink {
 
     /// Calls `name` with `args`, lent, never waiting, as [`Self::call`]: the registry copies them
     /// into the box its source keeps, so that a call of a command whose envelope is kept
-    /// allocates nothing (docs/design/editeur.md, step 1b). Each envelope read is given back
+    /// allocates nothing (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 1b). Each envelope read is given back
     /// ([`Self::give_back`]).
     pub(crate) fn lend(&mut self, name: &str, args: &dyn Reflect) -> CallTicket {
         #[cfg(test)]
@@ -903,7 +1164,7 @@ impl EngineHostLink {
     }
 
     /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
-    /// boxes, for the next call of its command (docs/design/commandes.md, §3.5.1).
+    /// boxes, for the next call of its command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
     pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
         if let Some(source) = self.source.as_mut() {
             source.give_back(envelope);
@@ -968,7 +1229,7 @@ impl EngineHostLink {
 
     /// Calls `name` with the JSON `args` as a dry run, never waiting: nothing is written, the
     /// answer says what the call would do (the warning that a stronger level masks the value,
-    /// `docs/design/editeur-reglages.md` §3.4).
+    /// `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md` §3.4).
     pub(crate) fn call_dry(&mut self, name: &str, args: &str) -> CallTicket {
         self.send(CallRequest::json(name, args).dry_run())
     }
@@ -984,6 +1245,13 @@ impl EngineHostLink {
     #[cfg(test)]
     pub(crate) fn sent(&self) -> &[(String, String)] {
         &self.sent
+    }
+
+    /// A source of calls of the window beside the one of this link, whose answers and events wake the
+    /// same loop, with the registry it calls.
+    pub(crate) fn source_beside(&self) -> Result<(Arc<Registry>, LocalSource), String> {
+        let source = local_source(&self.commands, Grants::NONE.grant_all(), &self.wake)?;
+        Ok((Arc::clone(&self.commands), source))
     }
 
     /// Lowers the permit of the wake: what comes from now on wakes the loop again. Called before
@@ -1051,6 +1319,12 @@ impl EngineHostLink {
         self.changed
     }
 
+    /// The topic `setting.origin.changed`, by its number: its events carry the words of
+    /// `setting.changed`, without a value.
+    pub(crate) fn origin_topic(&self) -> Option<TopicId> {
+        self.origin
+    }
+
     /// The topic `setting.pending.changed`, by its number.
     pub(crate) fn pending_topic(&self) -> Option<TopicId> {
         self.pending
@@ -1096,6 +1370,14 @@ impl EngineHostLink {
     #[cfg(test)]
     pub(crate) fn stop_bound(&self) -> Option<Duration> {
         self.ending.as_ref().map(|end| end.bound)
+    }
+
+    /// The engine stopped by itself: the bridge lets go of the entry point of the host, which refuses
+    /// every call from then on, and ends; nothing is waited for.
+    pub(crate) fn leave_engine(&mut self) {
+        if let Some(ending) = self.ending.as_mut() {
+            ending.tell();
+        }
     }
 
     /// [`Self::stop`], the end of the host this link owns waited for within `bound` (a multiple of

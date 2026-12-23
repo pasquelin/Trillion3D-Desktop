@@ -1,4 +1,4 @@
-//! A value passed from a module required to the module that requires it (docs/design/core.md
+//! A value passed from a module required to the module that requires it (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md
 //! §3.7): offered by a preparation, taken by the next, lent by a lease that gives it back as it
 //! drops — in a stop, at the end of a thread, in the unwinding of a panic —, and gone with the
 //! module that offered it.

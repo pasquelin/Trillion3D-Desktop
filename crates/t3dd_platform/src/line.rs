@@ -1,5 +1,5 @@
 //! The line of the main thread a module that shows images registers with the loop
-//! (`docs/design/presentation.md` §3.6, §3.7, amendment 22 points 8 to 10 and 21 (c), (e), (g)),
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, §3.7, amendment 22 points 8 to 10 and 21 (c), (e), (g)),
 //! the notices of the windows, and the ring a reader takes them from.
 //!
 //! The loop calls each line registered on the main thread: at each batch of requests
@@ -50,7 +50,7 @@ pub enum WindowNotice {
         /// Whether it has the focus.
         focused: bool,
     },
-    /// It was hidden from sight, or came back.
+    /// It was hidden from sight (by the system, minimised, or not shown), or came back.
     Occluded {
         /// The window.
         id: WindowId,
@@ -151,8 +151,8 @@ pub trait LineWindows {
     /// The display the system gives `window`, by the identifier the system gives the display,
     /// as the table keeps it; `None` when it is on none of the list, or not open.
     fn display_of(&self, window: WindowId) -> Option<DisplayKey>;
-    /// Whether `window` is hidden from sight or minimised, as the table keeps it; `None` when it
-    /// is not open.
+    /// Whether `window` is hidden from sight, minimised and not shown comprised, as the table
+    /// keeps it; `None` when it is not open.
     fn hidden_of(&self, window: WindowId) -> Option<bool>;
     /// Writes the state of the surface of `window` for the commands; a change says
     /// `window.surface_revoked` or `window.surface_restored` when it is one.
@@ -170,7 +170,7 @@ pub trait LineWindows {
 }
 
 /// How the loop asks a line to give the surface of a window back before the window closes
-/// (`docs/design/presentation.md` §3.7, the state « closing »).
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7, the state « closing »).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ReleaseWait {
     /// The closing begins without a wait: the line asks the surface back and says whether none

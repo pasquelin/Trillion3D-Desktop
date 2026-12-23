@@ -149,7 +149,7 @@ vue rend à la définition de sa sortie (fraction 1) ; aucune gigue n'est posée
 porte à zéro) ; le fait `jitter_frozen` vaut « pas d'agrandisseur temporel », que `014` §3.17 accepte
 déjà. Ses commandes et ses réglages n'existent pas. Une scène qui nomme un réglage `upscale.*` se
 charge : la valeur est gardée telle quelle et dite « sans module » par `settings.get`, comme pour tout
-module absent (`reglages.md`). Sans `upscale_learned`, le choix `learned` est **bloqué et dit**
+module absent (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`). Sans `upscale_learned`, le choix `learned` est **bloqué et dit**
 (`upscale.method_refused`, raison `module_not_chosen`) et la vue prend `accumulate`. Sans un module de
 fabricant, son choix est bloqué de même.
 
@@ -303,10 +303,10 @@ bloqué et dit** (`gpu.path_blocked`, `upscale.methods.list`).
 | Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Autres (WebGPU) | Chemin de repli | État |
 |-------------------|-------------------------|---------------------------|------------------------------|-------------|-----------------|-----------------|------|
 | étage 1 : calcul ordinaire, mémoire partagée de groupe | calcul | calcul | calcul | kit du constructeur | calcul | — (plancher) | mesuré ici (M2 Max) ; ailleurs conçu sans être mesuré |
-| opérations de sous-groupe (réduction du min et du max d'une tuile) | opérations d'onde | `subgroup` | `simdgroup` | kit | `subgroups` | mémoire partagée de groupe | demande G-U1 (§13) : capacité `wave_ops` à ajouter à la table de `gpu.md` |
+| opérations de sous-groupe (réduction du min et du max d'une tuile) | opérations d'onde | `subgroup` | `simdgroup` | kit | `subgroups` | mémoire partagée de groupe | demande G-U1 (§13) : capacité `wave_ops` à ajouter à la table de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` |
 | arithmétique 16 bits dans les shaders | modèle 6.2 et plus | `shaderFloat16` | `half` natif | kit | `shader-f16` | 32 bits | demande G-U1 : capacité `float16` |
 | étage 2, produit scalaire entier 8 bits empaqueté | modèle 6.4 (`dot4add`) | produit scalaire entier (noyau 1.3) | aucune instruction : chemin bloqué | kit | non | `cooperative_matrix` ou calcul 16 bits | demande G-U1 : capacité `int8_dot` ; conçu sans être mesuré sauf Metal (bloqué) |
-| étage 2, matrices coopératives | `shader_model_matrix` | `cooperative_matrix` | `tensor` (Metal 4), puis `simdgroup_matrix` | kit | — | calcul 16 bits, puis 32 bits | ligne existante de `gpu.md` ; Metal mesuré ici si le M2 Max porte `simdgroup_matrix` (lu au démarrage) |
+| étage 2, matrices coopératives | `shader_model_matrix` | `cooperative_matrix` | `tensor` (Metal 4), puis `simdgroup_matrix` | kit | — | calcul 16 bits, puis 32 bits | ligne existante de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` ; Metal mesuré ici si le M2 Max porte `simdgroup_matrix` (lu au démarrage) |
 | temps de carte par sortie | `timestamp_query` | `timestamp_query` | `counter_heap` (M4), puis échantillons aux frontières | kit | `timestamp_query` | début et fin du command buffer | ligne existante ; sans elle la résolution dynamique est bloquée et dite |
 | calcul asynchrone (préparation pendant `Translucent`) | `compute_queue` | `compute_family` | `second_queue` | kit | — | file principale | ligne existante ; jamais présumé (`gpu.md`, ligne `async_compute` de la table des capacités) |
 | MetalFX temporel | — | — | cadre système | — | — | `accumulate` | module éteint ; mesuré ici |
@@ -353,4 +353,4 @@ Ce design ne déclare aucune passe hors de `Resolve`. Il donne des **valeurs**, 
 | R-U4 : `mip_bias_scale` lu par la bibliothèque de reconstruction | `014` | biais de détail sans état | textures floues aux fractions < 1 |
 | R-U5 (accordée par `015`, DEC-350 : bit 5 écrit par `material_classify`) : fait `animated_materials_present` ; bit 5 « mouvement inconnu » écrit par `material_classify` | `015` | le gel ne fige pas une matière animée ; un seul écrivain du masque | le gel est éteint quand le module de lumière est pris (juste, plus coûteux, compté) ; bit 5 à zéro |
 | R-U6 : fait `exposure_settle_images` et l'état d'exposition dans l'image | `024` | le gel attend la pose de l'exposition | gel après la règle du §3.19 seule ; état d'exposition constant |
-| G-U1 : capacités `wave_ops`, `float16`, `int8_dot` | `gpu.md` | chemins de l'étage 2 et des réductions | calcul ordinaire en 32 bits, dit |
+| G-U1 : capacités `wave_ops`, `float16`, `int8_dot` | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | chemins de l'étage 2 et des réductions | calcul ordinaire en 32 bits, dit |

@@ -15,7 +15,7 @@ design = "docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-somma
 # A module, not the foundation (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md §3.2, DEC-101): a project without the
 # scene document still has a world, a loop and its commands.
 kind = "module"
-# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+# A central crate of the web export (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
 # Shown by the interface: the identities and the field paths (t3dd_base), the hash of a cell
 # (t3dd_collections), the values and their descriptors (t3dd_reflect), the keys and the

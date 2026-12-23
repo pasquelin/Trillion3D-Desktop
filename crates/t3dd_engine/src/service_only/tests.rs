@@ -35,6 +35,10 @@ const ONE_LEVEL: &str = r#"--fact=cpu.levels=[{"name":"p","available":8,"max":8,
 /// The levels the tests give the machine: two of eight cores.
 const TWO_LEVELS: &str = r#"--fact=cpu.levels=[{"name":"p","available":8,"max":8,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4},{"name":"e","available":8,"max":8,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4}]"#;
 
+/// The system the tests give the machine where the class of service must follow its levels: under
+/// Windows it is the same whatever the levels.
+const LEVELS_GIVE_THE_CLASS: &str = "--fact=os=linux";
+
 /// A machine read again of one level of eight cores.
 const ONE_LEVEL_READ: [(&str, u16); 1] = [("p", 8)];
 /// A machine read again of two levels of eight cores.
@@ -427,7 +431,7 @@ fn a_topology_read_again_waits_with_the_facts_that_settle() {
 /// at once, and the scheduler takes it in the same pass, with the class they give.
 #[test]
 fn a_topology_read_again_that_takes_means_away_goes_with_its_facts() {
-    let mut test = host(&[TWO_LEVELS]);
+    let mut test = host(&[TWO_LEVELS, LEVELS_GIVE_THE_CLASS]);
     let host = &mut test.host;
     let service_loop = host.service_loop();
     let before = service_class(service_loop);
@@ -442,10 +446,10 @@ fn a_topology_read_again_that_takes_means_away_goes_with_its_facts() {
 }
 
 /// A read of the boundary a lot left at the end of its budget is played at the next lot, with no
-/// read new to it (`docs/design/commandes.md`: a read put off never waits without end), and the
+/// read new to it (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`: a read put off never waits without end), and the
 /// loop has work until then. The reads are those of the world of the track, played at node 2;
 /// a dry run is no longer one of them, judged at node 1 under the budget of the boundary as a
-/// call (`docs/design/commandes/amendements/111.md`, point 1).
+/// call (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, point 1).
 #[test]
 fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     use std::sync::Arc;
@@ -505,8 +509,7 @@ fn the_lots_of_the_stop_leave_a_stop_asked() {
     };
     let _first = ask.ask(crate::ExitCause::StoppedOnPanic);
     let deadline = lots.now();
-    lots.flush_saves(deadline);
-    lots.run_until_settled();
+    lots.write_saves(deadline);
     assert!(
         lots.stopped_by.is_none(),
         "the lots of the stop took the stop asked"
@@ -630,7 +633,7 @@ fn served_at_its_wake(test: &TestHost, reader: &mut CallSource, woken: &AtomicU3
 
 /// A read of `setting.changed` that waits, then a `setting.set` made after it: the lot of the
 /// write numbers its event and wakes the endpoint, which serves the read with that event, not at
-/// its deadline (`docs/design/core.md` amendment 64 point 5). The endpoint counts only the wakes
+/// its deadline (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 64 point 5). The endpoint counts only the wakes
 /// that come once the event is numbered: the answer of the write wakes it earlier, at node S2,
 /// before the event exists. Fault posed: the wake forgotten after the sorting → the endpoint is
 /// never woken for the event, and the read would wait for its deadline.
@@ -736,7 +739,7 @@ fn progress_watched_at_rest(test: &mut TestHost) -> (Watch, Arc<Registry>, &mut 
 
 /// An event emitted out of any lot, by another thread (a job that tells its progress, the gate
 /// that asks a confirmation), wakes the loop asleep, which numbers it and wakes the endpoint: a
-/// read that waits on its topic is served then, not at its deadline (`docs/design/core.md`
+/// read that waits on its topic is served then, not at its deadline (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 65). The loop says its thread as it runs; the endpoint counts only the wakes for an
 /// event past the level the read waits after. Fault posed: the service woken only while the
 /// thread of the sorter is unknown → the loop sleeps on, and the read waits for its deadline.
@@ -776,7 +779,7 @@ fn an_event_emitted_out_of_a_lot_wakes_the_loop_for_a_waiting_read() {
 }
 
 /// An emitter that emits in a burst from another thread, the loop asleep, makes the loop sort,
-/// never run a lot: each wake is a pass of the sorter alone (`docs/design/core.md` amendment 65),
+/// never run a lot: each wake is a pass of the sorter alone (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 65),
 /// so that a job that tells its progress without end keeps no core at work on lots; the wakes it
 /// gave are counted, one at least, never more than the passes they asked. Fault posed: the wake
 /// of an event raises the mark of the loop → a whole lot for each.
@@ -937,7 +940,7 @@ impl OutboundWaker for ReEmitter {
 /// While events are emitted faster than a pass — the mark raised again as soon as each pass
 /// lowers it —, the loop still decides to sleep as ever: it reads `done`, arms the wake of the
 /// journal and posts its drain, so that the records the journal receives meanwhile are drained,
-/// never lost to a full ring (`docs/design/core.md` amendment 65 point 13). Fault posed: the loop
+/// never lost to a full ring (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 65 point 13). Fault posed: the loop
 /// that goes back to sorting while events wait, before it decides to sleep → `done` never read,
 /// no drain posted, until the emitter stops of itself.
 #[test]
@@ -1252,4 +1255,101 @@ fn a_rereading_tells_the_quota_and_never_over_the_one_given() {
         let told = crate::boot::over_given(read, &given);
         assert_eq!(*told.get(CPU_QUOTA), FactValue::Float(2.0));
     }
+}
+
+/// The task of a test, played on the thread of a loop.
+static PLAYED_BY_THE_LOOP: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
+    name: "engine_test.played_by_the_loop",
+    run: |_, _| THE_LOOP_PLAYED.store(true, Ordering::SeqCst),
+};
+
+/// The task of the test ran.
+static THE_LOOP_PLAYED: AtomicBool = AtomicBool::new(false);
+
+/// The project of the tests where the loop alone may play a task of a frame: a worker of service,
+/// which helps with the frame on a machine of one level, would play it first.
+const SERVICE_KEEPS_TO_ITSELF: [(&str, &str); 1] = [(
+    t3dd_settings::PROJECT_FILE,
+    "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_helps_frame\" = \"never\"\n",
+)];
+
+/// Runs the loop of a host without a worker of `family` to its rest, then `acted` from another
+/// thread once it sleeps: whether the task of the test (`PLAYED_BY_THE_LOOP`) ran before the bound
+/// of a test, past which the loop is woken by its mark so that the test ends.
+fn played_while_asleep(
+    family: t3dd_tasks::Family,
+    acted: impl FnOnce(&t3dd_tasks::Scheduler) + Send,
+) -> bool {
+    let without = match family {
+        t3dd_tasks::Family::Frame => "--set=task.frame_workers=0",
+        t3dd_tasks::Family::Service => "--set=task.service_workers=0",
+    };
+    let mut test = host_on_project(&SERVICE_KEEPS_TO_ITSELF, &[without]);
+    let service_loop = test.host.service_loop();
+    at_rest(service_loop);
+    THE_LOOP_PLAYED.store(false, Ordering::SeqCst);
+    let (scheduler, state) = (
+        Arc::clone(&service_loop.scheduler),
+        Arc::clone(&service_loop.state),
+    );
+    let waker = Arc::clone(&service_loop.waker);
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let driver = scope.spawn(|| {
+            once_asleep(&state);
+            acted(&scheduler);
+            let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                THE_LOOP_PLAYED.load(Ordering::SeqCst)
+            });
+            ended.store(true, Ordering::SeqCst);
+            waker.wake();
+            came
+        });
+        service_loop.run_until(&|_| ended.load(Ordering::SeqCst));
+        driver.join().unwrap_or(false)
+    })
+}
+
+/// A task of a family without a worker posted by another thread while the loop sleeps wakes the
+/// loop, which plays it (`task.frame_workers = 0`, `task.service_workers = 0`). Faults caught: the
+/// loop asleep out of the sleepers of that family, which no post sees; the loop that plays the work
+/// of the service alone.
+#[test]
+fn a_task_without_a_worker_posted_in_a_sleep_wakes_the_loop() {
+    use t3dd_tasks::{Band, Family};
+    for (family, band) in [
+        (Family::Frame, Band::Frame),
+        (Family::Service, Band::Service),
+    ] {
+        let played = played_while_asleep(family, |scheduler| {
+            let payload = t3dd_tasks::TaskPayload::default();
+            let posted = scheduler.spawn_fixed(&PLAYED_BY_THE_LOOP, payload, band);
+            assert!(posted.is_ok(), "the task was refused");
+        });
+        assert!(
+            played,
+            "{band:?}: the task waited for the next wake of the loop"
+        );
+    }
+}
+
+/// Without a worker of service, nobody else keeps time: a timer armed by another thread while the
+/// loop sleeps wakes it, and it sleeps until the due of the timer at most, which it then fires.
+#[test]
+fn a_timer_armed_in_a_sleep_is_fired_by_the_loop() {
+    /// Due once the loop, woken by the arming, sleeps again.
+    const DELAY: NanoDuration = NanoDuration::from_millis(50);
+    let played = played_while_asleep(t3dd_tasks::Family::Service, |scheduler| {
+        let armed = scheduler.arm_timer(t3dd_tasks::TimerSpec {
+            name: "engine_test.timer",
+            module: t3dd_base::ModuleName("engine_test"),
+            kind: &PLAYED_BY_THE_LOOP,
+            payload: t3dd_tasks::TaskPayload::default(),
+            first_due: scheduler.clock().now().saturating_add(DELAY),
+            period: None,
+            tolerance_ns: Some(0),
+        });
+        assert!(armed.is_ok(), "the timer was refused");
+    });
+    assert!(played, "the timer waited for the next wake of the loop");
 }

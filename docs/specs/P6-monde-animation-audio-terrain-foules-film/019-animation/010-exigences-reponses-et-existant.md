@@ -13,22 +13,22 @@ est le concurrent à battre, jamais un modèle (DEC-323).
 | Exigence | Prise en compte | Section |
 |----------|-----------------|---------|
 | `EX-1` évaluation sans le thread principal ; entrées copiées | les entrées d'un personnage sont des colonnes du monde (paramètres, cibles, sol) écrites **avant** l'évaluation par des systèmes ordinaires ; l'évaluation ne lit que ses colonnes ; aucune lecture du monde, aucune requête, aucun verrou | §3.4, §3.6, §3.21 |
-| `EX-2` petit nombre de tâches par lots | un nœud par famille et par phase ; son plan découpe par **lots de personnages qui partagent squelette et programme** (`group_by` d'`ecs.md`) ; aucune tâche par personnage, aucune complétion par personnage | §3.5, §3.6 |
-| `EX-3` poses en simple précision, contiguës, SIMD | pose locale `f32` en tableaux par composante et par voie (`PoseBatch`, 40 octets par os et par personnage) ; la double précision reste au placement du monde (`WorldPosition`, `ecs.md` §3.12) | §3.9 |
+| `EX-2` petit nombre de tâches par lots | un nœud par famille et par phase ; son plan découpe par **lots de personnages qui partagent squelette et programme** (`group_by` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) ; aucune tâche par personnage, aucune complétion par personnage | §3.5, §3.6 |
+| `EX-3` poses en simple précision, contiguës, SIMD | pose locale `f32` en tableaux par composante et par voie (`PoseBatch`, 40 octets par os et par personnage) ; la double précision reste au placement du monde (`WorldPosition`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12) | §3.9 |
 | `EX-4` zéro allocation, arène de frame | registres de pose pris dans l'arène du worker (`t3dd_alloc`), réserve par lot calculée à la cuisson ; test d'allocation par système | §3.9, §12 |
 | `EX-5` squelette ordonné, index 16 bits, conversions une fois | os rangés parents avant enfants **et** par niveau de détail : le niveau `l` est un **préfixe** `[0, n_l)` ; aucune table de conversion à refaire au changement de niveau | §3.8 |
 | `EX-6` décompression sélective, erreur en distance de sommet, cuisson asynchrone adressée par contenu | codec à nous (DEC-179) : pistes par os, préfixe de niveau décodé seul, erreur mesurée sur une coque virtuelle avec l'arithmétique de l'exécution ; cuisson par le cuiseur à part (DEC-332), clé `ContentHash` | §3.10, §3.11 |
 | `EX-7` mélange par poids, par os, additif, espace composant ; courbes sans texte | opérations du programme compilé ; courbes en cases denses de 16 bits | §3.15, §3.13 |
 | `EX-8` machines d'état en données ou en Rust ; fondu, inertialisation, fonction ; requêtes bornées et expirables | `StateTable` cuite ; conditions en données ou règle Rust enregistrée ; transitions `inertial` (défaut), `dead_blend`, `crossfade`, `custom` ; file de requêtes bornée, expirée en pas | §3.16 |
 | `EX-9` synchronisation et miroir | liens de phase (meneur, suiveurs, marques cuites) ; miroir par table d'os cuite | §3.16 |
-| `EX-10` événements en messages typés triés | `AnimEventRecord` de 48 octets, événement de présentation d'`ecs.md` §3.22.5 (`PresentationKey` : `StableIdentity`, `TickIndex`, rang), émis par intervalle de pas, triés par clé, rendus à un seul point du pas | §3.14 |
+| `EX-10` événements en messages typés triés | `AnimEventRecord` de 48 octets, événement de présentation d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.5 (`PresentationKey` : `StableIdentity`, `TickIndex`, rang), émis par intervalle de pas, triés par clé, rendus à un seul point du pas | §3.14 |
 | `EX-11` solveurs avec alpha, seuil de niveau, coût déclaré | enveloppe commune des solveurs (`SolverEnvelope`) | §3.19, §3.20 |
 | `EX-12` reciblage compatible et de proportions différentes, à l'exécution et hors ligne, un modèle | `RetargetMap` unique : correction de pose de repos et chaînes ; cuisson pour la foule, exécution pour les héros (DEC-335) | §3.24 |
-| `EX-13` peau sur GPU, tampons persistants par plages, mise à jour seulement au changement, vecteurs de mouvement sans calcul CPU | une passe de calcul unique ; pose en plages de `RangeBuffer` (`gpu.md`) ; pose inchangée détectée ; positions précédentes gardées par échange | §3.30, §3.31 |
+| `EX-13` peau sur GPU, tampons persistants par plages, mise à jour seulement au changement, vecteurs de mouvement sans calcul CPU | une passe de calcul unique ; pose en plages de `RangeBuffer` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) ; pose inchangée détectée ; positions précédentes gardées par échange | §3.30, §3.31 |
 | `EX-14` morphs creux, mise à jour au changement, visages sans coût proportionnel au total | poids creux ; passe de morphs sautée si rien ne change ; formes factorisées et quantifiées à la cuisson | §3.27, §3.32 |
 | `EX-15` 8 influences, aucune limite par section, indices 16 bits | peau compacte à 8 influences (DEC-335), indices `u16`, aucune section | §3.30 |
 | `EX-16` animation avant physique, physique, mélange ; contrat de retard | zéro pas de retard près du joueur, un pas au loin, réglable (DEC-335) ; mélange par corps calculé par le module Jolt partagé (DEC-296), lu seulement par l'animation | §3.25 |
-| `EX-17` économies par défaut ; pas stable et interpolation ; budget sur tous les fils ; pose inchangée gratuite | quatre niveaux d'animation actifs par défaut ; cadence 120, 60 ou 30 Hz à pas fixe, interpolation à l'instant affiché sur GPU ; budget de famille (`frame.md` §3.16 point 9) mesuré sur les workers et le GPU | §3.6, §3.7, §3.17 |
+| `EX-17` économies par défaut ; pas stable et interpolation ; budget sur tous les fils ; pose inchangée gratuite | quatre niveaux d'animation actifs par défaut ; cadence 120, 60 ou 30 Hz à pas fixe, interpolation à l'instant affiché sur GPU ; budget de famille (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9) mesuré sur les workers et le GPU | §3.6, §3.7, §3.17 |
 | `EX-18` partage de pose, clones, niveau synchronisé | `PoseLeader` (meneur, suiveurs) ; seaux de phase de la foule | §3.18 |
 | `EX-19` foule GPU avec mélanges, couches, masques, bornes justes, continuité | même clip, même décodeur sur GPU ; bornes cuites par clip ; passage d'un niveau à l'autre par inertialisation | §3.33, §3.34 |
 | `EX-20` bornes dépendantes de la pose ou conservatrices prouvées | bornes cuites par clip et par squelette, avec marge (DEC-335) ; union des clips actifs ; essai qui prouve l'enveloppe | §3.12 |
@@ -55,7 +55,7 @@ personnage, et il demande le reste (§13.3).
 
 | Exigence | Prise en compte | Section |
 |----------|-----------------|---------|
-| `EX-33` temps entier | les clips, événements, marques et fenêtres sont en ticks entiers d'une `Rate` (`core.md`, `scene.md` §3.20) | §3.10, §3.14 |
+| `EX-33` temps entier | les clips, événements, marques et fenêtres sont en ticks entiers d'une `Rate` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20) | §3.10, §3.14 |
 | `EX-34` document extensible | ce design enregistre **un genre de section** « clip de squelette » dans le registre du séquenceur ; le document est au séquenceur | §3.36 |
 | `EX-35` mélange de sections | le mélange des sections d'animation de squelette passe par le même programme compilé que le jeu | §3.36 |
 | `EX-36` l'éditeur n'écrit jamais l'état animé | évaluation sur une copie de la scène (DEC-335) : le séquenceur la possède ; l'animation y écrit sa pose comme ailleurs | §3.36 |
@@ -100,7 +100,7 @@ personnage, et il demande le reste (§13.3).
 | `Q-2` frontière CPU et GPU | classe A et héros sur le CPU ; foule (niveau 2) sur le GPU ; **même clip, même décodeur**, deux réalisations ; écart borné par test, jamais relu dans l'image (DEC-173, DEC-335) | §3.7, §3.33 |
 | `Q-3` machines d'état en données sans récursion | tables cuites, évaluées par colonnes ; l'éditeur les montre comme un graphe (vue), le fichier reste une table | §3.16 |
 | `Q-4` contrat de latence avec la physique | zéro pas près du joueur, un pas au loin, réglable (DEC-335) ; os cinématiques au même pas | §3.25 |
-| `Q-5` finalisation parallèle | aucune finalisation par personnage : bornes cuites, points d'attache écrits par lot en placement local, propagation par `ecs.md` | §3.12, §3.26 |
+| `Q-5` finalisation parallèle | aucune finalisation par personnage : bornes cuites, points d'attache écrits par lot en placement local, propagation par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | §3.12, §3.26 |
 | `Q-6` bornes | cuites par clip, avec marge (DEC-335) | §3.12 |
 | `Q-7` courbes | trois niveaux d'identité (DEC-339) | §3.13 |
 | `Q-8` événements | messages triés par intervalle de pas (DEC-339) | §3.14 |
@@ -108,7 +108,7 @@ personnage, et il demande le reste (§13.3).
 | `Q-10` continuum foule et héros | quatre niveaux ; même format ; inertialisation au changement de niveau | §3.7, §3.34 |
 | `Q-11` influences illimitées | non : 8 influences, un seul chemin (DEC-335) ; au-delà, la cuisson réduit et mesure l'écart | §3.30 |
 | `Q-12` format de pose GPU | pose locale en VQS `f32` (quaternion, translation, échelle 3D), matrices 3 × 4 en sortie de la passe (DEC-335) | §3.31 |
-| `Q-13` mesure du coût pour le budget | durée des nœuds de la famille sur les workers (ordonnanceur) et temps GPU par horodatage (DEC-173) ; régulateur de quota de `frame.md` | §3.17 |
+| `Q-13` mesure du coût pour le budget | durée des nœuds de la famille sur les workers (ordonnanceur) et temps GPU par horodatage (DEC-173) ; régulateur de quota de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | §3.17 |
 | `Q-14` place du rig procédural et du visage | rig procédural : suite d'opérations cuite, en lots sur le CPU ; visage : module creux séparé, CPU en lots, GPU pour la foule (DEC-339) | §3.23, §3.27 |
 | `Q-15` poses CPU pour physique et jeu sans relecture GPU | la pose CPU est la vérité de la classe A et des niveaux 0 et 1 ; le GPU n'évalue que le niveau 2, cosmétique, jamais relu | §3.7 |
 | `Q-16` un modèle d'objectifs | oui, cuit, partagé par programme, reciblage et rig procédural ; solveurs séparés sans état (DEC-339) | §3.19 |
@@ -159,20 +159,20 @@ Rien de cette table n'est réécrit ici. Un manque se demande au design qui poss
 | demi-flottants (`half::to_half`, `from_half`), code octaédrique, générateur Philox (`draw`), option `deterministic` | `t3dd_math` | traits de recherche en 16 bits, normales déformées, phase tirée de la graine, classe A identique entre machines |
 | `name_head` (BLAKE3, 64 bits), `ContentHash`, `NameId`, `BitSet`, `BoundedQueue`, `InlineVec`, `FastMap` | `crates/t3dd_collections` | `AnimCurveId`, `ClipEventId`, `BoneKey` (32 bits bas de `name_head`) ; clés de cuisson ; files bornées |
 | `FrameBuffer`, arènes par worker | `crates/t3dd_alloc` | registres de pose, tampons d'événements |
-| composants `predicted`, `replicated`, `cosmetic` ; refus du graphe `cosmetic_never_reaches_predicted` ; colonnes de largeur fixe ; `group_by` | `ecs.md` §3.20 (partie `009-operations-en-masse-et-plateformes.md`), §3.9 | classes A et B, lots par squelette |
-| `Placement`, `GlobalPlacement`, hiérarchie en ordre de parcours, règle « un PNJ de foule n'a pas d'entités attachées » | `ecs.md` §3.12 | racine du personnage ; points d'attache comme entités enfants seulement pour les niveaux 0 et 1 |
-| canal d'événements du monde ; événements de présentation `#[event(presentation)]` et `PresentationKey` | `crates/t3dd_ecs/src/event` ; `ecs.md` §3.22.5 (partie 011, ligne de `#[event(presentation)]`) | sortie des `AnimEventRecord` et `AnimContactRecord`, dédoublonnage au retour en arrière |
-| `SystemFamily`, `FamilyCadence` (`OneIn(n)`, `Rate`, phase par graine), budget `frame.family.<famille>.budget_permille`, quota relevé | `frame.md` §3.16 point 9 | familles `anim_pose`, `anim_solve`, `anim_match`, `anim_crowd` |
-| phases du pas `simulate`, `react`, `publish` ; canaux d'un module `ChannelValue`, `ChannelOut`, `PublishSince` | `frame.md` §3.7, §3.9 (A57) | publication des échantillons de pose vers le rendu |
-| instant affiché τ par vue, interpolation sur la carte | `frame.md` §3.9, `014-rendu-de-la-scene` §3.6 | la pose est interpolée au même τ |
+| composants `predicted`, `replicated`, `cosmetic` ; refus du graphe `cosmetic_never_reaches_predicted` ; colonnes de largeur fixe ; `group_by` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.20 (partie `009-operations-en-masse-et-plateformes.md`), §3.9 | classes A et B, lots par squelette |
+| `Placement`, `GlobalPlacement`, hiérarchie en ordre de parcours, règle « un PNJ de foule n'a pas d'entités attachées » | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12 | racine du personnage ; points d'attache comme entités enfants seulement pour les niveaux 0 et 1 |
+| canal d'événements du monde ; événements de présentation `#[event(presentation)]` et `PresentationKey` | `crates/t3dd_ecs/src/event` ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.5 (partie 011, ligne de `#[event(presentation)]`) | sortie des `AnimEventRecord` et `AnimContactRecord`, dédoublonnage au retour en arrière |
+| `SystemFamily`, `FamilyCadence` (`OneIn(n)`, `Rate`, phase par graine), budget `frame.family.<famille>.budget_permille`, quota relevé | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9 | familles `anim_pose`, `anim_solve`, `anim_match`, `anim_crowd` |
+| phases du pas `simulate`, `react`, `publish` ; canaux d'un module `ChannelValue`, `ChannelOut`, `PublishSince` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7, §3.9 (A57) | publication des échantillons de pose vers le rendu |
+| instant affiché τ par vue, interpolation sur la carte | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9, `014-rendu-de-la-scene` §3.6 | la pose est interpolée au même τ |
 | nœud à version GPU (`gpu_variant`), `Determinism`, enfants d'un nœud | `ordonnanceur.md` §3.23 (DEC-173) | lots de personnages à deux versions ; réseaux appris en enfants |
 | `Rate`, `RationalTime`, code temporel | `core.md` §3.15 | temps des clips, des événements, des sections |
-| pistes `[[object.track]]`, courbes `step`, `linear`, `hermite`, `bezier`, `event` en ticks entiers | `scene.md` §3.20 | clés éditées d'un clip (couches, os) |
-| registre des réglages, macros de déclaration | `reglages.md`, `t3dd_settings` | domaine `anim` réservé (`reglages.md` §3.3) |
+| pistes `[[object.track]]`, courbes `step`, `linear`, `hermite`, `bezier`, `event` en ticks entiers | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20 | clés éditées d'un clip (couches, os) |
+| registre des réglages, macros de déclaration | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, `t3dd_settings` | domaine `anim` réservé (`reglages.md` §3.3) |
 | registre des commandes, domaine réservé `anim` | `commandes.md` §9.3 | toutes les commandes de §9 |
 | réserve « déformation » : drapeau « déformé après coup », borne de déplacement, table creuse des plages de sommets déformés (actuels et précédents) | `014-rendu-de-la-scene` §3.21 (partie `005-…`) | sortie de la passe de peau |
-| `SceneIntake`, réserve des mobiles, `RangeBuffer` par blocs | `014-rendu-de-la-scene` §3.5, §3.6 ; `gpu.md` | la racine du personnage est un mobile comme un autre ; les plages de pose sont des `RangeBuffer` |
-| contribution de passes (`ContributionSink`, `PassSet`) | `render-graph.md` §4 | passes `anim_pose_upload`, `anim_crowd_sample`, `anim_deform` |
+| `SceneIntake`, réserve des mobiles, `RangeBuffer` par blocs | `014-rendu-de-la-scene` §3.5, §3.6 ; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | la racine du personnage est un mobile comme un autre ; les plages de pose sont des `RangeBuffer` |
+| contribution de passes (`ContributionSink`, `PassSet`) | `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` §4 | passes `anim_pose_upload`, `anim_crowd_sample`, `anim_deform` |
 | chaîne Slang, pipelines compilés au chargement, recettes | `013-shaders-et-pipelines` | shaders de l'animation, zéro compilation en jeu (C-3) |
 | moitié d'exécution du contrat par type `RuntimeKind`, `AssetHandle`, chargement en continu, décodeur zstd choisi par banc | `017-chargement-des-assets-en-continu` §4 ; DEC-329, DEC-338 | squelettes, clips, peaux, visages, bases de recherche ; transcodage du niveau d'archive |
 | cuiseur en programme à part, cuisson par paquet, octet pour octet ; table des sortes `KindTable` et contrat de cuisson `CookKind` (entrées tracées `CookInputs`, domaines `render`, `audio`, `animation`, `physics`, `keep_on_platform_without(animation)` pour le mouvement de racine) ; nœuds d'import « squelette » et « animation » | DEC-328, DEC-332 ; `018-registre-et-preparation-des-assets` (brouillon du 2026-12-18 : parties 013 §3.29, 014, 015 §4) | moitié de cuisson des types d'animation (§3.11) |
@@ -186,16 +186,16 @@ Rien de cette table n'est réécrit ici. Un manque se demande au design qui poss
 |-------|------------|-------------------------|
 | squelette, clip, peau, visage, base de recherche, carte de reciblage (formats) | **ce design** | les définit, les cuit (moitié de cuisson), les installe (moitié d'exécution) |
 | contrat par type, registre, cuiseur, paquets | `018` (cuisson), `017` (exécution) | fournit ses deux moitiés |
-| état de classe A (`AnimAuthority`, `AnimParams`) | **ce design** (types) ; `ecs.md` (photo, réplication) | écrit par les systèmes `predicted` de l'animation |
+| état de classe A (`AnimAuthority`, `AnimParams`) | **ce design** (types) ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (photo, réplication) | écrit par les systèmes `predicted` de l'animation |
 | pose locale, cases de courbes, poses du niveau 2 | **ce design** | possède ses magasins hors des entités (lignes de lot) |
-| placement de la racine | `ecs.md` (`Placement`) ; mouvement de personnage (`027`) | lit ; ne l'écrit que si le personnage suit son déplacement de racine sans mouvement physique (§3.22) |
-| entités attachées à un os | `ecs.md` (hiérarchie) | écrit leur `Placement` local, par lot (§3.26) |
+| placement de la racine | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`Placement`) ; mouvement de personnage (`027`) | lit ; ne l'écrit que si le personnage suit son déplacement de racine sans mouvement physique (§3.22) |
+| entités attachées à un os | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (hiérarchie) | écrit leur `Placement` local, par lot (§3.26) |
 | corps de la poupée, modes, moteurs, poids par corps, contrat de retard, requêtes | `027-physique` (DEC-296, DEC-330) | écrit `RagdollTargets` ; **lit** `RagdollBlendedPose`, la pose mélangée par corps que calcule le module Jolt partagé (DEC-296, écrite par `physics.collect`) ; ne la calcule jamais ; écrit `CombatBones`, composant défini par `t3dd_physics` (DEC-360) |
 | réflexes de la poupée (équilibre, appui, pas, chute, saisie, visée, relevé, réaction aux coups) | bibliothèque `Trillion3D-Physics` (DEC-362), par `027` | **choisit** les actes (`RAGDOLL_ACT`) et les profils par partie (`RAGDOLL_DRIVE`) ; aucun réflexe à elle (§3.25) |
 | scène de la carte, mobiles, culling, vecteurs de vitesse | `014-rendu-de-la-scene` | publie la pose ; écrit les sommets déformés dans les plages réservées |
 | passe de peau, passe de morphs, échantillonnage de foule | **ce design** | contributions au graphe de rendu |
 | document de séquence, transport, éditeur de courbes, rendu de séquence | design du séquenceur (`367`) | enregistre le genre de section « clip de squelette » |
-| évaluateur des courbes à clés de `scene.md` | une seule écriture, dans `t3dd_scene` (DEC-349) | l'appelle |
+| évaluateur des courbes à clés de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | une seule écriture, dans `t3dd_scene` (DEC-349) | l'appelle |
 | sol du terrain | design du terrain (`030`, `GroundQuery`) | le lit en lot (§3.21) |
 | niveaux d'IA, intentions des PNJ | chantier P6 (PNJ, navigation, foules) | quatre niveaux d'animation alignés (§3.7) |
 | noyaux de produit de matrices sur la carte | `032` §3.33 | chemin GPU de l'inférence par lots |
@@ -268,7 +268,7 @@ Cette table est la seconde table de §7 (« Défauts locaux relevés par les spe
 | Défaut de spec | Réponse du design | Vérification |
 |----------------|-------------------|--------------|
 | `ANI-F1` deux tâches par personnage, complétion sur le thread de jeu | lots par squelette dans un nœud de famille ; aucune complétion | `no_task_per_character` (compte des tâches à 1 et 10 000 personnages) |
-| `ANI-F2` finalisation sur le thread de jeu | bornes cuites ; attaches écrites par lot ; propagation d'`ecs.md` | `attachments_written_in_batches` |
+| `ANI-F2` finalisation sur le thread de jeu | bornes cuites ; attaches écrites par lot ; propagation d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | `attachments_written_in_batches` |
 | `ANI-F3` mise à jour qui quitte le parallélisme | aucune voie « thread de jeu » : le déplacement de racine, un delta nul, le débogage passent par le même nœud | `root_travel_stays_in_batches` |
 | `ANI-F4` pose `f64` recopiée | `f32`, une pose locale et un registre | `prep-anim-eval-lots` (octets) |
 | `ANI-F5` envoi sans détection d'inchangé | comparaison au bit de l'échantillon avant envoi | `still_character_uploads_nothing` |

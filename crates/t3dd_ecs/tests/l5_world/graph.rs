@@ -1,4 +1,4 @@
-//! The deferred changes in a graph of the scheduler (docs/design/ecs.md §3.8): systems whose
+//! The deferred changes in a graph of the scheduler (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8): systems whose
 //! tasks write in the lanes of their participants, then the three nodes of a point of
 //! application. The same script gives the same world for any count of workers (zero
 //! included), any cutting, any size of chunk and any order of the tasks. The scheduler, its

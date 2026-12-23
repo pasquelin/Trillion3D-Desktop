@@ -1,5 +1,5 @@
 //! The render graph: passes declared once, compiled off the image, recorded only when they
-//! change (`docs/design/render-graph.md`).
+//! change (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`).
 //!
 //! - **Declaring** (`declare`): a contribution of an author to an output, made off the image by
 //!   `PassSetBuilder`: its resources, imports, exports, histories, image blocks and passes, each
@@ -18,6 +18,7 @@ pub(crate) mod commands;
 pub mod compile;
 pub mod compile_work;
 mod content;
+pub mod current;
 pub mod declare;
 pub mod error;
 pub mod graphs;
@@ -37,6 +38,8 @@ pub mod record;
 pub mod settings;
 #[cfg(test)]
 mod test_kit;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 pub mod version;
 
 pub use bind::{BoundCase, BoundForm, CardObject, bind};
@@ -46,6 +49,7 @@ pub use compile::{
     OrderMode, PassSummary, ResourceShape, compile,
 };
 pub use compile_work::{CompileEnd, CompilePoster, CompileWork};
+pub use current::{CurrentTexture, CurrentTextures, FirstEntry, TextureCell};
 pub use declare::{
     BufferRead, BufferReadWrite, BufferWrite, ContributionId, CopyDest, CopySource, DeclaredBuffer,
     DeclaredBufferDesc, DeclaredHistory, DeclaredResource, DeclaredTexture, DeclaredTextureDesc,
@@ -55,19 +59,25 @@ pub use declare::{
 };
 pub use error::RenderGraphError;
 pub use graphs::{
-    ContributionSink, GraphSettings, PolicyLine, RenderGraphs, RenderOutputId, ServeReport,
+    ContributionSink, FootprintsOf, GraphBefore, GraphSettings, PolicyLine, RenderGraphs,
+    RenderOutputId, ServeReport, open_upload_regions,
 };
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
 pub use module::{MODULE, MODULE_NAME, RenderGraphModule, RenderGraphState};
-pub use nodes::{BlockSlot, OutputCounts, OutputImage, OutputImageParts, PassFault, image_graph};
-pub use output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
+pub use nodes::{
+    BlockSlot, ContentSlot, OutputCounts, OutputImage, OutputImageParts, PassFault, image_graph,
+};
+pub use output::{
+    ImageEnd, ImageLoss, OutputDesc, OutputExtent, OutputHooks, OutputOutcome, capacity_for, fits,
+    rendered_extent,
+};
 pub use policy::{ArenaScope, MeasuredPolicy, PolicyChoice};
 pub use record::{
     ImageBlockAddress, ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp,
 };
 pub use version::VersionCell;
 
-// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (`core.md`
+// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 // §3.6): linked, its code reached through `t3dd_gpu`.
 use t3dd_gpu_module as _;
 
@@ -137,6 +147,16 @@ pub mod codes {
         /// A range of levels or layers named on an import, whose levels the graph does not hold:
         /// an import is used whole.
         pub RANGE_ON_IMPORT = "render_graph.range_on_import";
+        /// A current import used by a shader or as a depth target: the texture its owner changes
+        /// at any image has no view; copy it, or draw into it as a colour target.
+        pub CURRENT_IMPORT_USE = "render_graph.current_import_use";
+        /// A new form lost its images while it was tried: it is not tried again before a
+        /// contribution is deposited or its shape changes.
+        pub FORM_REJECTED = "render_graph.form_rejected";
+        /// A compilation ended without its form: cancelled by a command, interrupted, or refused
+        /// for good by the scheduler. It is not tried again before a contribution is deposited or
+        /// its shape changes; an output without a form in place fails, and starts again.
+        pub COMPILE_INTERRUPTED = "render_graph.compile_interrupted";
         /// The device of the output ends: its gate is closed.
         pub DEVICE_ENDED = "render_graph.device_ended";
         /// A pass declares more buffers and textures than the whole place of a list of the device
@@ -148,5 +168,16 @@ pub mod codes {
         /// The plan took the kept tape of a pass back and the gathering no longer found it: a fault
         /// of the graph itself. The pass is recorded again at the next image.
         pub KEPT_TAPE_MISSING = "render_graph.kept_tape_missing";
+        /// The code of a pass panicked as it recorded: the pass is at fault as if it had refused, and
+        /// recorded again at the next image. The journal, channel `task`, says the text of the panic.
+        pub PASS_PANICKED = "render_graph.pass_panicked";
+        /// A node of the graph of an image panicked, or the code of a pass asked for its stamp or
+        /// whether it is due: the image is lost, and counts against its form. The journal, channel
+        /// `task`, says the text of the panic.
+        pub NODE_PANICKED = "render_graph.node_panicked";
+        /// The graphics card refused the description of a resource asked for its size in memory: a
+        /// size of zero, or too large, a format it does not take. The resource is named, with the
+        /// code of the card; the form in place stays.
+        pub FOOTPRINT_REFUSED = "render_graph.footprint_refused";
     }
 }

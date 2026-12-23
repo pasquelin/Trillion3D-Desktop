@@ -30,24 +30,24 @@ public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command", "t3dd
 
 # Each lot of docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md adds the lines of the dependencies its code
 # starts to use, with their targets from §10 (DEC-234, amendment 2), and names in
-# `public-deps` those its interface shows. The `allocation-probe` option (§3.17) comes with
-# its lot, with the dependency it turns on. Lot L2: the core of the scheduler. The global
+# `public-deps` those its interface shows. Lot L2: the core of the scheduler. The global
 # queues and the inboxes are the `BoundedQueue` of t3dd_collections (amendment 2); the
 # borrows checked at run time, without waiting, of `atomic_refcell` hold the cells a thread
 # owns and others read rarely; the journal says what the scheduler refuses.
 # The probe of allocation per task (§3.17, amendment 25 point 11), for a program of diagnosis
-# only: it reads the count of the process kept by the counting allocator of t3dd_alloc, which
-# that program installs; it installs no allocator. Builds on every system.
+# only: it runs each task inside the measure by thread of `allocation-counter`, which that
+# program links and gives it; this crate never links it, as linking it replaces the global
+# allocator of the program. Builds on every system.
 [features]
-allocation-probe = ["t3dd_alloc/counting"]
+allocation-probe = []
 # The aids the tests share (`WAKE_CALIBRATION_THREADS`: the two threads of the calibration of the
 # start, which a provider that counts the threads of the scheduler leaves aside; `test_support`:
 # the scheduler of the tests). Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
 # (docs/regles/07-conventions-rust.md), but for `SchedulerConfig::for_tests`, exception (1) of
 # that rule: under `cfg(any(test, feature = "test-support"))` alone, because the tests of
-# `t3dd_gpu_metal` call it under the profile `bridge-alloc` (`005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md`
-# point 1; `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 4).
+# `t3dd_gpu_metal` call it under the profile `bridge-alloc` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
+# point 1; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4).
 test-support = []
 
 [dependencies]
@@ -67,7 +67,7 @@ t3dd_profiling = { path = "../t3dd_profiling" }
 t3dd_topology = { path = "../t3dd_topology" }
 atomic_refcell = { workspace = true }
 
-# Linux and Android (§3.23 point 5, frame.md §3.16, amendment 6 point 5): the timer slack of
+# Linux and Android (§3.23 point 5, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.16, amendment 6 point 5): the timer slack of
 # an attached thread, by the safe `thread::set_current_timer_slack`, and the id of a thread
 # given to the performance hint, by `thread::gettid`.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
@@ -98,7 +98,7 @@ t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 # The harness of the programs of allocation without the standard one (`l3_no_allocation`,
 # `switch_no_allocation`): the runner written once in `t3dd_base` (`tests/common/`) reads their
 # arguments with
-# it and runs their tests one after the other on the main thread (`005-ordonnanceur-de-taches/amendements/077-les-fenetres-sans-allocation-seules-dans-leur-programme.md`).
+# it and runs their tests one after the other on the main thread (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
 libtest-mimic = { workspace = true }
 
 [lints]
@@ -110,7 +110,7 @@ required-features = ["allocation-probe"]
 
 # The programs whose windows count every allocation of the process, without the standard harness:
 # their tests run one after the other on the main thread, with no other test and no warning of the
-# harness written while a window is open (`005-ordonnanceur-de-taches/amendements/077-les-fenetres-sans-allocation-seules-dans-leur-programme.md`).
+# harness written while a window is open (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
 [[test]]
 name = "l3_no_allocation"
 path = "tests/l3_no_allocation.rs"

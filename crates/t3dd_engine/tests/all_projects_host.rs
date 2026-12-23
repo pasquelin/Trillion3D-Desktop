@@ -1,5 +1,5 @@
 //! The file for all the projects of the person (shown « Global », `setting.all_projects_file`)
-//! as the facade reads it (`docs/design/reglages.md`, amendment 26, points 4, 5 and 12): by a
+//! as the facade reads it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, amendment 26, points 4, 5 and 12): by a
 //! host of development alone, before the files of the project; never by a shipped game nor by a
 //! headless host (the CI, a bench, a server, the host that serves the settings to agents); a
 //! fault of it never stops a start. Each test writes the file in the folder of configuration of

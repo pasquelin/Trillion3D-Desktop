@@ -1,5 +1,5 @@
-//! The memory of the device: buffers, textures, heaps and placement, views and their cases in the
-//! table of resources (`docs/design/gpu.md` §3.7, §3.8; P7 to P17 of the audit; the marks P171
+//! The memory of the device: buffers, textures, heaps and placement, views, and the two tables of
+//! cases the shaders read by index, of the resources and of the samplers (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` §3.7, §3.8; P7 to P17 of the audit; the marks P171
 //! and P172 of the `unsafe` of structure).
 //!
 //! **What a worker may do with a resource.** Metal lets an object be used from several threads
@@ -28,32 +28,37 @@ use objc2_metal::{
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 pub use t3dd_gpu_words::{BufferUsage, Footprint, MemoryKind, TextureFormat, TextureUsage};
-use t3dd_gpu_words::{PUSH_DATA_HIGHEST, SAMPLER_SLOTS_LOWEST};
+use t3dd_gpu_words::{PUSH_DATA_HIGHEST, SamplerDesc};
 
 use crate::access::AccessLease;
 use crate::argument_table::Binding;
 use crate::device::{BridgeDevice, ObjectKind};
 use crate::residency::ServiceHome;
+use crate::sampler::SamplerObject;
 use crate::table::{NativeSlot, NativeTable, ViewWait};
 use crate::{BridgeError, keep_forever};
 
-/// Fixed (format): the bytes of one case of the table of resources: the identifier of a texture
+/// Fixed (format): the bytes of one case of a table: the identifier of a texture or of a sampler
 /// (`MTLResourceID`) or the address of a buffer (`MTLGPUAddress`), 64 bits each.
-pub(crate) const CASE_BYTES: usize = size_of::<u64>();
+const CASE_BYTES: usize = size_of::<u64>();
 
 /// Fixed (structure): the side, in texels, of the neutral texture whose identifier an empty case
 /// holds: the smallest texture there is.
 const NEUTRAL_TEXTURE_SIDE: u32 = 1;
 
-/// Fixed (structure): the native objects a table of resources keeps: its buffer, its neutral
-/// texture, its neutral buffer, its block of push data of zeros, its block of samplers of zeros.
-const KEPT_BY_A_BIND_TABLE: usize = 5;
+/// Fixed (structure): the allocations the two tables keep: the buffer of the cases of each, the
+/// neutral texture, the neutral buffer, the block of push data of zeros.
+const ALLOCATIONS_OF_THE_TABLES: usize = 5;
+
+/// Fixed (structure): the native objects the two tables keep: their allocations, and the neutral
+/// sampler, which has none.
+const KEPT_BY_A_BIND_TABLE: usize = ALLOCATIONS_OF_THE_TABLES + 1;
 
 /// Fixed (format): the case that says "none": the end of the stack of the cases waiting for
 /// residency. The cases of a table stay below it.
 const NO_CASE: u32 = u32::MAX;
 
-/// The storage of Metal for memory of `kind` (`docs/design/gpu.md` §3.8): private to the GPU for
+/// The storage of Metal for memory of `kind` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/004-gpu-memoire-gpu-genres-tas-sous-allo.md` §3.8): private to the GPU for
 /// `Device`, shared for every kind the processor sees.
 fn storage_mode(kind: MemoryKind) -> MTLStorageMode {
     match kind {
@@ -113,6 +118,7 @@ pub(crate) fn pixel_format(format: TextureFormat) -> MTLPixelFormat {
         TextureFormat::Rgba32Float => MTLPixelFormat::RGBA32Float,
         TextureFormat::R32Float => MTLPixelFormat::R32Float,
         TextureFormat::Depth32Float => MTLPixelFormat::Depth32Float,
+        TextureFormat::R32Uint => MTLPixelFormat::R32Uint,
     }
 }
 
@@ -167,6 +173,40 @@ pub struct ViewDesc {
     pub case: u32,
     /// Whether a shader writes through the view: refused on memory the processor sees (P17).
     pub writable: bool,
+}
+
+/// Fixed (standard): the multiple of bytes a view of a part of a buffer starts at: the alignment of
+/// a vector of four 32-bit values in the Metal Shading Language, 16 bytes. A view of a buffer is its
+/// address, which a shader reads as any type aligned on 16 bytes at most: not one of three or four
+/// 64-bit values, aligned on 32.
+pub const APPLE_BUFFER_VIEW_ALIGNMENT: u32 = 16;
+
+/// The part of a buffer a view names: where it starts, and its bytes. Metal gives a shader the
+/// address alone: the bytes are checked inside the buffer here, and bound the shader by its caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewPart {
+    /// Its first byte in the buffer: a multiple of [`APPLE_BUFFER_VIEW_ALIGNMENT`].
+    pub offset: u64,
+    /// Its bytes; not zero.
+    pub bytes: u64,
+}
+
+impl ViewPart {
+    /// Checks the part inside a buffer of `buffer_bytes`: not empty, aligned, its end in the buffer
+    /// (`gpu.out_of_bounds`).
+    fn check(self, buffer_bytes: u64) -> Result<(), BridgeError> {
+        let aligned = self
+            .offset
+            .is_multiple_of(u64::from(APPLE_BUFFER_VIEW_ALIGNMENT));
+        let inside = self
+            .offset
+            .checked_add(self.bytes)
+            .is_some_and(|end| end <= buffer_bytes);
+        if self.bytes == 0 || !aligned || !inside {
+            return Err(BridgeError::OutOfBounds);
+        }
+        Ok(())
+    }
 }
 
 /// A buffer of Metal held by the table, or by the device.
@@ -284,18 +324,24 @@ pub(crate) enum NativeObject {
     /// The anchor of a heap: no object, only the count of the resources placed in it.
     HeapAnchor,
     /// A texture of the layer of a surface on the path `compose`, inscribed by its surface
-    /// (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): named by a batch as any texture, a render
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (b)): named by a batch as any texture, a render
     /// target only. The layer makes it and the boundary never destroys it: its slot holds one
     /// count of it. Counted against no limit of the device, and never in the residency set of the
     /// device (under Metal 4, the layer's own set holds the images of the layer, P180). No view of
     /// it is made: a view would name it past the presentation of its image.
     LayerTexture(TextureObject),
-    /// A pipeline of render (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (a)).
+    /// A pipeline of render (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3 (a)).
     RenderPipeline(crate::pipeline::RenderPipelineObject),
     /// A pipeline of compute.
     ComputePipeline(crate::pipeline::ComputePipelineObject),
-    /// A state of depth and stencil (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (b)).
+    /// A state of depth and stencil (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3 (b)).
     DepthStencil(crate::depth_stencil::DepthStencilObject),
+    /// A sampler, and its case in the table of samplers.
+    Sampler {
+        /// The sampler itself, held for its life: Metal reads it through its case only.
+        _sampler: SamplerObject,
+        case: u32,
+    },
 }
 
 impl NativeObject {
@@ -311,6 +357,7 @@ impl NativeObject {
             Self::RenderPipeline(_) | Self::ComputePipeline(_) | Self::DepthStencil(_) => {
                 ObjectKind::Pipeline
             }
+            Self::Sampler { .. } => ObjectKind::Sampler,
         }
     }
 
@@ -335,15 +382,8 @@ impl NativeObject {
                 | Self::RenderPipeline(_)
                 | Self::ComputePipeline(_)
                 | Self::DepthStencil(_)
+                | Self::Sampler { .. }
         )
-    }
-
-    /// The case of a view.
-    pub(crate) fn case(&self) -> Option<u32> {
-        match self {
-            Self::TextureView { case, .. } | Self::BufferView { case } => Some(*case),
-            _ => None,
-        }
     }
 
     /// The allocation the residency set holds for this object, if it is its own (not placed).
@@ -581,7 +621,7 @@ pub struct NewHeap {
 
 impl NewHeap {
     /// The bytes Metal made for the heap (`allocatedSize`, read once at its making): at least the
-    /// bytes asked, Metal rounding the size of a heap (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 8
+    /// bytes asked, Metal rounding the size of a heap (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8
     /// (d)).
     pub fn bytes(&self) -> u64 {
         self.made_bytes
@@ -828,21 +868,127 @@ pub(crate) fn place_texture(
 }
 
 /// Fixed (structure): the bindings a pass poses at its start: the resources, the samplers, the
-/// push data (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4 (c)).
+/// push data (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4 (c)).
 const PASS_BINDINGS: usize = 3;
 
-/// The table of resources the shaders read by index (§3.7, Metal 4: a buffer of identifiers),
-/// written by the boundary alone. Each case is written by the view that holds it, and holds the
-/// neutral resource of the kind of its view while empty: the identifier of the neutral texture
-/// (every case at the opening), or the address of the neutral buffer.
+/// The cases of one of the two tables the shaders read by index (§3.7, Metal 4: a buffer of
+/// identifiers), written by the boundary alone. Each case is written by the object that holds it,
+/// and holds a neutral value while empty.
 #[derive(Debug)]
-pub(crate) struct BindTable {
+pub(crate) struct CaseTable {
     /// The cases, in memory the GPU reads and the processor writes.
     buffer: SharedBuffer,
     /// Their address on the GPU, posed at the start of each pass (P138).
-    cases_address: u64,
-    /// Whether a view holds each case.
+    address: u64,
+    /// Whether an object holds each case.
     taken: Box<[AtomicBool]>,
+}
+
+impl CaseTable {
+    /// A table of `cases` cases, all empty, each holding `neutral`. Allocates once, at the opening.
+    fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        cases: usize,
+        neutral: u64,
+        limits: &MemoryLimits,
+    ) -> Result<Self, BridgeError> {
+        let bytes = cases
+            .checked_mul(CASE_BYTES)
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or(BridgeError::InvalidDescription)?;
+        let buffer = new_buffer(
+            device,
+            &BufferDesc {
+                bytes,
+                kind: MemoryKind::DeviceVisible,
+                usage: BufferUsage::SHADER_READ,
+                upload_ring: false,
+            },
+            limits,
+        )?;
+        let table = Self {
+            address: buffer.gpu_address,
+            buffer: buffer.native,
+            taken: (0..cases).map(|_| AtomicBool::new(false)).collect(),
+        };
+        table.write_each((0..cases).map(|case| (case, neutral)))?;
+        Ok(table)
+    }
+
+    /// Takes the case `case` for a view or a sampler (P15): refused past the table or if an
+    /// object holds it. `Acquire` on success: the release of the object that held it before happens
+    /// before.
+    pub(crate) fn take(&self, case: u32) -> Result<usize, BridgeError> {
+        let index = case as usize;
+        let slot = self
+            .taken
+            .get(index)
+            .ok_or(BridgeError::InvalidDescription)?;
+        slot.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| index)
+            .map_err(|_| BridgeError::CaseTaken)
+    }
+
+    /// Gives the case back, once its object is released. `Release`: pairs with [`CaseTable::take`].
+    pub(crate) fn give_back(&self, case: u32) {
+        if let Some(slot) = self.taken.get(case as usize) {
+            slot.store(false, Ordering::Release);
+        }
+    }
+
+    /// Writes `value` in the case of index `case` (P15): the case is inside the table, and held
+    /// by the caller, which alone writes it. A case past the table, or not aligned, is refused
+    /// (`gpu.out_of_bounds`), nothing written.
+    pub(crate) fn write(&self, case: usize, value: u64) -> Result<(), BridgeError> {
+        self.write_each(core::iter::once((case, value)))
+    }
+
+    /// Writes each value of `writes` in its case, as [`CaseTable::write`] does, the contents of
+    /// the buffer read once (one message) for them all; the first case refused stops the writes.
+    fn write_each(
+        &self,
+        writes: impl IntoIterator<Item = (usize, u64)>,
+    ) -> Result<(), BridgeError> {
+        let cases = self.buffer.0.contents().cast::<u64>().as_ptr();
+        for (case, value) in writes {
+            let target = cases.wrapping_add(case);
+            if case >= self.taken.len() || !target.is_aligned() {
+                return Err(BridgeError::OutOfBounds);
+            }
+            // SAFETY: P15 — `case` is inside the table and the case aligned (both compared
+            // above), the buffer holding `taken.len()` cases of `CASE_BYTES` bytes; the buffer is
+            // in shared memory, its contents pointer valid while the table holds the buffer; the
+            // case is written by its holder alone, or at the opening before any object exists. The
+            // GPU may read it meanwhile: a stale index reads the old or the new identifier, never
+            // memory of the processor (P16, not held for a shader that reads a stale index).
+            unsafe { target.write_volatile(value) };
+        }
+        Ok(())
+    }
+
+    /// The value in the case of index `case`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn read(&self, case: usize) -> Option<u64> {
+        let cases = self.buffer.0.contents().cast::<u64>().as_ptr();
+        let target = cases.wrapping_add(case);
+        if case >= self.taken.len() || !target.is_aligned() {
+            return None;
+        }
+        // SAFETY: P15 — as `write`: inside the table, aligned, the buffer alive.
+        Some(unsafe { target.read_volatile() })
+    }
+}
+
+/// The two tables the shaders read by index (§3.7), and what an empty case of each holds. A case
+/// of the table of resources holds the neutral resource of the kind of its view while empty: the
+/// identifier of the neutral texture (every case at the opening), or the address of the neutral
+/// buffer. A case of the table of samplers holds the identifier of the neutral sampler.
+#[derive(Debug)]
+pub(crate) struct BindTable {
+    /// The cases of the views.
+    pub(crate) resources: CaseTable,
+    /// The cases of the samplers.
+    pub(crate) samplers: CaseTable,
     /// The cases whose view waits for its resource to be resident (P180): a stack without a lock,
     /// chained in the cases, its top here, or [`NO_CASE`].
     waiting: AtomicU32,
@@ -862,54 +1008,40 @@ pub(crate) struct BindTable {
     neutral_buffer_object: SharedBuffer,
     /// The block of push data a pass binds until a block is bound: [`PUSH_DATA_HIGHEST`]
     /// bytes of zeros, made at the opening, which no case names and nothing writes, so that no
-    /// pipeline reads past it whatever the size of the neutral buffer (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4 (d)).
+    /// pipeline reads past it whatever the size of the neutral buffer (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4 (d)).
     push_zero: SharedBuffer,
     /// Its address on the GPU.
     push_zero_address: u64,
-    /// The block of samplers a pass binds until the table of the samplers exists:
-    /// [`SAMPLER_SLOTS_LOWEST`] cases of zeros, made at the opening, which no case names and
-    /// nothing writes, whatever the size of the neutral buffer (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4 (e)).
-    sampler_zero: SharedBuffer,
-    /// Its address on the GPU.
-    sampler_zero_address: u64,
+    /// The identifier an empty sampler case holds.
+    neutral_sampler: u64,
+    /// The neutral sampler itself, alive as long as the table: the sampler of the default
+    /// description.
+    neutral_sampler_object: SamplerObject,
 }
 
 impl BindTable {
-    /// A table of `cases` cases, all empty, and its neutral buffer of `neutral_buffer_bytes`
-    /// bytes. Allocates once, at the opening.
+    /// The table of resources of `cases` cases and the table of samplers of `sampler_cases` cases,
+    /// all empty, and the neutral buffer of `neutral_buffer_bytes` bytes. Allocates once, at the
+    /// opening.
     pub(crate) fn new(
         device: &ProtocolObject<dyn MTLDevice>,
         cases: usize,
+        sampler_cases: usize,
         neutral_buffer_bytes: u64,
         limits: &MemoryLimits,
     ) -> Result<Self, BridgeError> {
         if u32::try_from(cases).is_err() || cases == NO_CASE as usize {
             return Err(BridgeError::InvalidDescription);
         }
-        let bytes = cases
-            .checked_mul(CASE_BYTES)
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or(BridgeError::InvalidDescription)?;
-        let buffer = new_buffer(
-            device,
-            &BufferDesc {
-                bytes,
-                kind: MemoryKind::DeviceVisible,
-                usage: BufferUsage::SHADER_READ,
-                upload_ring: false,
-            },
-            limits,
-        )?;
         let neutral = new_neutral_texture(device, limits)?;
         let neutral_texture = neutral.native.0.gpuResourceID().to_raw();
         let neutral_buffer = new_neutral_buffer(device, neutral_buffer_bytes, limits)?;
         let push_zero = new_neutral_buffer(device, PUSH_DATA_HIGHEST, limits)?;
-        let sampler_bytes = u64::from(SAMPLER_SLOTS_LOWEST) * CASE_BYTES as u64;
-        let sampler_zero = new_neutral_buffer(device, sampler_bytes, limits)?;
-        let table = Self {
-            buffer: buffer.native,
-            cases_address: buffer.gpu_address,
-            taken: (0..cases).map(|_| AtomicBool::new(false)).collect(),
+        let neutral_sampler_object = SamplerObject::new(device, &SamplerDesc::default())?;
+        let neutral_sampler = neutral_sampler_object.identifier();
+        Ok(Self {
+            resources: CaseTable::new(device, cases, neutral_texture, limits)?,
+            samplers: CaseTable::new(device, sampler_cases, neutral_sampler, limits)?,
             waiting: AtomicU32::new(NO_CASE),
             waiting_next: (0..cases).map(|_| AtomicU32::new(NO_CASE)).collect(),
             waiting_value: (0..cases).map(|_| AtomicU64::new(0)).collect(),
@@ -920,72 +1052,56 @@ impl BindTable {
             neutral_buffer_object: neutral_buffer.native,
             push_zero_address: push_zero.gpu_address,
             push_zero: push_zero.native,
-            sampler_zero_address: sampler_zero.gpu_address,
-            sampler_zero: sampler_zero.native,
-        };
-        table.write_each((0..cases).map(|case| (case, neutral_texture)))?;
-        Ok(table)
+            neutral_sampler,
+            neutral_sampler_object,
+        })
     }
 
-    /// Keeps the buffer of the cases and the neutral resources until the end of the process (P4).
+    /// Keeps the buffers of the cases and the neutral objects until the end of the process (P4).
     pub(crate) fn keep(&self) -> usize {
-        keep_forever(&self.buffer.0);
+        keep_forever(&self.resources.buffer.0);
+        keep_forever(&self.samplers.buffer.0);
         keep_forever(&self.neutral_texture_object.0);
         keep_forever(&self.neutral_buffer_object.0);
         keep_forever(&self.push_zero.0);
-        keep_forever(&self.sampler_zero.0);
+        self.neutral_sampler_object.keep();
         KEPT_BY_A_BIND_TABLE
     }
 
-    /// The allocations of the buffer of the cases and of the neutral resources, for the residency
-    /// set.
-    pub(crate) fn allocations(&self) -> [&ProtocolObject<dyn MTLAllocation>; KEPT_BY_A_BIND_TABLE] {
+    /// The allocations of the buffers of the cases and of the neutral resources, for the residency
+    /// set. A sampler has none.
+    pub(crate) fn allocations(
+        &self,
+    ) -> [&ProtocolObject<dyn MTLAllocation>; ALLOCATIONS_OF_THE_TABLES] {
         [
-            ProtocolObject::from_ref(&*self.buffer.0),
+            ProtocolObject::from_ref(&*self.resources.buffer.0),
+            ProtocolObject::from_ref(&*self.samplers.buffer.0),
             ProtocolObject::from_ref(&*self.neutral_texture_object.0),
             ProtocolObject::from_ref(&*self.neutral_buffer_object.0),
             ProtocolObject::from_ref(&*self.push_zero.0),
-            ProtocolObject::from_ref(&*self.sampler_zero.0),
         ]
     }
 
     /// What a pass of render or of compute binds at its start (§3.7, P138), the buffer and its
-    /// address: at the binding of the resources, the buffer of the cases; at the binding of the
-    /// samplers until the table of the samplers exists (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3
-    /// (c)), the block of zeros of [`SAMPLER_SLOTS_LOWEST`] cases; at the binding of the push data
-    /// until a block is bound, the block of zeros of [`PUSH_DATA_HIGHEST`] bytes.
+    /// address: at the binding of the resources and at that of the samplers, the buffer of the
+    /// cases of each table; at the binding of the push data until a block is bound, the block of
+    /// zeros of [`PUSH_DATA_HIGHEST`] bytes.
     pub(crate) fn pass_bindings(
         &self,
     ) -> [(Binding, &ProtocolObject<dyn MTLBuffer>, u64); PASS_BINDINGS] {
         [
-            (Binding::Resources, &*self.buffer.0, self.cases_address),
+            (
+                Binding::Resources,
+                &*self.resources.buffer.0,
+                self.resources.address,
+            ),
             (
                 Binding::Samplers,
-                &*self.sampler_zero.0,
-                self.sampler_zero_address,
+                &*self.samplers.buffer.0,
+                self.samplers.address,
             ),
             (Binding::Push, &*self.push_zero.0, self.push_zero_address),
         ]
-    }
-
-    /// Takes the case `case` for a view (P15): refused past the table or if a view holds it.
-    /// `Acquire` on success: the release of the view that held it before happens before.
-    pub(crate) fn take(&self, case: u32) -> Result<usize, BridgeError> {
-        let index = case as usize;
-        let slot = self
-            .taken
-            .get(index)
-            .ok_or(BridgeError::InvalidDescription)?;
-        slot.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .map(|_| index)
-            .map_err(|_| BridgeError::CaseTaken)
-    }
-
-    /// Gives the case back, once its view is released. `Release`: pairs with [`BindTable::take`].
-    pub(crate) fn give_back(&self, case: u32) {
-        if let Some(slot) = self.taken.get(case as usize) {
-            slot.store(false, Ordering::Release);
-        }
     }
 
     /// Puts the case `case`, taken by the view `view`, on the stack of the cases that wait for the
@@ -1003,7 +1119,7 @@ impl BindTable {
     /// `K` to reach the epoch read after its empty descriptor, so for a service point after that
     /// one (§3.12, `K < E`).
     ///
-    /// The case is one [`BindTable::take`] gave, so inside the three arrays of the stack, which
+    /// The case is one [`CaseTable::take`] gave, so inside the three arrays of the stack, which
     /// have the length of the cases, and below `u32::MAX`: a case outside them is never given,
     /// said by an assertion of development, and pushes nothing.
     pub(crate) fn wait_for_residency(&self, case: usize, view: NativeSlot, value: u64) {
@@ -1070,62 +1186,35 @@ impl BindTable {
         });
         // Inside the table: each index came from a case taken by its view, so no write is
         // refused; said by an assertion of development.
-        let written = self.write_each(ready);
+        let written = self.resources.write_each(ready);
         debug_assert!(written.is_ok(), "a waiting case is inside the table");
     }
 
-    /// Writes the empty descriptor in the case of `view`: the address of the neutral buffer for a
-    /// view of a buffer, the identifier of the neutral texture for a view of a texture. Nothing
-    /// for an object without a case.
-    pub(crate) fn write_null(&self, view: &NativeObject) -> Result<(), BridgeError> {
-        let neutral = match view {
-            NativeObject::BufferView { .. } => self.neutral_buffer,
-            _ => self.neutral_texture,
-        };
-        view.case()
-            .map_or(Ok(()), |case| self.write(case as usize, neutral))
-    }
-
-    /// Writes `value` in the case of index `case` (P15): the case is inside the table, and held
-    /// by the caller, which alone writes it. A case past the table, or not aligned, is refused
-    /// (`gpu.out_of_bounds`), nothing written.
-    pub(crate) fn write(&self, case: usize, value: u64) -> Result<(), BridgeError> {
-        self.write_each(core::iter::once((case, value)))
-    }
-
-    /// Writes each value of `writes` in its case, as [`BindTable::write`] does, the contents of
-    /// the buffer read once (one message) for them all; the first case refused stops the writes.
-    fn write_each(
-        &self,
-        writes: impl IntoIterator<Item = (usize, u64)>,
-    ) -> Result<(), BridgeError> {
-        let cases = self.buffer.0.contents().cast::<u64>().as_ptr();
-        for (case, value) in writes {
-            let target = cases.wrapping_add(case);
-            if case >= self.taken.len() || !target.is_aligned() {
-                return Err(BridgeError::OutOfBounds);
+    /// The table of the case of `object`, the case, and what it holds once emptied: `None` for an
+    /// object without a case.
+    fn place_of(&self, object: &NativeObject) -> Option<(&CaseTable, u32, u64)> {
+        match object {
+            NativeObject::BufferView { case } => {
+                Some((&self.resources, *case, self.neutral_buffer))
             }
-            // SAFETY: P15 — `case` is inside the table and the case aligned (both compared
-            // above), the buffer holding `taken.len()` cases of `CASE_BYTES` bytes; the buffer is
-            // in shared memory, its contents pointer valid while the table holds the buffer; the
-            // case is written by its holder alone, or at the opening before any view exists. The
-            // GPU may read it meanwhile: a stale index reads the old or the new identifier, never
-            // memory of the processor (P16, not held for a shader that reads a stale index).
-            unsafe { target.write_volatile(value) };
+            NativeObject::TextureView { case, .. } => {
+                Some((&self.resources, *case, self.neutral_texture))
+            }
+            NativeObject::Sampler { case, .. } => {
+                Some((&self.samplers, *case, self.neutral_sampler))
+            }
+            _ => None,
         }
-        Ok(())
     }
 
-    /// The value in the case of index `case`, for the tests.
-    #[cfg(test)]
-    pub(crate) fn read(&self, case: usize) -> Option<u64> {
-        let cases = self.buffer.0.contents().cast::<u64>().as_ptr();
-        let target = cases.wrapping_add(case);
-        if case >= self.taken.len() || !target.is_aligned() {
-            return None;
-        }
-        // SAFETY: P15 — as `write`: inside the table, aligned, the buffer alive.
-        Some(unsafe { target.read_volatile() })
+    /// Writes the empty descriptor in the case of `object`: the address of the neutral buffer for
+    /// a view of a buffer, the identifier of the neutral texture for a view of a texture, that of
+    /// the neutral sampler for a sampler. Nothing for an object without a case.
+    pub(crate) fn write_null(&self, object: &NativeObject) -> Result<(), BridgeError> {
+        self.place_of(object)
+            .map_or(Ok(()), |(table, case, neutral)| {
+                table.write(case as usize, neutral)
+            })
     }
 
     /// The identifier of the neutral texture, for the tests.
@@ -1139,6 +1228,12 @@ impl BindTable {
     pub(crate) fn neutral_buffer(&self) -> u64 {
         self.neutral_buffer
     }
+
+    /// The identifier of the neutral sampler, for the tests.
+    #[cfg(test)]
+    pub(crate) fn neutral_sampler(&self) -> u64 {
+        self.neutral_sampler
+    }
 }
 
 /// Makes the view of `desc` on `object` (F7): refused if a shader would write memory the
@@ -1151,6 +1246,7 @@ impl BindTable {
 pub(crate) fn new_view(
     object: &NativeObject,
     desc: &ViewDesc,
+    part: Option<ViewPart>,
     table: &BindTable,
 ) -> Result<(NativeObject, usize, u64), BridgeError> {
     let (case, value, view) = match object {
@@ -1166,13 +1262,18 @@ pub(crate) fn new_view(
             if !buffer.usage.contains(use_needed) {
                 return Err(BridgeError::UsageMismatch);
             }
-            let case = table.take(desc.case)?;
+            let start =
+                part.map_or(Ok(0), |part| part.check(buffer.bytes).map(|()| part.offset))?;
+            let case = table.resources.take(desc.case)?;
             (
                 case,
-                buffer.gpu_address,
+                // Inside the buffer, whose addresses are those of 64 bits the API gave.
+                buffer.gpu_address + start,
                 NativeObject::BufferView { case: desc.case },
             )
         }
+        // A part names bytes: a texture has none.
+        NativeObject::Texture(_) if part.is_some() => return Err(BridgeError::UsageMismatch),
         NativeObject::Texture(texture) => {
             if desc.writable && texture.kind.visible_to_processor() {
                 return Err(BridgeError::ViewNotAllowed);
@@ -1186,13 +1287,13 @@ pub(crate) fn new_view(
                 return Err(BridgeError::UsageMismatch);
             }
             // The case first: a case held by another view costs no native view.
-            let case = table.take(desc.case)?;
+            let case = table.resources.take(desc.case)?;
             let Some(native) = texture
                 .native
                 .0
                 .newTextureViewWithPixelFormat(pixel_format(texture.format))
             else {
-                table.give_back(desc.case);
+                table.resources.give_back(desc.case);
                 return Err(BridgeError::NativeRefused);
             };
             let value = native.gpuResourceID().to_raw();
@@ -1210,11 +1311,11 @@ pub(crate) fn new_view(
     Ok((view, case, value))
 }
 
-/// Gives a released object back: its last count falls here, at the service point. A view gives
-/// its case back.
+/// Gives a released object back: its last count falls here, at the service point. A view and
+/// a sampler give their case back.
 pub(crate) fn give_back(object: Option<Arc<NativeObject>>, table: &BindTable) {
-    if let Some(case) = object.as_deref().and_then(NativeObject::case) {
-        table.give_back(case);
+    if let Some((cases, case, _)) = object.as_deref().and_then(|object| table.place_of(object)) {
+        cases.give_back(case);
     }
     drop(object);
 }
@@ -1334,32 +1435,34 @@ mod tests {
         }
     }
 
-    /// `pass_binds_blocks_of_zeros_of_their_own` (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 4 (d) and (e); 15 of the third
-    /// round): with a neutral buffer smaller than both, a pass binds at the samplers a block of
-    /// zeros of [`SAMPLER_SLOTS_LOWEST`] cases, and at the push data one of
-    /// [`PUSH_DATA_HIGHEST`] bytes, neither the neutral buffer. Fault seen failing: the neutral
-    /// buffer bound at the samplers, eight bytes long. On each path.
+    /// `a_pass_binds_the_two_tables_and_zeros_of_its_own`
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+    /// line 4 (d) and (e)): a pass binds at the resources and at the samplers the whole table of
+    /// each, and at the push data a block of zeros of [`PUSH_DATA_HIGHEST`] bytes, whatever the size
+    /// of the neutral buffer, smaller here. Faults seen failing: the table of resources bound at the
+    /// samplers; the neutral buffer bound at the push data. On each path.
     #[test]
-    fn pass_binds_blocks_of_zeros_of_their_own() {
-        /// A neutral buffer smaller than both blocks.
+    fn a_pass_binds_the_two_tables_and_zeros_of_its_own() {
+        /// A neutral buffer smaller than the block of push data.
         const SMALL_NEUTRAL: u64 = 8;
         for (adapter, api) in paths() {
-            let opened = open(
-                adapter,
-                &crate::device::OpenOptions {
-                    neutral_buffer_bytes: SMALL_NEUTRAL,
-                    ..options(api)
-                },
-            )
-            .must();
-            let [_, samplers, push] = opened.device.bind_table().pass_bindings();
-            for ((binding, buffer, address), bytes) in [
-                (
-                    samplers,
-                    u64::from(SAMPLER_SLOTS_LOWEST) * CASE_BYTES as u64,
-                ),
-                (push, PUSH_DATA_HIGHEST),
-            ] {
+            let usual = options(api);
+            let asked = crate::device::OpenOptions {
+                neutral_buffer_bytes: SMALL_NEUTRAL,
+                // Another size than the table of resources, so that the two never pass for each
+                // other.
+                sampler_cases: usual.table_cases + 1,
+                ..usual
+            };
+            let opened = open(adapter, &asked).must();
+            let bytes_of = |cases: usize| (cases * CASE_BYTES) as u64;
+            let bound = opened.device.bind_table().pass_bindings();
+            for ((binding, buffer, address), (expected, bytes)) in bound.into_iter().zip([
+                (Binding::Resources, bytes_of(asked.table_cases)),
+                (Binding::Samplers, bytes_of(asked.sampler_cases)),
+                (Binding::Push, PUSH_DATA_HIGHEST),
+            ]) {
+                assert_eq!(binding, expected, "{api:?}");
                 assert_eq!(buffer.length() as u64, bytes, "{api:?}: {binding:?}");
                 assert_eq!(buffer.gpuAddress(), address, "{api:?}: {binding:?}");
             }

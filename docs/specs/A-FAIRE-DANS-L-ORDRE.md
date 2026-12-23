@@ -4,38 +4,37 @@
 
 | Ordre | Spec |
 |---:|---|
-| 229 | [Boucle d'image : limite des pistes changée en marche](P1-coeur-du-moteur/377-boucle-d-image-limite-des-pistes-en-marche) |
-| 230 | [Commandes : rejeu daté sur toutes les pistes](P1-coeur-du-moteur/378-commandes-rejeu-date-par-piste) |
-| 231 | [Boucle d'image : le rejeu attend l'action du pas](P1-coeur-du-moteur/379-boucle-d-image-rejeu-attend-son-action) |
 | 232 | [Boucle d'image : mesure du retard du réveil](P1-coeur-du-moteur/380-boucle-d-image-mesure-du-reveil) |
 | 233 | [Boucle d'image : réveil à l'instant juste](P1-coeur-du-moteur/381-boucle-d-image-reveil-precis) |
 | 234 | [Shaders : banc chaîne vers Metal](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) |
 | 235 | [Shaders : Slang compilés pour Metal](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) |
 | 236 | [Graphe de rendu : sortie](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) |
-| 237 | [Affichage : passe finale en SDR](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) |
-| 238 | [Rendu : première image 3D](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) |
-| 239 | [Carte graphique : noyaux somme préfixe et tri](P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri) |
 | 240 | [Rendu de base, deuxième partie](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) |
-| 241 | [Scènes : commandes et module](P1-coeur-du-moteur/119-scenes-commandes-et-module) |
+| 405 | [Fenêtre : en-tête et boutons du système](P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete) |
 | 242 | [Éditeur : fenêtre principale](P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale) |
-| 243 | [Éditeur : boutons du système](P3-rendu-3d-editeur-et-personnages/357-editeur-boutons-du-systeme) |
+| 406 | [Fenêtre : menu natif](P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif) |
+| 407 | [Fenêtre : alertes et notifications](P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications) |
+| 408 | [Fenêtre : boîtes de fichiers](P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers) |
+| 409 | [Fenêtre : surfaces](P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces) |
+| 410 | [Fenêtre : bulles du système](P2-fenetre-carte-graphique-et-affichage/408-fenetre-bulles-du-systeme) |
 | 244 | [Éditeur : services du système](P3-rendu-3d-editeur-et-personnages/358-editeur-services-du-systeme) |
+| 285 | [Boucle d'image : calage des images](P2-fenetre-carte-graphique-et-affichage/289-boucle-d-image-calage-des-images) |
+| 288 | [Affichage : rythme et redessin à la demande](P2-fenetre-carte-graphique-et-affichage/292-affichage-rythme-et-redessin-a-la-demande) |
+| 289 | [Affichage : marqueurs et latence](P2-fenetre-carte-graphique-et-affichage/293-affichage-marqueurs-et-latence) |
 | 245 | [Éditeur : affichage](P3-rendu-3d-editeur-et-personnages/359-editeur-affichage) |
 | 246 | [Éditeur : vue du rendu](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) |
 | 247 | [Éditeur : sélection et inspecteur](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) |
-| 248 | [Commandes pour le monde](P1-coeur-du-moteur/069-commandes-pour-le-monde) |
 | 249 | [Monde : retour en arrière, deuxième partie](P1-coeur-du-moteur/249-monde-retour-en-arriere-ordre-des-lots) |
 | 250 | [Monde : valeurs des commandes du monde](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) |
 | 251 | [Monde : photo du monde pour le retour en arrière](P1-coeur-du-moteur/382-monde-photo-du-monde-par-archetype) |
-| 252 | [Boucle d'image : retour en arrière](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) |
-| 253 | [Monde : fenêtre de rangs](P1-coeur-du-moteur/077-monde-fenetre-de-rangs) |
 | 254 | [Boucle d'image : nœud parallèle](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) |
-| 255 | [Boucle d'image : table des systèmes](P1-coeur-du-moteur/097-boucle-d-image-table-des-systemes) |
+| 252 | [Boucle d'image : retour en arrière](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) |
 | 256 | [Boucle d'image : mondes prêtés](P1-coeur-du-moteur/098-boucle-d-image-mondes-pretes) |
 | 257 | [Boucle d'image : regel des types](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) |
 | 258 | [Boucle d'image : étalonnage de la photo](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) |
 | 259 | [Boucle d'image : service par piste](P1-coeur-du-moteur/191-boucle-d-image-service-par-piste) |
 | 260 | [Socle : réglages intégration sur l'exemple](P1-coeur-du-moteur/107-socle-reglages-integration-sur-l-exemple) |
+| 269 | [Commandes : destruction annulable](P1-coeur-du-moteur/186-commandes-destruction-annulable) |
 | 261 | [Socle : réglages retours des commandes](P1-coeur-du-moteur/187-socle-reglages-retours-des-commandes) |
 | 262 | [Socle : réglages borne lue sur l'appareil](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) |
 | 263 | [Scènes : projection incrémentale](P1-coeur-du-moteur/116-scenes-projection-incrementale) |
@@ -43,8 +42,8 @@
 | 265 | [Ordonnanceur : destructeurs en panique](P1-coeur-du-moteur/166-ordonnanceur-destructeurs-en-panique) |
 | 266 | [Socle : étalonnage du chronomètre hors démarrage](P1-coeur-du-moteur/172-socle-etalonnage-du-chronometre-hors-demarrage) |
 | 267 | [Commandes : l'arrêt garde le travail non enregistré](P1-coeur-du-moteur/188-commandes-arret-garde-le-travail-non-enregistre) |
+| 241 | [Scènes : commandes et module](P1-coeur-du-moteur/119-scenes-commandes-et-module) |
 | 268 | [Socle : commandes de mémoire](P1-coeur-du-moteur/189-socle-commandes-de-memoire) |
-| 269 | [Commandes : destruction annulable](P1-coeur-du-moteur/186-commandes-destruction-annulable) |
 | 270 | [Commandes : plan de confirmation](P1-coeur-du-moteur/229-commandes-plan-de-confirmation) |
 | 271 | [Commandes : parité des outils](P1-coeur-du-moteur/239-commandes-parite-des-outils) |
 | 272 | [Commandes : essai de bout en bout](P1-coeur-du-moteur/240-commandes-essai-de-bout-en-bout) |
@@ -52,25 +51,22 @@
 | 274 | [Socle : horloge comptée](P1-coeur-du-moteur/212-socle-horloge-comptee) |
 | 275 | [Outillage : faits d'essai communs](P1-coeur-du-moteur/185-outillage-faits-d-essai-communs) |
 | 276 | [Socle : profilage enregistreur de traces](P1-coeur-du-moteur/192-socle-profilage-enregistreur-de-traces) |
+| 279 | [Outillage : étape présence des modules](P1-coeur-du-moteur/223-outillage-etape-presence-des-modules) |
 | 277 | [Outillage : build liaison dynamique](P1-coeur-du-moteur/193-outillage-build-liaison-dynamique) |
 | 278 | [Outillage : contrôle dépendances publiques](P1-coeur-du-moteur/195-outillage-controle-dependances-publiques) |
-| 279 | [Outillage : étape présence des modules](P1-coeur-du-moteur/223-outillage-etape-presence-des-modules) |
 | 280 | [Outillage : étape options multijoueur](P1-coeur-du-moteur/224-outillage-etape-options-multijoueur) |
 | 281 | [Outillage : identité entre architectures](P1-coeur-du-moteur/254-outillage-identite-entre-architectures) |
 | 282 | [Monde : clé de cellule sur 128 bits](P1-coeur-du-moteur/255-monde-cle-de-cellule-sur-128-bits) |
 | 283 | [Affichage : calibreur réglages appliqués aussitôt](P2-fenetre-carte-graphique-et-affichage/287-affichage-calibreur-reglages-appliques-aussitot) |
-| 284 | [Affichage : mires d'essai](P2-fenetre-carte-graphique-et-affichage/383-affichage-mires-d-essai) |
-| 285 | [Boucle d'image : calage des images](P2-fenetre-carte-graphique-et-affichage/289-boucle-d-image-calage-des-images) |
-| 286 | [Boucle d'image : accroche des entrées](P2-fenetre-carte-graphique-et-affichage/290-boucle-d-image-accroche-des-entrees) |
 | 287 | [Boucle d'image : présentation tardive](P2-fenetre-carte-graphique-et-affichage/291-boucle-d-image-presentation-tardive) |
-| 288 | [Affichage : rythme et redessin à la demande](P2-fenetre-carte-graphique-et-affichage/292-affichage-rythme-et-redessin-a-la-demande) |
-| 289 | [Affichage : marqueurs et latence](P2-fenetre-carte-graphique-et-affichage/293-affichage-marqueurs-et-latence) |
-| 290 | [Commandes : puits d'actions](P2-fenetre-carte-graphique-et-affichage/318-commandes-puits-d-actions) |
 | 291 | [Affichage : entrées carte et échantillonnage](P2-fenetre-carte-graphique-et-affichage/302-affichage-entrees-carte-et-echantillonnage) |
-| 292 | [Affichage : entrées manettes par gilrs](P2-fenetre-carte-graphique-et-affichage/303-affichage-entrees-manettes-par-gilrs) |
-| 293 | [Affichage : entrées manettes natives Windows](P2-fenetre-carte-graphique-et-affichage/304-affichage-entrees-manettes-natives-windows) |
 | 294 | [Affichage : exemple caméra lue au début de l'image](P2-fenetre-carte-graphique-et-affichage/306-affichage-exemple-camera-lue-au-debut-de-l-image) |
 | 295 | [Affichage : bancs latence garde contre sans garde](P2-fenetre-carte-graphique-et-affichage/315-affichage-bancs-latence-garde-contre-sans-garde) |
+| 284 | [Affichage : mires d'essai](P2-fenetre-carte-graphique-et-affichage/383-affichage-mires-d-essai) |
+| 292 | [Affichage : entrées manettes par gilrs](P2-fenetre-carte-graphique-et-affichage/303-affichage-entrees-manettes-par-gilrs) |
+| 314 | [Affichage : pont Windows vers le système](P2-fenetre-carte-graphique-et-affichage/309-affichage-pont-windows-vers-le-systeme) |
+| 315 | [Affichage : pont Apple vers le système](P2-fenetre-carte-graphique-et-affichage/310-affichage-pont-apple-vers-le-systeme) |
+| 293 | [Affichage : entrées manettes natives Windows](P2-fenetre-carte-graphique-et-affichage/304-affichage-entrees-manettes-natives-windows) |
 | 296 | [Affichage : bancs cadence entrées et présentation](P2-fenetre-carte-graphique-et-affichage/316-affichage-bancs-cadence-entrees-et-presentation) |
 | 297 | [Carte graphique : diagnostic et réouverture de l'appareil](P2-fenetre-carte-graphique-et-affichage/294-carte-graphique-diagnostic-et-reouverture-de-l-appareil) |
 | 298 | [Carte graphique : manuel](P2-fenetre-carte-graphique-et-affichage/384-carte-graphique-manuel) |
@@ -83,14 +79,13 @@
 | 305 | [Carte graphique : pont Direct3D 12, deuxième partie](P2-fenetre-carte-graphique-et-affichage/389-carte-graphique-pont-d3d12-deuxieme-partie) |
 | 306 | [Carte graphique : Direct3D 12, suite](P2-fenetre-carte-graphique-et-affichage/390-carte-graphique-d3d12-suite) |
 | 307 | [Carte graphique : pont Metal, deuxième partie](P2-fenetre-carte-graphique-et-affichage/391-carte-graphique-pont-metal-deuxieme-partie) |
+| 414 | [Carte graphique : dessins encodés par un noyau Metal](P2-fenetre-carte-graphique-et-affichage/412-carte-graphique-dessins-encodes-par-un-noyau-metal) |
 | 308 | [Carte graphique : Metal chemin de composition](P2-fenetre-carte-graphique-et-affichage/299-carte-graphique-metal-chemin-de-composition) |
 | 309 | [Affichage : fenêtre plateformes prises en charge](P2-fenetre-carte-graphique-et-affichage/305-affichage-fenetre-plateformes-prises-en-charge) |
 | 310 | [Affichage : caméra reprojection HDR](P2-fenetre-carte-graphique-et-affichage/300-affichage-camera-reprojection-hdr) |
 | 311 | [Affichage : manuel de l'utilisateur](P2-fenetre-carte-graphique-et-affichage/301-affichage-manuel-de-l-utilisateur) |
 | 312 | [Affichage : exemple rendu minimal sans liaison](P2-fenetre-carte-graphique-et-affichage/307-affichage-exemple-rendu-minimal-sans-liaison) |
 | 313 | [Affichage : bancs caméra relue avant soumission](P2-fenetre-carte-graphique-et-affichage/317-affichage-bancs-camera-relue-avant-soumission) |
-| 314 | [Affichage : pont Windows vers le système](P2-fenetre-carte-graphique-et-affichage/309-affichage-pont-windows-vers-le-systeme) |
-| 315 | [Affichage : pont Apple vers le système](P2-fenetre-carte-graphique-et-affichage/310-affichage-pont-apple-vers-le-systeme) |
 | 316 | [Affichage : pont Android vers le système](P2-fenetre-carte-graphique-et-affichage/311-affichage-pont-android-vers-le-systeme) |
 | 317 | [Affichage : basse latence outils des fabricants](P2-fenetre-carte-graphique-et-affichage/308-affichage-basse-latence-outils-des-fabricants) |
 | 318 | [Affichage : pont OpenXR chargeur et instance](P2-fenetre-carte-graphique-et-affichage/312-affichage-pont-openxr-chargeur-et-instance) |
@@ -103,6 +98,7 @@
 | 325 | [Carte graphique : Metal compilation concurrente](P3-rendu-3d-editeur-et-personnages/339-carte-graphique-metal-compilation-concurrente) |
 | 326 | [Éditeur : cadence d'affichage](P3-rendu-3d-editeur-et-personnages/351-editeur-cadence-d-affichage) |
 | 327 | [Éditeur : sans fenêtre](P3-rendu-3d-editeur-et-personnages/352-editeur-sans-fenetre) |
+| 411 | [Commandes : synonymes des commandes ajoutées](P1-coeur-du-moteur/409-commandes-synonymes-des-commandes-ajoutees) |
 | 328 | [Éditeur : disposition des panneaux](P3-rendu-3d-editeur-et-personnages/354-editeur-disposition-des-panneaux) |
 | 329 | [Éditeur : transactions](P3-rendu-3d-editeur-et-personnages/355-editeur-transactions) |
 | 330 | [Shaders : hasard identique partout](P3-rendu-3d-editeur-et-personnages/392-shaders-hasard-identique) |

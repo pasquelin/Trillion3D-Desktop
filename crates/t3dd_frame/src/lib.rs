@@ -2,7 +2,7 @@
 //! frame slots handed from stage to stage, per-step publication and interpolation, and a
 //! simulation that sleeps when nothing changes.
 //!
-//! Work package P1. Design: `docs/design/frame.md`.
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`.
 //!
 //! The conductor reads the time, takes back the lots that finished, decides, launches step,
 //! service and image lots on the workers, and sleeps until its next deadline. Each track
@@ -23,6 +23,7 @@ pub mod effects;
 pub mod family;
 mod history;
 pub mod idle;
+pub mod input;
 pub mod interp;
 pub mod pacing;
 #[cfg(feature = "paired-tracks")]

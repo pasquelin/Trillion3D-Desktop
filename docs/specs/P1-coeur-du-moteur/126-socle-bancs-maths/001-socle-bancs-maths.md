@@ -12,7 +12,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Neuf ou complément** : complément
 - **Design qui le demande** : `core.md` §3.14 (T-CPU-12)
 - **Question** : `fearless_simd` contre `wide` sur les séries
-- **Fiche** : `core.md` (amendée)
+- **Fiche** : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (amendée)
 - **Qui attend ses réponses** : aucun lot (DEC-223) : mesuré après la validation (point C-M11)
 
 ## Rapport

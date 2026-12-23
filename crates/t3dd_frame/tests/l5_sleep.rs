@@ -1,4 +1,4 @@
-//! The sleep of a track and its wake (`docs/design/frame.md` §3.10, §12): a
+//! The sleep of a track and its wake (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10, §12): a
 //! step that changes nothing ends the play of its track, unless a system
 //! keeps it awake or `frame.idle.sleep` is off; a track does not fall asleep before its last
 //! write; `frame.idle.verify` says a step the sleep would have skipped that wrote, and only

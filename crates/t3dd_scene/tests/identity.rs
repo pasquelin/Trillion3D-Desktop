@@ -1,4 +1,4 @@
-//! The tests of the document, the identities and the index (docs/design/scene.md §3.6, §3.8,
+//! The tests of the document, the identities and the index (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.6, §3.8,
 //! §3.10, §3.20, §3.22.2, §12; lot scene-L2): a document read then written gives its bytes
 //! back; every field is written, so a default the code changes moves no document; what the
 //! code does not know is kept, written back, and read again when its module returns;

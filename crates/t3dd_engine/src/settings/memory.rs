@@ -1,4 +1,4 @@
-//! The settings `memory.*` (docs/design/core.md §9): declared here for
+//! The settings `memory.*` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9): declared here for
 //! `t3dd_alloc`, which cannot see the registry, each default and each bound named by the
 //! constant of the crate that reads it, a bound the crate neither reads nor checks written
 //! once here. One set per domain; a closed choice is the type of `t3dd_alloc` itself, whose
@@ -634,7 +634,7 @@ pub struct MemoryBlockSettings {
     #[setting(default = derived(direct_min_bytes,
                                 reads = [MEMORY_PAGE_BYTES, MemoryBlockSettings::DIRECT_MIN_PAGES_NAME,
                                          MemoryBlockSettings::DIRECT_MIN_FLOOR_BYTES_NAME]),
-              origin = "to_measure: B3 of core.md §6.7",
+              origin = "to_measure: B3 of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §6.7",
               sources = "project, session", writer = author,
               takes_effect = reload(resource("direct_buffers"), reason = "a buffer is placed when it is made"))]
     pub direct_min_bytes: Option<u64>,
@@ -643,7 +643,7 @@ pub struct MemoryBlockSettings {
     /// at the bounds of `memory.block.direct_min_bytes`.
     #[reflect(range(PAGES_LOWEST..=DIRECT_MIN_PAGES_HIGHEST), unit = "count(pages)")]
     #[setting(default = DEFAULT_DIRECT_MIN_PAGES, machine = none,
-              origin = "to_measure: B3 of core.md §6.7",
+              origin = "to_measure: B3 of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §6.7",
               sources = "project", writer = author,
               takes_effect = reload(resource("direct_buffers"), reason = "a buffer is placed when it is made"))]
     pub direct_min_pages: u32,
@@ -682,7 +682,7 @@ pub struct MemoryBudgetSettings {
 pub struct MemorySettings {
     /// What is written once at load by the thread that will use it.
     #[setting(default = derived(prefault, reads = [OS]),
-              origin = "to_measure: B2 of core.md §6.7, platform by platform",
+              origin = "to_measure: B2 of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §6.7, platform by platform",
               sources = "project, platform, session", writer = author,
               takes_effect = reload(resource("arenas"), reason = "an arena and a pool are written when they are made"))]
     pub prefault: Prefault,

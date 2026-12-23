@@ -45,7 +45,7 @@ error_codes! {
     /// on a panic: the loop was asked to leave, and the host stopped as the panic unwound.
     pub CONDUCTOR_PANICKED = "engine.conductor_panicked";
     /// The main track of the host is held already: by its conductor, by the facade, or by the
-    /// opener given before (`docs/design/core.md` amendment 68 point 11).
+    /// opener given before (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 11).
     pub MAIN_TRACK_HELD = "engine.main_track_held";
     /// The program holds the main track and has not opened it with its waker yet, or has closed
     /// it since (the message says which): no server starts then (amendment 68 point 6 (i)).
@@ -95,15 +95,15 @@ refusal!(
 refusal!(SCHEDULER, "correct the setting of the scheduler named");
 refusal!(
     HELD,
-    "start the host without a conductor with MainTrackHolder::Program, and take the opener once"
+    "in a host with a conductor, take MainTrackHolder::Beside; without one, MainTrackHolder::Program; and take the opener once"
 );
 refusal!(
     NOT_OPEN,
-    "open the main track and set its waker (ProgramTrackOpener::open) before starting a server"
+    "open the track of the program and set its waker (ProgramTrackOpener::open) before starting a server"
 );
 refusal!(
     CLOSED,
-    "start every server while the main track is open, before the program closes it"
+    "start every server while the track of the program is open, before the program closes it"
 );
 refusal!(
     RUNNING,
@@ -234,7 +234,7 @@ pub fn main_track_held() -> EngineError {
         MAIN_TRACK_HELD,
         &HELD,
         String::from(
-            "the main track of this host is held already: by its conductor, by the facade, or by the opener given before",
+            "the track asked for the program is held already: by the conductor of the host, by its facade, or by the opener given before",
         ),
     )
 }
@@ -244,7 +244,7 @@ pub fn main_track_not_open() -> EngineError {
     refused(
         MAIN_TRACK_NOT_OPEN,
         &NOT_OPEN,
-        String::from("the program holds the main track and has not opened it with its waker yet"),
+        String::from("the program holds a track and has not opened it with its waker yet"),
     )
 }
 
@@ -254,7 +254,7 @@ pub fn main_track_closed() -> EngineError {
     refused(
         MAIN_TRACK_NOT_OPEN,
         &CLOSED,
-        String::from("the program holds the main track and has closed it: no server starts now"),
+        String::from("the program holds a track and has closed it: no server starts now"),
     )
 }
 

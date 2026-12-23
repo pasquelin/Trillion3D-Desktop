@@ -5,8 +5,8 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 
 Les questions 1 à 9 sont **toutes tranchées** par le mainteneur le 2026-11-27 (DEC-241, DEC-242) :
 sa réponse suit chaque question, et les options non retenues restent écrites, comme écartées.
-Les questions 10, 11 et 12 (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md) : le plancher de tvOS et de visionOS ;
-la vue de fenêtre qui héberge déjà une couche ; l'image neutre sous Metal) sont **tranchées** le 2026-11-29 (DEC-252). Les questions 13 et 14 (amendement [`023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image`](amendements/023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image.md) ; la question 13 reprise par le amendement [`024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords`](amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md) ligne 3) sont **ouvertes**, posées au retour du mainteneur. Recommandation en premier, sauf aux questions 3 et 8, qui n'en avaient pas (la conduite
+Les questions 10, 11 et 12 (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md) : le plancher de tvOS et de visionOS ;
+la vue de fenêtre qui héberge déjà une couche ; l'image neutre sous Metal) sont **tranchées** le 2026-11-29 (DEC-252). Les questions 13 et 14 (amendement [`023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image`](001-gpu-sommaire-et-validation.md) ; la question 13 reprise par le amendement [`024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords`](001-gpu-sommaire-et-validation.md) ligne 3) sont **ouvertes**, posées au retour du mainteneur. Recommandation en premier, sauf aux questions 3 et 8, qui n'en avaient pas (la conduite
 du chantier ; la règle du projet contre son coût) ; pour chacune, en une phrase simple, ce que le
 choix change pour vous.
 
@@ -73,7 +73,7 @@ choix change pour vous.
    éteint, il ne coûte rien, et sans tâche à double version il ne lit que deux compteurs par
    image ; il faut alors amender `core.md` (§13.6). (b) Non : l'auteur le prend quand il a du
    travail à déplacer.
-   **Réponse du mainteneur (DEC-241)** : (a), actif par défaut ; l'amendement de `core.md` est demandé mot pour mot (§13.6).
+   **Réponse du mainteneur (DEC-241)** : (a), actif par défaut ; l'amendement de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` est demandé mot pour mot (§13.6).
 7. **Quel seuil pour C-5, la scène immobile, côté carte graphique ?** La règle 05 vous le fait
    fixer. Ce que ça change pour vous : quand rien ne bouge, la carte graphique ne travaille
    (presque) pas, ce qui économise la batterie et la chaleur, et le banc le vérifie à chaque
@@ -114,7 +114,7 @@ choix change pour vous.
    plan, et la soumission vérifie que la suite soumise est celle du plan : une comparaison par
    bande en régime. Ce n'est pas tout à fait sans coût : un graphe qui change à chaque image se
    recompile à chaque image, et ce coût entre alors dans l'image ; il ne voit pas non plus un
-   accès non déclaré ; et il demande l'accord de `render-graph.md`, qui cède le calcul des
+   accès non déclaré ; et il demande l'accord de `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`, qui cède le calcul des
    coupures. **Elle demande aussi une seconde exception, à une autre règle** : les
    crates-frontière n'ont « aucune logique du moteur » (`07-conventions-rust.md`) ; déduire les
    coupures des accès déclarés, c'est le calcul du render graph, qui entrerait dans les trois
@@ -122,7 +122,7 @@ choix change pour vous.
    **Ce que la voie (c) changerait dans ce design**, si elle était choisie : `PassRecorder::cuts`
    et le type `SyncCut` (§4) cessent d'être publics ; le format des bandes (§3.10) n'a plus de
    mots de coupures écrits par l'appelant, mais le rang de la passe dans le plan validé ; le
-   §13.6 ne demande plus à `render-graph.md` d'émettre les coupures, mais de donner à la couche
+   §13.6 ne demande plus à `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` d'émettre les coupures, mais de donner à la couche
    son graphe compilé (passes, ressources, accès déclarés, ordre) et de recevoir le plan validé ;
    la chaîne des dispositions du §3.9 devient une partie du plan ; les lots touchés sont
    `gpu-L3` (format des bandes, vérification du plan à la soumission), `gpu-L5` (le
@@ -155,7 +155,7 @@ choix change pour vous.
    n'est pas mesuré (même banc).
    **Réponse du mainteneur (DEC-241)** : (a), le cache est relu et la limite déclarée (§3.14) ; (b) est écartée.
 
-10. **(Tranchée le 2026-11-29, DEC-252 ; posée par le amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 12.) Le moteur s'ouvre-t-il sur Apple TV (tvOS) et sur le
+10. **(Tranchée le 2026-11-29, DEC-252 ; posée par le amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 12.) Le moteur s'ouvre-t-il sur Apple TV (tvOS) et sur le
     casque d'Apple (visionOS) ?** Ce que ça change pour vous : un jeu fait avec le moteur peut
     tourner, ou non, sur ces deux appareils ; aujourd'hui, la couche graphique y refuse de
     démarrer, en le disant. Le plancher validé (DEC-241) ne nomme que macOS 15, iOS 18 et
@@ -185,8 +185,8 @@ choix change pour vous.
     où s'ouvrir tant que (b) tient. Rien d'autre ne change.
     **Avant la réponse** : (b) s'appliquait, sans constante de version pour ces deux
     systèmes dans le code.
-    **Réponse du mainteneur (2026-11-29, DEC-252)** : (a), tvOS 18 et visionOS 2 entrent au plancher, sous la même famille de carte (Apple7) ; conçus sans être mesurés tant qu'aucun appareil ne les porte ; portée au corps par le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md) (§3.5, §3.6, §3.20, §9, §13.1, P2, P169, P170, F2) ; (b) est écartée.
-11. **(Tranchée le 2026-11-29, DEC-252 ; posée par le amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 17.) Sous macOS, que faire d'une vue de fenêtre qui porte
+    **Réponse du mainteneur (2026-11-29, DEC-252)** : (a), tvOS 18 et visionOS 2 entrent au plancher, sous la même famille de carte (Apple7) ; conçus sans être mesurés tant qu'aucun appareil ne les porte ; portée au corps par le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md) (§3.5, §3.6, §3.20, §9, §13.1, P2, P169, P170, F2) ; (b) est écartée.
+11. **(Tranchée le 2026-11-29, DEC-252 ; posée par le amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 17.) Sous macOS, que faire d'une vue de fenêtre qui porte
     déjà une couche posée par son propriétaire ?** Ce que ça change pour vous : le moteur dessine
     dans sa propre petite vue, posée sous les autres vues de la fenêtre ; une vue qui « héberge »
     déjà sa propre couche ne doit pas recevoir de vue en plus (règle d'Apple), et rien ne permet
@@ -194,12 +194,12 @@ choix change pour vous.
     de telles vues.
     (a) **Recommandé** : accepter la limite, dite au §3.20 et au §13.2. Raison : la bibliothèque
     retenue n'en fait pas, et un éditeur pose ses vues à côté de celle du moteur. Coût : rien.
-    (b) Demander à `presentation.md` que la couche des fenêtres crée, pour chaque surface, une vue
+    (b) Demander à `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` que la couche des fenêtres crée, pour chaque surface, une vue
     faite pour elle, que le moteur reçoit : la limite disparaît. Coût : une vue de plus que
-    `presentation.md` crée et tient, et un amendement de ce design-là.
+    `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` crée et tient, et un amendement de ce design-là.
     **Avant la réponse** : (a) s'appliquait.
     **Réponse du mainteneur (2026-11-29, DEC-252)** : (a), la limite est acceptée, dite au §3.20 et au §13.2 ; (b) est écartée.
-12. **(Tranchée le 2026-11-29, DEC-252 ; posée par le amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11.) Sous Metal, une ressource neuve peut-elle montrer une
+12. **(Tranchée le 2026-11-29, DEC-252 ; posée par le amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 11.) Sous Metal, une ressource neuve peut-elle montrer une
     image neutre pendant une image ?** Ce que ça change pour vous : sur Mac et iPhone, une texture
     ou un tampon de grande taille, créé à part (hors des grands blocs de mémoire), n'est
     utilisable par la carte qu'après le point de service qui suit sa création. Sous Windows,
@@ -238,7 +238,7 @@ choix change pour vous.
     **Avant la réponse** : (a) s'appliquait.
     **Réponse du mainteneur (2026-11-29, DEC-252)** : (a), le délai d'une image est gardé pour une grande ressource créée à part sous Metal, dit au contrat (§3.8, `buffer_state`, `texture_state`) ; (b) et (c) sont écartées.
 
-13. **(Posée le 2026-12-05 par le amendement [`023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image`](amendements/023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image.md), ligne 6 ; reprise le même jour par le amendement [`024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords`](amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md),
+13. **(Posée le 2026-12-05 par le amendement [`023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image`](001-gpu-sommaire-et-validation.md), ligne 6 ; reprise le même jour par le amendement [`024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords`](001-gpu-sommaire-et-validation.md),
     ligne 3.) Retire-t-on le réglage de la longueur du nom d'une carte dans le journal,
     `gpu.adapter.name_bytes`, qui n'a plus d'objet ?** Ce que ça change pour vous : quand le moteur
     refuse une carte graphique (trop ancienne, ou qui tourne sur le processeur), il écrit pourquoi
@@ -255,13 +255,13 @@ choix change pour vous.
     - Ce que cela coûte : une ligne du design sans effet, et un écart qui reste ouvert.
     **Avant la réponse** : le réglage n'est pas écrit ; l'écart est suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 
-14. **(Posée le 2026-12-05 par le amendement [`023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image`](amendements/023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image.md), ligne 1.) Quand on baisse à la main le nombre de
+14. **(Posée le 2026-12-05 par le amendement [`023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image`](001-gpu-sommaire-et-validation.md), ligne 1.) Quand on baisse à la main le nombre de
     réserves de commandes d'une file (`gpu.pools.max_per_queue`), que doit-on perdre d'abord ?**
     Ce que ça change pour vous : rien avec les valeurs par défaut. Si quelqu'un baisse ce réglage,
     le moteur doit renoncer à quelque chose : soit encoder chaque image avec moins de fils en même
     temps (l'image reste entière, elle prend un peu plus de temps à préparer), soit garder moins
     de réserve pour les moments de pointe (là, une image peut être sautée).
-    (a) **Recommandé** : moins de fils en même temps (ce que fait le amendement [`023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image`](amendements/023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image.md)).
+    (a) **Recommandé** : moins de fils en même temps (ce que fait le amendement [`023-ce-que-gpu-metal-accords-a-trouve-la-borne-des-cases-d-image`](001-gpu-sommaire-et-validation.md)).
     - Ce que vous voyez : sous un réglage trop bas, des images un peu plus lentes à préparer,
       jamais une image sautée pour cette raison.
     - Ce que cela coûte : rien de plus ; le moteur sait le faire sans connaître le nombre de fils.

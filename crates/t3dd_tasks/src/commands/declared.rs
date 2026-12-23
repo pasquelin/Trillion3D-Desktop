@@ -1,4 +1,4 @@
-//! The commands `task.*` (`docs/design/ordonnanceur.md` §9): global, immediate, read on the
+//! The commands `task.*` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/010-ordonnanceur-surface-de-commande.md` §9): global, immediate, read on the
 //! caller's thread, off the frame, through the scheduler the facade publishes
 //! (`SchedulerHandle`). Three change the state of the session, each with its plan:
 //! `task.system.resume`, `task.counter.clear` and `task.topology.reread`.
@@ -331,7 +331,7 @@ mod set {
     /// plays, `min(s + H, M)` and its terms, the estimate of memory of a creation and its source,
     /// the mode of play and the priority its helpers took — what the system refused —, the state
     /// of the guard of the image, the helpers born, allowed and busy per set, and the steps of
-    /// preparation taken by the helpers and by the others (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`).
+    /// preparation taken by the helpers and by the others (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
     #[command(
         name = "task.preparation.status",
         effect = observe,
@@ -436,18 +436,24 @@ mod set {
         pub resumed: Vec<SuspendedEntry>,
     }
 
-    /// The suspended systems `args` names.
+    /// The suspended systems `args` names, each once per graph: a system of several passes is
+    /// resumed whole (`Scheduler::resume_system`).
     fn named(
         args: &SystemResumeArgs,
         suspended: Vec<crate::graph::SuspendedSystem>,
     ) -> Result<Vec<crate::graph::SuspendedSystem>, CommandError> {
         let slot = args.slot.as_deref().map(parse_slot).transpose()?;
-        let found: Vec<_> = suspended
-            .into_iter()
-            .filter(|system| {
-                system.name == args.system && slot.is_none_or(|slot| slot == system.slot)
-            })
-            .collect();
+        let mut found: Vec<crate::graph::SuspendedSystem> = Vec::new();
+        for system in suspended {
+            let is_named =
+                system.name == args.system && slot.is_none_or(|slot| slot == system.slot);
+            let pass_of = |first: &crate::graph::SuspendedSystem| {
+                first.slot == system.slot && first.module == system.module
+            };
+            if is_named && !found.iter().any(pass_of) {
+                found.push(system);
+            }
+        }
         if found.is_empty() {
             return Err(CommandError::new(
                 SYSTEM_NOT_SUSPENDED,
@@ -459,9 +465,9 @@ mod set {
 
     /// Relaunch a system suspended after a panic, unless it is switched off.
     ///
-    /// It runs again from the next step; a resume never switches a system on. The system keeps
-    /// what it wrote before its panic; it is suspended again at its next panic. Emits
-    /// `task.system_resumed` once per graph. Under the scope `admin` (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 13).
+    /// It runs again from the next step, every pass of it at once; a resume never switches a
+    /// system on. The system keeps what it wrote before its panic; it is suspended again at its
+    /// next panic. Emits `task.system_resumed` once per graph. Under the scope `admin` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13).
     #[command(
         name = "task.system.resume",
         effect = control,

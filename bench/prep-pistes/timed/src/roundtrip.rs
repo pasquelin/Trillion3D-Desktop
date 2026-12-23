@@ -1,4 +1,4 @@
-//! The part `roundtrip`: curves written in the form of a document (`scene.md` §3.20, one track per
+//! The part `roundtrip`: curves written in the form of a document (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20, one track per
 //! object, each key `{ t = <time>, v = <value>, … }`), the floats by the writers the design retains
 //! (DEC-221: `ryu` for an `f32`, `zmij` for an `f64`), then read back by `toml_parser`, the
 //! design's reader, block by block: each block is written into one buffer and read at once. Each
@@ -18,18 +18,18 @@ use toml_parser::lexer::Token;
 use toml_parser::parser::{Event, EventKind, parse_document};
 use toml_parser::{ErrorSink, ParseError, Source};
 
-/// The head of a document, and the fixed parts of each track: the format of `scene.md` §3.4;
+/// The head of a document, and the fixed parts of each track: the format of `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.4;
 /// a component and a field of the bench's own.
 const HEAD: &str = "format = \"t3dd.scene.v1\"\n";
 const TRACK: &str = "[[object.track]]\ncomponent = \"bench.curve@1\"\nfield = \"value\"\n\n";
 /// The header of a curve's table, as its words.
 const CURVE_TABLE: [&str; 3] = ["object", "track", "curve"];
-/// The ends of a curve: held (`scene.md` §3.20, `before`, `after`).
+/// The ends of a curve: held (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20, `before`, `after`).
 const ENDS: &str = "before = \"hold\"\nafter = \"hold\"\n";
-/// The session part of the identities of the objects (`scene.md` §3.8): any fixed value.
+/// The session part of the identities of the objects (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.8): any fixed value.
 const SESSION: u64 = 0x1f2c_4a1b_7e3d_5f60;
 /// The line that opens an object's block, with the newline before it: each block, from it to the
-/// next, is a TOML document alone (`scene.md` §3.4), which the design reads one at a time.
+/// next, is a TOML document alone (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.4), which the design reads one at a time.
 const BLOCK_START: &str = "\n[[object]]";
 /// The values of a handle: its share of the span, and its value.
 const HANDLE_VALUES: usize = 2;

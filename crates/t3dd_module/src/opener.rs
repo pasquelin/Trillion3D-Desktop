@@ -1,4 +1,4 @@
-//! What a module opens of the scheduler, and from where (`docs/design/core.md` §3.7, §4): one
+//! What a module opens of the scheduler, and from where (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7, §4): one
 //! handle, given at its preparation, that the module clones and keeps — in its prepared value,
 //! in its running state, on its own threads. It opens anywhere out of a step: in its
 //! preparation, at its installation, at node S3, on its own threads.
@@ -243,8 +243,8 @@ impl ModuleOpener {
     /// Attaches the calling thread, the main thread a module was given through the door of the
     /// main thread (`MainThreadDoor`), in the role `Main` at the class `class`: called by the loop
     /// of the module on that thread, once it runs there, never in a preparation, which never
-    /// touches the main thread (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md` point 10 (b); `presentation.md` §3.6,
-    /// `001-socle-du-moteur-et-reglages/amendements/021-la-conformite-de-reglages-l1.md`). The attachment lives with the value it returns, on that thread.
+    /// touches the main thread (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 10 (b); `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` §3.6,
+    /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The attachment lives with the value it returns, on that thread.
     ///
     /// # Errors
     ///
@@ -327,7 +327,7 @@ impl ModuleOpener {
         &self.opener
     }
 
-    /// Posts `work`, a work of the background of `traits` (`001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md`):
+    /// Posts `work`, a work of the background of `traits` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`):
     /// the scheduler plays it off every image and off the service lot — an indivisible work
     /// (`JobTraits::indivisible`) never on a frame worker —, and its end comes back at node S3
     /// (`RunningModule::background_done`), its service asked as it ends. Anywhere out of a step:
@@ -428,7 +428,7 @@ impl ModuleOpener {
     }
 
     /// Cancels the work of the background of `ticket`, posted by the life of this handle, only
-    /// while it is at rest: no step of it ran nor runs (`001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point
+    /// while it is at rest: no step of it ran nor runs (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point
     /// 1). True: the work never steps, and its end comes back `Cancelled` with what it was given.
     /// False once a step began — it runs, or it ran and waits for its next one: the work goes to
     /// its end, and `cancel_background` is the way to stop it —, for any end, and for a ticket of

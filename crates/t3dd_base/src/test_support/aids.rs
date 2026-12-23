@@ -1,7 +1,8 @@
 //! The aids of the tests behind the barrier of the debug assertions: everything [`super`] gives
-//! but the bound of a wait, which it holds itself (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md` point 7).
+//! but the bound of a wait, which it holds itself (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 7).
 
 use core::fmt::Debug;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 
@@ -9,11 +10,11 @@ use crate::mix::xorshift;
 
 /// The outcome of a test, or of a step of one that gives a value: a failure says what went
 /// wrong. Generic for that value alone, `()` by default: an alias makes no code (no
-/// monomorphisation), so it costs nothing to the crates that name it (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md`).
+/// monomorphisation), so it costs nothing to the crates that name it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// The key `text`; a failure of the test when it is not one. The one writing of a key of the
-/// tests of every crate (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md`).
+/// tests of every crate (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub fn name_key(text: &str) -> crate::NameKey {
     match crate::NameKey::new(text) {
         Ok(key) => key,
@@ -30,7 +31,7 @@ static FOLDERS: AtomicU64 = AtomicU64::new(0);
 const NAME_TRIES: u32 = 64;
 
 /// A folder of a test, its own, removed with what it holds when the test ends, failed or not. The
-/// one writing of the folder of a test of every crate (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md`): what has no
+/// one writing of the folder of a test of every crate (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): what has no
 /// dependency on the engine (the benches, `tools/conformity`) takes that of `bench-runner`,
 /// `bench_runner::test_support::TestFolder`.
 #[must_use = "the folder is removed when the value goes"]
@@ -151,18 +152,18 @@ impl Draws {
     }
 }
 
-/// The name of the module that owns the nodes and works of a test (`001-socle-du-moteur-et-reglages/amendements/102-le-repertoire-vide-et-le-module-d-un-essai-ecrits-une-fois.md`).
+/// The name of the module that owns the nodes and works of a test (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub const TEST_MODULE: crate::ModuleName = crate::ModuleName("test");
 
 /// The handle of slot `index`, of its first generation: what a test names when it needs a handle
-/// and no table gave it one (`001-socle-du-moteur-et-reglages/amendements/106-une-seule-mesure-des-allocations-des-essais-et-la-poignee.md`).
+/// and no table gave it one (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub const fn handle_at(index: u32) -> crate::RawHandle {
     handle_at_generation(index, 1)
 }
 
 /// The handle of slot `index`, of generation `generation` (1 or more; 0 is read as 1): what a test
-/// names when the generation it writes and reads back must be another than the first (core.md
-/// `001-socle-du-moteur-et-reglages/amendements/106-une-seule-mesure-des-allocations-des-essais-et-la-poignee.md`).
+/// names when the generation it writes and reads back must be another than the first (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
+/// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub const fn handle_at_generation(index: u32, generation: u32) -> crate::RawHandle {
     crate::RawHandle::new(
         index,
@@ -171,7 +172,7 @@ pub const fn handle_at_generation(index: u32, generation: u32) -> crate::RawHand
 }
 
 /// The allocations `work` makes on this thread, counted by `allocation-counter`: the one measure of
-/// the allocations of the tests (`001-socle-du-moteur-et-reglages/amendements/106-une-seule-mesure-des-allocations-des-essais-et-la-poignee.md`). A macro, not a function: the crate of the
+/// the allocations of the tests (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). A macro, not a function: the crate of the
 /// counter replaces the global allocator of every program it is linked into, so this crate never
 /// names it; the expansion names it in the test that measures, whose `[dev-dependencies]` declare
 /// `allocation-counter` (a program of tests that installs its own allocator never links it).
@@ -184,6 +185,33 @@ macro_rules! allocations_of {
     };
 }
 pub use crate::allocations_of;
+
+/// The blocks a measure of the allocations saw freed, whoever allocated them: the `count_total`
+/// allocations it counted, less the `count_current` it still holds (a free is an allocation less
+/// in the count held). The one writing of the frees of the tests, taken by
+/// [`allocations_and_frees_of!`]: a test counts its frees through that macro.
+#[must_use]
+pub const fn frees_counted(count_total: u64, count_current: i64) -> u64 {
+    count_total.saturating_add_signed(count_current.saturating_neg())
+}
+
+/// The allocations `work` makes on this thread and the blocks it frees there, whoever allocated
+/// them, by one measure of `allocation-counter`, as [`allocations_of!`] counts, the frees by
+/// [`frees_counted`]. For a test that must see nothing dropped on a thread either. A macro, for
+/// the reason [`allocations_of!`] is one. Named by its place,
+/// `t3dd_base::test_support::allocations_and_frees_of!`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! allocations_and_frees_of {
+    ($work:expr) => {{
+        let counted = ::allocation_counter::measure($work);
+        (
+            counted.count_total,
+            $crate::test_support::frees_counted(counted.count_total, counted.count_current),
+        )
+    }};
+}
+pub use crate::allocations_and_frees_of;
 
 /// Fixed (structure): the bound of a wait made inside one other wait bound by
 /// [`super::TEST_WAIT_LIMIT`] (a task held at a gate, a meeting of two elements, a thread held
@@ -248,7 +276,7 @@ pub fn until_within(
 /// A flag of a test set to a value when the guard falls: a hold, a gate or a block the test
 /// placed is lifted at its place in the test, or as the test unwinds after a failure, a panic or
 /// a `?`, so that it never holds a thread past the test. The one writing of that guard of the
-/// tests of every crate (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md` point 2): what a hold waits for at most is
+/// tests of every crate (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 2): what a hold waits for at most is
 /// [`TEST_RUN_LIMIT`], a bound of last resort, the guard letting it go.
 #[must_use = "the flag is set when the guard falls"]
 pub struct Lift<'a> {
@@ -276,7 +304,7 @@ impl Drop for Lift<'_> {
 }
 
 /// Holds the calling thread while the hold `flag` is raised ([`Lift::holding`]). The one wait of
-/// a hold of the tests of every crate, with [`held_until`] (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md` point 2): the
+/// a hold of the tests of every crate, with [`held_until`] (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 2): the
 /// pause between two looks is [`TEST_PAUSE`], the bound of last resort [`TEST_RUN_LIMIT`], above
 /// every wait of the test, so that a hold never lets go by itself before the test saw what it
 /// must.
@@ -337,6 +365,14 @@ pub fn codes_are_distinct_in(codes: &[&crate::ErrorCode], domain: &str) {
     }
 }
 
+/// Checks the numbers the codes of `list` have in an event ([`crate::CodeList::number_of`]) against
+/// `published`, the texts of the codes in the order of their numbers: a code moved, removed or put
+/// before another changes a number a reader of the events knows. A new code goes to the end of both.
+pub fn codes_keep_their_numbers(list: &crate::CodeList, published: &[&str]) {
+    let known: Vec<&str> = list.codes.iter().map(|code| code.as_str()).collect();
+    assert_eq!(known, published, "a number published moved");
+}
+
 /// What `program` run with `arguments` prints, trimmed; `None` when it cannot run or fails: a
 /// trait of the machine a test reads from the system to compare with its own reading.
 pub fn printed(program: &str, arguments: &[&str]) -> Option<String> {
@@ -374,21 +410,44 @@ const _: () = assert!(TEST_RUN_LIMIT.as_nanos() > super::TEST_WAIT_LIMIT.as_nano
 /// Runs `body` on a thread of its own, and fails if it does not end within [`TEST_RUN_LIMIT`];
 /// failed on that thread, it fails with the same message. The bound of a whole test, past which
 /// a fault is said, never a time the test measures.
+///
+/// The calling thread waits parked, and allocates nothing once `body` may run: a channel allocates
+/// as its reader first blocks, which a loaded machine may delay into a window that `body` opened on
+/// the allocations of the process.
 pub fn within_limit<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let limit = TEST_RUN_LIMIT;
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let _ = sender.send(body());
-    });
-    match receiver.recv_timeout(limit) {
-        Ok(value) => value,
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
-            Err(payload) => std::panic::resume_unwind(payload),
-            Ok(()) => panic!("the test ended without its result"),
-        },
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            panic!("the test did not end within {limit:?}")
+    /// Says that the body ended, by its return or its panic, and wakes who waits for it.
+    struct Ended {
+        flag: std::sync::Arc<AtomicBool>,
+        waiter: std::thread::Thread,
+    }
+
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            self.flag.store(true, Ordering::Release);
+            self.waiter.unpark();
         }
+    }
+
+    let limit = TEST_RUN_LIMIT;
+    let flag = std::sync::Arc::new(AtomicBool::new(false));
+    let ended = Ended {
+        flag: std::sync::Arc::clone(&flag),
+        waiter: std::thread::current(),
+    };
+    let started = std::time::Instant::now();
+    let thread = std::thread::spawn(move || {
+        let _ended = ended;
+        body()
+    });
+    while !flag.load(Ordering::Acquire) {
+        let Some(left) = limit.checked_sub(started.elapsed()) else {
+            panic!("the test did not end within {limit:?}")
+        };
+        std::thread::park_timeout(left);
+    }
+    match thread.join() {
+        Ok(value) => value,
+        Err(payload) => std::panic::resume_unwind(payload),
     }
 }
 
@@ -397,7 +456,7 @@ pub fn within_limit<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static
 /// is a `match` without a wildcard, written by the test, that gives each variant the one that
 /// follows it and the last `None`: a variant added stops the compilation there until it is
 /// given an arm. The guard of the `ALL` of a set of members (`define_flags!`,
-/// `001-socle-du-moteur-et-reglages/amendements/065-un-ensemble-de-drapeaux-ecrit-une-fois.md` point 1 (b)), the one writing of that chain for every
+/// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 1 (b)), the one writing of that chain for every
 /// enumeration that has one.
 ///
 /// What it does not hold: a variant added whose arm says `None` while the last before it still
@@ -436,48 +495,106 @@ pub fn is_comment_line(line: &str) -> bool {
 /// a string, never at one written inside a string (`"…"`, raw `r"…"` or `r#"…"#`) or a
 /// character (`'"'`). A string still open at the end of the line keeps the whole line.
 pub fn without_line_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
     let mut at = 0;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'"' => match string_end(bytes, at + 1) {
-                Some(end) => at = end,
-                None => return line,
-            },
-            b'\'' => at = character_end(line, at),
-            b'r' if starts_token(bytes, at) => match raw_string_end(bytes, at) {
-                Some(Some(end)) => at = end,
-                Some(None) => return line,
-                None => at += 1,
-            },
-            _ if bytes[at..].starts_with(LINE_COMMENT.as_bytes()) => {
-                return line.get(..at).unwrap_or(line);
-            }
-            _ => at += 1,
+    while at < line.len() {
+        if line.as_bytes()[at..].starts_with(LINE_COMMENT.as_bytes()) {
+            return line.get(..at).unwrap_or(line);
         }
+        at = literal_at(line, at).map_or(at + 1, |literal| literal.end);
     }
     line
 }
 
-/// The position after the `"` that closes the string whose text starts at `from`, an
-/// escaped `\"` aside; `None` when the line ends inside it.
-fn string_end(bytes: &[u8], from: usize) -> Option<usize> {
+/// Fixed (format, the language): what opens and closes a comment inside a line, or over several.
+const BLOCK_COMMENT: (&str, &str) = ("/*", "*/");
+
+/// The byte where the comment that starts at the byte `at` of the source `source` ends: the end
+/// of its line for `//`, the line feed left; past its last sign for `/*`, those it holds passed
+/// over; the end of the source when it is not closed. `None` when no comment starts there; the
+/// caller passes over the literals ([`literal_at`]), in which none does.
+pub fn comment_end(source: &str, at: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let (opening, closing) = (BLOCK_COMMENT.0.as_bytes(), BLOCK_COMMENT.1.as_bytes());
+    let from = bytes.get(at..)?;
+    if from.starts_with(LINE_COMMENT.as_bytes()) {
+        let line = from.iter().position(|sign| *sign == b'\n');
+        return Some(line.map_or(bytes.len(), |length| at + length));
+    }
+    if !from.starts_with(opening) {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut end = at;
+    while let Some(rest) = bytes.get(end..).filter(|rest| !rest.is_empty()) {
+        if rest.starts_with(opening) {
+            depth += 1;
+            end += opening.len();
+        } else if rest.starts_with(closing) {
+            depth -= 1;
+            end += closing.len();
+            if depth == 0 {
+                return Some(end);
+            }
+        } else {
+            end += 1;
+        }
+    }
+    Some(bytes.len())
+}
+
+/// A text or a character written in a source of Rust ([`literal_at`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Literal {
+    /// Where the content of a text lies, between its quotes, as written (escapes kept); `None`
+    /// for a character.
+    pub text: Option<Range<usize>>,
+    /// The byte just past it; the end of the source when it is not closed.
+    pub end: usize,
+}
+
+/// The literal that starts at the byte `at` of the source `source`: a text (`"…"`), a raw text
+/// (`r"…"`, `r#"…"#`, from its `r`), a character (`'"'`, `'\u{…}'`), or the lone quote of a
+/// lifetime, passed over as one. `None` when none starts there. The one reading of the literals of
+/// a source, read sign by sign.
+pub fn literal_at(source: &str, at: usize) -> Option<Literal> {
+    let bytes = source.as_bytes();
+    match bytes.get(at)? {
+        b'"' => Some(text_from(bytes, at + 1)),
+        b'\'' => Some(Literal {
+            text: None,
+            end: character_end(source, at),
+        }),
+        b'r' if starts_token(bytes, at) => raw_text_at(bytes, at),
+        _ => None,
+    }
+}
+
+/// The text whose content starts at `from`, to the `"` that closes it, an escaped `\"` aside.
+fn text_from(bytes: &[u8], from: usize) -> Literal {
     let mut at = from;
-    while at < bytes.len() {
-        match bytes[at] {
+    while let Some(&one) = bytes.get(at) {
+        match one {
             b'\\' => at += 2,
-            b'"' => return Some(at + 1),
+            b'"' => {
+                return Literal {
+                    text: Some(from..at),
+                    end: at + 1,
+                };
+            }
             _ => at += 1,
         }
     }
-    None
+    Literal {
+        text: Some(from..bytes.len()),
+        end: bytes.len(),
+    }
 }
 
 /// The position after the character literal opened by the `'` at `quote` (`'x'`,
 /// `'\''`, `'\u{…}'`); just after the `'` when it opens a lifetime or a label.
-fn character_end(line: &str, quote: usize) -> usize {
+fn character_end(source: &str, quote: usize) -> usize {
     let body = quote + 1;
-    let rest = line.get(body..).unwrap_or_default();
+    let rest = source.get(body..).unwrap_or_default();
     let close = if let Some(escape) = rest.strip_prefix('\\') {
         escape
             .get(1..)
@@ -503,35 +620,245 @@ fn starts_token(bytes: &[u8], at: usize) -> bool {
     }
 }
 
-/// The end of the raw string opened by the `r` at `at`: `None` when no raw string
-/// opens there, `Some(None)` when the line ends inside it, `Some(Some(position))` after
-/// its closing `"` and hashes.
-fn raw_string_end(bytes: &[u8], at: usize) -> Option<Option<usize>> {
+/// The raw text opened by the `r` at `at`, to the `"` its hashes follow; `None` when none opens
+/// there.
+fn raw_text_at(bytes: &[u8], at: usize) -> Option<Literal> {
     let hashes = bytes[at + 1..].iter().take_while(|&&b| b == b'#').count();
     let open = at + 1 + hashes;
     if bytes.get(open) != Some(&b'"') {
         return None;
     }
-    let mut search = open + 1;
-    Some(loop {
-        let Some(offset) = bytes[search..].iter().position(|&b| b == b'"') else {
-            break None;
-        };
-        let quote = search + offset;
-        let end = quote + 1 + hashes;
-        if bytes
-            .get(quote + 1..end)
-            .is_some_and(|tail| tail.iter().all(|&b| b == b'#'))
-        {
-            break Some(end);
-        }
-        search = quote + 1;
+    let from = open + 1;
+    let closes = |quote: &usize| {
+        bytes[*quote] == b'"'
+            && bytes
+                .get(quote + 1..quote + 1 + hashes)
+                .is_some_and(|tail| tail.iter().all(|&b| b == b'#'))
+    };
+    let (to, end) = (from..bytes.len())
+        .find(closes)
+        .map_or((bytes.len(), bytes.len()), |quote| {
+            (quote, quote + 1 + hashes)
+        });
+    Some(Literal {
+        text: Some(from..to),
+        end,
     })
+}
+
+/// The Rust source `source` without its comments, each block a space, a line's line feed kept:
+/// what a comment holds (a parenthesis left open, a `;`) is no code. Every literal is kept whole,
+/// whatever it holds.
+pub fn without_comments(source: &str) -> String {
+    let mut kept = String::with_capacity(source.len());
+    let mut at = 0;
+    // Where what is kept and not copied yet starts.
+    let mut from = 0;
+    while at < source.len() {
+        if let Some(end) = comment_end(source, at) {
+            kept.push_str(&source[from..at]);
+            if source[at..].starts_with(BLOCK_COMMENT.0) {
+                kept.push(' ');
+            }
+            at = end;
+            from = end;
+        } else {
+            at = literal_at(source, at).map_or(at + 1, |literal| literal.end);
+        }
+    }
+    kept.push_str(&source[from..]);
+    kept
+}
+
+/// The contents of the texts of the Rust source `source`, in their order, as written (escapes
+/// kept): never one a comment holds.
+pub fn texts_in(source: &str) -> Vec<&str> {
+    let mut texts = Vec::new();
+    let mut at = 0;
+    while at < source.len() {
+        if let Some(end) = comment_end(source, at) {
+            at = end;
+        } else if let Some(literal) = literal_at(source, at) {
+            texts.extend(literal.text.and_then(|text| source.get(text)));
+            at = literal.end;
+        } else {
+            at += 1;
+        }
+    }
+    texts
+}
+
+/// Every Rust file under `folder` out of its folders `tests`, sorted, each with its code without
+/// its comments ([`without_comments`]): what a guard reads of a crate, from its `src`.
+pub fn code_files(folder: &Path) -> std::io::Result<Vec<(PathBuf, String)>> {
+    let mut read = Vec::new();
+    for path in rust_files(folder)? {
+        let inside = path.strip_prefix(folder).unwrap_or(&path);
+        if inside.iter().all(|part| part != "tests") {
+            let code = without_comments(&std::fs::read_to_string(&path)?);
+            read.push((path, code));
+        }
+    }
+    Ok(read)
+}
+
+/// Fixed (format, the language): what opens a module of tests, as the guards that read a source
+/// look for it.
+pub const TEST_MODULE_START: &str = "#[cfg(test)]\nmod ";
+
+/// The Rust source `source` without the items one of `heads` opens ([`TEST_MODULE_START`]: its
+/// modules of tests), wherever they lie, the code after them kept.
+pub fn without_items(source: &str, heads: &[&str]) -> String {
+    let mut kept = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = heads.iter().filter_map(|head| rest.find(head)).min() {
+        kept.push_str(&rest[..at]);
+        rest = &rest[at..];
+        rest = &rest[item_end(rest)..];
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// The code of the Rust source `source` as the guards that read sources compare it: without its
+/// lines of comments ([`is_comment_line`]) and its modules of tests ([`without_items`]), without
+/// spaces, so that a call cut over several lines reads whole. The one writing of that reading, for
+/// the guards of the editor and of the tooling.
+pub fn bare_code(source: &str) -> String {
+    without_items(source, &[TEST_MODULE_START])
+        .lines()
+        .filter(|line| !is_comment_line(line))
+        .flat_map(|line| line.chars().filter(|one| !one.is_whitespace()))
+        .collect()
+}
+
+/// The byte just past the item that starts `item`: past its semicolon (a module in a file of its
+/// own), or past the brace that closes its first (the braces of its comments and its literals not
+/// counted); its end when it is never closed.
+fn item_end(item: &str) -> usize {
+    // Every sign looked for is ASCII, which no byte of another character is: read by bytes.
+    let bytes = item.as_bytes();
+    let mut depth = 0_usize;
+    let mut at = 0;
+    while let Some(&one) = bytes.get(at) {
+        let passed = comment_end(item, at).or_else(|| literal_at(item, at).map(|found| found.end));
+        if let Some(end) = passed {
+            at = end;
+            continue;
+        }
+        at += 1;
+        match one {
+            b';' if depth == 0 => return at,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    item.len()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_comment_line, without_line_comment};
+    use super::{
+        TestFolder, bare_code, code_files, comment_end, is_comment_line, literal_at, texts_in,
+        without_comments, without_line_comment, write_file,
+    };
+
+    /// The code after a module of tests in the middle of a file is read; the module, its
+    /// braces and quotes passed over, is not; nor is a comment; the spaces go.
+    #[test]
+    fn the_bare_code_leaves_out_the_comments_and_the_modules_of_tests() {
+        let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    let open = '{';\n    \
+                      let words = \"}}\";\n    let quote = '\\'';\n    // a brace } and a quote \"\n    \
+                      let raw = r#\"}\" } \"#;\n    fn b() { hidden(); }\n}\n\
+                      fn c() {\n    // a comment\n    seen(1, 2);\n}\n\
+                      #[cfg(test)]\nmod more;\nfn d() { also(); }";
+        assert_eq!(bare_code(source), "fna(){}fnc(){seen(1,2);}fnd(){also();}");
+    }
+
+    /// Every comment goes, nested or not, and no literal does, whatever it holds.
+    #[test]
+    fn a_source_loses_its_comments_and_nothing_else() {
+        for (text, kept) in [
+            ("a // b\nc", "a \nc"),
+            ("a /* b /* c */ d */ e", "a   e"),
+            ("a /* b", "a  "),
+            ("\"// not\" // one", "\"// not\" "),
+            ("r#\"a\" // \"# // b", "r#\"a\" // \"# "),
+            ("br#\"a\" // \"# // b", "br#\"a\" // \"# "),
+            ("'\"' // a", "'\"' "),
+            ("'\\'' // a", "'\\'' "),
+            ("&'a str // b", "&'a str "),
+            ("for\"/*\" /* a", "for\"/*\"  "),
+            ("é // à\né", "é \né"),
+        ] {
+            assert_eq!(without_comments(text), kept, "{text}");
+        }
+    }
+
+    /// A literal is read from its first sign to past its last, the content of a text apart; one
+    /// never closed goes to the end of the source, and a comment too.
+    #[test]
+    fn a_literal_and_a_comment_are_read_to_their_end() {
+        for (source, content, end) in [
+            (r#""a\"b" c"#, Some(r#"a\"b"#), 6),
+            (r###"r#"a"b"# c"###, Some(r#"a"b"#), 8),
+            ("\"open", Some("open"), 5),
+            ("r#\"open\"", Some("open\""), 8),
+            ("'\\u{2318}' c", None, 10),
+            ("'⌘' c", None, 5),
+            ("'a str", None, 1),
+        ] {
+            let read = literal_at(source, 0);
+            assert!(
+                read.is_some_and(|literal| literal.end == end
+                    && literal.text.and_then(|text| source.get(text)) == content),
+                "{source}"
+            );
+        }
+        assert_eq!(literal_at("r#type", 0), None);
+        assert_eq!(literal_at("bar\"\"", 2), None);
+        assert_eq!(comment_end("// a\nb", 0), Some(4));
+        assert_eq!(comment_end("/* a", 0), Some(4));
+        assert_eq!(comment_end("a / b", 2), None);
+    }
+
+    /// The texts of a source are read as written, raw ones too, never one a comment holds, nor a
+    /// quote alone.
+    #[test]
+    fn the_texts_of_a_source_are_read_out_of_its_comments() {
+        let source = "let a = \"b\\\"c\"; // \"no\"\n/* \"no\" */ f('\"', r#\"d\"e\"#);";
+        assert_eq!(texts_in(source), ["b\\\"c", "d\"e"]);
+    }
+
+    /// The code of a crate is read whole, its folders of tests and its comments left out; a folder
+    /// `tests` above it leaves nothing out.
+    #[test]
+    fn the_code_of_a_crate_leaves_out_its_folders_of_tests() {
+        let base = TestFolder::new("code-files");
+        let folder = base.path().join("tests");
+        for (file, text) in [
+            ("a.rs", "a // no"),
+            ("in/tests.rs", "b"),
+            ("in/tests/c.rs", "no"),
+            ("d.txt", "no"),
+        ] {
+            write_file(&folder.join(file), text);
+        }
+        let read = code_files(&folder).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            read,
+            [
+                (folder.join("a.rs"), "a ".to_owned()),
+                (folder.join("in/tests.rs"), "b".to_owned()),
+            ]
+        );
+    }
 
     /// The counter sees an allocation: a count of zero in a test of allocations means something.
     #[test]
@@ -540,6 +867,14 @@ mod tests {
             allocations_of!(|| drop(std::hint::black_box(Box::new(1_u64)))),
             1
         );
+    }
+
+    /// The counter sees a block freed on the thread, allocated before the count: a count of no
+    /// free means something.
+    #[test]
+    fn the_counter_sees_a_free() {
+        let held = std::hint::black_box(Box::new(1_u64));
+        assert_eq!(allocations_and_frees_of!(|| drop(held)), (0, 1));
     }
 
     #[test]

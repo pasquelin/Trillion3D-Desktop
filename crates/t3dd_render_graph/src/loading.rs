@@ -2,7 +2,7 @@
 //! 090, row 5 (a); spec 334).
 //!
 //! - render graph R2: `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/011-retenue-de-chargement-et-depot-des-formes.md`
-//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 //! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 //!
 //! - **The shapes it hands `shader`** through the depot `render.shape_pipelines`
@@ -23,29 +23,26 @@
 use core::any::Any;
 use std::collections::VecDeque;
 
-use t3dd_gpu::{DeviceId, PipelineId, ShapePipelines, ShapeReleased};
+use t3dd_gpu::{DeviceId, OwnerHead, OwnerKey, PipelineId, ShapePipelines, ShapeReleased};
 use t3dd_module::{DepotFull, LoadingDepot, LoadingHold, LoadingPhase, LoadingWatch};
 
 use crate::graphs::RenderGraphs;
 
-/// Fixed (structure): the eight bits of head of the owner of a shape this module posts, so that the
-/// owners of `shader` (shapes, assets, outputs) never meet between modules
-/// (render graph R2.3 (a); spec 334, point 5).
-pub(crate) const OWNER_PREFIX_RENDER_GRAPH: u64 = 0x01;
-/// Fixed (format): the bits of the owner under its prefix.
-pub(crate) const OWNER_BITS: u32 = 56;
 /// Fixed (format): the bits of the number of the form, under the place of its output.
 const FORM_BITS: u32 = 36;
 /// Fixed (format): the mask of the number of the form.
 const FORM_MASK: u64 = (1 << FORM_BITS) - 1;
-/// Fixed (format): the mask of the place of the output, above the number of the form.
-const SLOT_MASK: u64 = (1 << (OWNER_BITS - FORM_BITS)) - 1;
 
-/// The owner of the form numbered `form` of the output at `slot`: the prefix of the module, the
-/// place of the output, the number of the form, never used again for the life of the module.
-fn owner_of(slot: usize, form: u64) -> u64 {
-    let slot = u64::try_from(slot).unwrap_or(u64::MAX) & SLOT_MASK;
-    (OWNER_PREFIX_RENDER_GRAPH << OWNER_BITS) | (slot << FORM_BITS) | (form & FORM_MASK)
+/// The owner of the form numbered `form` of the output at `slot`: the head of the module
+/// (render graph R2.3 (a); spec 334, point 5), the place of the output, the number of the form,
+/// never used again for the life of the module. The bits of the place past the number of an owner
+/// are dropped by `OwnerKey::new`.
+fn owner_of(slot: usize, form: u64) -> OwnerKey {
+    let slot = u64::try_from(slot).unwrap_or(u64::MAX);
+    OwnerKey::new(
+        OwnerHead::RenderGraph,
+        (slot << FORM_BITS) | (form & FORM_MASK),
+    )
 }
 
 /// A value owed to the depot, boxed only as it is posted.
@@ -70,7 +67,7 @@ impl Owed {
 /// The form in place of an output, as the depot was told it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct LiveShape {
-    owner: u64,
+    owner: OwnerKey,
     device: DeviceId,
 }
 
@@ -137,11 +134,16 @@ impl ShapeLedger {
     /// window open, once per output and window (render graph R2.4; spec 334, point 4), so that
     /// the output never holds the window for ever, nor compiles without end what panics.
     pub(crate) fn restarts(&mut self, slot: usize) -> bool {
-        if self.window.is_none() || self.restarted.contains(&slot) {
-            return false;
+        let restarts = self.would_restart(slot);
+        if restarts {
+            self.restarted.push(slot);
         }
-        self.restarted.push(slot);
-        true
+        restarts
+    }
+
+    /// `restarts`, nothing noted: what an interruption waits for before it is said to the owner.
+    pub(crate) fn would_restart(&self, slot: usize) -> bool {
+        self.window.is_some() && !self.restarted.contains(&slot)
     }
 
     /// Notes the window `window` read at the point of service: a new one forgets the outputs

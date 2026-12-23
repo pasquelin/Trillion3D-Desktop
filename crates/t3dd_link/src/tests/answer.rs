@@ -278,7 +278,7 @@ fn without_invocation(envelope: &str) -> Outcome<String> {
 
 /// A source of the link gives no envelope back: it makes no reserve, and its answers are the
 /// bytes a new envelope writes, as those of a source that keeps its envelopes
-/// (docs/design/commandes.md, §3.5.1).
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
 #[test]
 fn a_surface_source_is_unchanged() -> Outcome {
     let (registry, _jobs) = probe::registry()?;

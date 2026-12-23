@@ -166,6 +166,35 @@ never reused.
 Other crates declare their own codes with the macros `error_code!` (one code) and
 `error_codes!` (a list, each code with its description, which tools turn into tables).
 
+In an event, which carries words and no text, `CodeList::number_of` gives the number of a code:
+its rank in its list plus one, 0 for a code of another list. Add a new code at the end of its
+list, so that no number moves.
+
+## Lines for the person who launched the program
+
+| Macro | Writes a line on |
+|-------|------------------|
+| `say!` | the standard output, at once |
+| `say_error!` | the stream of errors |
+
+They take what `println!` takes. A line that cannot be written (a pipe whose reader left) is lost
+and the program goes on, where `println!` and `eprintln!` panic.
+
+A program that draws holds its stream of errors, so that a slow reader never holds an image:
+
+```rust
+if let Some((held, writer)) = t3dd_base::hold_errors() {
+    std::thread::spawn(move || writer.run());
+    // ... the program runs ...
+    held.close(std::time::Duration::from_secs(1));
+}
+```
+
+256 lines wait at most; past them, a line is lost, and the stream then says how many were. `close`
+waits for the lines to be written, no longer than the time given, and a second even when that
+time is less. A panic waits a second at most before its message. Call `settle_errors(most)` before
+a `std::process::exit` that skips `close`.
+
 ## Names
 
 The engine writes a name as lowercase segments joined by dots: `memory.pool_full`,
@@ -220,7 +249,7 @@ system cannot tell.
 
 - Text forms are stable from one version to the next.
 - Nothing here draws random numbers or starts a thread. Nothing allocates, except an error
-  message built off the frame.
+  message built off the frame and a line said to the person.
 - Encoded command arguments (`EncodedArgs`, up to 12 values: `ENCODED_ARGS_SLOTS`) copy their
   values, texts included. They hold no reference, and they turn into words and back without
   `unsafe`.
@@ -230,4 +259,5 @@ system cannot tell.
 ## Code
 
 `crates/t3dd_base/src/`: `handle.rs`, `id.rs`, `time.rs`, `rate.rs`, `timecode.rs`, `wall.rs`,
-`error.rs`, `label.rs`, `module.rs`, `build_setting.rs`, `units.rs`, `args.rs`, `message.rs`.
+`error.rs`, `label.rs`, `module.rs`, `build_setting.rs`, `units.rs`, `args.rs`, `message.rs`,
+`said.rs`.

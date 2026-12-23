@@ -1,5 +1,5 @@
-//! The entry point of the host the editor carries (docs/design/editeur.md, step 3; core.md
-//! `001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 7): a terminal, MCP and UTCP reach the commands of the editor and those of
+//! The entry point of the host the editor carries (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 7): a terminal, MCP and UTCP reach the commands of the editor and those of
 //! the engine through it, one registry, one gate, one catalogue. The bridge of the editor opens it
 //! on the thread of the host once the window holds the main track (the first call of a client finds
 //! that track open), on a dedicated thread of the scheduler of the host
@@ -29,7 +29,7 @@ impl LinkServing {
     /// made; the values of `link.*` the host holds now, and their changes followed; whether it
     /// serves told to the window by `state`, which it wakes. Off the images: it touches files and
     /// starts a thread. None when `module.link.initial_state` switches the module off: nothing
-    /// made, no thread, no socket, no file (`001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`). Why it did not open,
+    /// made, no thread, no socket, no file (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Why it did not open,
     /// otherwise.
     pub(crate) fn open(served: &ServedBy, state: &Arc<HostWake>) -> Result<Option<Self>, String> {
         if !served.module_initially_on(t3dd_link::MODULE_NAME) {
@@ -62,7 +62,7 @@ impl LinkServing {
             }),
         );
         if !followed {
-            eprintln!(
+            t3dd_base::say_error!(
                 "t3dd-editor: the entry point does not follow the settings link.*: a change waits \
                  for its next opening"
             );
@@ -79,7 +79,9 @@ impl LinkServing {
                 Box::new(move || {
                     let _doorbell = kept;
                     if let Err(error) = endpoint.serve() {
-                        eprintln!("t3dd-editor: the entry point of the host stopped: {error}");
+                        t3dd_base::say_error!(
+                            "t3dd-editor: the entry point of the host stopped: {error}"
+                        );
                     }
                     told.set_link_open(false);
                 }),
@@ -393,7 +395,7 @@ mod tests {
         }
     }
 
-    /// One registry in the process, reached by one link (docs/design/editeur.md, step 3; T-PIL-3,
+    /// One registry in the process, reached by one link (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; T-PIL-3,
     /// C-8): the window takes the main track of the host and the entry point opens; a terminal
     /// attached to it lists every command of the editor in the one catalogue, finds each of them
     /// among the tools of MCP and of the manual of UTCP made from the catalogue it reads by that
@@ -459,7 +461,7 @@ mod tests {
             );
         }
         // The codes of the module `link` in the table of the host, entered by its declaration
-        // (`001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`).
+        // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
         let codes = read.codes["result"]["codes"].as_array();
         assert!(
             codes
@@ -525,7 +527,7 @@ mod tests {
         !registry.set_waker(Box::new(WakesNothing))
     }
 
-    /// The entry point follows the switch of its module (`001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`; rule 10 and
+    /// The entry point follows the switch of its module (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`; rule 10 and
     /// DEC-101): `module.link.initial_state` off, nothing of it is made once the window holds the
     /// track; on, it opens. Fault caught: an entry point opened whatever its module says.
     #[test]
@@ -605,7 +607,7 @@ mod tests {
     }
 
     /// Calls of a terminal still waiting on the main track when the editor closes, a burst
-    /// longer than a boundary plays, are played on the session, not refused (core.md amendment
+    /// longer than a boundary plays, are played on the session, not refused (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment
     /// 68, point 6 (iv)): its last boundaries, as many as calls wait within
     /// `editor.engine_host.close_boundaries`, then the track closed, then the host told to stop.
     /// Fault caught: a track closed before its last boundaries, or after one boundary only, a

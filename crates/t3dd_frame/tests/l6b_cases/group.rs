@@ -1,4 +1,4 @@
-//! The control of a group of tracks (`docs/design/frame.md` amendment 17 points 151 to 155,
+//! The control of a group of tracks (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 points 151 to 155,
 //! amendment 19 points 174 and 177): the handlers hold the answers, the conductor judges each
 //! order against the hold of the group and answers once; the tracks stop at one common step,
 //! play their steps together, pass the check of the group in a lot of service of its first
@@ -1205,7 +1205,7 @@ fn pause_during_the_check_of_a_group_wins() {
 /// cycle by cycle, the lot of the other track, which carries the pause, is held out at its
 /// boundary (`GATE`) while the lot of the first track brings the resume and the group enters its
 /// check, which waits for every track home; the pause comes home only then, and the check, whose
-/// verdict it would set aside, never runs (`docs/design/frame.md` amendment 69 point 20 (a)).
+/// verdict it would set aside, never runs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 20 (a)).
 #[test]
 fn a_pause_noted_before_the_check_leaves_wins_without_a_check() {
     within(|| {
@@ -1468,7 +1468,7 @@ fn misaligned_group_is_realigned_before_it_resumes() {
 /// A `frame.resume` or a `frame.pause` that ends the steps of a `frame.step` of a group:
 /// `frame.stepped` says the steps of the track called ended where the answer says, the step after
 /// the last it played, though the board writes the track before its last lot of those steps
-/// came back (`docs/design/frame.md` amendment 69 point 17).
+/// came back (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 17).
 #[test]
 fn the_steps_of_a_group_a_control_ends_are_said_where_the_answer_says() {
     within(|| {
@@ -1517,7 +1517,7 @@ fn the_steps_of_a_group_a_control_ends_are_said_where_the_answer_says() {
 }
 
 /// A track that leaves its group during the steps of a `frame.step`: `frame.stepped` says its
-/// steps ended where it stopped, the step it is paused at (`docs/design/frame.md` amendment 69
+/// steps ended where it stopped, the step it is paused at (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69
 /// point 18).
 #[test]
 fn the_steps_of_a_track_that_leaves_end_where_it_stops() {

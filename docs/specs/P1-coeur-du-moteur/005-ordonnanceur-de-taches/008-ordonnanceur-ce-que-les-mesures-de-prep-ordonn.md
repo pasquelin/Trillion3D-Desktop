@@ -102,11 +102,12 @@ DEC-130 (§12).
      c'est dit. **La boucle s'arrête d'elle-même** dès que sa durée dépasse `task.throttle.slowdown_factor`
      fois la référence : sous bridage, une sonde ne coûte pas plus que ce seuil.
    - **Sa référence, son propre étalonnage** : la **meilleure durée vue** de la boucle depuis le
-     démarrage, qui **ne remonte jamais** ; elle n'a rien à voir avec l'étalonnage de la rotation (point 5),
-     qui mesure un aller et retour de réveil.
+     démarrage, qui **ne remonte jamais** ; un passage lu comme nul ne devient
+     jamais la référence. Elle n'a rien à voir avec l'étalonnage de la rotation (point 5), qui mesure un
+     aller et retour de réveil.
    - **Où et quand elle tourne** (L2) : sur **un worker de frame au repos, juste avant qu'il ne dorme, hors
      de tout lot**, au plus une fois par `task.topology.reread_interval_ms`. Elle ne tourne **jamais chez
-     le conducteur**, dont le cycle reste borné à 2 µs (`frame.md` §3.5, §3.8 ; §3.8 de ce design :
+     le conducteur**, dont le cycle reste borné à 2 µs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.5, §3.8 ; §3.8 de ce design :
      rien de long chez lui), ne réveille jamais personne, et **ne tourne jamais dans une frame**.
    - **« En vol », défini** : un graphe de frame a une exécution ouverte (un pas, une image ou un lot de
      service lancé et pas encore fini, quel que soit le nombre d'étapes en recouvrement, D3), ou le worker
@@ -176,7 +177,7 @@ DEC-130 (§12).
      hors de toute frame : **d'abord** l'étalonnage de la rotation (§3.9, deux workers qui se
      réveillent l'un l'autre), **puis** cette mesure ; l'un après l'autre, **jamais ensemble** (la
      mesure saturée occupe tous les cœurs et fausserait l'aller et retour). Un démarrage demandé depuis une
-     tâche ou sur un worker n'attend pas (amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 17) : il demande la mesure, qu'un worker de
+     tâche ou sur un worker n'attend pas (amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](001-ordonnanceur-sommaire-et-validation.md) point 17) : il demande la mesure, qu'un worker de
      frame lance au repos, rien n'étant en vol et l'étalonnage fini, comme une remesure. Après une relecture de la
      topologie qui change un fait, il se remesure **seulement quand rien n'est en vol** (la porte de
      la sonde, « en vol » défini ci-dessus), et la mesure **s'arrête dès qu'un lot est posé** :
@@ -197,7 +198,7 @@ DEC-130 (§12).
      (4,03 pour le noyau de débit de la mesure publiée). Coût : au plus `level_calibration_ms`
      de calcul sur tous les cœurs, au démarrage et, rarement, au repos ou à un chargement ; rien dans
      une frame. Le fait arrive au registre comme `cpu.throttled` (ci-dessous) : `t3dd_tasks` le mesure
-     (L1) et en tient la valeur (L2), la façade l'écrit (`core-L7`) ; `reglages.md` doit le déclarer
+     (L1) et en tient la valeur (L2), la façade l'écrit (`core-L7`) ; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` doit le déclarer
      parmi les faits. Tests `level_ratio_measured_with_probe_loop`,
      `probe_blocked_when_level_ratio_unmeasured` (L1, sur une horloge et des vitesses d'essai : fait
      absent, `cpu.throttled` absent, raison `level_ratio_unmeasured` ; un rapport posé par le projet
@@ -322,7 +323,7 @@ DEC-130 (§12).
      absent, avec le rapport et l'âge) ; `t3dd_tasks` ne dépend pas de `t3dd_settings` à ce lot. La façade
      (`core-L7`) inscrit au démarrage un fournisseur de fait qui lit cette valeur au point de service et
      n'écrit le fait `cpu.throttled` dans le registre des réglages que quand il change ; c'est un **fait
-     dérivé** au sens de `reglages.md` (il lit les réglages `task.throttle.*`). Les sujets
+     dérivé** au sens de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (il lit les réglages `task.throttle.*`). Les sujets
      `task.throttled` et `task.unthrottled`, le rapport et l'âge dans `task.topology.get` sont à L5. En P1,
      le moteur le dit et ne réduit pas ses workers ; une réaction se décidera sur mesure.
    - **Par plateforme** (DEC-142, DEC-148) :

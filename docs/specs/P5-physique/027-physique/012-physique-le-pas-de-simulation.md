@@ -6,10 +6,10 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 #### 3.7.1 Les systèmes de la physique dans le graphe du pas
 
 La physique n'a pas de boucle. Elle est un ensemble de **systèmes** du module `physics`, placés dans
-la phase de simulation du graphe du pas de P1 (`frame.md` §3.7). L'ordre vient de leurs contraintes
+la phase de simulation du graphe du pas de P1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7). L'ordre vient de leurs contraintes
 `after` et `before` et de leurs accès ; le compilateur du graphe le vérifie.
 
-| Ordre | Système | Classe (`ecs.md` §3.20) | Activation | Ce qu'il fait | Accès principaux |
+| Ordre | Système | Classe (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.20) | Activation | Ce qu'il fait | Accès principaux |
 |:---:|---------|-------------------------|------------|---------------|------------------|
 | 1 | `physics.intake` | prédit, exclusif sur `PhysicsWorlds` | à chaque changement d'entrée (`OnChange`) | lit les lignes écrites de `BodyDesc` et `Placement` et les actions datées du pas ; trie ; écrit les **mots de commande** de chaque région dans le tampon 0 de sa bibliothèque (`jolt_buffer`) | lit `BodyDesc`, `Placement` (cinématiques, téléportations), files d'actions ; écrit `PhysicsWorlds`, `BodyLink` |
 | 2 | `physics.regions` | prédit | `OnChange` | naissance, fusion, déplacement des régions (un monde de la bibliothèque chacune, D-1), datés | écrit `PhysicsWorlds`, `Regions` |
@@ -26,11 +26,11 @@ la phase de simulation du graphe du pas de P1 (`frame.md` §3.7). L'ordre vient 
 | 12 | `physics.solver_state` | prédit, sous l'option `rollback` | après `physics.collect` | range l'état des îlots actifs, lu par la sauvegarde filtrée de la bibliothèque (D-5), dans la ressource prédite `SolverState` (la photo du monde la garde, DEC-345), et l'empreinte dans le composant `RegionDigest` | lit `PhysicsWorlds` ; écrit `SolverState`, `RegionDigest` |
 | 13 | `physics.cache_record` | cosmétique | tant qu'un enregistrement est ouvert | copie les poses des corps suivis qui ont bougé dans le tampon brut du cache (§3.16.2) | lit le tampon de poses, `Placement` ; écrit le tampon du cache |
 
-La publication des transformations (nœud 9 de `frame.md`) suit, comme pour toute entité. La physique
+La publication des transformations (nœud 9 de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) suit, comme pour toute entité. La physique
 n'interpole rien.
 
 **Les systèmes `vehicle.drive` et `destruction.fracture`** (modules au choix) se placent entre 3 et 6
-et entre 9 et 10, par `after` et `before` sur le module `physics` (`frame.md` §3.16).
+et entre 9 et 10, par `after` et `before` sur le module `physics` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16).
 
 #### 3.7.2 L'entrée du pas : un lot trié
 
@@ -38,7 +38,7 @@ et entre 9 et 10, par `after` et `before` sur le module `physics` (`frame.md` §
    action physique écrit dans des **files d'entrée par pas** de la ressource `PhysicsInputs` (forces,
    impulsions, téléportations, cibles, réveils, changements de type, créations, destructions).
 2. `physics.intake` lit ces files et les lignes de `BodyDesc` et `Placement` marquées depuis le pas
-   précédent (marques de ligne de `ecs.md`), pour les seuls corps cinématiques, fixes et téléportés.
+   précédent (marques de ligne de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), pour les seuls corps cinématiques, fixes et téléportés.
    Une ligne de `Placement` d'un corps dynamique marquée **sans** action datée est défaite : comptée,
    puis réécrite au même pas par `physics.collect` avec la pose du moteur (§3.4.4).
 3. Il écrit les **mots de commande** de la bibliothèque (`ADD`, `REMOVE`, `TELEPORT`,
@@ -76,7 +76,7 @@ le module du personnage). Détail : §3.13 (partie 016).
   qu'un monde par processus (`World instance`, le module du monde) : demande D-1 (plusieurs mondes, un
   pointeur de monde dans chaque appel). Les régions ne partagent rien.
 - **Sous-pas.** `physics.solver.substeps` est le `SubSteps(n)` de la famille `physics_solve`
-  (`frame.md` §3.16 point 9) : un sous-pas par défaut (DEC-176). La bibliothèque appelle aujourd'hui
+  (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9) : un sous-pas par défaut (DEC-176). La bibliothèque appelle aujourd'hui
   `Update(dt, 1, …)` (le module du monde) : demande D-10, le nombre de pas de collision de Jolt passé à
   `jolt_step`.
 - **Sous-pas en plus pour un îlot difficile** (DEC-176 ; DEC-345 pour les poupées). Un îlot est
@@ -171,7 +171,7 @@ Coût mesuré par `prep-physique-sommeil`.
 
 | Étage | Pourquoi un monde endormi n'y coûte rien | Preuve |
 |-------|------------------------------------------|--------|
-| boucle | aucun système de la physique n'est planifié : leurs entrées n'ont pas changé (activations `OnChange`) ; la piste peut dormir (`frame.md` §3.10) | `sleeping_world_plans_no_physics_system` |
+| boucle | aucun système de la physique n'est planifié : leurs entrées n'ont pas changé (activations `OnChange`) ; la piste peut dormir (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10) | `sleeping_world_plans_no_physics_system` |
 | bibliothèque | îlots endormis non intégrés par Jolt ; `physics.solve` non planifié si aucune région n'a d'îlot éveillé ni d'entrée | `jolt_active_count` |
 | échange | le tampon de poses est vide | `collect_writes_nothing_at_rest` |
 | index | l'arbre de Jolt ne change aucun nœud sans corps actif | `jolt_active_count` = 0 |
@@ -194,7 +194,7 @@ rien du tout au repos. **Banc** : C-5 `bench/scene-immobile-cpu`.
 - **Le dépassement est une erreur dite.** Le pont lit `jolt_update_error` (bits de Jolt : cache de
   paires, paires de corps, contraintes de contact) et le transforme en événement `physics.capacity_exceeded` (région, sorte, valeur, besoin),
   journal et compteur de `physics.status`.
-- **La croissance** a lieu au lot de service suivant (`frame.md` §3.8) : nouvelle capacité, hors de la
+- **La croissance** a lieu au lot de service suivant (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8) : nouvelle capacité, hors de la
   frame. Jolt fixe ses capacités à `Init` ; la bibliothèque les reçoit de `jolt_init`. Demande D-1 :
   recréer un monde plus grand et y restaurer l'état (sauvegarde de D-5), hors de la frame. Le pas qui a débordé est dit, jamais caché. Une création qui dépasse le plafond de corps est
   refusée par la commande avec `physics.capacity_exceeded`.
@@ -204,15 +204,15 @@ rien du tout au repos. **Banc** : C-5 `bench/scene-immobile-cpu`.
 #### 3.7.10 Budget et dégradation douce, rejouables
 
 - **Le budget** est celui de la famille `physics_solve` : `frame.family.physics_solve.budget_permille`
-  (`frame.md` §3.16 point 9), défaut donné par ce module.
+  (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9), défaut donné par ce module.
 - **La famille est prédite** : elle ne mesure pas son quota chez le client ; elle prend celui que
-  l'autorité a relevé, ou un compte fixe (`frame.md`). Le quota est donc **rejouable**.
+  l'autorité a relevé, ou un compte fixe (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). Le quota est donc **rejouable**.
 - **Unité de travail du quota** : le sous-pas d'îlot. Le régulateur de P1 donne, à chaque pas, un
   nombre de sous-pas d'îlot accordés ; la physique les distribue dans l'ordre de
   `physics.degrade.order` : d'abord les sous-pas en plus des îlots loin du joueur, puis la détection
   continue loin du joueur, puis les poupées loin du joueur, puis les itérations. Ce qui touche le
   joueur se dégrade en dernier.
-- **Le pas ne ralentit jamais** (`frame.md`, DEC-171).
+- **Le pas ne ralentit jamais** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, DEC-171).
 - **Les personnages ont leur famille**, `physics_characters`, prédite, avec son budget
   `frame.family.physics_characters.budget_permille` (défaut : 100 ‰, le défaut commun des familles de
   P1). Unité : une itération de personnage. **Règle de dépassement** : chaque personnage garde son
@@ -228,8 +228,8 @@ rien du tout au repos. **Banc** : C-5 `bench/scene-immobile-cpu`.
 
 #### 3.7.11 Couper la physique sans arrêter le monde (EX-17)
 
-- `module.disable physics` (P1, `core.md`) retire tous les systèmes du module du graphe au lot de
-  service ; `system.disable physics.solve` (P1, `ecs.md`) ne retire que le pas du moteur : les corps
+- `module.disable physics` (P1, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) retire tous les systèmes du module du graphe au lot de
+  service ; `system.disable physics.solve` (P1, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) ne retire que le pas du moteur : les corps
   gardent leur pose et leur vitesse, aucune requête ne voit d'état nouveau. Aucune commande de la
   physique ne le redit.
 - La pause et le pas à pas d'un monde entier sont ceux de P1 (`frame.pause`, `frame.step`).
@@ -303,8 +303,8 @@ même comportement en natif et au web ; rejeu exact des ruptures. **Banc** :
 | `physics.collect` | workers, par bloc de l'ECS | après `physics.solve` | accès déclarés en écriture sur trois types |
 | `physics.events` | un worker par région | après `collect` | lecture du tampon, déjà trié |
 | `physics.solver_state` | un worker par région | sous l'option `rollback` | écrit `SolverState` et `RegionDigest`, à capacité gardée |
-| rafale de rejeu par îlot | le graphe de resimulation de P1 | sur correction (P9) | `frame.md` §3.15 |
-| croissance des capacités | lot de service (`frame.md` §3.8) | après un débordement | hors de la frame |
+| rafale de rejeu par îlot | le graphe de resimulation de P1 | sur correction (P9) | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15 |
+| croissance des capacités | lot de service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8) | après un débordement | hors de la frame |
 
 **La frise d'un pas** (120 pas par seconde ; un pas vaut 8,3 ms ; budget de la famille 2,5 ms par
 défaut) :

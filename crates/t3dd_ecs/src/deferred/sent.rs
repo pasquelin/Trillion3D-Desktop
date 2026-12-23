@@ -1,4 +1,4 @@
-//! The commands systems send (docs/design/ecs.md §3.8): `DeferredWriter::send` ranges the
+//! The commands systems send (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8): `DeferredWriter::send` ranges the
 //! arguments in the queue of the command, in the lane of the participant, and notes its place
 //! among the records of the block; the point of application leaves them there. At node 1 of
 //! the next step, `World::drain_sent_commands` walks the systems by rank, then their blocks in
@@ -109,7 +109,7 @@ impl SentQueue {
 impl World {
     /// Whether a system sent a command that the boundary has not run yet
     /// (`drain_sent_commands`): what keeps its track awake at the node that closes the step
-    /// (`docs/design/frame.md` §3.10). One read of the mark of each writer; false while the
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10). One read of the mark of each writer; false while the
     /// table of the writers is lent.
     pub fn sent_commands_pending(&self) -> bool {
         self.cells

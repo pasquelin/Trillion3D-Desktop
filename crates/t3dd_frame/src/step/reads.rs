@@ -1,4 +1,4 @@
-//! Node 2 of the step, the reads of the boundary (`docs/design/frame.md` §3.7): parallel, after
+//! Node 2 of the step, the reads of the boundary (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7): parallel, after
 //! node 1, before the systems. It holds the share of the storage of
 //! its world from the binding, and passes the share itself to the reads, which see the state
 //! after the writes of node 1, the one the systems will see; nothing writes while it runs. Its
@@ -145,7 +145,7 @@ mod tests {
 
     /// Node 2 bound directly on a world whose types took new keys since it was built, without
     /// the preparation of the systems that would refuse before it: refused, no share taken
-    /// (docs/design/frame.md amendment 33); built on the types of the world, it binds. The
+    /// (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 33); built on the types of the world, it binds. The
     /// half of node 9 is in the tests of the publication.
     #[test]
     fn frame_nodes_built_for_other_types_are_refused() -> Outcome {

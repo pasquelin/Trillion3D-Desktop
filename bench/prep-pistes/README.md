@@ -3,14 +3,14 @@
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), demandé par `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§3.20, §12) et par l'étude
 `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` (§9.4, §12, banc B4), décidé par DEC-181. La fiche
-fait foi : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/021-bancs-preparatoires-scene.md`, « Banc neuf — `bench/prep-pistes/` ». Il
+fait foi : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Banc neuf — `bench/prep-pistes/` ». Il
 ne mesure que la bibliothèque standard et trois bibliothèques tierces (`toml_parser`, `ryu`,
 `zmij`) ; l'évaluateur de courbes est écrit dans le banc, sans code du moteur, comme prototype
 de mesure. Aucun design de P1 n'est validé.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; la question ouverte n° 1 de la seconde passe de `scene.md` (§12 : le coût des ticks face aux secondes flottantes) et l'exactitude de l'aller-retour des clés (`scene.md` §3.20, T-FILM-1, T-FILM-3) |
+| **Critères couverts** | aucun critère chiffré ; la question ouverte n° 1 de la seconde passe de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/011-plan-de-tests-et-de-mesures.md` (§12 : le coût des ticks face aux secondes flottantes) et l'exactitude de l'aller-retour des clés (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md` §3.20, T-FILM-1, T-FILM-3) |
 | **Chantier d'introduction** | P1 ; informe `scene-L1` (le schéma des pistes) et, plus tard, le séquenceur (P6e) |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-pistes/Cargo.toml --target-dir target/bench/prep-pistes --` |
 | **Sortie** | `bench/resultats/P1/prep-pistes.json` avec les réglages par défaut ; une variante prend un autre nom, d'après chaque réglage qui change ses chiffres et diffère de son défaut (voir « Réglages », « Nom d'une variante » : `prep-pistes-evaluate-roundtrip.json`, `prep-pistes-linear-mixed.json`, `prep-pistes-frame60-curves1000.json`…) ; sorties brutes (log des builds, un JSON par partie) dans `bench/resultats/brut/prep-pistes/<date>/`, ignoré par git |
@@ -27,7 +27,7 @@ plateforme ne vaut pour une autre.
 entiers d'une cadence rationnelle, face au temps en secondes flottantes ? Et l'aller-retour
 par l'écriture du document garde-t-il chaque clé au bit près ?
 
-Le temps en ticks entiers est **décidé** (`scene.md` §3.20 : « jamais de secondes flottantes,
+Le temps en ticks entiers est **décidé** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md` §3.20 : « jamais de secondes flottantes,
 qui dérivent ») : le banc ne le remet pas en cause. Il chiffre ce qu'il coûte, et vérifie
 qu'il est exact.
 
@@ -59,7 +59,7 @@ du document (l'aller-retour ne compte que l'exactitude ; la lecture d'une scène
 
 | Forme | Temps d'une clé | Instant de l'image | Recherche de la clé | Part de l'intervalle |
 |-------|-----------------|--------------------|---------------------|----------------------|
-| (a) `ticks` | `i64`, ticks entiers de la cadence de la courbe, cadence écrite à côté de chaque courbe | l'image `k` à la cadence des images, **convertie exactement, courbe par courbe**, en ticks de la cadence de la courbe : produits en entiers de 128 bits, arrondi vers le bas, reste gardé (`RationalTime`, `core.md` §3.13) | comparaison d'entiers | `(tick − t₀ + reste / dénominateur) / (t₁ − t₀)`, en `f32` |
+| (a) `ticks` | `i64`, ticks entiers de la cadence de la courbe, cadence écrite à côté de chaque courbe | l'image `k` à la cadence des images, **convertie exactement, courbe par courbe**, en ticks de la cadence de la courbe : produits en entiers de 128 bits, arrondi vers le bas, reste gardé (`RationalTime`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/010-core-le-temps-du-film-et-de-la-video-l.md` §3.13) | comparaison d'entiers | `(tick − t₀ + reste / dénominateur) / (t₁ − t₀)`, en `f32` |
 | (b) `f32-seconds` | `f32`, la `f32` la plus proche (via `f64`) de l'instant exact | `k × den / num`, la `f32` la plus proche, une fois par image | comparaison de `f32` | `(t − t₀) / (t₁ − t₀)`, en `f32` |
 | (c) `f64-seconds` | `f64`, la plus proche de l'instant exact | la `f64` la plus proche, une fois par image | comparaison de `f64` | la même, en `f64`, puis `f32` |
 
@@ -71,7 +71,7 @@ mesure (voir « Questions pour l'architecte »).
 
 ### Les genres de courbes
 
-`step`, `linear`, `hermite`, `bezier` (les genres que P1 évalue, `scene.md` §3.20 ; `event`
+`step`, `linear`, `hermite`, `bezier` (les genres que P1 évalue, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md` §3.20 ; `event`
 n'a pas de valeur entre ses clés et n'est pas évalué), et **`mixed`**, ajouté par le banc :
 le genre de chaque courbe tiré parmi les quatre, comme une séquence les mélange (le choix du
 genre ne se prédit plus). Bords : `hold` des deux côtés.
@@ -160,8 +160,8 @@ d'échelle un chiffre publié pour information.
 Pour chaque cadence de courbe et chaque durée, 10⁵ courbes de genre `mixed` (chaque sorte de
 champ apparaît) sont écrites dans chaque forme, puis relues.
 
-Forme écrite (`scene.md` §3.20 ; TOML 1.0, une liste en plusieurs lignes, une table en ligne
-par clé). `scene.md` §3.20 écrit la courbe en table en ligne, `curve = { kind, rate, keys, … }` ;
+Forme écrite (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md` §3.20 ; TOML 1.0, une liste en plusieurs lignes, une table en ligne
+par clé). `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md` §3.20 écrit la courbe en table en ligne, `curve = { kind, rate, keys, … }` ;
 mais une table en ligne tient sur une seule ligne en TOML 1.0 (sur plusieurs lignes, c'est du
 TOML 1.1), et l'écrivain du moteur écrit du TOML 1.0. Le banc écrit donc la courbe en
 sous-table, `[object.track.curve]`, avec les mêmes clés ; ses clés tiennent chacune sur une
@@ -193,7 +193,7 @@ Pour (b) et (c), `t` est un flottant (secondes) et la ligne `rate` est absente ;
 
 - **Écriture** : les entiers par la bibliothèque standard ; les `f32` (valeurs, pentes,
   poignées, temps de la forme b) par `ryu`, les `f64` (temps de la forme c) par `zmij` : les
-  formateurs que `scene.md` retient (DEC-221, qui précise la règle 4 que la fiche cite :
+  formateurs que `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` retient (DEC-221, qui précise la règle 4 que la fiche cite :
   `zmij` seul).
 - **Lecture** : `toml_parser` 1.1.5 à événements, avec son option `simd` (règles 1 et 7 de
   `prep-scene-formats`), **bloc par bloc** comme le design lit une scène (§3.4 : chaque bloc
@@ -252,12 +252,12 @@ Pour (a), les deux viennent des ticks relus, convertis exactement : 0 attendu.
 
 ## Règles de décision, écrites avant la mesure
 
-Celles de la fiche, que `scene.md` retient (§12, question 1 de la seconde passe) :
+Celles de la fiche, que `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` retient (§12, question 1 de la seconde passe) :
 
 1. **Le format en ticks est décidé** ; le banc ne le remet pas en cause.
 2. **Coût** : pour chaque cadence, genre et lecture, les ticks face à `f32-seconds` et face à
    `f64-seconds`. Si les ticks coûtent plus au-delà du bruit, l'écart est publié
-   (`where_the_ticks_cost_more`) et l'architecte de `scene.md` en cherche la cause par
+   (`where_the_ticks_cost_more`) et l'architecte de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` en cherche la cause par
    amendement, **sans changer le format**. Dans le bruit, ou moins cher : rien à faire.
 3. **Aller-retour des ticks : exact**, 0 clé différente et 0 clé sur une autre image ; un seul
    écart est un défaut, revu avant la porte (`ticks_defects`, verdict `defect`). Rien ne se
@@ -370,8 +370,8 @@ la mémoire.
 
 | Métrique | Seuil | Source |
 |----------|-------|--------|
-| aller-retour des ticks : `keys_differing`, `keys_on_another_image_exact` | 0 | fiche, `scene.md` §12 |
-| coût des ticks face aux secondes flottantes | aucun seuil : un écart au-delà du bruit est publié et part à l'architecte | fiche, `scene.md` §12, DEC-130 |
+| aller-retour des ticks : `keys_differing`, `keys_on_another_image_exact` | 0 | fiche, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/011-plan-de-tests-et-de-mesures.md` §12 |
+| coût des ticks face aux secondes flottantes | aucun seuil : un écart au-delà du bruit est publié et part à l'architecte | fiche, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/011-plan-de-tests-et-de-mesures.md` §12, DEC-130 |
 
 ## Conçu, non mesurable ici (DEC-142, DEC-148)
 

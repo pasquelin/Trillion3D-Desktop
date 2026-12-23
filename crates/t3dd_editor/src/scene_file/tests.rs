@@ -1,4 +1,4 @@
-//! The file of a scene read, changed, written and read again (docs/design/editeur.md, amendment
+//! The file of a scene read, changed, written and read again (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, amendment
 //! 27 point 10).
 
 use super::*;
@@ -862,4 +862,61 @@ fn the_end_of_the_thread_of_the_files_on_a_panic_is_read() {
         crate::test_kit::until(|| woken.load(std::sync::atomic::Ordering::SeqCst) == 2),
         "the loop is woken by the panic"
     );
+}
+
+/// A job on the rescue copies is done the same way by a thread that made its keeper and by one
+/// that could not: a copy found, let go and found again, then removed. Issue #78: the two ways
+/// were written twice, and one could drift from the other.
+#[test]
+fn a_job_on_the_rescue_copies_needs_no_keeper() {
+    fn with_keeper(job: Job) -> Option<Answer> {
+        run(&mut keeper(), job)
+    }
+    fn without_keeper(job: Job) -> Option<Answer> {
+        refused(job, "no keeper".to_owned())
+    }
+    for way in [with_keeper, without_keeper] {
+        let folder = crate::test_kit::HostTestFolder::new(None);
+        let project = folder.project();
+        let rescue = crate::rescue::Rescue {
+            folder: Some(project.join("rescue")),
+            ..crate::rescue::Rescue::default()
+        };
+        let Some(copy) = rescue.target(KEY) else {
+            panic!("a folder of copies gives a copy");
+        };
+        assert_eq!(
+            crate::rescue::write(&copy, (&project, None), "format = \"t3dd.scene.v1\"\n"),
+            Ok(crate::kept_files::Locking::Held)
+        );
+        let find = || {
+            Job::RescueCopy(CopyJob::Find {
+                folder: project.join("rescue"),
+                project: project.clone(),
+                bounds: crate::test_kit::rescue_bounds(),
+            })
+        };
+        let found = |answer: Option<Answer>| match answer {
+            Some(Answer::RescueFound(found)) => found.offer,
+            _ => panic!("a search answers what it found"),
+        };
+        let Some(offer) = found(way(find())) else {
+            panic!("the copy is offered");
+        };
+        assert_eq!(offer.copy, copy);
+        assert!(
+            way(Job::RescueCopy(CopyJob::Release(Box::new(offer)))).is_none(),
+            "a copy let go is not answered"
+        );
+        let Some(offer) = found(way(find())) else {
+            panic!("the copy let go is offered again");
+        };
+        let removed = way(Job::RescueCopy(CopyJob::Remove(Box::new(offer))));
+        assert!(
+            matches!(removed, Some(Answer::RescueRemoved(Ok(())))),
+            "the copy is removed"
+        );
+        assert!(!copy.exists(), "removed from the disk");
+        assert!(found(way(find())).is_none(), "nothing left to offer");
+    }
 }

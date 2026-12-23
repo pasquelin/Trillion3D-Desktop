@@ -17,13 +17,13 @@ use serde_json::Value;
 /// or [`KIND_TOOL`].
 const KIND_KEY: &str = "kind";
 
-/// Kind of a crate of the foundation, always present in a program (`core.md` §3.2).
+/// Kind of a crate of the foundation, always present in a program (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.2).
 pub const KIND_SOCLE: &str = "socle";
 
-/// Kind of a crate that a project chooses, a module (`core.md` §3.6).
+/// Kind of a crate that a project chooses, a module (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.6).
 pub const KIND_MODULE: &str = "module";
 
-/// Kind of a crate of the tools, never in a program a host runs (`core.md` §3.2).
+/// Kind of a crate of the tools, never in a program a host runs (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.2).
 pub const KIND_TOOL: &str = "tool";
 
 /// Key of the project table that lists the dependencies the crate's interface shows.
@@ -523,14 +523,14 @@ mod tests {
         "metadata": {"t3dd": {
             "kind": "module",
             "public-deps": ["t3dd_math"],
-            "build-script": "docs/design/sky.md#3.2",
+            "build-script": "docs/specs/sky.md#3.2",
             "web-target": true,
             "module": {
                 "name": "sky", "extra-domains": ["weather"], "hosts": ["game", "editor"],
                 "requires": ["renderer"], "default-only-in": "all", "needs": ["gpu.compute"]
             },
             "platform-features": {
-                "metal": {"platforms": ["macos"], "design": "docs/design/sky.md#4"}
+                "metal": {"platforms": ["macos"], "design": "docs/specs/sky.md#4"}
             }
         }}
     }"#;
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(package.public_deps, ["t3dd_math"]);
         assert_eq!(
             package.build_script.as_deref(),
-            Some("docs/design/sky.md#3.2")
+            Some("docs/specs/sky.md#3.2")
         );
         assert!(package.web_target && package.has_build_script);
         let module = package.module.clone().unwrap_or_default();
@@ -557,7 +557,7 @@ mod tests {
             [PlatformFeature {
                 feature: "metal".to_owned(),
                 platforms: vec!["macos".to_owned()],
-                design: Some("docs/design/sky.md#4".to_owned()),
+                design: Some("docs/specs/sky.md#4".to_owned()),
             }]
         );
         let metal = ["maths/simd".to_owned(), "dep:maths".to_owned()];

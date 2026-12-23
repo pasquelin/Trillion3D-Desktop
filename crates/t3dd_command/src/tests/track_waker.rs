@@ -1,5 +1,5 @@
 //! A track with its own wake, and the stop of a host whose program holds the main track
-//! (docs/design/commandes.md, §3.5.1): what touches the track wakes
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): what touches the track wakes
 //! its holder, never the service, and nothing on the holder's own thread; the stop passes a main
 //! track closed for good.
 
@@ -225,6 +225,47 @@ fn a_track_with_its_own_waker_opens_again_on_its_holder_only() -> Outcome {
         registry.track_ready(TrackId::MAIN),
         "the track stays as it was"
     );
+    Ok(())
+}
+
+/// The sets of the program of the tests.
+static PROGRAM_SETS: [&CommandSet; 1] = [&DEMO_SET_OF];
+
+/// A host whose program holds a track beside the main one: a command of its sets plays there,
+/// whether its call names no track, the main one, or comes in a batch; it wakes the holder and not
+/// the service, and the boundary of the main track finds none of them. A global command still goes
+/// to the main track. Fault posed: the main track taken for every call that names none → the
+/// calls of the program read by the main boundary.
+#[test]
+fn the_commands_of_the_program_go_to_its_own_track() -> Outcome {
+    let program = TrackId::from_raw(1);
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&WAKER_SET)?;
+        builder.program_track(program, &PROGRAM_SETS);
+        Ok(())
+    })?;
+    let service = count_service_wakes(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let mut beside = Track::open(&registry, program)?;
+    let own = held_elsewhere(&registry, program)?;
+    queue(&registry, &mut interface(), "demo.set", 1)?;
+    queued(registry.call(
+        &mut interface(),
+        CallRequest::json("demo.set", r#"{"value":2}"#).on(TrackId::MAIN),
+    ))?;
+    queued(registry.call(
+        &mut interface(),
+        CallRequest::json(
+            crate::RUN_BATCH,
+            r#"{"steps":[{"name":"demo.set","args":{"value":3}}]}"#,
+        ),
+    ))?;
+    assert_eq!((wakes_of(&own), wakes_of(&service)), (1, 0));
+    assert_eq!(main.step(&registry).applied, 0);
+    assert_eq!(beside.step(&registry).applied, 3);
+    assert_eq!(beside.world.value, 3, "in the order of their calls");
+    queue(&registry, &mut interface(), "gi.set", 5)?;
+    assert_eq!(main.step(&registry).global, 1);
     Ok(())
 }
 

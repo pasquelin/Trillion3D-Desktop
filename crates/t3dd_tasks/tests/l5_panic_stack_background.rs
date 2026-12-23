@@ -1,5 +1,5 @@
 //! A run of the background in flight does not delay the stacks of the panics; an image in
-//! flight does, the background running or not (docs/design/ordonnanceur.md amendment 25 point
+//! flight does, the background running or not (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md amendment 25 point
 //! 15). In a program of its own: it reads the journal of the process, and a panic captured by
 //! another test at the same moment would delay the stack.
 

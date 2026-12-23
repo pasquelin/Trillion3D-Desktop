@@ -1,4 +1,4 @@
-//! Command pools, native batches, their commands and their submission (`docs/design/gpu.md`
+//! Command pools, native batches, their commands and their submission (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/006-gpu-bandes-de-commandes-enregistrer-e.md`
 //! §3.10, §3.11; F15, F16a, F16h, F16i, F16o, F18 of the audit: P37, P38, P40, P53 to P57, P67 to
 //! P69, P72 to P75, P208, P209; the marks P173 and P174 of the `unsafe` of structure).
 //!
@@ -64,28 +64,28 @@ use crate::table::{NativeRead, NativeSlot};
 use crate::{BridgeError, keep_forever};
 
 /// Fixed (standard): the multiple of bytes the offsets and the size of a copy between buffers keep
-/// (`docs/design/gpu.md` §9; page `copy(from:sourceOffset:to:destinationOffset:size:)`: "on
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/017-gpu-surface-de-commande.md` §9; page `copy(from:sourceOffset:to:destinationOffset:size:)`: "on
 /// macOS … a multiple of 4, but any value on iOS and tvOS", read on 2026-11-27). The strictest
 /// value holds everywhere: a binary built for iOS may run on macOS.
 pub(crate) const APPLE_BUFFER_COPY_ALIGNMENT: u64 = 4;
 
 /// Fixed (standard): the multiple of bytes the offset in the buffer of a copy from a texture to a
-/// buffer keeps, on top of the size of a pixel (`docs/design/gpu.md` §9; *Metal Feature Set
+/// buffer keeps, on top of the size of a pixel (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/017-gpu-surface-de-commande.md` §9; *Metal Feature Set
 /// Tables*, page 8, "Buffer alignment for copying an existing texture to a buffer": 16 bytes,
 /// Apple3 to Apple11, read). Public: the backend gives it as the step of the offset of a copy from
-/// a texture to a buffer of its limits (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2).
+/// a texture to a buffer of its limits (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2).
 pub const APPLE_TEXTURE_TO_BUFFER_ALIGNMENT: u64 = 16;
 
 /// Fixed (standard): the multiple of bytes the start and the length of the range of a fill keep
-/// (`010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 206; page `fillBuffer(_:range:value:)`: "on macOS … a
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 206; page `fillBuffer(_:range:value:)`: "on macOS … a
 /// multiple of 4", read on 2026-12-01). The strictest value holds everywhere: a binary built for
 /// iOS may run on macOS.
 const APPLE_BUFFER_FILL_ALIGNMENT: u64 = 4;
 
-/// Fixed (standard): the color targets of one render pass descriptor (`docs/design/gpu.md` §9;
+/// Fixed (standard): the color targets of one render pass descriptor (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/017-gpu-surface-de-commande.md` §9;
 /// *Metal Feature Set Tables*, page 8, "Maximum number of color render targets per render pass
 /// descriptor": 8, Apple2 to Apple11, read); it bounds the index of an attachment (P40). Public:
-/// the backend bounds the color attachments of a pass by it (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md`
+/// the backend bounds the color attachments of a pass by it (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
 /// line 4).
 pub const APPLE_COLOR_TARGETS_PER_PASS: usize = 8;
 
@@ -167,7 +167,7 @@ pub(crate) enum Parts {
         /// mark their last submission noted.
         feedback: CommitFeedback,
         /// The argument tables of the passes of render and of compute, made with the parts, off
-        /// the image, and kept by them from batch to batch (P179 held by P173; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line
+        /// the image, and kept by them from batch to batch (P179 held by P173; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line
         /// 3 (c)).
         tables: crate::argument_table::ArgumentTables,
     },
@@ -287,7 +287,7 @@ pub(crate) struct BatchNative {
     copy: Option<CopyEncoder>,
     /// The render pass open, if any; never open with another pass.
     pub(crate) render: Option<RenderEncoder>,
-    /// The pass of compute open, if any; never open with another pass (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 3 (e)).
+    /// The pass of compute open, if any; never open with another pass (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3 (e)).
     pub(crate) compute: Option<crate::compute::ComputeEncoder>,
     /// What the commands of the open pass of drawing or of compute are checked against: its
     /// targets, its pipeline, its push data.
@@ -299,6 +299,10 @@ pub(crate) struct BatchNative {
     /// Metal 3, at the start of its pass; under Metal 4, at the start of its pass, or before it in
     /// the open pass of copy.
     cut: Option<Cut>,
+    /// What the cuts written inside the open pass of copy or of compute ordered of its own commands:
+    /// the barrier of an encoder holds back that encoder alone, so a mark of timing that ends the
+    /// pass gives it back to the next one.
+    cut_in_pass: Option<Cut>,
     /// Whether a pass of the batch was opened.
     opened_a_pass: bool,
     /// Whether the first pass of the batch waited for a cut, given before it (§3.9): the cut
@@ -1015,7 +1019,7 @@ pub struct NativeBatch {
 
 /// The parts of a submitted batch, given back to its pool by [`CommandPool::recycle`]. Let go, or
 /// refused by another pool, it sends its parts home by its pool's box: never let go while the pool
-/// lives (`docs/design/gpu.md` §3.10).
+/// lives (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/006-gpu-bandes-de-commandes-enregistrer-e.md` §3.10).
 #[derive(Debug)]
 pub struct SpentBatch {
     /// Its parts, taken by `recycle` or by its death alone.
@@ -1311,7 +1315,7 @@ impl TexelRegion {
 }
 
 /// P53 for the three copies between a buffer and a region of a 2D texture (pages of the two
-/// copies, read on 2026-11-27; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 2): the offset in the buffer
+/// copies, read on 2026-11-27; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2): the offset in the buffer
 /// and the bytes of a row are multiples of the size of a pixel, the bytes of a row at least the
 /// region's row and at most a pixel times the largest side of a texture; towards a buffer, the
 /// offset is a multiple of [`APPLE_TEXTURE_TO_BUFFER_ALIGNMENT`] too. Gives the bytes the rows
@@ -1365,6 +1369,7 @@ impl BatchNative {
             work: crate::draw::OpenWork::None,
             declared,
             cut: None,
+            cut_in_pass: None,
             opened_a_pass: false,
             began_with_cut: false,
             #[cfg(test)]
@@ -1390,6 +1395,7 @@ impl BatchNative {
     /// ends, at its widest stage (P139), one message.
     pub(crate) fn end_pass(&mut self) {
         self.work = crate::draw::OpenWork::None;
+        self.cut_in_pass = None;
         self.declared.pass_ended();
         let fence = match &self.parts {
             Parts::Metal3 { fence, .. } => Some(fence),
@@ -1417,6 +1423,25 @@ impl BatchNative {
             compute.end();
         }
         self.count_cut_messages(written);
+    }
+
+    /// Ends the open pass of copy or of compute for a mark of timing: what the cuts inside it ordered
+    /// still holds back the commands after the mark, which go in another encoder.
+    pub(crate) fn end_pass_for_mark(&mut self) {
+        let ordered = self.cut_in_pass.take();
+        self.end_pass();
+        self.put_back_cut(ordered);
+    }
+
+    /// Notes that `cut` was written inside the open pass of `kind`.
+    pub(crate) fn cut_written_in_pass(&mut self, cut: Cut, kind: PassKinds) {
+        if cut.before.contains(kind) {
+            let own = Cut {
+                before: kind,
+                after: cut.after,
+            };
+            self.cut_in_pass = Some(own.joined(self.cut_in_pass));
+        }
     }
 
     /// Nothing of the last batch of these parts is left: no pass open, no cut waiting.
@@ -1488,11 +1513,11 @@ impl BatchNative {
     /// not yet written. Under Metal 3, the open pass of copy or render pass ends, updating the
     /// fence of the queue, and the next pass of the work it holds back waits for it; an open pass
     /// of compute stays open, its next dispatch waiting for the fence then for a barrier of memory
-    /// (`010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md` line 1). Under Metal 4, the open pass stays open: the cut is written before the
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1). Under Metal 4, the open pass stays open: the cut is written before the
     /// next command of the work it holds back, inside the open pass of copy or of compute if that
     /// command goes in it, else at the start of its pass. Refused inside a pass of drawing
     /// (`gpu.invalid_description`): the boundary writes no cut inside a render pass; the cut goes
-    /// at the border of the pass, before it begins or once it ends (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 6).
+    /// at the border of the pass, before it begins or once it ends (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 6).
     fn cut(&mut self, cut: Cut) -> Result<(), BridgeError> {
         if matches!(self.work, crate::draw::OpenWork::Render(_)) {
             return Err(BridgeError::InvalidDescription);
@@ -1582,6 +1607,7 @@ impl BatchNative {
                     cut,
                     PassKinds::COPY,
                 );
+                self.cut_written_in_pass(cut, PassKinds::COPY);
                 self.count_cut_messages(written);
             }
             return Ok(self.copy.insert(open));
@@ -2323,7 +2349,7 @@ impl NativeBatch {
     /// capacity, no refusal for the count of the slots a batch writes; no count is touched.
     ///
     /// An empty source (a buffer of zero bytes, or a region with no texel on an axis) is a read of
-    /// nothing (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 3): after the checks that do not depend on
+    /// nothing (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3): after the checks that do not depend on
     /// its extent, the slot is taken for zero bytes and linked in the chain, no copy encoded; the
     /// submission turns it `Written` and its borrow gives an empty slice. The origin of an empty
     /// region stays inside the texture on each axis.
@@ -2439,7 +2465,7 @@ impl NativeBatch {
 
     /// Makes the batch present `image` of `surface` (F21 `present`; P84, P87, P153, P158): on the
     /// path `copy`, with the output image `output` copied into it; on the path `compose`, as the
-    /// commands of this batch wrote it, nothing copied (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16
+    /// commands of this batch wrote it, nothing copied (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16
     /// (b)): the commands that write the texture of the image (its inscription,
     /// [`SurfaceImage::slot`]) are encoded in this batch, before its submission, so that under
     /// Metal 4 they run after the queue waited for the drawable; a write of the slot encoded in
@@ -2515,8 +2541,8 @@ impl NativeBatch {
             // On the path `compose`, an image whose place no longer holds its slot (taken on the
             // path `copy` before a `configure`, its inscription refused, or retired since by a
             // `configure` of the path or of the format) is written by no batch through a slot
-            // alive: let go, never presented with a content not drawn (`docs/design/gpu.md`
-            // `010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 7).
+            // alive: let go, never presented with a content not drawn (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+            // `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7).
             if desc.final_copy == FinalCopy::Compose && !surface.keeps_inscription_of(&image) {
                 image.retire();
                 return Err(BridgeError::SurfaceImageStale);
@@ -2786,7 +2812,7 @@ impl BridgeDevice {
     /// guard. No allocation when `spent` has room for the batches.
     ///
     /// Nothing declared: the form of [`Self::submit_declared`] with [`SubmitEntry::NONE`], for the
-    /// callers that have no bands (the one writing of the submission, `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 4).
+    /// callers that have no bands (the one writing of the submission, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4).
     pub fn submit(
         &self,
         batches: &mut Vec<NativeBatch>,
@@ -2797,7 +2823,7 @@ impl BridgeDevice {
     }
 
     /// Submits `batches` as [`Self::submit`] says, `declared` judged first by the check of the
-    /// declared accesses (§3.9, DEC-241; F18; `010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` lines 3 (f) and 4), before any native
+    /// declared accesses (§3.9, DEC-241; F18; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 3 (f) and 4), before any native
     /// call: once the batches and the waits are checked, each access of each pass against the
     /// record of its resource, refused by `gpu.cut_missing` (the pass, the index of the access,
     /// the last access) when neither the cut at the border of its pass nor a wait of the
@@ -3191,7 +3217,7 @@ pub(crate) mod tests {
 
         /// Writes `bytes`, rows packed, into the whole of `texture` of `sides`, in `batch`, then
         /// cuts.
-        fn write_texture(
+        pub(crate) fn write_texture(
             &self,
             batch: &mut NativeBatch,
             texture: NativeSlot,
@@ -3455,7 +3481,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// `an_empty_read_back_is_written_empty` (F16o; `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 3): a
+    /// `an_empty_read_back_is_written_empty` (F16o; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3): a
     /// read of a buffer of zero bytes and one of a region of width zero, alone in their batch: no
     /// pass is opened, and after the submission each slot is written, its borrow an empty slice.
     /// On each path. Fault seen failing: the slot not taken for an empty source, the slot stays
@@ -3552,7 +3578,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// `a_whole_texture_is_read_with_spaced_rows` (F16o, P53; `010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md`
+    /// `a_whole_texture_is_read_with_spaced_rows` (F16o, P53; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
     /// line 3): a painted texture of 3 × 3 `rgba8_unorm` read whole into a slot that holds a mark,
     /// its rows 16 bytes apart: row i is at the bytes [16 i, 16 i + 12) with its texels, the four
     /// bytes after each of the first two rows keep the mark, and the borrow ends with the last
@@ -3608,7 +3634,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// `a_packed_last_row_is_copied` (P53; `010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 2): the three
+    /// `a_packed_last_row_is_copied` (P53; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2): the three
     /// copies between a buffer and a texture take rows `step` apart whose last one holds only the
     /// texels of its row: a buffer of exactly `(h − 1) × step + ℓ` bytes copied into a texture
     /// of 3 × 3, read back; the texture copied into such a buffer, read back; two rows of it read

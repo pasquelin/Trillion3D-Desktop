@@ -11,12 +11,11 @@
 //! by the compiler the board of the outputs lends.
 
 use core::num::NonZeroUsize;
-use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, Nanos};
 use t3dd_command::EventPayload;
-use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_ecs::{Resource, ResourceSet, RoomToFree};
 use t3dd_module::{
     BackgroundDone, BackgroundTicket, HeldResource, JobTraits, ModuleDeclarations,
     ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, RunningModule, ServiceContext,
@@ -25,9 +24,8 @@ use t3dd_module::{
 use t3dd_reflect::Reflect;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
-use crate::compile::FootprintSource;
 use crate::compile_work::{CompileEnd, CompilePoster, CompileWork};
-use crate::graphs::{NoFootprints, RenderGraphs, Said};
+use crate::graphs::{RenderGraphs, Said, device_footprints};
 use crate::loading::{GraphLoading, HostSide};
 use crate::settings::{RenderGraphSettings, SETTING_SETS};
 
@@ -77,14 +75,6 @@ pub static MODULE: RenderGraphModule = RenderGraphModule;
 #[derive(Debug)]
 pub struct RenderGraphModule;
 
-/// What reads the footprints of a device for the module, a frozen value shared by every
-/// compilation in flight: none yet (`gpu.md` demand G6, in amendment 1 of `render-graph.md`); a
-/// form that holds a resource of its own is refused by its budget, and said, until the device
-/// gives them.
-fn device_footprints() -> Arc<dyn FootprintSource + Send + Sync> {
-    Arc::new(NoFootprints)
-}
-
 /// The poster of the compilations of the module: its opener.
 struct OpenerPoster<'a>(&'a ModuleOpener);
 
@@ -133,12 +123,19 @@ impl ModuleDefinition for RenderGraphModule {
         )
         .unwrap_or(NonZeroUsize::MIN);
         let clock = context.clock();
+        // Each compilation asks the device of its output (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/016-gpu-api-publique.md` G6).
+        let footprints = device_footprints(account).map_err(|error| {
+            EngineError::new(
+                error.code(),
+                t3dd_base::message!("the module render_graph has no name for its resources"),
+            )
+        })?;
         let mut graphs = RenderGraphs::new(
             MODULE_NAME,
             settings.graph_settings(),
             queue,
             account,
-            device_footprints(),
+            footprints,
             clock,
         );
         let opener = context.opener();
@@ -164,6 +161,7 @@ impl ModuleDefinition for RenderGraphModule {
                 import_lost: context.emitter(crate::commands::IMPORT_LOST.name)?,
                 unused: context.emitter(crate::commands::DECLARED_UNUSED.name)?,
                 switched: context.emitter(crate::commands::PASS_STATE_CHANGED.name)?,
+                rejected: context.emitter(crate::commands::FORM_REJECTED.name)?,
             },
         }))
     }
@@ -225,6 +223,7 @@ struct Emitters {
     import_lost: TopicEmitter,
     unused: TopicEmitter,
     switched: TopicEmitter,
+    rejected: TopicEmitter,
 }
 
 impl Running {
@@ -239,6 +238,7 @@ impl Running {
             Said::ImportLost { .. } => &emitters.import_lost,
             Said::Unused { .. } => &emitters.unused,
             Said::Switched { .. } => &emitters.switched,
+            Said::Rejected { .. } => &emitters.rejected,
         };
         let _ = emitter.emit(event_words(said));
     }
@@ -249,17 +249,7 @@ impl Running {
 fn event_words(said: Said) -> EventPayload {
     let (output, first, second) = match said {
         Said::Compiled { output, passes } => (output, u64::from(passes), 0),
-        Said::Refused { output, error } => {
-            let code = error.code();
-            let rank = crate::codes::LIST
-                .codes
-                .iter()
-                .position(|known| **known == code)
-                .map_or(0, |rank| {
-                    u64::try_from(rank).map_or(u64::MAX, |rank| rank + 1)
-                });
-            (output, rank, 0)
-        }
+        Said::Refused { output, error } => (output, crate::codes::LIST.number_of(error.code()), 0),
         Said::Skipped {
             output,
             passes,
@@ -276,6 +266,11 @@ fn event_words(said: Said) -> EventPayload {
             position,
             off,
         } => (output, u64::from(position), u64::from(off)),
+        Said::Rejected {
+            output,
+            lost,
+            form_before,
+        } => (output, u64::from(lost), u64::from(form_before)),
     };
     let (slot, generation) = RenderGraphs::words(output);
     [slot, generation, first, second, 0, 0]
@@ -285,7 +280,7 @@ impl RunningModule for Running {
     /// The arenas of the transients past the forms in place are given back at the point of
     /// service this asks, with the world in hand: the trim of the memory of the card, under the
     /// scopes of the buffers and of everything.
-    fn trim(&mut self, scope: TrimScope, _report: &mut TrimReport) {
+    fn trim(&mut self, scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {
         if scope.covers_buffers() {
             self.trim_asked = true;
             self.opener.request_service();
@@ -399,5 +394,78 @@ mod tests {
         };
         let (slot, generation) = crate::graphs::RenderGraphs::words(output);
         assert_eq!(event_words(said), [slot, generation, 2, 3, 0, 0]);
+    }
+
+    /// The number of each code published never moves. Fault seen failing: two codes changed place.
+    #[test]
+    fn the_numbers_of_the_codes_do_not_move() {
+        t3dd_base::test_support::codes_keep_their_numbers(
+            &crate::codes::LIST,
+            &[
+                "render_graph.name_taken",
+                "render_graph.too_many",
+                "render_graph.pass_without_record",
+                "render_graph.wrong_resource_kind",
+                "render_graph.foreign_token",
+                "render_graph.unknown_resource",
+                "render_graph.not_exportable",
+                "render_graph.history_layers",
+                "render_graph.read_before_write",
+                "render_graph.conflicting_uses",
+                "render_graph.cycle",
+                "render_graph.unknown_anchor",
+                "render_graph.import_mismatch",
+                "render_graph.export_never_written",
+                "render_graph.optional_reaches_output",
+                "render_graph.aliased_read_uninitialized",
+                "render_graph.memory_over_budget",
+                "render_graph.over_limits",
+                "render_graph.alias_without_cut",
+                "render_graph.unknown_output",
+                "render_graph.contribution_queue_full",
+                "render_graph.undeclared_pipeline",
+                "render_graph.not_optional",
+                "render_graph.range_on_import",
+                "render_graph.current_import_use",
+                "render_graph.form_rejected",
+                "render_graph.compile_interrupted",
+                "render_graph.device_ended",
+                "render_graph.pass_over_declared",
+                "render_graph.pass_unbound",
+                "render_graph.kept_tape_missing",
+                "render_graph.pass_panicked",
+                "render_graph.node_panicked",
+                "render_graph.footprint_refused",
+            ],
+        );
+    }
+
+    /// `render_graph.compile_failed` says the code of the refusal by its rank in the list plus one,
+    /// 0 for a code of another domain. Fault seen failing: the rank said without the one more.
+    #[test]
+    fn compile_failed_says_the_number_of_the_code() {
+        let output = crate::graphs_tests::Opened::new(1).id;
+        let number = |code| {
+            let error = crate::RenderGraphError::Refused { code };
+            event_words(Said::Refused { output, error })[2]
+        };
+        for (code, wanted) in crate::codes::LIST.codes.iter().zip(1_u64..) {
+            assert_eq!(number(**code), wanted, "{code}");
+        }
+        assert_eq!(number(t3dd_base::codes::TEXT_INVALID), 0);
+    }
+
+    /// `render_graph.form_rejected` says the output, the images lost, then whether a form before
+    /// draws again. Fault seen failing: the last word left zero.
+    #[test]
+    fn form_rejected_says_the_images_then_the_form_before() {
+        let output = crate::graphs_tests::Opened::new(1).id;
+        let said = Said::Rejected {
+            output,
+            lost: 2,
+            form_before: true,
+        };
+        let (slot, generation) = crate::graphs::RenderGraphs::words(output);
+        assert_eq!(event_words(said), [slot, generation, 2, 1, 0, 0]);
     }
 }

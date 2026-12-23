@@ -1,5 +1,5 @@
 //! The place of the three buttons of the system in a row of the header, out of full screen and in
-//! the full screen of the system (`docs/design/presentation.md` 15.3, 15.13, 16.4 and 16.16 (a)).
+//! the full screen of the system (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15.3, 15.13, 16.4 and 16.16 (a)).
 //!
 //! The boundary with the system reads, writes and reads back; it computes nothing. Everything
 //! decided about the place of the buttons is decided here, by small pure machines the caller hands
@@ -264,7 +264,7 @@ fn form_holds(read: &TitleBarReading, tolerance_pt: f64) -> bool {
         .near(&read.container_in_frame_pt, tolerance_pt)
 }
 
-/// The placement of the buttons in a row (`docs/design/presentation.md` 15.3): the container grown
+/// The placement of the buttons in a row (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15.3): the container grown
 /// to the row, its top the window's, never past the window's height; the buttons centred in the
 /// row, the first at the margin from their starting side, the gaps the system put between them
 /// kept. Its steps are those of the plan of the boundary.
@@ -331,7 +331,7 @@ impl TitleBarPlan for ButtonsOnRow {
 }
 
 /// The putting back of a place kept into the title bar as it is now (rule R; `restore` of
-/// `docs/design/presentation.md` 15.3). Its steps are those of the plan of the boundary.
+/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15.3). Its steps are those of the plan of the boundary.
 #[derive(Debug, Clone, Copy)]
 pub struct PlaceBack {
     moving: Moving,
@@ -441,7 +441,7 @@ fn same_bar(held: HeldBarReading) -> bool {
 }
 
 /// The head of a window in the full screen of the system held on a row of its header
-/// (`docs/design/presentation.md` 16.3 (b), 16.4 and 16.16 (a)): each button centred in the row,
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 16.3 (b), 16.4 and 16.16 (a)): each button centred in the row,
 /// the first at the margin from the side the window's own buttons start from, the others at the
 /// gaps the system put between those; the detached title bar hidden, with the values from before
 /// the head keeps. Its steps are those of the plan of the boundary.

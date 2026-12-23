@@ -1,4 +1,4 @@
-//! The node of a system for the scheduler (docs/design/ecs.md §3.9): its plan compares the
+//! The node of a system for the scheduler (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): its plan compares the
 //! versions of what it reads with those of its last run, and gives the blocks of its first
 //! query, or none; each of its tasks borrows its stores, takes its parameters and calls the
 //! body of the system on its range of blocks. The node holds its share of the storage, empty
@@ -28,7 +28,7 @@ use crate::deferred::AuthorityCheck;
 use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::event::EventKey;
-use crate::query::AccessMode;
+use crate::query::{AccessMode, RowCut, RowSpan, narrow_rows};
 use crate::registry::ComponentKey;
 use crate::registry::decl::ComponentDecl;
 use crate::registry::error::{EcsError, codes};
@@ -196,13 +196,14 @@ struct NodeState<S> {
     walk: u32,
     /// Whether the last plan began a round of its writer.
     began: bool,
-    /// What the last plan that ran the node had before it: taken back when its run fails.
+    /// What the last plan that ran the node had before it: taken back when its run fails or
+    /// panics.
     before: Option<Seen>,
     /// What the plan failed with: the run gives it as its fault.
     failure: Option<EcsError>,
     /// A deadline passed while the gate was shut, taken out of the cell the end of the step
     /// reads (so that it does not wake the graph at each step) and kept for the next plan
-    /// whose gate is open; `DeadlineWords::NONE` for none (docs/design/ecs.md §3.9).
+    /// whose gate is open; `DeadlineWords::NONE` for none (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9).
     held: DeadlineWords,
     /// The blocks of each archetype the query that gives the blocks planned, with the rows of
     /// a block of each: held only by a node a parameter of which asked them
@@ -217,6 +218,16 @@ struct NodeState<S> {
     /// (`NeedPlan::read_changes_since`); `None` at each plan before its parameters. `seen`
     /// never takes it.
     reads_since: Option<WorldVersion>,
+    /// The ranks of the archetypes of the query that gives the blocks, in its order: held only
+    /// by a node a parameter of which may narrow that query to a window of rows
+    /// (`NeedBuild::want_row_window`), filled by its plan, written only when it sums its
+    /// archetypes again.
+    row_spans: Option<Vec<RowSpan>>,
+    /// How the window of rows the last plan found cuts the blocks of the query, when a
+    /// parameter asked one (`NeedPlan::narrow_rows`) and it keeps less than every row; `None`
+    /// at each plan before its parameters. The blocks the scheduler cuts are then those of the
+    /// window.
+    window: Option<RowCut>,
 }
 
 /// What a plan that runs a node sets: what a failure takes back.
@@ -344,6 +355,21 @@ impl<B: SystemBody> SystemNode<B> {
     }
 }
 
+/// The watch of one task of a node over the call of its body: dropped by a panic that unwinds
+/// through it, it gives the node its state back
+/// (`NodeRewind::run_panicked`). The scheduler catches the panic past it and suspends the system.
+struct PanicWatch<'a> {
+    rewind: &'a NodeRewind,
+}
+
+impl Drop for PanicWatch<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.rewind.run_panicked();
+        }
+    }
+}
+
 /// Fixed (structure): one block, the plan of a system without a query, and of a node whose one
 /// task gives its fault.
 const ONE_BLOCK: WorkPlan = WorkPlan {
@@ -367,15 +393,17 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         state.began = false;
         state.empty_run = false;
         state.reads_since = None;
-        // The step of the last plan was abandoned: the state before it comes back. One plain
-        // read when no step was.
+        state.window = None;
+        // The step of the last plan was abandoned, or its run panicked: the state before it comes
+        // back. One plain read when neither was.
         if self.rewind.abandoned(state.seen.last) {
             Self::take_back(state);
         }
         // What is kept is that of this plan, or nothing: a plan refused or not due never takes
         // back a run before it, which succeeded.
         state.before = None;
-        let mut plan = NeedPlan::new(share, version, state.block_runs.as_mut());
+        let mut plan = NeedPlan::new(share, version, state.block_runs.as_mut())
+            .with_row_spans(B::decl().name, state.row_spans.as_mut());
         // The gate first, before any version is read: a family off its cadence, or of a quota
         // of zero, costs this one read.
         if !B::gate(&state.states, &plan) {
@@ -409,6 +437,26 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         state.reads_since = plan.reads_since;
         // A system without a query is one block.
         let mut work = plan.work.unwrap_or(ONE_BLOCK);
+        // The window of rows a parameter asked, after the plans of all of them: the blocks it
+        // touches only. A search in the archetypes of the query and in the groups of two of them.
+        if let (Some((start, len)), Some(spans)) = (plan.window, plan.row_spans.as_deref()) {
+            let narrowed = share
+                .cells
+                .stores
+                .read_layouts()
+                .and_then(|layouts| narrow_rows(spans, &layouts, start, len));
+            match narrowed {
+                Ok(Some((narrowed, cut))) => {
+                    work = narrowed;
+                    state.window = Some(cut);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    state.failure = Some(error);
+                    return unbound;
+                }
+            }
+        }
         state.walk = work.blocks;
         if work.blocks == 0 && self.without_blocks {
             // One block for the scheduler, none for the task: the parameter that asked says
@@ -477,6 +525,9 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             blocks.clone()
         };
         let since = state.reads_since.unwrap_or(state.seen.since);
+        let _watch = PanicWatch {
+            rewind: &self.rewind,
+        };
         let ran = if self.structural {
             let writer = self.writer.ok_or(EcsError::NodeNotBound)?;
             // One call of the body per block: the deferred writer is the block's, so that the
@@ -500,6 +551,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                         },
                         writer: Cell::new(Some(deferred)),
                         rows: self.cut.then_some(rows),
+                        cut: state.window,
                     };
                     B::run(&state.states, &ctx)
                 },
@@ -512,6 +564,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 blocks: walked,
                 writer: Cell::new(None),
                 rows: None,
+                cut: state.window,
             };
             B::run(&state.states, &ctx)
         };
@@ -573,12 +626,21 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
 /// (`NeedBuild::call_without_blocks`), with what to do instead.
 const WITHOUT_BLOCKS_REFUSED: &str = "a system that changes the structure is not called without blocks: write the structure in another system";
 
+/// Why a system whose blocks no query gives is refused a window of rows
+/// (`NeedBuild::want_row_window`), with what to do instead.
+const WINDOW_WITHOUT_QUERY: &str = "a window of rows narrows the first query of a system, and this system has no query: give it the query the window narrows";
+
+/// Why a system one parameter of which reads the rows per block of the plan
+/// (`NeedBuild::want_block_runs`) is refused a window of rows, with what to do instead.
+const WINDOW_WITH_BLOCK_RUNS: &str = "a window of rows is refused to a system that reserves an output per block of its query: the blocks of its tasks would be those of the window; write the output in another system";
+
 /// Builds the system of body `B` for `setup`: what `#[system]` writes as its `build`.
 ///
 /// # Errors
 ///
 /// A parameter cannot be built, two contradict each other (`ecs.access_contradiction`), a
-/// parameter asks a call without blocks of a system that changes the structure
+/// parameter asks a call without blocks of a system that changes the structure, or a window of
+/// rows of a system without a query or that reserves an output per block
 /// (`ecs.declaration_refused`), or
 /// its accesses, the shape of its queries or what it touches break the rules of its classes
 /// (`ecs.cosmetic_read_by_predicted`, `ecs.cosmetic_write_refused`,
@@ -597,6 +659,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         driven,
         block_runs,
         without_blocks,
+        row_window,
         ..
     } = need;
     accesses.check(decl.name, setup.types)?;
@@ -606,6 +669,22 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         return Err(EcsError::DeclarationRefused {
             ty: decl.name,
             reason: WITHOUT_BLOCKS_REFUSED,
+        });
+    }
+    // A window of rows narrows the query that gives the blocks: a system without one has
+    // nothing to narrow.
+    if row_window && !driven {
+        return Err(EcsError::DeclarationRefused {
+            ty: decl.name,
+            reason: WINDOW_WITHOUT_QUERY,
+        });
+    }
+    // The outputs reserved by block of the whole plan are named by the ranks of that plan, and
+    // the blocks of a task are then those of the window: what a task writes would be lost.
+    if row_window && block_runs {
+        return Err(EcsError::DeclarationRefused {
+            ty: decl.name,
+            reason: WINDOW_WITH_BLOCK_RUNS,
         });
     }
     // What it touches is set before its classes are checked: they read it.
@@ -687,6 +766,8 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
             block_runs: block_runs.then(Vec::new),
             empty_run: false,
             reads_since: None,
+            row_spans: row_window.then(Vec::new),
+            window: None,
         }),
     };
     Ok(BuiltSystem {
@@ -709,7 +790,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     })
 }
 
-/// Refuses the accesses of the system `system` that its classes forbid (docs/design/ecs.md
+/// Refuses the accesses of the system `system` that its classes forbid (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md
 /// §3.17.1, §3.20, amendment 24 points 27 and 35): a system `predicted` reads no type
 /// `cosmetic` (a query that writes reads too, and so does a read of the rows added) and
 /// filters on none (`shape`, the types its queries require or exclude); a system `cosmetic`
@@ -790,7 +871,7 @@ fn check_classes(
     Ok(())
 }
 
-/// Whether a system of the classes `classes` is one of the authority (docs/design/ecs.md
+/// Whether a system of the classes `classes` is one of the authority (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md
 /// amendment 24 point 26): not `predicted`, it writes a type `replicated` by a query, or it may
 /// change the structure without saying what it touches, or saying a type `replicated` (who does
 /// not say what it touches counts as touching every type). Its touches are set already.

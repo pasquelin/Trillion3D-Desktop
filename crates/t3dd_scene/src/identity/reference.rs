@@ -1,4 +1,4 @@
-//! A reference to an object (docs/design/scene.md §3.8), as the commands and the clients give
+//! A reference to an object (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.8), as the commands and the clients give
 //! it: its stable identity, its readable path in a document, or the handle of its entity for
 //! the time of the process. Each has a text form; the three never overlap.
 

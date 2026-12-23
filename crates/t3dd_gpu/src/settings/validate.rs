@@ -1,5 +1,5 @@
-//! The settings of the checks of the declared accesses (`gpu.validate.*`, `docs/design/gpu.md`
-//! §3.9 and §9; `010-carte-graphique/amendements/075-le-verificateur-strict-premier-temps-de-gpu-l5-refus.md` and `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md`): whether the check kept in the shipped game judges the
+//! The settings of the checks of the declared accesses (`gpu.validate.*`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md`
+//! §3.9 and §9; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` and `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): whether the check kept in the shipped game judges the
 //! submissions and the share of the memory budget its records take, whether the strict verifier
 //! replays them in development and what it reserves, how many accesses a pass declares, and
 //! whether the validation of the API is asked. A device reads them at its opening, and
@@ -89,8 +89,9 @@ pub struct GpuValidateSettings {
     pub max_subresources: u32,
 
     /// The accesses a pass declares, which sizes the declared entry of each list of batches
-    /// (`gpu.tape.tapes_per_image` × this, and as many cuts), a place the passes of the list
-    /// share: not a bound on one pass. Full, the image is refused by its name (`gpu.table_full`).
+    /// (`gpu.tape.tapes_per_image` × this, and two cuts per access, one as its pass enters and one
+    /// as it leaves, plus one per pass), a place the passes of the list share: not a bound on one
+    /// pass. Full, the image is refused by its name (`gpu.table_full`).
     /// While `gpu.validate.declared_accesses` is on, the same place sizes the room in which each
     /// realization tests the declaration of a pass: only a pass that declares more live buffers
     /// and textures than the whole place is recorded, then skipped at its encoding, each command
@@ -103,12 +104,12 @@ pub struct GpuValidateSettings {
     pub declared_per_pass: u32,
 
     /// The passes a background submission declares at most, which sizes the declared entry of
-    /// each case of ticket (this, `gpu.validate.declared_per_pass` accesses per pass, and as many
-    /// cuts plus one per pass); past them, the submission is refused by its name
+    /// each case of ticket (this, `gpu.validate.declared_per_pass` accesses per pass, and two
+    /// cuts per access plus one per pass); past them, the submission is refused by its name
     /// (`gpu.table_full`), nothing deposited.
     #[reflect(range(BACKGROUND_PASSES_LOWEST..=BACKGROUND_PASSES_HIGHEST), unit = "count(passes)")]
     #[setting(default = 64, machine = none,
-              origin = "reasoning: a background submission (a loading, a build of an acceleration structure, a computation outside the image) holds a few tens of tapes; about 45 KiB per case of ticket at the defaults; to_measure: bench/gpu-soumission, the refusals gpu.table_full of the background",
+              origin = "reasoning: a background submission (a loading, a build of an acceleration structure, a computation outside the image) holds a few tens of tapes; about 47 KiB per case of ticket at the defaults; to_measure: bench/gpu-soumission, the refusals gpu.table_full of the background",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the entries of the cases of ticket are reserved at the opening of the device and never grow"))]
     pub background_passes: u32,

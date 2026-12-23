@@ -1,7 +1,7 @@
 //! C-2 for time and tracks: what the conductor and node 1 do with a track's clock at every
 //! cycle and every step — plan a lot, compute each step's clock, take the lot back, find
 //! the step of an instant, pause, resume, change the speed, drop time, follow beats, play
-//! frame by frame, play variable steps — allocates nothing (`docs/design/frame.md` §6).
+//! frame by frame, play variable steps — allocates nothing (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §6).
 
 use t3dd_base::test_support::allocations_of;
 use t3dd_base::{NS_PER_MS, Nanos, Rate, TickIndex};

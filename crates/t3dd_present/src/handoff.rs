@@ -1,5 +1,5 @@
-//! The line of the main thread of the module `present` (`docs/design/presentation.md` §3.6, §3.7;
-//! `011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md` points 9 and 10): registered once with the loop of the windows, kept by the host
+//! The line of the main thread of the module `present` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, §3.7;
+//! `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` points 9 and 10): registered once with the loop of the windows, kept by the host
 //! from one life of the module to the next, so that the case of the loan of a window outlives the
 //! thread that presents on it — two surfaces never live on one window.
 //!
@@ -81,7 +81,7 @@ impl SurfaceThread {
 }
 
 /// Which card drives the display of a window, read on the main thread when its surface is made
-/// (`docs/design/presentation.md` §3.8, `011-affichage-a-l-ecran-et-latence/amendements/024-ce-que-le-premier-temps-de-presentation-l1-a-code-autrement.md`): the display the system gives the window,
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.8, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`): the display the system gives the window,
 /// by the identifier the system gives the display, asked of the device of the surface
 /// (`GpuDevice::drives_display`), which the window and the card each read on their side.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -276,6 +276,13 @@ impl WindowEntry {
         self.made_images.load(Ordering::Relaxed)
     }
 
+    /// Writes whether the window is hidden from sight, as the main thread does at the notice of the
+    /// system, for the tests.
+    #[cfg(test)]
+    pub(crate) fn hide_for_tests(&self, hidden: bool) {
+        self.occluded.store(hidden, Ordering::Release);
+    }
+
     /// Whether the window is hidden from sight, as the main thread last wrote it.
     pub(crate) fn occluded(&self) -> bool {
         self.occluded.load(Ordering::Acquire)
@@ -367,7 +374,7 @@ pub struct Handoff {
     layer_awaited: AtomicBool,
     /// The class the threads of presentation hold (`present.thread_class`, by its rank): the
     /// value that waits for the threads if one does, else the one that runs; a thread that holds
-    /// another poses it on itself at a turn without an image waiting (`011-affichage-a-l-ecran-et-latence/amendements/028-present-thread-class-et-present-fallback-refresh-hz-pris.md`).
+    /// another poses it on itself at a turn without an image waiting (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`).
     thread_class: AtomicU16,
     /// Whether a value of `present.thread_class` waits for the threads and is not said yet: each
     /// thread that poses it then asks the service of the module, which looks whether all hold it.
@@ -417,7 +424,7 @@ impl Handoff {
             service: Mutex::new(None),
             layer_images: AtomicU32::new(
                 crate::settings::LayerImagesChoice::default()
-                    .images(crate::settings::InFlightChoice::default().images()),
+                    .images(crate::settings::InFlightChoice::default().most_images()),
             ),
             layer_awaited: AtomicBool::new(false),
             thread_class: AtomicU16::new(crate::settings::class_rank(
@@ -868,14 +875,15 @@ impl SurfaceLine for PresentLine {
         // Whether it is hidden, written here before the image is asked below: the stage reads it
         // as it is asked. From the description, hidden or minimised, which a size changes too
         // (a window only minimised, opened again by a size, is shown again).
-        if let WindowNotice::Occluded { occluded, .. } = notice {
-            let hidden = windows.hidden_of(window).unwrap_or(occluded);
-            entry.occluded.store(hidden, Ordering::Release);
-        } else if let WindowNotice::Resized { .. } = notice
-            && let Some(hidden) = windows.hidden_of(window)
-        {
-            entry.occluded.store(hidden, Ordering::Release);
-        }
+        let hidden = match notice {
+            WindowNotice::Occluded { occluded, .. } => {
+                Some(windows.hidden_of(window).unwrap_or(occluded))
+            }
+            WindowNotice::Resized { .. } => windows.hidden_of(window),
+            _ => None,
+        };
+        let hiding_changed =
+            hidden.is_some_and(|hidden| entry.occluded.swap(hidden, Ordering::AcqRel) != hidden);
         // Another display: a flag beside the ring, never lost to a full ring.
         if matches!(notice, WindowNotice::DisplayChanged { .. }) {
             entry.note_other_display();
@@ -912,21 +920,24 @@ impl SurfaceLine for PresentLine {
         {
             requests.request(stage);
         }
-        // A window gone, a surface given back, or another display, whose cadence the period of
-        // its output takes at the next point of service.
-        if matches!(
-            notice,
-            WindowNotice::Destroyed { .. }
-                | WindowNotice::SurfaceRestored { .. }
-                | WindowNotice::DisplayChanged { .. }
-        ) {
+        // A window gone, a surface given back, another display, whose cadence the period of its
+        // output takes at the next point of service, or a window hidden or shown again, whose share
+        // of the images in flight goes to the others or comes back.
+        if hiding_changed
+            || matches!(
+                notice,
+                WindowNotice::Destroyed { .. }
+                    | WindowNotice::SurfaceRestored { .. }
+                    | WindowNotice::DisplayChanged { .. }
+            )
+        {
             self.handoff.ask_service();
         }
     }
 
     /// The displays changed past the brightness (a cadence, a range, a display plugged in or
     /// out): the module is served, where it reads the list of the displays for the cadence of its
-    /// outputs (`011-affichage-a-l-ecran-et-latence/amendements/029-la-liste-des-fenetres-dit-une-fenetre-sautee-la-liste.md`). Each thread of presentation sees the version of
+    /// outputs (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`). Each thread of presentation sees the version of
     /// the list move at its next turn, before any image it presents, and reads the high range of
     /// its display again (`hdr_of`) then.
     fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {

@@ -1,6 +1,6 @@
 //! The settings task: one writer at a time, by ownership, without a lock. It applies a batch
 //! of entries in order, resolves only what changed, and gives back one version of the changed
-//! values (`docs/design/reglages.md` §3.8, §3.10). No allocation for a scalar write in a
+//! values (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, §3.10). No allocation for a scalar write in a
 //! steady state: the work list, the buffers and the outputs keep their capacity.
 
 use core::cmp::Reverse;
@@ -49,6 +49,9 @@ pub(crate) struct Pass {
     now: Nanos,
     /// Whether `setting.changed` has a subscriber: the events are made only then.
     subscribed: bool,
+    /// Whether `setting.origin.changed` has a subscriber (`follow_origins`): its events are made
+    /// only then. Kept from one pass to the next, until said again.
+    origins_followed: bool,
     /// The number of the version of the pass, once reserved.
     number: Option<u64>,
     /// The contexts born in the pass, with the count of values touched before their birth:
@@ -122,6 +125,24 @@ fn follows_rule(position: Position) -> bool {
     }
 }
 
+/// Whether the value resolved at `at` is the one of an entry posed at `written`: the same source,
+/// aimed at the same place.
+fn wins_at(at: Position, written: Position) -> bool {
+    match (at, written) {
+        (
+            Position::Direct {
+                source, addressed, ..
+            },
+            Position::Direct {
+                source: wanted,
+                addressed: aimed,
+                ..
+            },
+        ) => source == wanted && addressed == aimed,
+        _ => false,
+    }
+}
+
 /// Whether the value listed at `listed` belongs to the context `gone`.
 fn of_gone(listed: &Option<(SettingKey, Ctx)>, gone: Ctx) -> bool {
     matches!(listed, Some((_, ctx)) if *ctx == gone)
@@ -190,6 +211,12 @@ impl SettingsRegistry {
         // Without the service, nobody takes the waits: they go with the batch.
         self.pass.waits.clear();
         version
+    }
+
+    /// Whether `setting.origin.changed` has a subscriber, from the next pass opened on: its events
+    /// are made only then. The service says it at each batch; without it, none is made.
+    pub fn follow_origins(&mut self, followed: bool) {
+        self.pass.origins_followed = followed;
     }
 
     /// Opens the pass of a service batch, at `now`, `subscribed` when `setting.changed` has a
@@ -315,7 +342,7 @@ impl SettingsRegistry {
         }
         // The number of the pass: reserved by its first write, or by `publish`.
         if let Some(number) = self.pass.number {
-            for event in &mut out.events {
+            for event in out.events.iter_mut().chain(out.origin_events.iter_mut()) {
                 event.version = number;
             }
         }
@@ -473,7 +500,7 @@ impl SettingsRegistry {
     /// Checks a value for `key`: its kind, its width, the caps of texts and lists, the
     /// profile a selector names, its bounds through the reflection, and, when `direct`, the
     /// limits of the device and the check of the set on the running values of the common
-    /// context, the value posed (`docs/design/reglages.md` §3.8). Leaves the value in the
+    /// context, the value posed (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8). Leaves the value in the
     /// canonical form of its kind.
     pub(crate) fn check_value(
         &mut self,
@@ -901,6 +928,15 @@ impl SettingsRegistry {
             .flatten()
     }
 
+    /// The platform `name`, when it applies.
+    #[cfg(feature = "author-files")]
+    fn applying_platform(&self, name: NameKey) -> Option<&crate::registry::PlatformState> {
+        self.applying
+            .iter()
+            .filter_map(|&at| self.platforms.get(at))
+            .find(|state| state.name == name)
+    }
+
     /// Where a value written to the file of `source` stands in the resolution, for
     /// `check_for_file`: the project, or the platform `platform` when it applies; `None` for a
     /// platform that does not apply, or that no file declares yet, whose values take no part.
@@ -910,12 +946,7 @@ impl SettingsRegistry {
         if source != Source::Platform {
             return Some(Position::direct(source, false));
         }
-        let platform = platform?;
-        let state = self
-            .applying
-            .iter()
-            .filter_map(|&at| self.platforms.get(at))
-            .find(|state| state.name == platform)?;
+        let state = self.applying_platform(platform?)?;
         Some(Position::Direct {
             source,
             addressed: false,
@@ -2264,7 +2295,7 @@ impl SettingsRegistry {
     }
 
     /// The verdict of a write and what it would read back, with nothing posed and no number taken:
-    /// what a dry run answers (`docs/design/reglages.md` §3.8). The same admission and the same
+    /// what a dry run answers (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8). The same admission and the same
     /// checks as the write itself; the check of its set is made on the structure the write would
     /// resolve (the resolved values, those that wait for a reload included, and the value written
     /// where the resolution puts it, an `auto` by the value its rule gives), here on copies of the
@@ -2360,7 +2391,7 @@ impl SettingsRegistry {
     }
 
     /// The address that names the place `ctx`; none for a context that is gone.
-    fn address_of(&self, ctx: Ctx) -> Option<Address> {
+    pub(crate) fn address_of(&self, ctx: Ctx) -> Option<Address> {
         if ctx == Ctx::Common {
             return Some(Address::Common);
         }
@@ -2641,9 +2672,128 @@ impl SettingsRegistry {
             "a key resolved more than once by one drain"
         );
         let changed = before != Some(after.changes);
+        if !changed {
+            self.say_waits_again(
+                (key, ctx),
+                |_, _, position| wins_at(position, written),
+                invocation,
+            );
+        }
         let mut outcome = self.outcome((key, ctx, set), written, changed, after, source);
         outcome.refused = refused;
         Ok(outcome)
+    }
+
+    /// The one rule of a write that leaves the value of `key` as it was, its entry posed in `ctx`,
+    /// whatever the source written: each value of `key` that still waits for the reload of its
+    /// target and comes from that entry — in `ctx`, or, for a common entry, in each context that
+    /// follows it, as `written` says of the context and the position of its value — or from the
+    /// profile a selector chooses by that entry (`comes_from`), is said again
+    /// (`WaitStep::Changes`), so that what reloads its target tries once more, a reload it
+    /// refused first of all. A reader that keeps the value it reloads for (the port of end) keeps
+    /// a reload under way for the same value; one that keeps none (the graph of steps) builds
+    /// once more, off the frame. A value in force waits for nothing: the write asks nothing. A
+    /// walk of the waits, none at rest; the list of the waits of the pass keeps its room from
+    /// one pass to the next, so a write grows it only past the most waits a pass held.
+    pub(crate) fn say_waits_again(
+        &mut self,
+        (key, ctx): (SettingKey, Ctx),
+        written: impl Fn(&Self, Ctx, Position) -> bool,
+        invocation: u64,
+    ) {
+        self.say_again_where(
+            |registry, held| registry.comes_from(held, (key, ctx), &written),
+            invocation,
+        );
+    }
+
+    /// The same rule for a limit of the platform `platform` on `key`, written again: the value of
+    /// `key` that waits is said again where it is the bound that limit gives. A value the limit
+    /// leaves as it is, or that another platform bounds, comes from elsewhere.
+    #[cfg(feature = "author-files")]
+    pub(crate) fn say_bounded_waits_again(
+        &mut self,
+        (key, platform): (SettingKey, NameKey),
+        invocation: u64,
+    ) {
+        self.say_again_where(
+            |registry, (held, of)| held == key && registry.is_bounded_by(held, of, platform),
+            invocation,
+        );
+    }
+
+    /// Whether the value of `held` in `of` is a bound of the limit the platform `platform`, which
+    /// applies, sets on it.
+    #[cfg(feature = "author-files")]
+    fn is_bounded_by(&self, held: SettingKey, of: Ctx, platform: NameKey) -> bool {
+        let Some(resolved) = self
+            .resolved_at(held, of)
+            .filter(|resolved| resolved.clamped)
+        else {
+            return false;
+        };
+        self.applying_platform(platform)
+            .and_then(|state| state.snapshot.limits.iter().find(|limit| limit.key == held))
+            .is_some_and(|limit| {
+                [&limit.min, &limit.max].into_iter().flatten().any(|bound| {
+                    resolved.value.compare_number(bound) == Some(core::cmp::Ordering::Equal)
+                })
+            })
+    }
+
+    /// Whether the value of `held` in `of` comes from the entry of `key` in `ctx` that `written`
+    /// recognizes: that entry gives it, or gives the choice of the selector whose profile gives
+    /// it, from selector to selector. The freeze refuses a group that waits on itself, so the
+    /// selectors end.
+    fn comes_from(
+        &self,
+        (held, of): (SettingKey, Ctx),
+        (key, ctx): (SettingKey, Ctx),
+        written: &impl Fn(&Self, Ctx, Position) -> bool,
+    ) -> bool {
+        let (mut at, mut within) = (held, of);
+        while let Some(resolved) = self.resolved_at(at, within) {
+            if at == key {
+                return (within == ctx || ctx == Ctx::Common)
+                    && written(self, within, resolved.position);
+            }
+            let Position::Profile { selector, .. } = resolved.position else {
+                return false;
+            };
+            within = self.ctx_for(selector, within);
+            at = selector;
+        }
+        false
+    }
+
+    /// Says again the wait of each value that waits and that `again` admits, by its setting and
+    /// its context.
+    fn say_again_where(
+        &mut self,
+        again: impl Fn(&Self, (SettingKey, Ctx)) -> bool,
+        invocation: u64,
+    ) {
+        for at in 0..self.pending.len() {
+            let Some(&Pending {
+                key: held,
+                ctx: of,
+                target,
+                ..
+            }) = self.pending.get(at)
+            else {
+                break;
+            };
+            if again(self, (held, of)) {
+                let place = self.target_of(of);
+                self.pass.waits.push(Wait {
+                    key: held,
+                    place,
+                    step: WaitStep::Changes,
+                    target,
+                    invocation,
+                });
+            }
+        }
     }
 
     /// The setting `key` of the file of the player of `ctx` (the common one: the file of the
@@ -2693,19 +2843,7 @@ impl SettingsRegistry {
         source: Source,
     ) -> WriteOutcome {
         let decl = self.info(key).map(|info| info.decl);
-        let wins = match (after.position, written) {
-            (
-                Position::Direct {
-                    source, addressed, ..
-                },
-                Position::Direct {
-                    source: wanted,
-                    addressed: aimed,
-                    ..
-                },
-            ) => source == wanted && addressed == aimed,
-            _ => false,
-        };
+        let wins = wins_at(after.position, written);
         let pending = self
             .pending
             .iter()
@@ -2915,7 +3053,7 @@ impl SettingsRegistry {
             prepared.whole_refused,
         );
         // The file for all the projects, on a host without that source (`Source::read_by`), is
-        // never swapped in, so that no reading makes it enter (`docs/design/reglages.md`,
+        // never swapped in, so that no reading makes it enter (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
         // `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 5). Nothing of it is posed; the refusal is its one error.
         if layer == FileLayer::AllProjects && !Source::AllProjects.read_by(self.profile) {
             out.released_prepared.push(prepared);
@@ -3843,6 +3981,22 @@ impl SettingsRegistry {
                     });
                 }
                 self.mark_dependents(key, ctx);
+            } else if moved && self.pass.origins_followed {
+                // The value stayed, where it comes from moved: no `setting.changed` (the copies
+                // and the modules see no value move), the event of the origin alone. It takes the
+                // number of the pass, reserved for it when no version goes out: a follower orders
+                // it after what it read before.
+                self.reserve_number();
+                out.origin_events.push(SettingChanged {
+                    key,
+                    target: self.target_of(ctx),
+                    position: fresh.position,
+                    cause,
+                    version: 0,
+                    invocation,
+                    old: None,
+                    new: None,
+                });
             }
             if value_changed || source_changed {
                 self.mark_profile_change(key, ctx, &previous);
@@ -6269,7 +6423,7 @@ mod tests {
     /// Values a file would write together, `cx.top` lowered and `cx.half` given back to its
     /// rule (`auto`), checked before the file is written: the `auto` tried is computed on the
     /// other value tried (2, half of 4), and `cx.low`, which reads it, after it, in the order
-    /// of the dependencies; the check sees 2 under 4 and admits them (`docs/design/reglages.md`,
+    /// of the dependencies; the check sees 2 under 4 and admits them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     /// `001-socle-du-moteur-et-reglages/224-reglages-decision-046-lessai-a-blanc-recalcule-les-defauts-derives.md`). Fault posed: the `auto` tried computed on the running `cx.top` (10, half
     /// of 20) → `cx.low` at 10, not under 4, refused.
     #[cfg(feature = "author-files")]

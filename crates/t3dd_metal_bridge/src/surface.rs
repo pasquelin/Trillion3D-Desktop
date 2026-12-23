@@ -1,5 +1,5 @@
 //! The surface of a window: the presentation layer of Metal, its image to present, and its
-//! display link (`docs/design/gpu.md` §3.20, demands 1, 2 and 5; F21 of the audit: P83, P84, P86,
+//! display link (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/012-gpu-suite-la-surface-ne-peut-pas-survivr.md` §3.20, demands 1, 2 and 5; F21 of the audit: P83, P84, P86,
 //! P87, P111, P112, P150, P154 to P158, P169, P170, P177, P181, P185 to P189).
 //!
 //! **What the main thread holds.** A view of AppKit or of UIKit is an object of the main thread.
@@ -37,7 +37,7 @@
 //! epoch of the end reached; its device destroyed once the GPU reached every value, at once;
 //! destroyed while the GPU worked, never (kept and counted).
 //!
-//! **The images of the path `compose`** (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): a batch
+//! **The images of the path `compose`** (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (b)): a batch
 //! writes the texture of the image itself, through its slot in the table of the device. The
 //! surface keeps as many places of inscription as the layer had images at its making; at each
 //! acquisition, the texture of the image is looked for among them by its address, and Core
@@ -99,7 +99,7 @@ pub use t3dd_gpu_words::{
     DisplayLinkDesc, DisplayLinkSink, FrameRateRange, HdrMetadata, SurfaceColorSpace,
 };
 
-/// Fixed (standard): the latencies a display link admits, in images (`docs/design/gpu.md` §9,
+/// Fixed (standard): the latencies a display link admits, in images (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/017-gpu-surface-de-commande.md` §9,
 /// `APPLE_LINK_LATENCY_FRAMES`; page `preferredFrameLatency` of `CAMetalDisplayLink`: "the only
 /// acceptable values are 1.0 and 2.0", read on 2026-11-28). No message gives it: each setting is
 /// compared with it (P155).
@@ -259,7 +259,7 @@ pub struct SurfaceCounters {
     /// Images presented and never shown, a later image shown first (P149, `Replaced`).
     pub skipped: u64,
     /// Times lost before the realization took them: a newer one came, the times not taken yet
-    /// full (P149; `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2). Almost always zero: the realization
+    /// full (P149; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2). Almost always zero: the realization
     /// takes them all at each acquisition.
     pub times_lost: u64,
     /// Images presented let go without a time from Metal (P149), each entered `Estimated`: more of
@@ -267,7 +267,7 @@ pub struct SurfaceCounters {
     /// way back holds.
     pub without_time: u64,
     /// Textures of the layer inscribed anew in the table of the boundary, on the path `compose`
-    /// (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): at most as many per chain as the layer
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (b)): at most as many per chain as the layer
     /// has images while Core Animation gives its textures again from one image to the next; one
     /// per acquisition if it does not. Zero on the path `copy`.
     pub fresh_images: u64,
@@ -400,7 +400,7 @@ pub(crate) struct SurfaceShared {
     /// takes the spilled entries only when it moved.
     lost_returns: AtomicU64,
     /// Per place of inscription, on the path `compose`: the mark of the image that holds it,
-    /// acquired or held, or 0 for none (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)). Written by
+    /// acquired or held, or 0 for none (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (b)). Written by
     /// the surface when it gives the image, and given back to 0 by the image once presented or let
     /// go (a compare-and-swap on its own mark, so that an image of a chain passed never frees the
     /// place of a newer one). As many places as the layer had images at the making of the surface.
@@ -445,7 +445,7 @@ impl SurfaceShared {
 }
 
 /// Where the texture of an image of a surface stands in the table of the boundary (F21;
-/// `010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)).
+/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (b)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Inscribed {
     /// On the path `copy`: nothing inscribed.
@@ -478,7 +478,7 @@ struct Inscription {
 /// The place a new inscription takes among `places` (each: the mark of the acquisition that took
 /// its texture last, `None` for a free place; and whether an image acquired or held holds it): a
 /// free one first, else the one acquired least recently among those no image holds
-/// (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 15 (a)); `None` when every place is held, which the
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 15 (a)); `None` when every place is held, which the
 /// count of the images makes impossible (a fault).
 fn place_for_inscription(places: impl Iterator<Item = (Option<u64>, bool)>) -> Option<usize> {
     let mut oldest: Option<(usize, u64)> = None;
@@ -509,7 +509,7 @@ pub(crate) fn layer_texture_object(
         kind: MemoryKind::Device,
         usage: TextureUsage::RENDER_TARGET,
         placed: false,
-        // The layer's own: no record of access (`010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md` line 3).
+        // The layer's own: no record of access (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3).
         access: None,
     })
 }
@@ -538,7 +538,7 @@ pub(crate) fn layer_texture_for_tests(
 
 /// A number of images lowered on the path `compose`, armed while more places are inscribed than
 /// the new number: at the end of each whole turn, the places no acquisition took again during it
-/// and no image holds are retired (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 5).
+/// and no image holds are retired (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Trim {
     /// The new number of images: the textures Core Animation gives in a whole turn.
@@ -844,6 +844,40 @@ impl Host {
             Self::ChildView { child, .. } => child.removeFromSuperview(),
             #[cfg(not(target_os = "macos"))]
             Self::Sublayer(layer) => layer.removeFromSuperlayer(),
+        }
+    }
+
+    /// Puts the host above the other surfaces its parent holds, still below its other subviews;
+    /// nothing without another surface, nor once the parent is gone.
+    fn raise(&self) {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::ChildView { child, parent } => {
+                let Some(parent) = parent.load() else {
+                    return;
+                };
+                let children = parent.subviews().to_vec();
+                // From the lowest: the last one is the highest surface.
+                let highest = children.iter().rev().find(|view| {
+                    view.layer()
+                        .is_some_and(|layer| layer.downcast_ref::<CAMetalLayer>().is_some())
+                });
+                if let Some(highest) = highest
+                    && !core::ptr::eq(&**highest, &**child)
+                {
+                    parent.addSubview_positioned_relativeTo(
+                        child,
+                        NSWindowOrderingMode::Above,
+                        Some(highest),
+                    );
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            Self::Sublayer(layer) => {
+                if let Some(parent) = layer.superlayer() {
+                    parent.addSublayer(layer);
+                }
+            }
         }
     }
 
@@ -1171,7 +1205,7 @@ pub struct BridgeSurface {
     /// lease) leaves them to withdraw at the next service point.
     _reserves: ReserveLease,
     /// The table of the device, held weakly, where the textures of its layer are inscribed on the
-    /// path `compose` (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): it goes with the device
+    /// path `compose` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (b)): it goes with the device
     /// (P194).
     table: std::sync::Weak<NativeTable<NativeObject>>,
     /// Its places of inscription, as many as the layer had images at its making, reserved then:
@@ -1484,6 +1518,18 @@ fn size_of(extent: LayerExtent) -> NSSize {
     NSSize::new(f64::from(extent.width), f64::from(extent.height))
 }
 
+/// A copy of the host of the surface at `rank`, taken out of the borrow of the table: a message to a
+/// view may call back into this crate (an observer of its frame), which may borrow the table.
+fn host_of(rank: u32, main: MainThreadMarker) -> Option<Host> {
+    with_table(main, |table| {
+        table
+            .entries
+            .get(rank as usize)
+            .and_then(|entry| entry.held.as_ref())
+            .map(|held| held.host.clone())
+    })
+}
+
 impl BridgeSurface {
     /// The device of the surface.
     pub fn device(&self) -> DeviceId {
@@ -1538,7 +1584,7 @@ impl BridgeSurface {
     }
 
     /// Hands each new time of its presentations to `sink`, once, oldest first, then forgets it
-    /// (F21 `take_presented_times`; P149; `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2): the
+    /// (F21 `take_presented_times`; P149; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2): the
     /// realization keeps the only history. Without any native call. Under Metal, a time is known
     /// once an image kept has it, read once per turn: at `link_update`, or at `acquire` when no
     /// `link_update` came since the last `acquire`; with [`PresentedTimesMode::Estimate`], every
@@ -1617,7 +1663,7 @@ impl BridgeSurface {
     /// Animation gives (an acquisition whose inscription is refused among them, an image coming
     /// back held not), it retires the inscriptions no acquisition took during the turn and no image
     /// holds, and arms the next turn while more places are inscribed than the number; a number
-    /// raised retires none and ends the turns (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 5). A change
+    /// raised retires none and ends the turns (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 5). A change
     /// of the color space or of the range takes off the metadata of extended range set before
     /// (P112): none stays on a space it does not describe. A color space the system does not make
     /// is refused, nothing changed (`gpu.path_blocked`). The settings and the metadata taken off go
@@ -1679,7 +1725,7 @@ impl BridgeSurface {
             // A number lowered may leave places Core Animation no longer gives a texture to:
             // those no acquisition takes again during a whole turn of the new number are retired
             // then, turn after turn while more places are inscribed than the number; an image
-            // taken before keeps its place (`010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md` line 1, `010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md`
+            // taken before keeps its place (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
             // line 5). A number raised retires nothing.
             self.trim = (images < in_service)
                 .then(|| Trim::after(self.marks, u64::try_from(images).unwrap_or(u64::MAX)));
@@ -1695,7 +1741,7 @@ impl BridgeSurface {
     /// `recreate`; P89): the generation moves on, the images held of the chain before are let go,
     /// and those still out are refused at their presentation. On the path `compose`, the
     /// inscriptions of the textures of the chain before leave the table
-    /// (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): retired now, given back by the service
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (b)): retired now, given back by the service
     /// point once no batch nor the GPU can still name them. The number of images in service is
     /// kept: the layer's own is not touched. Never waits; the link, posed on the layer, is not
     /// touched.
@@ -1790,7 +1836,7 @@ impl BridgeSurface {
     }
 
     /// The inscription of the texture of the image being given, on the path `compose`
-    /// (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): its texture is looked for among the places
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (b)): its texture is looked for among the places
     /// by its address, compared without a message; found, its place and its slot are taken again;
     /// unknown, it is inscribed ([`Self::inscribe`]). The image takes a new mark on its place,
     /// which it holds until it is presented or let go.
@@ -1916,6 +1962,15 @@ impl BridgeSurface {
         }
     }
 
+    /// Puts the surface above the other surfaces of its view, on the main thread: it is made below
+    /// them. The other subviews of the view stay above it.
+    /// For a surface that takes the view back from another one still alive.
+    pub fn raise(&self, main: MainThreadMarker) {
+        if let Some(host) = host_of(self.entry, main) {
+            in_transaction(|| host.raise());
+        }
+    }
+
     /// Sets the size of the layer's images to `extent`, the frame of its child view (AppKit) or
     /// its own frame (UIKit) to the bounds of the view, and its scale to `extent` across those
     /// bounds, on the main thread (F21 `resize_layer`; P154). Refused, nothing changed, once the
@@ -1928,17 +1983,7 @@ impl BridgeSurface {
     ) -> Result<(), BridgeError> {
         sweep(main);
         check_extent(extent, self.largest_side)?;
-        let rank = self.entry;
-        // A copy of the host, taken out of the borrow of the table: a message to a view may call
-        // back into this crate (an observer of its frame), which may borrow the table.
-        let host = with_table(main, |table| {
-            table
-                .entries
-                .get(rank as usize)
-                .and_then(|entry| entry.held.as_ref())
-                .map(|held| held.host.clone())
-        });
-        match host {
+        match host_of(self.entry, main) {
             Some(host) => host.fit(&self.layer.0, extent),
             None => {
                 in_transaction(|| self.layer.0.setDrawableSize(size_of(extent)));
@@ -2070,7 +2115,7 @@ impl BridgeSurface {
     /// bound is counted (`acquire_expired`). `None` is counted. In a pool of its own. Without a
     /// `link_update` since the last `acquire`, it begins a turn and reads the images presented
     /// first; after one, it reads nothing more. On the path `compose`, the texture of the image
-    /// given is inscribed in the table ([`SurfaceImage::slot`]; `010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md`
+    /// given is inscribed in the table ([`SurfaceImage::slot`]; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
     /// line 16 (b)): found among the places of the surface by its address, or inscribed anew,
     /// counted (`fresh_images`).
     ///
@@ -2324,7 +2369,7 @@ pub struct SurfaceImage {
 
 impl SurfaceImage {
     /// Where the texture of the image is inscribed in the table of the boundary
-    /// (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b)): on the path `compose`, its place among
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (b)): on the path `compose`, its place among
     /// the places of inscription of its surface, its slot (a render target of the size and the
     /// format of the image, which a batch names to write it before it presents it) and whether
     /// the inscription was made for this acquisition (`true`) or taken again from an acquisition
@@ -2334,7 +2379,7 @@ impl SurfaceImage {
     /// (`gpu.use_after_destroy`), the table full (`gpu.table_full`); the image is still the
     /// caller's, held again if let go. Read without a message.
     ///
-    /// **The contract of the caller** (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 3): the commands
+    /// **The contract of the caller** (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3): the commands
     /// that write the slot are encoded in the batch that presents this image
     /// ([`crate::NativeBatch::present`]), before it, and never after its presentation nor in
     /// another batch. The boundary does not check it, so as to pay nothing more on the path of an
@@ -2662,8 +2707,8 @@ mod tests {
         assert_eq!((counts.expired, counts.last_wait_ns), (2, 0));
     }
 
-    /// `a_new_inscription_takes_a_free_place_else_the_oldest_unheld` (`docs/design/gpu.md`
-    /// `010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 15 (a)): a free place first, whatever the marks of the others; every
+    /// `a_new_inscription_takes_a_free_place_else_the_oldest_unheld` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+    /// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 15 (a)): a free place first, whatever the marks of the others; every
     /// place taken, the least recently acquired of those no image holds; every place held, none
     /// (`gpu.out_of_bounds` at the inscription). Fault seen failing: the oldest place taken even
     /// when held, the second case gives the held place 0.
@@ -2677,7 +2722,7 @@ mod tests {
         assert_eq!(place_for_inscription(held.into_iter()), None);
     }
 
-    /// `an_image_frees_its_place_only_with_its_own_mark` (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line
+    /// `an_image_frees_its_place_only_with_its_own_mark` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line
     /// 16 (b)): an image presented or let go frees the place it holds; one whose mark moved on (a
     /// newer image took the place since, or the chain was recreated) frees nothing; a place past
     /// the places frees nothing, and an image on the path `copy` or refused holds no place. Fault
@@ -2698,7 +2743,7 @@ mod tests {
         assert_eq!(shared.held_places[0].load(Ordering::Relaxed), 3);
     }
 
-    /// `a_held_return_does_not_close_a_turn` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 5): after a
+    /// `a_held_return_does_not_close_a_turn` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 5): after a
     /// number lowered to two, the images coming back by the way of the held images do not count
     /// in the turn; the turn is whole at the second texture Core Animation gives. Fault seen
     /// failing: every acquisition counted, the turn closed by two returns.
@@ -2712,7 +2757,7 @@ mod tests {
         assert!(trim.acquired(true));
     }
 
-    /// `a_place_given_again_in_the_first_turn_is_retired_later` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md`
+    /// `a_place_given_again_in_the_first_turn_is_retired_later` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
     /// line 5): three places inscribed, the number lowered to two at the mark 10. Core Animation
     /// gives the three textures again during the first turn (one of them by a place an image
     /// came back to): nothing is retired, and since three places stay inscribed, the next turn is
@@ -2731,7 +2776,7 @@ mod tests {
         assert_eq!(next, None);
     }
 
-    /// `a_held_place_waits_for_the_turn_after_its_image` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line
+    /// `a_held_place_waits_for_the_turn_after_its_image` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line
     /// 5): a place not taken again during the turn but held by an image is not retired, and the
     /// next turn is armed for it; free places are passed. Fault seen failing: the hold not read,
     /// the held place retired.

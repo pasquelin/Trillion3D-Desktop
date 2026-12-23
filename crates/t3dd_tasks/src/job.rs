@@ -55,7 +55,7 @@ pub struct JobConfig {
     pub job_slots: Count,
     /// `task.job_slots.*`: the rule of `Auto`.
     pub job_slots_rule: ReserveRule,
-    /// The places of the jobs of the commands: `job.max_running` of `commandes.md`, which the
+    /// The places of the jobs of the commands: `job.max_running` of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, which the
     /// facade passes — not a setting of this crate.
     pub command_places: u32,
     /// `task.step_overruns_before_demotion`.
@@ -101,10 +101,10 @@ pub struct JobTraits {
     /// `Interactive`, it goes to the waited workers first while one lives, as any job a person
     /// waits for — and waited workers live only beside workers of service —, to the shelf of the
     /// indivisible steps otherwise. Its step is not counted against the budget of a step
-    /// (`task.step_overran`), which guards the frame workers only (`ordonnanceur.md` amendments
-    /// 70 and 71, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`).
+    /// (`task.step_overran`), which guards the frame workers only (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendments
+    /// 70 and 71, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
     pub indivisible: bool,
-    /// It prepares what an image will need — a creation of a pipeline — (`ordonnanceur.md`
+    /// It prepares what an image will need — a creation of a pipeline — (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// amendment 72): with `indivisible` and without `blocking`, its steps go to the shelf of
     /// preparation, which the helpers of preparation take besides the takers of the indivisible
     /// steps while a window of preparation is open, every taker within the bound of memory; a
@@ -772,6 +772,8 @@ pub(crate) struct JobTable {
     thermal: AtomicU8,
     respect_energy: AtomicBool,
     pause_at_thermal: AtomicU8,
+    /// The host stops: the energy pauses nothing any more (`lift_pause_for_the_stop`).
+    host_stops: AtomicBool,
     overruns_before_demotion: AtomicU32,
     /// The lists of resumes.
     resumes: Resumes,
@@ -821,6 +823,7 @@ impl JobTable {
             thermal: AtomicU8::new(0),
             respect_energy: AtomicBool::new(config.respect_energy),
             pause_at_thermal: AtomicU8::new(thermal_code(Some(config.pause_at_thermal))),
+            host_stops: AtomicBool::new(false),
             overruns_before_demotion: AtomicU32::new(config.step_overruns_before_demotion),
             resumes: Resumes::new(total as usize + lanes as usize + RETIREMENT_TOKENS),
             overflowed: AtomicU64::new(0),
@@ -938,9 +941,17 @@ const PERMILLE_DONE: f32 = {
 };
 
 /// Whether the energy asks the jobs of priority `Background` to pause, by the facts and the
-/// settings: an absent fact pauses nothing.
+/// settings: an absent fact pauses nothing, nor does any fact once the host stops.
 fn pause_wanted(table: &JobTable) -> bool {
-    table.respect_energy.load(Ordering::Relaxed) && (low_power(table) || hot(table))
+    !table.host_stops.load(Ordering::Relaxed)
+        && table.respect_energy.load(Ordering::Relaxed)
+        && (low_power(table) || hot(table))
+}
+
+/// The host stops: the pause of the energy is lifted, and none comes any more.
+pub(crate) fn lift_pause_for_the_stop(shared: &Shared) {
+    shared.jobs.host_stops.store(true, Ordering::Relaxed);
+    refresh_pause(shared);
 }
 
 /// Whether the low power mode of the system is on.
@@ -1087,7 +1098,7 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
     }
     // Without a worker of service, an indivisible step goes to its own shelf whatever its
     // priority: the shelves of the waited steps are an attached participant's during a run too
-    // (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1).
+    // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 1).
     if !command
         && held.indivisible.load(Ordering::Relaxed)
         && shared.family_size(Family::Service) == 0
@@ -1118,7 +1129,7 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
         // An indivisible step — an `Interactive` one without a waited worker included — goes to
         // its own shelf: the workers of service, or, without any, an attached participant while
         // no run is open; never a frame worker, whose budget its one piece would pass
-        // (amendment 70, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`).
+        // (amendment 70, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
         Shelf::Indivisible
     } else if held.blocking.load(Ordering::Relaxed) || held.demoted.load(Ordering::Relaxed) {
         // A blocking step with no worker of service left goes to the band `Deferred`, which
@@ -1230,13 +1241,20 @@ fn claim<'a>(
 /// left. A job holds what may hold the scheduler — the registry of the commands, whose runner
 /// holds the shared state —, so it never falls with the table: it falls here, and what it
 /// guards gives its outcome as it drops. A step that still runs keeps its job, which it puts
-/// back; a token posted for a job taken out finds its place empty and ends it. At the stop
-/// only: one walk of the places of the jobs in steps.
+/// back; a token posted for a job taken out finds its place empty and ends it. The job of a
+/// command goes back to its registry, as one the runner refused because it stops: the host has
+/// its end told there (`Registry::end_jobs_left`); its registry gone, it falls. At the stop only:
+/// one walk of the places.
 pub(crate) fn drop_left(shared: &Shared) {
-    let table = &shared.jobs;
-    let commands = usize::try_from(table.command_places).unwrap_or(usize::MAX);
-    for held in table.places.iter().skip(commands) {
-        drop(held.work.pop());
+    for held in &shared.jobs.places {
+        match held.work.pop() {
+            Some(Work::Command { task, registry }) => {
+                if let Some(registry) = registry.upgrade() {
+                    registry.keep_job_of_a_stopped_runner(task, refusal(&TaskError::Stopping));
+                }
+            }
+            left => drop(left),
+        }
     }
 }
 
@@ -2302,7 +2320,7 @@ pub(crate) mod panic_tests {
     }
 
     /// A refusal because the scheduler stops says a stop; a refusal of a full table does not
-    /// (`commandes.md` §3.7.1, `005-ordonnanceur-de-taches/amendements/065-un-refus-du-lanceur-dit-s-il-vient-d-un-arret.md`).
+    /// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
     #[test]
     fn a_refusal_says_a_stop_by_its_code() {
         let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));

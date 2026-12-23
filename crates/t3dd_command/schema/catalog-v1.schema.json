@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "t3dd.catalog.v1",
-  "description": "The whole catalogue of the commands of a registry, as `cargo xtask catalog` and the tool `t3dd` write it (docs/design/commandes.md §3.12).",
+  "description": "The whole catalogue of the commands of a registry, as `cargo xtask catalog` and the tool `t3dd` write it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12).",
   "type": "object",
   "required": ["format", "api_level", "fingerprint", "texts", "modules", "commands"],
   "additionalProperties": false,

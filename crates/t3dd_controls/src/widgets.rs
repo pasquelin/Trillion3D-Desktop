@@ -74,6 +74,8 @@
 //! | `PaneSplit` (with `PaneLayout`) | a tab split in one to four panes, a handle in each gutter | `lay` (where each pane lies, the caller draws in it); `event` → `SplitIntent`; `set_layout`, `set_share` (a command, an undo); `focus`; `cursor_at`; `stale`; `draw` (the gutters) |
 //! | `ImagePane` | an image received (red, green, blue, alpha), whole in its pane at its proportions; the empty state without one | `show`, `clear`; `prepare` (scaled off the loop); `stale`; `draw` |
 //! | `CountCurve` | a count over the whole life of its pane, in a fixed memory: places joined two by two when full, each keeping its first, least, greatest and last value | `push`, `clear`; `stale`; `draw` |
+//! | `LiveChart` (with `ChartSpec`, `ChartLay`) | the last samples of a measure, live: lines or stacked bars over one scale, a limit across, a gap where nothing was measured | `push`; `at` (the sample under the pointer), `value`; `draw` |
+//! | `MeasureLine`, `MeasurePill` (with `MeasureState`, `PillParts`), `ChartLegend` | a measure read live and how it stands, told by a glyph and an ink: a line of a panel; a small card over a view with its curve; the names of the series of a chart | `MeasureLine::draw`, `tool`; `MeasurePill::place` (in the view, off the bars), `parts`, `draw`; `ChartLegend::draw` |
 //! | `RailDrag` | the icon of a rail carried by the pointer, and where it lands | `draw_slot`, `draw_empty`, `draw_zone`, `draw_ghost`, `draw_carried` |
 //! | `Tooltip` (with `Tip`, `Placement`) | the bubble of help: one sentence and its shortcut, after a delay, in a window of its own | `follow` the control under the pointer and the clock; `event` puts it away; `say`; `surface`, `draw_surface`; `due` |
 //! | `WindowHead` | the head of every window of the editor: the main one's, or the band under the system's bar of title | `MAIN`, `WINDOW`, `DIALOG`; `height`; `draw`; `part_at` (content, pulled, button, edge); `event` → a button |
@@ -129,8 +131,10 @@ mod folders;
 mod form;
 mod found;
 mod image_pane;
+mod live_chart;
 mod log_bar;
 mod marks;
+mod measure;
 mod menu;
 mod menu_button;
 mod model;
@@ -178,7 +182,7 @@ pub use capture::{
 pub use category::{Catalog, ShelfIntent, Shelves};
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use category::{ShelfPart, WALKS};
-pub use chip::Chip;
+pub use chip::{Chip, ChipRow};
 pub use choice::{Answer, RadioList, Round};
 pub use clipboard::{SystemClipboard, kept_units, use_system_clipboard};
 pub use color::{ColorField, ColorIntent};
@@ -192,10 +196,12 @@ pub use folders::{FolderColumns, FolderTree};
 pub use form::{Form, FormField, FormIntent, FormKind, FormValue};
 pub use found::holds;
 pub use image_pane::{ImagePane, ImageRefused};
+pub use live_chart::{ChartLay, ChartSpec, LiveChart};
 pub use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub use marks::{
     Glyph, Ground, Rule, Tag, Tagged, Words, draw_page_title, draw_value, page_title_height,
 };
+pub use measure::{ChartLegend, MeasureLine, MeasurePill, MeasureState, PillParts};
 pub use menu::{Entries, Level, Lines, Menu, MenuEntry, MenuItem, Pictures};
 pub use menu_button::{MenuButton, OneMenu};
 pub use model::{ModelChoice, ModelIntent, Models};
@@ -213,13 +219,16 @@ pub use property::{
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};
 pub use sash::{Sash, SashAxis, SashSpec};
-pub use scroll::{ScrollBar, ScrollShown, bounded as scroll_bounded, most as scroll_most};
+pub use scroll::{
+    Rows, ScrollBar, ScrollShown, Scroller, bounded as scroll_bounded, most as scroll_most,
+    revealed,
+};
 pub use section::{FoldShown, SectionHead, SectionSpec};
 pub use segmented::{Segment, SegmentPlaces, Segmented};
 pub use select::Select;
 pub use setting::{SettingLine, SettingWords};
 pub use slider::{Slider, SliderField, SliderSpec};
-pub use status::{StatusFlyout, StatusLine};
+pub use status::{StatusFlyout, StatusItem, StatusLine};
 pub use surface::Surface;
 pub use tab_walk::{TabPlace, tab_target, tab_way};
 pub use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
@@ -1111,7 +1120,7 @@ pub struct Look {
 
 /// What the host reads of the system for the look of the controls, given to [`Look::chart`] each
 /// time it makes the look: kept by the host, never lost when the look is made again (a density, a
-/// value changed). The controls name no system: the host says it (docs/design/editeur.md §3.2,
+/// value changed). The controls name no system: the host says it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.2,
 /// « Sur toutes les plateformes »). Its default is a system that draws neither: the head draws its
 /// own buttons, at its end.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

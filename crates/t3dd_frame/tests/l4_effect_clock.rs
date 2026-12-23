@@ -1,4 +1,4 @@
-//! The clock of the effects (`docs/design/frame.md` §3.17, §12): no effect step lost or counted
+//! The clock of the effects (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.17, §12): no effect step lost or counted
 //! twice over a million images at mixed rates, through a pause, a scale, a skip and a prewarm;
 //! on a display driven in `lockstep`, the steps of an image a function of its number alone; an
 //! effect time that never goes back when the rate of the effects changes.

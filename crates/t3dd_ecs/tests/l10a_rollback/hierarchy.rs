@@ -1,4 +1,4 @@
-//! The tests of the lot ecs-L10a of `docs/design/ecs.md` for the hierarchy (amendment 75 points
+//! The tests of the lot ecs-L10a of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md` for the hierarchy (amendment 75 points
 //! 10 and 21): a going back gives `ParentLink` back and the keeper builds its table again from
 //! the records; the order of the siblings is not a simulated state — neither the placements of
 //! the world nor the fingerprints depend on it —; and only a type rebuilt from others leaves the
@@ -246,7 +246,7 @@ fn rollback_same_world_placement_whatever_sibling_order() -> Outcome {
 /// The fingerprints of `world`: the complete one of its content, and the one of each
 /// component. The form `layout` of the complete fingerprint reads the rank of each row in its
 /// archetype, which the order of the arrivals in the group of a depth moves: it is not the one
-/// compared here (docs/design/ecs.md amendment 82, draft).
+/// compared here (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft).
 fn prints(world: &World) -> Outcome<(ContentHash, Vec<(&'static str, ContentHash)>)> {
     let mut out = [("", ContentHash::of(b"")); 64];
     let written =

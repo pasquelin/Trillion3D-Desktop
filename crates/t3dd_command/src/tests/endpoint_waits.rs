@@ -254,7 +254,7 @@ fn waits_on(registry: &Registry, topic: crate::events::TopicId) -> u32 {
 }
 
 /// The sorter wakes the endpoint when a topic it numbered a record of is read: by a live
-/// subscription (docs/design/commandes.md, §3.7.3), or by a wait of events; a pass
+/// subscription (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3), or by a wait of events; a pass
 /// that numbers nothing, or numbers a record of a topic no one reads any more, wakes no one.
 /// Fault posed: the wake for the waits alone → a subscription is never woken for.
 #[test]
@@ -476,6 +476,42 @@ fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_end
     // A pass that numbers nothing wakes no one.
     registry.sort_events(&mut sorter);
     assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 1);
+    Ok(())
+}
+
+/// A read that waits gets the event it waits for when no one subscribed to its topic, and leaves no
+/// reader behind it. Fault seen failing: the wait counted for the wake of the endpoint and not among
+/// the readers of its topic, the event never written, the wait asleep until its deadline (#151).
+#[test]
+fn a_read_that_waits_is_a_reader_of_its_topics() -> Outcome {
+    let registry = registry()?;
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut source = linked_agent(19);
+    let emitted = |word: u64| {
+        registry.emit(
+            finished,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [word; 6],
+        )
+    };
+    assert!(!emitted(1), "nobody reads the topic");
+    let read = read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert_eq!(read.status, Status::Pending, "the read waits");
+    assert!(emitted(2), "the read that waits is a reader");
+    registry.sort_events(&mut sorter);
+    let answered = registry.service_waits(&mut source);
+    let [envelope] = answered.as_slice() else {
+        return Err(format!("one answer: {answered:?}").into());
+    };
+    let page = envelope
+        .result_as::<crate::commands::EventPage>()
+        .ok_or("a page")?;
+    let words: Vec<u64> = page.events.iter().map(|event| event.payload[0]).collect();
+    assert_eq!(words, [2]);
+    assert!(!emitted(3), "the wait answered is a reader no more");
     Ok(())
 }
 

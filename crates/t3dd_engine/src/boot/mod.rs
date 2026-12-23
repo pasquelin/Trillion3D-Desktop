@@ -1,6 +1,6 @@
-//! The start of a host (docs/design/core.md §3.7), in this order: the hold of the waker of the
+//! The start of a host (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7), in this order: the hold of the waker of the
 //! journal, before anything of the process is touched (one host runs at a time in a process);
-//! the clocks before any thread, the seed of the tables, the facts of the machine read
+//! the profiler client of an instrumented build; the clocks before any thread of the engine, the seed of the tables, the facts of the machine read
 //! once and replaced by the facts given; the registry of settings built with every set; the
 //! files read through the storage, then the command line; the registry frozen; its catalogue
 //! and its search; the values of layer 0 (memory, journal, names), so that the arenas of the
@@ -65,11 +65,11 @@ use self::limits::MemoryWatcher;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
 use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
 use crate::events::HostSorter;
-use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
+use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants, SetsOfProgram};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
-    FacadeTrack, JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
-    forget_posted_drain, lot_rate,
+    FacadeTrack, JournalWaker, Lent, LoopWaker, PlayerWaker, RegistryWaker, ServiceOnlyLoop,
+    ServiceOnlyWorld, forget_posted_drain, lot_rate,
 };
 use crate::settings::apply::{ChangedParts, FoundationInForce};
 use crate::settings::boundary::BOUNDARY_READER;
@@ -98,12 +98,12 @@ pub struct HostLaunch {
     /// The sets of the crates the facade does not link (`mcp.*` for the settings host).
     pub sets: &'static [&'static SettingSetDecl],
     /// The commands, the codes and the main track of the program; `ProgramCommands::NONE` brings
-    /// none (`docs/design/core.md` amendment 68).
+    /// none (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68).
     pub program: ProgramCommands,
 }
 
 /// What the program of a host brings to the one registry of commands of its process
-/// (`docs/design/core.md` amendment 68 point 3): its sets of commands, inscribed after those of the
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 3): its sets of commands, inscribed after those of the
 /// foundation and before those of the modules; its lists of error codes, in the table of the codes
 /// of the host under its kind; and who holds the main track. Data of the launch, the structure of
 /// the program, not a behaviour: given as `sets` are.
@@ -126,15 +126,27 @@ impl ProgramCommands {
     };
 }
 
-/// Who opens and serves the main track of a host without a conductor (amendment 68 point 5).
+/// Fixed (structure): the number of the track a program holds beside the main one
+/// (`MainTrackHolder::Beside`): the first after the main track, which a conductor sets aside at its
+/// start, before any other track is born.
+pub(crate) const PROGRAM_TRACK: TrackId = TrackId::from_raw(TrackId::MAIN.to_raw() + 1);
+
+/// Who opens and serves the main track, and whether the program holds a track of its own
+/// (amendment 68 point 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MainTrackHolder {
     /// The facade opens and serves the main track: a world without entities, on the thread of the
     /// host.
     Facade,
     /// The program opens it before any server (`ServedBy::program_track_opener`), serves its
-    /// boundary on its own thread, and closes it before `serve` returns.
+    /// boundary on its own thread, and closes it before `serve` returns. Refused with a conductor,
+    /// which holds the main track (`engine.main_track_held`).
     Program,
+    /// The host holds the main track — its conductor, or the facade without one —, and the program
+    /// holds a track of its own beside it: the commands of its sets play there by default, on its
+    /// thread, and no step nor image waits for them (`ServedBy::program_track_opener`, the
+    /// `ServedBy` of a host with a conductor given by `Engine::served`).
+    Beside,
 }
 
 /// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
@@ -711,7 +723,7 @@ struct Frozen {
 /// The declarations of the types of the world a host with a conductor publishes with the
 /// registry of the commands, and their freeze, made once at the start: what `world.types.reload`
 /// reads (`published::<TypeRegistry>`, `published::<FrozenTypes>`), and what the main world is
-/// made with (docs/design/core.md amendment 49 point 5).
+/// made with (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 5).
 struct DeclaredTypes {
     /// The declarations, not frozen.
     declarations: TypeRegistry,
@@ -793,11 +805,19 @@ fn freeze(
     // Their modules and their sets kept for the program, which reads and follows those values
     // (amendment 110).
     let (to_run, declared_waits, held) = match (declared, with_modules) {
-        (Some(declared), Some(StartModules::Run(conductor))) => (
-            Some((declared, conductor)),
-            Vec::new(),
-            crate::host::DeclaredSettings::default(),
-        ),
+        (Some(declared), Some(StartModules::Run(conductor))) => {
+            // A program beside the conductor reads and follows the values of the modules it runs;
+            // their codes are in the table of the host by the modules themselves.
+            let held = if launch.program.main_track == MainTrackHolder::Beside {
+                crate::host::DeclaredSettings {
+                    codes: Vec::new(),
+                    ..declared.settings_held()
+                }
+            } else {
+                crate::host::DeclaredSettings::default()
+            };
+            (Some((declared, conductor)), Vec::new(), held)
+        }
         (Some(declared), Some(StartModules::Declared(_))) => (
             None,
             declared.stop_waits().collect(),
@@ -839,7 +859,7 @@ fn freeze(
         reader.session_files(&launched.read.files, &mut files);
         // The file for all the projects, on a host that has that source: its place comes from
         // the session, so it is known once the files of the session are read; it is read under
-        // the same limits, and the freeze ranks it under the project (docs/design/reglages.md,
+        // the same limits, and the freeze ranks it under the project (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md,
         // amendment 26, point 5).
         all_projects = all_projects_place(
             &Written {
@@ -935,7 +955,7 @@ fn freeze(
     }
     // A fault of the file for all the projects never stops a start, strict or not: the CI never
     // reads it, and a file of the person must not keep any of its projects from opening
-    // (docs/design/reglages.md, amendment 26, point 4). Known by its layer, never by its text.
+    // (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md, amendment 26, point 4). Known by its layer, never by its text.
     if file_settings.strict_files
         && let Some(refused) = refused_files
             .iter()
@@ -946,7 +966,7 @@ fn freeze(
     for refused in &refused_files {
         // The standard output belongs to the server: what the start says goes to the standard
         // error, and to the journal, which an agent reads.
-        eprintln!("warning: {}: {}", refused.path, refused.why);
+        t3dd_base::say_error!("warning: {}: {}", refused.path, refused.why);
         if refused.whole {
             t3dd_journal::journal!(
                 warn,
@@ -1032,7 +1052,7 @@ fn freeze(
             steps.push(BootStep::ModuleHostBorn);
             // Frozen once, off every frame, before any thread of the engine: the main world takes
             // this freeze, and the dry run of `world.types.reload` compares to it
-            // (docs/design/core.md amendment 49 point 5).
+            // (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 5).
             let frozen = run::main_types(&world_types, &host)?;
             (
                 Some(host),
@@ -1073,7 +1093,7 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
 }
 
 /// The start of a host without a track given the declarations of the modules its program links
-/// (`docs/design/core.md` amendment 63): the steps of [`start`], the modules `present` declared
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 63): the steps of [`start`], the modules `present` declared
 /// before the freeze with the directory `directory` of every module of the engine — their sets,
 /// their sets of keys, `module.*.initial_state` with the default of each manifest, the channels of
 /// their journal —, never run. No module is prepared nor served, no thread is asked for them, and
@@ -1158,6 +1178,13 @@ pub(crate) struct StartParts {
     pub(crate) main_thread: Option<crate::run::MainThreadWait>,
     /// The watch of the stop signals of the system, from now to the end of the stop.
     pub(crate) signals: Option<SignalWatch>,
+    /// The dedicated threads a program beside a conductor starts, which the stop asks to end.
+    pub(crate) threads: Arc<Mutex<Vec<t3dd_tasks::DedicatedThread>>>,
+    /// The sets that program follows, told by the pass of the settings of the conductor; none in
+    /// a host whose program holds no track.
+    pub(crate) followed: Option<Arc<[&'static SettingSetDecl]>>,
+    /// Whether the main track starts paused (`EngineBuilder::paused`).
+    pub(crate) paused: bool,
 }
 
 /// The start common to every host up to the values of the commands in force, for a host with the
@@ -1167,8 +1194,8 @@ pub(crate) fn start_parts(
     conductor: &ConductorLaunch,
     storage_of: StorageOf,
 ) -> Result<StartParts, EngineError> {
-    // A conductor holds its tracks: refused before anything of the process is touched, before
-    // any thread (amendment 68 point 5).
+    // A conductor holds the main track: refused before anything of the process is touched, before
+    // any thread (amendment 68 point 5). A track of the program beside it is not.
     if launch.program.main_track == MainTrackHolder::Program {
         return Err(error::main_track_held());
     }
@@ -1187,6 +1214,8 @@ fn common_start(
     // Before anything of the process is touched: a second host while one runs is refused here.
     let journal_wake = hold_idle_waker(holder_name(launch.kind, launch.profile))
         .map_err(|refused| error::host_already_running(&refused))?;
+    // Before the first thread and the first event of the host: none pays for the start.
+    t3dd_profiling::start_client();
     let mut steps = Vec::new();
     let Frozen {
         clock,
@@ -1285,7 +1314,7 @@ fn common_start(
             [
                 &t3dd_frame::commands::FRAME_SET,
                 // The commands of the world: only a host with a conductor lends worlds, by its
-                // tracks (docs/design/core.md amendment 49 point 1).
+                // tracks (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 1).
                 &t3dd_ecs::commands::SET,
                 &t3dd_module::commands::SET,
                 &crate::engine_commands::tracks::TRACK_SET,
@@ -1325,8 +1354,11 @@ fn common_start(
         })?;
     }
     // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
-    // answers cannot hold the stop back (`commandes.md` §5, `core.md` amendment 60).
+    // answers cannot hold the stop back (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §5, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 60).
     builder.stop_command(STOP_COMMAND);
+    if launch.program.main_track == MainTrackHolder::Beside {
+        builder.program_track(PROGRAM_TRACK, launch.program.sets);
+    }
     // The table of the codes of the host, and the refusal of a code of a module the foundation
     // holds (point 173), before the registry freezes.
     let code_table = CodeTable::build(
@@ -1396,7 +1428,7 @@ fn common_start(
             )));
             published.push(Box::new(conductor.mark));
             // The declarations of the types of the world and their freeze, for
-            // `world.types.reload` (docs/design/core.md amendment 49 point 5).
+            // `world.types.reload` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 5).
             if let Some(DeclaredTypes {
                 declarations,
                 frozen,
@@ -1465,9 +1497,10 @@ fn common_start(
         FactValue::Unsigned(bytes) => Some(*bytes),
         _ => machine.memory.total_bytes,
     };
-    let watcher = PressureWatcher::new(&memory_values, total, memory_facts.allowed_bytes)
+    // Against the memory read, never the one given: a change is one of the readings.
+    let watcher = PressureWatcher::new(&memory_values, total, machine.memory.allowed_bytes)
         .map_err(|refused| error::part("the watcher of the pressure", &refused))?;
-    let pressure = MemoryWatcher::new(watcher, &machine.memory);
+    let pressure = MemoryWatcher::new(watcher, &machine.memory).keeping_given(&machine.given);
     let next_pressure =
         (memory_values.pressure_poll_interval_ms != PRESSURE_READING_OFF).then(|| clock.now());
     let record = commands.open_global_record();
@@ -1480,7 +1513,7 @@ fn common_start(
     // A first drain of the journal here, on the thread of the start, off every image: it makes
     // the history and enters the rings, the sites and the channels met so far. Left to the first
     // drain of a worker of service, they would be made at its turn, which on a machine whose low
-    // classes wait for a core comes after the warm-up, inside the steady state (`core.md`
+    // classes wait for a core comes after the warm-up, inside the steady state (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     // amendment 35 point 9). Busy, another drain makes them at the same moment.
     let _first_drain = t3dd_journal::drain();
     Ok(StartParts {
@@ -1513,6 +1546,9 @@ fn common_start(
         status_board,
         main_thread,
         signals,
+        threads: Arc::new(Mutex::new(Vec::new())),
+        followed: None,
+        paused: false,
     })
 }
 
@@ -1550,30 +1586,25 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         status_board: _,
         main_thread: _,
         signals,
+        threads,
+        followed: _,
+        paused: _,
     } = parts;
     // The main track, without a world, when the facade holds it; the program opens its own
     // otherwise, before any server (amendment 68 point 5).
     let facade_track = match launch.program.main_track {
-        MainTrackHolder::Facade => Some(facade_main_track(&commands, &play)?),
+        MainTrackHolder::Facade | MainTrackHolder::Beside => {
+            Some(facade_main_track(&commands, &play)?)
+        }
         MainTrackHolder::Program => None,
     };
     // The sets the program passed, then those of the modules it declares, with their copies and
     // whether each module starts on: what its server reads and follows (amendment 110).
-    let host_sets: Arc<[&'static SettingSetDecl]> =
-        launch.sets.iter().chain(&declared.sets).copied().collect();
-    let modules_on = declared
-        .modules
-        .iter()
-        .map(|module| (*module, run::initially_on(service.registry(), *module)))
-        .collect();
-    let resolved_sets: Vec<Box<dyn Reflect>> = host_sets
-        .iter()
-        .filter_map(|set| service.registry().current(set, None))
-        .map(|values| {
-            let copy: Box<dyn Reflect> = values.clone_set();
-            copy
-        })
-        .collect();
+    let SetsOfProgram {
+        sets: host_sets,
+        resolved: resolved_sets,
+        modules_on,
+    } = SetsOfProgram::read(launch.sets, &declared, service.registry());
     // The one sorter of the events of the host, taken by its loop at its birth.
     let sorter = HostSorter::taken(&commands)?;
     forget_posted_drain();
@@ -1617,6 +1648,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         reads_left: false,
         stopped_by: None,
         clock,
+        player_waker: Waker::from(Arc::new(PlayerWaker(Arc::clone(&waker)))),
         waker,
         energy,
         pressure,
@@ -1627,7 +1659,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         state,
         host_sets: Arc::clone(&host_sets),
         pending_facts: None,
-        flush: false,
+        writes_saves: false,
         stop_due: None,
         active_since_poll: false,
         signals,
@@ -1642,7 +1674,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         modules_on,
         steps,
         reads,
-        threads: Arc::new(Mutex::new(Vec::new())),
+        threads,
         _journal_wake: journal_wake,
     })
 }

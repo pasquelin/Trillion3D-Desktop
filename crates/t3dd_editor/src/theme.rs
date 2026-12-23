@@ -30,11 +30,6 @@ pub(crate) const READOUT_MEMORY_DIGITS: u32 = 3;
 /// (999,9 ms; a longer one is written so, in the colour of a refusal).
 pub(crate) const READOUT_MOST_TENTHS: u32 = 9_999;
 
-/// Fixed (standard): how far a place of the three buttons of the system read may be from its
-/// target and still be at it, half a point, under a pixel at one pixel a point
-/// (`docs/design/presentation.md` 15.7).
-pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
-
 /// Fixed (format): the side of the picture of a row of a menu of the system, in points: the
 /// most the menus of macOS show of one (a larger one is shrunk to it); its glyph is
 /// [`t3dd_controls::theme::ICON_SMALL`], at its middle.

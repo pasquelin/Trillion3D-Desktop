@@ -1,5 +1,5 @@
 //! Where node S3 puts in force the settings of the foundation in a host with a conductor
-//! (`docs/design/core.md` amendment 25 points 119, 123, 147 and 149): the application of the
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 points 119, 123, 147 and 149): the application of the
 //! foundation the host without a track makes, one path — the memory, the journal, the names,
 //! the values of the commands, writes of values only —; the values of `task.*`, which may make a
 //! thread or take the locks of the scheduler, deposited for the facade, which applies them out
@@ -15,10 +15,11 @@ use t3dd_command::Registry;
 use t3dd_frame::conductor::{WaitChange, WaitMethod};
 use t3dd_frame::settings::FrameWaitSettings;
 use t3dd_module::{CoreSettingsSink, ModuleBoard, ModuleDemand};
-use t3dd_settings::SettingsRegistry;
+use t3dd_settings::{SettingSetDecl, SettingsRegistry};
 use t3dd_tasks::SchedulerConfig;
 
 use super::pressure::PressureOut;
+use crate::host::HostState;
 use crate::settings::apply::{ChangedParts, FoundationInForce};
 use crate::settings::foundation::EngineSettings;
 use crate::settings::{memory_sets, resolved, task_sets};
@@ -156,6 +157,9 @@ pub(crate) struct CoreSink {
     pub(crate) upkeep: Arc<crate::tasks::upkeep::UpkeepOut>,
     /// The wait of the conductor, which a change of `frame.wait.*` makes again at the boundary.
     pub(crate) wait: WaitFollow,
+    /// The sets the program beside the conductor may follow, and the state that holds its
+    /// followers; none in a game.
+    pub(crate) followed: Option<(Arc<[&'static SettingSetDecl]>, Arc<HostState>)>,
 }
 
 /// `engine.post_retry_us` as `registry` resolves it, in nanoseconds.
@@ -170,7 +174,7 @@ impl CoreSettingsSink for CoreSink {
     fn facts_moved(&mut self, registry: &SettingsRegistry) {
         // The follower compares the generation of the facts and reads the two facts of the power
         // only when it moved; a state that changed is deposited for the pump, which passes it
-        // to the scheduler off the image (`core.md` amendment 30 point 2 (d)).
+        // to the scheduler off the image (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 2 (d)).
         if let Some(state) = self.energy.changed(registry) {
             self.upkeep.deposit_energy(state);
         }
@@ -196,6 +200,11 @@ impl CoreSettingsSink for CoreSink {
             if let Some(set) = registry.set_decl(rank) {
                 parts.mark(set);
                 wait |= core::ptr::eq(set, FrameWaitSettings::DECL);
+                if let Some((followed, state)) = &self.followed
+                    && let Some(values) = registry.current(set, None)
+                {
+                    state.tell_follower(followed, set, values);
+                }
             }
         }
         if wait {
@@ -278,7 +287,7 @@ mod tests {
 
     /// `frame.wait.spin_margin_us` counts only for the wait that spins: changed under a park, it
     /// deposits no wait; under a park then a spin, it does, and the method that comes to spin
-    /// takes the margin read (`frame.md` §9).
+    /// takes the margin read (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §9).
     #[test]
     fn a_margin_deposits_a_wait_only_under_the_wait_that_spins() {
         let (mut follow, out) = parked();
@@ -303,7 +312,7 @@ mod tests {
     const OTHER_SLICE_US: u32 = 2_000;
 
     /// A slice of the play changed alone deposits the settings of the wait, the method and the
-    /// margin in force kept, once: read again, it deposits nothing more (`frame.md` amendment 35
+    /// margin in force kept, once: read again, it deposits nothing more (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 35
     /// point 5).
     #[test]
     fn a_play_slice_alone_deposits_a_change() {
@@ -327,7 +336,7 @@ mod tests {
     const OTHER_SLACK_NS: u32 = 1_000;
 
     /// A timer slack changed alone deposits the settings of the wait, the method in force kept,
-    /// once (`frame.md` amendment 69).
+    /// once (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69).
     #[test]
     fn a_timer_slack_alone_deposits_a_change() {
         let (mut follow, out) = parked();

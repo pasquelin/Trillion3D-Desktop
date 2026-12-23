@@ -1,4 +1,4 @@
-//! The gate of the storage (docs/design/ecs.md §10, the internal gate of the storage).
+//! The gate of the storage (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §10, the internal gate of the storage).
 //!
 //! Below the gate, and only here: the memory of the columns of each pair (archetype, dense
 //! type), in chunks; the chunks kept in reserve and what goes back at `trim`; where each row
@@ -135,7 +135,7 @@ pub(crate) enum Switches {
     Without,
     /// A switch per row, on when the row is born.
     BornOn,
-    /// A switch per row, off when the row is born (docs/design/ecs.md amendment 27 point 7).
+    /// A switch per row, off when the row is born (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 7).
     BornOff,
 }
 
@@ -150,7 +150,7 @@ pub(crate) fn column_for<T: Reflected>(
 }
 
 /// The cell of the store of columns of one type, if it has one, and the version of the type
-/// (docs/design/ecs.md §3.6), alone on their cache line: a task that borrows the store reads
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6), alone on their cache line: a task that borrows the store reads
 /// the version on the line it takes already.
 struct StoreSlot {
     cell: Option<AtomicRefCell<Box<dyn ErasedColumns>>>,
@@ -223,7 +223,7 @@ pub(crate) struct Stores {
     /// The chunks the layouts of every archetype made, ever: one addition per chunk made, where
     /// a slot is born (`ArchetypeLayout::new_slot`), read in one load by the keeper of the
     /// hierarchy, which makes the room of the plan of the propagation again only when it moved
-    /// (docs/design/ecs.md amendment 29 point 8, amendment 31 point 7).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 8, amendment 31 point 7).
     chunks_made: AtomicU64,
     /// The changes of structure that took a layout to write, counted once each at their end,
     /// while they still hold the layouts in exclusive mode (a change that wrote nothing, such
@@ -237,12 +237,12 @@ pub(crate) struct Stores {
     /// version already said: at a boundary, never in a step.
     told: CacheAligned<ToldMark>,
     /// The writes of the versions of the types, counted for the tests only: one per node and
-    /// per type, the version read before it is written (docs/design/ecs.md amendment 24
+    /// per type, the version read before it is written (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24
     /// point 1).
     #[cfg(test)]
     pub(crate) type_version_writes: AtomicU64,
     /// The passes of a change over the stores of a list of columns to take them (`hold`),
-    /// counted for the tests only (docs/design/ecs.md amendment 27 point 22 (e)).
+    /// counted for the tests only (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (e)).
     #[cfg(test)]
     pub(crate) column_holds: AtomicU64,
     /// Whether a store holds chunks released and not taken yet (`take_released`).
@@ -267,7 +267,7 @@ pub(crate) enum ColumnTrim {
 }
 
 /// A `u32` — a slot, an offset of a row, a node number, a position — as an index: the one
-/// conversion of the crate (docs/design/ecs.md amendment 29 point 15 (g)).
+/// conversion of the crate (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 15 (g)).
 pub(crate) fn as_index(value: u32) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
@@ -435,7 +435,7 @@ impl Stores {
 
     /// Raises the version of the type of `key` to `version`: read first, written only when
     /// lower, so that the tasks of one node, which all write the same version, take the line
-    /// once (docs/design/ecs.md §3.6).
+    /// once (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6).
     pub(crate) fn raise_type_version(&self, key: ComponentKey, version: u64) {
         let slot = self.stores.get(key.index());
         if self.note_written(version)
@@ -473,7 +473,7 @@ impl Stores {
     }
 
     /// The bytes of the chunks that hold rows and of the rows they hold, over every
-    /// archetype: two reads, no walk (docs/design/ecs.md amendment 25 points 3 and 31 (i)).
+    /// archetype: two reads, no walk (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 points 3 and 31 (i)).
     pub(crate) fn tail_bytes(&self) -> Tail {
         self.tails.0.read()
     }
@@ -843,7 +843,7 @@ impl Change<'_> {
     }
 
     /// Raises the version of each type of `keys` to the version of the change: the types whose
-    /// rows the change creates, moves or drops (docs/design/ecs.md §3.6).
+    /// rows the change creates, moves or drops (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6).
     pub(crate) fn touch(&self, keys: &[ComponentKey]) {
         for &key in keys {
             self.stores.raise_type_version(key, self.version);
@@ -953,7 +953,7 @@ impl Change<'_> {
     }
 
     /// `allocate_row`, every column of `columns` held already by the change (an entity that
-    /// changes group in its archetype): they are not taken again (docs/design/ecs.md
+    /// changes group in its archetype): they are not taken again (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
     /// amendment 27 point 22 (e)).
     pub(crate) fn allocate_held_row(
         &mut self,
@@ -1035,11 +1035,11 @@ impl Change<'_> {
     /// that changes group).
     ///
     /// Every column of `from` is held already by the change (its caller took them to decide
-    /// the move): they are not taken again (docs/design/ecs.md amendment 27 point 22 (e)).
+    /// the move): they are not taken again (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (e)).
     ///
     /// With `dropped`, the value of each column `to` does not have moves into the column
     /// `dropped` gives for its type, instead of being dropped: the sinks of the removed rows of a
-    /// removal made at once (docs/design/ecs.md amendment 75 point 4 (2)).
+    /// removal made at once (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 4 (2)).
     pub(crate) fn move_held_row(
         &mut self,
         from: RowAt<'_>,
@@ -1088,7 +1088,7 @@ impl Change<'_> {
     /// takes its place, returned when a row moved.
     /// With `target`, the value of each type it has a column for moves there instead of being
     /// dropped (an entity moved out of the world, `World::extract`). The caller holds `columns`
-    /// already, taken once for its whole change (docs/design/ecs.md amendment 27 point 22 (g)):
+    /// already, taken once for its whole change (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (g)):
     /// they are not taken again here.
     pub(crate) fn swap_remove(
         &mut self,
@@ -1550,6 +1550,20 @@ impl LayoutsGuard<'_> {
         self.layout(archetype).map(ArchetypeLayout::used_chunks)
     }
 
+    /// The chunk that holds the row of rank `rank` in the order of the rows of `archetype`
+    /// (groups by key, then their rows), by its rank in that order, and the row in the chunk:
+    /// two searches in the partial sums of the groups, a logarithmic count of reads.
+    /// `NoSuchRow` at or past the rows of the archetype.
+    pub(crate) fn chunk_at_rank(
+        &self,
+        archetype: ArchetypeId,
+        rank: u32,
+    ) -> Result<(u32, u32), EcsError> {
+        self.layout(archetype)?
+            .chunk_at_rank(rank)
+            .ok_or(EcsError::NoSuchRow)
+    }
+
     /// The chunks of `archetype` in the order of its rows from the chunk of rank `first` in
     /// that order, with their count of rows, until `f` says to stop.
     pub(crate) fn chunks_from(
@@ -1712,7 +1726,7 @@ impl<'s> StoreGuard<'s> {
 }
 
 /// How far the structure events of a world were said, for the writes that come after at the
-/// same version (`World::tell_structure`, docs/design/ecs.md amendment 79 point 2): the
+/// same version (`World::tell_structure`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 79 point 2): the
 /// versions of a step all come after the version said, so a write in a step only reads the
 /// mark; a write at the boundary, at a version already said, sets `again`, once.
 struct ToldMark {

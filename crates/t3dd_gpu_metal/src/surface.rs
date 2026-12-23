@@ -1,4 +1,4 @@
-//! The surface of Metal, on the path `copy` (`docs/design/gpu.md` §3.20, F21; `010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md`, `010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md`
+//! The surface of Metal, on the path `copy` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/012-gpu-suite-la-surface-ne-peut-pas-survivr.md` §3.20, F21; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
 //! and 18): the layer of the boundary attached to the view of a window, its images kept in cases
 //! of their own, its presentation copied into a batch of the main queue after the cut that orders
 //! the copy behind the last write of the output, its display link, and its times brought to the
@@ -90,6 +90,16 @@ const LAYER_WINDOW: WindowKind = WindowKind::AppKit;
 #[cfg(not(target_os = "macos"))]
 const LAYER_WINDOW: WindowKind = WindowKind::UiKit;
 
+/// The presentations of a layer of `made` images that wait for their time: those of its images, and
+/// those kept by the `parts` of batches of the main queue. A drawable comes back, its time read, only
+/// once the parts of the batch that presented it open again: as many presentations later as the queue
+/// holds parts. With less room, every time finds its presentation gone, and no image ever has the
+/// instant it was shown at.
+fn pending_room(made: usize, parts: u32) -> usize {
+    made.saturating_mul(PENDING_PER_IMAGE)
+        .saturating_add(widen(parts))
+}
+
 /// Fixed (structure): the presentations waiting for their time, per image of the layer: those kept
 /// by the boundary until their time, those on their way back, and those spilled when the way back
 /// was full, each bounded by the images of the layer (P149).
@@ -124,7 +134,7 @@ impl ClockGap {
     }
 }
 
-/// The cut a presentation on `copy` puts before its copy (`010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md` line
+/// The cut a presentation on `copy` puts before its copy (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line
 /// 6): the copy waits for the stages of the last write of the output. Metal has no layouts, and the
 /// return cut orders no change of layout: the next write of the output, a cut of the graph that
 /// names the stage of the copy, covers it. None when the last write names no stage a pass of the
@@ -253,7 +263,7 @@ impl DeviceSurfaceBackend for MetalDevice {
 type Pending = (usize, FrameIndex);
 
 /// What the realization keeps of the times of the presentations of a surface: the only history
-/// (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2), the boundary handing each new time once.
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2), the boundary handing each new time once.
 #[derive(Debug)]
 struct PresentedBook {
     /// The presentations waiting for their time, oldest first; reserved at the making.
@@ -377,12 +387,15 @@ impl MetalSurface {
             generation: 0,
             mode,
             gap: ClockGap::read(&making.clock),
-            times: PresentedBook::new(history_images, made.saturating_mul(PENDING_PER_IMAGE)),
+            times: PresentedBook::new(
+                history_images,
+                pending_room(made, device.pools_per_queue.get()),
+            ),
         })
     }
 
-    /// Enters each new time the boundary hands, once, oldest first (`docs/design/gpu.md`
-    /// `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2). Cost: per time new, what [`PresentedBook::enter`] costs; no
+    /// Enters each new time the boundary hands, once, oldest first (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+    /// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2). Cost: per time new, what [`PresentedBook::enter`] costs; no
     /// allocation, no read of the counts of the boundary.
     fn take_times(&mut self) {
         let (gap, times) = (self.gap, &mut self.times);

@@ -1,6 +1,6 @@
 //! The thread of presentation of a window, and the hand-off of its images to it
-//! (`docs/design/presentation.md` §3.6, the thread of presentation, which alone may wait;
-//! `docs/design/gpu.md` §3.20, demand 2, the display link).
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, the thread of presentation, which alone may wait;
+//! `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/012-gpu-suite-la-surface-ne-peut-pas-survivr.md` §3.20, demand 2, the display link).
 //!
 //! The main thread composes an image on the processor, writes it where the GPU reads it, and hands
 //! it over ([`Handoff::post`]): sent, the thread unparked; it never takes an image of the screen

@@ -1,6 +1,6 @@
 //! The writing of a component through the walk of the reflection (`Reflect::visit`), field
 //! by field in the order of declaration, with the stable names: each saved field an entry of
-//! the block, its value in canonical text (docs/design/scene.md §3.4). A field that is not
+//! the block, its value in canonical text (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4). A field that is not
 //! saved is skipped; an empty optional value is an absent key. The same canonical text as the
 //! writer of the syntax tree: a list whose first item is a table or a list one item per line,
 //! anything inside on one line.

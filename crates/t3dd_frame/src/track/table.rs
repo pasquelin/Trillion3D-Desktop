@@ -1,4 +1,4 @@
-//! A track and the table of tracks, which grows without a restart (`docs/design/frame.md`
+//! A track and the table of tracks, which grows without a restart (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md`
 //! §3.4).
 
 use std::sync::Arc;
@@ -196,11 +196,12 @@ impl SimTrack {
 /// cycles of the conductor, never in a step, so each growth is one allocation off the
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
 /// create worlds without end, within the identifiers a track may have (`u16::MAX` tracks); read
-/// as the table is made, as everything sized by it is. A track's identifier is its place in the
-/// table. A removed track leaves room for another at once: its place is given to the next one born,
-/// or, while its values are still in the registry of the settings, another place is made for a
-/// track added (`add_apart`). What it leaves acts later only in the generation of its own table of
-/// commands, never on the track born at its place (`docs/design/frame.md` amendment 46).
+/// as the table is made, then given again by its reload (`set_limit`). A track's identifier is
+/// its place in the table. A removed track leaves room for another at once: its place is given to
+/// the next one born, or, while its values are still in the registry of the settings, another
+/// place is made for a track added (`add_apart`). What it leaves acts later only in the
+/// generation of its own table of commands, never on the track born at its place
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,
@@ -281,6 +282,21 @@ impl TrackTable {
         if self.live >= self.limit {
             return Err(errors::track_limit(self.limit));
         }
+        self.first_place(held)
+    }
+
+    /// Keeps the first free place for a track the loop does not run (the track of a program,
+    /// played on a thread of its own): given to no track of the table, for the life of the table,
+    /// and not counted against the limit, which counts the tracks of the loop.
+    pub(crate) fn set_aside(&mut self) -> Result<TrackId, FrameError> {
+        let id = self.first_place(&[])?;
+        self.reserved.push(id);
+        Ok(id)
+    }
+
+    /// The first place neither taken, nor reserved, nor in `held`, the table grown when it must,
+    /// whatever the limit.
+    fn first_place(&mut self, held: &[TrackId]) -> Result<TrackId, FrameError> {
         let reserved = &self.reserved;
         let free = self.tracks.iter().enumerate().position(|(place, track)| {
             let kept = |id: &TrackId| usize::from(id.to_raw()) == place;
@@ -419,6 +435,14 @@ impl TrackTable {
         self.limit
     }
 
+    /// The most tracks the table holds from now on: a new `frame.tracks.limit`, reloaded while
+    /// the loop runs. A limit below the tracks that live removes none: each lives on, and no
+    /// track is added until fewer live than the limit. No allocation.
+    pub(crate) fn set_limit(&mut self, limit: usize) {
+        debug_check_limit(limit);
+        self.limit = limit;
+    }
+
     /// Groups `group.tracks`: each must be in the table (`frame.unknown_track`), named once
     /// and in no other group (`frame.group_invalid`), and there must be one at least.
     pub fn form_group(&mut self, group: TrackGroup) -> Result<GroupId, FrameError> {
@@ -531,6 +555,22 @@ mod tests {
         assert_eq!(added(&mut table, &[]), Ok(0));
     }
 
+    /// A place set aside is given to no track, and takes no part of the limit of the tracks.
+    /// Faults caught: the place given to the next track; the place counted, the last track of the
+    /// limit refused.
+    #[test]
+    fn a_place_set_aside_is_never_given_nor_counted() {
+        let mut table = TrackTable::new(1, 2);
+        assert_eq!(table.add(track()).map(TrackId::to_raw), Ok(0));
+        assert_eq!(table.set_aside().map(TrackId::to_raw), Ok(1));
+        assert_eq!(table.add(track()).map(TrackId::to_raw), Ok(2));
+        assert_eq!(
+            table.add(track()).map_err(|error| error.code),
+            Err(codes::TRACK_LIMIT)
+        );
+        assert_eq!(table.len(), 2);
+    }
+
     /// What the refusal of a track added to `table`, the places `held` kept, says to do.
     fn hint(table: &mut TrackTable, held: &[TrackId]) -> &'static str {
         let refused = table.add_apart(track(), held);
@@ -554,5 +594,36 @@ mod tests {
         assert!(hint(&mut table, &held).contains("again after the next lot of service"));
         assert_eq!(table.tracks.len(), TRACK_IDS);
         assert_eq!(table.add(track()).map_err(|error| error.code), Ok(held[0]));
+    }
+
+    /// A limit lowered below the tracks that live removes none: each lives on, at its place, and
+    /// no track is added until fewer live than the limit. A limit raised takes tracks at once.
+    /// Faults caught: a track removed, or one added past the limit lowered.
+    #[test]
+    fn a_limit_lowered_keeps_the_tracks_past_it() {
+        let mut table = TrackTable::new(1, 3);
+        for place in 0..3 {
+            assert_eq!(table.add(track()).map(TrackId::to_raw), Ok(place));
+        }
+        table.set_limit(1);
+        assert_eq!(table.limit(), 1);
+        assert_eq!(table.len(), 3, "no track is removed");
+        assert!(
+            table.get(TrackId::from_raw(2)).is_some(),
+            "the track past the limit lives"
+        );
+        assert_eq!(
+            table.add(track()).map_err(|error| error.code),
+            Err(codes::TRACK_LIMIT)
+        );
+        assert!(table.remove(TrackId::from_raw(2)).is_some());
+        assert!(table.remove(TrackId::from_raw(1)).is_some());
+        assert_eq!(
+            table.add(track()).map_err(|error| error.code),
+            Err(codes::TRACK_LIMIT),
+            "one track lives: the limit of one is reached"
+        );
+        table.set_limit(2);
+        assert_eq!(table.add(track()).map(TrackId::to_raw), Ok(1));
     }
 }

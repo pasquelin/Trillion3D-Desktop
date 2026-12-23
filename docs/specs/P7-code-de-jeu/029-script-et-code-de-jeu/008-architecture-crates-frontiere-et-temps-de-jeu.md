@@ -33,7 +33,7 @@ prêtes, chacune un module.
                    t3dd_physics_* (027) · t3dd_ui (016) · t3dd_crash (023)
 ```
 
-**Sur un pas**, dans l'ordre de `frame.md` : la frontière applique les commandes datées (entrées,
+**Sur un pas**, dans l'ordre de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` : la frontière applique les commandes datées (entrées,
 commandes du jeu, résultats de travaux, commandes des mods) ; les systèmes du jeu, des mécaniques et
 des mods tournent en parallèle selon leurs accès ; le système des minuteries ne tourne que si une
 échéance tombe ; la passe de construction lit les lignes nées ; la publication sort l'état ; la caméra
@@ -59,7 +59,7 @@ se calcule au début de l'image puis se relit au dernier instant (`LatePresented
 | `t3dd_dialogue` (neuve) | `dialogue` | 4 | non, proposé | `all` | idem | `dialogue` |
 | `t3dd_quest` (neuve) | `quest` | 4 | non, proposé | `all` | idem | `quest` |
 
-Les six crates de mécanique portent les noms que `MECHANIC_CRATES` impose (`workspace.md`, décision
+Les six crates de mécanique portent les noms que `MECHANIC_CRATES` impose (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, décision
 005) ; chacune déclare sa table de module (`mechanic-without-module` sinon). Le module `input` (le
 seul module d'entrées, DEC-352) est celui de P2 : ce design ne crée aucune crate d'entrées.
 
@@ -73,13 +73,13 @@ mécanique dépend de `t3dd_game` et du socle, jamais d'une autre mécanique, av
 public de `t3dd_dialogue`, sous l'option `dialogue`. `t3dd_hot_reload` et `t3dd_wasm_host` dépendent
 de `t3dd_game`. Aucune mécanique ne dépend de `t3dd_hot_reload`.
 
-**Ce que devient une scène qui nomme un module absent.** La règle de `scene.md` (§3.7) : les blocs d'un
+**Ce que devient une scène qui nomme un module absent.** La règle de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§3.7) : les blocs d'un
 type inconnu du build sont gardés, non projetés, listés ; `project.module.suggest` propose le module
 (T-JEU-26). Une sauvegarde qui en contient se lit de même : les blocs restent, rien n'est perdu.
 
 **Coût d'un module pris mais éteint : rien.** Ses systèmes ont un plan nul (`stopped_module_node_plans_nothing`,
 `ordonnanceur.md` §3.13) ; ses ressources ne sont pas réservées ; ses commandes rendent
-`module_off` (`commandes.md` §3.5.3, avec la commande qui le rallume). Essai par module : `<module>_off_costs_nothing` (allocations et temps d'un pas
+`module_off` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.3, avec la commande qui le rallume). Essai par module : `<module>_off_costs_nothing` (allocations et temps d'un pas
 identiques avec et sans le module éteint, C-2).
 
 ### 3.3 Un système du jeu
@@ -89,7 +89,7 @@ reçoit ses paramètres (`Query`, `ResourceRead`, `ResourceWrite`, `EventInbox`,
 `DeferredWriter`, `Random`, `WakeAt`, `RowsAdded`) et, de ce design, quatre paramètres de plus :
 `StepTimers<'_>` (armer, annuler), `Resumes<'_>` (lire les reprises des sortes déclarées), `ModelSpawner<'_>` (créer
 d'après un modèle) et `GameJobs<'_>` (lancer un travail). Ce sont des types qui implémentent
-`SystemNeed` d'`ecs.md` : leurs accès sont écrits à la construction du système, l'ordonnanceur les
+`SystemNeed` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : leurs accès sont écrits à la construction du système, l'ordonnanceur les
 range comme les autres.
 
 - **EX-1, événements du moteur.** Le jeu lit : les commandes d'entrée (P2 §3.10), les événements de
@@ -97,7 +97,7 @@ range comme les autres.
   mécaniques, les fins de minuterie. Il n'existe aucune fonction « implémentable » à déclarer dans le
   moteur : un système abonné à un type d'événement suffit.
 - **EX-9, logique de niveau.** Un système du jeu filtre par l'origine du lot de ses entités (la
-  marque de document de `scene.md` §3.15) ; le niveau charge son module de jeu par une variante de
+  marque de document de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.15) ; le niveau charge son module de jeu par une variante de
   manifeste au besoin. Aucune classe de niveau.
 - **EX-20 et Q-5, partage.** Deux systèmes qui écrivent le même type ne tournent pas ensemble ; un
   système qui lit pendant qu'un autre écrit suit l'ordre déclaré. Un système qui doit voir tout le
@@ -119,7 +119,7 @@ conditions. **Ce qui lui est interdit** :
 
 | Interdit | Comment c'est tenu | Vérification |
 |----------|--------------------|--------------|
-| écrire hors de l'autorité | l'ECS refuse (`ecs.md` §3.17.1, « ce qui s'écrit hors de l'autorité refusé ») | existant |
+| écrire hors de l'autorité | l'ECS refuse (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.1, « ce qui s'écrit hors de l'autorité refusé ») | existant |
 | ouvrir un fil, lire l'horloge du système, toucher le disque | `clippy.toml` du gabarit de projet : `disallowed_methods` pour `std::thread::spawn`, `Instant::now`, `SystemTime::now`, `std::fs::*` (la même liste que T-WEB-1) ; le temps se lit par `StepTime`, le disque par `StorageBackend` | `game_template_denies_threads_clock_and_files` |
 | une valeur en dur de comportement | le contrôle `hardcoded` du dépôt s'applique au module du jeu par le gabarit | existant (`xtask/src/hardcoded`) |
 | `unsafe` | `#![forbid(unsafe_code)]` dans le gabarit | `game_template_forbids_unsafe` |
@@ -167,23 +167,23 @@ Les paramètres (niveaux, cases) sont des constantes de format écrites au §9 d
 
 **Le système `game.timers`** est un nœud du graphe du module `game`. Il **dort** : à chaque passage il
 demande `WakeAt::at(prochaine échéance)` ; son plan est nul jusqu'à ce pas, sauf si la table a été
-écrite (armer réveille le système par le suivi de changement d'`ecs.md` §3.6). Quand une échéance
+écrite (armer réveille le système par le suivi de changement d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.6). Quand une échéance
 tombe, il range les entrées dues par `(due, clé stable de l'entité, seq)`, ordre total et identique sur
 toute machine, et émet pour chacune un événement `ResumeFired { resume, entity, payload, count }`
 (`EventOutbox`). Une entrée périodique est remise à `due + period`.
 
 **Rattrapage, écrit.** À pas fixe, aucun pas simulé n'est sauté : chaque pas traite ses échéances, il
 n'y a rien à rattraper. À pas variable, une minuterie armée en durée (`after_duration`, sémantique de
-`WakeAt` d'`ecs.md`) peut voir plusieurs périodes tomber dans un même pas : `each` émet une fois avec
+`WakeAt` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) peut voir plusieurs périodes tomber dans un même pas : `each` émet une fois avec
 `count` = nombre de périodes, `once` émet une fois avec `count = 1` et recale la phase. Jamais plusieurs
 appels du même rappel dans un pas : l'auteur lit `count` (`CL-16` évité : « au prochain pas » veut
 dire le pas suivant, toujours).
 
-**Pause.** Piste en pause : aucun pas, donc aucune échéance (`frame.md`). Par entité :
+**Pause.** Piste en pause : aucun pas, donc aucune échéance (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). Par entité :
 `StepTimers::pause_entity(e)` marque ses entrées (liste par entité dans la table) ; leur `due` est décalé
 de la durée de la pause à la reprise. Par poignée : `game.timer.pause`, `game.timer.resume`.
 
-**Mort d'une entité.** Un observateur de structure (`entity::observer`, `ecs.md`) annule à la
+**Mort d'une entité.** Un observateur de structure (`entity::observer`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) annule à la
 destruction toutes les entrées dont elle est propriétaire, dans le même point d'application : une
 reprise ne vise jamais une entité morte (INV-5 de la spec tenu sans test au moment de l'appel).
 
@@ -234,20 +234,20 @@ le reste attend le pas suivant, dans l'ordre, et le dépassement est compté (`g
 
 ### 3.7 Les modèles d'objets (EX-3, Q-9, DEC-352)
 
-**Un modèle est une composition** de `scene.md` §3.9 : objets, composants, valeurs, variantes,
+**Un modèle est une composition** de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.9 : objets, composants, valeurs, variantes,
 surcharges champ par champ, héritage par instance de composition. Ce design ne crée **aucun** second
 format de « prefab ». Il ajoute la création **en jeu** d'après un modèle.
 
 - **Dans l'éditeur et en développement**, la source est le document : la résolution de `t3dd_scene`
   (`Resolution`, ouverte une fois et partagée, A15.10 : aucune allocation chaude) donne les objets.
 - **Dans un jeu livré**, la source est un asset cuit de sorte `model` : la forme résolue aplatie, en
-  colonnes, prête pour la création en masse (`scene.md` §3.17 laisse ce choix à P4) : demande D-8 à
+  colonnes, prête pour la création en masse (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.17 laisse ce choix à P4) : demande D-8 à
   018.
 - `ModelSpawner::create(model, variant, at) -> PendingInstance` prépare, par le `DeferredWriter`, un **lot
-  de création** (`ecs.md`, lots de création réutilisés, lot `053-monde-lots-de-creation-reutilises`) ;
+  de création** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, lots de création réutilisés, lot `053-monde-lots-de-creation-reutilises`) ;
   les entités naissent au point d'application suivant, dans l'ordre de la clé. Commande
   `game.instance.create {model, variant?, at, parent?}` pour le même chemin.
-- **Identités** : les entités nées d'un modèle prennent l'identité dérivée de `scene.md` §3.8 à partir
+- **Identités** : les entités nées d'un modèle prennent l'identité dérivée de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.8 à partir
   de l'estampille de la commande ou du système qui les crée et de leur identifiant d'origine dans le
   modèle : même identité sur le serveur et le client, sans échange.
 - **Surcharges à la création** : le jeu écrit des valeurs de composants dans le même lot
@@ -320,7 +320,7 @@ typée de DEC-352. `game.service.list` liste les services vivants par portée.
 **Le lien entre un profil et un joueur** (demande de `presentation.md` §13.6, DEC-251) appartient au
 module `game` : `game.player.profile.set {player, profile}` lie un profil de réglages
 (`setting.user.create`, `reglages.md` §3.4) à un joueur de `play.player.*`, et le dit au module `input`
-par sa fonction publique (demande D-9 à `presentation.md`) ; `game.player.profile.get` le lit. Le lien
+par sa fonction publique (demande D-9 à `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`) ; `game.player.profile.get` le lit. Le lien
 est un réglage de session, pas une donnée de partie.
 
 | Unreal fait | Nous faisons | Gain attendu | Banc ou essai |
@@ -331,9 +331,9 @@ est un réglage de session, pas une donnée de partie.
 
 | Responsabilité | Ce qui la porte | Ce que le jeu écrit |
 |----------------|-----------------|---------------------|
-| session | l'hôte et ses pistes (`frame.md`) | rien |
+| session | l'hôte et ses pistes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) | rien |
 | règles | systèmes du module du jeu | ses systèmes |
-| état partagé | l'autorité du monde (`ecs.md` §3.17) | ses composants `saved` et `predicted` |
+| état partagé | l'autorité du monde (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17) | ses composants `saved` et `predicted` |
 | joueur | `play.player.*`, liaisons des sources (`commandes.md` §3.16) ; `PlayerScoped<'_, T>` | ses services par joueur |
 | personnage | une entité, `CharacterState` (027 §3.13) | ses forces et contraintes, son contrôleur (partie 012, §3.66) |
 

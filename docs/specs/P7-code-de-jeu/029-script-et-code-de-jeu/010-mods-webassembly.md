@@ -197,7 +197,7 @@ entre plateformes.
 
 - Deux systèmes de mods (ou un mod et un système natif) aux accès disjoints tournent ensemble ;
   `Engine` de Wasmtime est partagé entre fils, chaque appel a son `Store` sur son worker.
-- L'ordre d'application des sorties est celui de la clé des changements différés d'`ecs.md` : identique
+- L'ordre d'application des sorties est celui de la clé des changements différés d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : identique
   quel que soit le worker.
 - **Prédiction** (DEC-359 : actifs par défaut dans les mondes qui prédisent) : un mod `predicted = true` tourne aussi dans un monde qui prédit, et donc à chaque pas
   resimulé après une correction : son coût est multiplié par la profondeur du retour en arrière. Un mod
@@ -251,7 +251,7 @@ matrices en `f32` : à mesurer par `prep-mods-determinisme`) ; SIMD relâché re
 - **Cache des modules compilés** : `<cache>/<data_folder>/mods/` (023, D-9) ; clé = empreinte du mod,
   version de Wasmtime, empreinte de la configuration ; écrit par `persist`, lu en tâche de fond au
   chargement.
-- **Compte** : `MemoryAccount` `mods` (`core.md`), lu par `memory.status`.
+- **Compte** : `MemoryAccount` `mods` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), lu par `memory.status`.
 
 ### 3.36 Charger, remplacer, activer (couche 3 d'itération)
 
@@ -259,12 +259,12 @@ matrices en `f32` : à mesurer par `prep-mods-determinisme`) ; SIMD relâché re
   chemin du projet en développement ; un envoi par la liaison externe (`t3dd_link`) sur un appareil.
 - **Chargement** en tâche de fond : lecture, validation (§3.28), compilation ou préparation de
   l'interpréteur, lien (`InstancePre`). Le mod entre dans le graphe au **point de service** suivant
-  (recompilation du graphe du pas hors de l'image, `frame.md`).
+  (recompilation du graphe du pas hors de l'image, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`).
 - **Remplacement à chaud** : un mod rechargé (`mods.reload`, ou fichier changé en développement)
   remplace l'ancien entre deux pas ; aucun état à transporter (§3.30). Si ses lectures ou écritures
   changent, le graphe est recompilé hors de l'image.
 - **Sauvegarde** : les composants d'un mod qu'il déclare `saved` entrent dans la sauvegarde comme les
-  autres ; une sauvegarde qui nomme un mod absent garde ses blocs, non projetés, listés (`scene.md` §3.7).
+  autres ; une sauvegarde qui nomme un mod absent garde ses blocs, non projetés, listés (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.7).
 
 #### La vie d'un mod
 
@@ -281,7 +281,7 @@ sont permis, ordonnés par leur place déclarée dans le graphe, puis par leur n
 ### 3.37 Les droits (EX-19, DEC-209)
 
 **Aucun troisième système de droits** (`core.md` §3.16 point 6) : les droits d'un mod sont les **classes
-d'effet** des commandes (`commandes.md` §3.9.2). Un mod demande, dans son manifeste, les classes et la
+d'effet** des commandes (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2). Un mod demande, dans son manifeste, les classes et la
 liste exacte des commandes qu'il enverra. **Plafond dur** : un mod n'a jamais `persist`, `destroy` ni
 `external` (aucun fichier, aucune destruction de donnée de la personne, aucun réseau) ; il peut avoir
 `observe` et `control` sur les commandes de jeu listées. Les droits sont **accordés un à un** (étude

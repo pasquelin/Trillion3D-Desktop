@@ -1,5 +1,5 @@
 //! The settings of the saving (`scene.save.*`, `scene.inline_array.*`), declared by the lot
-//! scene-L6 with their reader (docs/design/scene.md §9): each once, here, its default and its
+//! scene-L6 with their reader (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9): each once, here, its default and its
 //! bounds in its attributes. Their readers take them from these sets, never a number of their
 //! own: `save::SaveLimits` (the most values of an array written inline), `SaveSnapshot` (the
 //! objects of a page of a snapshot, the share of the step a snapshot takes at the boundary).

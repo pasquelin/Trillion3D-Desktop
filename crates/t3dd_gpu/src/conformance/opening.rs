@@ -1,7 +1,7 @@
 //! The opening of a device of a realization on the adapter `auto` chooses, which the tests of the
 //! realizations and of the crates above them share, written once: the cases of the suite play on
 //! such a device, and a machine without an adapter at the floor skips them, never fails them
-//! (`010-carte-graphique/amendements/022-ce-que-les-ajouts-du-premier-temps-de-metal-l1-ont-tranche.md` line 2 (b)).
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2 (b)).
 
 use crate::{
     AdapterChoice, AdapterId, BackendOptions, DeviceOptions, GpuDevice, GpuError, GpuSystem,

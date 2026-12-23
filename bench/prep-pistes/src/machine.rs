@@ -3,7 +3,7 @@
 //! passe »): the logical processors and the levels of the cores, the caches of each kind of core,
 //! the cache line, the page and the physical memory. They serve to read the figures; nothing here
 //! refuses a run. A trait not read is written as not read, with why. The same reading as
-//! `prep-reglages-lecture` (`gdt-cpus`, the library `ordonnanceur.md` retains; the cache line on
+//! `prep-reglages-lecture` (`gdt-cpus`, the library `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` retains; the cache line on
 //! macOS by `sysctl`, the page by `getconf`), and the memory by `sysctl hw.memsize` on macOS.
 
 use crate::fields;

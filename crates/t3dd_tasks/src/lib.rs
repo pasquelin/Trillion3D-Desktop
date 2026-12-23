@@ -1,6 +1,6 @@
 //! Work-stealing task scheduler and per-frame dependency graph.
 //!
-//! Work package P1. Design: `docs/design/ordonnanceur.md` (lots L2 to L5).
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (lots L2 to L5).
 //!
 //! One scheduler for all the work of the processor, which never supposes the machine it runs
 //! on: two families of workers whose numbers are a rule of what the process may use
@@ -28,6 +28,7 @@ mod graph;
 mod job;
 mod lane;
 mod local;
+mod node_catch;
 mod opener;
 mod output;
 mod participant;
@@ -76,41 +77,42 @@ pub use graph::{
     GraphConfig, GraphError, GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS,
     MOST_NODES, MOST_ROWS, MilestoneRef, ModulePresence, NodeActivity, NodeId, NodeKind,
     NodeOrigin, NodeReading, NodeSpec, OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput,
-    RunOutcome, RunRefused, RunReport, RunTicket, SuspendedSystem, TaskFault, VersionBase,
-    WorkPlan, codes as graph_codes,
+    RunOutcome, RunRefused, RunReport, RunTicket, SuspendedSystem, SuspensionMark, TaskFault,
+    VersionBase, WorkPlan, codes as graph_codes,
 };
 pub use job::{
     JobConfig, JobHandle, JobRunner, JobSpawner, JobStatus, JobTraits, SteppedJob, SteppedJobState,
 };
 pub use lane::{Lane, LaneActivity, LaneClosed, LaneConfig, LaneReading, LaneSpec};
 pub use local::WorkerLocal;
+pub use node_catch::NodeCatch;
 pub use opener::{OwnedReport, TaskOpener};
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, CallingThread,
-    Choice, Count, Family, FrameHelpsBackground, Hysteresis, LevelMeasureReport, NoPerfHint,
-    NodeRank, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState, ProbeValue, PumpReport,
-    ReserveRule, RunWait, Scheduler, SchedulerConfig, SchedulerControl, SchedulerStatus,
-    SettingNumber, SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
-    ThrottleReading, WaitReport, WakePolicy, WorkerCounts, calling_thread, codes,
-    on_conductor_thread, probe_age_rule_ms,
+    Choice, Count, Family, FrameHelpsBackground, Hysteresis, LevelMeasureReport, LoopPlayer,
+    LoopSleep, NoPerfHint, NodeRank, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState,
+    ProbeValue, PumpReport, ReserveRule, RunWait, Scheduler, SchedulerConfig, SchedulerControl,
+    SchedulerStatus, SettingNumber, SpinCalibration, StopReport, TaskContext, TaskError,
+    TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerCounts,
+    calling_thread, codes, on_conductor_thread, probe_age_rule_ms,
 };
 pub use preparation::{
     GuardConfig, GuardStage, HelperSet, InPlayMode, PreparationConfig, PreparationWindow,
     WindowKind,
 };
 pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, PrimingState};
-#[cfg(feature = "allocation-probe")]
-pub use probe::install_allocation_probe;
 pub use probe::{ProbeStatus, ProbedTask};
+#[cfg(feature = "allocation-probe")]
+pub use probe::{ThreadMeasure, install_allocation_probe};
 pub use queue::Band;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use sleep::WAKE_CALIBRATION_THREADS;
 // The aids the tests of the crates that run work on a scheduler share. Exception (1) of the rule
-// of the aids of tests (docs/regles/07-conventions-rust.md; `005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md` point
+// of the aids of tests (docs/regles/07-conventions-rust.md; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, the audit of the code of the crate: point
 // 1): declared under the option `test-support` alone, for `SchedulerConfig::for_tests`, which the
 // tests of `t3dd_gpu_metal` call under the profile `bridge-alloc`, without the debug
-// assertions, as they build the graph of the images themselves (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 4);
+// assertions, as they build the graph of the images themselves (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4);
 // every other item of the module carries the two barriers.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

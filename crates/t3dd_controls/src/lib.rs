@@ -1,13 +1,16 @@
 //! The controls of the interface, each written once (DEC-265): every field, list, tree, table,
 //! menu, tab, button and line the editor shows, and that what is made with the engine can take
-//! without the editor (docs/design/editeur.md §3.2, §3.5, §3.11).
+//! without the editor (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.2, §3.5, §3.11).
 //!
 //! A control keeps its state, made once off the images; `event` gives what the person meant
 //! (an intention the host turns into a command); `draw` draws it at the same rectangle on the
 //! composed image ([`canvas`]); what opens over the content is described by `surface` and drawn by
 //! the host in a window of the system. The look comes from [`widgets::Look`].
 //!
-//! Work package P3b, lot E1 (`editeur-composants`). Design: `docs/design/editeur.md`.
+//! Work package P3b, lot E1 (`editeur-composants`). Design: `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`.
+
+// A line for the person goes by `t3dd_base::say!` and `say_error!`, which no closed stream stops.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 
 pub mod canvas;
 pub mod font;

@@ -100,7 +100,7 @@ fn propagation_allocates_nothing() -> Result<(), EcsError> {
 /// The same steps, the propagation compiled in eight passes as its setting gives it by default:
 /// the plans of the passes and their tasks, pass after pass, allocate nothing once the keeper
 /// made the room of the work, the passes by depths sharing the depths of the trees
-/// (docs/design/ecs.md amendment 46 point 1).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point 1).
 #[test]
 fn propagation_in_passes_allocates_nothing() -> Result<(), EcsError> {
     let mut rig = PropagationRig::new()?;
@@ -315,7 +315,7 @@ fn a_coarse_clock_never_gives_a_zero_cost() -> Result<(), EcsError> {
 /// On a clock of trial that moves by a nanosecond at each reading, past a pause of a
 /// microsecond in its first gap, a calibration of one round still reads a tick of one
 /// nanosecond: it reads the tick in `ecs.spatial.calibration_tick_reads` gaps, the smallest
-/// kept, whatever its rounds (docs/design/ecs.md amendment 31 point 13 (e)).
+/// kept, whatever its rounds (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 13 (e)).
 #[test]
 fn the_tick_is_read_in_its_own_gaps() -> Result<(), EcsError> {
     let world = world()?;
@@ -879,7 +879,7 @@ fn levels_world(
     Ok((world, made, share, states))
 }
 
-/// A pass after the first plans only on a decision its own step took (docs/design/ecs.md
+/// A pass after the first plans only on a decision its own step took (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md
 /// amendment 31 point 12): played before the first pass of its step, it plans nothing; after
 /// it, it gives the chunks of its depth. The step abandoned, the next one computes all.
 #[test]
@@ -919,7 +919,7 @@ fn shallow_trees(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
 }
 
 /// The comparison moves on once every pass with work planned and every block finished
-/// (docs/design/ecs.md amendment 29 point 12): in eight passes over trees of three depths, the
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 12): in eight passes over trees of three depths, the
 /// five passes past them plan nothing and are not waited for — a step after a move computes
 /// nothing more —; a step whose last pass with work never planned is computed again at the
 /// next one.
@@ -1020,7 +1020,7 @@ fn play_shared(
 /// The form by depths forced, in passes, on 1, 2, 3, 8 and 64 participants that share the
 /// blocks of each pass: one large tree deeper than the passes, and a crowd of small trees and
 /// entities alone; each node moved in turn. Every global placement has the bits of the
-/// recursive computation, whatever the count of participants (docs/design/ecs.md amendment 27
+/// recursive computation, whatever the count of participants (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27
 /// point 1 (f)).
 #[test]
 fn propagation_same_on_any_count_of_workers() -> Result<(), EcsError> {
@@ -1066,7 +1066,7 @@ static TAGS: ComponentSet = crate::component_set!(tagged: Tag);
 /// A row of the archetype of the nodes destroyed, so that the last row is swapped into its
 /// place, then a tag given to a node, so that its row moves to another archetype: the slots of
 /// the table hold the places the rows have now, and the propagation in series reads them there,
-/// never in the table of the entities (docs/design/ecs.md amendment 27 point 12).
+/// never in the table of the entities (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 12).
 #[test]
 fn a_swapped_row_keeps_its_place_in_the_table() -> Result<(), EcsError> {
     let mut world = TestWorld::new(&[&TAGS], &[], &page_rules())?;
@@ -1113,7 +1113,7 @@ fn a_swapped_row_keeps_its_place_in_the_table() -> Result<(), EcsError> {
 
 /// A jump without a move, of a node and of an entity alone, marks their global placement once,
 /// its value unchanged, in each form; a placement written again with its own value, without a
-/// jump, marks nothing (docs/design/ecs.md amendment 31 point 43).
+/// jump, marks nothing (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 43).
 #[test]
 fn a_jump_in_place_marks_the_global_placement() -> Result<(), EcsError> {
     for costs in [DIRTY_TREES, LEVELS] {
@@ -1188,7 +1188,7 @@ fn run_allocations(
 /// The node of the propagation, kept by a test world and played as a graph plays it — bound,
 /// its plan, then its blocks, its step opened and closed —, allocates no more than a node that
 /// does nothing, once the keeper made the room of the work, in each form; the moves made at
-/// the boundary, out of the measure (docs/design/ecs.md amendment 27 point 20, the node bound
+/// the boundary, out of the measure (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 20, the node bound
 /// as for `system_node_allocates_nothing`).
 #[test]
 fn the_node_of_the_propagation_allocates_nothing() -> Result<(), EcsError> {
@@ -1225,7 +1225,7 @@ fn the_node_of_the_propagation_allocates_nothing() -> Result<(), EcsError> {
 /// A step of one version per node, as a graph gives it: each pass of a system compiled in four
 /// passes planned and run at the version of its own node. The passes after the first plan on
 /// the decision of the first, which names the step, not its node: the deeper depths are
-/// computed, every placement exact (docs/design/ecs.md amendment 31 point 12).
+/// computed, every placement exact (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 12).
 #[test]
 fn every_pass_plans_at_the_version_of_its_node() -> Result<(), EcsError> {
     let (mut world, made, share, mut four) = levels_world(forest, 4)?;
@@ -1287,7 +1287,7 @@ fn slots_follow_their_rows(world: &World) -> Result<(), EcsError> {
 
 /// A world without a tree, its entities alone moving from archetype to archetype: the keeper
 /// asks for no list of the entities that changed place, so no handle is written and the list
-/// never takes a byte; once a tree lives, the list is written (docs/design/ecs.md amendment 27
+/// never takes a byte; once a tree lives, the list is written (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27
 /// point 12, DEC-080).
 #[test]
 fn a_world_without_a_tree_writes_no_move() -> Result<(), EcsError> {
@@ -1363,7 +1363,7 @@ fn reshape(
 /// In one application by the deferred writer: a node destroyed, so that the last row of its
 /// archetype takes its row; another given a tag, so that its row moves to another archetype; a
 /// subtree attached two depths deeper, so that its rows move to other groups at once. Every
-/// slot follows its row, and the propagation is exact in both forms (docs/design/ecs.md
+/// slot follows its row, and the propagation is exact in both forms (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
 /// amendment 27 point 12).
 #[test]
 fn the_moves_of_one_application_by_the_writer_are_followed() -> Result<(), EcsError> {

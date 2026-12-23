@@ -1,4 +1,4 @@
-//! The table of the references of a freeze, and the bound of its walk (docs/design/ecs.md
+//! The table of the references of a freeze, and the bound of its walk (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md
 //! amendment 34 points 12 and 13).
 
 use t3dd_base::test_support::allocations_of;
@@ -465,7 +465,7 @@ fn past_its_bound_a_judged_walk_answers_each_description_once() -> Result<(), Ec
 }
 
 /// A type that holds a reference farther than a path can name by the shape of its types alone
-/// (32 bytes down a chain of structures) is refused at the freeze (docs/design/ecs.md
+/// (32 bytes down a chain of structures) is refused at the freeze (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md
 /// amendment 42 point (g)); one 30 bytes down is taken (`the_table_answers_each_type_exactly`).
 #[test]
 fn a_type_whose_reference_no_path_can_name_is_refused_at_the_freeze() {
@@ -521,7 +521,7 @@ fn the_judged_walk_refuses_what_the_table_refuses() -> Result<(), EcsError> {
 }
 
 /// The table is made once per freeze, never again for a world made of it, nor for a world
-/// given new keys, nor in a step (docs/design/ecs.md amendment 35 point 3).
+/// given new keys, nor in a step (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 3).
 #[test]
 fn a_world_makes_no_table_at_its_creation_nor_at_a_rekey() -> Result<(), EcsError> {
     TABLES_MADE.take();
@@ -853,7 +853,7 @@ fn all_of<T: Component + Reflected + Clone>(world: &mut World) -> Result<Vec<T>,
 /// A value whose reference lies deeper than a path can name is refused at the plan, its
 /// creation counted refused, its reserved handle given back, nothing of it in the world; one
 /// at the end of a path of 31 bytes is replaced; so is one at the end of a tree of optional
-/// values, 20 steps down (docs/design/ecs.md amendment 34 point 13).
+/// values, 20 steps down (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 13).
 #[test]
 fn a_value_deeper_than_a_path_is_refused() -> Result<(), EcsError> {
     let (mut world, writer) = table_world()?;
@@ -898,7 +898,7 @@ fn a_value_deeper_than_a_path_is_refused() -> Result<(), EcsError> {
 
 /// A creation that names the pending entity of a creation written after it, refused for its
 /// depth, keeps the handle reserved for that one, given back with the refusal: a stale handle,
-/// as that of an entity destroyed (docs/design/ecs.md amendment 42 point (d)).
+/// as that of an entity destroyed (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 42 point (d)).
 #[test]
 fn a_reference_to_a_creation_refused_after_it_is_stale() -> Result<(), EcsError> {
     let (mut world, writer) = table_world()?;
@@ -972,7 +972,7 @@ static SHARED_TYPES: ComponentSet = ComponentSet {
     components: &[Plain::DECL, Pointed::DECL],
 };
 
-/// One walk serves every type of a freeze (docs/design/ecs.md amendment 25 points 27 and 29
+/// One walk serves every type of a freeze (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 points 27 and 29
 /// (a)): each description is walked once, the common part two types hold among them, never
 /// once per type that holds it.
 #[test]
@@ -1044,7 +1044,7 @@ impl crate::deferred::RecordCheck for RefuseAll {
 }
 
 /// The check of the records comes before the refusal for the depth: a record it refuses is
-/// counted refused once, never as a value refused (docs/design/ecs.md amendment 42 point (d)).
+/// counted refused once, never as a value refused (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 42 point (d)).
 #[test]
 fn the_check_of_the_records_comes_before_the_refusal_for_the_depth() -> Result<(), EcsError> {
     let (mut world, writer) = table_world()?;
@@ -1098,7 +1098,7 @@ fn a_row_of_a_batch_deeper_than_a_path_is_refused() -> Result<(), EcsError> {
 }
 
 /// A row that names a row after it, refused for its depth, keeps the handle reserved for that
-/// one, given back with the refusal: a stale handle (docs/design/ecs.md amendment 42 point (d)).
+/// one, given back with the refusal: a stale handle (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 42 point (d)).
 #[test]
 fn a_reference_to_a_row_refused_after_it_is_stale() -> Result<(), EcsError> {
     let (mut world, mut batch, section, knot_key) = knot_batch()?;
@@ -1126,7 +1126,7 @@ fn a_reference_to_a_row_refused_after_it_is_stale() -> Result<(), EcsError> {
 /// An extraction meets a value placed at once, never walked, whose reference lies deeper than
 /// a path can name: it is refused whole, the world intact, in `Copy` as in `Move`, where every
 /// value that may hold a reference is read before the first entity leaves; the entity placed
-/// before it in the selection stays too (docs/design/ecs.md amendment 42 point (e)).
+/// before it in the selection stays too (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 42 point (e)).
 #[test]
 fn an_extraction_refuses_a_value_deeper_than_a_path() -> Result<(), EcsError> {
     for mode in [ExtractMode::Copy, ExtractMode::Move] {

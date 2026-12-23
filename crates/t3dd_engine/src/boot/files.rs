@@ -1,15 +1,16 @@
-//! The files of settings read at the start (docs/design/reglages.md §3.11 and §3.20):
+//! The files of settings read at the start (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md §3.11 and §3.20):
 //! `settings/project.toml`,
 //! `settings/platforms/*.toml` and `settings/profiles/*.toml` of the folder of the project, the
 //! file of the player, the files of `--settings-file`, the file for all the projects of the
 //! person on a host of development (shown « Global », `setting.all_projects_file`, read after the
-//! files of the session, ranked by its layer at the freeze, docs/design/reglages.md amendments
+//! files of the session, ranked by its layer at the freeze, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md amendments
 //! 26 and 49) and the file of `setting.facts_override`. Every file goes through the storage of the host, by a logical path,
 //! with the limits of the files; nothing of the facade touches the file system itself. What cannot
 //! be read is said after the freeze, which knows `setting.strict_files`.
 
 use std::path::{Component, Path, PathBuf};
 
+use t3dd_command::persist::root_as_resolved;
 use t3dd_command::{NativeFiles, StorageBackend, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::file::{
     FileLimits, SettingsFileArgument, SettingsFileError, SettingsFileFormat, UserFilePlace,
@@ -52,15 +53,20 @@ pub fn absolute_in(working: &Path, path: &Path) -> PathBuf {
 /// `setting.facts_override`), as a logical path: a logical path as it is written
 /// (`project:settings/a.toml`), else a path of the working folder of the process, the root
 /// `local`: relative (`./a.toml` or `a.toml`), or absolute inside it, the two compared once made
-/// absolute and normalized by their text. A path out of the working folder has no place in the
-/// storage, and is refused.
+/// absolute and normalized by their text, under one writing of their disk (`one_disk`). A path
+/// out of the working folder has no place in the storage, and is refused.
 pub fn session_path(given: &str, working: &Path) -> Option<StoragePath> {
     if let Some(logical) = StoragePath::parse(given) {
         return Some(logical);
     }
     let path = absolute_in(working, Path::new(given));
+    // `C:a.toml` of Windows starts from the current folder of its disk, which is not known here.
+    if !path.has_root() {
+        return None;
+    }
+    let path = one_disk(&path);
     let relative = path
-        .strip_prefix(absolute_in(working, Path::new("")))
+        .strip_prefix(one_disk(&absolute_in(working, Path::new(""))))
         .ok()?;
     let parts: Vec<&str> = relative
         .components()
@@ -70,6 +76,19 @@ pub fn session_path(given: &str, working: &Path) -> Option<StoragePath> {
         })
         .collect::<Option<_>>()?;
     StoragePath::new(StorageRoot::Local, &parts.join("/"))
+}
+
+/// `path`, absolute, its disk or its share in the form the system gives a resolved path
+/// (`root_as_resolved`): Windows writes one disk `C:` or `\\?\C:`, and one share `\\server\share`
+/// or `\\?\UNC\server\share`. To compare two paths by their text; the same path on the other
+/// systems.
+fn one_disk(path: &Path) -> PathBuf {
+    path.components()
+        .map(|part| match part {
+            Component::Prefix(prefix) => root_as_resolved(prefix),
+            other => PathBuf::from(other.as_os_str()),
+        })
+        .collect()
 }
 
 /// Why a file of the session is refused: the working folder its path is compared to.
@@ -89,7 +108,7 @@ pub fn set_aside_player_file(storage: &dyn StorageBackend, place: &UserFilePlace
     let file = place.file();
     match set_aside_unreadable(&mut calls, file, suffix, &stamp_of_today()) {
         Ok(aside) => {
-            eprintln!("warning: {file}: set aside as {aside}, never read again");
+            t3dd_base::say_error!("warning: {file}: set aside as {aside}, never read again");
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -98,7 +117,7 @@ pub fn set_aside_player_file(storage: &dyn StorageBackend, place: &UserFilePlace
             );
         }
         Err(refused) => {
-            eprintln!("warning: {file}: cannot be set aside: {refused}");
+            t3dd_base::say_error!("warning: {file}: cannot be set aside: {refused}");
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -164,7 +183,7 @@ impl Reader<'_> {
                 out.parsed.push(parsed);
             }
             // The file for all the projects, not read at all, is handed to the registry all the
-            // same: its row says it cannot be read, and why (docs/design/reglages.md,
+            // same: its row says it cannot be read, and why (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md,
             // amendment 49).
             Err(refused) if layer == FileLayer::AllProjects => {
                 out.parsed.push(unread_file(layer, path, refused));
@@ -311,4 +330,64 @@ fn refuse_lines_of(parsed: &mut ParsedSettingsFile, key: SettingKey, name: &str)
         }
         admitted
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::session_path;
+
+    /// The logical path of `given`, read from the working folder `working`.
+    fn session(given: &str, working: &str) -> Option<String> {
+        session_path(given, Path::new(working)).map(|path| path.to_text())
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_path_of_the_working_folder_is_local_and_no_other() {
+        let local = Some(String::from("local:b/c.toml"));
+        for given in ["b/c.toml", "./d/../b/c.toml", "/a/b/c.toml"] {
+            assert_eq!(session(given, "/a"), local, "{given}");
+        }
+        for given in ["../b/c.toml", "/ab/c.toml", "/b/c.toml"] {
+            assert_eq!(session(given, "/a"), None, "{given}");
+        }
+    }
+
+    /// A disk, and a share, are one under their two writings, on either side of the comparison;
+    /// another disk, another share or another folder stays out.
+    #[test]
+    #[cfg(windows)]
+    fn the_two_writings_of_a_disk_are_one() {
+        let local = Some(String::from("local:b/c.toml"));
+        let disk = [r"C:\a", r"\\?\C:\a"];
+        let share = [r"\\server\share\a", r"\\?\UNC\server\share\a"];
+        for writings in [disk, share] {
+            for working in writings {
+                for folder in writings {
+                    let inside = format!(r"{folder}\b\c.toml");
+                    assert_eq!(session(&inside, working), local, "{inside} from {working}");
+                    let beside = format!(r"{folder}b\c.toml");
+                    assert_eq!(session(&beside, working), None, "{beside} from {working}");
+                }
+            }
+        }
+        for outside in [
+            r"\\?\D:\a\b\c.toml",
+            r"\\?\UNC\server\other\a\b\c.toml",
+            r"\\?\C:\b\c.toml",
+            // Another device, a way up, and a name that holds one (`/` separates nothing there).
+            r"\\.\C:\a\b\c.toml",
+            r"\\?\C:\a\..\b\c.toml",
+            r"\\?\C:\a\b/../../b/c.toml",
+            // From the current folder of the disk, never told as a path from its root.
+            r"C:a\b\c.toml",
+            r"C:..\a\b\c.toml",
+        ] {
+            for working in disk.into_iter().chain(share) {
+                assert_eq!(session(outside, working), None, "{outside} from {working}");
+            }
+        }
+    }
 }

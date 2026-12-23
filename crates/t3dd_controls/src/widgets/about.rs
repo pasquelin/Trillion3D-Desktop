@@ -9,7 +9,7 @@ use crate::numbers::{HALVES, TWICE};
 use crate::text::{Style, Text};
 
 /// Fixed (format): the drawing of the mark of the program, provisional, data of a drawing as the
-/// outlines of the icons are (docs/design/editeur.md §9, « Constantes gardées en dur »): the share
+/// outlines of the icons are (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9, « Constantes gardées en dur »): the share
 /// of its side its corners are rounded by, and the share the cube at its middle takes.
 const MARK_SHAPE: (f64, f64) = (0.225, 0.6);
 

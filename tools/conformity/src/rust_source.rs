@@ -14,6 +14,9 @@
 //! silence the refusal on the web itself), and an `include!` or a `#[path]` aimed at a file that
 //! is not Rust.
 //!
+//! It reads the origins the settings declare too (`origin = "…"`), whatever attribute or macro
+//! holds them.
+//!
 //! Each finding says its line: `proc_macro2` keeps the positions of its tokens, its option
 //! `span-locations` (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15). A finding of an attribute says the
 //! line of its `#`; one of what a macro takes first, the line of its word.
@@ -46,6 +49,8 @@ pub struct Reading {
     pub hatches: Vec<Hatch>,
     /// The files of Rust it brings in: by an `include!`, by a `#[path]`, or as its modules.
     pub brought: Vec<Brought>,
+    /// The origins it declares, in the order of the file.
+    pub origins: Vec<Origin>,
     /// The line of the token being read.
     line: u32,
     /// The modules written in the file that hold the token being read, the outermost first.
@@ -69,6 +74,15 @@ pub struct Brought {
     /// folder where the compiler looks.
     pub inside: Vec<String>,
     /// The line that brings it in.
+    pub line: u32,
+}
+
+/// The origin of a default a setting declares: `origin = "…"`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// Its text, its escapes read.
+    pub text: String,
+    /// The line of its key.
     pub line: u32,
 }
 
@@ -118,6 +132,8 @@ const MEM: &[&str] = &["mem", "r#mem"];
 const FORGET: &[&str] = &["forget", "r#forget"];
 /// The macro that brings in the text of a file.
 const INCLUDE: &[&str] = &["include", "r#include"];
+/// The key of the origin of a default, in the attribute of a setting.
+const ORIGIN: &[&str] = &["origin", "r#origin"];
 /// The keywords that may stand before `!` in an expression (`if !(…)`): no name of a macro.
 const EXPRESSION_KEYWORDS: &[&str] = &["if", "while", "match", "return", "break", "in", "yield"];
 /// The lints the lists of the analysis for the web feed (`tools/clippy-web/clippy.toml`):
@@ -161,11 +177,7 @@ const REFUSED_PARTS: &[(&str, &str)] = &[
 /// Reads `text`, a file of Rust; `Err` with the line and why when it does not cut into tokens
 /// (a delimiter left open, a literal left unterminated).
 pub fn read(text: &str) -> Result<Reading, Unreadable> {
-    let tokens = TokenStream::from_str(text).map_err(|error| Unreadable {
-        line: line_of(error.span()),
-        why: error.to_string(),
-    });
-    let reading = tokens.map(|tokens| {
+    with_tokens(text, |tokens| {
         let mut reading = Reading {
             parts_in_text: REFUSED_PARTS.iter().any(|(part, _)| text.contains(part)),
             unchecked_in_text: text.contains(UNCHECKED_SUFFIX),
@@ -173,11 +185,23 @@ pub fn read(text: &str) -> Result<Reading, Unreadable> {
         };
         walk(tokens, Content::Plain, &mut reading);
         reading
-    });
-    // Every token of the file is gone: the positions this thread kept for it are let go, so
-    // that a thread that reads many files does not keep them all.
+    })
+}
+
+/// What `read` draws from `text`, read as tokens of Rust; `Err` as the function `read` of this
+/// module says. The tokens are let go before this returns, read or not, and so are the positions
+/// this thread kept for them: whatever `read` keeps holds no position, and a thread that reads many
+/// files does not keep them all. The one reading of a source as tokens, for this check and for
+/// `xtask`.
+pub fn with_tokens<T>(text: &str, read: impl FnOnce(TokenStream) -> T) -> Result<T, Unreadable> {
+    let drawn = TokenStream::from_str(text)
+        .map_err(|error| Unreadable {
+            line: line_of(error.span()),
+            why: error.to_string(),
+        })
+        .map(read);
     proc_macro2::extra::invalidate_current_thread_spans();
-    reading
+    drawn
 }
 
 /// The line, from 1, a span starts on.
@@ -376,6 +400,16 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
             && matches!(following, [_, _, TokenTree::Ident(word), ..] if is_one_of(word, FORGET))
         {
             reading.hatch("mem-forget", "`mem::forget`".to_owned());
+        }
+    } else if is_one_of(ident, ORIGIN) {
+        if is_punct(next, '=')
+            && let Some(TokenTree::Literal(literal)) = after_next
+            && let Lit::Str(text) = Lit::new(literal.clone())
+        {
+            reading.origins.push(Origin {
+                text: text.value(),
+                line: reading.line,
+            });
         }
     } else if is_one_of(ident, INCLUDE)
         && let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group))) = (next, after_next)

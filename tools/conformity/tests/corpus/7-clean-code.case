@@ -442,7 +442,7 @@ package.name = "probe"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-### case a-quoted-workspace-table-makes-a-workspace-without-its-lints | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+### case a-quoted-workspace-table-makes-a-workspace-without-its-lints | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 [package]
 name = "probe"
@@ -450,7 +450,7 @@ name = "probe"
 [lints]
 workspace = true
 
-### case a-quoted-key-after-a-prefix-lets-unsafe-through | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+### case a-quoted-key-after-a-prefix-lets-unsafe-through | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 [package]
 name = "probe"
@@ -459,7 +459,7 @@ workspace = true
 [workspace.'lints'.rust]
 unsafe_code = "allow"
 
-### case a-quoted-package-key-makes-a-package-that-does-not-inherit | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+### case a-quoted-package-key-makes-a-package-that-does-not-inherit | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 "package".name = "probe"
 [workspace]
@@ -581,7 +581,7 @@ unsafe_code = "allow"
 [lints.rust]
 unsafe_code = "forbid"
 
-### case a-quoted-table-name-is-the-table | tool: - | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+### case a-quoted-table-name-is-the-table | tool: - | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 [package]
 name = "probe"
@@ -711,3 +711,25 @@ fn f(ok: bool) -> bool {
 === src/a.rs
 macro_rules! m { ($a:meta) => { #[$a] mod data; } }
 m!(cfg_attr(all(), path = "data.txt"));
+
+### case an-origin-that-names-a-document-that-is-missing | tool: 7 | change: the document an origin of a setting names is a file of the repository
+=== src/a.rs
+#[setting(default = 1, origin = "reasoning: the rule of docs/regles/absent.md §2")]
+pub struct A;
+
+### case an-origin-that-names-a-document-of-the-repository | tool: -
+=== src/a.rs
+// origin = "reasoning: docs/regles/absent.md"
+#[setting(default = 1, origin = "reasoning: the rule of docs/regles/present.md. It holds")]
+pub struct A;
+=== docs/regles/present.md
+# A rule
+
+### case an-origin-of-a-boundary-crate-that-names-a-document-that-is-missing | tool: 7 | change: the document an origin of a setting names is a file of the repository, in a boundary crate too
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== tools/frontieres-autorisees.txt
+t3dd_a    a-library    plans/a.md
+=== crates/t3dd_a/src/lib.rs
+#[setting(default = 1, origin = "reasoning: docs/regles/absent.md")]
+pub struct A;

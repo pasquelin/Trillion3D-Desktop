@@ -1,4 +1,4 @@
-//! The settings of the clock read track by track (`docs/design/frame.md` §3.5): node 1 reads the
+//! The settings of the clock read track by track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5): node 1 reads the
 //! nine settings of scope `track` in the copies of the world of its track, only at a boundary
 //! whose version moved one of their sets; on the return of the lot, the conductor sets at once
 //! the three that take effect at the next boundary. The six others wait for the reload of the
@@ -756,6 +756,72 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
     });
 }
 
+/// `frame.sim.max_ticks_per_job` raised in play, by the session as `setting.set` writes it: the
+/// track plays under the bound before while a slot of its ring is out, and under the new one from
+/// the instant the ring is in place, the value running then and never before. The lag kept,
+/// `frame.sim.max_backlog_ticks`, raised with it, is in force on the clock while the slot is still
+/// out.
+#[test]
+fn a_raised_job_cap_waits_for_the_ring() {
+    within(|| {
+        let name = FrameSimSettings::MAX_TICKS_PER_JOB_NAME;
+        let (mut rig, main, other) = two_tracks_of(&SETS, |_| {}, None);
+        let start = rig.conductor.time();
+        let cap = |rig: &Rig| limits(rig, other).map_or(0, |limits| limits.max_ticks_per_job);
+        let slot_steps =
+            |rig: &Rig| limits(rig, other).map_or(0, |limits| limits.max_pending_ticks);
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&rig.scheduler, &images);
+        let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        play(&mut rig, start, 0..3);
+        let before = cap(&rig);
+        let raised = before.max(slot_steps(&rig)) + 1;
+        let value = SettingValue::Unsigned(u64::from(raised));
+        let wanted = Some(value.clone());
+        // The track pauses, a slot of its ring published; the next image takes it and is held.
+        pause(&mut rig, other);
+        let held = Lift::holding(&images.hold);
+        let at = start.saturating_add(NanoDuration(3 * STEP_120));
+        let backlog = |rig: &Rig| limits(rig, other).map_or(0, |limits| limits.max_backlog_ticks);
+        let lag_kept = backlog(&rig) + 1;
+        for (name, value) in [
+            (name, value),
+            (
+                FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
+                SettingValue::Unsigned(u64::from(lag_kept)),
+            ),
+        ] {
+            let entry = named_session_write(name, value);
+            assert!(
+                super::home_settings::home_settings(&mut rig)
+                    .push(entry)
+                    .is_ok()
+            );
+        }
+        for _ in 0..2 {
+            rig.ask_service(main);
+            settle_but_held(&mut rig, at, output, &images);
+        }
+        assert_eq!(cap(&rig), before, "in force before the ring is in place");
+        assert_eq!(backlog(&rig), lag_kept, "the lag kept waits for the ring");
+        assert_ne!(running(&mut rig, other, name), wanted);
+        drop(held);
+        let mut runs = false;
+        for step in 3..3 + CATCH_STEPS {
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
+            runs = running(&mut rig, other, name) == wanted;
+            assert!(
+                cap(&rig) == raised || !runs,
+                "running before the ring is in place"
+            );
+            if runs {
+                break;
+            }
+        }
+        assert!(runs, "the value never ran");
+    });
+}
+
 /// The steps a test of the ring plays at most once the slots of its ring may come home: past
 /// them, the value never ran.
 const CATCH_STEPS: u64 = 16;
@@ -1400,7 +1466,7 @@ fn a_clock_setting_change_wakes_the_track_first() {
 /// A new `frame.sim.rate_hz` for the main track alone: the period of an image it gives the
 /// scheduler follows at the next cycle, and the ring of its history alone is reserved anew,
 /// for the steps its span covers at the new rate; no reserve of every ring is opened, the ring
-/// of the other track kept (`frame.md` amendment 69 point 17).
+/// of the other track kept (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 17).
 #[test]
 fn a_new_rate_retargets_and_reserves_the_ring_of_its_track_alone() {
     within(|| {
@@ -1460,7 +1526,7 @@ fn a_new_rate_retargets_and_reserves_the_ring_of_its_track_alone() {
 
 /// `frame.sim.rate_hz` changed in play waits for the reload of the clock of each track: the
 /// first step not played is the first at the new rate, and the value runs once the clock is
-/// reloaded; `frame.sim.step_mode` takes effect at the next boundary (`frame.md` amendment 14
+/// reloaded; `frame.sim.step_mode` takes effect at the next boundary (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14
 /// point 134).
 #[test]
 fn rate_and_step_mode_follow_their_settings_in_play() {

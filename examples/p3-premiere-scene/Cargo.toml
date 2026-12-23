@@ -1,0 +1,62 @@
+[package]
+name = "p3-premiere-scene"
+description = "P3 example: the first scene the engine draws in 3D, a ground and basic shapes of many colours, seen by a camera that turns around them, in a window or written to a PNG file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.t3dd]
+chantier = "P3"
+design = "docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md"
+
+# The scene and the way of its camera, written once: data alone.
+[lib]
+path = "src/scene.rs"
+
+# A game started by the facade: the modules `gpu`, `input`, `window`, `render_graph`, `present`,
+# `shader`, `screen_pass` and `render` of the engine, `link` in a build for development, and the
+# module of the example, which creates the scene and opens its view.
+[dependencies]
+t3dd_alloc = { path = "../../crates/t3dd_alloc" }
+t3dd_base = { path = "../../crates/t3dd_base" }
+t3dd_command = { path = "../../crates/t3dd_command" }
+# The panel of measures, in a build for development alone.
+t3dd_debug_panel = { path = "../../crates/t3dd_debug_panel", optional = true }
+# The entities of the scene, their placements, the systems of the camera.
+t3dd_ecs = { path = "../../crates/t3dd_ecs" }
+t3dd_engine = { path = "../../crates/t3dd_engine" }
+# The stage of the output no window shows.
+t3dd_frame = { path = "../../crates/t3dd_frame" }
+t3dd_gpu = { path = "../../crates/t3dd_gpu" }
+t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module" }
+t3dd_input = { path = "../../crates/t3dd_input" }
+t3dd_journal = { path = "../../crates/t3dd_journal" }
+t3dd_link = { path = "../../crates/t3dd_link", optional = true }
+# The vectors and the rotations of the placements.
+t3dd_math = { path = "../../crates/t3dd_math" }
+t3dd_module = { path = "../../crates/t3dd_module" }
+t3dd_platform = { path = "../../crates/t3dd_platform" }
+t3dd_present = { path = "../../crates/t3dd_present" }
+t3dd_reflect = { path = "../../crates/t3dd_reflect" }
+t3dd_render_graph = { path = "../../crates/t3dd_render_graph" }
+# The component that says how an entity is drawn, and the views.
+t3dd_renderer = { path = "../../crates/t3dd_renderer" }
+t3dd_screen_pass = { path = "../../crates/t3dd_screen_pass" }
+t3dd_settings = { path = "../../crates/t3dd_settings" }
+t3dd_shader = { path = "../../crates/t3dd_shader" }
+# The head of the images of the output no window shows.
+t3dd_tasks = { path = "../../crates/t3dd_tasks" }
+
+# For the tests only: a world of the systems of the camera.
+[dev-dependencies]
+t3dd_ecs = { path = "../../crates/t3dd_ecs", features = ["test-support"] }
+
+# The outputs of a game: `t3dd-development` for a build for development, which implies `t3dd-test`,
+# the output "test", with the module `link`; neither for "production".
+[features]
+t3dd-development = ["t3dd-test", "dep:t3dd_debug_panel"]
+t3dd-test = ["dep:t3dd_link", "t3dd_engine/descriptions", "t3dd_reflect/descriptions"]
+
+[lints]
+workspace = true

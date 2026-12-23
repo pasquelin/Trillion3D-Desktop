@@ -1,7 +1,7 @@
 //! The first image of the engine, written to a PNG file without a window, or shown in a window.
 //!
 //! The facade starts a game without a window, with the module `gpu` and the module of the
-//! example, `test_pattern` (`docs/design/gpu.md` amendment 59): `gpu` opens its device on the
+//! example, `test_pattern` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` amendment 59): `gpu` opens its device on the
 //! reference backend (`gpu.backend = reference`, `gpu.headless = offscreen`), or on Metal
 //! (`--backend metal`).
 //! Once the device is open, a thread of the module of the example, `t3dd-drawing`, draws the test
@@ -411,12 +411,26 @@ enum Then {
     /// or every sender is gone: the main thread's once the window is done, or the module's as it
     /// stops. The sender of the module is taken out by the module before the order goes to its
     /// thread, which keeps none: the end of the main thread alone closes the way.
+    #[cfg_attr(
+        not(any(test, target_os = "macos")),
+        expect(
+            dead_code,
+            reason = "only a window lends the test pattern, under macOS alone"
+        )
+    )]
     Lend(Receiver<()>, Option<Sender<()>>),
 }
 
 /// What the module of the example says to the program.
 enum Told {
     /// The test pattern drawn and lent: the device it is on, and its texture.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            dead_code,
+            reason = "only a window lends the test pattern, under macOS alone"
+        )
+    )]
     Drawn(Weak<GpuDevice>, TextureId),
     /// The answer of `gpu.texture.export`, written in JSON, and whether it is done.
     Exported(String, bool),
@@ -426,6 +440,13 @@ enum Told {
     Over(Weak<GpuDevice>),
     /// The registry of the engine, given once the module is prepared when it is to lend the
     /// test pattern: the main thread asks the stop through it when nothing is lent in time.
+    #[cfg_attr(
+        not(any(test, target_os = "macos")),
+        expect(
+            dead_code,
+            reason = "only a window lends the test pattern, under macOS alone"
+        )
+    )]
     Commands(Arc<Registry>),
 }
 

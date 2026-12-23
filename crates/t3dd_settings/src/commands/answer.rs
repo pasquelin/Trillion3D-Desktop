@@ -1,4 +1,4 @@
-//! What the commands `setting.*` share (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`): the
+//! What the commands `setting.*` share (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`): the
 //! service they reach at S2, the catalogue they read anywhere, a refusal of the registry said
 //! as an error of the command, a value read from the text a call gives and written back as the
 //! player's file writes it, the texts of a position, a target and a kind.

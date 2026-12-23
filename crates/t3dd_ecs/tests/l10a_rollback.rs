@@ -1,4 +1,4 @@
-//! The tests of the lot ecs-L10a of `docs/design/ecs.md` (§3.17.2, amendment 75): the photo of a
+//! The tests of the lot ecs-L10a of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md` (§3.17.2, amendment 75): the photo of a
 //! step, going back, the graveyard by the three paths, the floor and what raises it, the scope
 //! `marked`, the resources `predicted`, and what none of it costs when the window is zero.
 #![cfg(feature = "rollback")]
@@ -641,7 +641,7 @@ fn floor_follows_the_window_and_the_share() -> Outcome {
 #[test]
 fn family_cursor_rolls_back_with_world() -> Outcome {
     // The cursor of a family lives in a resource of its module, predicted when the family is
-    // (docs/design/ecs.md §13): the photo of the resources brings it back.
+    // (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §13): the photo of the resources brings it back.
     let mut world = rewind_world()?;
     world.insert_resource(support::FamilyCursor(0))?;
     open_window(&mut world, 8, RollbackScope::All)?;

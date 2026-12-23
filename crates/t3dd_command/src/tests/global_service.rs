@@ -314,7 +314,7 @@ fn the_global_pass_stops_at_the_end_of_its_budget() -> Outcome {
 /// Fixed (test): how far past the start of the pass a distant end of its budget lies.
 const DISTANT_END_NS: u64 = 60 * t3dd_base::NS_PER_SECOND;
 
-/// The global pass ends at the instant given (`core.md` amendment 35 point 7): an end already
+/// The global pass ends at the instant given (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 7): an end already
 /// passed, the first element alone begins; a distant end, all of them.
 #[test]
 fn a_global_pass_ends_at_the_instant_given() -> Outcome {
@@ -1246,6 +1246,29 @@ fn prepared_apply_runs_when_its_job_fails() -> Outcome {
     assert_eq!(poses.last(), Some(&(3, JobState::Cancelled, false)));
     // Nothing written by either.
     assert!(!host.storage.exists(&value_file()?));
+    Ok(())
+}
+
+/// A job that failed before the stop of the host, its end not applied by a lot, is told failed
+/// with its own error, never cancelled. Fault posed: every end left cancelled → the error of the
+/// storage is lost.
+#[test]
+fn a_failure_not_applied_at_the_stop_stays_a_failure() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
+    let failing = host.save(-1, false)?;
+    host.lot();
+    let job = answer_to(&mut answers, &host.registry, failing)?
+        .job
+        .ok_or("a job")?;
+    host.runner.run_once(&host.registry);
+    assert_eq!(host.registry.end_jobs_left(), 1);
+    let failed = answer_to(&mut answers, &host.registry, failing)?;
+    assert_eq!(failed.error_code(), Some(codes::IO_FAILED));
+    assert_eq!(
+        host.registry.job_info(job).map(|info| info.state),
+        Some(JobState::Failed)
+    );
     Ok(())
 }
 
@@ -4415,6 +4438,84 @@ fn every_end_waiting_room_is_woken_the_queue_full() -> Outcome {
     Ok(())
 }
 
+/// The end of a job that waits in the queue of its track, which no boundary plays any more at the
+/// stop, is told cancelled; a job that had failed is told failed, with its own error, the closing
+/// of its track included. Faults posed: the tables closed first → a job done is told failed, its
+/// track closed; the error of the closing in place of its own → the cause is lost.
+#[test]
+fn the_end_left_in_the_queue_of_a_track_says_what_it_was() -> Outcome {
+    for (failed, closed, state, code) in [
+        (false, false, JobState::Cancelled, codes::CANCELLED),
+        (true, false, JobState::Failed, codes::INTERNAL),
+        (true, true, JobState::Failed, codes::INTERNAL),
+    ] {
+        let (registry, runner) = ends_registry()?;
+        let _main = Track::open(&registry, TrackId::MAIN)?;
+        let mut source = interface();
+        let job = start_job(&registry, &mut source, "gi.track.run")?;
+        while runner.run_once(&registry) > 0 {}
+        let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+        if failed {
+            let mut end = inbound.inbound.pop().ok_or("the end of the job")?;
+            end.fail(crate::gate::internal());
+            assert!(inbound.inbound.push(end).is_ok());
+        }
+        if closed {
+            assert!(registry.close_track(TrackId::MAIN));
+        }
+        let _left = registry.end_jobs_left();
+        assert_eq!(registry.job_info(job).map(|info| info.state), Some(state));
+        let told = core::iter::from_fn(|| registry.take_outbound())
+            .find(|envelope| envelope.job == Some(job))
+            .ok_or("the end of the job is answered")?;
+        assert_eq!(told.error_code(), Some(code), "{told:?}");
+    }
+    Ok(())
+}
+
+/// A host that stops closes the table of every track but the main one, whatever their numbers: the
+/// one that follows the main track, one past numbers never opened, both. Fault posed: the numbers
+/// counted from the tracks opened → the track past a number never opened stays open, and the stop
+/// waits its whole due for the end of a job of that track.
+#[test]
+fn the_stop_closes_every_other_track_whatever_its_number() -> Outcome {
+    /// Fixed (test): the track that follows the main one, and one past numbers never opened.
+    const NEXT: TrackId = TrackId::from_raw(1);
+    const FAR: TrackId = TrackId::from_raw(4);
+    for others in [&[NEXT][..], &[FAR], &[NEXT, FAR]] {
+        let (registry, _runner) = ends_registry()?;
+        let _main = Track::open(&registry, TrackId::MAIN)?;
+        // Held to the end of the case: only the stop closes them.
+        let mut held = Vec::new();
+        for other in others {
+            held.push(Track::open(&registry, *other)?);
+            assert!(registry.track(*other).is_some(), "{other:?} is open");
+        }
+        registry.close_every_other_track();
+        for other in others {
+            assert!(registry.track(*other).is_none(), "{other:?} in {others:?}");
+        }
+        assert!(registry.track(TrackId::MAIN).is_some(), "{others:?}");
+    }
+    Ok(())
+}
+
+/// The table of a track closed by itself, its boundary never played again (the stop of the host),
+/// wakes the end that waits for room in its queue. Fault posed: no wake → the job sleeps, and the
+/// stop waits for it until its due.
+#[test]
+fn closing_a_track_wakes_the_end_waiting_room() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let _main = Track::open(&registry, TrackId::MAIN)?;
+    let mut source = interface();
+    start_job(&registry, &mut source, "gi.track.run")?;
+    let _inbound = end_asleep_the_queue_full(&registry, &runner)?;
+    assert!(registry.close_track(TrackId::MAIN));
+    assert_eq!(runner.held(), 1, "woken");
+    assert_eq!(ends_waiting_room(&registry, TrackId::MAIN), 0);
+    Ok(())
+}
+
 /// The end of a job whose command the registry no longer finds is ended all the same: failed,
 /// its place among the running jobs given back (a second job starts under a bound of one), and
 /// `job.finished` said with the state failed (`fail_and_finish`).
@@ -4453,7 +4554,7 @@ fn a_job_end_without_its_command_ends_its_job() -> Outcome {
 
 /// The end of a job a track removed started is never applied to the track born at its place:
 /// it entered the queue of the place in a later generation, and ends with its job, the world of
-/// the track born untouched (`docs/design/frame.md` amendment 46).
+/// the track born untouched (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_job_end_of_a_track_removed_is_never_applied_to_the_track_born_at_its_place() -> Outcome {
     let (registry, runner) = ends_registry()?;

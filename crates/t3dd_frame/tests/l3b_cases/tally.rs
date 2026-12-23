@@ -10,7 +10,8 @@
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock, Rate};
 use t3dd_command::{
-    BoundaryBudget, PlayLimits, PlayValues, Registry, command_args, command_result, command_set,
+    BoundaryBudget, CommandId, InputPress, PlayActionSink, PlayArgs, PlayLimits, PlayValues,
+    Registry, SourceId, command_args, command_result, command_set,
 };
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, Query, Resource, ResourceDecl, ResourceSet,
@@ -104,11 +105,11 @@ pub struct Total {
 #[command_set(module = "tally")]
 pub mod calls {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, NoResult, ObserveCtx, Plan,
-        PlayCtx, with_resource, with_resource_mut,
+        Applied, CommandError, ControlCtx, HandlerResult, InputPress, NoArgs, NoResult, ObserveCtx,
+        Plan, PlayCtx, with_resource, with_resource_mut,
     };
 
-    use super::{BlockArgs, DigitArgs, Tally, Total};
+    use super::{BlockArgs, DigitArgs, PRESS_DIGIT, Tally, Total};
 
     /// Fold the value of a block in the order of the tally of the world.
     #[command(name = "tally.block.add", effect = control, alloc_free,
@@ -183,6 +184,25 @@ pub mod calls {
         Ok(Plan::default())
     }
 
+    /// Append the digit of a press to the tally of the world, as an action of an input.
+    #[command(name = "tally.press.run", play = input, alloc_free,
+              example(args = r#"{"down": true}"#))]
+    pub fn press_digit(args: &InputPress, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        if args.down {
+            with_resource_mut::<Tally, _>(ctx.world(), |tally| tally.append(PRESS_DIGIT))?;
+        }
+        Ok(NoResult::default())
+    }
+
+    /// What `tally.press.run` would change.
+    #[plan]
+    pub fn press_digit_plan(
+        _args: &InputPress,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
     /// Read the tally of the world, at the boundary.
     #[command(name = "tally.total.get", effect = observe, phase = frame_boundary,
               example(args = "{}"))]
@@ -222,6 +242,28 @@ pub fn tally_commands_with(
     commands_with(None, DIRECTORY, &[&calls::SET], &settings)
 }
 
+/// The digit a press appends.
+pub const PRESS_DIGIT: u32 = 8;
+
+/// A press, as a sampler of the inputs hands it.
+struct Press(CommandId, InputPress);
+
+impl PlayArgs for Press {
+    fn command(&self) -> CommandId {
+        self.0
+    }
+
+    fn as_any(&self) -> &dyn core::any::Any {
+        &self.1
+    }
+}
+
+/// Pushes a press of `command` in `sink`, from one source; whether the sink takes it.
+pub fn push_press(command: CommandId, sink: &mut dyn PlayActionSink) -> bool {
+    let press = Press(command, InputPress { down: true });
+    sink.push(command, SourceId::live(1), &press).is_ok()
+}
+
 /// The first digit `tally.send` sends at each step.
 pub const SENT_FIRST: u32 = 1;
 
@@ -252,7 +294,7 @@ pub fn send_too(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
 /// Sends one value for each block of rows it walks, the place of the block (its first row over
 /// its length), its own: its tasks run on several participants, and an order of blocks other
 /// than theirs changes the fold of the tally. The value is sent at the first row of the run,
-/// said by its view, as a system cut into blocks must (docs/design/ecs.md amendment 35 point 1).
+/// said by its view, as a system cut into blocks must (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 1).
 #[system(module = "tally", always)]
 pub fn send_by_blocks(
     mut rows: Query<'_, &Row>,

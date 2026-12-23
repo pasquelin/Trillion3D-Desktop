@@ -28,7 +28,11 @@ use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch, SkipReason,
 };
 use crate::device::GpuDevice;
-use crate::image_gate::{ImageAccess, SlotShared, TapesHome};
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+use crate::image_gate::{AskedPanics, CardStep};
+use crate::image_gate::{
+    CardNode, ImageAccess, ImageShortfall, ShortfallWords, SlotShared, TapesHome,
+};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::timeline::TimelinePoint;
@@ -222,7 +226,7 @@ impl ImageTapes {
     }
 
     /// The value of `of` that `on` waits for, already submitted; 0 for none (`gpu-L5`, the
-    /// declared waits of a list, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 4).
+    /// declared waits of a list, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4).
     pub(crate) fn wait_value(&self, on: QueueRole, of: QueueRole) -> u64 {
         wait_place(on, of)
             .and_then(|place| self.waits.values.get(place).copied())
@@ -634,7 +638,7 @@ impl ImageBlock {
 
     /// Calls `each` with every tape of `tapes` the block encodes, in the order of its encoding
     /// (group by group, in the order of the image within a group), and the sorts of the cut at
-    /// its head (`gpu-L5`, the declared entry of a list, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line
+    /// its head (`gpu-L5`, the declared entry of a list, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line
     /// 5 (a)): a tape of a lease, without a word, or whose kept form the plan chose on `device`
     /// (its entry made with its form) is passed over, its mark moving on to the next.
     pub(crate) fn each_tape(
@@ -734,6 +738,9 @@ pub(crate) struct ImageWork {
     /// The commands the images skipped at their encoding since the opening, by reason, in the
     /// order of `SkipReason::ALL`: `encode.skipped` of `gpu.status`.
     skipped: [AtomicU64; SkipReason::COUNT],
+    /// What the card skipped of the image in progress, and the code of the command that said it,
+    /// written by its submission: read by the taking back of its tapes (`shortfall`).
+    fell_short: ShortfallWords,
     /// The kept forms the plan of the image in progress chose, in the order of submission,
     /// `gpu.kept.max_tapes` places reserved: one per part, never full. Emptied by the
     /// submission, or thrown by the next plan.
@@ -757,7 +764,7 @@ pub(crate) struct ImageWork {
     /// Whether the refusal of the image in progress was said by its plan already: the
     /// submission counts it without a second line.
     refusal_said: AtomicBool,
-    /// The cuts owed to each native queue of the device (§3.9, `docs/design/gpu.md` amendment
+    /// The cuts owed to each native queue of the device (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` amendment
     /// 29 line 1 (c)): in its twelve low bits, three per native queue, the sorts of the cuts no
     /// command of their sort followed in the lists that took their place in it; in its
     /// thirty-two high bits, the count of the lifts, wrapped, which every write that adds bits
@@ -780,6 +787,15 @@ pub(crate) struct ImageWork {
     /// native queue, folded before the choice of the forms: one byte per place of a list of
     /// tapes, reserved at the opening, read again by the marks.
     tape_owed: Box<[AtomicU8]>,
+    /// Whether the encoding of the image in progress panicked: written by its plan and its parts,
+    /// said by the submission (`CardNode::lost_before`), which the graph orders after.
+    pub(crate) panicked: AtomicBool,
+    /// The region of the image whose lists leave now, `NO_REGION` for none: nothing proves its end
+    /// meanwhile (`GpuDevice::prove_doubtful_regions`).
+    pub(crate) leaving: AtomicU32,
+    /// The panics the tests ask of the nodes of the card.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) asked_panics: AskedPanics,
     /// For the tests: called at the points of stop of the cuts owed.
     #[cfg(test)]
     pub(crate) owed_stop: AtomicRefCell<Option<OwedStopHook>>,
@@ -881,6 +897,7 @@ impl ImageWork {
             min_block_words: AtomicU32::new(options.encode.min_block_words),
             region: AtomicU32::new(0),
             skipped: core::array::from_fn(|_| AtomicU64::new(0)),
+            fell_short: ShortfallWords::whole(),
             kept: AtomicRefCell::new(Vec::with_capacity(kept_places)),
             kept_reencoded: AtomicU64::new(0),
             image_case_growth_refused: AtomicU64::new(0),
@@ -902,6 +919,10 @@ impl ImageWork {
             owed_read: core::array::from_fn(|_| AtomicU8::new(0)),
             owed_out: core::array::from_fn(|_| AtomicU8::new(0)),
             tape_owed: (0..tape_places).map(|_| AtomicU8::new(0)).collect(),
+            panicked: AtomicBool::new(false),
+            leaving: AtomicU32::new(crate::submit::NO_REGION),
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            asked_panics: AskedPanics::default(),
             #[cfg(test)]
             owed_stop: AtomicRefCell::new(None),
         })
@@ -916,8 +937,8 @@ impl ImageWork {
         }
     }
 
-    /// The sorts owed to `queue` now, read in the order that loses no cut (`docs/design/gpu.md`
-    /// `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (c), order (3)): the bits of the images deposited on it and not
+    /// The sorts owed to `queue` now, read in the order that loses no cut (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+    /// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1 (c), order (3)): the bits of the images deposited on it and not
     /// submitted first, then the word (`Acquire`). What a background batch reads at its
     /// encoding; it never erases anything.
     pub(crate) fn owed_now(&self, device: &GpuDevice, queue: NativeQueue) -> PassKinds {
@@ -1019,7 +1040,7 @@ impl ImageWork {
             })
     }
 
-    /// The fold of the cuts owed of the image in progress (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
+    /// The fold of the cuts owed of the image in progress (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
     /// line 1 (b)), before the choice of the forms, without allocation: the tapes that enter
     /// folded per logical queue into the sorts they serve and owe, the groups composed in the
     /// order of each native queue from the sorts `owed` the plan read, then one byte per tape that
@@ -1264,15 +1285,29 @@ impl ImageWork {
         );
     }
 
-    /// Adds the commands an image skipped, by reason, to the counts since the opening: one
-    /// atomic addition per reason that skipped any.
-    pub(crate) fn count_skipped(&self, skipped: &[u32; SkipReason::COUNT]) {
+    /// Adds the commands an image skipped, by reason, to the counts since the opening, and notes
+    /// what they lack to the image, with their code: one atomic addition per reason that skipped
+    /// any, one atomic store.
+    pub(crate) fn count_skipped(&self, report: &EncodeReport) {
+        let skipped = &report.skipped;
         for (count, more) in self.skipped.iter().zip(skipped) {
             if *more > 0 {
                 // Relaxed: a count shown, never a proof.
                 count.fetch_add(u64::from(*more), Ordering::Relaxed);
             }
         }
+        self.fell_short.write(ImageShortfall::of(report));
+    }
+
+    /// What the card was not given of the image submitted last, and the code that says it when one
+    /// does; `None` for an image given whole. Read after its submission, in its own graph. Two
+    /// atomic loads for an image given whole.
+    pub(crate) fn shortfall(&self) -> Option<(ImageShortfall, Option<ErrorCode>)> {
+        if self.is_refused() {
+            return Some((ImageShortfall::Refused, None));
+        }
+        let shortfall = self.fell_short.read()?;
+        Some((shortfall, self.fell_short.take_code()))
     }
 
     /// The commands the images skipped at their encoding since the opening, by reason, in the
@@ -1390,6 +1425,8 @@ impl ImageWork {
         let Some(tapes) = self.lent() else {
             return 0;
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.asked_panics.play(CardStep::EncodePlan);
         let queues = device.queues();
         let natives = t3dd_base::saturated_u32(self.lists.len());
         let order = match ImageOrder::of(&tapes, queues, natives) {
@@ -1531,7 +1568,7 @@ impl ImageWork {
     /// their groups and their marks: the first tape of each logical queue `order` marks, in the
     /// block that holds it, towards every sort; the first tape that enters each batch (the first
     /// of a block, or the first after a kept form resubmitted) towards the sorts owed before it,
-    /// read in the byte the fold left (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (c)), nothing
+    /// read in the byte the fold left (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1 (c)), nothing
     /// folded again. A pass over the blocks and their tapes.
     fn mark(
         &self,
@@ -1700,7 +1737,12 @@ impl ImageWork {
         let Some(tapes) = self.lent() else {
             return;
         };
-        let handles = device.handles();
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.asked_panics.play(CardStep::Encode);
+        // Relaxed: written by the claim of this image, which the graph orders before.
+        let handles = device
+            .handles()
+            .of_image(self.region.load(Ordering::Relaxed));
         for part in parts {
             let ends = self.starts.iter().skip(1);
             for (start, end) in self.starts.iter().zip(ends) {
@@ -2034,17 +2076,18 @@ fn share(
 /// The node that encodes the tapes of an image (§3.10, §13): its plan shares them in blocks,
 /// queue by queue; its part of rank j encodes the block of rank j of each native queue. It holds
 /// its device through the gate of the image only, for the time of its plan and of each part:
-/// the gate closed, it does nothing.
+/// the gate closed, it does nothing. A panic of either loses the image and fails its run
+/// (`gpu.node_panicked`).
 #[derive(Debug)]
 pub struct NativeEncodeTask {
-    access: ImageAccess,
+    card: CardNode,
 }
 
 impl NativeEncodeTask {
     /// The encoding node of the device of `access`, off the image.
     pub fn new(access: &ImageAccess) -> Self {
         Self {
-            access: access.clone(),
+            card: CardNode::new("encoding", access),
         }
     }
 }
@@ -2052,16 +2095,14 @@ impl NativeEncodeTask {
 impl FrameTask for NativeEncodeTask {
     fn plan(&self, input: &PlanInput) -> WorkPlan {
         let blocks = self
-            .access
-            .enter()
-            .map_or(0, |device| device.image.plan(&device, input.participants));
+            .card
+            .plan(&mut |device| device.image.plan(device, input.participants));
         WorkPlan { blocks, rows: None }
     }
 
     fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
-        if let Some(device) = self.access.enter() {
-            device.image.encode_parts(&device, ctx, blocks);
-        }
+        self.card
+            .part(&mut |device| device.image.encode_parts(device, ctx, blocks.clone()));
         Ok(())
     }
 }
@@ -2112,6 +2153,12 @@ impl GpuDevice {
     /// them back. Never waits, never allocates.
     pub(crate) fn take_back_orphan_image_tapes(&self) -> Option<ImageTapes> {
         self.take_back_image_tapes_if(|home| home.case().is_none())
+    }
+
+    /// Takes back the tapes lent by the case of an output, whichever, the image that lent them lost;
+    /// a list lent by hand stays its owner's. Never waits, never allocates.
+    pub(crate) fn take_back_image_tapes_of_a_case(&self) -> Option<ImageTapes> {
+        self.take_back_image_tapes_if(|_| true)
     }
 
     /// Takes back the tapes lent when `home_says` holds of their way back.
@@ -2925,6 +2972,39 @@ pub(crate) mod tests {
         );
     }
 
+    /// Two images in flight, the second one encoding again a tape the first one recorded, as a kept
+    /// tape is: its pushed data are taken from the region of the second one, the card still reading
+    /// that of the first (#162). Fault seen failing: the region of the header of the tape, its commands
+    /// skipped, the image shown without them.
+    #[test]
+    fn a_tape_encoded_again_pushes_its_data_in_the_region_of_its_image() {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let mut images = images(&device, 1, true);
+        let main = device.queues().native(QueueRole::Main);
+        reference(&device).hold_queue(main, true);
+        let faulty = || device.image.skipped()[SkipReason::Faulty.rank()];
+        let taken = |region| device.backend_ref().upload_taken(region).unwrap_or(0);
+        let mut tapes = vec![copy_tape(
+            &device,
+            &PassHeader::main(1, PassRegion::image(0)),
+            |pass| assert_eq!(pass.push_data(&[7; 16]), Ok(())),
+        )];
+        for region in 0..device.upload_ring().regions() {
+            assert_eq!(device.claim_image_cases(region), Ok(()));
+            assert!(device.hold_image_region(region), "region {region}");
+            lend(&device, tapes);
+            images.run();
+            tapes = taken_back(&device);
+            assert_eq!(
+                faulty(),
+                0,
+                "nothing skipped in the image of region {region}"
+            );
+            assert!(taken(region) > 0, "pushed in the region {region}");
+        }
+        assert_eq!(refused_images(&device), 0);
+    }
+
     #[test]
     fn a_read_refused_for_room_is_encoded_on_its_retry() {
         // The fewest cases of image: the places of one part beside the reservoirs.
@@ -3657,8 +3737,8 @@ pub(crate) mod tests {
         drop(leased);
     }
 
-    /// `an_encoded_tape_pushed_again_keeps_the_order_of_its_queue` (`docs/design/gpu.md`
-    /// `010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 7): queues folded, `Main` waits for `Compute` by `wait_this_image`; the
+    /// `an_encoded_tape_pushed_again_keeps_the_order_of_its_queue` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+    /// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7): queues folded, `Main` waits for `Compute` by `wait_this_image`; the
     /// first tape of `Main` is a tape that reads back, encoded at the image before and pushed
     /// again, alone in its block: it is skipped and said, and the mark moves to the rank 0 of the
     /// next block of the native queue, whose pass begins with a cut; the copy of `Main` reads what

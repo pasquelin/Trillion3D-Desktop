@@ -1,5 +1,5 @@
 //! The state of the loop, published by the conductor at the end of each of its cycles and read
-//! by the commands without a lock (`docs/design/frame.md` §5, §9): one ring of records per
+//! by the commands without a lock (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §5, §9): one ring of records per
 //! track and per output stage, and one for the conductor, each read at its newest record.
 //!
 //! The conductor marks each track and each stage it changes (`TouchedMarks`, a bit each, under
@@ -109,7 +109,7 @@ impl StateWord {
     }
 }
 
-/// The control that holds a track, as the board keeps it (`frame.md` amendment 14 point 137
+/// The control that holds a track, as the board keeps it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137
 /// (e)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HoldWord {
@@ -309,7 +309,7 @@ in_words! {
 
 in_words! {
     /// The values of the settings of the clock of a track that may be `auto`, as asked, beside
-    /// the values in effect (`frame.md` amendment 14 point 137 (b)): none is the rule `auto`.
+    /// the values in effect (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (b)): none is the rule `auto`.
     /// Kept in its record, and flattened into the tracks of `frame.status` and
     /// `frame.track.describe`.
     #[t3dd_command::command_result]
@@ -362,7 +362,7 @@ const NO_NAME: u64 = u32::MAX as u64;
 
 in_words! {
     /// The systems present that kept a track awake at the last decision of its node 10
-    /// (`frame.md` amendment 14 point 137 (a)): how many, and the numbers of the names of the
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)): how many, and the numbers of the names of the
     /// first `AWAKE_NAMES_SAID`, two to a word.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub(crate) struct TrackAwake {
@@ -406,7 +406,7 @@ impl Default for TrackAwake {
 
 in_words! {
     /// The control that holds a track, and the answers it holds for the calls the track
-    /// received: kept in its record (`frame.md` amendment 14 point 137 (e)).
+    /// received: kept in its record (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (e)).
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct TrackHold {
         /// What holds it.
@@ -505,6 +505,9 @@ in_words! {
         pub service_lots_refused: u64,
         /// How many entries wait in its dated queue.
         pub dated_entries: u32,
+        /// The rows its steps published sheared since its birth: each shown by the nearest
+        /// position, rotation and scale.
+        pub sheared_rows: u64,
     }
 }
 
@@ -547,8 +550,8 @@ in_words! {
 }
 
 in_words! {
-    /// The place of an output stage, its group and whether it sets the phase: kept in its record,
-    /// and flattened into the outputs of `frame.status`.
+    /// The place of an output stage, its group, whether it sets the phase, and the exchanges of the
+    /// graph of its image: kept in its record, and flattened into the outputs of `frame.status`.
     #[t3dd_command::command_result]
     #[reflect(name = "frame.output_place", default)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -563,6 +566,11 @@ in_words! {
         pub group: Option<u32>,
         /// Whether it sets the phase of the simulation.
         pub phase_master: bool,
+        /// The times a module replaced the graph of its image (`frame.output_graph_replaced`).
+        pub graphs_replaced: u64,
+        /// Whether a graph a module deposited to replace its own is taken and waits for its image
+        /// to be home: the one before draws.
+        pub graph_waiting: bool,
     }
 }
 
@@ -586,7 +594,7 @@ in_words! {
 }
 
 in_words! {
-    /// The run of publications of one view on one track, as the last cycle left it (`frame.md`
+    /// The run of publications of one view on one track, as the last cycle left it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 38 point 15 (e)).
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub(crate) struct ViewRecord {
@@ -668,6 +676,9 @@ in_words! {
         pub pending_blocked: u64,
         /// The graphs of service the scheduler refused to install.
         pub service_graphs_refused: u64,
+        /// The times a track reached the step a replay of `script.run` holds it at, and waited
+        /// there for the line of that step (`script.hold_max_ms` at most).
+        pub replay_waits: u64,
     }
 }
 
@@ -737,6 +748,9 @@ in_words! {
         /// The output stages added whose name was not kept, so said by no name: past
         /// `frame.output.names_limit` new names, or refused by the table of names.
         pub stage_names_not_kept: u64,
+        /// The exchanges of the graph of an output stage the scheduler put off, each tried again:
+        /// a worker still held the place, or the list of the graphs retired was full.
+        pub graph_swaps_put_off: u64,
     }
 }
 
@@ -765,6 +779,16 @@ in_words! {
         pub stage_requests_in_flight: u32,
         /// The bound of the requests in flight (`frame.output.stage_requests_max`).
         pub stage_requests_max: u32,
+        /// The graphs that replace the one of a stage given back to their module (its stage not
+        /// added or gone, every case of answer or place of the queue taken, or the conductor
+        /// closed), or answered refused: the graph before draws.
+        pub graph_requests_refused: u64,
+        /// The graphs let go before their exchange: their lease dropped, or a newer one deposited.
+        pub graph_requests_cancelled: u64,
+        /// The graphs in flight: deposited, and whose answer their module has not read yet.
+        pub graph_requests_in_flight: u32,
+        /// The bound of the graphs in flight (`frame.output.graph_requests_max`).
+        pub graph_requests_max: u32,
         /// The cycles at which a stage due waited for the image of its group out: two outputs of
         /// one graphics card, whose images leave in turn.
         pub group_waits: u64,
@@ -1068,7 +1092,7 @@ impl StatusReader {
 
     /// Asks the loop to publish its state at its next cycle (`frame.state_published`), waking
     /// it if it sleeps: what a wait whose condition is not true does once it counted itself
-    /// (`docs/design/frame.md` amendment 19 point 176). Nothing before the board is set on a
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 176). Nothing before the board is set on a
     /// conductor.
     pub(crate) fn ask_publication(&self) {
         if let Some(request) = self.shared.publish.get() {
@@ -1098,6 +1122,12 @@ impl StatusReader {
             .get(usize::from(track.to_raw()))
             .and_then(newest)
             .filter(|record| record.live)
+    }
+
+    /// Whether a track lives at the number `track`, as the last cycle of the conductor wrote it:
+    /// whatever its place, past `frame.tracks.limit` too. Read without a lock, nothing allocated.
+    pub fn lives(&self, track: TrackId) -> bool {
+        self.track(track).is_some()
     }
 
     /// The newest record of the run of every view on every track it was seen on.
@@ -1196,7 +1226,7 @@ pub struct StatusBoard {
     topics: Option<BoardTopics>,
 }
 
-/// The topics of the loop the board says (`docs/design/frame.md` amendment 14 point 133,
+/// The topics of the loop the board says (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 133,
 /// amendment 17 point 161), found once in the registry the host gives: a topic the registry
 /// does not declare is never said.
 struct BoardTopics {
@@ -1216,6 +1246,9 @@ struct BoardTopics {
     master_fallback: Option<TopicId>,
     cadence_changed: Option<TopicId>,
     state_published: Option<TopicId>,
+    /// The looks at whether a topic is read: what proves a topic nobody reads costs one.
+    #[cfg(test)]
+    looks: Arc<AtomicU64>,
 }
 
 /// Fixed (format): the word of a value an event does not hold (no group, no end to a sleep).
@@ -1246,13 +1279,15 @@ impl BoardTopics {
             master_fallback: topic(super::PHASE_MASTER_FALLBACK.name),
             cadence_changed: topic(super::CADENCE_CHANGED.name),
             state_published: topic(super::STATE_PUBLISHED.name),
+            #[cfg(test)]
+            looks: Arc::default(),
             registry,
         }
     }
 
     /// Emits `words` on `topic`, if the registry declares it, for the track `track` at its step
     /// `tick`, carrying `invocation`. No barrier: a wait that is not true at once asks the loop
-    /// to publish its state (`frame.state_published`, `docs/design/frame.md` amendment 19 point
+    /// to publish its state (`frame.state_published`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point
     /// 176), which is what makes a transition it missed seen.
     fn emit(
         &self,
@@ -1264,6 +1299,8 @@ impl BoardTopics {
         let Some(topic) = topic else {
             return;
         };
+        #[cfg(test)]
+        self.looks.fetch_add(1, Ordering::Relaxed);
         let [first, second, third, fourth] = words;
         let _ = self.registry.emit(
             topic,
@@ -1869,6 +1906,7 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     let (images, images_refused) = conductor.output_images(output)?;
     let drawing = conductor.output_drawing(output)?;
     let (generation, leaving, group) = conductor.output_life(output)?;
+    let (graphs_replaced, graph_waiting) = conductor.output_graph_swaps(output)?;
     let (case_changes, case, period_ns) = conductor.output_cadence(output)?;
     Some(OutputRecord {
         live: true,
@@ -1881,6 +1919,8 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
             phase_master: conductor
                 .phase_master()
                 .is_some_and(|(master, _)| master == output),
+            graphs_replaced,
+            graph_waiting,
         },
         images: OutputImages {
             images,
@@ -1946,6 +1986,7 @@ fn conductor_record(
 ) -> ConductorRecord {
     let master = conductor.phase_master();
     let requests = conductor.stage_request_counts();
+    let graphs = conductor.graph_request_counts();
     ConductorRecord {
         run_refused: status.run_refused,
         stage_failed: status.stage_failed,
@@ -1966,6 +2007,10 @@ fn conductor_record(
             stage_requests_cancelled: requests.cancelled,
             stage_requests_in_flight: requests.in_flight,
             stage_requests_max: requests.bound,
+            graph_requests_refused: graphs.refused,
+            graph_requests_cancelled: graphs.cancelled,
+            graph_requests_in_flight: graphs.in_flight,
+            graph_requests_max: graphs.bound,
             group_waits: status.group_waits,
         },
     }

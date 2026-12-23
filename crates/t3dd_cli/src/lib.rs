@@ -1,7 +1,7 @@
 //! Terminal front end generated from the command registry: the tool `t3dd`.
 //!
-//! Work package P1, lot `commandes-L6` (first pass). Design: `docs/design/commandes.md` (§3.1,
-//! §3.9, §3.12, §9.1, §9.4, §14; commandes.md §3.12.2, §9.4, §3.9.2 and §3.14.1).
+//! Work package P1, lot `commandes-L6` (first pass). Design: `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` (§3.1,
+//! §3.9, §3.12, §9.1, §9.4, §14; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2 and docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
 //!
 //! The tool is where every public protocol is translated: the terminal, MCP and UTCP. A host
 //! speaks only its link (`t3dd_link`); the tool reaches it by its announcement and relays.
@@ -20,15 +20,21 @@
 //!   input and output of the process its channel of MCP; `t3dd serve` keeps the tool alive as a
 //!   server of HTTP; `--help` and `--version`.
 
+// A line for the person goes by `t3dd_base::say!` and `say_error!`, which no closed stream stops.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 mod codes;
 mod commands;
 mod entry;
 mod hosts;
 mod http;
 mod local_gate;
+#[cfg(windows)]
+mod own_streams;
 mod relay;
 mod remote;
 mod settings;
+mod shader_build;
 mod step_waker;
 mod stop;
 mod terminal;
