@@ -117,13 +117,16 @@ impl PassDeclaration {
 
     /// `Ok` when a command may make `wanted` of the resource its tape names `word`, of native
     /// rank `rank`; the command skipped otherwise, by `gpu.access_undeclared` naming the resource.
+    /// The upload ring is read without a declaration: no pass can declare it, no pass writes it,
+    /// and its regions order what the processor writes in it.
     pub(crate) fn check(
         &self,
         word: HandleWord,
         rank: u32,
         wanted: Wanted,
     ) -> Result<(), SkippedCommand> {
-        if self.allows(rank, wanted) {
+        let of_the_ring = word.kind == HandleKind::Upload && wanted == Wanted::Read;
+        if of_the_ring || self.allows(rank, wanted) {
             return Ok(());
         }
         let resource = raw_of(word.index, word.generation).and_then(|raw| match word.kind {

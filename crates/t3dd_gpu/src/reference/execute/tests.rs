@@ -352,6 +352,53 @@ fn an_upload_reaches_the_reference_as_written() {
     assert_eq!(read[4..], written);
 }
 
+/// `a_pass_that_declares_its_accesses_copies_from_the_upload_ring`: the ring is no resource a pass
+/// can declare; the copy from it runs, its destination alone declared, and the same copy towards a
+/// buffer not declared is skipped. Faults: the ring asked in the declaration; a copy from the ring
+/// that writes anywhere.
+#[test]
+fn a_pass_that_declares_its_accesses_copies_from_the_upload_ring() {
+    let device = device(&DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    let (target, other) = (buffer(&device, 16), buffer(&device, 16));
+    let written: [u8; 16] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
+    let accesses = [DeclaredAccess {
+        resource: DeviceObject::Buffer(target),
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+        writes: true,
+    }];
+    let header = PassHeader {
+        accesses: &accesses,
+        ..HEADER
+    };
+    let copy = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        let from = pass
+            .upload(written.len(), &mut |bytes| {
+                assert!(bytes.write(0, &written).is_ok());
+            })
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        for to in [target, other] {
+            pass.copy_buffer(&BufferCopy {
+                from,
+                to,
+                to_offset: 0,
+            });
+        }
+    });
+    let report = run(&device, &[&copy]);
+    assert_eq!(report.commands, 1);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
+    assert_eq!(
+        report.first_skip,
+        Some(GpuError::AccessUndeclared {
+            resource: Some(DeviceObject::Buffer(other))
+        })
+    );
+    assert_eq!(content(&device, target), written);
+    assert!(content(&device, other).iter().all(|byte| *byte == 0));
+}
+
 /// A texture of 3 × 2 texels of four bytes on `device`, a source and a destination of copies.
 fn copied_texture(device: &GpuDevice) -> TextureId {
     crate::commands::read::tests::texture_of(
