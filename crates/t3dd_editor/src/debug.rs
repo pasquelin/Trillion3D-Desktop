@@ -42,6 +42,9 @@ pub(crate) const STEPS_NAMED: usize = 4;
 /// panel, played after the first, may hide them again.
 const SEEN_SHOWN: u8 = 2;
 
+/// Fixed (format): the values of the sentence that says why a line stands so: its own, and what bounds it.
+const REASONS: usize = 2;
+
 /// Fixed (structure): the lines that say how fast the images follow one another: at rest, none stands
 /// well or badly.
 const TIMES: [Row; 5] = [
@@ -1050,7 +1053,7 @@ impl Debug {
             } else {
                 write_time(&mut given, shown(self.budget()), language);
             }
-            let (says, values): (_, [&str; 2]) = match trouble {
+            let (says, values): (_, [&str; REASONS]) = match trouble {
                 _ if self.cause == Cause::Stopped => (Label::EngineStopped, ["", ""]),
                 _ if timed && self.resting => (Label::DebugLimitStill, ["", ""]),
                 Some(MeasureState::Bad) if timed => {
