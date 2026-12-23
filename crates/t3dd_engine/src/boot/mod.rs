@@ -1183,6 +1183,8 @@ pub(crate) struct StartParts {
     /// The sets that program follows, told by the pass of the settings of the conductor; none in
     /// a host whose program holds no track.
     pub(crate) followed: Option<Arc<[&'static SettingSetDecl]>>,
+    /// Whether the main track starts paused (`EngineBuilder::paused`).
+    pub(crate) paused: bool,
 }
 
 /// The start common to every host up to the values of the commands in force, for a host with the
@@ -1546,6 +1548,7 @@ fn common_start(
         signals,
         threads: Arc::new(Mutex::new(Vec::new())),
         followed: None,
+        paused: false,
     })
 }
 
@@ -1585,6 +1588,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         signals,
         threads,
         followed: _,
+        paused: _,
     } = parts;
     // The main track, without a world, when the facade holds it; the program opens its own
     // otherwise, before any server (amendment 68 point 5).

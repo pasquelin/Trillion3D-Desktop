@@ -22,6 +22,7 @@ use crate::backend::{LoopWaker, WindowError};
 use crate::codes;
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
+use crate::event_line::EventLineMaker;
 use crate::header::{HeaderLineMaker, HeaderService, WindowHeader};
 use crate::line::{SurfaceLine, SurfaceState};
 use crate::pump::LifeState;
@@ -103,8 +104,91 @@ pub struct WindowSpec {
     pub decorations: bool,
     /// Who draws its header.
     pub header: WindowHeader,
-    /// Whether the method of input of the system is open for it.
+    /// Whether the method of input of the system is open for it: what a field of text needs, dead
+    /// keys comprised.
     pub ime: bool,
+    /// Where it opens, how, and over which window: the defaults for a window as any other.
+    pub placement: WindowPlacement,
+}
+
+/// Where a window opens, how, and over which window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WindowPlacement {
+    /// Where; the system's choice when absent, or where the system places its windows itself
+    /// (Wayland).
+    pub place: Option<WindowPlace>,
+    /// The window it is a child of, and what it is there.
+    pub child: Option<ChildWindow>,
+    /// The least inner size the person can give it, in pixels.
+    pub least_size_px: Option<[u32; PAIR_PARTS]>,
+    /// Whether the person can resize it.
+    pub resizable: bool,
+    /// Whether it is shown as it opens; else by `WindowChange::Visible`, which
+    /// gives it the focus under macOS. Wayland shows it anyway.
+    pub visible: bool,
+    /// Whether what is under it shows through its clear pixels.
+    pub transparent: bool,
+    /// Whether it asks the focus as it opens; X11 and Wayland decide alone.
+    pub active: bool,
+    /// The appearance of its frame, dark or light; the one of the system when absent.
+    pub dark: Option<bool>,
+}
+
+impl Default for WindowPlacement {
+    fn default() -> Self {
+        Self {
+            place: None,
+            child: None,
+            least_size_px: None,
+            resizable: true,
+            visible: true,
+            transparent: false,
+            active: true,
+            dark: None,
+        }
+    }
+}
+
+/// Where a window is put, in pixels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowPlace {
+    /// The top left corner of its outer frame, on the desktop.
+    Desktop([i32; PAIR_PARTS]),
+    /// The top left corner of its outer frame, from the one of the inner area of its parent: a menu
+    /// under its button.
+    InParent([i32; PAIR_PARTS]),
+    /// In the middle of the inner area of its parent.
+    CentredOnParent,
+}
+
+/// A window over another: it stays above it, and closes before it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ChildWindow {
+    /// The window under it.
+    pub parent: WindowId,
+    /// What it is.
+    pub role: ChildRole,
+}
+
+/// What a child window is, which says how the system treats it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ChildRole {
+    /// A panel of tools, or one taken out of its window: a window with its frame, which takes the
+    /// focus and the keys.
+    Palette,
+    /// A menu or a list: no frame, no focus asked as it opens. A press in it may give it the focus
+    /// (macOS, Windows): its interface gives it back by `WindowChange::Focus`.
+    Menu,
+    /// What only shows: as a menu, and the pointer goes through it to what is under it.
+    Tooltip,
+}
+
+impl ChildRole {
+    /// Whether it has no frame and floats at the place asked: what `window.child_unavailable`
+    /// refuses where the system does not do it.
+    pub const fn floats(self) -> bool {
+        matches!(self, Self::Menu | Self::Tooltip)
+    }
 }
 
 #[cfg(test)]
@@ -119,6 +203,7 @@ impl WindowSpec {
             decorations: true,
             header: WindowHeader::System,
             ime: false,
+            placement: WindowPlacement::default(),
         }
     }
 }
@@ -133,6 +218,23 @@ pub enum WindowChange {
     Size([u32; PAIR_PARTS]),
     /// The position of its outer frame, in pixels.
     Position([i32; PAIR_PARTS]),
+    /// Where it is, on the desktop or over its parent; refused where the system does not say where
+    /// the parent is.
+    Place(WindowPlace),
+    /// The least inner size the person can give it, in pixels; none takes the limit off.
+    LeastSize(Option<[u32; PAIR_PARTS]>),
+    /// Where the text is typed, in pixels from the top left corner of the inner area: the method of
+    /// input puts its list of choices beside it. Asked again when the caret or the field moves. X11
+    /// takes its place alone.
+    CompositionArea {
+        /// Its top left corner.
+        position_px: [i32; PAIR_PARTS],
+        /// Its size.
+        size_px: [u32; PAIR_PARTS],
+    },
+    /// Whether its document has changes not saved: the mark of macOS on the button that closes it;
+    /// nothing elsewhere, where the title says it.
+    DocumentEdited(bool),
     /// How it takes the screen.
     Mode(WindowMode),
     /// The cursor over it.
@@ -311,6 +413,10 @@ pub(crate) struct LoopLink {
     header_service: AtomicU8,
     /// What makes the line of the headers, registered and not taken by the loop yet.
     pub(crate) header_makers: BoundedQueue<HeaderLineMaker>,
+    /// What makes the line of the events, registered and not taken by the loop yet.
+    pub(crate) event_makers: BoundedQueue<EventLineMaker>,
+    /// Whether the system of the loop puts no menu over another window: written as the loop starts.
+    pub(crate) no_floating: AtomicBool,
 }
 
 /// Fixed (structure): the lines the loop takes at once: the one of a life of the module that
@@ -335,6 +441,8 @@ impl LoopLink {
             lines: BoundedQueue::new(LINES_AT_ONCE),
             header_service: AtomicU8::new(HeaderService::Absent.byte()),
             header_makers: BoundedQueue::new(NonZeroUsize::MIN),
+            event_makers: BoundedQueue::new(NonZeroUsize::MIN),
+            no_floating: AtomicBool::new(false),
         }
     }
 
@@ -807,10 +915,21 @@ impl WindowClient {
     /// # Errors
     ///
     /// `window.table_full`; `window.no_display` (the last read of the displays found none);
-    /// `window.busy` (`retryable`); `window.loop_failed`.
+    /// `window.child_unavailable`; `window.stale_handle` (its parent is gone); `window.busy`
+    /// (`retryable`); `window.loop_failed`.
     pub fn request_create(&self, spec: &WindowSpec) -> Result<WindowId, WindowError> {
         self.shared.takes_windows()?;
         self.shared.link.takes_header(spec.header)?;
+        if let Some(child) = spec.placement.child {
+            self.live(child.parent)?;
+            if child.role.floats() && !self.floats_children() {
+                return Err(WindowError::new(
+                    codes::CHILD_UNAVAILABLE,
+                    t3dd_base::message!("this system puts no menu nor tooltip over a window where it is asked";
+                        hint = "draw it inside the window"),
+                ));
+            }
+        }
         let id = self.shared.board.claim().ok_or_else(table_full)?;
         if spec.header == WindowHeader::Own {
             self.shared.board.ask_own_header(id);
@@ -824,6 +943,30 @@ impl WindowClient {
             return Err(refused);
         }
         Ok(id)
+    }
+
+    /// Whether the system puts a menu or a tooltip over a window, where it is asked
+    /// (`WindowBackend::floats_children`): known once the loop runs, taken as so before.
+    pub fn floats_children(&self) -> bool {
+        !self.shared.link.no_floating.load(Ordering::Acquire)
+    }
+
+    /// Hands every event of the windows, from now on, to the line `maker` makes on the main thread at
+    /// the next batch of requests; the windows open are told to it first (`EventLine::opened`). One
+    /// line at a time: a newer one replaces the one before, which is dropped on the main thread.
+    ///
+    /// # Errors
+    ///
+    /// `window.loop_failed`.
+    pub fn serve_events(&self, mut maker: EventLineMaker) -> Result<(), WindowError> {
+        self.shared.serving()?;
+        let makers = &self.shared.link.event_makers;
+        while let Err(back) = makers.push(maker) {
+            drop(makers.pop());
+            maker = back;
+        }
+        self.shared.wake();
+        Ok(())
     }
 
     /// Registers `line` with the loop: called on the main thread from the next batch of requests

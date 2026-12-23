@@ -400,6 +400,35 @@ fn the_main_thread_runs_the_loop_and_the_conductor_its_own_thread() {
     assert!(report.conductor.is_some());
 }
 
+/// An engine started on another thread is run by the one it is given to, which runs the loop; an
+/// engine whose conductor stays on its thread is given back whole. Fault posed: the loop run by the
+/// thread that started the engine → the thread seen is another.
+#[test]
+fn an_engine_started_elsewhere_runs_its_loop_on_the_thread_it_is_given_to() {
+    let _alone = ONE_AT_A_TIME.locked();
+    PROBE.ready(Leaving::Alone);
+    let started_elsewhere = std::thread::spawn(|| {
+        let (engine, folder) = started("given", HostProfile::Development, &WITH_WINDOW);
+        (engine.given_to_main().ok(), folder)
+    });
+    let (engine, _folder) = started_elsewhere
+        .join()
+        .unwrap_or_else(|_| panic!("the engine starts on its thread"));
+    let mut engine = engine.unwrap_or_else(|| panic!("the conductor left the thread"));
+    assert_eq!(cause_of(engine.run()), ExitCause::Asked);
+    assert_eq!(
+        PROBE.seen.locked().ran_on,
+        Some(std::thread::current().id())
+    );
+    assert!(engine.stop().stop.is_some());
+    let (here, _folder) = started("kept", HostProfile::Development, &WITHOUT_WINDOW);
+    let kept = here
+        .given_to_main()
+        .err()
+        .unwrap_or_else(|| panic!("its conductor stays on its thread"));
+    assert!(kept.stop().stop.is_some());
+}
+
 /// A stop asked as `engine.stop` asks it, or by the end lent to the loop, which serves on, ends
 /// the run of the conductor; the host stops in order while the loop still runs, then the facade
 /// asks the loop to leave, and the run returns.

@@ -292,6 +292,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         state,
         threads,
         followed,
+        paused,
         ..
     } = parts;
     // Declared before the host of the modules and every part made below, so that a start refused
@@ -510,7 +511,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         name,
         rate,
         step_mode: sets.sim.step_mode,
-        paused: false,
+        paused,
         role: TrackRole::Authority,
     };
     let main = conductor.add_track(

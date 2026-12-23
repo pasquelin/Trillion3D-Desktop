@@ -154,6 +154,8 @@ fn conductor_without_modules() -> ConductorLaunch {
 pub struct EngineBuilder {
     launch: HostLaunch,
     conductor: ConductorLaunch,
+    /// Whether the main track starts paused.
+    paused: bool,
 }
 
 impl EngineBuilder {
@@ -169,6 +171,7 @@ impl EngineBuilder {
                 program: ProgramCommands::NONE,
             },
             conductor: conductor_without_modules(),
+            paused: false,
         }
     }
 
@@ -233,6 +236,14 @@ impl EngineBuilder {
         self
     }
 
+    /// Starts the main track paused, as `frame.pause` leaves it: an editor, whose world does not play
+    /// until it is asked to, takes no step at rest. The commands are served all the same.
+    #[must_use]
+    pub fn paused(mut self) -> Self {
+        self.paused = true;
+        self
+    }
+
     /// Offers `value` under the name `name` to the modules that take it
     /// (`ModuleDeclarations::takes_from_host`): a console gives its makers of input producers so
     /// (`input.producer_makers`). The host of the modules holds it as long as the engine; a
@@ -252,6 +263,7 @@ impl EngineBuilder {
     /// declaration or preparation failed, the conductor or its main track refused.
     pub fn start(mut self) -> Result<Engine, EngineError> {
         let mut parts = start_parts(&self.launch, &self.conductor, host_storage)?;
+        parts.paused = self.paused;
         // The values the program offers, given the host of the modules before any preparation.
         if let Some(host) = parts.modules.as_mut() {
             for (name, value) in self.conductor.host_offers.drain(..) {
@@ -358,6 +370,27 @@ pub struct Engine {
     served: Option<Box<ServedBy>>,
 }
 
+/// An engine whose conductor runs on a thread of its own, sent by the thread that started it to the
+/// main thread of the program ([`Engine::given_to_main`]), which gives itself to the loop a module
+/// asks: an editor starts its engine beside what it opens. Dropped, it stops the host in order.
+pub struct MainThreadEngine(Box<main_thread::AwayEngine>);
+
+impl MainThreadEngine {
+    /// Runs the conductor and, on the calling thread, the loop a module gave: as [`Engine::run`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Engine::run`].
+    pub fn run(&mut self) -> Result<ExitReport, EngineError> {
+        self.0.run()
+    }
+
+    /// Stops the host in order, unless its run did: as [`Engine::stop`].
+    pub fn stop(self) -> ExitReport {
+        (*self.0).stop()
+    }
+}
+
 /// Where the conductor of an engine runs.
 enum EngineSide {
     /// On the thread that started the engine.
@@ -378,6 +411,21 @@ impl Engine {
     /// asked for no track of its own, it was given already, or the conductor ran.
     pub fn served(&mut self) -> Option<ServedBy> {
         self.served.take().map(|served| *served)
+    }
+
+    /// The engine for the main thread, when its conductor runs on a thread of its own: started on
+    /// any thread, it is run on the one the system wants its loop on. What the program serves with
+    /// ([`Self::served`]) is taken before.
+    ///
+    /// # Errors
+    ///
+    /// The engine itself, whose conductor runs on the thread that started it: no loop of the system
+    /// takes the main thread.
+    pub fn given_to_main(self) -> Result<MainThreadEngine, Box<Self>> {
+        match self.side {
+            EngineSide::Away(engine) => Ok(MainThreadEngine(engine)),
+            EngineSide::Here(_) => Err(Box::new(self)),
+        }
     }
 
     /// Runs the conductor until a stop is asked; gives the cause. When the conductor runs on a

@@ -76,6 +76,7 @@ fn wait_follows_the_turn_asked(
         decorations: true,
         header: t3dd_platform::WindowHeader::System,
         ime: false,
+        placement: t3dd_platform::WindowPlacement::default(),
     };
     let Ok(id) = client.request_create(&spec) else {
         failures.push("a window is asked".to_owned());
