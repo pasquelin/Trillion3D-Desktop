@@ -540,7 +540,7 @@ Un profil est une donnée : ses gestes, son mode de vol et ses touches. Ce qu'il
 | Profil | Tourner autour | Glisser | Approcher | Bouton gauche seul | Les touches volent | Touches changées |
 |---|---|---|---|---|---|---|
 | `studio` | Alt + gauche | milieu ; Maj + Alt + gauche | Alt + droit | marche | gauche ou droit tenu | — |
-| `walk_and_fly` (« Unreal ») | Alt + gauche | milieu | Alt + droit | marche | gauche ou droit tenu | Q choisir, W déplacer |
+| `walk_and_fly` | Alt + gauche | milieu | Alt + droit | marche | gauche ou droit tenu | Q choisir, W déplacer |
 | `unity` | Alt + gauche | milieu ; Alt + Ctrl + gauche (macOS : Option + ⌘ + gauche) | Alt + droit (macOS : aussi Option + Ctrl + gauche) | rectangle | droit tenu | W déplacer |
 | `blender` | milieu | Maj + milieu | Ctrl + milieu | rectangle | comme le studio | `.` et `.` du pavé : cadrer |
 | `roblox` | Alt + gauche (du studio) | milieu | Alt + droit (du studio) | rectangle | toujours | — |

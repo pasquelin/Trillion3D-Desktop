@@ -645,5 +645,5 @@ Chaque ancien amendement est écrit dans la partie qui porte maintenant sa règl
 - Dupliquer ou coller sans aimantation décale toujours les copies d'un petit écart visible. La grille d'aimantation est en mètres ; son pas de départ n'est pas 0,1 m (DEC-291).
 - Une disposition de panneaux d'une ancienne version est migrée. À défaut, elle est gardée telle quelle avec un message, jamais remplacée (DEC-291).
 - La molette d'une vue 3D porte une valeur continue (DEC-291).
-- La personne choisit ses gestes de navigation : ceux du studio, d'Unreal, d'Unity, de Blender, de Roblox, ou les siens. Elle change aussi ses raccourcis (mainteneur, 2026-12-23).
+- La personne choisit ses gestes de navigation : ceux du studio, d'une autre application connue, ou les siens. Elle change aussi ses raccourcis (mainteneur, 2026-12-23).
 - La liste des profils de navigation affiche le nom « Unreal » (mainteneur, 2026-12-23, questionnaire). C'est la seule exception à l'interdit de nommer l'app de référence dans le code. Elle vaut pour ce nom affiché, et pour lui seul. L'identifiant du profil est `walk_and_fly`. L'outil de conformité laisse passer cette seule ligne, une seule fois, dans son seul fichier.
