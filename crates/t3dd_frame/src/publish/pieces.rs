@@ -46,7 +46,9 @@ impl PieceList {
     /// Fills the list with `wanted` lanes at the room of `reserve`: its spares first, then lanes
     /// made. Off the steps, at the launch of a lot.
     pub(crate) fn fill(&mut self, wanted: usize, reserve: &mut LaneReserve<TransformRecord>) {
-        self.raise(reserve);
+        for piece in &mut self.pieces {
+            reserve.raise_to_room(&mut piece.get_mut().lane);
+        }
         let missing = wanted.saturating_sub(self.pieces.len());
         self.pieces.reserve(missing);
         reserve.place_past(missing);
@@ -56,13 +58,6 @@ impl PieceList {
             };
             self.pieces
                 .push(AtomicRefCell::new(Piece { lane, after: NONE }));
-        }
-    }
-
-    /// Brings each lane it holds up to the room of `reserve`, which may have risen since.
-    pub(crate) fn raise(&mut self, reserve: &mut LaneReserve<TransformRecord>) {
-        for piece in &mut self.pieces {
-            reserve.raise_to_room(&mut piece.get_mut().lane);
         }
     }
 
@@ -148,6 +143,16 @@ impl Pieces {
     pub(crate) fn start(&self, open: bool) {
         self.transforms.start(open);
         self.sets.start(open);
+    }
+
+    /// Gives the lanes of each back to its reserve (`PieceList::give_back`).
+    pub(crate) fn give_back(
+        &mut self,
+        transforms: &mut LaneReserve<TransformRecord>,
+        sets: &mut LaneReserve<TransformRecord>,
+    ) {
+        self.transforms.give_back(transforms);
+        self.sets.give_back(sets);
     }
 
     /// Whether neither holds a lane.

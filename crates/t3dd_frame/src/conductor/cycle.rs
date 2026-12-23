@@ -8428,18 +8428,16 @@ impl FrameConductor {
         lot.set_rejoin(lot_rejoin);
         if let Some(slot) = lot.slot.as_mut() {
             lot.reserves.make_missing(slot);
-        }
-        if let Some(slot) = lot.slot.as_mut()
-            && (lot_waits || slot.ticks() > 0)
-        {
-            let steps = usize::try_from(plan.ticks).unwrap_or(usize::MAX);
-            slot.reserve_steps(steps);
-            lot.reserves.make_ready(slot, steps);
-            if lot_rejoin.is_some() {
-                let feed = lot.publication.as_deref();
-                entry
-                    .ring
-                    .ready_pieces(slot, steps, &mut lot.reserves, feed);
+            if lot_waits || slot.ticks() > 0 {
+                let steps = usize::try_from(plan.ticks).unwrap_or(usize::MAX);
+                slot.reserve_steps(steps);
+                lot.reserves.make_ready(slot, steps);
+                if lot_rejoin.is_some() {
+                    let feed = lot.publication.as_deref();
+                    entry
+                        .ring
+                        .ready_pieces(slot, steps, &mut lot.reserves, feed);
+                }
             }
         }
         // The slot each view that may skip joins the steps of this lot to gets the room of that

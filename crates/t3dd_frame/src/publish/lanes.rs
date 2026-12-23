@@ -484,12 +484,19 @@ impl<T> LaneFamily<T> {
 
     /// Makes in `reserve` the lanes a consumer took and gave none for, noted (`note_missing`), for a
     /// slot about to start again: a step that says again leaves more of them than a package gives
-    /// back. At the launch of its lot, so that its first step (`settle_lanes`) finds none owed. One
-    /// test without any.
+    /// back. At the launch of its lot, the lanes and the vector it keeps first, so that its first
+    /// step (`settle_lanes`) takes no spare and finds none owed. A slot that has its part to take
+    /// (`adopt`) waits for that step. One test without any missing.
     #[inline]
     pub(crate) fn make_missing(&mut self, reserve: &mut LaneReserve<T>) {
-        if self.missing != 0 && self.used == 0 {
+        if self.missing != 0 && self.used == 0 && self.round == reserve.round {
             reserve.owed += core::mem::take(&mut self.missing);
+            self.ready_vector(reserve.vector_lanes());
+            while self.lanes.len() < reserve.width
+                && let Some(lane) = reserve.spare_or_made()
+            {
+                self.lanes.push(lane);
+            }
             reserve.make_owed();
         }
     }
@@ -906,7 +913,7 @@ impl<T> LaneReserve<T> {
     }
 
     /// Puts a lane at the room in place of `lane`, empty, when it holds less: a spare taken is not
-    /// owed, the lane goes back to the spares. Off the steps, or in the step that raised the room.
+    /// owed, the lane goes back to the spares. Off the steps.
     pub(crate) fn raise_to_room(&mut self, lane: &mut FrameBuffer<T>) {
         if lane.capacity() < self.room
             && let Some(raised) = self.spare_or_made()
@@ -1083,7 +1090,7 @@ impl<T> LaneReserve<T> {
     /// after a trim, which brings every lane of the slots it trims to the room.
     #[cold]
     #[inline(never)]
-    fn raise(&mut self, lane: &mut FrameBuffer<T>) {
+    pub(crate) fn raise(&mut self, lane: &mut FrameBuffer<T>) {
         let owed = usize::from(!self.spares.is_empty());
         if let Some(raised) = self.spare_or_made() {
             self.owed += owed;

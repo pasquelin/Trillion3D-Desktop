@@ -287,6 +287,10 @@ fn hand_family(
     wrote.lanes += 1;
     if wrote.lanes > reserve.marks().width && !pieces.is_empty() {
         case.go_on(pieces);
+        // A lane made ready before a step of the lot raised the room.
+        if case.open.is_empty() && case.open.capacity() < reserve.room() {
+            reserve.raise(&mut case.open);
+        }
     }
     case.each_filled(pieces, |lane| {
         wrote.need = wrote.need.max(lane.len());
@@ -364,8 +368,7 @@ impl PublishReserves {
     #[inline]
     pub(crate) fn follow_ring(&mut self, ring: &mut FrameRing) {
         if self.holds_pieces() {
-            self.pieces.transforms.give_back(&mut self.transforms);
-            self.pieces.sets.give_back(&mut self.sets);
+            self.pieces.give_back(&mut self.transforms, &mut self.sets);
         }
         let (transforms, sets) = ring.born_past(self.transforms.slots());
         let (slots, backlogs) = (ring.slots(), ring.deep_backlogs());
@@ -841,8 +844,7 @@ impl PublishFeed {
         if pieces.is_empty() {
             return;
         }
-        pieces.transforms.give_back(&mut reserves.transforms);
-        pieces.sets.give_back(&mut reserves.sets);
+        pieces.give_back(&mut reserves.transforms, &mut reserves.sets);
         // Lanes made past the spares, by a delay longer than they cover: watched as a peak.
         reserves.moved |= !pieces.is_empty();
         if reserves.pieces.is_empty() {
@@ -1078,9 +1080,6 @@ impl PublishFeed {
                 .transforms
                 .hold(reserves.transforms.most_pieces());
             reserves.pieces.sets.hold(reserves.sets.most_pieces());
-            // Those made ready for a step of this lot still to come.
-            reserves.pieces.transforms.raise(&mut reserves.transforms);
-            reserves.pieces.sets.raise(&mut reserves.sets);
             let raised = self.raise_cases(reserves, parts);
             // A case still borrowed is a fault of construction: the step goes on, such a case
             // grows in a walk later at worst.
