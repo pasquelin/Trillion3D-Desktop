@@ -1,0 +1,128 @@
+# The bench of the delay of the conductor's wake (bench/prep-frame-attente, spec 380), on the
+# machines of GitHub. `check` builds it, lints it, runs its tests, then, on macOS, a trial in pieces:
+# the check of a lot (lot.yml) reads only the lock of a bench. `virtual-machine` replays part A on a
+# virtual macOS machine (issue #143), only when asked: by hand, or by pushing the branch
+# `lot/frame-attente-mesure-virtuelle`. Its figures hold for that virtual machine alone; they are
+# never a measure of performance (docs/regles/08-machine-de-reference.md).
+name: wake delay
+
+on:
+  push:
+    branches: ["lot/frame-attente-**"]
+  workflow_dispatch:
+
+concurrency:
+  group: wake-delay-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  BENCH: bench/prep-frame-attente
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check of the bench (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            bench/prep-frame-attente
+            bench/prep-frame-attente/timed
+      # The arguments of `dev.bench.check` for one project.
+      - name: Format, lints and tests of the command and of the timed program
+        run: |
+          for project in "$BENCH" "$BENCH/timed"; do
+            cargo fmt --manifest-path "$project/Cargo.toml" --check
+            cargo clippy --locked --manifest-path "$project/Cargo.toml" --all-targets -- -D warnings
+            cargo test --locked --manifest-path "$project/Cargo.toml"
+          done
+      # A trial, never a measure: a few waits per series. A command pauses (3) past one minute, and
+      # the next one goes on from the pieces kept, until the result is written.
+      - name: A trial in pieces (macOS)
+        if: runner.os == 'macOS'
+        env:
+          T3DD_PREP_FRAME_PARTS: A
+          T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES: unset,critical,fifo
+          T3DD_PREP_FRAME_A_LOAD_CLASSES: critical
+          T3DD_PREP_FRAME_A_FORMS: W1,W3,W5
+          T3DD_PREP_FRAME_A_DEADLINES_NS: 1000000,4000000,8333333,16666667,33333333
+          T3DD_PREP_FRAME_A_WAITS: "20"
+          T3DD_PREP_FRAME_A_SECOND_PASS_WAITS: "40"
+          T3DD_PREP_FRAME_A_GRID_SECONDS: "1"
+          T3DD_PREP_FRAME_A_RESUME: trial
+          T3DD_PREP_FRAME_A_MINUTES: "1"
+        run: |
+          for command in $(seq 30); do
+            status=0
+            cargo run --locked --manifest-path "$BENCH/Cargo.toml" \
+              --target-dir target/bench/prep-frame-attente -- --trial || status=$?
+            echo "command $command: $status"
+            [ "$status" = 3 ] || exit "$status"
+          done
+          echo "no result after the last command"
+          exit 1
+
+  virtual-machine:
+    name: Part A on a virtual machine (load ${{ matrix.load }})
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'lot/frame-attente-mesure-virtuelle'
+    needs: check
+    runs-on: macos-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        # The classes of the load threads: none, that of the conductor, one thread in two of each.
+        include:
+          - load: unset
+            classes: unset
+          - load: critical
+            classes: critical
+          - load: mixed
+            classes: unset,critical
+    env:
+      RESULT: bench/resultats/P1/prep-frame-attente-machine-virtuelle-charge-${{ matrix.load }}.json
+      T3DD_PREP_FRAME_PARTS: A
+      # W1, the wait of the engine, in the class of the conductor and in none; W2, the plain sleep,
+      # its witness. The other ways are chosen on the machine of measure.
+      T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES: unset,critical
+      T3DD_PREP_FRAME_A_LOAD_CLASSES: ${{ matrix.classes }}
+      T3DD_PREP_FRAME_A_FORMS: W1,W2
+      T3DD_PREP_FRAME_A_DEADLINES_NS: 1000000,4000000,8333333,16666667,20000000,33333333
+      T3DD_PREP_FRAME_A_GRID_SECONDS: "34"
+      # The second pass belongs to the machine of measure: the least waits here.
+      T3DD_PREP_FRAME_A_SECOND_PASS_WAITS: "1000"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update --profile minimal
+      - name: Part A
+        run: >-
+          cargo run --locked --manifest-path "$BENCH/Cargo.toml"
+          --target-dir target/bench/prep-frame-attente -- --output "$RESULT"
+      - name: Keep the result and its raw files
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: wake-delay-virtual-machine-${{ matrix.load }}
+          path: |
+            ${{ env.RESULT }}
+            bench/resultats/brut/prep-frame-attente/
+          if-no-files-found: warn
+          retention-days: 30

@@ -4,6 +4,7 @@
 //! series (10⁵ by default, `002-boucle-d-image` A22.7), and only under the load of the same class
 //! (command 2 of the fiche). A way is a form of one class of the waiting thread.
 
+use crate::pieces::{Launch, numbers, under};
 use crate::{fields, rules};
 use bench_runner::NANOS_PER_SECOND;
 use serde_json::{Value, json};
@@ -43,21 +44,14 @@ impl Way {
     }
 }
 
-/// One launch of the timed program in the second pass: its name (that of its files in the raw
-/// folder) and its settings.
-#[derive(Debug)]
-pub struct Launch {
-    pub name: String,
-    pub params: Value,
-}
-
-/// The launches of the second pass: for every load, one launch of the relative deadlines and one
-/// launch per grid rate, each of the one `way`, with `waits` waits in every series. Only the
+/// The launches of the second pass: for every load, one launch per relative deadline and one
+/// per grid rate, each of the one `way`, with `waits` waits in every series: the longest launch is
+/// one series, so that a measure in pieces (`pieces.rs`) loses little when it stops. Only the
 /// deadlines and the grid steps Q-W1 reads ([`rules::reads_the_deadline`]) run: a series outside
 /// its window would take hours that no rule reads.
 ///
-/// `a` is the settings of part A as the first pass ran them. The series limit of the relative
-/// launch is lifted to `waits` times the longest deadline, so that no series is cut short; a grid
+/// `a` is the settings of part A as the first pass ran them. The series limit of a relative
+/// launch is lifted to `waits` times its deadline, so that no series is cut short; a grid
 /// runs alone in its launch for the least whole seconds that hold `waits` steps at its rate,
 /// rather than every grid for the seconds the slowest rate needs.
 pub fn launches(a: &Value, loads: &[(String, u64)], way: &Way, waits: u64) -> Vec<Launch> {
@@ -71,13 +65,10 @@ pub fn launches(a: &Value, loads: &[(String, u64)], way: &Way, waits: u64) -> Ve
                 .is_some_and(rules::reads_the_deadline)
         })
         .collect();
-    let longest = deadlines.iter().copied().max().unwrap_or(0);
     let mut out = Vec::new();
     for (load, threads) in loads {
         let base = |deadlines_ns: &[u64], grid_hz: &[u64]| {
-            let mut params = a.clone();
-            params[fields::LOAD] = json!(load);
-            params[fields::LOAD_THREADS] = json!(threads);
+            let mut params = under(a, load, *threads);
             params[fields::CONDUCTOR_CLASSES] = json!([way.class]);
             params[fields::FORMS] = json!([way.form]);
             params[fields::WAITS] = json!(waits);
@@ -86,11 +77,11 @@ pub fn launches(a: &Value, loads: &[(String, u64)], way: &Way, waits: u64) -> Ve
             params
         };
         let named = format!("a2-{load}-{}-{}", way.class, way.form);
-        if !deadlines.is_empty() {
-            let mut params = base(&deadlines, &[]);
-            params[fields::SERIES_LIMIT_NS] = json!(waits.saturating_mul(longest));
+        for &deadline in &deadlines {
+            let mut params = base(&[deadline], &[]);
+            params[fields::SERIES_LIMIT_NS] = json!(waits.saturating_mul(deadline));
             out.push(Launch {
-                name: format!("{named}-relative"),
+                name: format!("{named}-deadline-{deadline}"),
                 params,
             });
         }
@@ -104,14 +95,6 @@ pub fn launches(a: &Value, loads: &[(String, u64)], way: &Way, waits: u64) -> Ve
         }
     }
     out
-}
-
-/// The whole numbers of a list of the settings; none when it is not one.
-fn numbers(list: &Value) -> impl Iterator<Item = u64> + '_ {
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_u64)
 }
 
 #[cfg(test)]
@@ -140,7 +123,7 @@ mod tests {
         }
     }
 
-    /// One launch of the relative deadlines and one per rate, for each load, the class and the
+    /// One launch per relative deadline and one per rate, for each load, the class and the
     /// forms cut to the one way chosen.
     #[test]
     fn the_second_pass_runs_the_chosen_way_only() {
@@ -150,10 +133,12 @@ mod tests {
         assert_eq!(
             names,
             [
-                "a2-A-repos-critical-W5-relative",
+                "a2-A-repos-critical-W5-deadline-1000000",
+                "a2-A-repos-critical-W5-deadline-33333333",
                 "a2-A-repos-critical-W5-grid-30",
                 "a2-A-repos-critical-W5-grid-240",
-                "a2-A-charge-critical-W5-relative",
+                "a2-A-charge-critical-W5-deadline-1000000",
+                "a2-A-charge-critical-W5-deadline-33333333",
                 "a2-A-charge-critical-W5-grid-30",
                 "a2-A-charge-critical-W5-grid-240",
             ]
@@ -163,8 +148,8 @@ mod tests {
             assert_eq!(launch.params["forms"], json!(["W5"]));
             assert_eq!(launch.params["waits"], json!(100_000));
         }
-        assert_eq!(made[3].params["load"], json!("A-charge"));
-        assert_eq!(made[3].params["load_threads"], json!(8));
+        assert_eq!(made[4].params["load"], json!("A-charge"));
+        assert_eq!(made[4].params["load_threads"], json!(8));
     }
 
     /// The second pass runs under the load of the same class (command 2) and under no other:
@@ -190,34 +175,33 @@ mod tests {
         assert_eq!(
             names,
             [
-                "a2-A-repos-critical-W5-relative",
+                "a2-A-repos-critical-W5-deadline-1000000",
+                "a2-A-repos-critical-W5-deadline-33333333",
                 "a2-A-repos-critical-W5-grid-30",
                 "a2-A-repos-critical-W5-grid-240",
             ]
         );
+        assert_eq!(made[1].params["deadlines_ns"], json!([33_333_333]));
         assert_eq!(
-            made[0].params["deadlines_ns"],
-            json!([1_000_000, 33_333_333])
-        );
-        assert_eq!(
-            made[0].params["series_limit_ns"],
+            made[1].params["series_limit_ns"],
             json!(100_000_u64 * 33_333_333)
         );
     }
 
-    /// No series of the second pass is cut short: the longest relative deadline gets every wait
+    /// No series of the second pass is cut short: each relative deadline gets every wait
     /// asked within the series limit, and every grid at least as many steps.
     #[test]
     fn every_series_of_the_second_pass_gets_its_waits() {
         let loads = [("A-repos".to_owned(), 0)];
         let waits = 100_000;
         let made = launches(&part_a(), &loads, &way(), waits);
-        let relative = &made[0].params;
-        assert_eq!(relative["grid_hz"], json!([]));
-        assert_eq!(relative["deadlines_ns"], json!([1_000_000, 33_333_333]));
-        let limit = relative["series_limit_ns"].as_u64().unwrap_or(0);
-        assert!(limit / 33_333_333 >= waits, "{limit}");
-        for (launch, hz) in made[1..].iter().zip([30, 240]) {
+        for (launch, deadline) in made[..2].iter().zip([1_000_000, 33_333_333]) {
+            assert_eq!(launch.params["grid_hz"], json!([]));
+            assert_eq!(launch.params["deadlines_ns"], json!([deadline]));
+            let limit = launch.params["series_limit_ns"].as_u64().unwrap_or(0);
+            assert!(limit / deadline >= waits, "{limit}");
+        }
+        for (launch, hz) in made[2..].iter().zip([30, 240]) {
             assert_eq!(launch.params["deadlines_ns"], json!([]));
             assert_eq!(launch.params["grid_hz"], json!([hz]));
             let seconds = launch.params["grid_seconds"].as_u64().unwrap_or(0);

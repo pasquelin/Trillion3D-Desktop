@@ -263,6 +263,9 @@ struct Params {
     series_limit_ns: u64,
     round_waits: u64,
     grid_hz: Vec<u64>,
+    /// The rates of the measure that ran in launches before this one: a grid run in a launch of
+    /// its own keeps the orders and the first classes of a launch of every rate.
+    grid_rates_before: usize,
     grid_seconds: u64,
     warmup_waits: u64,
     settle_ms: u64,
@@ -290,6 +293,7 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
         series_limit_ns: r.whole(fields::SERIES_LIMIT_NS)?,
         round_waits: r.whole(fields::ROUND_WAITS)?,
         grid_hz: r.wholes(fields::GRID_HZ)?,
+        grid_rates_before: r.count(fields::GRID_RATES_BEFORE)?,
         grid_seconds: r.whole(fields::GRID_SECONDS)?,
         warmup_waits: r.whole(fields::WARMUP_WAITS)?,
         settle_ms: r.whole(fields::SETTLE_MS)?,
@@ -473,6 +477,22 @@ fn first_class(rng: &mut SplitMix64, classes: usize) -> usize {
     rng.below(classes as u64) as usize
 }
 
+/// The first class of the grids of a launch, drawn from the seed, `rng` then moved past the orders
+/// of the `rates_before` rates that ran in launches before this one: with no relative deadline, the
+/// launches of one rate each draw what one launch of every rate draws.
+fn first_grid_draw(
+    rng: &mut SplitMix64,
+    forms: usize,
+    classes: usize,
+    rates_before: usize,
+) -> usize {
+    let drawn = first_class(rng, classes);
+    for _ in 0..rates_before {
+        rng.order(forms);
+    }
+    drawn
+}
+
 /// Runs `waits` waits of `form` until `deadline` after each start, on the calling thread (a
 /// waiting thread), into `s`, with the CPU time and the elapsed time around them.
 fn relative_chunk(
@@ -611,8 +631,8 @@ fn measure<'a>(
     // in each class at every other rate. The thermal
     // pressure around each grid is published: a pair whose two grids did not run under the same
     // pressure is given no verdict (`rules.rs`).
-    let drawn = first_class(rng, classes);
-    for (rate_index, &hz) in p.grid_hz.iter().enumerate() {
+    let drawn = first_grid_draw(rng, p.forms.len(), classes, p.grid_rates_before);
+    for (rate_index, &hz) in (p.grid_rates_before..).zip(&p.grid_hz) {
         let steps = p.grid_seconds * hz;
         let step_ns = grid_offset_ns(1, hz);
         for (position, k) in rng.order(p.forms.len()).into_iter().enumerate() {
@@ -812,6 +832,21 @@ mod tests {
                 assert_eq!(firsts.iter().filter(|&&c| c == 0).count(), 2, "{firsts:?}");
                 assert_ne!(firsts[0], firsts[1]);
             }
+        }
+    }
+
+    /// A launch of the third rate alone draws the first class and the order of the forms that a
+    /// launch of every rate draws for its third rate.
+    #[test]
+    fn a_grid_in_its_own_launch_keeps_the_draws_of_a_whole_one() {
+        let (forms, classes) = (7, 3);
+        for seed in 0..8 {
+            let mut whole = SplitMix64::new(seed);
+            let drawn = first_grid_draw(&mut whole, forms, classes, 0);
+            let orders: Vec<_> = (0..3).map(|_| whole.order(forms)).collect();
+            let mut alone = SplitMix64::new(seed);
+            assert_eq!(first_grid_draw(&mut alone, forms, classes, 2), drawn);
+            assert_eq!(alone.order(forms), orders[2]);
         }
     }
 

@@ -37,6 +37,8 @@ pub const FORM: &str = "form";
 pub const FORMS: &str = "forms";
 pub const GRID: &str = "grid";
 pub const GRID_HZ: &str = "grid_hz";
+/// How many rates of the measure ran in launches before this one (a measure in pieces).
+pub const GRID_RATES_BEFORE: &str = "grid_rates_before";
 pub const GRID_SECONDS: &str = "grid_seconds";
 pub const IDLE: &str = "idle";
 pub const IQR: &str = "iqr";

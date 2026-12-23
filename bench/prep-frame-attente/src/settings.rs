@@ -2,6 +2,7 @@
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
 use crate::fields;
+use crate::pieces::Resume;
 use bench_runner::{DERIVED, Stop, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Value, json};
 
@@ -87,6 +88,8 @@ pub const DEFAULT_GRID_HZ: &str = "30,60,120,144,240";
 const DEFAULT_GRID_SECONDS: u64 = 60;
 const DEFAULT_WARMUP_WAITS: u64 = 10;
 const DEFAULT_SETTLE_MS: u64 = 2000;
+/// No limit on the time of a command that resumes part A.
+const NO_TIME_LIMIT: u64 = 0;
 
 const DEFAULT_B_WAKES: u64 = 100_000;
 const LEAST_B_WAKES: u64 = 1000;
@@ -151,6 +154,8 @@ pub struct Settings {
     pub a: Value,
     /// The waits of every series of the second pass of part A (`second_pass.rs`).
     pub a_second_pass_waits: u64,
+    /// Part A in pieces kept from one command to the next (`pieces.rs`); `None`: in one go.
+    pub a_resume: Option<Resume>,
     pub loads: Vec<(String, u64)>,
     pub b: Value,
     pub c_periods_ns: Vec<u64>,
@@ -182,6 +187,10 @@ fn count(name: &str, auto: u64) -> Result<(u64, String), Stop> {
 const A_CONDUCTOR_CLASSES_VAR: &str = "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES";
 /// The variable of the setting `a_load_classes`.
 const A_LOAD_CLASSES_VAR: &str = "T3DD_PREP_FRAME_A_LOAD_CLASSES";
+/// The variable of the setting `a_resume`.
+const A_RESUME_VAR: &str = "T3DD_PREP_FRAME_A_RESUME";
+/// The variable of the time of a command that resumes part A.
+const A_MINUTES_VAR: &str = "T3DD_PREP_FRAME_A_MINUTES";
 /// What the name of a result says before the classes of the load threads.
 const LOAD_CLASSES_IN_THE_NAME: &str = "charge";
 /// The variable of the setting `b_kept_percent`.
@@ -282,6 +291,33 @@ fn classes_need_part_a(
     Ok(())
 }
 
+/// The resumption asked by `name` and `minutes`. The name is that of a folder: letters, digits and
+/// dashes only. Part A alone runs in pieces: another part would run again at every command.
+fn resume_of(parts: &[&str], name: Option<String>, minutes: u64) -> Result<Option<Resume>, Stop> {
+    let Some(name) = name else {
+        if minutes == NO_TIME_LIMIT {
+            return Ok(None);
+        }
+        return Err(Stop::Usage(format!(
+            "{A_MINUTES_VAR}={minutes} needs {A_RESUME_VAR}: what a command leaves is lost without it"
+        )));
+    };
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(Stop::Usage(format!(
+            "{A_RESUME_VAR} must be letters, digits and dashes, not '{name}'"
+        )));
+    }
+    if parts != ["A"] {
+        return Err(Stop::Usage(format!(
+            "{A_RESUME_VAR} resumes part A alone: set {PARTS_VAR}=A"
+        )));
+    }
+    Ok(Some(Resume {
+        name,
+        minutes: (minutes != NO_TIME_LIMIT).then_some(minutes),
+    }))
+}
+
 /// The performance cores, as the system gives them; `None` on a machine with one kind of core
 /// or none read.
 fn performance_cores() -> Option<u64> {
@@ -359,6 +395,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             .saturating_mul(NANOS_PER_SECOND),
         fields::ROUND_WAITS: whole_setting("T3DD_PREP_FRAME_A_ROUND_WAITS", DEFAULT_ROUND_WAITS, 1)?,
         fields::GRID_HZ: wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_A_GRID_HZ", DEFAULT_GRID_HZ, 1)?,
+        fields::GRID_RATES_BEFORE: 0,
         fields::GRID_SECONDS: whole_setting("T3DD_PREP_FRAME_A_GRID_SECONDS", DEFAULT_GRID_SECONDS, 1)?,
         fields::WARMUP_WAITS: whole_setting("T3DD_PREP_FRAME_A_WARMUP_WAITS", DEFAULT_WARMUP_WAITS, 0)?,
         fields::SETTLE_MS: whole_setting("T3DD_PREP_FRAME_A_SETTLE_MS", DEFAULT_SETTLE_MS, 0)?,
@@ -370,6 +407,11 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "T3DD_PREP_FRAME_A_SECOND_PASS_WAITS",
         DEFAULT_SECOND_PASS_WAITS,
         least_waits,
+    )?;
+    let a_resume = resume_of(
+        &parts,
+        setting_text(A_RESUME_VAR)?,
+        whole_setting(A_MINUTES_VAR, NO_TIME_LIMIT, 0)?,
     )?;
 
     // Part B.
@@ -498,6 +540,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         images_per_second,
         a,
         a_second_pass_waits,
+        a_resume,
         loads,
         b,
         c_periods_ns,
@@ -526,6 +569,7 @@ impl Settings {
             "images_per_second": self.images_per_second,
             "a": self.a,
             "a_second_pass_waits": self.a_second_pass_waits,
+            "a_resume": self.a_resume.as_ref().map(|r| json!({ "name": r.name, "minutes": r.minutes })),
             "a_loads": self.loads.iter().map(|(l, t)| json!({ fields::LOAD: l, fields::LOAD_THREADS: t })).collect::<Vec<_>>(),
             "b": self.b,
             "c": {
@@ -590,6 +634,32 @@ mod tests {
             named_with(&["A"], &["unset", "critical", "fifo"], &["unset"]),
             "bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo.json"
         );
+    }
+
+    /// A resumption is a folder name, for part A alone; a time without one is refused.
+    #[test]
+    fn a_resumption_is_a_plain_name_for_part_a_alone() {
+        let night = || Some("night-1".to_owned());
+        assert!(matches!(resume_of(&PARTS, None, 0), Ok(None)));
+        assert!(matches!(
+            resume_of(&["A"], night(), 0),
+            Ok(Some(Resume { minutes: None, .. }))
+        ));
+        assert!(matches!(
+            resume_of(&["A"], night(), 60),
+            Ok(Some(Resume { name, minutes: Some(60) })) if name == "night-1"
+        ));
+        for (parts, name, minutes) in [
+            (&["A"][..], None, 60),
+            (&PARTS[..], night(), 0),
+            (&["A"][..], Some("../out".to_owned()), 0),
+            (&["A"][..], Some(String::new()), 0),
+        ] {
+            assert!(matches!(
+                resume_of(parts, name, minutes),
+                Err(Stop::Usage(_))
+            ));
+        }
     }
 
     /// Classes asked without part A: refused, and never in the name.
