@@ -184,10 +184,9 @@ The views take cases in the resource table when the device opens: two per region
 settings, counted in `gpu.table.resource_slots`. A table too small refuses the opening with
 `gpu.table_full`.
 
-The ring grows in two service points. The first makes the new
-buffer. The next one, once the buffer is resident, writes its views and changes the ring. The images
-in flight still read the old buffer: it is given back, with its views, once the card passed them. No
-image waits. `gpu.memory.trim` brings the ring back to its setting by the same steps.
+The ring grows in two service points. The first makes the new buffer. The next one, once the buffer
+is resident, writes its views and changes the ring. The images in flight still read the old buffer:
+it is given back, with its views, once the card passed them. No image waits. `gpu.memory.trim` brings the ring back to its setting by the same steps.
 
 An image holds the change from the claim of its region until its submission. A region open ahead of its
 image does not: it opens again in the new buffer. An image that starts at the very moment of the change

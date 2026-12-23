@@ -45,8 +45,8 @@ use crate::graph::{GraphDesk, GraphFacts, Opening, OutputGraph, output_name};
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
 use crate::settings::{
-    LayerImagesChoice, PresentBaseSettings, PresentFinalSettings, PresentInFlightSettings,
-    PresentOutputSettings,
+    InFlightReason, LayerImagesChoice, PresentBaseSettings, PresentFinalSettings,
+    PresentInFlightSettings, PresentOutputSettings,
 };
 use crate::stage::{OutputShared, OutputState, PresentStage};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
@@ -308,7 +308,7 @@ struct Output {
     /// its shared state is made anew: no stage is posed for it before.
     period_with: Option<PeriodKey>,
     /// The images in flight and their reason as last looked at, for `present.in_flight_changed`.
-    in_flight_said: Option<(u32, crate::settings::InFlightReason)>,
+    in_flight_said: Option<(u32, InFlightReason)>,
 }
 
 /// What the period of an output is posed from: the cadence of fallback

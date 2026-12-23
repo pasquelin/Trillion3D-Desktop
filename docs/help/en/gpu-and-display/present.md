@@ -111,11 +111,11 @@ presents only where the module `window` runs and the host has a conductor; other
   (`in_flight_effective`) and why (`in_flight_reason`): as chosen, as `auto` decides, or held one
   under the images of the layer, or one under `gpu.images_in_flight_capacity`, the image recorded
   taking the last. The windows of one card share that number, each keeping one at least: with the
-  default of 3, two windows keep one image each. `auto` keeps one image, the least latency, while the work of an image holds in a
-  refresh (`auto_one_the_work_holds`). It goes to two when images are late, still
-  in flight at the next refresh (`auto_two_images_late`) or when the work passes its share of a refresh
-  (`auto_two_the_work_is_long`), and comes back to one after `present.in_flight.hysteresis_ms`
-  without an image late. `present.in_flight_changed` says each change. A refresh that finds too many
+  default of 3, two windows keep one image each. `auto` keeps one image, the least latency, while
+  the work of an image holds in a refresh (`auto_one_the_work_holds`). It goes to two when images are
+  late, still in flight at the next refresh (`auto_two_images_late`) or when the work passes its share
+  of a refresh (`auto_two_the_work_is_long`), and comes back to one after
+  `present.in_flight.hysteresis_ms` without an image late. `present.in_flight_changed` says each change. A refresh that finds too many
   images in flight waits for the end of one, not for the next refresh.
 - **A window closes, or the engine stops**: its surface goes first, then the window. Under Apple
   the main thread destroys it once its thread deposited it, and waits for that; elsewhere the

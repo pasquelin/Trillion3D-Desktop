@@ -113,9 +113,9 @@ impl InFlightReason {
 }
 
 /// The images in flight an output keeps: `asked` (`present.images_in_flight`), `auto` as its rule
-/// last said (`auto`, one of its reasons), held under
-/// `layer_cap` (the images of the layer of its surface less one; 0 before a surface) and under
-/// `device_cap` (`gpu.images_in_flight_capacity` less one; 0 before a device is read), and why.
+/// last said (`auto`, one of its reasons), held under `layer_cap` (the images of the layer of its
+/// surface less one; 0 before a surface) and under `device_cap` (its share of
+/// `gpu.images_in_flight_capacity` less one; 0 before a device is read), and why.
 /// At least one: an output with none in flight would never present.
 pub fn images_in_flight(
     asked: InFlightChoice,

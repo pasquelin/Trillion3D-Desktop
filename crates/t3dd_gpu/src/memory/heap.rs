@@ -880,11 +880,10 @@ impl GpuDevice {
             of_kind,
             empty,
         } = &mut *set;
-        let opened = |number: usize| open.get(number).and_then(|slot| slot.open());
         let mut kept = [None; MemoryKind::ALL.len()];
         if keep_one {
             for number in empty.iter() {
-                if let Some(block) = opened(number) {
+                if let Some(block) = open.get(number).and_then(|slot| slot.open()) {
                     let smallest = &mut kept[block.kind.rank()];
                     let this = (block.bytes, number);
                     *smallest = Some(smallest.map_or(this, |least: (u64, usize)| least.min(this)));

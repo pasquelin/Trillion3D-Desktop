@@ -934,28 +934,29 @@ impl UploadRing {
         // still sealed. Nothing counts a refusal into a sealed region.
         let slices = held.refused_slices.swap(0, Ordering::Relaxed);
         // Relaxed: written by the openings and the service, a demand answered twice at worst.
-        let wanted = if slices == 0 {
+        let (wanted, answered) = if slices == 0 {
             if taken <= self.answered.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            wanted_ahead(
+            let wanted = wanted_ahead(
                 taken,
                 self.region_bytes(),
                 self.grow_permille,
                 UPLOAD_BYTES_HIGHEST,
-            )
+            );
+            (wanted, taken)
         } else {
-            wanted_region_bytes(
+            let wanted = wanted_region_bytes(
                 taken,
                 held.refused_bytes.swap(0, Ordering::Relaxed),
                 slices,
                 align,
                 UPLOAD_BYTES_HIGHEST,
-            )
+            );
+            (wanted, wanted)
         };
         if wanted != 0 {
-            self.answered
-                .fetch_max(if slices == 0 { taken } else { wanted }, Ordering::Relaxed);
+            self.answered.fetch_max(answered, Ordering::Relaxed);
             // Relaxed: read and consumed by the service point.
             self.wanted.fetch_max(wanted, Ordering::Relaxed);
         }
@@ -2492,24 +2493,19 @@ mod tests {
         let turn = |bytes: u64| {
             assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
             assert!(device.take_upload_chunk(0, bytes, &mut |_| {}).is_ok());
-            let main = device.queues().native(QueueRole::Main);
-            let value = reference(&device).simulate_submission(main);
-            let point = TimelinePoint {
-                role: QueueRole::Main,
-                value,
-            };
-            assert_eq!(ring.seal(0, point), Ok(()));
-            reference(&device).simulate_progress(main, value);
+            let value = submit_image(&device, 0);
+            reach(&device, value);
             assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
             serve_ring_steps(&device, false);
             serve_ring_steps(&device, false);
+            let main = device.queues().native(QueueRole::Main);
             let nothing = reference(&device).simulate_submission(main);
             let point = TimelinePoint {
                 role: QueueRole::Main,
                 value: nothing,
             };
             let _ = ring.seal(0, point);
-            reference(&device).simulate_progress(main, nothing);
+            reach(&device, nothing);
         };
         turn(share / align * align);
         assert_eq!((ring.region_bytes(), ring.switched()), (set, 0));
