@@ -23,6 +23,16 @@ Source :
 - Aucune question au mainteneur n'est citée pour ce lot.
 - `rendu-L2` doit être fusionné : il n'a pas de dossier propre dans ce plan (il fait peut-être partie de la spec 240) : à vérifier au départ.
 
+## Précisions de réalisation
+
+- Les choix du dessin sont dans `014-rendu-de-la-scene`, §3.18.
+- Le lot branche aussi les aides dans l'éditeur (consigne du 2026-12-23) : grille, axes, contour et
+  poignées, prises à la souris. La vue provisoire reste, avec les cas de `009-editeur` §3.10.
+- `the_grid_of_the_engine_is_that_of_this_view` compare la grille à celle de la vue provisoire.
+  `the_grid_of_the_card_is_that_of_the_processor` compare la carte au même calcul.
+- Les essais du rendu vivent dans `R/src/module/helper_tests.rs` et
+  `R/src/module/sealed_tests/helpers.rs`, pas dans `R/tests/helpers.rs` : leur banc est privé à la crate.
+
 ## Rapport
 
 (à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)

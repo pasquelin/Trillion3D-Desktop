@@ -306,8 +306,12 @@ l'éditeur dans le monde que le rendu lit. Le module `editor_display` donne à l
 fenêtre les vues du rendu, porte les objets dans le monde du moteur et lui fait jouer un pas, car la
 piste principale est en pause. Le rendu dessine la vue par défaut. La vue provisoire se montre dans
 quatre cas : le rendu n'a pas encore d'image, la machine n'a pas de carte, la scène dépasse
-`editor.chart.view_boxes_at_most` objets, ou la personne éteint `editor.view.drawn_by_engine`. Elle seule dessine la grille, le contour et les poignées, jusqu'au lot
-`rendu-aides` ; sous la vue du rendu, aucune poignée invisible ne se prend.
+`editor.chart.view_boxes_at_most` objets, ou la personne éteint `editor.view.drawn_by_engine`.
+
+**Précision de réalisation (`rendu-aides`).** Le rendu dessine aussi la grille et les axes du sol, le contour
+de l'objet choisi et les poignées. `space.rs` écrit la géométrie des poignées et des arêtes une seule fois :
+les deux vues la dessinent, et la souris prend les poignées par elle. L'éditeur donne au rendu trois lots
+d'aide à chaque image composée ; le rendu ne refait rien quand ils n'ont pas changé.
 
 ### 3.11 Le rapport entre ses composants et `t3dd_ui` : tranché
 

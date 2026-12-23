@@ -144,9 +144,12 @@ its light as the camera comes closer or goes away, darker far away. All three ar
 **Who draws the view.** The engine draws the 3D view on the graphics card (its module `render`): each
 entity that has a shape is a box of its size and its colour, seen from the camera of the editor. The
 processor draws the view until the first image of the engine is there, on a machine without a
-graphics card, and past `editor.chart.view_boxes_at_most` entities. The engine does not draw the
-grid of the floor, the outline of the entity chosen nor the handles that move it yet: put
-`editor.view.drawn_by_engine` off to have them, drawn by the processor. The change is taken at once.
+graphics card, and past `editor.chart.view_boxes_at_most` entities. The engine draws the grid and the
+axes of the floor too, which the objects hide, then the outline of the entity chosen and the handles
+that move it, seen through the objects. Drag a handle to move the entity along its axis: both views
+take the pointer at the same places. Their inks are mixed as light is, so that a faint line may look a
+little lighter than the processor draws it. Put `editor.view.drawn_by_engine` off to have the view
+drawn by the processor; the change is taken at once.
 
 The engine draws with the packages of shaders of the project (`shader.package.dir`, in
 `settings/project.toml`), sealed by the key the editor was built with (`T3DD_GPU_SHADER_TRUST_KEY`,

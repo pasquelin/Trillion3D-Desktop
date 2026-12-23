@@ -16,7 +16,7 @@ pub mod batch;
 pub(crate) mod card;
 pub(crate) mod feed;
 pub(crate) mod given;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod grid;
 pub(crate) mod passes;
 
