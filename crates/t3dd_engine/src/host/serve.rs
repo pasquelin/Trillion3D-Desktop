@@ -78,7 +78,7 @@ impl RunningHost {
             // Nothing to give when the program holds no track.
             opener_closed: AtomicBool::new(program_track.is_none()),
             track_opened: Arc::new(AtomicBool::new(false)),
-            loop_waker: Arc::clone(service_loop.waker()),
+            loop_waker: Some(Arc::clone(service_loop.waker())),
             agent,
             scheduler: Arc::downgrade(&service_loop.scheduler),
             grants,

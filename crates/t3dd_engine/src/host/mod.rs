@@ -21,7 +21,7 @@ use t3dd_command::{
     Registry, ServiceWaker, StepSink, TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_reflect::Reflect;
-use t3dd_settings::SettingSetDecl;
+use t3dd_settings::{SettingSetDecl, SettingsRegistry};
 use t3dd_tasks::{DedicatedSpec, DedicatedThread, Scheduler};
 
 pub use serve::Serve;
@@ -165,6 +165,21 @@ impl HostState {
         self.event_sorts.load(Ordering::Relaxed)
     }
 
+    /// Calls the follower of `set`, one of `sets` in the order of the launch, with its new values,
+    /// when the program follows it.
+    pub(crate) fn tell_follower(
+        &self,
+        sets: &[&'static SettingSetDecl],
+        set: &SettingSetDecl,
+        values: &dyn Reflect,
+    ) {
+        if let Some(rank) = rank_of(sets, set)
+            && let Some(follower) = self.followers.get(rank).and_then(|slot| slot.get())
+        {
+            follower(values);
+        }
+    }
+
     /// Whether the loop is parked, or about to be, nothing to do.
     pub fn asleep(&self) -> bool {
         self.asleep.load(Ordering::Acquire)
@@ -209,7 +224,47 @@ impl LaunchGrants {
     }
 }
 
-/// What a server of the host receives: the frozen
+/// The sets a program reads and follows, as the start resolved them.
+pub(crate) struct SetsOfProgram {
+    /// The sets the program passed, then those of the modules it declares or runs (amendment 110).
+    pub(crate) sets: Arc<[&'static SettingSetDecl]>,
+    /// Their values, by the same rank.
+    pub(crate) resolved: Vec<Box<dyn Reflect>>,
+    /// The modules of the program, each with whether it starts on.
+    pub(crate) modules_on: Box<[(ModuleName, bool)]>,
+}
+
+impl SetsOfProgram {
+    /// Those of a program that passes `passed`, its modules those of `declared`, as `registry`
+    /// resolved them.
+    pub(crate) fn read(
+        passed: &[&'static SettingSetDecl],
+        declared: &DeclaredSettings,
+        registry: &SettingsRegistry,
+    ) -> Self {
+        let sets: Arc<[&'static SettingSetDecl]> =
+            passed.iter().chain(&declared.sets).copied().collect();
+        Self {
+            resolved: sets
+                .iter()
+                .filter_map(|set| registry.current(set, None))
+                .map(|values| {
+                    let copy: Box<dyn Reflect> = values.clone_set();
+                    copy
+                })
+                .collect(),
+            modules_on: declared
+                .modules
+                .iter()
+                .map(|module| (*module, crate::run::initially_on(registry, *module)))
+                .collect(),
+            sets,
+        }
+    }
+}
+
+/// What a server of the host, or a program beside a conductor
+/// ([`crate::Engine::served`]), receives: the frozen
 /// registry, the source of calls of an agent, dedicated threads, the resolved values of
 /// the sets the program passed and of those of the modules it declares, and whether each of these
 /// modules starts on.
@@ -225,7 +280,8 @@ pub struct ServedBy {
     pub(crate) track_opened: Arc<AtomicBool>,
     /// What wakes the service loop of the host, which the track of a program wakes to read the
     /// due of a stop its boundary armed.
-    pub(crate) loop_waker: Arc<LoopWaker>,
+    /// None with a conductor, whose loop plays the main track itself.
+    pub(crate) loop_waker: Option<Arc<LoopWaker>>,
     /// The number of the source of calls of the agent, taken from the registry after its freeze.
     pub(crate) agent: u32,
     pub(crate) scheduler: Weak<Scheduler>,
@@ -284,7 +340,7 @@ impl ServedBy {
         Ok(ProgramTrackOpener {
             commands: Arc::clone(&self.commands),
             track,
-            service: Some(Arc::clone(&self.loop_waker)),
+            service: self.loop_waker.clone(),
             opened: Arc::clone(&self.track_opened),
         })
     }
@@ -371,8 +427,7 @@ const DEDICATED_THREAD: &str = "a dedicated thread of the server";
 
 /// Opens the track the program holds — the main one, or that beside it —, its waker set, the
 /// calling thread becoming its holder (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 6 (i); `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`
-/// §3.5.1). Given once by [`ServedBy::program_track_opener`], or by
-/// [`crate::Engine::program_track_opener`] in a host with a conductor, sent to the thread
+/// §3.5.1). Given once by [`ServedBy::program_track_opener`], sent to the thread
 /// that will hold the track, consumed by [`ProgramTrackOpener::open`].
 pub struct ProgramTrackOpener {
     commands: Arc<Registry>,
@@ -396,27 +451,6 @@ pub struct ProgramTrackRefused {
 }
 
 impl ProgramTrackOpener {
-    /// The opener of `track`, which the program holds beside the main track of a conductor.
-    pub(crate) fn beside_a_conductor(commands: Arc<Registry>, track: TrackId) -> Self {
-        Self {
-            commands,
-            track,
-            service: None,
-            opened: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    /// The registry of commands of the host, frozen: what the program calls and reads beside its
-    /// track.
-    pub fn commands(&self) -> Arc<Registry> {
-        Arc::clone(&self.commands)
-    }
-
-    /// The track it opens.
-    pub fn track(&self) -> TrackId {
-        self.track
-    }
-
     /// Opens the track with the bounds of play of the program, `limits`, and sets `waker`, its
     /// own wake, from the calling thread, which becomes its holder: what reaches the track from
     /// another thread wakes it, nothing of its own does. Done before any server starts.

@@ -65,7 +65,7 @@ use self::limits::MemoryWatcher;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
 use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
 use crate::events::HostSorter;
-use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
+use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants, SetsOfProgram};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
     FacadeTrack, JournalWaker, Lent, LoopWaker, PlayerWaker, RegistryWaker, ServiceOnlyLoop,
@@ -144,8 +144,8 @@ pub enum MainTrackHolder {
     Program,
     /// The host holds the main track — its conductor, or the facade without one —, and the program
     /// holds a track of its own beside it: the commands of its sets play there by default, on its
-    /// thread, and no step nor image waits for them (`Engine::program_track_opener`,
-    /// `ServedBy::program_track_opener`).
+    /// thread, and no step nor image waits for them (`ServedBy::program_track_opener`, the
+    /// `ServedBy` of a host with a conductor given by `Engine::served`).
     Beside,
 }
 
@@ -805,11 +805,19 @@ fn freeze(
     // Their modules and their sets kept for the program, which reads and follows those values
     // (amendment 110).
     let (to_run, declared_waits, held) = match (declared, with_modules) {
-        (Some(declared), Some(StartModules::Run(conductor))) => (
-            Some((declared, conductor)),
-            Vec::new(),
-            crate::host::DeclaredSettings::default(),
-        ),
+        (Some(declared), Some(StartModules::Run(conductor))) => {
+            // A program beside the conductor reads and follows the values of the modules it runs;
+            // their codes are in the table of the host by the modules themselves.
+            let held = if launch.program.main_track == MainTrackHolder::Beside {
+                crate::host::DeclaredSettings {
+                    codes: Vec::new(),
+                    ..declared.settings_held()
+                }
+            } else {
+                crate::host::DeclaredSettings::default()
+            };
+            (Some((declared, conductor)), Vec::new(), held)
+        }
         (Some(declared), Some(StartModules::Declared(_))) => (
             None,
             declared.stop_waits().collect(),
@@ -1170,6 +1178,11 @@ pub(crate) struct StartParts {
     pub(crate) main_thread: Option<crate::run::MainThreadWait>,
     /// The watch of the stop signals of the system, from now to the end of the stop.
     pub(crate) signals: Option<SignalWatch>,
+    /// The dedicated threads a program beside a conductor starts, which the stop asks to end.
+    pub(crate) threads: Arc<Mutex<Vec<t3dd_tasks::DedicatedThread>>>,
+    /// The sets that program follows, told by the pass of the settings of the conductor; none in
+    /// a host whose program holds no track.
+    pub(crate) followed: Option<Arc<[&'static SettingSetDecl]>>,
 }
 
 /// The start common to every host up to the values of the commands in force, for a host with the
@@ -1531,6 +1544,8 @@ fn common_start(
         status_board,
         main_thread,
         signals,
+        threads: Arc::new(Mutex::new(Vec::new())),
+        followed: None,
     })
 }
 
@@ -1568,6 +1583,8 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         status_board: _,
         main_thread: _,
         signals,
+        threads,
+        followed: _,
     } = parts;
     // The main track, without a world, when the facade holds it; the program opens its own
     // otherwise, before any server (amendment 68 point 5).
@@ -1579,21 +1596,11 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     };
     // The sets the program passed, then those of the modules it declares, with their copies and
     // whether each module starts on: what its server reads and follows (amendment 110).
-    let host_sets: Arc<[&'static SettingSetDecl]> =
-        launch.sets.iter().chain(&declared.sets).copied().collect();
-    let modules_on = declared
-        .modules
-        .iter()
-        .map(|module| (*module, run::initially_on(service.registry(), *module)))
-        .collect();
-    let resolved_sets: Vec<Box<dyn Reflect>> = host_sets
-        .iter()
-        .filter_map(|set| service.registry().current(set, None))
-        .map(|values| {
-            let copy: Box<dyn Reflect> = values.clone_set();
-            copy
-        })
-        .collect();
+    let SetsOfProgram {
+        sets: host_sets,
+        resolved,
+        modules_on,
+    } = SetsOfProgram::read(launch.sets, &declared, service.registry());
     // The one sorter of the events of the host, taken by its loop at its birth.
     let sorter = HostSorter::taken(&commands)?;
     forget_posted_drain();
@@ -1659,11 +1666,11 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         grants,
         agent,
         sets: host_sets,
-        resolved: resolved_sets,
+        resolved,
         modules_on,
         steps,
         reads,
-        threads: Arc::new(Mutex::new(Vec::new())),
+        threads,
         _journal_wake: journal_wake,
     })
 }

@@ -79,6 +79,7 @@ l'interface décide comment présenter un résultat.
     - Une commande de piste des ensembles du programme y va quand son appel ne nomme aucune piste, ou nomme la piste principale. Un lot (`command.run_batch`) qui en contient une y va entier. Une commande globale va toujours à S2.
     - L'ordre des appels d'une même piste ne change pas. Rien n'ordonne les appels de deux pistes entre elles.
     - Aucun pas, aucune image et aucun arrêt n'attend le fil du programme. L'arrêt ferme sa piste : il répond `command.unavailable` aux appels de sa file ; ceux que tient sa frontière reçoivent leur réponse quand le programme la lâche.
+    - Le programme reçoit de l'hôte ce que reçoit un serveur (`Engine::served`, un `ServedBy`) : le registre, l'ouvreur de sa piste, les valeurs et les changements de ses ensembles et de ceux de ses modules, des fils dédiés. L'arrêt demande la fin de ces fils.
     - Un hôte sans piste de programme lit, à chaque appel, un mot écrit au gel.
   - **Rejeu.** Un rejeu par `script.run` nomme ses appels par la source `REPLAYED_SOURCE` (0) ; `send_out` lit `run` avant la plage du numéro ; seul le cachet d'une action de jeu garde le numéro de la source enregistrée.
 

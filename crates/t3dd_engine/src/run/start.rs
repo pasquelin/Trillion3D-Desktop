@@ -289,6 +289,9 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         status_board,
         pressure,
         signals,
+        state,
+        threads,
+        followed,
         ..
     } = parts;
     // Declared before the host of the modules and every part made below, so that a start refused
@@ -438,6 +441,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             },
             Arc::clone(&wait_out),
         ),
+        followed: followed.map(|sets| (sets, state)),
     }));
     // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
     let registry = service.registry();
@@ -603,6 +607,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             commands,
         }),
         main,
+        threads,
         journal_file,
         stop_limit,
         journal_closed_by: None,

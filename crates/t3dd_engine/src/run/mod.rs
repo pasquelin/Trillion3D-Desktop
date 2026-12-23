@@ -20,9 +20,10 @@ mod start;
 mod world;
 
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{
     ArgValue, EngineError, HostKind, HostProfile, KnownModule, NO_MODULES, Nanos, SessionSeed,
     TrackId,
@@ -33,8 +34,9 @@ use t3dd_frame::conductor::{ConductorStatus, FrameConductor};
 use t3dd_frame::track::FrameError;
 use t3dd_journal::IdleWakerHold;
 use t3dd_module::{BuildMark, ChangeCause, PresentModule, ServiceContext};
+use t3dd_settings::SettingSetDecl;
 use t3dd_settings::commands::{SettingsService, UserSave};
-use t3dd_tasks::{Scheduler, codes as scheduler_codes};
+use t3dd_tasks::{DedicatedThread, Scheduler, codes as scheduler_codes};
 
 pub(crate) use main_thread::{MainThreadWait, takes_the_main_thread};
 pub(crate) use modules::{
@@ -45,9 +47,9 @@ pub(crate) use world::{main_rate, main_types, step_period, world_declarations};
 
 use self::source::FacadeServices;
 use crate::boot::files::host_storage;
-use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, error, start_parts};
+use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, StartParts, start_parts};
 use crate::engine_commands::StopAsk;
-use crate::host::ProgramTrackOpener;
+use crate::host::{ServedBy, SetsOfProgram};
 use crate::stop::{LotsAtTheStop, StopReport, every_save_tried, finish, serve_the_stop};
 
 /// Puts `value` in the passage of one place `queue`, in place of a value not taken yet: the
@@ -215,11 +217,19 @@ impl EngineBuilder {
     /// inscribed after those of the foundation and before those of the modules, its codes in the
     /// table of the host. The start refuses `MainTrackHolder::Program` (`engine.main_track_held`),
     /// before any thread: a conductor holds the main track. `MainTrackHolder::Beside` gives the
-    /// program a track of its own ([`Engine::program_track_opener`]). `ProgramCommands::NONE` by
+    /// program a track of its own ([`Engine::served`]). `ProgramCommands::NONE` by
     /// default.
     #[must_use]
     pub fn program(mut self, program: ProgramCommands) -> Self {
         self.launch.program = program;
+        self
+    }
+
+    /// The sets of settings of the program itself, inscribed with those of the foundation. None by
+    /// default: those of the modules are inscribed by their declarations.
+    #[must_use]
+    pub fn sets(mut self, sets: &'static [&'static SettingSetDecl]) -> Self {
+        self.launch.sets = sets;
         self
     }
 
@@ -248,14 +258,15 @@ impl EngineBuilder {
                 host.host_offer(name, value);
             }
         }
-        let opener = parts.commands.program_track().map(|track| {
-            ProgramTrackOpener::beside_a_conductor(Arc::clone(&parts.commands), track)
-        });
+        let served = parts
+            .commands
+            .program_track()
+            .map(|track| Box::new(served_beside(track, self.launch.sets, &mut parts)));
         let side = match parts.main_thread.take() {
             None => EngineSide::Here(Box::new(start::with_conductor(parts)?)),
             Some(wait) => EngineSide::Away(Box::new(main_thread::start_away(parts, wait)?)),
         };
-        Ok(Engine { side, opener })
+        Ok(Engine { side, served })
     }
 
     /// The whole life of a program that runs the engine: starts it, runs its conductor until a
@@ -343,8 +354,8 @@ struct Running {
 /// its own when a loop of the system takes the main thread.
 pub struct Engine {
     side: EngineSide,
-    /// What opens the track of the program, until it takes it or the conductor runs.
-    opener: Option<ProgramTrackOpener>,
+    /// What the program beside the conductor serves with, until it takes it or the conductor runs.
+    served: Option<Box<ServedBy>>,
 }
 
 /// Where the conductor of an engine runs.
@@ -356,18 +367,17 @@ enum EngineSide {
 }
 
 impl Engine {
-    /// What opens the track the program holds beside the main one (`MainTrackHolder::Beside`),
-    /// given once, before the run: sent to the thread that will hold the track, which plays its
-    /// boundary at its own turn while the conductor runs. The stop of the host closes the track:
+    /// What the program that holds a track beside the main one serves with
+    /// (`MainTrackHolder::Beside`), given once, before the run: the registry, the opener of its
+    /// track, the values and the changes of its sets and of those of its modules, and dedicated
+    /// threads, which the stop asks to end. Its follower of a set is called where the conductor
+    /// passes the settings, off the steps: it posts and wakes, never more. The thread that holds
+    /// the track plays its boundary at its own turn while the conductor runs. The stop of the host closes the track:
     /// the calls of its queue are answered `command.unavailable`, those its guard holds when its
-    /// holder lets it go; no lot, no image and no stop waits for that thread.
-    ///
-    /// # Errors
-    ///
-    /// `engine.main_track_held`: the program asked for no track of its own, the opener was given
-    /// already, or the conductor ran.
-    pub fn program_track_opener(&mut self) -> Result<ProgramTrackOpener, EngineError> {
-        self.opener.take().ok_or_else(error::main_track_held)
+    /// holder lets it go; no lot, no image and no stop waits for that thread. `None`: the program
+    /// asked for no track of its own, it was given already, or the conductor ran.
+    pub fn served(&mut self) -> Option<ServedBy> {
+        self.served.take().map(|served| *served)
     }
 
     /// Runs the conductor until a stop is asked; gives the cause. When the conductor runs on a
@@ -382,8 +392,8 @@ impl Engine {
     /// while the run of the conductor ended well: that fault, with its own code, and the stop then
     /// gives the cause `ExitCause::LoopFailed`.
     pub fn run(&mut self) -> Result<ExitReport, EngineError> {
-        // An opener nobody took would hold the registry of commands past the stop.
-        drop(self.opener.take());
+        // Left there, it would hold the registry of commands past the stop.
+        drop(self.served.take());
         match &mut self.side {
             EngineSide::Here(engine) => engine.run(),
             EngineSide::Away(engine) => engine.run(),
@@ -393,7 +403,7 @@ impl Engine {
     /// Stops the host in order; gives the cause of the last run, or `Asked` without a run, the
     /// report of the stop and the last counts of the conductor.
     pub fn stop(self) -> ExitReport {
-        drop(self.opener);
+        drop(self.served);
         match self.side {
             EngineSide::Here(engine) => (*engine).stop(),
             EngineSide::Away(engine) => (*engine).stop(),
@@ -401,10 +411,42 @@ impl Engine {
     }
 }
 
+/// What the program that holds `track` beside the conductor of `parts` serves with, the sets
+/// `passed` its own; the pass of the settings of the conductor told which sets it may follow.
+fn served_beside(
+    track: TrackId,
+    passed: &[&'static SettingSetDecl],
+    parts: &mut StartParts,
+) -> ServedBy {
+    let SetsOfProgram {
+        sets,
+        resolved,
+        modules_on,
+    } = SetsOfProgram::read(passed, &parts.declared, parts.service.registry());
+    parts.followed = Some(Arc::clone(&sets));
+    ServedBy {
+        commands: Arc::clone(&parts.commands),
+        program_track: Some(track),
+        opener_closed: AtomicBool::new(false),
+        track_opened: Arc::new(AtomicBool::new(false)),
+        loop_waker: None,
+        agent: parts.agent,
+        scheduler: Arc::downgrade(&parts.scheduler),
+        grants: parts.grants,
+        sets,
+        resolved,
+        modules_on,
+        state: Arc::clone(&parts.state),
+        threads: Arc::clone(&parts.threads),
+    }
+}
+
 /// A host whose conductor runs on the thread that holds it.
 pub(crate) struct LocalEngine {
     running: Option<Running>,
     main: TrackId,
+    /// The dedicated threads of a program beside the conductor: none in a game.
+    threads: Arc<Mutex<Vec<DedicatedThread>>>,
     /// Whether the journal writes a file the stop closes.
     journal_file: Arc<AtomicBool>,
     /// The limit of the waits of the stop, in nanoseconds, as the settings said it last.
@@ -502,6 +544,11 @@ impl LocalEngine {
         else {
             return (report, None);
         };
+        // The threads of the program asked to end first, as those of a server are.
+        let threads: Vec<DedicatedThread> = self.threads.locked().drain(..).collect();
+        for thread in &threads {
+            thread.request_stop();
+        }
         // One due for the waits of the stop, all together, from here.
         let clock = commands.clock();
         let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));
@@ -617,6 +664,10 @@ impl LocalEngine {
         ) {
             self.cause = ExitCause::StoppedOnPanic;
         }
+        report.threads_left = threads
+            .iter()
+            .filter(|thread| !thread.is_finished())
+            .count();
         (report, status)
     }
 }

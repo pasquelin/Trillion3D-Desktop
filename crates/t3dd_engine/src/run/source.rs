@@ -1997,6 +1997,7 @@ mod tests {
                 },
                 Arc::clone(&wait_out),
             ),
+            followed: None,
         };
         let mut services = FacadeServices::new(
             host,

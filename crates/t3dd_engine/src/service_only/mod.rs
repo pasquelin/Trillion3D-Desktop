@@ -63,7 +63,7 @@ pub use world::ServiceOnlyWorld;
 use crate::boot::limits::MemoryWatcher;
 use crate::engine_commands::StopAsk;
 use crate::events::{HostSorter, RestPass};
-use crate::host::{HostState, ProgramStep, rank_of};
+use crate::host::{HostState, ProgramStep};
 use crate::settings::apply::{ChangedParts, FoundationInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
@@ -683,11 +683,7 @@ impl ServiceOnlyLoop {
             parts.mark(set);
         }
         for (set, _fields, values) in registry.changed_sets() {
-            if let Some(rank) = rank_of(&self.host_sets, set)
-                && let Some(follower) = self.state.followers.get(rank).and_then(|slot| slot.get())
-            {
-                follower(values);
-            }
+            self.state.tell_follower(&self.host_sets, set, values);
         }
         let mut memory = None;
         // The configuration given now holds the topology read again once its facts are
