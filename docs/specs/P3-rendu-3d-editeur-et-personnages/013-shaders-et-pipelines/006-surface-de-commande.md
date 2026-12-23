@@ -94,7 +94,7 @@ vérifie défaut, bornes, description et les trois surfaces de chacun.
 | `shader_build.axis.kind_overrides` | table (recette.axe → sorte) | vide : la sorte par défaut du §3.5, jusqu'à ce que `shader.axis.measure` en montre une meilleure | — | — | project, platform | au build | — |
 | `shader_build.archive.metal.gpu_families` | liste | règle : les familles que porte la cible de déploiement du projet (version minimale des systèmes d'Apple visés), lue dans le projet | — | — | project, platform | au build | — |
 | `shader_build.archive.sodb` | booléen | règle : `true` pour une sortie Windows livrée par un magasin qui le prend (§3.10), `false` sinon | — | — | project, platform | au build | — |
-| `shader_build.compile.optimization` | choix `none`, `size`, `speed` | règle du profil : `speed` en livraison (C-10), `none` en développement (compilation la plus courte pour le rechargement) | — | — | project | au build | — |
+| `shader_build.compile.optimization` | choix `none`, `size`, `speed` | `speed`, en développement comme en livraison (C-10) : l'auteur voit la cadence du joueur. `none` se demande pour déboguer un programme. Avec `none`, la passe de lumière occupait seule la carte pendant plus de deux périodes de l'écran (issue #179), pour une compilation à peine plus courte | — | — | project | au build | — |
 | `shader_build.compile.debug_info` | booléen | règle du profil : `true` en développement (T-GPU-16), `false` en livraison | — | — | project | au build | — |
 | `shader_build.job_cache.dir` | chemin | règle : sous le dossier de cache de la personne (`os.user_cache_dir`) | — | — | user | immédiat | — |
 | `shader_build.job_cache.shared_dir` | chemin | vide : aucun partage tant que le projet n'en nomme pas | — | — | project, user | immédiat | — |
@@ -162,7 +162,7 @@ Chaque règle porte un identifiant stable `Rk.n`, cité par les autres parties.
 
 **R6.10** **Les commandes `shader_build.*`** (§9). `run` sans `apis` construit chaque API dont les outils sont ici ; les autres sont dites dans `blocked`, avec la raison. `sources` nomme ce qui se compile en premier : un paquet est toujours entier. `check` compile comme pour la livraison et n'écrit aucun paquet. Les paquets vont dans `target/t3dd-shaders/<profil>/<api>.t3dshaders`. `artifact.export` prend ses valeurs sous la forme `axe=valeur` et écrit un fichier par point d'entrée.
 
-**R6.11** **Les réglages `shader_build.*` laissés vides** suivent une règle. `optimization` et `debug_info` suivent le profil. `job_cache.dir` vide est le dossier de cache de la personne. `job_cache.max_bytes` vide vaut quatre fois les derniers paquets, entre 16 Mio et 256 Gio. `max_processes` vide est le nombre de cœurs permis.
+**R6.11** **Les réglages `shader_build.*` laissés vides** suivent une règle. `debug_info` suit le profil. `job_cache.dir` vide est le dossier de cache de la personne. `job_cache.max_bytes` vide vaut quatre fois les derniers paquets, entre 16 Mio et 256 Gio. `max_processes` vide est le nombre de cœurs permis.
 
 **R6.15** **Où les commandes `shader_build.*` tournent.** L'outil `t3dd` les sert, donc MCP et UTCP aussi. Le dossier du projet est celui de `--project`, sinon le dossier courant. Un travail endormi se réveille par `Registry::wake_job` : ce réveil ne se perd pas pendant l'endormissement, et ne reprend pas un travail en pause. L'éditeur montre les réglages `shader_build.*` ; il ne porte ni les commandes ni la clé.
 
