@@ -770,7 +770,10 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
     (`render.scene_not_arrived`) et l'image d'avant reste. Cette perte ne compte pas contre le graphe : plusieurs
     de suite ne le font pas abandonner. Une image sans tête suit la même règle : une sortie sans fenêtre joue
     ses premières images avant que son consommateur soit inscrit.
-24. **Une forme plus ancienne que la scène n'est pas en faute quand sa suite est donnée.** Deux croissances de
+24. **Une forme plus ancienne que la scène n'est pas en faute tant que sa suite arrive.** Deux croissances de
     suite et une compilation longue lui font perdre plus d'images que `render_graph.trial.lost_images`.
-    `render.scene_replaced` ne l'accuse donc plus dès que la contribution suivante est déposée. Sans suite
-    déposée, elle l'accuse encore.
+    `render.scene_replaced` ne l'accuse donc pas tant que la contribution suivante, déposée, compile ou attend.
+    Sans suite déposée, ou dès que le graphe refuse cette suite (mémoire pleine), cette faute l'accuse.
+    La sortie abandonne alors la forme après `render_graph.trial.lost_images` images : elle repart, ou échoue
+    en le disant. Le graphe ne retente pas de lui-même une suite refusée. `present.output.max_restarts` borne
+    les départs.

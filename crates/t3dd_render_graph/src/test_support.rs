@@ -61,6 +61,8 @@ pub struct GraphFaults {
     pub interrupted: u32,
     /// The code the graph of the form before is refused by, each time it is asked.
     pub no_graph_before: Option<ErrorCode>,
+    /// The code every compilation is refused by, while there is one.
+    pub refused: Option<ErrorCode>,
 }
 
 impl GraphFaults {
@@ -108,6 +110,13 @@ pub fn compile_by_hand(
         .image_access()
         .unwrap_or_else(|error| panic!("the gate: {error}"));
     compile(sets, &input, &*footprints(&access))
+}
+
+/// The outcome of an output without an image, whose form that was to follow is refused, or not.
+pub fn outcome_by_hand(next_refused: bool) -> OutputOutcome {
+    let outcome = OutputOutcome::new(LOST_IMAGES);
+    outcome.set_next_refused(next_refused);
+    outcome
 }
 
 /// The image of the contribution `set` on `device`, at `extent`, one in flight, and how each of its
