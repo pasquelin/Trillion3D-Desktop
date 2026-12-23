@@ -26,10 +26,12 @@ pub(crate) mod commands;
 pub mod conformance;
 pub mod cursor;
 pub mod display;
+pub mod event_line;
 pub(crate) mod facts;
 pub mod full_screen_exit;
 pub mod header;
 pub mod keepalive;
+pub mod keys;
 pub mod line;
 pub mod menu_band;
 pub mod module;
@@ -53,19 +55,22 @@ pub use backend::{
 };
 pub use button_plan::{ButtonsOnRow, HeadOnRow, PlaceBack, SystemButtonsRow, button_group};
 pub use client::{
-    AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec, WindowView,
+    AttentionKind, ChildRole, ChildWindow, WindowChange, WindowClient, WindowId, WindowMode,
+    WindowPlace, WindowPlacement, WindowSpec, WindowView,
 };
 pub use cursor::{CursorIcon, CursorMode};
 pub use display::{
     DisplayInfo, DisplayKey, DisplayListView, DisplayReadOutcome, DisplayReads, DisplaySource,
     DisplayTable, HdrCaps,
 };
+pub use event_line::{EventLine, EventLineMaker, EventWindows, WindowFrame};
 pub use full_screen_exit::{GiveBackOnExit, bar_window_to_put_away};
 pub use header::{
     HeaderLine, HeaderLineMaker, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows,
     PublishOutcome, WindowHeader, WindowPart, WindowPartCell, WindowPartWriter, WindowPartZone,
 };
 pub use keepalive::{HeldWindow, WindowKeepAlive};
+pub use keys::{KeyModifiers, KeyPlace, LogicalKey, NamedKey};
 pub use line::{LineWindows, NoticeRing, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};
 pub use module::{BackendMaker, MODULE, MODULE_NAME, WindowModule, window_client};
@@ -103,5 +108,8 @@ pub mod codes {
         /// A window whose header is the interface's has no frame drawn by the system: give one of
         /// the two, not both.
         pub HEADER_CONFLICT = "window.header_conflict";
+        /// This system puts no menu nor tooltip over a window where it is asked: draw it inside the
+        /// window.
+        pub CHILD_UNAVAILABLE = "window.child_unavailable";
     }
 }

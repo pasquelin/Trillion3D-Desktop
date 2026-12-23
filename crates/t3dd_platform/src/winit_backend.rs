@@ -23,30 +23,37 @@ use std::time::{Duration, Instant};
 use t3dd_base::Fnv;
 use t3dd_base::Nanos;
 use t3dd_collections::intern;
+use t3dd_math::PAIR_PARTS;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent,
 };
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::event_loop::{
+    ActiveEventLoop, ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy,
+};
+use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::monitor::MonitorHandle;
-use winit::window::{CursorGrabMode, Fullscreen, UserAttentionType, Window};
+use winit::window::{
+    CursorGrabMode, Fullscreen, Theme, UserAttentionType, Window, WindowAttributes, WindowLevel,
+};
 
 use crate::backend::{
     LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit,
     WindowBackend, WindowError,
 };
-use crate::client::{AttentionKind, WindowChange, WindowMode, WindowSpec};
+use crate::client::{AttentionKind, ChildRole, WindowChange, WindowMode, WindowPlace, WindowSpec};
 use crate::codes;
 use crate::cursor::{CursorGrab, CursorIcon, CursorMode, CursorPlan, cursor_plan};
 use crate::display::{
     DisplayInfo, DisplayKey, DisplayReadOutcome, DisplayReads, DisplaySource, DisplayTable, HdrCaps,
 };
+use crate::event_line::WindowFrame;
 #[cfg(target_os = "macos")]
 use crate::header::WindowHeader;
 use crate::header::{HeaderMoment, HeaderWindow};
 use crate::keepalive::{HeldWindow, WindowKeepAlive};
+use crate::keys::{KeyModifiers, KeyPlace, LogicalKey, NamedKey, with_key_places, with_named_keys};
 
 /// Fixed (math): the millihertz of a hertz.
 const MILLIHERTZ_PER_HERTZ: u32 = 1_000;
@@ -102,6 +109,9 @@ impl ButtonNumbers {
 #[cfg(target_os = "macos")]
 #[path = "winit_backend/macos.rs"]
 mod system;
+#[cfg(target_os = "windows")]
+#[path = "winit_backend/windows.rs"]
+mod system;
 #[cfg(all(
     unix,
     not(any(
@@ -115,6 +125,7 @@ mod system;
 mod system;
 #[cfg(not(any(
     target_os = "macos",
+    target_os = "windows",
     all(
         unix,
         not(any(
@@ -183,7 +194,25 @@ impl WinitBackend {
     ///
     /// `window.system_refused`: a loop was made already in the process, or the system refused it.
     pub fn new() -> Result<Self, WindowError> {
-        let event_loop = EventLoop::new().map_err(|error| system_refused(&error))?;
+        Self::made(EventLoop::builder())
+    }
+
+    /// The loop of winit of a run that closes by itself (a check, a snapshot): the application is
+    /// never brought before the one the person works in, where the system lets it be asked (macOS);
+    /// elsewhere, as `new`. Its windows ask no focus by their own `WindowPlacement::active`.
+    ///
+    /// # Errors
+    ///
+    /// As `new`.
+    pub fn behind() -> Result<Self, WindowError> {
+        let mut builder = EventLoop::builder();
+        system::stay_behind(&mut builder);
+        Self::made(builder)
+    }
+
+    /// The loop `builder` makes.
+    fn made(mut builder: EventLoopBuilder<()>) -> Result<Self, WindowError> {
+        let event_loop = builder.build().map_err(|error| system_refused(&error))?;
         let waker = Arc::new(ProxyWaker(event_loop.create_proxy()));
         let buttons = ButtonNumbers::of(&event_loop);
         Ok(Self {
@@ -216,12 +245,18 @@ impl WindowBackend for WinitBackend {
         Arc::clone(&self.waker) as Arc<dyn LoopWaker>
     }
 
+    fn floats_children(&self) -> bool {
+        // The numbers of the buttons say the session: Wayland alone gives the codes of evdev.
+        system::FLOATS_CHILDREN && self.buttons != ButtonNumbers::Evdev
+    }
+
     fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
         let mut app = App {
             host,
             windows: HashMap::new(),
             buttons: self.buttons,
             posed: None,
+            focus_moved: false,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             probe: Arc::clone(&self.probe),
         };
@@ -263,6 +298,8 @@ struct Entry {
     /// Whether the header of the window took the press of the main button now down: its release
     /// goes to no one either.
     press_taken: bool,
+    /// The window it is a child of.
+    parent: Option<winit::window::WindowId>,
 }
 
 impl HeaderWindow for Entry {
@@ -300,8 +337,50 @@ struct App<'a> {
     buttons: ButtonNumbers,
     /// The time of the turn last posed as `WaitUntil`; `None` for `Wait`.
     posed: Option<Nanos>,
+    /// Whether a window took or lost the focus since the last passage: the level of the children
+    /// is looked at again then, and only then.
+    focus_moved: bool,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     probe: Arc<WaitProbe>,
+}
+
+/// The level of a child of the engine: over its parent while a window of the engine has the focus
+/// (`front`), then at the level of every window, so that it never covers another application nor a
+/// dialog of the system.
+fn child_level(front: bool) -> WindowLevel {
+    if front {
+        WindowLevel::AlwaysOnTop
+    } else {
+        WindowLevel::Normal
+    }
+}
+
+/// The start of a length `size` centred in the length `length` that starts at `start`, in wide
+/// numbers: a place past the numbers of the system stays at their end.
+fn centred(start: i32, length: u32, size: u32) -> i32 {
+    let at = i64::from(start) + ((i64::from(length) - i64::from(size)) >> 1);
+    i32::try_from(at).unwrap_or(if at < 0 { i32::MIN } else { i32::MAX })
+}
+
+/// Where `place` puts a window of `size` on the desktop, in pixels: over the inner area of `parent`,
+/// given by its corner and its size; `None` when the place asks a parent the system does not place.
+fn place_on_desktop(
+    place: WindowPlace,
+    size: [u32; PAIR_PARTS],
+    parent: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
+) -> Option<PhysicalPosition<i32>> {
+    match place {
+        WindowPlace::Desktop([x, y]) => Some(PhysicalPosition::new(x, y)),
+        WindowPlace::InParent([x, y]) => parent.map(|(corner, _)| {
+            PhysicalPosition::new(corner.x.saturating_add(x), corner.y.saturating_add(y))
+        }),
+        WindowPlace::CentredOnParent => parent.map(|(corner, inner)| {
+            PhysicalPosition::new(
+                centred(corner.x, inner.width, size[0]),
+                centred(corner.y, inner.height, size[1]),
+            )
+        }),
+    }
 }
 
 /// The window of the system of a window of winit.
@@ -421,17 +500,18 @@ impl ApplicationHandler for App<'_> {
                 ..
             } => {
                 let down = event.state == ElementState::Pressed;
-                if let PhysicalKey::Code(code) = event.physical_key
-                    && let Some(code) = usage_of(code)
-                {
-                    self.hand(&PlatformEvent::Key {
-                        window,
-                        code,
-                        down,
-                        repeat: event.repeat,
-                        synthetic: is_synthetic,
-                    });
-                }
+                let place = match event.physical_key {
+                    PhysicalKey::Code(code) => place_of(code),
+                    PhysicalKey::Unidentified(_) => None,
+                };
+                self.hand(&PlatformEvent::Key {
+                    window,
+                    code: place.map(KeyPlace::usage),
+                    logical: logical_of(&event.logical_key),
+                    down,
+                    repeat: event.repeat,
+                    synthetic: is_synthetic,
+                });
                 if down
                     && !is_synthetic
                     && let Some(text) = event.text.as_deref()
@@ -439,12 +519,29 @@ impl ApplicationHandler for App<'_> {
                     self.hand(&PlatformEvent::Text { window, text });
                 }
             }
+            WindowEvent::ModifiersChanged(held) => self.hand(&PlatformEvent::Modifiers {
+                window,
+                held: modifiers_of(held.state()),
+            }),
             WindowEvent::Ime(Ime::Commit(text)) => {
                 self.hand(&PlatformEvent::Text {
                     window,
                     text: &text,
                 });
             }
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+                self.hand(&PlatformEvent::Composition {
+                    window,
+                    text: &text,
+                    cursor: cursor.map(|(start, end)| [start, end]),
+                });
+            }
+            // A method of input that goes leaves no text being composed.
+            WindowEvent::Ime(Ime::Disabled) => self.hand(&PlatformEvent::Composition {
+                window,
+                text: "",
+                cursor: None,
+            }),
             WindowEvent::MouseInput { state, button, .. } => {
                 if button == MouseButton::Left
                     && self.header_keeps(event_loop, window, state == ElementState::Pressed)
@@ -499,6 +596,10 @@ impl ApplicationHandler for App<'_> {
                     }
                 }
                 self.header_pointer(event_loop, window, Some(position));
+                self.hand(&PlatformEvent::PointerMoved {
+                    window,
+                    position_px: [position.x, position.y],
+                });
             }
             WindowEvent::CursorLeft { .. } => {
                 // Under macOS the moves outside the window are never told: the cursor that left
@@ -510,8 +611,10 @@ impl ApplicationHandler for App<'_> {
                     let _refused = entry.window.set_cursor_position(target);
                 }
                 self.header_pointer(event_loop, window, None);
+                self.hand(&PlatformEvent::PointerLeft { window });
             }
             WindowEvent::Focused(focused) => {
+                self.focus_moved = true;
                 if let Some(entry) = self.windows.get_mut(&id) {
                     entry.focused = focused;
                     // Back with the focus, a cursor the engine holds comes back inside.
@@ -552,8 +655,15 @@ impl ApplicationHandler for App<'_> {
                 });
                 self.header(event_loop, window, HeaderMoment::Changed);
             }
-            WindowEvent::ThemeChanged(_) => {
+            WindowEvent::ThemeChanged(theme) => {
+                self.hand(&PlatformEvent::AppearanceChanged {
+                    window,
+                    dark: theme == Theme::Dark,
+                });
                 self.header(event_loop, window, HeaderMoment::Changed);
+            }
+            WindowEvent::RedrawRequested => {
+                self.hand(&PlatformEvent::RedrawRequested { window });
             }
             WindowEvent::Moved(position) => self.hand(&PlatformEvent::Moved {
                 window,
@@ -592,6 +702,12 @@ impl ApplicationHandler for App<'_> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if core::mem::take(&mut self.focus_moved) && system::LEVEL_KEEPS_CHILDREN {
+            let level = child_level(self.windows.values().any(|entry| entry.focused));
+            for child in self.windows.values().filter(|entry| entry.parent.is_some()) {
+                child.window.set_window_level(level);
+            }
+        }
         // The requests first: (a) and (b) of the order of a passage.
         self.host.take_requests(&mut Natives {
             event_loop,
@@ -733,6 +849,61 @@ struct Natives<'a> {
 }
 
 impl Natives<'_> {
+    /// The inner area of the window `id` on the desktop: its corner and its size; `None` where the
+    /// system does not say it (Wayland) or for a window it no longer holds.
+    fn inner_area(
+        &self,
+        id: winit::window::WindowId,
+    ) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+        let window = &self.windows.get(&id)?.window;
+        Some((window.inner_position().ok()?, window.inner_size()))
+    }
+
+    /// The attributes of a window asked by `spec`, a child of `parent`, `attributes` before.
+    fn placed(
+        &self,
+        mut attributes: WindowAttributes,
+        spec: &WindowSpec,
+        parent: Option<winit::window::WindowId>,
+    ) -> WindowAttributes {
+        let placement = &spec.placement;
+        attributes = attributes
+            .with_visible(placement.visible)
+            .with_resizable(placement.resizable)
+            .with_transparent(placement.transparent)
+            .with_active(placement.active);
+        if let Some([width, height]) = placement.least_size_px {
+            attributes = attributes.with_min_inner_size(PhysicalSize::new(width, height));
+        }
+        if let Some(dark) = placement.dark {
+            attributes = attributes.with_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
+        }
+        if let Some(at) = placement.place.and_then(|place| {
+            place_on_desktop(
+                place,
+                spec.size_px.unwrap_or_default(),
+                parent.and_then(|parent| self.inner_area(parent)),
+            )
+        }) {
+            attributes = attributes.with_position(at);
+        }
+        let Some(child) = placement.child else {
+            return attributes;
+        };
+        if system::LEVEL_KEEPS_CHILDREN {
+            let front = self.windows.values().any(|entry| entry.focused);
+            attributes = attributes.with_window_level(child_level(front));
+        }
+        if child.role.floats() {
+            attributes = attributes
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_active(false);
+        }
+        let parent = parent.and_then(|parent| self.windows.get(&parent));
+        system::under_parent(attributes, parent.map(|entry| &*entry.window), child.role)
+    }
+
     /// The monitor of `key`, or the primary one.
     fn monitor(&self, key: Option<DisplayKey>) -> Option<MonitorHandle> {
         match key {
@@ -792,7 +963,12 @@ impl Natives<'_> {
 }
 
 impl NativeWindows for Natives<'_> {
-    fn create(&mut self, spec: &WindowSpec) -> Result<NativeCreated, WindowError> {
+    fn create(
+        &mut self,
+        spec: &WindowSpec,
+        parent: Option<NativeWindowId>,
+    ) -> Result<NativeCreated, WindowError> {
+        let parent = parent.map(winit_id);
         let mut attributes = Window::default_attributes()
             .with_title(&*spec.title)
             .with_decorations(spec.decorations);
@@ -800,6 +976,7 @@ impl NativeWindows for Natives<'_> {
             attributes = attributes.with_inner_size(PhysicalSize::new(width, height));
         }
         attributes = attributes.with_fullscreen(self.fullscreen(spec.mode, None)?);
+        attributes = self.placed(attributes, spec, parent);
         // The other systems refuse this header before any window is asked.
         #[cfg(target_os = "macos")]
         if spec.header == WindowHeader::Own {
@@ -810,6 +987,12 @@ impl NativeWindows for Natives<'_> {
             .create_window(attributes)
             .map_err(|error| system_refused(&error))?;
         window.set_ime_allowed(spec.ime);
+        if let Some(child) = spec.placement.child
+            && child.role == ChildRole::Tooltip
+        {
+            // A system that keeps the pointer on it lets it be seen all the same.
+            let _refused = window.set_cursor_hittest(false);
+        }
         let id = window.id();
         let size = window.inner_size();
         let position = window.outer_position().unwrap_or_default();
@@ -833,6 +1016,7 @@ impl NativeWindows for Natives<'_> {
                 last_inside: None,
                 minimized,
                 press_taken: false,
+                parent,
             },
         );
         Ok(created)
@@ -845,6 +1029,14 @@ impl NativeWindows for Natives<'_> {
                 mode,
                 self.windows.get(&key).map(|entry| entry.window.as_ref()),
             )?,
+            _ => None,
+        };
+        let placed = match *change {
+            WindowChange::Place(place) => self.windows.get(&key).and_then(|entry| {
+                let size = entry.window.outer_size();
+                let parent = entry.parent.and_then(|parent| self.inner_area(parent));
+                place_on_desktop(place, [size.width, size.height], parent)
+            }),
             _ => None,
         };
         let Some(entry) = self.windows.get_mut(&key) else {
@@ -863,6 +1055,19 @@ impl NativeWindows for Natives<'_> {
             WindowChange::Position([x, y]) => {
                 window.set_outer_position(PhysicalPosition::new(*x, *y));
             }
+            WindowChange::Place(_) => window.set_outer_position(
+                placed.ok_or_else(|| system_refused(&"the system does not place its windows"))?,
+            ),
+            WindowChange::LeastSize(least) => window
+                .set_min_inner_size(least.map(|[width, height]| PhysicalSize::new(width, height))),
+            WindowChange::CompositionArea {
+                position_px: [x, y],
+                size_px: [width, height],
+            } => window.set_ime_cursor_area(
+                PhysicalPosition::new(*x, *y),
+                PhysicalSize::new(*width, *height),
+            ),
+            WindowChange::DocumentEdited(on) => system::document_edited(window, *on),
             WindowChange::Mode(_) => window.set_fullscreen(fullscreen),
             WindowChange::Cursor(mode) => {
                 entry.held = set_cursor(window, *mode)?;
@@ -908,6 +1113,17 @@ impl NativeWindows for Natives<'_> {
         self.windows
             .get(&winit_id(id))
             .map(|entry| entry as &dyn HeaderWindow)
+    }
+
+    fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
+        let window = &self.windows.get(&winit_id(id))?.window;
+        let (inner, outer) = (window.inner_position().ok()?, window.outer_position().ok()?);
+        let size = window.outer_size();
+        Some(WindowFrame {
+            inner_px: [inner.x, inner.y],
+            outer_px: [outer.x, outer.y],
+            outer_size_px: [size.width, size.height],
+        })
     }
 
     fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
@@ -999,6 +1215,8 @@ fn icon_of(icon: CursorIcon) -> winit::window::CursorIcon {
         CursorIcon::NsResize => Shape::NsResize,
         CursorIcon::NeswResize => Shape::NeswResize,
         CursorIcon::NwseResize => Shape::NwseResize,
+        CursorIcon::ColResize => Shape::ColResize,
+        CursorIcon::RowResize => Shape::RowResize,
     }
 }
 
@@ -1090,373 +1308,162 @@ fn info_of(monitor: &MonitorHandle) -> DisplayInfo {
     }
 }
 
-/// Fixed (format): the usage of each key on the page of the keyboard of HID (0x07), its physical
-/// position, the code of its records; a key without a usage there is not written. One key per
-/// usage: the star of the keypad of some keyboards is its multiplication, which the table names.
-/// Each variant is named as the key of winit it is the usage of; `usages!` names them again, and
-/// the compiler holds the two lists equal: a name of the list missing here does not build, and a
-/// variant missing from the list is never made, which the refused warnings say. The numbers stay
-/// out of the call of the macro: the rule of the hard-coded values reads such a call token by
-/// token, and admits a number only in an item documented `Fixed`.
-#[repr(u16)]
-enum Usage {
-    KeyA = 0x04,
-    KeyB = 0x05,
-    KeyC = 0x06,
-    KeyD = 0x07,
-    KeyE = 0x08,
-    KeyF = 0x09,
-    KeyG = 0x0A,
-    KeyH = 0x0B,
-    KeyI = 0x0C,
-    KeyJ = 0x0D,
-    KeyK = 0x0E,
-    KeyL = 0x0F,
-    KeyM = 0x10,
-    KeyN = 0x11,
-    KeyO = 0x12,
-    KeyP = 0x13,
-    KeyQ = 0x14,
-    KeyR = 0x15,
-    KeyS = 0x16,
-    KeyT = 0x17,
-    KeyU = 0x18,
-    KeyV = 0x19,
-    KeyW = 0x1A,
-    KeyX = 0x1B,
-    KeyY = 0x1C,
-    KeyZ = 0x1D,
-    Digit1 = 0x1E,
-    Digit2 = 0x1F,
-    Digit3 = 0x20,
-    Digit4 = 0x21,
-    Digit5 = 0x22,
-    Digit6 = 0x23,
-    Digit7 = 0x24,
-    Digit8 = 0x25,
-    Digit9 = 0x26,
-    Digit0 = 0x27,
-    Enter = 0x28,
-    Escape = 0x29,
-    Backspace = 0x2A,
-    Tab = 0x2B,
-    Space = 0x2C,
-    Minus = 0x2D,
-    Equal = 0x2E,
-    BracketLeft = 0x2F,
-    BracketRight = 0x30,
-    Backslash = 0x31,
-    Semicolon = 0x33,
-    Quote = 0x34,
-    Backquote = 0x35,
-    Comma = 0x36,
-    Period = 0x37,
-    Slash = 0x38,
-    CapsLock = 0x39,
-    F1 = 0x3A,
-    F2 = 0x3B,
-    F3 = 0x3C,
-    F4 = 0x3D,
-    F5 = 0x3E,
-    F6 = 0x3F,
-    F7 = 0x40,
-    F8 = 0x41,
-    F9 = 0x42,
-    F10 = 0x43,
-    F11 = 0x44,
-    F12 = 0x45,
-    PrintScreen = 0x46,
-    ScrollLock = 0x47,
-    Pause = 0x48,
-    Insert = 0x49,
-    Home = 0x4A,
-    PageUp = 0x4B,
-    Delete = 0x4C,
-    End = 0x4D,
-    PageDown = 0x4E,
-    ArrowRight = 0x4F,
-    ArrowLeft = 0x50,
-    ArrowDown = 0x51,
-    ArrowUp = 0x52,
-    NumLock = 0x53,
-    NumpadDivide = 0x54,
-    NumpadMultiply = 0x55,
-    NumpadSubtract = 0x56,
-    NumpadAdd = 0x57,
-    NumpadEnter = 0x58,
-    Numpad1 = 0x59,
-    Numpad2 = 0x5A,
-    Numpad3 = 0x5B,
-    Numpad4 = 0x5C,
-    Numpad5 = 0x5D,
-    Numpad6 = 0x5E,
-    Numpad7 = 0x5F,
-    Numpad8 = 0x60,
-    Numpad9 = 0x61,
-    Numpad0 = 0x62,
-    NumpadDecimal = 0x63,
-    IntlBackslash = 0x64,
-    ContextMenu = 0x65,
-    Power = 0x66,
-    NumpadEqual = 0x67,
-    F13 = 0x68,
-    F14 = 0x69,
-    F15 = 0x6A,
-    F16 = 0x6B,
-    F17 = 0x6C,
-    F18 = 0x6D,
-    F19 = 0x6E,
-    F20 = 0x6F,
-    F21 = 0x70,
-    F22 = 0x71,
-    F23 = 0x72,
-    F24 = 0x73,
-    Help = 0x75,
-    Select = 0x77,
-    Again = 0x79,
-    Undo = 0x7A,
-    Cut = 0x7B,
-    Copy = 0x7C,
-    Paste = 0x7D,
-    Find = 0x7E,
-    AudioVolumeMute = 0x7F,
-    AudioVolumeUp = 0x80,
-    AudioVolumeDown = 0x81,
-    NumpadComma = 0x85,
-    IntlRo = 0x87,
-    KanaMode = 0x88,
-    IntlYen = 0x89,
-    Convert = 0x8A,
-    NonConvert = 0x8B,
-    Lang1 = 0x90,
-    Lang2 = 0x91,
-    Lang3 = 0x92,
-    Lang4 = 0x93,
-    Lang5 = 0x94,
-    NumpadParenLeft = 0xB6,
-    NumpadParenRight = 0xB7,
-    NumpadBackspace = 0xBB,
-    NumpadHash = 0xCC,
-    NumpadMemoryStore = 0xD0,
-    NumpadMemoryRecall = 0xD1,
-    NumpadMemoryClear = 0xD2,
-    NumpadMemoryAdd = 0xD3,
-    NumpadMemorySubtract = 0xD4,
-    NumpadClear = 0xD8,
-    NumpadClearEntry = 0xD9,
-    ControlLeft = 0xE0,
-    ShiftLeft = 0xE1,
-    AltLeft = 0xE2,
-    SuperLeft = 0xE3,
-    ControlRight = 0xE4,
-    ShiftRight = 0xE5,
-    AltRight = 0xE6,
-    SuperRight = 0xE7,
-}
-
-/// Writes the lookup of the usages once, one jump at a key, and, for the tests, its list.
-macro_rules! usages {
+/// Writes the place of each key of winit, one jump at a key, from the one list of the places, and,
+/// for the tests, its list.
+macro_rules! places {
     ($($key:ident,)*) => {
-        /// The usage of a key on the page of the keyboard of HID: one jump, at a key only.
-        const fn usage_of(key: KeyCode) -> Option<u16> {
+        /// The place of a key of winit; none without a usage on the page of the keyboard of HID.
+        const fn place_of(key: KeyCode) -> Option<KeyPlace> {
             match key {
-                $(KeyCode::$key => Some(Usage::$key as u16),)*
+                $(KeyCode::$key => Some(KeyPlace::$key),)*
                 _ => None,
             }
         }
 
-        /// The table of `usage_of`, as a list the tests walk.
+        /// The table of `place_of`, as a list the tests walk.
         #[cfg(test)]
-        const USAGES: &[(KeyCode, u16)] = &[$((KeyCode::$key, Usage::$key as u16),)*];
+        const PLACES: &[(KeyCode, KeyPlace)] = &[$((KeyCode::$key, KeyPlace::$key),)*];
     };
 }
 
-usages! {
-    KeyA,
-    KeyB,
-    KeyC,
-    KeyD,
-    KeyE,
-    KeyF,
-    KeyG,
-    KeyH,
-    KeyI,
-    KeyJ,
-    KeyK,
-    KeyL,
-    KeyM,
-    KeyN,
-    KeyO,
-    KeyP,
-    KeyQ,
-    KeyR,
-    KeyS,
-    KeyT,
-    KeyU,
-    KeyV,
-    KeyW,
-    KeyX,
-    KeyY,
-    KeyZ,
-    Digit1,
-    Digit2,
-    Digit3,
-    Digit4,
-    Digit5,
-    Digit6,
-    Digit7,
-    Digit8,
-    Digit9,
-    Digit0,
-    Enter,
-    Escape,
-    Backspace,
-    Tab,
-    Space,
-    Minus,
-    Equal,
-    BracketLeft,
-    BracketRight,
-    Backslash,
-    Semicolon,
-    Quote,
-    Backquote,
-    Comma,
-    Period,
-    Slash,
-    CapsLock,
-    F1,
-    F2,
-    F3,
-    F4,
-    F5,
-    F6,
-    F7,
-    F8,
-    F9,
-    F10,
-    F11,
-    F12,
-    PrintScreen,
-    ScrollLock,
-    Pause,
-    Insert,
-    Home,
-    PageUp,
-    Delete,
-    End,
-    PageDown,
-    ArrowRight,
-    ArrowLeft,
-    ArrowDown,
-    ArrowUp,
-    NumLock,
-    NumpadDivide,
-    NumpadMultiply,
-    NumpadSubtract,
-    NumpadAdd,
-    NumpadEnter,
-    Numpad1,
-    Numpad2,
-    Numpad3,
-    Numpad4,
-    Numpad5,
-    Numpad6,
-    Numpad7,
-    Numpad8,
-    Numpad9,
-    Numpad0,
-    NumpadDecimal,
-    IntlBackslash,
-    ContextMenu,
-    Power,
-    NumpadEqual,
-    F13,
-    F14,
-    F15,
-    F16,
-    F17,
-    F18,
-    F19,
-    F20,
-    F21,
-    F22,
-    F23,
-    F24,
-    Help,
-    Select,
-    Again,
-    Undo,
-    Cut,
-    Copy,
-    Paste,
-    Find,
-    AudioVolumeMute,
-    AudioVolumeUp,
-    AudioVolumeDown,
-    NumpadComma,
-    IntlRo,
-    KanaMode,
-    IntlYen,
-    Convert,
-    NonConvert,
-    Lang1,
-    Lang2,
-    Lang3,
-    Lang4,
-    Lang5,
-    NumpadParenLeft,
-    NumpadParenRight,
-    NumpadBackspace,
-    NumpadHash,
-    NumpadMemoryStore,
-    NumpadMemoryRecall,
-    NumpadMemoryClear,
-    NumpadMemoryAdd,
-    NumpadMemorySubtract,
-    NumpadClear,
-    NumpadClearEntry,
-    ControlLeft,
-    ShiftLeft,
-    AltLeft,
-    SuperLeft,
-    ControlRight,
-    ShiftRight,
-    AltRight,
-    SuperRight,
+with_key_places!(places);
+
+/// Writes the key of a name of each of winit an interface reads, from the one list of their names.
+macro_rules! named {
+    ($($key:ident,)*) => {
+        /// The key of a name of winit an interface reads; none for the others.
+        const fn named_of(key: winit::keyboard::NamedKey) -> Option<NamedKey> {
+            match key {
+                $(winit::keyboard::NamedKey::$key => Some(NamedKey::$key),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+with_named_keys!(named);
+
+/// The meaning of a key of winit under the layout of the keyboard, its sign borrowed: nothing
+/// allocated.
+fn logical_of(key: &Key) -> LogicalKey<'_> {
+    match key {
+        Key::Named(name) => named_of(*name).map_or(LogicalKey::Unknown, LogicalKey::Named),
+        Key::Character(sign) => LogicalKey::Sign(sign.as_str()),
+        Key::Dead(accent) => LogicalKey::Dead(*accent),
+        Key::Unidentified(_) => LogicalKey::Unknown,
+    }
+}
+
+/// The keys held winit gives, either side of the keyboard.
+fn modifiers_of(held: ModifiersState) -> KeyModifiers {
+    KeyModifiers::NONE
+        .with(KeyModifiers::SHIFT, held.shift_key())
+        .with(KeyModifiers::CONTROL, held.control_key())
+        .with(KeyModifiers::ALT, held.alt_key())
+        .with(KeyModifiers::SUPER, held.super_key())
 }
 
 #[cfg(test)]
 mod tests {
     use winit::dpi::{PhysicalPosition, PhysicalSize};
     use winit::event::MouseButton;
-    use winit::keyboard::KeyCode;
+    use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey as Named, NativeKey};
+    use winit::window::WindowLevel;
 
     use super::{
-        ButtonNumbers, Held, USAGES, button_of, cursor_steps, held_of, held_target, key_from,
-        left_target, minimized_after_resize, usage_of,
+        ButtonNumbers, Held, PLACES, button_of, child_level, cursor_steps, held_of, held_target,
+        key_from, left_target, logical_of, minimized_after_resize, modifiers_of, place_of,
+        place_on_desktop,
     };
+    use crate::client::WindowPlace;
     use crate::cursor::{CursorGrab, CursorMode, cursor_plan};
     use crate::display::DisplayKey;
+    use crate::keys::{KeyModifiers, LogicalKey, NamedKey};
 
     #[test]
     fn every_key_of_the_table_takes_a_distinct_usage_within_the_board() {
-        let mut seen = Vec::with_capacity(USAGES.len());
-        for (key, usage) in USAGES {
+        let mut seen = Vec::with_capacity(PLACES.len());
+        for (key, place) in PLACES {
+            let usage = place.usage();
+            assert!(usage < crate::translate::MOUSE_BUTTON_FIRST_CODE, "{key:?}");
             assert!(
-                *usage < crate::translate::MOUSE_BUTTON_FIRST_CODE,
-                "{key:?}"
+                !seen.contains(&usage),
+                "{key:?} takes a usage taken already"
             );
-            assert!(!seen.contains(usage), "{key:?} takes a usage taken already");
-            assert_eq!(
-                USAGES.iter().filter(|(other, _)| other == key).count(),
-                1,
-                "{key:?} named twice"
-            );
-            assert_eq!(usage_of(*key), Some(*usage));
-            seen.push(*usage);
+            assert_eq!(place_of(*key), Some(*place));
+            seen.push(usage);
         }
-        assert!(usage_of(KeyCode::Fn).is_none());
+        assert!(place_of(KeyCode::Fn).is_none());
+    }
+
+    /// The key right of the tabulation of a French keyboard types « a »: its sign comes from the
+    /// layout, its place does not.
+    #[test]
+    fn a_key_says_its_sign_under_the_layout_and_its_name() {
+        let sign = Key::Character("a".into());
+        assert_eq!(logical_of(&sign), LogicalKey::Sign("a"));
+        assert_eq!(
+            logical_of(&Key::Named(Named::Enter)),
+            LogicalKey::Named(NamedKey::Enter)
+        );
+        assert_eq!(
+            logical_of(&Key::Dead(Some('^'))),
+            LogicalKey::Dead(Some('^'))
+        );
+        // A name no interface reads, and a key the system does not say.
+        assert_eq!(
+            logical_of(&Key::Named(Named::BrowserBack)),
+            LogicalKey::Unknown
+        );
+        assert_eq!(
+            logical_of(&Key::Unidentified(NativeKey::Unidentified)),
+            LogicalKey::Unknown
+        );
+    }
+
+    #[test]
+    fn the_keys_held_of_winit_keep_their_names() {
+        let pairs = [
+            (ModifiersState::SHIFT, KeyModifiers::SHIFT),
+            (ModifiersState::CONTROL, KeyModifiers::CONTROL),
+            (ModifiersState::ALT, KeyModifiers::ALT),
+            (ModifiersState::SUPER, KeyModifiers::SUPER),
+        ];
+        for (given, read) in pairs {
+            assert_eq!(modifiers_of(given), read);
+        }
+        assert_eq!(modifiers_of(ModifiersState::empty()), KeyModifiers::NONE);
+    }
+
+    #[test]
+    fn a_child_is_placed_from_the_inner_area_of_its_parent() {
+        let parent = Some((PhysicalPosition::new(-100, 50), PhysicalSize::new(800, 600)));
+        let at = |place, parent| place_on_desktop(place, [200, 100], parent);
+        assert_eq!(
+            at(WindowPlace::InParent([10, 20]), parent),
+            Some(PhysicalPosition::new(-90, 70))
+        );
+        assert_eq!(
+            at(WindowPlace::CentredOnParent, parent),
+            Some(PhysicalPosition::new(200, 300))
+        );
+        // Larger than its parent, it goes past it on both sides.
+        assert_eq!(
+            place_on_desktop(WindowPlace::CentredOnParent, [1000, 600], parent),
+            Some(PhysicalPosition::new(-200, 50))
+        );
+        // A system that does not say where the parent is places the child itself.
+        assert_eq!(at(WindowPlace::InParent([10, 20]), None), None);
+        assert_eq!(
+            at(WindowPlace::Desktop([1, 2]), None),
+            Some(PhysicalPosition::new(1, 2))
+        );
+    }
+
+    #[test]
+    fn a_child_never_stays_over_another_application() {
+        assert_eq!(child_level(true), WindowLevel::AlwaysOnTop);
+        assert_eq!(child_level(false), WindowLevel::Normal);
     }
 
     #[test]

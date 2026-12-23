@@ -1,9 +1,18 @@
-//! What winit gives of the other systems (Windows, Android, iOS): no identity of a display as a
-//! number (Windows gives the name of its output, which the name of the display says already), and
-//! none of X11 nor Wayland.
+//! What winit gives of the other systems (Android, iOS): no identity of a display as a number, none
+//! of X11 nor Wayland, and no window over another.
 
-use winit::event_loop::EventLoop;
+use winit::event_loop::{EventLoop, EventLoopBuilder};
 use winit::monitor::MonitorHandle;
+use winit::window::{Window, WindowAttributes};
+
+use crate::client::ChildRole;
+
+/// Whether this system puts a window without a frame where it is asked, over another window: what a
+/// menu or a tooltip needs.
+pub(super) const FLOATS_CHILDREN: bool = false;
+
+/// Whether the level of a child keeps it over its parent, written by the engine: no window is over another here.
+pub(super) const LEVEL_KEEPS_CHILDREN: bool = false;
 
 /// No identity the system gives as a number: the name says the display.
 pub(super) fn identity(_monitor: &MonitorHandle) -> Option<u64> {
@@ -14,3 +23,18 @@ pub(super) fn identity(_monitor: &MonitorHandle) -> Option<u64> {
 pub(super) fn wayland_session(_event_loop: &EventLoop<()>) -> Option<bool> {
     None
 }
+
+/// No application is put before another as the loop starts: nothing to ask.
+pub(super) fn stay_behind(_builder: &mut EventLoopBuilder<()>) {}
+
+/// A child is a window as another here.
+pub(super) fn under_parent(
+    attributes: WindowAttributes,
+    _parent: Option<&Window>,
+    _role: ChildRole,
+) -> WindowAttributes {
+    attributes
+}
+
+/// No mark of a document not saved on a window of this system: its title says it.
+pub(super) fn document_edited(_window: &Window, _on: bool) {}
