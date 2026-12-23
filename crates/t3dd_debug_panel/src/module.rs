@@ -23,7 +23,7 @@ use t3dd_tasks::{DedicatedSpec, DedicatedThread};
 
 use crate::CHANNEL;
 use crate::contribution::{CONTRIBUTION, contribution};
-use crate::drawer::{Desk, Drawer, Pace, Place, Reading, Target};
+use crate::drawer::{Desk, Drawer, Pace, PanelCanvas, Place, Reading, Target};
 use crate::meter::MeterRules;
 use crate::picture::{Colours, draws_in, extent_of};
 use crate::settings::DebugPanelSettings;
@@ -142,11 +142,18 @@ static RESOURCES: ResourceSet = ResourceSet {
 };
 
 /// The module `debug_panel`, which the generated list of a game names.
-pub static MODULE: DebugPanelModule = DebugPanelModule;
+pub static MODULE: DebugPanelModule = DebugPanelModule { draws: true };
 
-/// The module `debug_panel`.
+/// The module `debug_panel` that measures the windows and draws nothing over them: for a program
+/// that shows the figures of `debug_panel.status` in its own interface.
+pub static MEASURING: DebugPanelModule = DebugPanelModule { draws: false };
+
+/// The module `debug_panel`: [`MODULE`], or [`MEASURING`].
 #[derive(Debug)]
-pub struct DebugPanelModule;
+pub struct DebugPanelModule {
+    /// Whether the figures are drawn over the windows.
+    draws: bool,
+}
 
 impl ModuleDefinition for DebugPanelModule {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
@@ -166,6 +173,7 @@ impl ModuleDefinition for DebugPanelModule {
         let settings: DebugPanelSettings = context.settings_or_default(DebugPanelSettings::DECL);
         let opener = context.opener().clone();
         Ok(Box::new(Running {
+            draws: self.draws,
             shared: Arc::new(PanelShared {
                 visibility: Visibility::new(settings.visible),
                 desk: Mutex::default(),
@@ -211,6 +219,8 @@ impl Drawing {
 
 /// The module, prepared then running.
 struct Running {
+    /// Whether the figures are drawn over the windows, or measured only.
+    draws: bool,
     shared: Arc<PanelShared>,
     settings: DebugPanelSettings,
     clock: MonotonicClock,
@@ -308,8 +318,12 @@ impl Running {
 
     /// Hides every panel: their passes withdrawn, their thread ended.
     fn hide(&mut self) {
-        self.withdrawing
-            .extend(self.panels.drain(..).map(|panel| panel.output));
+        self.withdrawing.extend(
+            self.panels
+                .drain(..)
+                .filter(|panel| panel.target.canvas.is_some())
+                .map(|panel| panel.output),
+        );
         *self.shared.desk.locked() = None;
         if let Some(drawing) = self.drawing.take() {
             drawing.end();
@@ -374,7 +388,7 @@ impl Running {
                 let (Some(output), Some(format)) = (record.graph, shared.output_format()) else {
                     continue;
                 };
-                if !draws_in(format) {
+                if self.draws && !draws_in(format) {
                     self.undrawn.say(record.window, format);
                     continue;
                 }
@@ -391,13 +405,14 @@ impl Running {
             let same = |(output, shared, place, format): &Wanted| {
                 *output == panel.output
                     && Arc::ptr_eq(shared, &panel.target.shared)
-                    && *place == panel.target.place
-                    && *format == panel.target.layout.format
+                    && panel.target.canvas.as_ref().is_none_or(|canvas| {
+                        *place == canvas.place && *format == canvas.layout.format
+                    })
             };
             // Withdrawn even when a panel of another size comes: its deposit takes the output off
             // this list, and one refused leaves no pass behind.
             let kept = wanted.iter().any(same);
-            if !kept {
+            if !kept && panel.target.canvas.is_some() {
                 withdrawing.push(panel.output);
             }
             kept
@@ -407,9 +422,26 @@ impl Running {
         };
         for wanted in wanted {
             if self.panels.iter().all(|panel| panel.output != wanted.0) {
-                self.place(sink, &device, wanted);
+                if self.draws {
+                    self.place(sink, &device, wanted);
+                } else {
+                    self.measure(wanted);
+                }
             }
         }
+    }
+
+    /// Measures the window `shared`, nothing drawn over it.
+    fn measure(&mut self, (output, shared, ..): Wanted) {
+        let turn = shared.events.next_turn();
+        self.panels.push(Panel {
+            output,
+            target: Arc::new(Target {
+                shared,
+                canvas: None,
+                turn,
+            }),
+        });
     }
 
     /// Places the panel of the window `shared` at `place`: its passes deposited.
@@ -449,10 +481,12 @@ impl Running {
                     output,
                     target: Arc::new(Target {
                         shared,
-                        slot,
-                        buffer: sheet.buffer,
-                        layout,
-                        place,
+                        canvas: Some(PanelCanvas {
+                            slot,
+                            buffer: sheet.buffer,
+                            layout,
+                            place,
+                        }),
                         turn,
                     }),
                 });

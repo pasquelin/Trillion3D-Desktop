@@ -12,6 +12,9 @@
 //! - `drawer`: the thread that does all the rest, off the image.
 //! - `module`: the module, and the windows it follows.
 //!
+//! A program that shows the figures in an interface of its own runs [`MEASURING`]: the same thread,
+//! the same figures and the same commands, without a picture, a buffer or a pass.
+//!
 //! A module a project chooses, kept to its outputs for development. Hidden (`debug_panel.visible`,
 //! or the command `debug_panel.visibility.set`), it has no thread, no pass and no buffer, and nothing of
 //! an image is noted for it.
@@ -27,7 +30,7 @@ pub(crate) mod picture;
 pub mod settings;
 pub(crate) mod sheet;
 
-pub use module::{DebugPanelModule, MODULE, MODULE_NAME};
+pub use module::{DebugPanelModule, MEASURING, MODULE, MODULE_NAME};
 pub use settings::DebugPanelSettings;
 
 /// Fixed (format): the journal channel of the module.
