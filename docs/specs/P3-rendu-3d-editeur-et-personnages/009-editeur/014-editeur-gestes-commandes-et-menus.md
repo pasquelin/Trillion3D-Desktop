@@ -532,3 +532,27 @@ seule connexion) ; et une file d'appels jouée par le fil de la boucle d'évène
 partagé.
 
 **L'arrêt propre avec un vidage borné (point 5), vérifié sur internet (DEC-313), le 2026-12-16.** Les serveurs et les exécuteurs ferment en trois temps : ne plus rien accepter, laisser finir ce qui est en cours, puis couper à une borne. Le serveur HTTP de Go (`net/http`, `Server.Shutdown`, `pkg.go.dev/net/http`) ferme ses écoutes, puis attend que les connexions redeviennent oisives, sans fin sauf si le contexte donné expire, auquel cas il rend l'erreur du contexte et laisse les connexions en l'état. Tokio (`tokio.rs/tokio/topics/shutdown`, et `Runtime::shutdown_timeout`, `docs.rs/tokio`) dit d'attendre que les autres parties du programme s'arrêtent ; passé le délai de `shutdown_timeout`, le travail qui n'a pas fini est abandonné et ses fils laissés à eux-mêmes, sans réponse. Le moteur fait mieux sur deux points : la borne se compte en frontières, chacune tenue par son budget, et non en temps du mur, si bien qu'une machine lente joue autant d'appels qu'une rapide, et qu'une boucle sans appel en attente s'arrête dès la première frontière vide ; et rien n'est abandonné sans réponse : ce qui attend encore au-delà de la borne est répondu par la fermeture de la piste (`command.unavailable`), et le journal le dit, au lieu d'un travail laissé en l'état.
+
+## Profils de navigation (issue #266, 2026-12-23)
+
+Un profil est une donnée : ses gestes, son mode de vol et ses touches. Ce qu'il ne dit pas reste celui du studio. Une seule table les tient (`navigation_profile.rs`), lue par un seul chemin.
+
+| Profil | Tourner autour | Glisser | Approcher | Bouton gauche seul | Les touches volent | Touches changées |
+|---|---|---|---|---|---|---|
+| `studio` | Alt + gauche | milieu ; Maj + Alt + gauche | Alt + droit | marche | gauche ou droit tenu | — |
+| `walk_and_fly` | Alt + gauche | milieu | Alt + droit | marche | gauche ou droit tenu | Q choisir, W déplacer |
+| `unity` | Alt + gauche | milieu ; Alt + Ctrl + gauche (macOS : Option + ⌘ + gauche) | Alt + droit (macOS : aussi Option + Ctrl + gauche) | rectangle | droit tenu | W déplacer |
+| `blender` | milieu | Maj + milieu | Ctrl + milieu | rectangle | droit tenu | `.` et `.` du pavé : cadrer |
+| `roblox` | Alt + gauche (du studio) | milieu | Alt + droit (du studio) | rectangle | toujours | — |
+| `custom` | au choix | au choix | au choix | au choix | au choix | — |
+
+- Le bouton droit seul regarde autour de soi, dans chaque profil.
+- La règle qui départage deux gestes : celui qui nomme le plus de touches tenues gagne.
+- Le rectangle de sélection n'existe pas encore. Le geste est reconnu, ne déplace rien, et l'éditeur le dit. Un clic choisit toujours.
+- **Ordre des touches** : défaut du studio, puis profil, puis choix de la personne. Changer de profil n'efface aucun choix, éditeur fermé puis rouvert ou non. Une touche de profil donnée à une autre action manque dans ce profil seul : l'action garde ses touches des autres profils. Un menu n'écrit pas la touche d'un profil que la personne a donnée à une autre action. Un bouton de la page Raccourcis remet les touches du profil.
+- **Écarts voulus avec le web** : dans le profil `walk_and_fly`, les touches volent sous le bouton gauche ou droit, pas sous le droit seul ; Q choisit. Dans `unity`, Alt + Ctrl + gauche fait glisser.
+- **Clavier français** : une touche d'outil d'un profil se lit d'abord par la lettre tapée, puis par sa place. Le W du clavier AZERTY déplace. Les touches du vol se lisent par leur place : Z, Q, S et D volent sur AZERTY.
+- **Vol sans bouton** (`roblox`) : un clic choisit pendant le vol. Le vol s'arrête quand une autre fenêtre prend le clavier.
+- **Molette pendant un vol au bouton droit** : elle change la vitesse de la caméra jusqu'à la fermeture. Le réglage ne change pas. Les crans d'une même image se jouent en une fois.
+- **Commandes** : `editor.navigation.list`, `editor.shortcut.list` (lecture) ; `editor.shortcut.restore`, `editor.shortcut.set`, `setting.set` sur `editor.navigation.*` (changement).
+- **Pas encore fait** : tourner et mettre à l'échelle (E, R), rectangle de sélection, vues numérotées et pas du pavé numérique, marche au pointeur capturé, pivot sous le pointeur ou sur la sélection.

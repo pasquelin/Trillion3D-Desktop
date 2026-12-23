@@ -365,7 +365,7 @@ impl App {
             Gesture::Fly(code, true) => {
                 self.point_at(Target::Away)?;
                 self.view_button(ViewButton::Right, true);
-                self.key(&LogicalKey::Unknown, Some(code), None, KeysTo::Main);
+                self.key(&LogicalKey::Unknown, Some(code), None);
                 Ok(())
             }
             Gesture::Fly(code, false) => {
@@ -480,7 +480,6 @@ impl App {
                     &LogicalKey::Named(t3dd_platform::NamedKey::Enter),
                     Some(t3dd_platform::KeyPlace::Enter),
                     None,
-                    KeysTo::Main,
                 );
                 Ok(())
             }
@@ -746,11 +745,12 @@ impl App {
                 }
                 // The window of settings, open, is the one the system gave the keys when it
                 // opened: a key of the test goes to it then.
-                let to = match self.running.as_ref() {
-                    Some(running) if running.settings_pane.is_some() => KeysTo::Settings,
-                    _ => KeysTo::Main,
-                };
-                self.key(&logical, Some(code), None, to);
+                match self.running.as_mut() {
+                    Some(running) if running.settings_pane.is_some() => {
+                        running.settings_key(&logical, Some(code), None);
+                    }
+                    _ => self.key(&logical, Some(code), None),
+                }
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = KeyModifiers::NONE;
                 }
@@ -927,12 +927,7 @@ impl App {
             ));
         }
         running.type_letters(words);
-        self.key(
-            &LogicalKey::Named(leave.0),
-            Some(leave.1),
-            None,
-            KeysTo::Main,
-        );
+        self.key(&LogicalKey::Named(leave.0), Some(leave.1), None);
         Ok(())
     }
 

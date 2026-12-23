@@ -153,6 +153,7 @@ halt	stop
 hash	fingerprint
 health	status
 hold	pause
+hotkey	shortcut
 human	person
 image	capture
 incomplete	interrupted
@@ -175,6 +176,9 @@ ipad	ios
 iphone	ios
 join	add
 journal	call
+keybinding	shortcut
+keymap	navigation
+keymap	shortcut
 kick	remove
 kill	cancel
 kill	stop
@@ -228,6 +232,7 @@ opened	open
 opening	open
 operation	command
 operation	job
+orbit	camera
 outstanding	pending
 overview	info
 overview	status
@@ -387,3 +392,4 @@ whoami	info
 whoami	session
 wipe	clear
 writing	write
+zoom	camera

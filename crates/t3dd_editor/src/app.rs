@@ -30,13 +30,13 @@ use crate::closing::{self, CallAnswer, CloseNext, CloseStep, Leaves, Leaving, Se
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source, control_key, mods_of};
 use crate::config::{Config, ConfigIntent};
 use crate::densities::Densities;
-use crate::desk::{LoopTurn, Pace, PixelPoint, PixelSize, SystemWindow, WakeSender};
+use crate::desk::{self, LoopTurn, Pace, PixelPoint, PixelSize, SystemWindow, WakeSender};
 use crate::display::MainPresenter;
 use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
 use crate::hand::{Hand, Pressed};
-use crate::input;
+use crate::input::{self, lines_moved, point_of};
 use crate::kept_files::{KeptEnd, KeptFiles, Locking, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
@@ -1282,6 +1282,9 @@ struct Running {
     /// along an axis) moved to since the last image: played as one call when the image is
     /// composed, never one call per move (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md §6, pas 1).
     gesture_to: GestureMoves,
+    /// The lines the wheel turned over the view since the last image, where the pointer was at the
+    /// last, and how many turns they add up: played once an image, from the camera as the image finds it.
+    wheel_to: Option<((f64, f64), f32, u32)>,
     /// The size the handle between two zones being dragged gives them, shown before its command
     /// applies it, and the one not sent yet (one call an image, the last, as the camera's).
     sash_echo: Option<(Edge, f64)>,
@@ -1465,9 +1468,9 @@ struct Running {
     file_rows: panels::FileRows,
     properties: PropertyTexts,
     /// How far the panel of the game setup is scrolled down.
-    game_scroll: panels::Scroll,
+    game_scroll: widgets::Scroller,
     /// How far the panel of the generation is scrolled down.
-    generation_scroll: panels::Scroll,
+    generation_scroll: widgets::Scroller,
     /// How far the panel of the quality of the rendering is scrolled, and the room of its words.
     quality: panels::QualityTexts,
     texts: Texts,
@@ -1627,8 +1630,8 @@ macro_rules! panel_sources {
             properties: &mut $running.properties,
             scrolls: (
                 &mut $running.quality,
-                &mut $running.game_scroll,
-                &mut $running.generation_scroll,
+                &$running.game_scroll,
+                &$running.generation_scroll,
             ),
             items: $items,
             view: $view,
@@ -1697,15 +1700,6 @@ impl Running {
         mods_of(self.modifiers).with_double(double)
     }
 
-    /// The pointer gone from the window of the settings: its point forgotten, its controls told,
-    /// so that nothing stays lit.
-    fn settings_gone(&mut self, mods: widgets::Mods) {
-        if let Some(pane) = self.settings_pane.as_mut() {
-            pane.cursor = None;
-        }
-        self.give_settings(widgets::pointer_gone(mods));
-    }
-
     /// The window of the settings lost the keys (a click in another window, another application
     /// in front): a capture of a shortcut that waits ends, its place as it was, and shows it; a
     /// field edited keeps its edit, given back with the focus ([`Config::keys_gone`]).
@@ -1723,24 +1717,6 @@ impl Running {
         if let Some(asked) = asked {
             self.ask_settings(asked);
         }
-    }
-
-    /// The pointer gone from the window of the editor at `index`: its point forgotten, its controls
-    /// told the pointer is gone, which puts out what it lit and leaves a field typed in typing.
-    fn window_left(&mut self, index: usize, mods: widgets::Mods) {
-        if let Some(window) = self.windows.get_mut(index) {
-            window.pane.cursor = None;
-        }
-        self.give_window(index, widgets::pointer_gone(mods));
-    }
-
-    /// The pointer gone from the window of the picker of a colour: its point forgotten, its field
-    /// told, so that nothing stays lit.
-    fn picker_gone(&mut self, mods: widgets::Mods) {
-        if let Some(picker) = self.picker.as_mut() {
-            picker.pane.cursor = None;
-        }
-        self.give_picker(widgets::pointer_gone(mods));
     }
 
     /// Which window of the editor the window `id` is, if it is one shown.
@@ -1951,6 +1927,7 @@ impl Running {
             && !action.waits(editor)
             && self.hand.hears(action)
         {
+            self.play_wheel();
             self.call(action, Source::Key);
         }
     }
@@ -1977,18 +1954,98 @@ impl Running {
         let most = self.travel_most();
         if let Some(step) = self.flight.step(Instant::now(), (speed, faster), rules) {
             let step = step.within_travel(most);
-            self.camera_moved = true;
+            // With no button held, a click made while the keys fly still chooses.
+            self.camera_moved |= self.flight.held();
             self.call_step(step, Source::Key);
+        }
+    }
+
+    /// What the mouse and the keys of movement do in the view (`editor.navigation.profile`).
+    fn scheme(&self) -> crate::navigation_profile::Scheme {
+        crate::navigation_profile::Scheme::of(self.session.settings.followed().navigation.now())
+    }
+
+    /// `button` let go of the flight ([`crate::navigation::Flight::let_go`]).
+    fn end_flight(&mut self, button: ViewButton) {
+        let always = self.scheme().fly == crate::navigation_profile::FlyMode::Always;
+        self.flight.let_go(button, always);
+    }
+
+    /// The key at `physical` (`logical` as it types) flies the camera with no button held, where
+    /// the profile says so: after the commands, which have it first, while the view has the keys
+    /// and no control has them. The arrows fly under a button alone.
+    fn fly_free(&mut self, logical: &LogicalKey<'_>, physical: Option<KeyPlace>) {
+        use t3dd_platform::NamedKey;
+        let forward = Action::Fly(1.0, 0.0, 0.0, 0.0);
+        let editor = &self.session.editor;
+        let arrow = matches!(
+            logical,
+            LogicalKey::Named(
+                NamedKey::ArrowUp
+                    | NamedKey::ArrowDown
+                    | NamedKey::ArrowLeft
+                    | NamedKey::ArrowRight
+            )
+        );
+        if self.scheme().fly != crate::navigation_profile::FlyMode::Always
+            || arrow
+            || self.focus.is_some()
+            || !self.hand.hears(forward)
+            || !forward.key_heard(editor.history.in_front(), false)
+        {
+            return;
+        }
+        let boost = self.session.settings.followed().navigation.now().boost_key;
+        if let Some(code) = physical
+            && let Some(way) =
+                (self.session.shortcuts).way_of((physical, logical), self.modifiers, boost)
+        {
+            self.flight.free();
+            self.woken |= self.flight.key_down(way, code, Instant::now());
+        }
+    }
+
+    /// Plays the turns of the wheel over the view since the last image: the camera comes closer to
+    /// what is under the pointer; while the right button holds a flight, its speed changes. At
+    /// each image, and before a gesture or a key that comes after them.
+    fn play_wheel(&mut self) {
+        let Some((at, lines, turns)) = self.wheel_to.take() else {
+            return;
+        };
+        use crate::navigation::{wheel_speed, wheel_steps};
+        let rules = self.session.settings.followed().navigation.now();
+        let camera = &self.session.editor.camera;
+        if self.flight.held_by_the_right() {
+            let speed = wheel_speed(camera.speed(), lines, rules);
+            self.call_step(Action::CameraSpeed(speed), Source::Mouse);
+            return;
+        }
+        let view = self.zones.view;
+        let half = |size: i64| size as f64 / crate::numbers::TWICE_F64;
+        let from_middle = (
+            at.0 - view.x as f64 - half(view.w),
+            at.1 - view.y as f64 - half(view.h),
+        );
+        let (closer, aside) = wheel_steps(lines, (from_middle, view.h as f64), camera, rules);
+        let most = self.travel_most();
+        self.call_step(closer, Source::Mouse);
+        if let Some(aside) = aside {
+            let (step, times) = aside.in_steps(most, turns);
+            for _ in 0..times {
+                self.call_step(step, Source::Mouse);
+            }
         }
     }
 
     /// A button of the mouse went down in the view at `at`: the gesture of the camera it starts
     /// with the keys held (`navigation.rs`), and the flight on the keys it holds.
     fn start_camera(&mut self, button: ViewButton, at: (f64, f64)) {
-        let Some(gesture) = CameraGesture::of(button, self.modifiers) else {
+        self.play_wheel();
+        let scheme = self.scheme();
+        let Some(gesture) = scheme.gesture(button, self.modifiers) else {
             return;
         };
-        if gesture.flies(button) {
+        if scheme.flies(gesture, button) {
             self.flight.hold(button);
         }
         // A gesture of its own: no move of one before is played for it.
@@ -2026,6 +2083,7 @@ impl Running {
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
             }
         }
+        self.play_wheel();
         let Some((at, moves)) = self.gesture_to.take() else {
             return;
         };
@@ -2063,7 +2121,7 @@ impl Running {
     /// moves of the pointer played first.
     fn end_camera(&mut self, button: ViewButton) {
         self.play_gesture_moves();
-        self.flight.let_go(button);
+        self.end_flight(button);
         if matches!(self.drag, Some(Drag::Camera(held, ..)) if held == button) {
             self.drag = None;
         }
@@ -3253,6 +3311,10 @@ impl Running {
             return;
         }
         self.navigation_version = followed.version();
+        // The keys of the profile at once; a flight under way ends, what holds it may differ.
+        let keys = self.scheme().keys();
+        self.session.shortcuts.follow_profile(keys);
+        self.flight.end();
         self.take_speeds();
         self.layer_stale = true;
         self.woken = true;
@@ -3760,7 +3822,7 @@ impl Running {
 
     /// The scroll of the panel `panel` that keeps its own offset and scrolls by the wheel no
     /// further down than its end (the properties, the game setup, the quality, the generation).
-    fn panel_scroll(&mut self, panel: PanelId) -> Option<&mut panels::Scroll> {
+    fn panel_scroll(&mut self, panel: PanelId) -> Option<&mut widgets::Scroller> {
         match panel {
             PanelId::Properties => Some(&mut self.properties.scroll),
             PanelId::GameSetup => Some(&mut self.game_scroll),
@@ -6327,8 +6389,14 @@ impl Running {
 
     /// Plays what a press in the bars of tools asked; the bars are drawn again with the view.
     fn play_tools(&mut self, ask: ToolAsk) {
-        if let ToolAsk::Play(action) = ask {
-            self.call(action, Source::Button);
+        match ask {
+            ToolAsk::Play(action) => self.call(action, Source::Button),
+            // Kept from one opening to the next, where the window of the settings keeps it.
+            ToolAsk::Profile(profile) => {
+                let name = crate::settings::NavigationSettings::PROFILE_NAME.to_owned();
+                self.apply_settings(&[(name, profile.rank().to_string())]);
+            }
+            ToolAsk::None => {}
         }
         self.woken = true;
     }
@@ -7095,6 +7163,38 @@ impl Running {
         true
     }
 
+    /// A key pressed (`logical`, at `physical` on the keyboard, which types `typed`) in the window
+    /// of settings: its content takes it, a capture of a shortcut among it; else the shortcut that
+    /// quits plays.
+    fn settings_key(
+        &mut self,
+        logical: &LogicalKey<'_>,
+        physical: Option<KeyPlace>,
+        typed: Option<&str>,
+    ) {
+        let mods = mods_of(self.modifiers);
+        // A way of the flight captured takes the place of the key, whatever it types.
+        let placed = self
+            .config
+            .as_ref()
+            .filter(|config| config.capture_takes_places())
+            .and_then(|_| command::placed_key(physical, logical));
+        match placed.or_else(|| control_key(logical, mods)) {
+            Some(key) => {
+                self.give_settings(widgets::Event::Key(key, mods));
+            }
+            None => {
+                if let Some(text) = typed.filter(|text| !mods.command && !text.is_empty()) {
+                    self.give_settings(widgets::Event::Text(text));
+                } else if let Some(action @ Action::Quit) =
+                    self.session.key_action(logical, physical, self.modifiers)
+                {
+                    self.call(action, Source::Key);
+                }
+            }
+        }
+    }
+
     /// Does what the window of settings asked, `source` having asked it: close, play calls, ask
     /// a question.
     fn play_settings(&mut self, intent: ConfigIntent, source: Source) {
@@ -7786,11 +7886,7 @@ impl Running {
             open: panels::scene_open(&self.session.editor),
         };
         let intent = self.inputs.tree.event(event, &look, rect, &branches);
-        let source = if event.is_pointer() {
-            Source::Mouse
-        } else {
-            Source::Key
-        };
+        let source = source_of(event);
         // The row it scrolled to is the session's, by the command that scrolls it.
         let first = self.inputs.tree.offset() / look.control.max(1);
         let moved = first - i64::try_from(self.inputs.tree_first).unwrap_or(i64::MAX);
@@ -7957,25 +8053,17 @@ impl Running {
         let Some(rect) = self.ui.rect_of(Hit::Folders) else {
             return false;
         };
-        let before = self.inputs.folders;
-        let branches = panels::FolderBranches {
-            language: self.language,
-            project: &self.project,
-            collections: &self.inputs.collections,
-            open: self.session.editor.kept().folders_open,
-        };
-        let offset = self.inputs.folders.offset();
-        let intent = self
-            .inputs
-            .folders
-            .event(event, &self.inputs.look, rect, &branches);
-        let moved = (offset, self.inputs.folders.offset());
+        let mut tree = self.inputs.folders;
+        let branches = self.folder_branches();
+        let given = give_rows(&mut tree, (event, &self.inputs.look, rect), &branches);
+        let intent = given.intent;
         let folded = match intent {
             widgets::TreeIntent::Row(index, widgets::RowIntent::Fold(open)) => branches
                 .branch_of(index)
                 .map(|branch| Action::FolderBranch(branch, open)),
             _ => None,
         };
+        self.inputs.folders = tree;
         if intent
             == widgets::TreeIntent::Row(panels::FOLDER_COLLECTIONS, widgets::RowIntent::Action)
         {
@@ -7988,19 +8076,20 @@ impl Running {
             );
         }
         if let Some(action) = folded {
-            let source = if event.is_pointer() {
-                Source::Mouse
-            } else {
-                Source::Key
-            };
-            self.call(action, source);
+            self.call(action, source_of(event));
         }
-        let used = panels::browser_took(self.inputs.folders != before, intent);
-        if used {
+        self.browser_given(&given, crate::session::FOLDERS_SCROLL)
+    }
+
+    /// What follows an event given to a list of the file browser, whose place among the places that
+    /// scroll is `place`: the browser drawn again when what it shows changed, its scroll kept.
+    /// Whether the event was the list's.
+    fn browser_given(&mut self, given: &GivenRows, place: usize) -> bool {
+        if given.used {
             self.stale_panel(PanelId::Files);
         }
-        self.scrolled_by(crate::session::FOLDERS_SCROLL, moved);
-        used
+        self.scrolled_by(place, given.moved);
+        given.used
     }
 
     /// Gives `event` to the list of the file browser shown as a list: a row chosen chooses its
@@ -8010,25 +8099,16 @@ impl Running {
         let Some(rect) = self.ui.rect_of(Hit::FileList) else {
             return false;
         };
-        let before = self.inputs.files_list;
         let branches = panels::FileBranches {
             project: &self.project,
             rows: &self.file_rows,
             kind: ("", ""),
             chosen: self.session.editor.kept().folder,
         };
-        let offset = self.inputs.files_list.offset();
-        let intent = self
-            .inputs
-            .files_list
-            .event(event, &self.inputs.look, rect, &branches);
-        let moved = (offset, self.inputs.files_list.offset());
-        let source = if event.is_pointer() {
-            Source::Mouse
-        } else {
-            Source::Key
-        };
-        match intent {
+        let tree = &mut self.inputs.files_list;
+        let given = give_rows(tree, (event, &self.inputs.look, rect), &branches);
+        let source = source_of(event);
+        match given.intent {
             widgets::TreeIntent::Row(index, widgets::RowIntent::Choose { .. }) => {
                 if let Some(place) = self.file_rows.place(index)
                     && matches!(
@@ -8046,12 +8126,7 @@ impl Running {
             }
             _ => {}
         }
-        let used = panels::browser_took(self.inputs.files_list != before, intent);
-        if used {
-            self.stale_panel(PanelId::Files);
-        }
-        self.scrolled_by(PanelId::Files.rank(), moved);
-        used
+        self.browser_given(&given, PanelId::Files.rank())
     }
 
     /// Gives `event` to the trail of folders at the foot of the file browser: the folder shown
@@ -8874,7 +8949,7 @@ impl Running {
                 .lists
                 .get(usize::from(place))
                 .map_or(Cursor::Default, widgets::Select::cursor),
-            Hit::Inert(_) | Hit::Unbuilt(..) | Hit::Refused(_) => Cursor::NotAllowed,
+            Hit::Inert(_) | Hit::Unbuilt(..) | Hit::Refused(..) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
             Hit::Name(_) | Hit::Scene | Hit::Head(_) | Hit::Accord => Cursor::Default,
             Hit::Act(_)
@@ -9477,8 +9552,8 @@ struct PanelSources<'a> {
     /// How far the quality (with the room of its words) and the game setup are scrolled.
     scrolls: (
         &'a mut panels::QualityTexts,
-        &'a mut panels::Scroll,
-        &'a mut panels::Scroll,
+        &'a widgets::Scroller,
+        &'a widgets::Scroller,
     ),
     items: &'a mut String,
     /// The size of the view, in pixels.
@@ -9993,6 +10068,10 @@ impl App {
                 &mut self.events,
             );
         }
+        // Those of the profile of the navigation under them, a file kept or not.
+        let rules = session.settings.followed().navigation.now();
+        let scheme = crate::navigation_profile::Scheme::of(rules);
+        session.shortcuts.follow_profile(scheme.keys());
         // The projects opened, beside them: File › Recent projects lists them.
         if let Some(path) = self.preferences_file(crate::session::RECENT_PROJECTS_FILE) {
             let most = session.recent_projects_most();
@@ -10082,6 +10161,7 @@ impl App {
             overlays_stale: true,
             overlays_key: None,
             gesture_to: GestureMoves::default(),
+            wheel_to: None,
             sash_echo: None,
             sash_to: None,
             files_tile_to: None,
@@ -10164,8 +10244,8 @@ impl App {
             tree_rows: TreeRows::new(),
             file_rows: panels::FileRows::default(),
             properties: PropertyTexts::new(),
-            game_scroll: panels::Scroll::default(),
-            generation_scroll: panels::Scroll::default(),
+            game_scroll: widgets::Scroller::default(),
+            generation_scroll: widgets::Scroller::default(),
             quality: panels::QualityTexts::default(),
             texts: Texts {
                 readout: readout::Words::with_room(READOUT_BYTES),
@@ -10610,76 +10690,42 @@ impl App {
         Ok(())
     }
 
-    /// The key `logical` pressed, of the place `code` on the keyboard, given to `to`
-    /// ([`Self::key`]) with the text it types.
-    fn key_event(&mut self, logical: &LogicalKey<'_>, code: Option<u16>, to: KeysTo) {
+    /// The key `logical` pressed in the main window, or in one of its own of a panel, of the place
+    /// `code` on the keyboard ([`Self::key`]), with the text it types.
+    fn key_event(&mut self, logical: &LogicalKey<'_>, code: Option<u16>) {
         let Some(running) = self.running.as_ref() else {
             return;
         };
         let typed = input::typed_by(logical, running.modifiers);
-        self.key(logical, code.and_then(KeyPlace::of_usage), typed, to);
+        self.key(logical, code.and_then(KeyPlace::of_usage), typed);
     }
 
     /// A key pressed (`logical`, at `physical` on the keyboard): the command that has it plays
     /// (see the keys of `command.rs`); a way of the flight is read by its place; Escape closes an
     /// open menu first.
-    fn key(
-        &mut self,
-        logical: &LogicalKey<'_>,
-        physical: Option<KeyPlace>,
-        typed: Option<&str>,
-        to: KeysTo,
-    ) {
+    fn key(&mut self, logical: &LogicalKey<'_>, physical: Option<KeyPlace>, typed: Option<&str>) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if to == KeysTo::Main {
-            running.surface_from = running.apart;
-            // While a button holds the flight, the keys of its shortcuts are the camera's: S flies
-            // back, it does not scale (`navigation.rs`); with Command or Control, a shortcut.
-            if let Some(code) = physical
-                && running.flight.held()
-                && let Some(way) = running.session.shortcuts.way_of(
-                    (physical, logical),
-                    running.modifiers,
-                    running
-                        .session
-                        .settings
-                        .followed()
-                        .navigation
-                        .now()
-                        .boost_key,
-                )
-                && running.flight.key_down(way, code, Instant::now())
-            {
-                running.woken = true;
-                return;
-            }
-        }
-        if to == KeysTo::Settings && running.config.is_some() {
-            let mods = mods_of(running.modifiers);
-            // A way of the flight captured takes the place of the key, whatever it types.
-            let placed = running
-                .config
-                .as_ref()
-                .filter(|config| config.capture_takes_places())
-                .and_then(|_| command::placed_key(physical, logical));
-            match placed.or_else(|| control_key(logical, mods)) {
-                Some(key) => {
-                    running.give_settings(widgets::Event::Key(key, mods));
-                }
-                None => {
-                    if let Some(text) = typed.filter(|text| !mods.command && !text.is_empty()) {
-                        running.give_settings(widgets::Event::Text(text));
-                    } else if let Some(action @ Action::Quit) =
-                        running
-                            .session
-                            .key_action(logical, physical, running.modifiers)
-                    {
-                        running.call(action, Source::Key);
-                    }
-                }
-            }
+        running.surface_from = running.apart;
+        // While a button holds the flight, the keys of its shortcuts are the camera's: S flies
+        // back, it does not scale (`navigation.rs`); with Command or Control, a shortcut.
+        if let Some(code) = physical
+            && running.flight.held()
+            && let Some(way) = running.session.shortcuts.way_of(
+                (physical, logical),
+                running.modifiers,
+                running
+                    .session
+                    .settings
+                    .followed()
+                    .navigation
+                    .now()
+                    .boost_key,
+            )
+            && running.flight.key_down(way, code, Instant::now())
+        {
+            running.woken = true;
             return;
         }
         // The menu of a panel open takes the keys: the arrows, Enter, Escape.
@@ -10749,8 +10795,9 @@ impl App {
         let action = running
             .session
             .key_action(logical, physical, running.modifiers);
-        if let Some(action) = action {
-            running.call_key(action);
+        match action {
+            Some(action) => running.call_key(action),
+            None => running.fly_free(logical, physical),
         }
     }
 
@@ -10771,10 +10818,10 @@ impl App {
         // The clock first: a menu the pointer leaves closes from now.
         running.clock_menus();
         match (running.drag, cursor) {
-            (Some(Drag::Camera(_, gesture, from)), Some(at)) => {
+            (Some(Drag::Camera(button, gesture, from)), Some(at)) => {
                 // A walk waits for the pointer to leave the reach of a click: a hand that shakes
                 // on a click still chooses; its first step covers the whole way from the press.
-                if gesture.waits_for_a_drag()
+                if gesture.waits_for_a_drag(button, running.modifiers)
                     && !running.camera_moved
                     && running
                         .pressed_at
@@ -10964,9 +11011,11 @@ impl App {
         {
             // The properties, the game setup, the quality or the generation scroll, no further
             // down than their end.
+            let end = running.inputs.scroll_ends[panel.rank()];
+            let most = crate::session::lines_to_pixels(end, running.inputs.look.control);
             let moved = running.panel_scroll(panel).and_then(|scroll| {
                 let before = scroll.offset;
-                scroll.by(step).then_some((before, scroll.offset))
+                scroll.by(step, most).then_some((before, scroll.offset))
             });
             if let Some(moved) = moved {
                 running.stale_panel(panel);
@@ -11007,7 +11056,9 @@ impl App {
             }
             running.scrolled();
         } else if running.in_scene(cursor) {
-            running.call_step(Action::Camera(0.0, 0.0, lines), Source::Mouse);
+            let (_, before, turns) = running.wheel_to.unwrap_or_default();
+            running.wheel_to = Some((cursor, before + lines, turns.saturating_add(1)));
+            running.woken = true;
         }
     }
 
@@ -11150,7 +11201,7 @@ impl App {
                     Some(Drag::Camera(button, ..)) if button != ViewButton::Left => None,
                     _ => running.drag.take(),
                 };
-                running.flight.let_go(ViewButton::Left);
+                running.end_flight(ViewButton::Left);
                 // The icon held is let go: a click, or carried, it lands where it is aimed.
                 if let Some(Drag::Rail(panel, held)) = drag {
                     running.drop_rail(panel, held);
@@ -11338,7 +11389,7 @@ impl App {
                 synthetic: false,
                 ..
             } => {
-                self.through(panel, |app| app.key_event(logical, *code, KeysTo::Main));
+                self.through(panel, |app| app.key_event(logical, *code));
             }
             _ => {}
         }
@@ -11364,568 +11415,29 @@ impl App {
         running.trade_places(index);
     }
 
-    /// An event of the window of settings, a window of the system of its own: the pointer, the
-    /// buttons, the wheel and the keys go to its content; its button that closes is Cancel; it
-    /// draws when it changed.
-    fn settings_event(&mut self, event: &PlatformEvent<'_>) {
+    /// An event of the window `heard`, other than the main one: by the one distributor of the events
+    /// of a window ([`desk::hear`]), to the content of that window.
+    fn pane_event(&mut self, heard: Heard, event: &PlatformEvent<'_>) {
         #[cfg(feature = "self-test")]
         if self.ignores_a_person(event) {
             return;
         }
+        #[cfg(feature = "self-test")]
+        let played = self.self_test.is_some();
+        #[cfg(not(feature = "self-test"))]
+        let played = false;
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if !matches!(event, PlatformEvent::RedrawRequested { .. }) {
+        if heard == Heard::Settings && !matches!(event, PlatformEvent::RedrawRequested { .. }) {
             running.woken = true;
         }
-        let mods = mods_of(running.modifiers);
-        let at = running
-            .settings_pane
-            .as_ref()
-            .and_then(|pane| pane.cursor)
-            .map(point_of);
-        match event {
-            // Closed by the system's button: as by Escape, a question first when a value waits.
-            PlatformEvent::CloseRequested { .. } => running.close_settings_by_system(),
-            PlatformEvent::Modifiers { held, .. } => running.modifiers = *held,
-            PlatformEvent::Key {
-                logical,
-                code,
-                down: true,
-                synthetic: false,
-                ..
-            } => {
-                self.key_event(logical, *code, KeysTo::Settings);
-            }
-            PlatformEvent::PointerMoved { position_px, .. } => {
-                let point = input::cursor_in_image(*position_px);
-                if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.pointer_moved(point);
-                }
-                running.give_settings(widgets::Event::Move(point_of(point), mods));
-            }
-            // Nothing stays lit under a pointer gone (a page of the list, a control); a drag held
-            // goes on out of the window, its last point kept for the release.
-            PlatformEvent::PointerLeft { .. } => {
-                let gone = running
-                    .settings_pane
-                    .as_mut()
-                    .is_some_and(|pane| pane.grip.left());
-                if gone {
-                    running.settings_gone(mods);
-                }
-            }
-            PlatformEvent::MouseButton {
-                button: input::LEFT_BUTTON,
-                down,
-                ..
-            } => {
-                let down = *down;
-                let gone = running
-                    .settings_pane
-                    .as_mut()
-                    .is_some_and(|pane| pane.grip.pressed(down));
-                if let Some(point) = at {
-                    // The clock first: a bar pressed or dragged shows from now, and hides a
-                    // moment after the release.
-                    running.give_settings(running.tick());
-                    running.give_settings(if down {
-                        widgets::Event::Down(point, mods)
-                    } else {
-                        widgets::Event::Up(point, mods)
-                    });
-                    if !down && running.config.as_ref().is_some_and(Config::bars_linger) {
-                        running.scrolled();
-                    }
-                }
-                if gone {
-                    running.settings_gone(mods);
-                }
-            }
-            // The second button: what its control does with it (a list open closes, a context
-            // menu is asked).
-            PlatformEvent::MouseButton {
-                button: input::RIGHT_BUTTON,
-                down: true,
-                ..
-            } => {
-                if let Some(point) = at {
-                    running.give_settings(widgets::Event::Secondary(point, mods));
-                }
-            }
-            PlatformEvent::Wheel {
-                delta: [_, down],
-                unit,
-                ..
-            } => {
-                if let Some(point) = at {
-                    let scale = running
-                        .settings_pane
-                        .as_ref()
-                        .map_or(1.0, |pane| pane.window.scale_factor());
-                    let down = wheel_down(
-                        (*down, *unit),
-                        (scale, running.wheel_points()),
-                        running.inputs.look.control,
-                    );
-                    // The clock first: the bar shows from now.
-                    running.give_settings(running.tick());
-                    running.give_settings(widgets::Event::Wheel(point, down));
-                    running.scrolled();
-                }
-            }
-            PlatformEvent::Resized { .. } | PlatformEvent::ScaleChanged { .. } => {
-                if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.stale = true;
-                }
-                self.draw_settings_window();
-            }
-            PlatformEvent::RedrawRequested { .. } => self.draw_settings_window(),
-            // No longer the active window: a press whose release was lost holds no drag, and a
-            // pointer that left the window during it is said gone; a capture that waits ends,
-            // not while the self-test plays, as the other windows, which another application in
-            // front must not disturb.
-            PlatformEvent::Focus { focused: false, .. } => {
-                let gone = running
-                    .settings_pane
-                    .as_mut()
-                    .is_some_and(|pane| pane.grip.let_go());
-                if gone {
-                    running.settings_gone(mods);
-                }
-                #[cfg(feature = "self-test")]
-                if self.self_test.is_none() {
-                    running.settings_keys_gone();
-                }
-                #[cfg(not(feature = "self-test"))]
-                running.settings_keys_gone();
-            }
-            // The focus back to the window (an alert over it closed, the application came back
-            // in front): its field that held the keys keeps them, all its text selected (18.15).
-            PlatformEvent::Focus { focused: true, .. } => {
-                if let Some(config) = running.config.as_mut() {
-                    config.focus_back();
-                }
-                if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.stale = true;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// An event of the window of the surface of `level` open: the pointer, the wheel and the keys
-    /// go to the control that opened it, in its pixels.
-    fn surface_event(&mut self, level: widgets::Level, event: &PlatformEvent<'_>) {
-        #[cfg(feature = "self-test")]
-        if self.ignores_a_person(event) {
-            return;
-        }
-        let Some(running) = self.running.as_mut() else {
-            return;
+        let mut to = PaneReceiver {
+            running,
+            heard,
+            played,
         };
-        if matches!(event, PlatformEvent::RedrawRequested { .. }) {
-            window_drawn(running.draw_surface(level));
-        }
-        let mods = mods_of(running.modifiers);
-        let at = running
-            .host(level)
-            .pane_mut()
-            .and_then(|pane| pane.cursor)
-            .map(point_of);
-        match event {
-            PlatformEvent::Modifiers { held, .. } => running.modifiers = *held,
-            PlatformEvent::PointerMoved { position_px, .. } => {
-                let at = Some(input::cursor_in_image(*position_px));
-                if let Some(point) = running.host(level).pointer_at(at) {
-                    let point = point_of(point);
-                    running.give_surface(level, widgets::Event::Move(point, mods));
-                }
-            }
-            PlatformEvent::PointerLeft { .. } => {
-                running.host(level).pointer_at(None);
-                // A menu of a button hears the pointer gone from its window: it closes unless the
-                // pointer is on its button or its submenu.
-                if running.host(level).owner().is_some_and(Owner::of_button) {
-                    running.give_surface(level, widgets::pointer_gone(mods));
-                }
-            }
-            // The system gave the window another size: its content is drawn again at it.
-            PlatformEvent::Resized { .. } | PlatformEvent::ScaleChanged { .. } => {
-                running.host(level).touch();
-                host_of(level, &mut running.surface, &mut running.sub_surface)
-                    .request(&running.gpu);
-            }
-            PlatformEvent::MouseButton {
-                button: input::LEFT_BUTTON,
-                down,
-                ..
-            } => {
-                if let Some(point) = at {
-                    // The clock first, to a list with a bar: pressed or dragged, it shows from now.
-                    let barred = running.host(level).owner().is_some_and(Owner::has_bar);
-                    if barred {
-                        running.give_surface(level, running.tick());
-                    }
-                    let down = *down;
-                    running.give_surface(
-                        level,
-                        if down {
-                            widgets::Event::Down(point, mods)
-                        } else {
-                            widgets::Event::Up(point, mods)
-                        },
-                    );
-                    // Its thumb let go or its track pressed, the bar hides a moment after.
-                    if !down && running.surface_lingers(level) {
-                        running.scrolled();
-                    }
-                }
-            }
-            PlatformEvent::MouseButton {
-                button: input::RIGHT_BUTTON,
-                down: true,
-                ..
-            } => {
-                if let Some(point) = at {
-                    running.give_surface(level, widgets::Event::Secondary(point, mods));
-                }
-            }
-            PlatformEvent::Wheel {
-                delta: [_, down],
-                unit,
-                ..
-            } => {
-                if let Some(point) = at {
-                    // A line is a control of the window it opened from, at its density.
-                    let opener = running.host(level).opener();
-                    let control = running
-                        .apart_rank(opener)
-                        .map_or(running.inputs.look.control, |index| {
-                            running.detached[index].look.control
-                        });
-                    let down = match *unit {
-                        WheelUnit::Lines => -*down as f32 * control as f32,
-                        WheelUnit::Pixels => -*down as f32,
-                    };
-                    // The clock first, to a list with a bar: it shows from now, and hides a
-                    // moment after.
-                    let barred = running.host(level).owner().is_some_and(Owner::has_bar);
-                    if barred {
-                        running.give_surface(level, running.tick());
-                    }
-                    running.give_surface(level, widgets::Event::Wheel(point, down));
-                    if barred {
-                        running.scrolled();
-                    }
-                }
-            }
-            // A surface that takes the keys (a picker whose values are typed) hears them.
-            PlatformEvent::Key {
-                logical,
-                down: true,
-                synthetic: false,
-                ..
-            } => match control_key(logical, mods) {
-                Some(key) => running.give_surface(level, widgets::Event::Key(key, mods)),
-                None => {
-                    if let Some(text) = input::typed_by(logical, running.modifiers) {
-                        running.give_surface(level, widgets::Event::Text(text));
-                    }
-                }
-            },
-            // A surface never stays the active window: a click on it makes it so, and the focus
-            // goes back at once to the window that opened it, which keeps the look of the active
-            // window and the keys.
-            PlatformEvent::Focus { focused: true, .. } => running.give_focus_back(level),
-            _ => {}
-        }
-    }
-
-    /// An event of the window of the editor at `index`.
-    fn editor_window_event(&mut self, index: usize, event: &PlatformEvent<'_>) {
-        #[cfg(feature = "self-test")]
-        if self.ignores_a_person(event) {
-            return;
-        }
-        let Some(running) = self.running.as_mut() else {
-            return;
-        };
-        let mods = mods_of(running.modifiers);
-        let at = running
-            .windows
-            .get(index)
-            .and_then(|window| window.pane.cursor)
-            .map(point_of);
-        match event {
-            // Its button of the system closes it.
-            PlatformEvent::CloseRequested { .. } => running.close_window_by_system(index),
-            PlatformEvent::Modifiers { held, .. } => running.modifiers = *held,
-            PlatformEvent::Key {
-                logical,
-                down: true,
-                synthetic: false,
-                ..
-            } => match control_key(logical, mods) {
-                Some(key) => running.give_window(index, widgets::Event::Key(key, mods)),
-                None => {
-                    if let Some(text) = input::typed_by(logical, running.modifiers) {
-                        running.give_window(index, widgets::Event::Text(text));
-                    }
-                }
-            },
-            PlatformEvent::PointerMoved { position_px, .. } => {
-                let point = input::cursor_in_image(*position_px);
-                if let Some(window) = running.windows.get_mut(index) {
-                    window.pane.pointer_moved(point);
-                }
-                running.give_window(index, widgets::Event::Move(point_of(point), mods));
-            }
-            PlatformEvent::MouseButton {
-                button: input::LEFT_BUTTON,
-                down,
-                ..
-            } => {
-                let down = *down;
-                let gone = running
-                    .windows
-                    .get_mut(index)
-                    .is_some_and(|window| window.pane.grip.pressed(down));
-                if let Some(point) = at {
-                    let event = if down {
-                        let window = running.windows.get(index).map(|one| one.pane.id());
-                        let mods = match window {
-                            Some(window) => running.press_mods(window, point),
-                            None => mods,
-                        };
-                        widgets::Event::Down(point, mods)
-                    } else {
-                        widgets::Event::Up(point, mods)
-                    };
-                    // The clock first: a bar pressed or dragged shows from now, and hides a
-                    // moment after the release.
-                    running.give_window(index, running.tick());
-                    running.give_window(index, event);
-                    if !down
-                        && running
-                            .windows
-                            .get(index)
-                            .is_some_and(EditorWindow::bars_linger)
-                    {
-                        running.scrolled();
-                    }
-                }
-                // Released out of the window after a drag: the pointer is gone now.
-                if gone {
-                    running.window_left(index, mods);
-                }
-            }
-            // As the main window: nothing stays lit under a pointer gone, a menu a click opened
-            // kept open; a drag held goes on out of the window, its last point kept.
-            PlatformEvent::PointerLeft { .. } => {
-                let gone = running
-                    .windows
-                    .get_mut(index)
-                    .is_some_and(|window| window.pane.grip.left());
-                if gone {
-                    running.window_left(index, mods);
-                }
-            }
-            // No longer the active window: nothing stays pressed nor lit; not while the self-test
-            // plays, as the main window, which another application in front must not disturb.
-            PlatformEvent::Focus { focused: false, .. } => {
-                let gone = running
-                    .windows
-                    .get_mut(index)
-                    .is_some_and(|window| window.pane.grip.let_go());
-                if gone {
-                    running.window_left(index, mods);
-                }
-                #[cfg(feature = "self-test")]
-                if self.self_test.is_none() {
-                    running.give_window(index, widgets::Event::FocusLost);
-                }
-                #[cfg(not(feature = "self-test"))]
-                running.give_window(index, widgets::Event::FocusLost);
-            }
-            PlatformEvent::MouseButton {
-                button: input::RIGHT_BUTTON,
-                down: true,
-                ..
-            } => {
-                if let Some(point) = at {
-                    running.give_window(index, widgets::Event::Secondary(point, mods));
-                }
-            }
-            PlatformEvent::Wheel {
-                delta: [_, down],
-                unit,
-                ..
-            } => {
-                if let Some(point) = at {
-                    let scale = running
-                        .windows
-                        .get(index)
-                        .map_or(1.0, |window| window.pane.window.scale_factor());
-                    let down = wheel_down(
-                        (*down, *unit),
-                        (scale, running.wheel_points()),
-                        running.inputs.look.control,
-                    );
-                    // The clock first: the bar shows from now.
-                    running.give_window(index, running.tick());
-                    running.give_window(index, widgets::Event::Wheel(point, down));
-                    running.scrolled();
-                }
-            }
-            PlatformEvent::Resized { .. } | PlatformEvent::ScaleChanged { .. } => {
-                if let Some(window) = running.windows.get_mut(index) {
-                    window.pane.stale = true;
-                }
-                self.draw_editor_window(index);
-            }
-            PlatformEvent::RedrawRequested { .. } => self.draw_editor_window(index),
-            // The focus back to the window: as the window of settings (18.15).
-            PlatformEvent::Focus { focused: true, .. } => {
-                if let Some(window) = running.windows.get_mut(index) {
-                    window.focus_back();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// An event of the window of the picker of a colour: the pointer and the keys go to its
-    /// field; its button of the system closes it keeping the colour; it lets a drag go when it
-    /// loses the focus, and stays open.
-    fn picker_event(&mut self, event: &PlatformEvent<'_>) {
-        #[cfg(feature = "self-test")]
-        if self.ignores_a_person(event) {
-            return;
-        }
-        let Some(running) = self.running.as_mut() else {
-            return;
-        };
-        let mods = mods_of(running.modifiers);
-        let at = running
-            .picker
-            .as_ref()
-            .and_then(|picker| picker.pane.cursor)
-            .map(point_of);
-        match event {
-            PlatformEvent::CloseRequested { .. } => running.close_picker(),
-            PlatformEvent::Modifiers { held, .. } => running.modifiers = *held,
-            PlatformEvent::Key {
-                logical,
-                down: true,
-                synthetic: false,
-                ..
-            } => match control_key(logical, mods) {
-                Some(key) => running.give_picker(widgets::Event::Key(key, mods)),
-                None => {
-                    if let Some(text) = input::typed_by(logical, running.modifiers) {
-                        running.give_picker(widgets::Event::Text(text));
-                    }
-                }
-            },
-            PlatformEvent::PointerMoved { position_px, .. } => {
-                let point = input::cursor_in_image(*position_px);
-                if let Some(picker) = running.picker.as_mut() {
-                    picker.pane.pointer_moved(point);
-                }
-                running.give_picker(widgets::Event::Move(point_of(point), mods));
-            }
-            // As the other windows: a drag held goes on out of the window, its last point kept
-            // for the release; the button up, the pointer is gone.
-            PlatformEvent::PointerLeft { .. } => {
-                let gone = running
-                    .picker
-                    .as_mut()
-                    .is_some_and(|picker| picker.pane.grip.left());
-                if gone {
-                    running.picker_gone(mods);
-                }
-            }
-            PlatformEvent::MouseButton {
-                button: input::LEFT_BUTTON,
-                down,
-                ..
-            } => {
-                let down = *down;
-                let gone = running
-                    .picker
-                    .as_mut()
-                    .is_some_and(|picker| picker.pane.grip.pressed(down));
-                if let Some(point) = at {
-                    running.give_picker(if down {
-                        widgets::Event::Down(point, mods)
-                    } else {
-                        widgets::Event::Up(point, mods)
-                    });
-                }
-                if gone {
-                    running.picker_gone(mods);
-                }
-            }
-            PlatformEvent::MouseButton {
-                button: input::RIGHT_BUTTON,
-                down: true,
-                ..
-            } => {
-                if let Some(point) = at {
-                    running.give_picker(widgets::Event::Secondary(point, mods));
-                }
-            }
-            PlatformEvent::Focus { focused: false, .. } => {
-                let gone = running
-                    .picker
-                    .as_mut()
-                    .is_some_and(|picker| picker.pane.grip.let_go());
-                if gone {
-                    running.picker_gone(mods);
-                }
-                running.give_picker(widgets::Event::FocusLost);
-            }
-            // The focus back: the field of a channel typed in takes the keys again (18.15).
-            PlatformEvent::Focus { focused: true, .. } => running.picker_focus_back(),
-            PlatformEvent::Resized { .. } | PlatformEvent::ScaleChanged { .. } => {
-                if let Some(picker) = running.picker.as_mut() {
-                    picker.pane.stale = true;
-                }
-                self.draw_picker_window();
-            }
-            PlatformEvent::RedrawRequested { .. } => self.draw_picker_window(),
-            _ => {}
-        }
-    }
-
-    /// Draws the window of the picker of a colour; a failure closes it alone.
-    fn draw_picker_window(&mut self) {
-        window_drawn(self.running.as_mut().map_or(Ok(()), Running::draw_picker));
-    }
-
-    /// Draws the window of the editor at `index`; a failure closes it alone.
-    fn draw_editor_window(&mut self, index: usize) {
-        let Some(running) = self.running.as_mut() else {
-            return;
-        };
-        let Some(window) = running.windows.get_mut(index) else {
-            return;
-        };
-        let result = main_marker().and_then(|main| {
-            window.draw(
-                &mut running.gpu,
-                (&running.text, &running.inputs.look),
-                &running.session.editor.kept().modules,
-                main,
-            )
-        });
-        window_drawn(result);
-    }
-
-    /// Draws the window of settings; a failure closes it alone.
-    fn draw_settings_window(&mut self) {
-        window_drawn(self.running.as_mut().map_or(Ok(()), Running::draw_settings));
+        desk::hear(&mut to, event);
     }
 
     /// Whether the header of the main window is told where the pointer of the person is: not while
@@ -13008,7 +12520,7 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
             Some(panels::FoldRows::of(panel).hint(folding)),
         ),
         // A control greyed for now: why.
-        Hit::Refused(why) => (why, None, None),
+        Hit::Refused(_, why) => (why, None, None),
         // A name cut in its column: its whole name.
         Hit::Name(name) => (name, None, None),
         Hit::Search(_) => (Label::Search, None, None),
@@ -13074,7 +12586,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Status(_)
         | Hit::Inert(_)
         | Hit::Unbuilt(..)
-        | Hit::Refused(_)
+        | Hit::Refused(..)
         | Hit::Scene
         | Hit::Head(_)
         | Hit::Name(_) => {}
@@ -13346,7 +12858,7 @@ impl App {
                 return;
             }
             Route::Surface(level) => {
-                self.surface_event(level, event);
+                self.pane_event(Heard::Surface(level), event);
                 return;
             }
             // A window over the content hidden since: its last events (covered, focus lost) are
@@ -13377,15 +12889,15 @@ impl App {
         }
         match route {
             Route::Settings => {
-                self.settings_event(event);
+                self.pane_event(Heard::Settings, event);
                 return;
             }
             Route::Picker => {
-                self.picker_event(event);
+                self.pane_event(Heard::Picker, event);
                 return;
             }
             Route::Window(index) => {
-                self.editor_window_event(index, event);
+                self.pane_event(Heard::Window(index), event);
                 return;
             }
             Route::Panel(panel) => {
@@ -13430,12 +12942,24 @@ impl App {
                 synthetic: false,
                 ..
             } => {
-                self.key_event(logical, *code, KeysTo::Main);
+                self.key_event(logical, *code);
             }
             // A key let go: the flight of the camera stops going its way.
             PlatformEvent::Key {
                 code, down: false, ..
             } => self.key_up(code.and_then(KeyPlace::of_usage)),
+            // Another window has the keys now, one of the editor's too: the keys held come up
+            // there, and a flight they go on for would never end. Not while the self-test runs: it
+            // plays that loss itself.
+            PlatformEvent::Focus { focused: false, .. } => {
+                #[cfg(feature = "self-test")]
+                if self.self_test.is_some() {
+                    return;
+                }
+                if let Some(running) = self.running.as_mut() {
+                    running.flight.lose_keys();
+                }
+            }
             PlatformEvent::PointerMoved { position_px, .. } => {
                 let at = input::cursor_in_image(*position_px);
                 // Over a window not in front, the pointer only goes: its controls are told once
@@ -13790,22 +13314,38 @@ fn settings_closing(intent: &ConfigIntent, source: Source) -> Option<Source> {
     matches!(intent, ConfigIntent::Close | ConfigIntent::Calls(_, true)).then_some(source)
 }
 
-/// The lines `delta` moves the wheel by, upward positive: its notches, or the move of two fingers
-/// on a trackpad, a line each `points` points (`editor.wheel.points_per_step`) of a screen of
-/// `scale` pixels a point.
-fn lines_moved((down, unit): (f64, WheelUnit), (scale, points): (f64, f64)) -> f32 {
-    match unit {
-        WheelUnit::Lines => down as f32,
-        WheelUnit::Pixels => (down / (points * scale)) as f32,
+/// Where a call made by `event` comes from: the mouse, or a key.
+fn source_of(event: widgets::Event<'_>) -> Source {
+    if event.is_pointer() {
+        Source::Mouse
+    } else {
+        Source::Key
     }
 }
 
-/// The distance `delta` scrolls a window down by, a line `control` high: its lines
-/// ([`lines_moved`], with the pixels a point of the window and the points of a line,
-/// `scale_points`: the system gives the move of two fingers in real pixels already, never to be
-/// multiplied by the scale again).
-fn wheel_down(delta: (f64, WheelUnit), scale_points: (f64, f64), control: i64) -> f32 {
-    -lines_moved(delta, scale_points) * control as f32
+/// What an event given to a list that scrolls did ([`give_rows`]).
+struct GivenRows {
+    /// What it means.
+    intent: widgets::TreeIntent,
+    /// Whether the event was the list's ([`panels::browser_took`]).
+    used: bool,
+    /// How far the list was scrolled down before it and is after it, in pixels.
+    moved: (i64, i64),
+}
+
+/// Gives `event` to `tree`, a list of the file browser at `rect` whose rows are `branches`.
+fn give_rows(
+    tree: &mut widgets::ScrolledTree,
+    (event, look, rect): (widgets::Event<'_>, &widgets::Look, Rect),
+    branches: &impl widgets::Branches,
+) -> GivenRows {
+    let before = *tree;
+    let intent = tree.event(event, look, rect, branches);
+    GivenRows {
+        intent,
+        used: panels::browser_took(*tree != before, intent),
+        moved: (before.offset(), tree.offset()),
+    }
 }
 
 /// The rows `delta`, `lines` lines, scrolls the tree of the scene down by: a notch of a wheel the
@@ -14283,11 +13823,6 @@ fn left_event(open: bool, mods: widgets::Mods) -> widgets::Event<'static> {
     }
 }
 
-/// The pointer at `at`, in the pixels of its window, as the controls read it.
-fn point_of(at: (f64, f64)) -> (f32, f32) {
-    (at.0 as f32, at.1 as f32)
-}
-
 /// Whether a piece of the window that follows the pointer hears a move, `over` whether the pointer
 /// is now over it, `was` whether it was (kept up to date): the piece under the pointer, and the
 /// one it just left, which puts out what it lit.
@@ -14541,14 +14076,6 @@ fn beside(path: &std::path::Path, what: &str) -> std::path::PathBuf {
     path.with_file_name(format!("{stem}-{what}.{extension}"))
 }
 
-/// The window a key was pressed in: each window of the system gives the keys it gets to its
-/// content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeysTo {
-    Main,
-    Settings,
-}
-
 /// The size of the images for a window of `size` pixels, if not empty.
 fn extent_of(size: PixelSize) -> Option<LayerExtent> {
     (size.width > 0 && size.height > 0).then_some(LayerExtent {
@@ -14659,9 +14186,12 @@ mod closing_turn;
 mod consent;
 mod engine_window;
 pub(crate) mod hosted;
+// What each window other than the main one does of its events.
+mod pane_receiver;
 
 use engine_window::EngineWindow;
 pub(crate) use hosted::WINDOW;
+use pane_receiver::{Heard, PaneReceiver};
 
 // The steps of a continuous gesture, which allocate nothing once warm.
 #[cfg(test)]
@@ -15344,6 +14874,65 @@ mod tests {
         assert_eq!(log.version, quiet + 1);
     }
 
+    /// A profile of the navigation chosen as the list of the view chooses it, and a shortcut given,
+    /// are kept by the files of the person: the editor closed and opened again, both are in force,
+    /// the keys of the profile with them.
+    #[test]
+    fn the_navigation_profile_and_the_shortcuts_are_in_force_at_the_next_opening() {
+        use crate::navigation_profile::{NavigationProfile, Scheme};
+        use crate::settings::NavigationSettings;
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let open = || match folder.start(&[]) {
+            Ok((link, served)) => (
+                link,
+                crate::engine_settings::EngineSettings::of_host(served.follows),
+            ),
+            Err(why) => panic!("the host starts: {why}"),
+        };
+        let path = folder.user().join(command::SHORTCUTS_FILE);
+        let chosen = NavigationProfile::WalkAndFly;
+        let pause_j = (widgets::Key::Letter('j'), widgets::Mods::NONE);
+
+        let (mut link, mut settings) = open();
+        let opened = settings.followed().navigation.now().profile;
+        assert_eq!(opened, NavigationProfile::Studio);
+        assert!(settings.serve_until(&mut link, |settings| {
+            !settings.schema_pending() && !settings.waits()
+        }));
+        let rank = chosen.rank().to_string();
+        let sent = settings.apply(&[(NavigationSettings::PROFILE_NAME, &rank)]);
+        assert!(sent.iter().all(Result::is_ok), "{sent:?}");
+        assert!(settings.serve_until(&mut link, |settings| {
+            !settings.waits() && settings.followed().navigation.now().profile == chosen
+        }));
+        let mut shortcuts = command::Shortcuts::new();
+        shortcuts.follow_profile(Scheme::of(settings.followed().navigation.now()).keys());
+        let given = command::Held::Given(Some(pause_j));
+        assert!(shortcuts.set(Action::TogglePause, 0, given));
+        assert!(crate::kept_files::write_whole(&path, &shortcuts.written(), true).is_ok());
+        link.stop();
+
+        let (link, settings) = open();
+        let rules = settings.followed().navigation.now();
+        assert_eq!(rules.profile, chosen, "kept in the file of the person");
+        let mut shortcuts = command::Shortcuts::new();
+        let mut log = Log::new(command::LOG_ROOM);
+        restore_shortcuts(
+            (&path, rules.boost_key),
+            &mut shortcuts,
+            (&mut log, Language::French),
+            &mut EventsLog::default(),
+        );
+        shortcuts.follow_profile(Scheme::of(rules).keys());
+        assert_eq!(
+            shortcuts.combinations(Action::TogglePause)[0],
+            Some(pause_j)
+        );
+        assert_eq!(shortcuts.words(Action::ToolMove), Some("W"));
+        link.stop();
+    }
+
     /// A world begun lets go of the focus of the controls whose edit it gives up (the name, the
     /// colour and the position of the entity chosen), and of those alone: the colour of the
     /// ground of the view, typed, keeps its keys.
@@ -15960,7 +15549,7 @@ mod tests {
             Some((Label::HistoryClear, None, Some(Label::HistoryClearHelp)))
         );
         assert_eq!(
-            tip_of(Hit::Refused(Label::HistoryClearNone)),
+            tip_of(Hit::Refused(0, Label::HistoryClearNone)),
             Some((Label::HistoryClearNone, None, None))
         );
         // A row of the history says what it did itself: no bubble over it.
@@ -16585,22 +16174,6 @@ mod tests {
         let lines = lines_moved(fingers, (scale, points));
         assert_eq!(lines, 1.0, "its points, a line");
         assert_eq!(tree_rows(fingers, lines, rows_per_line), -1.0);
-    }
-
-    /// The window of settings and the windows of the editor: a notch scrolls a line, `control`
-    /// high; two fingers scroll a line each `editor.wheel.points_per_step` points, the same on a
-    /// screen of one or two pixels a point (the system gives their move in real pixels).
-    #[test]
-    fn two_fingers_scroll_a_window_by_their_points_whatever_the_scale() {
-        let control = 24;
-        let points = crate::settings::WheelSettings::POINTS_PER_STEP_DEFAULT;
-        let notch = (1.0, WheelUnit::Lines);
-        assert_eq!(wheel_down(notch, (2.0, points), control), -24.0);
-        for scale in [1.0, 2.0] {
-            let fingers = (points * scale, WheelUnit::Pixels);
-            let down = wheel_down(fingers, (scale, points), control);
-            assert_eq!(down, -24.0, "scale {scale}");
-        }
     }
 
     #[test]
