@@ -149,7 +149,8 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
 /// registry's own, the scheduler's, the engine's (its foundation, its memory, its commands), the
 /// editor's and the controls', `system_ui`, which serves the header of the window of the editor, and
 /// `link`, whose entry point the editor opens itself: both on the values the host resolves and
-/// follows, and on their switch (`module.<name>.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
+/// follows; and `gpu`, `render_graph` and `present`, which show the main window
+/// ([`crate::display`]). Each on its switch too (`module.<name>.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
 /// module are carried for their declarations alone (the world, the conductor, the scene, the
 /// modules declared and never run): a value written changes nothing yet, and their lines say so
 /// (the decision of the conductor of 2026-12-06, lot E2).
@@ -161,6 +162,9 @@ const APPLIED_MODULES: &[&str] = &[
     t3dd_controls::MODULE_NAME.0,
     t3dd_system_ui::MODULE_NAME.0,
     t3dd_link::MODULE_NAME.0,
+    t3dd_gpu::MODULE_NAME.0,
+    t3dd_render_graph::MODULE_NAME.0,
+    t3dd_present::MODULE_NAME.0,
 ];
 
 /// Whether the host of the editor puts the line `name` of the module `module` in force: a line of a
@@ -4245,7 +4249,11 @@ mod tests {
             "a setting of link is put in force"
         );
         assert!(
-            !applied(&format!("{head}{}{tail}", t3dd_gpu::MODULE_NAME.0)),
+            applied(&format!("{head}{}{tail}", t3dd_gpu::MODULE_NAME.0)),
+            "the switch of the device the main window is shown on is put in force"
+        );
+        assert!(
+            !applied(&format!("{head}{}{tail}", t3dd_shader::MODULE_NAME.0)),
             "the switch of a module declared and never run says it changes nothing yet"
         );
     }

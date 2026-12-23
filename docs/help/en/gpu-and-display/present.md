@@ -190,6 +190,8 @@ a code of another domain; `present.status` names it.
 | `present.rest_wake_ms` | the longest a thread of presentation sleeps, every cause of work waking it sooner; and the least time between two tries of a read of the capabilities a change of the displays caused and the system refused |
 | `present.final.tone_curve` | `neutral` or `none`: how the highlights of a drawn image reach the screen; the next image shows it |
 | `present.final.dither` | whether a drawn image is dithered, so that a slow gradient shows no band; the next image shows it |
+| `present.painted.changed_rects_most` | the rectangles a window painted by the processor sends at most per image; past them, the nearest are joined |
+| `present.painted.retries_most` | the images asked again in a row for a painted image that did not reach the output |
 | `present.output.failure_policy` | `restart` or `stay_failed` |
 | `present.output.max_restarts` | restarts allowed before an output stays failed |
 | `present.output.healthy_run_ms` | the run after which the count of restarts starts afresh |
@@ -265,6 +267,25 @@ The graph of a window that carries this name copies nothing: a window has one wr
 the pass goes away, the copy of the image given to `show` comes back. `present.output.list` says it
 for each window: `content` is `none`, `copied` or `drawn`; a drawn window says its `profile` and its
 `tone_curve` too.
+
+## Painting a window with the processor
+
+An interface drawn by the processor sends its output only what changed, and may let an image of the
+graph show through a rectangle:
+
+1. `declare_painted(&mut set, &shared, view)` adds its passes to a contribution to the window;
+   `view` is the texture to show under the interface, or `None`.
+2. `PaintedLayer::open(&shared, waker)` takes the output, one painter at a time. `waker` runs on a
+   thread of the image: it wakes your loop, nothing more.
+3. `target()` gives the size and the format to paint in; `ready()` says whether the last image was
+   taken, and wakes you once it is.
+4. `hand(size, &changed, view_place, paint)` hands an image: `paint` is called for each rectangle to
+   send. `Nothing` means that nothing changed: no image is made.
+
+`ViewPlace` gives the rectangle of the view, and up to sixteen opaque rectangles of the interface over
+it. Place a view only once its texture is published. `present.status` counts the images and the bytes
+sent (`painted_sent`, `painted_bytes`), and the times the upload ring could not take one
+(`painted_refused`): no room, or its region not open yet. It is sent again by the next image.
 
 ## Drawing what the simulation moves
 

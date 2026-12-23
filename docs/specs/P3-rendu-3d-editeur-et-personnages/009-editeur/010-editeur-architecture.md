@@ -293,6 +293,10 @@ composition se fait **sur la carte** :
    la vue ne passe par le processeur** ;
 4. les barres d'outils et le repère des axes, posés par-dessus la vue, sont des rectangles de l'interface.
 
+**Précision** (`editeur-affichage`) : la composition se fait dans le graphe de la fenêtre, avant la
+présentation, par deux passes de copie ; la sortie de la fenêtre est l'image gardée de l'interface. La couture
+est dans `docs/specs/P3-rendu-3d-editeur-et-personnages/359-editeur-affichage/001-editeur-affichage.md`.
+
 Le trou de la vue, que la couche respecte déjà (`take_layer`), est la forme exacte de cette composition :
 rien de l'interface ne change à ce branchement. Le dessinateur provisoire, la nuée et leurs essais **sont
 retirés** dans le même lot (DEC-131), la grille passant au rendu du moteur avec ses règles (écart voulu 8).

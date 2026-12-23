@@ -46,7 +46,7 @@ use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
 use crate::settings::{
     InFlightReason, LayerImagesChoice, OccludedPolicy, PresentBaseSettings, PresentFinalSettings,
-    PresentInFlightSettings, PresentOutputSettings,
+    PresentInFlightSettings, PresentOutputSettings, PresentPaintedSettings,
 };
 use crate::stage::{OutputShared, OutputState, PresentStage};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
@@ -77,6 +77,7 @@ pub(crate) const SETTING_SETS: &[&SettingSetDecl] = &[
     PresentBaseSettings::DECL,
     PresentOutputSettings::DECL,
     PresentFinalSettings::DECL,
+    PresentPaintedSettings::DECL,
     PresentInFlightSettings::DECL,
 ];
 
@@ -113,6 +114,8 @@ impl ModuleDefinition for PresentModule {
             context.settings_or_default(PresentOutputSettings::DECL);
         let final_pass: PresentFinalSettings =
             context.settings_or_default(PresentFinalSettings::DECL);
+        let painted: PresentPaintedSettings =
+            context.settings_or_default(PresentPaintedSettings::DECL);
         let in_flight: PresentInFlightSettings =
             context.settings_or_default(PresentInFlightSettings::DECL);
         let name = t3dd_collections::intern(OUTPUT_NAME).map_err(|error| refused(error.code()))?;
@@ -139,6 +142,7 @@ impl ModuleDefinition for PresentModule {
             base,
             output,
             final_pass,
+            painted,
             in_flight,
             account,
             name,
@@ -374,6 +378,8 @@ struct Life {
     output: PresentOutputSettings,
     /// What the final pass of each output reads (`present.final.*`).
     final_pass: PresentFinalSettings,
+    /// How a painted image reaches each output (`present.painted.*`).
+    painted: PresentPaintedSettings,
     /// When `auto` changes the images in flight (`present.in_flight.*`).
     in_flight: PresentInFlightSettings,
     account: MemoryAccount,
@@ -558,6 +564,11 @@ impl RunningModule for Running {
             self.life.final_pass = final_pass.clone();
             for output in &self.life.outputs {
                 output.shared.apply_final(final_pass);
+            }
+        } else if let Some(painted) = value_as::<PresentPaintedSettings>(values) {
+            self.life.painted = painted.clone();
+            for output in &self.life.outputs {
+                output.shared.painted.apply(painted);
             }
         } else if let Some(in_flight) = value_as::<PresentInFlightSettings>(values) {
             self.life.in_flight = in_flight.clone();
@@ -1197,6 +1208,7 @@ impl Life {
             output
                 .shared
                 .set_device_capacity(device.images_in_flight_capacity(), sharing);
+            output.shared.painted.follow_device(device);
             if output.consumers_failed() {
                 // Its images lost in a row by a consumer: no form is at fault, another graph would
                 // be fed the same way.
@@ -1472,6 +1484,7 @@ impl Life {
             // An output made anew takes the settings of the final pass here; one that holds them
             // already changes nothing and asks nothing.
             output.shared.apply_final(&self.final_pass);
+            output.shared.painted.apply(&self.painted);
             output.shared.apply_in_flight(&self.in_flight);
         }
         records.clear();

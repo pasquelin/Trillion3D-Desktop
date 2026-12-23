@@ -1987,6 +1987,7 @@ fn a_refresh_held_by_an_image_in_flight_leaves_at_its_end() {
         t3dd_base::MonotonicClock::start(),
     );
     shared.push_notice_for_tests(ImageSubmitted {
+        stage: shared.stage.load(Ordering::Relaxed),
         image: FrameIndex(1),
         shown: None,
     });
@@ -2021,6 +2022,7 @@ fn the_work_of_an_image_ends_at_its_notice() {
     shared.set_conductor(WakeHandle::of_current_thread(), clock);
     let launched = clock.now();
     shared.push_notice_for_tests(ImageSubmitted {
+        stage: shared.stage.load(Ordering::Relaxed),
         image: FrameIndex(1),
         shown: None,
     });
@@ -2069,6 +2071,7 @@ fn images_late_again_and_again_take_two_images() {
     let (entry, shared) = rig.output();
     let (_, mut stage) = rig.stage(&entry, &shared);
     shared.push_notice_for_tests(ImageSubmitted {
+        stage: shared.stage.load(Ordering::Relaxed),
         image: FrameIndex(1),
         shown: None,
     });

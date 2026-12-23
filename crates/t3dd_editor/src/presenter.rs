@@ -752,6 +752,11 @@ impl Gpu {
         self.end_by.map_or(own, |by| own.min(by))
     }
 
+    /// What wakes the loop of the main thread.
+    pub(crate) fn wake(&self) -> EventLoopProxy<Wake> {
+        self.wake.clone()
+    }
+
     /// The path of Metal the device is opened on.
     pub(crate) fn api(&self) -> ApiPath {
         self.device.api()
@@ -762,6 +767,18 @@ impl Gpu {
         Retirer {
             device: Arc::downgrade(&self.device),
             retired: self.retired.clone(),
+        }
+    }
+
+    /// Gives back what was let go and the GPU still read then: nothing else runs the service point
+    /// while no window presents by this device. One comparison when nothing waits. A refusal is said
+    /// once and what waits left to the end of the device: no window shows by it.
+    pub(crate) fn give_back_retired(&mut self) {
+        if !self.retiring.is_empty()
+            && let Err(why) = self.service()
+        {
+            t3dd_base::say_error!("t3dd-editor: what the main window let go is kept: {why}");
+            self.retiring.clear();
         }
     }
 
@@ -888,6 +905,18 @@ pub(crate) struct Sent {
     pub(crate) last_handed_at: f64,
 }
 
+impl Sent {
+    /// What was sent in all, `later` sent after these; the last image of the later when it sent one.
+    pub(crate) fn after(self, later: Self) -> Self {
+        let last = if later.images > 0 { later } else { self };
+        Self {
+            images: self.images + later.images,
+            bytes: self.bytes + later.bytes,
+            ..last
+        }
+    }
+}
+
 /// The times of presentation a presenter kept (the journal of the images): each time in seconds of
 /// the clock of the display, and whether the image showed (else a later one showed first, or the
 /// time is estimated); and the times lost past what it kept.
@@ -897,6 +926,15 @@ pub(crate) struct KeptTimes {
     pub(crate) lost: u64,
     /// The times the surface itself lost, more waiting than its history holds.
     pub(crate) surface_lost: u64,
+}
+
+impl KeptTimes {
+    /// Adds those of a presenter made after.
+    pub(crate) fn add(&mut self, later: Self) {
+        self.times.extend(later.times);
+        self.lost += later.lost;
+        self.surface_lost += later.surface_lost;
+    }
 }
 
 impl Presenter {
@@ -944,6 +982,8 @@ impl Presenter {
             .map_err(|error| format!("the handle of a window: {error}"))?;
         let mut surface = create_surface(device, &handle, layer, extent, times, reserves, main)
             .map_err(|error| refused("the surface of the window", error))?;
+        // Above the surface of the engine, which may still live when the window is taken back.
+        surface.raise(main);
         let rate = link_rate(screen_period_ms(window, gpu.assumed_period_ms));
         // The link lives with the surface; only paused at rest, and started again.
         let link = surface
