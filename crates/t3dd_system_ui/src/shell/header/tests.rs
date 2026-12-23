@@ -20,7 +20,6 @@ use super::system_buttons::{
     ButtonsBridge, GivenBack, Holding, Placement, WindowReading, double_click,
 };
 use crate::settings::{HeaderDoubleClick, Values};
-use crate::sole::SoleHeader;
 use crate::state::{ButtonsPlace, FullScreenBar, Shared, SystemButtonsState};
 
 /// Fixed (structure): the row and the group of the tests, in points; the menu bar.
@@ -324,6 +323,10 @@ fn system_buttons_follow_header_off_restores() {
     assert_eq!(tried.state().place, ButtonsPlace::System);
     tried.moment(HeaderMoment::Changed);
     assert_eq!(tried.calls(), []);
+    // Asked again, they come back on the row from the next turn on.
+    tried.shared.values.store(Arc::new(Values::default()));
+    tried.serve();
+    assert_eq!(tried.calls(), [Call::Place(ROW.top_pt)]);
 }
 
 #[test]
@@ -844,107 +847,4 @@ fn a_move_of_the_pointer_and_a_batch_at_rest_allocate_nothing() {
         }
     });
     assert_eq!(counted, 0);
-}
-
-/// The header of the one window of a program that turns its loop itself, over the double.
-fn sole(system: &Double, values: &Values) -> SoleHeader {
-    let made = system.clone();
-    SoleHeader::over(
-        Box::new(move || Box::new(made.clone())),
-        (&values.buttons, &values.header, &values.full_screen),
-        system,
-        Nanos(1),
-    )
-}
-
-/// A program that turns its loop itself has the row, the parts and the bounded exit of the module.
-#[test]
-fn the_sole_window_has_its_row_its_parts_and_its_exit() {
-    let mut system = Double::new();
-    let mut header = sole(&system, &Values::default());
-    let window = header.window();
-    assert_eq!(system.taken(), [], "nothing moved before a row is asked");
-    assert_eq!(header.ui().set_row(window, Some(ROW)), Ok(None));
-    header.line().serve(&mut system, Nanos(1));
-    assert_eq!(system.taken(), [Call::Place(ROW.top_pt)]);
-    assert_eq!(header.ui().buttons(window).rect_pt, Some(GROUP));
-    let mut parts = header
-        .ui()
-        .part_writer(window)
-        .unwrap_or_else(|error| panic!("the parts: {error}"));
-    let _published = parts.publish(&[WindowPartZone {
-        part: WindowPart::Drag,
-        rect_px: Rect {
-            left: 0.0,
-            top: 0.0,
-            width: 640.0,
-            height: 40.0,
-        },
-    }]);
-    header.line().pointer(window, Some([200.0, 20.0]), &system);
-    assert_eq!(header.line().pressed(window, &system), HeaderPress::Drag);
-    // The exit the system never takes is given up once, after its resends.
-    {
-        let mut said = system.0.borrow_mut();
-        (said.window_full, said.style_full) = (true, true);
-    }
-    header.line().serve(&mut system, Nanos(1));
-    assert!(header.line().leave_full_screen(window, &system, Nanos(1)));
-    let mut turns = 0;
-    while let Some(due) = header.line().due() {
-        assert_eq!(header.take_given_up(), None);
-        header.line().serve(&mut system, due);
-        turns += 1;
-        assert!(turns < 100, "the sends are bounded");
-    }
-    assert_eq!(
-        (header.take_given_up(), header.take_given_up()),
-        (Some(5), None)
-    );
-}
-
-/// Switched off, everything goes back to the system and what was given serves no more; the header
-/// made again serves a row and parts asked again.
-#[test]
-fn the_sole_header_stopped_refuses_what_it_gave_and_starts_afresh() {
-    let mut system = Double::new();
-    let mut header = sole(&system, &Values::default());
-    let (window, kept) = (header.window(), header.ui().clone());
-    assert_eq!(kept.set_row(window, Some(ROW)), Ok(None));
-    header.line().serve(&mut system, Nanos(1));
-    system.taken();
-    header.stop(&mut system, Nanos(2));
-    assert_eq!(system.taken(), [Call::Restore]);
-    let code = |answer: Result<_, t3dd_base::EngineError>| answer.map_err(|error| error.code);
-    assert_eq!(
-        code(kept.set_row(window, Some(ROW))),
-        Err(crate::codes::UNAVAILABLE)
-    );
-    let again = sole(&system, &Values::default());
-    assert_eq!(code(again.ui().set_row(window, Some(ROW))), Ok(None));
-    assert_eq!(
-        code(again.ui().set_row(WindowId::from_raw(handle_at(1)), None)),
-        Err(t3dd_platform::codes::STALE_HANDLE),
-        "this program has one window"
-    );
-}
-
-/// The settings changed serve from the next turn on: the buttons no longer asked in the header go
-/// back to the system, and come back with them.
-#[test]
-fn the_sole_header_follows_the_settings_changed() {
-    let mut system = Double::new();
-    let first = Values::default();
-    let mut header = sole(&system, &first);
-    let window = header.window();
-    assert_eq!(header.ui().set_row(window, Some(ROW)), Ok(None));
-    header.line().serve(&mut system, Nanos(1));
-    assert_eq!(system.taken(), [Call::Place(ROW.top_pt)]);
-    let off = values(|values| values.buttons.follow_header = false);
-    header.follow((&off.buttons, &off.header, &off.full_screen));
-    header.line().serve(&mut system, Nanos(2));
-    assert_eq!(system.taken(), [Call::Restore]);
-    header.follow((&first.buttons, &first.header, &first.full_screen));
-    header.line().serve(&mut system, Nanos(3));
-    assert_eq!(system.taken(), [Call::Place(ROW.top_pt)]);
 }

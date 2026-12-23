@@ -16,7 +16,7 @@ use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
 use crate::settings::{ButtonsSettings, FullScreenSettings, HeaderSettings, Values};
-use crate::state::{Shared, SystemUi, Windows};
+use crate::state::{Shared, SystemUi};
 
 /// Fixed (format): the name a project takes the module under, its domain of commands.
 pub const MODULE_NAME: ModuleName = ModuleName("system_ui");
@@ -49,11 +49,21 @@ pub fn system_ui(world: &World) -> Option<SystemUi> {
 }
 
 /// The module `system_ui`, which the generated list of a game names.
-pub static MODULE: SystemUiModule = SystemUiModule;
+pub static MODULE: SystemUiModule = SystemUiModule::new(|_| {});
 
 /// The module `system_ui`.
 #[derive(Debug)]
-pub struct SystemUiModule;
+pub struct SystemUiModule {
+    given: fn(&SystemUi),
+}
+
+impl SystemUiModule {
+    /// The module, whose service is handed to `given` at each start too: for a program whose
+    /// interface draws outside of the world, where [`system_ui`] is not read.
+    pub const fn new(given: fn(&SystemUi)) -> Self {
+        Self { given }
+    }
+}
 
 impl ModuleDefinition for SystemUiModule {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
@@ -76,6 +86,7 @@ impl ModuleDefinition for SystemUiModule {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         Ok(Box::new(Prepared {
+            given: self.given,
             values: Values {
                 buttons: context.settings_or_default(ButtonsSettings::DECL),
                 header: context.settings_or_default(HeaderSettings::DECL),
@@ -91,6 +102,7 @@ impl ModuleDefinition for SystemUiModule {
 
 /// The module prepared: its settings, and its events.
 struct Prepared {
+    given: fn(&SystemUi),
     values: Values,
     events: Events,
 }
@@ -130,7 +142,7 @@ impl PreparedModule for Prepared {
         let shared = Arc::new(Shared::new(client.slots(), self.values));
         let ui = SystemUi {
             shared,
-            windows: Windows::Module(client.clone()),
+            windows: client.clone(),
             available: cfg!(target_os = "macos"),
         };
         ctx.world
@@ -138,6 +150,7 @@ impl PreparedModule for Prepared {
             .map_err(|error| not_installed(&error))?;
         output.resource(HeldResource::of::<SystemUiState>(STATE_RESOURCE));
         serve(&client, &ui.shared, self.events)?;
+        (self.given)(&ui);
         Ok(Box::new(Running {
             shared: ui.shared,
             client,

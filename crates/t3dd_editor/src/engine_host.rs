@@ -195,7 +195,7 @@ pub(crate) static SYSTEM_UI: PresentModule = PresentModule::new(
     t3dd_system_ui::MODULE_NAME,
     &[t3dd_platform::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    &t3dd_system_ui::MODULE,
+    &crate::own_header::MODULE,
 );
 
 /// Fixed (structure): the modules of the engine the editor links, in the order of their
