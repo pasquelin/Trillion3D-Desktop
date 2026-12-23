@@ -485,6 +485,22 @@ fn trim_asked(lot: &TrackLot) -> bool {
         .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM))
 }
 
+/// What the trim of the lot covers, once `trim_asked`: the scope asked, or everything.
+fn trim_scope(lot: &TrackLot) -> TrimScope {
+    lot.service
+        .bundle
+        .as_ref()
+        .and_then(|bundle| bundle.trim.as_ref())
+        .map_or(TrimScope::All, |trim| trim.scope())
+}
+
+/// Fixed (text): the owner a trim names for the chunks the nodes of the stores gave back.
+const STORES_OWNER: &str = "ecs.stores";
+
+/// Fixed (text): the owner a trim names for the free slots, the room of the joins and the
+/// reserve of the publication.
+const SLOTS_OWNER: &str = "frame.slots";
+
 /// Node S0, the check of a group (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 153): only in the
 /// graph of service of the first track of a group that has a check. In a lot the conductor
 /// launched for the check, it holds the lots of the other tracks of the group and the check
@@ -554,9 +570,13 @@ impl ExclusiveTask for ServiceTrim {
         let after_peak = core::mem::take(&mut lot.service.after_peak);
         let mut gone = GoneLanes::default();
         let asked = trim_asked(lot);
+        let scope = trim_scope(lot);
+        // Off the steady state: a report allocates once an owner writes in it.
+        let mut report = TrimReport::new();
         let (stores, world) = if asked {
             let stores = lot.world.take_trimmed_by_nodes();
-            (stores, trim_world(&mut lot.world, gone.world()))
+            trim_world(&mut lot.world, scope, &mut report, gone.world());
+            (stores, report.total_bytes())
         } else {
             // What the nodes of a lot that failed before this one left in the stores.
             lot.world.take_released(gone.world());
@@ -566,12 +586,20 @@ impl ExclusiveTask for ServiceTrim {
             lot.service.gone = gone.into_task();
             return Ok(ExclusiveOutcome::Continue);
         }
-        let slots = trim_slots(
-            &lot.world,
-            (&mut lot.service.trim_slots, &mut lot.service.join_room),
-            (&mut lot.reserves, after_peak, &mut gone),
-            lot.publication.as_deref(),
-        );
+        // The free slots, the joins and the reserve are buffers: a trim of the pools leaves them
+        // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
+        // A21.5), unless a peak asks them itself.
+        let slots_asked = asked && scope.covers_buffers();
+        let slots = if slots_asked || after_peak {
+            trim_slots(
+                &lot.world,
+                (&mut lot.service.trim_slots, &mut lot.service.join_room),
+                (&mut lot.reserves, after_peak, &mut gone),
+                lot.publication.as_deref(),
+            )
+        } else {
+            TrimBytes { freed: 0, made: 0 }
+        };
         lot.reserves.take_gone(&mut gone);
         lot.service.gone = gone.into_task();
         // What the trim gave back in all, net of what the reserve of the publication made again
@@ -593,21 +621,34 @@ impl ExclusiveTask for ServiceTrim {
         if given > 0 {
             lot.service.progress = lot.service.progress.saturating_add(1);
         }
+        // The answer of the trim asked, when one waits for it.
+        if asked
+            && let Some(answer) = lot
+                .service
+                .bundle
+                .as_mut()
+                .and_then(|bundle| bundle.trim.as_mut())
+        {
+            report.record(STORES_OWNER, stores);
+            if slots_asked {
+                report.record(SLOTS_OWNER, slots.freed.saturating_sub(slots.made));
+            }
+            answer.track_ran(&report);
+        }
         Ok(ExclusiveOutcome::Continue)
     }
 }
 
-/// The trim of `world`, asked by the demand of the lot: everything the world keeps beyond its
-/// need — the pools and the buffers, `TrimScope::All` — since the lot of service is the moment
-/// it is out of a step; the nudge of the allocator is not the world's. The stores of columns
+/// The trim of `world`, asked by the demand of the lot, of what `scope` covers beyond its need,
+/// since the lot of service is the moment it is out of a step; the nudge of the allocator is not
+/// the world's. The stores of columns
 /// are not walked again when the nodes of the trim of the stores ended each of them in this lot
 /// (`World::trim_after_store_nodes`); where they did not (memory that never returns to the
 /// system, a graph of service without them), the world walks the columns itself. Off the steady
 /// state: the report allocates. What it gives up is left in `gone`, also on a failure. The bytes
-/// given back; none on a failure, said in the journal.
-fn trim_world(world: &mut World, gone: &mut RoomToFree) -> u64 {
-    let mut report = TrimReport::new();
-    if let Err(error) = world.trim_after_store_nodes(TrimScope::All, &mut report, gone) {
+/// given back go in `report`; none on a failure, said in the journal.
+fn trim_world(world: &mut World, scope: TrimScope, report: &mut TrimReport, gone: &mut RoomToFree) {
+    if let Err(error) = world.trim_after_store_nodes(scope, report, gone) {
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
@@ -615,7 +656,6 @@ fn trim_world(world: &mut World, gone: &mut RoomToFree) -> u64 {
             error.code().as_str()
         );
     }
-    report.total_bytes()
 }
 
 /// The free slots the conductor lent the lot that trims give back the room of their lanes above
@@ -679,6 +719,11 @@ impl ExclusiveTask for ServiceAnswers {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
+        // The nodes of the stores give back chunks, which are pools: a trim that leaves the pools
+        // lets down their request, before the first of them plans.
+        if trim_asked(lot) && !trim_scope(lot).covers_pools() {
+            lot.world.set_trim_requested(false);
+        }
         if lot.service.answers_first {
             answer_calls(lot)?;
         }
