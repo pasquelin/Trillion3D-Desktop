@@ -6,6 +6,9 @@
 //! said of it, and keeps what is asked of it until the end of the turn ([`Desk::apply`]): the windows
 //! of the system are lent for a turn alone ([`LoopTurn`]), never at an event.
 //!
+//! Every window other than the main one hears its events by one distributor ([`hear`]): which event
+//! plays what is written once there, and the window gives only what receives it ([`Listener`]).
+//!
 //! At rest it costs a look at each window per turn.
 
 use std::cell::{Cell, RefCell};
@@ -18,13 +21,17 @@ use std::time::Instant;
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
+use t3dd_controls::widgets::{Event, Mods};
 use t3dd_platform::{
-    CursorIcon, DisplayInfo, DisplayKey, DisplayTable, HeaderWindow, LoopWaker, NativeCreated,
-    NativeWindowId, NativeWindows, PlatformEvent, WindowChange, WindowFrame, WindowKeepAlive,
-    WindowMode, WindowPlace, WindowSpec,
+    CursorIcon, DisplayInfo, DisplayKey, DisplayTable, HeaderWindow, KeyModifiers, LogicalKey,
+    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, WheelUnit,
+    WindowChange, WindowFrame, WindowKeepAlive, WindowMode, WindowPlace, WindowSpec,
 };
 
 use crate::app::Wake;
+use crate::command::{control_key, mods_of};
+use crate::input::{self, point_of};
+use crate::panes::Grip;
 
 /// Fixed (structure): the displays the editor reads at most.
 const DISPLAYS_MOST: NonZeroUsize = match NonZeroUsize::new(64) {
@@ -725,6 +732,159 @@ impl<'a> LoopTurn<'a> {
     }
 }
 
+/// What a window other than the main one gives the distributor of its events ([`hear`]): what it
+/// keeps of the pointer and of the keys held, and what its controls do of an event.
+pub(crate) trait Listener {
+    /// The keys held, as the events said them last.
+    fn held(&mut self) -> &mut KeyModifiers;
+    /// Where the pointer is over its content, in pixels, if it is.
+    fn pointer(&mut self) -> Option<(f64, f64)>;
+    /// Keeps the pointer moved to `at`, in the pixels of its window: where that is in its content.
+    fn moved(&mut self, at: (f64, f64)) -> (f64, f64);
+    /// The press of the main button it follows out of its window; none for one that follows none (a
+    /// list, a menu), whose pointer is gone as it leaves.
+    fn grip(&mut self) -> Option<&mut Grip>;
+    /// The pointer is gone: its point forgotten, its controls told, so that nothing stays lit.
+    fn gone(&mut self, mods: Mods);
+    /// Gives `event` to its controls, and plays what they ask.
+    fn give(&mut self, event: Event<'_>);
+    /// The keys held for a press at `point`, which may be the second of a double click.
+    fn press_mods(&mut self, point: (f32, f32)) -> Mods;
+    /// The clock its bars of scrolling read before a press or the wheel, to show from now; none
+    /// when it has no such bar.
+    fn clock(&mut self) -> Option<Event<'static>>;
+    /// Whether a bar still shows a moment after a release.
+    fn lingers(&mut self) -> bool;
+    /// Its bars are due to hide a moment from now.
+    fn scrolled(&mut self);
+    /// The pixels `delta` of the wheel scrolls it down; none when the wheel plays nothing there.
+    fn wheel_down(&mut self, delta: (f64, WheelUnit)) -> Option<f32>;
+    /// It is no longer the active window.
+    fn focus_lost(&mut self);
+    /// It is the active window again.
+    fn focus_back(&mut self);
+    /// The button of the system closes it.
+    fn close(&mut self);
+    /// The system gave it another size or another density.
+    fn resized(&mut self);
+    /// The system asks its image.
+    fn draw(&mut self);
+
+    /// The key `logical` pressed, of the place `code` on the keyboard: to its controls, by
+    /// [`give_key`] unless it reads keys of its own.
+    fn key(&mut self, logical: &LogicalKey<'_>, code: Option<u16>);
+}
+
+/// Gives the key `logical` to the controls of `to`: its name, or its letter with Command, else the
+/// text it types.
+pub(crate) fn give_key(to: &mut impl Listener, logical: &LogicalKey<'_>) {
+    let held = *to.held();
+    let mods = mods_of(held);
+    if let Some(key) = control_key(logical, mods) {
+        to.give(Event::Key(key, mods));
+    } else if let Some(text) = input::typed_by(logical, held) {
+        to.give(Event::Text(text));
+    }
+}
+
+/// Gives `event` of a window other than the main one to what receives it, `to`: **the one writing**
+/// of which event plays what (the pointer, the buttons, the wheel, the keys, the text typed, the
+/// focus). It allocates nothing.
+pub(crate) fn hear(to: &mut impl Listener, event: &PlatformEvent<'_>) {
+    let mods = mods_of(*to.held());
+    let at = to.pointer().map(point_of);
+    match event {
+        PlatformEvent::CloseRequested { .. } => to.close(),
+        PlatformEvent::Modifiers { held, .. } => *to.held() = *held,
+        PlatformEvent::Key {
+            logical,
+            code,
+            down: true,
+            synthetic: false,
+            ..
+        } => to.key(logical, *code),
+        PlatformEvent::PointerMoved { position_px, .. } => {
+            let point = to.moved(input::cursor_in_image(*position_px));
+            to.give(Event::Move(point_of(point), mods));
+        }
+        // Nothing stays lit under a pointer gone; a drag held goes on out of the window, its last
+        // point kept for the release.
+        PlatformEvent::PointerLeft { .. } => {
+            if to.grip().is_none_or(Grip::left) {
+                to.gone(mods);
+            }
+        }
+        PlatformEvent::MouseButton {
+            button: input::LEFT_BUTTON,
+            down,
+            ..
+        } => {
+            let gone = to.grip().is_some_and(|grip| grip.pressed(*down));
+            if let Some(point) = at {
+                let press = if *down {
+                    Event::Down(point, to.press_mods(point))
+                } else {
+                    Event::Up(point, mods)
+                };
+                // The clock first: a bar pressed or dragged shows from now, and hides a moment
+                // after the release.
+                if let Some(clock) = to.clock() {
+                    to.give(clock);
+                }
+                to.give(press);
+                if !*down && to.lingers() {
+                    to.scrolled();
+                }
+            }
+            // Released out of the window after a drag: the pointer is gone now.
+            if gone {
+                to.gone(mods);
+            }
+        }
+        // The second button: what its control does with it (a list open closes, a menu is asked).
+        PlatformEvent::MouseButton {
+            button: input::RIGHT_BUTTON,
+            down: true,
+            ..
+        } => {
+            if let Some(point) = at {
+                to.give(Event::Secondary(point, mods));
+            }
+        }
+        PlatformEvent::Wheel {
+            delta: [_, down],
+            unit,
+            ..
+        } => {
+            if let Some(point) = at
+                && let Some(down) = to.wheel_down((*down, *unit))
+            {
+                // The clock first: the bar shows from now, and hides a moment after.
+                let clock = to.clock();
+                if let Some(clock) = clock {
+                    to.give(clock);
+                }
+                to.give(Event::Wheel(point, down));
+                if clock.is_some() {
+                    to.scrolled();
+                }
+            }
+        }
+        PlatformEvent::Resized { .. } | PlatformEvent::ScaleChanged { .. } => to.resized(),
+        PlatformEvent::RedrawRequested { .. } => to.draw(),
+        // No longer the active window: a press whose release was lost holds no drag, and a pointer
+        // that left the window during it is said gone.
+        PlatformEvent::Focus { focused: false, .. } => {
+            if to.grip().is_some_and(Grip::let_go) {
+                to.gone(mods);
+            }
+            to.focus_lost();
+        }
+        PlatformEvent::Focus { focused: true, .. } => to.focus_back(),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -863,5 +1023,236 @@ mod tests {
             .collect();
         let told = ids.map(|id| [NativeOp::HeldAtDestruction(id, 1), NativeOp::Destroyed(id)]);
         assert_eq!(closed, told.concat());
+    }
+
+    /// A window of the editor that only writes down what it is given: `bar` whether it has a bar of
+    /// scrolling, `follows` whether it follows a press out of its window.
+    struct Told {
+        held: KeyModifiers,
+        cursor: Option<(f64, f64)>,
+        grip: Grip,
+        bar: bool,
+        follows: bool,
+        told: Vec<String>,
+    }
+
+    impl Told {
+        fn new(bar: bool, follows: bool) -> Self {
+            Self {
+                held: KeyModifiers::NONE,
+                cursor: None,
+                grip: Grip::default(),
+                bar,
+                follows,
+                told: Vec::new(),
+            }
+        }
+
+        /// What `events` told it, in their order.
+        fn hears(&mut self, events: &[PlatformEvent<'_>]) -> Vec<String> {
+            for event in events {
+                hear(self, event);
+            }
+            std::mem::take(&mut self.told)
+        }
+
+        fn tell(&mut self, what: &str) {
+            self.told.push(what.to_owned());
+        }
+    }
+
+    impl Listener for Told {
+        fn held(&mut self) -> &mut KeyModifiers {
+            &mut self.held
+        }
+
+        fn pointer(&mut self) -> Option<(f64, f64)> {
+            self.cursor
+        }
+
+        fn moved(&mut self, at: (f64, f64)) -> (f64, f64) {
+            self.cursor = Some(at);
+            at
+        }
+
+        fn grip(&mut self) -> Option<&mut Grip> {
+            self.follows.then_some(&mut self.grip)
+        }
+
+        fn gone(&mut self, _: Mods) {
+            self.cursor = None;
+            self.tell("gone");
+        }
+
+        fn give(&mut self, event: Event<'_>) {
+            let what = match event {
+                Event::Move(..) => "move".to_owned(),
+                Event::Down(_, mods) if mods.double => "double".to_owned(),
+                Event::Down(..) => "down".to_owned(),
+                Event::Up(..) => "up".to_owned(),
+                Event::Secondary(..) => "second".to_owned(),
+                Event::Wheel(_, down) => format!("wheel {down}"),
+                Event::Tick(_) => "clock".to_owned(),
+                Event::Key(key, _) => format!("key {key:?}"),
+                Event::Text(text) => format!("text {text}"),
+                other => format!("{other:?}"),
+            };
+            self.told.push(what);
+        }
+
+        fn press_mods(&mut self, _: (f32, f32)) -> Mods {
+            Mods::NONE.with_double(true)
+        }
+
+        fn clock(&mut self) -> Option<Event<'static>> {
+            self.bar.then_some(Event::Tick(0))
+        }
+
+        fn lingers(&mut self) -> bool {
+            self.bar
+        }
+
+        fn scrolled(&mut self) {
+            self.tell("hides later");
+        }
+
+        fn wheel_down(&mut self, (down, _): (f64, WheelUnit)) -> Option<f32> {
+            Some(-down as f32)
+        }
+
+        fn key(&mut self, logical: &LogicalKey<'_>, _: Option<u16>) {
+            give_key(self, logical);
+        }
+
+        fn focus_lost(&mut self) {
+            self.tell("focus lost");
+        }
+
+        fn focus_back(&mut self) {
+            self.tell("focus back");
+        }
+
+        fn close(&mut self) {
+            self.tell("close");
+        }
+
+        fn resized(&mut self) {
+            self.tell("resized");
+        }
+
+        fn draw(&mut self) {
+            self.tell("draw");
+        }
+    }
+
+    /// The window every event of these tests is of.
+    const WINDOW: NativeWindowId = NativeWindowId(1);
+
+    const MOVE: PlatformEvent<'_> = PlatformEvent::PointerMoved {
+        window: WINDOW,
+        position_px: [4.0, 5.0],
+    };
+    const LEFT: PlatformEvent<'_> = PlatformEvent::PointerLeft { window: WINDOW };
+
+    const fn button(button: u8, down: bool) -> PlatformEvent<'static> {
+        PlatformEvent::MouseButton {
+            window: WINDOW,
+            button,
+            down,
+        }
+    }
+
+    const fn focus(focused: bool) -> PlatformEvent<'static> {
+        PlatformEvent::Focus {
+            window: WINDOW,
+            focused,
+            minimized: None,
+        }
+    }
+
+    const PRESS: PlatformEvent<'_> = button(input::LEFT_BUTTON, true);
+    const RELEASE: PlatformEvent<'_> = button(input::LEFT_BUTTON, false);
+
+    /// A press, a release and the wheel play where the pointer is, the clock before them for a
+    /// window that has a bar, which hides a moment after. Fault posed: the clock given after the
+    /// wheel → the bar never shows.
+    #[test]
+    fn the_clock_comes_before_a_press_and_the_wheel_where_a_bar_reads_it() {
+        let wheel = PlatformEvent::Wheel {
+            window: WINDOW,
+            delta: [0.0, -3.0],
+            unit: WheelUnit::Lines,
+        };
+        let nowhere = Told::new(true, true).hears(&[PRESS, RELEASE, wheel]);
+        assert!(nowhere.is_empty(), "no pointer over it: {nowhere:?}");
+        let second = button(input::RIGHT_BUTTON, true);
+        let events = [MOVE, PRESS, RELEASE, wheel, second];
+        assert_eq!(
+            Told::new(true, true).hears(&events),
+            [
+                "move",
+                "clock",
+                "double",
+                "clock",
+                "up",
+                "hides later",
+                "clock",
+                "wheel 3",
+                "hides later",
+                "second"
+            ]
+        );
+        assert_eq!(
+            Told::new(false, true).hears(&events),
+            ["move", "double", "up", "wheel 3", "second"],
+            "no bar, no clock"
+        );
+    }
+
+    /// A drag held goes on out of a window that follows it: the pointer is said gone at the release,
+    /// or as the window lets the focus go; at once for a list or a menu, which follows none. Fault
+    /// posed: gone said as it leaves → a slider dragged out of its window lets go.
+    #[test]
+    fn the_pointer_gone_waits_for_the_release_of_a_drag() {
+        let mut window = Told::new(false, true);
+        assert_eq!(window.hears(&[MOVE, LEFT]), ["move", "gone"]);
+        assert_eq!(window.hears(&[MOVE, PRESS, LEFT]), ["move", "double"]);
+        assert_eq!(window.hears(&[RELEASE]), ["up", "gone"]);
+        assert_eq!(window.hears(&[MOVE, PRESS, LEFT]), ["move", "double"]);
+        assert_eq!(
+            window.hears(&[focus(false), focus(true)]),
+            ["gone", "focus lost", "focus back"]
+        );
+        let list = Told::new(false, false).hears(&[MOVE, PRESS, LEFT]);
+        assert_eq!(list, ["move", "double", "gone"]);
+    }
+
+    /// A key pressed is given by its name, a sign as its text, and with Command as its letter; a key
+    /// let go, or one the system makes up as the window takes the focus, plays nothing. Fault posed:
+    /// the text typed read with Command held → a shortcut writes its letter in the field.
+    #[test]
+    fn a_key_is_given_by_its_name_or_as_the_text_it_types() {
+        let key = |logical, down, synthetic| PlatformEvent::Key {
+            window: WINDOW,
+            code: None,
+            logical,
+            down,
+            repeat: false,
+            synthetic,
+        };
+        let enter = LogicalKey::Named(t3dd_platform::NamedKey::Enter);
+        let command = PlatformEvent::Modifiers {
+            window: WINDOW,
+            held: KeyModifiers::SUPER,
+        };
+        let told = Told::new(false, true).hears(&[
+            key(enter, true, false),
+            key(LogicalKey::Sign("é"), true, false),
+            key(enter, false, false),
+            key(enter, true, true),
+            command,
+            key(LogicalKey::Sign("a"), true, false),
+        ]);
+        assert_eq!(told, ["key Enter", "text é", "key Letter('a')"]);
     }
 }

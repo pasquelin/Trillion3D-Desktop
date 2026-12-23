@@ -17,6 +17,11 @@ pub(crate) fn cursor_in_image([x, y]: [f64; t3dd_math::PAIR_PARTS]) -> (f64, f64
     (x, y)
 }
 
+/// The pointer at `at`, in the pixels of its window, as the controls read it.
+pub(crate) fn point_of(at: (f64, f64)) -> (f32, f32) {
+    (at.0 as f32, at.1 as f32)
+}
+
 /// The text the key `logical` types with `held`, given to the control that has the focus: its sign,
 /// or that of the space bar; none with Command or Control, which make a shortcut, nor for a key of
 /// a name, which a control reads by its name.
