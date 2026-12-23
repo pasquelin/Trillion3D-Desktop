@@ -1206,6 +1206,7 @@ mod tests {
             images_per_second: 120,
             a: Value::Null,
             a_second_pass_waits: 100_000,
+            a_resume: None,
             loads: vec![],
             b: Value::Null,
             c_periods_ns: vec![],
