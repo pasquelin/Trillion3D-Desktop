@@ -160,31 +160,40 @@ const IN_TURN: u64 = 8;
 /// three steps moved pass that room.
 const TURNS: u64 = 8;
 
-/// `BORN` entities born at every step, as many ended.
+/// `BORN` entities born at every step. Without a query, which would leave out the steps of a world
+/// that holds none.
 #[system(
     module = "late_slot_test",
     always,
     touches(Placement, GlobalPlacement, Span),
+    destroys_with()
+)]
+fn bear(clock: ResourceRead<'_, SimClock>, deferred: &mut DeferredWriter<'_>) {
+    let span = Span {
+        ends_at: clock.tick.0 + LIFE,
+    };
+    for _ in 0..BORN {
+        let _born = deferred.create(&mut ReflectedValues(&[
+            (Placement::DECL, &Placement::default()),
+            (GlobalPlacement::DECL, &GlobalPlacement::default()),
+            (Span::DECL, &span),
+        ]));
+    }
+}
+
+/// Ends each entity whose span is over.
+#[system(
+    module = "late_slot_test",
+    always,
+    touches(),
     destroys_with(Placement, GlobalPlacement, Span)
 )]
-fn churn(
+fn expire(
     clock: ResourceRead<'_, SimClock>,
     mut rows: Query<'_, &Span>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     let now = clock.tick.0;
-    for _ in 0..BORN {
-        let _born = deferred.create(&mut ReflectedValues(&[
-            (Placement::DECL, &Placement::default()),
-            (GlobalPlacement::DECL, &GlobalPlacement::default()),
-            (
-                Span::DECL,
-                &Span {
-                    ends_at: now + LIFE,
-                },
-            ),
-        ]));
-    }
     rows.for_each_chunk(|view| {
         for ((_, entity), span) in view.rows().zip(view.split()) {
             if span.ends_at <= now {
@@ -689,9 +698,11 @@ fn two_views_late_at_once_allocate_nothing() {
 fn what_a_delay_adds_to_a_step_allocates_nothing() {
     for ends in [true, false] {
         within_alone(move || {
-            let system = StepSystem::core(if ends { &CHURN } else { &TAKE_TURNS });
+            let turns = [StepSystem::core(&TAKE_TURNS)];
+            let churn = [StepSystem::core(&BEAR), StepSystem::core(&EXPIRE)];
+            let systems: &[StepSystem] = if ends { &churn } else { &turns };
             let settings = Trial::of_slots(SLOTS);
-            let mut trial = Trial::of_world(&settings, &[system], false, empty_scene());
+            let mut trial = Trial::of_world(&settings, systems, false, empty_scene());
             if !ends {
                 // Added a few at a step: no step publishes them all.
                 for group in 0..TURNS {
