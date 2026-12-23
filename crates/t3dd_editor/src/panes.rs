@@ -445,9 +445,14 @@ impl Pane {
     }
 
     /// Whether it is to be drawn now: what it shows changed, and its presenter can take an image,
-    /// the one before taken by the screen (else the loop is woken when it can).
+    /// the one before taken by the screen (else the loop is woken when it can). Put away or
+    /// minimised, it keeps its change for its return, whose event turns the loop.
     pub(crate) fn wants_drawing(&mut self, gpu: &Gpu) -> bool {
-        self.stale && !self.health.failed && self.presenter.ready(gpu, true)
+        self.stale
+            && !self.health.failed
+            && !self.put_away
+            && !self.window.is_minimized()
+            && self.presenter.ready(gpu, true)
     }
 
     /// Follows its thread of presentation, never waiting ([`Presenter::follow`]), at the size its

@@ -935,8 +935,8 @@ pub(crate) mod tests {
     }
 
     /// The module is told the state of the window, never the closing of it, which the editor may
-    /// refuse, nor its keys. Fault posed: `CloseRequested` told → the module closes a window that
-    /// asks to save.
+    /// refuse, nor its keys. Faults posed: `CloseRequested` told → the module closes a window that
+    /// asks to save; `Occluded` kept → a window given back stays hidden, and draws nothing.
     #[test]
     fn the_module_reads_the_state_of_the_window_alone() {
         let window = WINDOW_ID;
@@ -953,6 +953,12 @@ pub(crate) mod tests {
             PlatformEvent::Focus {
                 window,
                 focused: true,
+                minimized: Some(false),
+            },
+            PlatformEvent::Occluded {
+                window,
+                occluded: false,
+                minimized: Some(false),
             },
         ] {
             assert!(says_the_state(&told), "{told:?}");

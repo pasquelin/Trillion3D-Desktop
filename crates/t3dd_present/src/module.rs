@@ -1123,9 +1123,7 @@ impl Life {
                 let entry = self.shared.handoff.entry(window, &|| {
                     client
                         .window(window)
-                        .map_or(view.occluded || view.minimized, |now| {
-                            now.occluded || now.minimized
-                        })
+                        .map_or(view.occluded, |now| now.occluded)
                 });
                 self.outputs.push(Output {
                     window,

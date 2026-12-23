@@ -9033,11 +9033,12 @@ impl FrameConductor {
             }
             Err(refused) => {
                 stage.refused += 1;
-                if stage.system_asked {
-                    // The stage took the request as answered: it is asked again at the next
-                    // cycle, which the deadline of the retry below brings; without a cadence of
-                    // its own nor a period of the images (no track, no stage at a cadence), the
-                    // retry has none, and the next wake, whatever brings it, does.
+                if stage.system_asked || (request.redraw && !lockstep) {
+                    // The stage took the request, of the system or its own, as answered: it is
+                    // asked again at the next cycle, which the deadline of the retry below brings;
+                    // without a cadence of its own nor a period of the images (no track, no stage
+                    // at a cadence), the retry has none, and the next wake, whatever brings it,
+                    // does.
                     self.board.requests().ask_again(rank);
                 }
                 let own = stage.stage.rate().map(period_of);

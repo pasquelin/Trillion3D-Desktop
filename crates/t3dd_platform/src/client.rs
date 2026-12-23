@@ -436,6 +436,9 @@ pub(crate) struct LoopLink {
     pub(crate) event_makers: BoundedQueue<EventLineMaker>,
     /// Whether the system of the loop puts no menu over another window: written as the loop starts.
     pub(crate) no_floating: AtomicBool,
+    /// Whether the system of the loop hides no window (`WindowBackend::hides_windows`): written as
+    /// the loop starts.
+    pub(crate) no_hiding: AtomicBool,
 }
 
 /// Fixed (structure): the lines the loop takes at once: the one of a life of the module that
@@ -462,6 +465,7 @@ impl LoopLink {
             header_makers: BoundedQueue::new(NonZeroUsize::MIN),
             event_makers: BoundedQueue::new(NonZeroUsize::MIN),
             no_floating: AtomicBool::new(false),
+            no_hiding: AtomicBool::new(false),
         }
     }
 
@@ -886,7 +890,7 @@ pub struct WindowView {
     pub scale: f64,
     /// Whether it has the focus.
     pub focused: bool,
-    /// Whether it is hidden from sight.
+    /// Whether it is hidden from sight: the system says it, or it is minimised, or not shown.
     pub occluded: bool,
     /// Whether it is minimised.
     pub minimized: bool,

@@ -167,6 +167,39 @@ fn after_duration_of_n_steps_equals_after_n() -> Outcome {
     Ok(())
 }
 
+/// The instant `reads_its_start` read last.
+static START_READ: AtomicU64 = AtomicU64::new(0);
+
+/// Notes the instant its step starts at.
+#[system(module = "track_step", always)]
+fn reads_its_start(wake: WakeAt<'_>) {
+    START_READ.store(wake.start().0, Ordering::Relaxed);
+}
+
+/// The instant a system called back reads is the start of its step, at a fixed step, the anchor
+/// moved off the birth of its track, and at a variable one; 0 before any step. Fault to see
+/// failing: the instant found by the anchor alone (at a variable step, none is left).
+#[test]
+fn a_system_called_back_reads_the_start_of_its_step() -> Outcome {
+    let mut world = test_world()?;
+    START_READ.store(u64::MAX, Ordering::Relaxed);
+    world.run(&READS_ITS_START)?;
+    assert_eq!(START_READ.load(Ordering::Relaxed), 0);
+    let anchor = RateAnchor::at_birth(RATE).moved_to(TickIndex(MOVED_TO), Rate::whole(60));
+    for variable_step in [false, true] {
+        let time = StepTime {
+            variable_step,
+            ..on(anchor, MOVED_TO + PAST_WAKE)
+        };
+        track_step(&mut world, time)?;
+        world.run(&READS_ITS_START)?;
+        let start = tick_start(anchor, time.tick).0;
+        assert!(start > 0);
+        assert_eq!(START_READ.load(Ordering::Relaxed), start);
+    }
+    Ok(())
+}
+
 /// Half a second of simulated time.
 const HALF_SECOND: u64 = NS_PER_SECOND / 2;
 

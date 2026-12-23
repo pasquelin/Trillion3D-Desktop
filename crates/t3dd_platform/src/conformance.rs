@@ -499,7 +499,14 @@ impl ReferenceBackend {
                     now,
                 ),
                 OwnedEvent::Focus { window, focused } => {
-                    host.on_event(&PlatformEvent::Focus { window, focused }, now);
+                    host.on_event(
+                        &PlatformEvent::Focus {
+                            window,
+                            focused,
+                            minimized: None,
+                        },
+                        now,
+                    );
                 }
                 OwnedEvent::Resized { window, size_px } => host.on_event(
                     &PlatformEvent::Resized {
@@ -861,6 +868,7 @@ mod tests {
             self.event(&PlatformEvent::Focus {
                 window: Self::native(window),
                 focused,
+                minimized: None,
             });
         }
 
@@ -1744,9 +1752,9 @@ mod tests {
         assert_eq!(restored.load(Ordering::Relaxed), 1, "given back once");
     }
 
-    /// A line that keeps the notices of creation and of a surface taken back or given back it is
-    /// told, and,
-    /// when `holds`, says a surface of its own still holds each window it is asked to release.
+    /// A line that keeps the notices it is told of a creation, of a hiding and of a surface taken
+    /// back or given back, and, when `holds`, says a surface of its own still holds each window it
+    /// is asked to release.
     struct HearsWindows {
         heard: Arc<Mutex<Vec<WindowNotice>>>,
         holds: bool,
@@ -1770,6 +1778,7 @@ mod tests {
             if matches!(
                 notice,
                 WindowNotice::Created { .. }
+                    | WindowNotice::Occluded { .. }
                     | WindowNotice::SurfaceRevoked { .. }
                     | WindowNotice::SurfaceRestored { .. }
             ) {
@@ -1975,6 +1984,131 @@ mod tests {
             panic!("the window is read");
         };
         assert!(view.visible && view.minimized && view.maximized);
+    }
+
+    /// A window the engine hides or minimises is hidden from sight at once, and its lines are told,
+    /// the system saying nothing: a window made behind a locked screen is out of sight for the
+    /// system from its start, which then has no change to say. Shown again, its lines are told too.
+    /// Fault seen failing: the hiding read from the events of the system alone (the lines hear
+    /// nothing, the window is said in sight, and its output goes on drawing every image).
+    #[test]
+    fn a_window_hidden_by_a_command_is_out_of_sight_without_the_system() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let _created = heard_of(&heard);
+        let mut asks = |change: WindowChange, hidden: bool, told: bool| {
+            let asked = format!("{change:?}");
+            assert!(driven.client.request_changes(id, &[change]).is_ok());
+            driven.turn();
+            assert!(
+                driven
+                    .client
+                    .window(id)
+                    .is_ok_and(|view| view.occluded == hidden),
+                "{asked}"
+            );
+            let notices = told.then_some(WindowNotice::Occluded {
+                id,
+                occluded: hidden,
+            });
+            assert_eq!(heard_of(&heard), Vec::from_iter(notices), "{asked}");
+        };
+        asks(WindowChange::Visible(false), true, true);
+        // Out of sight already: nothing more to say, and still hidden while one reason holds.
+        asks(WindowChange::Minimized(true), true, false);
+        asks(WindowChange::Visible(true), true, false);
+        asks(WindowChange::Minimized(false), false, true);
+    }
+
+    /// A window minimised by a command, then given back by the person where the system does not say
+    /// it (Wayland, or X11 late): the focus it takes says it back in sight, once; not where the system
+    /// still says it minimised. Faults to see failing: the focus changing nothing of it (its output
+    /// never draws again); every focus told as a return (an image drawn at each).
+    #[test]
+    fn a_window_that_takes_the_focus_is_not_minimised() {
+        for minimized in [None, Some(false)] {
+            let mut driven = Driven::new(1);
+            let (id, window) = (driven.ids[0], Driven::native(0));
+            let (line, heard) = HearsWindows::new();
+            registered(&mut driven, line);
+            let minimize = [WindowChange::Minimized(true)];
+            assert!(driven.client.request_changes(id, &minimize).is_ok());
+            driven.turn();
+            let _hidden = heard_of(&heard);
+            let shown = WindowNotice::Occluded {
+                id,
+                occluded: false,
+            };
+            for (focused, minimized, told) in [
+                (false, minimized, vec![]),
+                (true, Some(true), vec![]),
+                (true, minimized, vec![shown]),
+                (true, minimized, vec![]),
+            ] {
+                driven.event(&PlatformEvent::Focus {
+                    window,
+                    focused,
+                    minimized,
+                });
+                assert_eq!(heard_of(&heard), told, "{focused}, {minimized:?}");
+            }
+            assert!(
+                driven
+                    .client
+                    .window(id)
+                    .is_ok_and(|view| !view.minimized && !view.occluded)
+            );
+        }
+    }
+
+    /// Windows says a window minimised by a size of nothing, then given back by its size: its lines
+    /// are told both times, once each. Fault to see failing: only the size told.
+    #[test]
+    fn a_window_minimised_by_its_size_alone_is_told_hidden() {
+        let mut driven = Driven::new(1);
+        let (id, window) = (driven.ids[0], Driven::native(0));
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let _created = heard_of(&heard);
+        for (size_px, occluded) in [([0, 0], true), ([640, 480], false)] {
+            for _ in 0..2 {
+                driven.event(&PlatformEvent::Resized {
+                    window,
+                    size_px,
+                    minimized: None,
+                });
+            }
+            assert_eq!(
+                heard_of(&heard),
+                vec![WindowNotice::Occluded { id, occluded }]
+            );
+        }
+    }
+
+    /// Where the system hides no window (Wayland), one that a request hides stays on the screen: it
+    /// is said shown, and goes on drawing. Fault to see failing: the request alone believed (the
+    /// window stays on the screen, still).
+    #[test]
+    fn a_window_the_system_cannot_hide_stays_in_sight() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        driven
+            .client
+            .shared
+            .link
+            .no_hiding
+            .store(true, Ordering::Release);
+        let hide = [WindowChange::Visible(false)];
+        assert!(driven.client.request_changes(id, &hide).is_ok());
+        driven.turn();
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| view.visible && !view.occluded)
+        );
     }
 
     #[test]
@@ -2190,7 +2324,16 @@ mod tests {
             minimized: Some(true),
         });
         assert!(minimized(&driven));
-        // Given back at the size it had, no change of size comes: this alone says it.
+        // An occlusion that ends where the system does not say the state: still minimised.
+        driven.event(&PlatformEvent::Occluded {
+            window,
+            occluded: false,
+            minimized: None,
+        });
+        assert!(minimized(&driven));
+        // Given back by the person, its size kept: the system says it in sight and not minimised.
+        // Fault seen failing: minimised never cleared by an occlusion (the window stays said
+        // hidden, and its output draws nothing until its size changes).
         driven.event(&PlatformEvent::Occluded {
             window,
             occluded: false,

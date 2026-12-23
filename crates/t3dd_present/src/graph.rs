@@ -307,6 +307,7 @@ impl NoticeTask {
             shared.wake();
         } else {
             shared.counters.lose(LostReason::NoticeRingFull);
+            shared.ask_image();
         }
     }
 }

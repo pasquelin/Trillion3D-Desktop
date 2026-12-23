@@ -194,7 +194,15 @@ impl Desk {
                 }
                 known.moved.set(true);
             }
-            PlatformEvent::Focus { focused, .. } => known.focused.set(focused),
+            PlatformEvent::Focus {
+                focused, minimized, ..
+            } => {
+                known.focused.set(focused);
+                // As the module takes it: one that has the focus is not, unless the system says so.
+                if focused && minimized != Some(true) {
+                    known.minimized.set(false);
+                }
+            }
             // One in sight is not minimised, though the system may say so as it opens.
             PlatformEvent::Occluded {
                 occluded,
@@ -764,6 +772,39 @@ mod tests {
         assert_eq!(desk.refresh(&mut natives), [window.id()]);
         assert!(window.fills_screen());
         assert!(desk.refresh(&mut natives).is_empty(), "told once");
+    }
+
+    /// A window is minimised as the module `window` takes it: the end of an occlusion or the focus
+    /// gives it back, unless the system says it minimised still as it takes the focus. Fault posed:
+    /// the focus not read → the palettes put away with it never come back.
+    #[test]
+    fn a_window_given_back_is_no_longer_minimised() {
+        let desk = Desk::default();
+        let mut natives = ReferenceNatives::new(NativeLog::default(), vec![one_display()]);
+        let made = made(&desk, &mut natives, &spec([640, 480]));
+        let window = made.id();
+        let occluded = |occluded, minimized| {
+            desk.note(&PlatformEvent::Occluded {
+                window,
+                occluded,
+                minimized: Some(minimized),
+            });
+            made.is_minimized()
+        };
+        let focus = |focused, minimized| {
+            desk.note(&PlatformEvent::Focus {
+                window,
+                focused,
+                minimized,
+            });
+            made.is_minimized()
+        };
+        assert!(occluded(true, true));
+        assert!(!occluded(false, true), "in sight");
+        assert!(occluded(true, true));
+        assert!(focus(false, Some(false)), "the focus lost says nothing");
+        assert!(focus(true, Some(true)), "the system says it");
+        assert!(!focus(true, None));
     }
 
     /// The screens are read again before a window is placed among them. Fault posed: those read at
