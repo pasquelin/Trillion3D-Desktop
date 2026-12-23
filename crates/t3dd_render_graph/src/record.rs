@@ -32,6 +32,7 @@ impl Stamp {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ImageFacts {
     pub(crate) image: u64,
+    pub(crate) form: u64,
     pub(crate) extent: [u32; t3dd_gpu::EXTENT_AXES],
     pub(crate) capacity: [u32; t3dd_gpu::EXTENT_AXES],
     pub(crate) region: u32,
@@ -43,6 +44,12 @@ impl ImageFacts {
     /// The number of the image.
     pub const fn image(&self) -> u64 {
         self.image
+    }
+
+    /// The number of the form of the graph, never 0 and never used again: a texture the graph keeps
+    /// is made with it, and holds nothing yet under a number not seen before.
+    pub const fn form(&self) -> u64 {
+        self.form
     }
 
     /// The real extent of the output for this image, under the capacity of the form.
@@ -477,6 +484,7 @@ mod tests {
     fn the_facts_give_what_the_plan_wrote() {
         let facts = ImageFacts {
             image: 9,
+            form: 7,
             extent: [4, 2],
             capacity: [5, 3],
             region: 1,
@@ -484,6 +492,7 @@ mod tests {
             layer: 3,
         };
         assert_eq!(facts.history_layer(), 3);
+        assert_eq!(facts.form(), 7);
         assert_eq!(facts.case(), 0);
         assert_eq!(facts.region(), 1);
         assert_eq!(facts.extent(), [4, 2]);

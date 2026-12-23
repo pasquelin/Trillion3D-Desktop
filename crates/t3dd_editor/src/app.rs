@@ -1365,6 +1365,9 @@ struct Running {
     view_kept: ViewKept,
     /// Whether the engine showed the view in the last image, under the interface.
     view_by_engine: bool,
+    /// Whether the mark of the axes or its readout met a bar in the last image that drew them: a
+    /// readout that shortens leaves its end in the bar, drawn again then.
+    marks_met_bars: bool,
     /// What the engine draws over the entities of the view: the grid, the outline, the handles.
     view_aids: space::ViewAids,
     zones: Zones,
@@ -7022,6 +7025,7 @@ impl Running {
             shortcuts: &self.session.shortcuts,
             recent: self.inputs.documents.recent(),
             projects: self.session.recent_projects_shown(),
+            measures: self.session.settings.measures_shown(),
             scale: self.window.scale_factor(),
         }) {
             Ok(menu) => self.system_menu = menu,
@@ -7079,6 +7083,14 @@ impl Running {
         }
         if row == Some(shell::Row::SaveAs) {
             self.ask_save_box(None);
+            return;
+        }
+        // Window › Show › Engine statistics: by its setting; the tick the system put follows it.
+        if row == Some(shell::Row::Measures) {
+            let sent = self.session.settings.toggle_measures();
+            self.sent_settings(crate::engine_settings::MEASURES, sent);
+            let shown = self.session.settings.measures_shown();
+            self.system_menu.follow_measures(shown);
             return;
         }
         // A panel in a window of its own: its row brings that window to the front.
@@ -7514,6 +7526,10 @@ impl Running {
             return false;
         };
         let moved = self.session.serve_settings(link);
+        if moved {
+            let shown = self.session.settings.measures_shown();
+            self.system_menu.follow_measures(shown);
+        }
         self.log_refused_settings();
         moved
     }
@@ -10075,6 +10091,7 @@ impl App {
             shortcuts: &session.shortcuts,
             recent: inputs.documents.recent(),
             projects: session.recent_projects_shown(),
+            measures: session.settings.measures_shown(),
             scale: window.scale_factor(),
         })?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
@@ -10183,6 +10200,7 @@ impl App {
             space,
             view_kept: ViewKept::new(),
             view_by_engine: false,
+            marks_met_bars: false,
             view_aids: space::ViewAids::default(),
             zones: Zones::default(),
             sashes: [widgets::Sash::default(); Edge::ALL.len()],
@@ -10498,7 +10516,7 @@ impl App {
         let bars = scene
             && (!view_held || running.overlays_stale || running.overlays_key != Some(overlay_key));
         let overlays = scene && (draws_view || bars);
-        // Over the view of the engine, the mark of the axes and its readout show on a ground each.
+        // Over the view of the engine, the mark of the axes and its readout show in a place each.
         let marks = placed.as_ref().map(|_| {
             widgets::AxisMark::areas(
                 (&running.text, &running.inputs.look),
@@ -10506,27 +10524,30 @@ impl App {
                 &running.texts.camera,
             )
         });
-        // Their grounds would wipe the bar they lie over: the bars are drawn again with them.
+        // Cleared, they would wipe the bar they lie over: the bars are drawn again with them.
         let bars = bars
             || draws_view
                 && marks.is_some_and(|marks| {
-                    let mut kinds = view_tools::Bar::ALL.into_iter();
-                    kinds.any(|bar| {
-                        let frame = running.tools.frame(bar);
-                        frame.is_some_and(|frame| marks.iter().any(|mark| frame.overlaps(mark)))
-                    })
+                    running.marks_met_bars || running.tools.meets(&running.inputs.look, &marks)
                 });
+        let inset = crate::theme::px(crate::theme::chart().inset, scale);
+        let held = (overlay_key.0, overlay_key.1);
         // The view drawn laid itself into the image; else the last one drawn is laid again under
-        // the bars drawn again.
+        // the bars drawn again. That of the engine shows through what nothing paints: only what is
+        // drawn over it is cleared, the rest of the view is never sent.
         if overlays && let Some(marks) = &marks {
-            let grounds = if bars {
-                core::slice::from_ref(&view)
-            } else {
-                marks.as_slice()
-            };
-            for ground in grounds {
-                space::lay_ground(&mut running.frame, *ground);
-                running.changed.add(*ground);
+            let look = &running.inputs.look;
+            if bars {
+                running
+                    .tools
+                    .place((&running.text, look), (view, inset), held);
+            }
+            let reaches = running.tools.reaches(look).filter(|_| bars);
+            for area in marks.iter().copied().chain(reaches) {
+                if let Some(area) = area.cut_to(view) {
+                    space::clear(&mut running.frame, area);
+                    running.changed.add(area);
+                }
             }
         } else if overlays && !draws_view {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.view_laid");
@@ -10560,18 +10581,15 @@ impl App {
             );
             // Over the view of the engine, the image keeps the bars while the camera alone moves.
             if bars || placed.is_none() {
-                let inset = crate::theme::px(crate::theme::chart().inset, scale);
-                let state = (
-                    view_tools::Held::of(&running.session.editor),
-                    running.language,
-                );
                 running.tools.draw(
                     &mut running.frame,
                     (&running.text, &running.inputs.look),
-                    (running.zones.view, inset),
-                    state,
+                    (view, inset),
+                    held,
                 );
             }
+            running.marks_met_bars =
+                marks.is_some_and(|marks| running.tools.meets(&running.inputs.look, &marks));
         }
         let mut cover = |area: Rect| {
             if let Some(place) = &mut placed {
@@ -10585,7 +10603,8 @@ impl App {
         if scene {
             for bar in view_tools::Bar::ALL {
                 if let Some(frame) = running.tools.frame(bar) {
-                    cover(frame);
+                    // With its shadow: the view shows through it and through its corners.
+                    cover(widgets::Toolbar::reach(&running.inputs.look, frame));
                     running.ui.note_over(frame, Hit::Tools(bar));
                 }
             }

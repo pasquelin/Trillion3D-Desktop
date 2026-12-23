@@ -12,7 +12,7 @@ use t3dd_present::{FinalProfile, OutputShared};
 
 use crate::error::ScreenPassError;
 use crate::pass::ScreenPassPlan;
-use crate::pipelines::{Line, Pipelines, Supply, Unavailable};
+use crate::pipelines::{Draws, Line, Pipelines, Supply, Unavailable};
 
 /// Makes on `device` the sampler of a stretched read, linear, the edge repeated past it; or the code
 /// the layer refuses it by.
@@ -79,7 +79,8 @@ impl ScreenPass {
     }
 
     /// The final pass of `output`, for the format it has now: a pipeline already made. Off the
-    /// image. Planned again when the format of the output changes, or when the module asks it.
+    /// image. Planned again when the format of the output changes, when a painter takes it or leaves
+    /// it, or when the module asks it. The plan of a painted output lays the covers of its view too.
     ///
     /// # Errors
     ///
@@ -89,12 +90,23 @@ impl ScreenPass {
     pub fn plan(&self, output: &Arc<OutputShared>) -> Result<ScreenPassPlan, ScreenPassError> {
         let format = output.output_format().ok_or(ScreenPassError::NotReady)?;
         let prepared = self.prepared.locked();
-        let pipeline = prepared.pipelines.pipeline(FinalProfile::Sdr, format)?;
+        let made = |draws| {
+            prepared
+                .pipelines
+                .pipeline(draws, FinalProfile::Sdr, format)
+        };
+        let pipeline = made(Draws::View)?;
+        let covers = if output.is_painted() {
+            Some(made(Draws::Covers)?)
+        } else {
+            None
+        };
         let sampler = prepared.sampler.ok_or(ScreenPassError::NotReady)?;
         Ok(ScreenPassPlan {
             output: Arc::clone(output),
             format,
             pipeline,
+            covers,
             sampler: sampler.index(),
         })
     }

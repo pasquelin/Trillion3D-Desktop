@@ -151,6 +151,9 @@ that move it, seen through the objects. Drag a handle to move the entity along i
 take the pointer at the same places. Their inks are mixed as light is, so that a faint line may look a
 little lighter than the processor draws it. Put `editor.view.drawn_by_engine` off to have the view
 drawn by the processor; the change is taken at once.
+The bars of tools and the mark of the axes lie over the view: it shows through their shadows, their round
+corners and between the axes. [The panel of measures](../tools/debug-panel.md) (images per second,
+memory) lies at the top right of the view: Window › Show › Engine statistics shows or hides it.
 
 The engine draws with the packages of shaders of the project (`shader.package.dir`, in
 `settings/project.toml`), sealed by the key the editor was built with (`T3DD_GPU_SHADER_TRUST_KEY`,

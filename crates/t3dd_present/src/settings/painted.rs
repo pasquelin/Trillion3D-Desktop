@@ -18,7 +18,8 @@ pub struct PresentPaintedSettings {
     pub changed_rects_most: u32,
 
     /// The images asked again in a row for a painted image that did not reach the output (the
-    /// upload ring too small, an image lost); past them, it waits for the next one painted.
+    /// upload ring too small, an image lost); past them, it waits for the next one painted. As many
+    /// in a row that lack what lies over their view are not shown; past them, they are.
     #[reflect(range(1..=600), unit = "count(images)")]
     #[setting(default = 30, machine = none,
               origin = "reasoning: the upload ring grows in two points of service, once the card gave its regions back: a few images; half a second at 60 Hz holds them, and a cause that stays never keeps a window at rest drawing",

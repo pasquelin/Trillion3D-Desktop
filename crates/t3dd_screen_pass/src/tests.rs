@@ -17,7 +17,8 @@ use t3dd_gpu::{
 use t3dd_platform::WindowId;
 use t3dd_present::test_support::set_final;
 use t3dd_present::{
-    DRAWN_OUTPUT, FinalProfile, OutputCounters, OutputShared, SDR_FORMATS, ToneCurve,
+    Area, DRAWN_OUTPUT, FinalProfile, OutputCounters, OutputShared, PaintedLayer, SDR_FORMATS,
+    ToneCurve, ViewPlace,
 };
 use t3dd_render_graph::test_support::{CURRENT, compile_by_hand, image_by_hand, play_by_hand};
 use t3dd_render_graph::{
@@ -31,11 +32,12 @@ use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 use crate::error::ScreenPassError;
 use crate::pass::{
-    FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of, stamp_of,
+    FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, cover_push, push_of,
+    stamp_of,
 };
-use crate::pipelines::{Supply, Unavailable, reason_of, recipe_for};
+use crate::pipelines::{Draws, Supply, Unavailable, cover_recipe_for, reason_of, recipe_for};
 use crate::reference::{neutral_curve, read, written};
-use crate::shaders::generated::FinalPassPush;
+use crate::shaders::generated::{CoverPush, FinalPassPush};
 use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 use crate::state::{ScreenPass, stretched_sampler};
 
@@ -45,6 +47,8 @@ const SIZE: [u32; EXTENT_AXES] = [16, 8];
 const IMAGES: u32 = 1_000;
 /// Fixed (test): the images it plays first, for the lists of the card to take their room.
 const WARM: u32 = 8;
+/// Fixed (test): the pipelines asked while a game loads: a view and its covers in each format.
+const ASKED: usize = 2 * SDR_FORMATS.len();
 /// Fixed (test): how far two parts of a colour computed two ways may be.
 const NEAR: f32 = 1.0e-5;
 /// Fixed (test): how far a signal may be from the value a standard publishes, given to four figures.
@@ -91,7 +95,7 @@ impl Supply for Given<'_> {
         Ok(unrun_pipeline(
             self.device,
             target_of(recipe),
-            t3dd_base::saturated_u32(size_of::<FinalPassPush>()),
+            pushed_bytes(recipe),
             name(),
             account(),
         ))
@@ -104,6 +108,19 @@ impl Supply for Given<'_> {
     fn loading_done(&self) -> bool {
         self.loading_done
     }
+}
+
+/// The bytes of the block `recipe` takes.
+fn pushed_bytes(recipe: &RecipeDecl) -> u32 {
+    let covers = recipe
+        .structures
+        .iter()
+        .any(|(name, _)| *name == "CoverPush");
+    t3dd_base::saturated_u32(if covers {
+        size_of::<CoverPush>()
+    } else {
+        size_of::<FinalPassPush>()
+    })
 }
 
 /// The format `recipe` writes.
@@ -680,7 +697,7 @@ fn a_sampler_refused_is_said_once_by_each_line() {
     rig.screen.with_lines(|lines| {
         for line in lines
             .iter()
-            .filter(|line| line.profile == FinalProfile::Sdr)
+            .filter(|line| line.profile == FinalProfile::Sdr && line.draws == Draws::View)
         {
             assert_eq!(line.state.name(), "refused");
             assert_eq!(reason_of(line).as_ref(), Some(&reason));
@@ -702,7 +719,7 @@ fn no_final_pipeline_is_created_after_the_loading() {
     let _ = rig.serve(&mut given);
     let sdr = AxisValues(FinalProfile::Sdr.wide_word());
     assert!(given.asked.iter().all(|(_, values)| *values == sdr));
-    assert_eq!(given.asked.len(), SDR_FORMATS.len());
+    assert_eq!(given.asked.len(), ASKED);
     given.loading_done = true;
     for format in SDR_FORMATS {
         rig.give_output(format);
@@ -710,7 +727,7 @@ fn no_final_pipeline_is_created_after_the_loading() {
         assert_eq!(rig.image().play(), RECORDED);
         let _ = rig.serve(&mut given);
     }
-    assert_eq!(given.asked.len(), SDR_FORMATS.len());
+    assert_eq!(given.asked.len(), ASKED);
 }
 
 /// The device goes: nothing is planned with what it held; on the device that replaces it, each
@@ -727,7 +744,7 @@ fn a_device_lost_has_its_pipelines_asked_again() {
     let other = Rig::unserved();
     let mut given = Given::all(&other.device);
     let _ = rig.serve(&mut given);
-    assert_eq!(given.asked.len(), SDR_FORMATS.len());
+    assert_eq!(given.asked.len(), ASKED);
     let after = rig.plan().pipeline;
     // The identifiers are those of each device: only the state says whose pipeline it is.
     assert_eq!(other.device.pipeline_state(after), PipelineState::Ready);
@@ -787,7 +804,32 @@ fn each_format_of_the_standard_range_has_its_recipe() {
             recipe_for(format).unwrap_or_else(|| panic!("a recipe writes {}", format.as_str()));
         assert_eq!(target_of(recipe), format, "{}", recipe.name);
         assert!(recipe.axes.is_empty(), "{}", recipe.name);
+        let covers = cover_recipe_for(format).unwrap_or_else(|| panic!("a recipe of the covers"));
+        assert_eq!(target_of(covers), format, "{}", covers.name);
     }
+}
+
+/// The rectangle of a cover lies on its pixels in the target, whose first one is the corner of the
+/// view, the top of the target up; it reads the texels of the window. Fault to be seen: the corner of
+/// the view left out of the edges.
+#[test]
+fn a_cover_lies_on_its_pixels_of_the_view() {
+    let view = ViewPlace::new(Area::new(100, 40, 60, 50));
+    let part = Area::new(110, 45, 20, 10);
+    let target = [80, 60];
+    let push = cover_push(&view, part, target);
+    let [width, height] = target.map(|side| side as f32);
+    let [left, top, right, bottom] = push.edges;
+    let pixels = [
+        (left + 1.0) / 2.0 * width,
+        (1.0 - top) / 2.0 * height,
+        (right + 1.0) / 2.0 * width,
+        (1.0 - bottom) / 2.0 * height,
+    ];
+    for (seen, wanted) in pixels.into_iter().zip([10.0, 5.0, 30.0, 15.0]) {
+        assert!((seen - wanted).abs() <= NEAR * width, "{pixels:?}");
+    }
+    assert_eq!(push.corner, [100, 40]);
 }
 
 /// A copy to the output of the window that records nothing: what reads the texture of the pass.
@@ -804,11 +846,18 @@ impl PassRecord for CopyLeft {
 }
 
 /// Under a painted interface, the pass writes a texture of the graph, drawn again for what copies it,
-/// and leaves the output to the interface alone. Fault to be seen: the output imported by the pass.
+/// and leaves the output to the interface alone; without a painter, no plan lays its covers. Fault to
+/// be seen: the output imported by the pass.
 #[test]
 fn the_pass_under_an_interface_leaves_the_output_alone() {
     let rig = Rig::new();
     let (mut set, source) = rig.producer(1, "scene", SourceExtent::Output);
+    let alone = rig
+        .plan()
+        .declare_under_interface(&mut set, source.texture, source.color_space);
+    assert_eq!(alone.map(|_| ()), Err(ScreenPassError::NotReady));
+    let _painter = PaintedLayer::open(&rig.output, Box::new(|| {}))
+        .unwrap_or_else(|| panic!("the painter of the output"));
     let drawn = rig
         .plan()
         .declare_under_interface(&mut set, source.texture, source.color_space)
@@ -828,18 +877,19 @@ fn the_pass_under_an_interface_leaves_the_output_alone() {
         .finish()
         .unwrap_or_else(|error| panic!("the contribution: {error}"));
     let (texture, index) = rig.source;
-    let under = self::texture(
-        &rig.device,
-        SIZE,
-        SDR_FORMATS[0],
-        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
-    );
+    let made = |usage| self::texture(&rig.device, SIZE, SDR_FORMATS[0], usage);
+    let under = made(TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE));
+    let covers = made(TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION));
     let (image, _) = image_by_hand(
         &rig.device,
         set,
         &[
             CardObject::Texture { texture, index },
-            // By hand, the texture of the graph is one of the card too.
+            // By hand, the textures of the graph are some of the card too.
+            CardObject::Texture {
+                texture: covers,
+                index,
+            },
             CardObject::Texture {
                 texture: under,
                 index,
