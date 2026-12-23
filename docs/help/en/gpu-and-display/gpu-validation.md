@@ -20,7 +20,8 @@ journal (`gpu.validate.declared_accesses_off`), and `gpu.status` shows
 `declared_access_check: off`.
 
 A command that names a buffer or a texture its pass did not declare is skipped and said
-(`gpu.access_undeclared`).
+(`gpu.access_undeclared`). A copy from the upload ring needs no declaration of the ring: only its
+destination is declared.
 
 ### When the place of the declarations is full (`gpu.table_full`)
 

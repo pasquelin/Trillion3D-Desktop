@@ -4,6 +4,7 @@
 mod base;
 mod final_pass;
 mod in_flight;
+mod painted;
 
 pub use base::{
     FailurePolicy, InFlightChoice, LayerImagesChoice, MOST_IN_FLIGHT, ModeChoice, OccludedPolicy,
@@ -11,6 +12,7 @@ pub use base::{
 };
 pub use final_pass::{PresentFinalSettings, ToneCurve};
 pub use in_flight::PresentInFlightSettings;
+pub use painted::PresentPaintedSettings;
 
 use t3dd_gpu::PresentMode;
 use t3dd_settings::{SettingType, SettingValue};

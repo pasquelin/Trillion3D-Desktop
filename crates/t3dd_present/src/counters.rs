@@ -99,6 +99,12 @@ pub struct OutputCounters {
     /// (`LostReason::ImageAborted`), never charged to the form of the graph that would have drawn
     /// them.
     pub consumer_faults: AtomicU64,
+    /// The painted images sent into the output (`crate::painted`).
+    pub painted_sent: AtomicU64,
+    /// The bytes they sent through the upload ring.
+    pub painted_bytes: AtomicU64,
+    /// The painted images the upload ring had no room for, sent again by the next image.
+    pub painted_refused: AtomicU64,
     lost: [AtomicU64; LostReason::ALL.len()],
 }
 

@@ -25,6 +25,7 @@ pub(crate) mod handoff;
 pub(crate) mod in_flight;
 pub(crate) mod loan;
 pub mod module;
+pub mod painted;
 pub(crate) mod restart;
 pub mod settings;
 pub(crate) mod source;
@@ -47,6 +48,9 @@ pub use final_pass::{DRAWN_OUTPUT, FinalProfile, OutputContent, SDR_FORMATS};
 pub use follow::OutputFollow;
 pub use module::{
     MODULE, MODULE_NAME, OutputRecord, PresentModule, PresentShared, present_outputs,
+};
+pub use painted::{
+    Area, ChangedAreas, Handed, PaintTarget, PaintedLayer, ViewPlace, declare_painted,
 };
 pub use settings::ToneCurve;
 pub use stage::{DrawnOutput, ImageSubmitted, OutputShared, OutputState, PresentStage};

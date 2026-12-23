@@ -83,6 +83,9 @@ mod events_log;
 // The guard: no control drawn by hand outside the components.
 #[cfg(all(test, target_os = "macos"))]
 mod guard;
+// The main window presented by the engine, on the device its render draws on.
+#[cfg(target_os = "macos")]
+mod display;
 // Who has the hand: where the keys that are no field's go.
 #[cfg(target_os = "macos")]
 mod hand;

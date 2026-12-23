@@ -120,6 +120,13 @@ pub(crate) struct OutputStatus {
     pub stale_images: u64,
     /// The images whose image shown was in another format than the output's: nothing copied.
     pub format_mismatch: u64,
+    /// The images painted by the processor sent into the output.
+    pub painted_sent: u64,
+    /// The bytes they sent to the card.
+    pub painted_bytes: u64,
+    /// The times the upload ring could not take one (no room, or its region not open yet): sent
+    /// again by the next image.
+    pub painted_refused: u64,
     /// The images in flight, as the stage last read the card: the notices waiting and the
     /// presentations the card had not reached.
     pub in_flight: u32,
@@ -208,6 +215,9 @@ impl OutputStatus {
             tapes_lost: OutputCounters::read(&counters.tapes_lost),
             stale_images: OutputCounters::read(&counters.stale_images),
             format_mismatch: OutputCounters::read(&counters.format_mismatch),
+            painted_sent: OutputCounters::read(&counters.painted_sent),
+            painted_bytes: OutputCounters::read(&counters.painted_bytes),
+            painted_refused: OutputCounters::read(&counters.painted_refused),
             in_flight: shared.in_flight.last_count(),
             notices_lost: ring.map_or(0, |ring| ring.lost()),
             notices_merged: ring.map_or(0, |ring| ring.merged()),
