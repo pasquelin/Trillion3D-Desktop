@@ -27,7 +27,7 @@ use t3dd_gpu::{
     DeviceOptions, EXTENT_AXES, GpuDevice, GpuError, PipelineId, RegionOutcome, TextureFormat,
 };
 use t3dd_math::{Quat, Vec3, WorldPosition};
-use t3dd_module::{BackgroundTicket, JobTraits};
+use t3dd_module::{BackgroundTicket, JobTraits, ServiceRequester};
 use t3dd_platform::WindowId;
 use t3dd_present::OutputShared;
 use t3dd_render_graph::test_support::{compiled_by_hand, play_by_hand};
@@ -269,6 +269,8 @@ pub(super) struct Rig {
     pub(super) compilations_held: bool,
     /// The complete publications the scene asked.
     pub(super) republished: u32,
+    /// Whether the last point of service asked another by itself.
+    pub(super) comes_back: bool,
     /// The records of placement the last complete publication sent, and those it had no room for.
     pub(super) whole_sent: Option<(u32, u64)>,
     /// The last counts read of each view, by the number of their image.
@@ -422,6 +424,7 @@ impl Rig {
             left_out: Vec::new(),
             given: 0,
             republished: 0,
+            comes_back: false,
             card_held: false,
             compilations_held: false,
             whole_sent: None,
@@ -595,14 +598,7 @@ impl Rig {
             .iter()
             .any(|held| held.drawn.worlds().next().is_some());
         if shown && self.scenes.is_empty() {
-            let making = SceneMaking {
-                settings: &self.rules.scene,
-                accounts: &self.accounts,
-                names: self.names,
-                readers: NonZeroUsize::new(usize::from(TEST_CORES)).unwrap_or(NonZeroUsize::MIN),
-                images: 0,
-            };
-            self.scenes.push(WorldScene::new(TrackId::MAIN, &making));
+            self.scenes.push(self.scene_of(TrackId::MAIN));
             // A consumer inscribed receives a complete publication first.
             self.republish = true;
         }
@@ -664,6 +660,7 @@ impl Rig {
             &RenderMeshletSettings::default(),
             &RenderMeshSettings::default(),
         );
+        self.comes_back = false;
         for scene in &mut self.scenes {
             let images: Vec<&ImagesMade> = self
                 .outputs
@@ -690,6 +687,7 @@ impl Rig {
                     .scene
                     .with(|scene| scene.built(work, Ok(built)));
             }
+            self.comes_back |= did.again;
             if did.republish {
                 self.republish = true;
                 self.republished += 1;
@@ -803,6 +801,41 @@ impl Rig {
             left = play_by_hand(&image, &self.device);
         });
         (left, made)
+    }
+
+    /// A scene of `world` that no point of service knows.
+    fn scene_of(&self, world: TrackId) -> WorldScene {
+        let making = SceneMaking {
+            settings: &self.rules.scene,
+            accounts: &self.accounts,
+            names: self.names,
+            readers: NonZeroUsize::new(usize::from(TEST_CORES)).unwrap_or(NonZeroUsize::MIN),
+            images: 0,
+        };
+        WorldScene::new(world, &making)
+    }
+
+    /// An output with the views open, all of `world`, the scene of that world, and who their images
+    /// ask: for a conductor that feeds them.
+    pub(super) fn output_and_scene(
+        &self,
+        world: TrackId,
+    ) -> (DrawnOutput, WorldScene, ServiceRequester) {
+        let of_rig = &self.outputs[0].drawn;
+        let mut drawn = DrawnOutput::new(of_rig.shown_by, of_rig.place.clone());
+        let open: Vec<(ViewOutputId, ViewDesc)> = self.board.with(|table| {
+            let views = table.iter();
+            views
+                .map(|(view, desc)| (view, ViewDesc { world, ..*desc }))
+                .collect()
+        });
+        drawn.set_views(&open, &mut Vec::new());
+        let mut scene = self.scene_of(world);
+        if let Some(settled) = self.scenes.first() {
+            // Its arrays are on the card: an image takes the steps.
+            scene.shared = Arc::clone(&settled.shared);
+        }
+        (drawn, scene, self.owner.service.clone())
     }
 
     /// What makes the consumer of the first world of the output `rank`, given the channels and the

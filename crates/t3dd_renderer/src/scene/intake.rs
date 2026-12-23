@@ -422,6 +422,9 @@ impl DeviceScene {
         let mut served = SceneServed::default();
         let whole = self.whole_bytes();
         served.again |= !self.settle_beside_the_images(link);
+        // The image that carries the scene ends without a word to anybody: read again until then.
+        // What it brings opens the rest: the first arrays, the slots, the meshes to name.
+        served.again |= self.carried_from.is_some() && !self.last_image_left();
         // What an image lost read is read again by the one that carries it: nothing it names is
         // given to another before.
         let image = self.model.image();

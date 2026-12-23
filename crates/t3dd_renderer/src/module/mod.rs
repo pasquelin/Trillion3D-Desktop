@@ -63,6 +63,7 @@ use crate::scene::extract::{
     placement_record,
 };
 use crate::scene::intake::{ImagesMade, SceneChannels, SceneRules};
+use crate::scene::retry::Retry;
 use crate::settings::{
     RenderCullSettings, RenderMeshSettings, RenderMeshletSettings, RenderPlainLightSettings,
     RenderSceneSettings, RenderStatsSettings, RenderViewSettings, RenderViewsSettings,
@@ -203,6 +204,7 @@ impl ModuleDefinition for RenderModuleDefinition {
                 reading: false,
                 come_back: false,
                 retry_at: None,
+                leaving_again: Retry::default(),
                 cameras: Vec::new(),
             },
         }))
@@ -396,6 +398,8 @@ struct Running {
     come_back: bool,
     /// When what the memory of the card refused is asked again.
     retry_at: Option<Nanos>,
+    /// When what left is looked at again, the graph holding it still.
+    leaving_again: Retry,
     /// Where the camera of each view open was last, for the view of one gone to stay there.
     cameras: Vec<(TrackId, WatchedCamera)>,
 }
@@ -936,7 +940,6 @@ impl Running {
             .leaving
             .retain_mut(|leaving| leaving.serve(device, &mut read));
         self.reading = under_way;
-        under_way |= !served.leaving.is_empty();
         let mut shown = false;
         served.bound.retain_mut(|bound| {
             let open = self.known.contains(&bound.view);
@@ -959,7 +962,11 @@ impl Running {
         served
             .scenes_leaving
             .retain_mut(|scene| !scene.give_back(device, false));
-        self.come_back |= under_way || !served.scenes_leaving.is_empty();
+        self.come_back |= under_way;
+        let held = !served.leaving.is_empty() || !served.scenes_leaving.is_empty();
+        let waits = SceneRules::of(&self.rules.scene).waits;
+        let due = self.leaving_again.look_again(held, when.0, &waits);
+        self.retry_at = self.retry_at.into_iter().chain(due).min();
         shown
     }
 
@@ -1189,7 +1196,7 @@ impl RunningModule for Running {
             {
                 for drawn in &mut served.outputs {
                     self.come_back |=
-                        drawn.inscribe(output, channels, &served.scenes, &self.service);
+                        drawn.inscribe(output, channels, &mut served.scenes, &self.service);
                 }
             }
             let hooks = ctx

@@ -465,6 +465,52 @@ fn packages_go_back_at_the_next_image() {
     });
 }
 
+/// A scene made after the last step of its world says the complete publication asked for it once the
+/// conductor took its consumer, comes back until then, and one step brings the whole world; the same
+/// when it is published again, and nothing more at rest. Fault to see failing: the answer of the
+/// conductor waited for by nobody, the scene empty until something else plays a step.
+#[test]
+fn a_scene_made_late_says_the_step_it_waits_for() {
+    within_limit(|| {
+        const DRAWN: u32 = 2;
+        let mut images = Images::reference(Rules::default());
+        let _ = images.open_view(
+            0,
+            ViewKind::Main,
+            Projection::default(),
+            CameraPlace::default(),
+        );
+        images.settle();
+        // The track the frame loop gives first.
+        let (mut drawn, scene, service) = images.output_and_scene(TrackId::MAIN);
+        l2_common::within(move || {
+            let (mut play, _) = play(DRAWN);
+            assert_eq!(play.track, scene.world);
+            let mut scenes = [scene];
+            drawn.place.stage = Some(play.stage);
+            let board = play.rig.conductor.output_board();
+            play.steps(4);
+            let mut said = 0;
+            for _ in 0..2 {
+                let again = drawn.inscribe(&board, play.channels, &mut scenes, &service);
+                assert!(again, "the conductor has not answered");
+                assert_eq!(scenes[0].publication_asked, said, "too early for a step");
+                play.rig.settle(play.start);
+                let again = drawn.inscribe(&board, play.channels, &mut scenes, &service);
+                assert!(!again, "answered");
+                assert_ne!(scenes[0].publication_asked, said, "a step brings the world");
+                said = scenes[0].publication_asked;
+                play.steps(2);
+                let held = scenes[0].shared.scene.with(|scene| scene.model.instances());
+                assert_eq!(held, Some(DRAWN));
+                assert!(!drawn.inscribe(&board, play.channels, &mut scenes, &service));
+                assert_eq!(scenes[0].publication_asked, said, "at rest");
+                drawn.publish_again(scenes[0].world);
+            }
+        });
+    });
+}
+
 /// Moves every drawn entity, at every step.
 #[system(module = "render", always)]
 fn move_all(mut rows: Query<'_, (&RenderedMesh, &mut Placement)>) -> Result<(), EcsError> {

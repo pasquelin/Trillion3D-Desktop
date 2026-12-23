@@ -176,6 +176,27 @@ fn a_step_of_a_lost_image_is_carried_by_the_next_one() {
     });
 }
 
+/// The end of the image that carries the scene is said to nobody: the point of service comes back
+/// until it reads it, then rests. Fault to see failing: the first arrays there and nothing that
+/// reads them, a view empty until something else asks a service.
+#[test]
+fn the_service_comes_back_until_the_image_that_carries_the_scene_ended() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let moved = rig.move_to(5, [0.0, 3.0, -8.0]);
+        rig.head(0, &[moved]);
+        rig.serve();
+        assert!(rig.comes_back, "under way");
+        assert!(rig.passes(0).is_some_and(ran));
+        rig.serve();
+        assert_eq!(carried(&rig), 0, "read at the point of service");
+        assert!(!rig.comes_back, "at rest");
+    });
+}
+
 /// The point of service holds the scene as the head of an image comes: the steps of that image are
 /// published again, whole. Fault to see failing: nothing noted, the object never moves.
 #[test]

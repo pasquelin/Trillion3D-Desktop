@@ -43,6 +43,20 @@ impl Retry {
         self.due = now.saturating_add(self.apart);
     }
 
+    /// Notes at `now` whether something is still `held` by another, who says to nobody when it lets it
+    /// go: when it is looked at again, further and further apart, so that a scene at rest costs
+    /// nothing meanwhile.
+    pub fn look_again(&mut self, held: bool, now: Nanos, waits: &RetryWaits) -> Option<Nanos> {
+        if !held {
+            *self = Self::default();
+            return None;
+        }
+        if self.is_due(now) {
+            self.put_off(now, waits);
+        }
+        Some(self.due)
+    }
+
     /// When it is asked again.
     pub fn due(&self) -> Nanos {
         self.due
@@ -62,6 +76,23 @@ impl Retry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What another holds is looked at further and further apart, however often the point of service
+    /// comes, and from the first wait again once it was let go. Fault to see failing: looked at again
+    /// at each point of service, a thousand times a second at rest.
+    #[test]
+    fn what_another_holds_is_looked_at_further_and_further_apart() {
+        let waits = RetryWaits::new(10, 40);
+        let ms = |ms| Nanos(NanoDuration::from_millis(ms).0);
+        let mut retry = Retry::default();
+        let mut look = |held, now| retry.look_again(held, ms(now), &waits);
+        assert_eq!(look(true, 100), Some(ms(110)));
+        assert_eq!(look(true, 101), Some(ms(110)), "asked for something else");
+        assert_eq!(look(true, 110), Some(ms(130)));
+        assert_eq!(look(true, 130), Some(ms(170)));
+        assert_eq!(look(false, 131), None);
+        assert_eq!(look(true, 200), Some(ms(210)));
+    }
 
     /// The waits are those of the settings: the first one, doubled each time up to the longest,
     /// which is never under the first. Fault to see failing: the longest wait taken as it is given.

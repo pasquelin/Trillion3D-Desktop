@@ -260,6 +260,7 @@ impl ModuleDefinition for DisplayModule {
                 source: None,
                 playing: false,
                 owed: false,
+                publication: 0,
             },
         }))
     }
@@ -299,8 +300,11 @@ struct MainStep {
     source: Option<LocalSource>,
     /// A step was asked, and is not over.
     playing: bool,
-    /// The world changed since the last step asked.
+    /// The render has something to read since the last step asked: the world changed, or a complete
+    /// publication is asked.
     owed: bool,
+    /// The complete publication of the render a step was owed for last, by its number.
+    publication: u64,
 }
 
 /// Fixed (structure): how soon the module looks again at a step under way, or asks again one refused
@@ -349,6 +353,15 @@ impl MainStep {
                 self.owed = is_to_play_again(&answer);
             }
             CallTicket::Ready(_) | CallTicket::Queued(_) => self.playing = true,
+        }
+    }
+
+    /// Owes one step to the complete publication `asked` by the render, once: its track is paused, and
+    /// nothing else brings it. Zero is none.
+    fn follow_publication(&mut self, asked: u64) {
+        if asked != 0 && asked != self.publication {
+            self.publication = asked;
+            self.owed = true;
         }
     }
 
@@ -427,8 +440,9 @@ impl RunningModule for Display {
         if let Some(objects) = MAIN.objects.swap(None) {
             self.bring(ctx.world, &objects);
         }
-        self.step.serve(&service);
+        // First: the step it owes is asked at once.
         self.follow_render(ctx.world, filled.as_ref().and_then(|record| record.graph));
+        self.step.serve(&service);
         MAIN.give_view(views, self.filled, &service);
         MAIN.give(filled.map(|record| record.shared));
     }
@@ -467,12 +481,15 @@ impl Display {
     /// Reads what the render of `world` holds of the entities, and why it draws no view.
     fn follow_render(&mut self, world: &World, output: Option<RenderOutputId>) {
         let render = world.resource::<RenderModule>().ok();
-        let shows = render.as_ref().is_some_and(|render| {
+        let shown = render.as_ref().and_then(|render| {
             let mut scenes = render.scenes().iter();
-            scenes.any(|scene| scene.world == TrackId::MAIN)
+            scenes.find(|scene| scene.world == TrackId::MAIN)
         });
         // The scene of the render leaves with its last view: the next one fills again.
-        self.filled &= shows;
+        self.filled &= shown.is_some();
+        if let Some(scene) = shown {
+            self.step.follow_publication(scene.publication_asked);
+        }
         // Not at rest first: a world that moves is never still.
         if !self.filled
             && let (Some(scene), Some(render)) = (&self.scene, &render)
@@ -926,6 +943,7 @@ impl MainPresenter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::own_registry;
 
     /// The log names the package refused and what to do; without one, the pipeline that misses.
     /// Fault to see failing: the code of the pipeline alone, the package never named.
@@ -940,6 +958,26 @@ mod tests {
         let refused = Undrawn::new(missing, Some((path, error, "sign it again")));
         assert_eq!(refused.why, format!("shaders/render: {error}"));
         assert_eq!(refused.remedy, "sign it again");
+    }
+
+    /// Each complete publication the render asks is owed one step, and one only: neither the same read
+    /// again nor none owes another. Fault to see failing: a step owed as long as one is asked, played
+    /// every few milliseconds at rest.
+    #[test]
+    fn a_publication_asked_is_owed_one_step() {
+        let commands = own_registry(1).unwrap_or_else(|error| panic!("the registry: {error}"));
+        let mut step = MainStep {
+            commands,
+            source: None,
+            playing: false,
+            owed: false,
+            publication: 0,
+        };
+        let owed = [0, 1, 1, 0, 4, 4].map(|asked| {
+            step.follow_publication(asked);
+            core::mem::take(&mut step.owed)
+        });
+        assert_eq!(owed, [false, true, false, false, true, false]);
     }
 
     /// A rectangle of the interface that begins before the window keeps its part inside. Fault seen
