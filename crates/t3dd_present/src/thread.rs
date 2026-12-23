@@ -9,6 +9,7 @@
 //! stop), the acquisition by its own bound. Nothing allocates in its loop once its output is made;
 //! a read of the capabilities, asked by a command, is off the image.
 
+use core::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -297,9 +298,7 @@ pub fn run(
     shared.set_alive(true);
     let end = loop {
         #[cfg(test)]
-        shared
-            .turns
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        shared.turns.fetch_add(1, Ordering::Relaxed);
         if stop() || parts.loan.wanted_back() {
             break ThreadEnd::Asked;
         }
@@ -987,10 +986,7 @@ pub(crate) fn reread(
         return Ok(ReadEnd::DeviceAway);
     };
     #[cfg(test)]
-    parts
-        .shared
-        .read_attempts
-        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    parts.shared.read_attempts.fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     let fault = parts.shared.read_fault();
     #[cfg(test)]
@@ -1030,10 +1026,7 @@ pub(crate) fn reread(
         ..parts.handoff.surface_desc(extent, format)
     };
     #[cfg(test)]
-    parts
-        .shared
-        .configures
-        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    parts.shared.configures.fetch_add(1, Ordering::Relaxed);
     surface
         .configure(&device, &desc)
         .map_err(|error| error.code())?;
@@ -1131,12 +1124,23 @@ pub(crate) fn present_one(
             counters,
         )
     };
-    if presented.is_some() {
+    let shared = &parts.shared;
+    let again = if presented.is_some() {
         counters.note_presented(notice.stage, notice.image.0);
         lost.presented();
-    } else if lost.lost(Instant::now(), parts.rest_bound()) {
-        // At rest nothing else would, and the window would keep what it showed.
-        parts.shared.ask_image();
+        // The stage first: a new one never comes with a number of the one before.
+        let stage = shared.stage.load(Ordering::Acquire);
+        let begun = (stage, shared.image.load(Ordering::Relaxed));
+        shared
+            .painted
+            .presented(drawn.texture, (notice.stage, notice.image.0), begun)
+    } else {
+        // At rest nothing else would, and the window would keep what it showed. The one place an
+        // image lost here is asked again, whether a pass or the painter of the window drew it.
+        lost.lost(Instant::now(), parts.rest_bound())
+    };
+    if again {
+        shared.ask_image();
     }
     presented
 }

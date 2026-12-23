@@ -91,7 +91,7 @@ impl Bench {
 
     /// Waits until `present.output.list` says `content` of `window`.
     #[track_caller]
-    fn holds(&mut self, window: WindowId, content: &str) {
+    pub(super) fn holds(&mut self, window: WindowId, content: &str) {
         assert!(
             self.until(|bench| bench.listed(window).content == content),
             "{content}: {}",

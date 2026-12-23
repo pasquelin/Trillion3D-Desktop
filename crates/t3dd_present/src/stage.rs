@@ -229,6 +229,8 @@ pub struct OutputShared {
     pub events: crate::events::ImageEvents,
     /// What its final pass reads, and what the last image holds (`crate::final_pass`).
     pub(crate) final_pass: crate::final_pass::FinalPassWords,
+    /// The image the processor paints for its window (`crate::painted`).
+    pub(crate) painted: crate::painted::PaintedWords,
     /// Whether the thread of presentation panics at its next notice, for the tests.
     #[cfg(test)]
     panic_next: AtomicBool,
@@ -359,6 +361,7 @@ impl OutputShared {
             capability_changes: AtomicU64::new(0),
             events: crate::events::ImageEvents::default(),
             final_pass: crate::final_pass::FinalPassWords::new(),
+            painted: crate::painted::PaintedWords::new(),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
             #[cfg(test)]
@@ -515,6 +518,8 @@ impl OutputShared {
             // the module tells the producer at its point of service.
             self.republished.store(true, Ordering::Release);
             self.ask_service();
+            // Whoever paints the window paints the new output whole.
+            self.painted.wake();
         }
     }
 
@@ -1045,7 +1050,7 @@ impl PresentStage {
         access: ImageAccess,
         outcome: OutputOutcome,
     ) -> Self {
-        let asked = shared.shown.read().is_some();
+        let asked = shared.shown.read().is_some() || shared.painted.awaits();
         // The rule of `auto` starts again from one image with the stage: so does what it said.
         shared
             .auto_reason
@@ -1261,6 +1266,12 @@ impl OutputStage for PresentStage {
             .map(|processor| NanoDuration(processor.saturating_add(report.gpu_ns.unwrap_or(0))));
         let (end, failed) = self.end_of(report);
         let shared = &self.shared;
+        if shared
+            .painted
+            .settle(end.lost.is_none() && !failed, shared.output())
+        {
+            self.asked = true;
+        }
         // An image whose notice never left is lost here; one whose notice left is the thread's.
         let lost = match end.lost {
             Some(ImageLoss::DeviceEnded) => {

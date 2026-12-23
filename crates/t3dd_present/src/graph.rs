@@ -210,9 +210,11 @@ impl RootTask {
         let shared = &self.shared;
         let instant = node_caught(shared, &self.panics, self.form, ROOT_NODE, || {
             input.apply_settings();
-            shared.stage.store(self.stage, Ordering::Relaxed);
             shared.image.store(input.image.0, Ordering::Relaxed);
+            // After its image: who reads a new stage finds none of the numbers of the one before.
+            shared.stage.store(self.stage, Ordering::Release);
             shared.note_drawn(self.drawn);
+            shared.painted.latch();
             input.place_image()
         })?;
         caught(
@@ -291,7 +293,8 @@ impl NoticeTask {
                     texture: self.image.texture_read(slot)?,
                     left: slot.left(),
                 })
-            });
+            })
+            .filter(|drawn| !shared.drawn_by_a_pass() || shared.painted.shows(drawn.texture));
         shared.note_content(shown.is_some());
         let image = shared.image.load(Ordering::Relaxed);
         shared.events.note_submitted(image);
@@ -678,6 +681,10 @@ impl OutputGraph {
             GraphState::Idle | GraphState::Waiting => Ok(()),
             GraphState::InForce => {
                 let _ = graphs.graph_in_force(self.id);
+                if self.step != GraphStep::InForce && shared.painted.awaits() {
+                    // Handed before a form carried its passes: the new form shows it.
+                    shared.ask_image();
+                }
                 self.step = GraphStep::InForce;
                 self.restores = false;
                 Ok(())
