@@ -2013,17 +2013,15 @@ impl RenderGraphs {
         Ok(changed)
     }
 
-    /// Opens the regions of the upload ring of the images of every device of an output whose
-    /// form holds image blocks, for the images to come: a region already open stays, one whose
-    /// image has not ended waits (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.8: at the point of service only). Each image of
-    /// such a form asks the point of service, so that the region it sealed opens again.
+    /// Opens the regions of the upload ring of the images of every device of an output that has a
+    /// form, for the images to come: a region already open stays, one whose image has not ended
+    /// waits (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.8: at the point of service only). Every form: a pass takes
+    /// from the ring by itself too, which the form does not say, and an image seals its region even
+    /// when it took nothing. Each image that holds image blocks asks the point of service, and each
+    /// pass that uploads (`PassContext::ask_service`), so that the region it sealed opens again.
     fn open_regions(&self) {
         for output in self.outputs.iter().flatten() {
-            let blocks = output
-                .forms
-                .iter()
-                .any(|held| held.image.form().block_bytes() > 0);
-            if !blocks {
+            if output.forms.is_empty() {
                 continue;
             }
             if let Some(device) = output.desc.access.enter() {
