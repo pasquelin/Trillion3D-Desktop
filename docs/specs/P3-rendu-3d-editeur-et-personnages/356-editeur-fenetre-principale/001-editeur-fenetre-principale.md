@@ -6,11 +6,46 @@
 
 ## Ce que la spec 357 laisse à celle-ci
 
-L'éditeur sert lui-même son en-tête par `t3dd_system_ui::SoleHeader`, parce qu'il tient encore sa propre boucle. Ce pas doit :
+La spec 357 servait l'en-tête par `t3dd_system_ui::SoleHeader`, dans la boucle de l'éditeur. Ce pas doit :
 
-1. Donner l'en-tête à la boucle du module `window`, et retirer `SoleHeader`.
-2. Inscrire dans l'éditeur les commandes `system_ui.status`, `system_ui.buttons.*` et `system_ui.header.get`, promises par la spec 403.
+1. Donner l'en-tête à la boucle du module `window`, et retirer `SoleHeader`. **Fait.**
+2. Inscrire dans l'éditeur les commandes `system_ui.status`, `system_ui.buttons.*` et `system_ui.header.get`, promises par la spec 403. **Fait.**
 
+
+## Précision : l'éditeur et le conducteur dans le même hôte
+
+L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui présentent peuvent ainsi afficher dans la fenêtre de l'éditeur.
+
+| Ce que l'éditeur demande à la fenêtre | Ce que `t3dd_platform` donne | Ce qui manque |
+|---|---|---|
+| Une boucle sur le fil principal, à côté du conducteur | Le module `window` et sa réalisation, à choisir (`WindowModule::new`) | Rien : l'éditeur donne sa boucle |
+| Sa fenêtre principale connue des modules | `window.create`, l'identité de la fenêtre, sa tenue partagée | Rien : l'éditeur prête sa fenêtre |
+| L'en-tête et ses boutons | `system_ui` sur la boucle du module | Rien : la boucle dit à l'en-tête les moments, le pointeur et les pressions |
+| Le signe d'une touche, la place du pointeur, les fenêtres filles | La ligne des événements (`EventLine`) et les fenêtres filles | Écrire l'éditeur sur cette ligne ; il lit encore les événements de `winit` |
+
+- L'hôte démarre sur son fil. Le fil principal reçoit ensuite le moteur (`Engine::given_to_main`) et fait tourner la boucle.
+- Les commandes de l'éditeur ont leur piste, à côté de celle du conducteur (spec des commandes, §3.5.1).
+- Le monde du moteur commence en pause (`EngineBuilder::paused`). Raison : l'éditeur au repos ne calcule rien.
+- Les modules `input`, `window` et `system_ui` tournent. Les autres sont seulement déclarés, jusqu'à la présentation par le moteur (pas 9).
+- Si le module `window` est éteint au démarrage, l'hôte sert seulement les réglages. L'éditeur fait alors tourner sa boucle seul.
+- Si le moteur s'arrête, l'éditeur reste ouvert et le dit dans son journal. Le registre du moteur refuse alors tout appel : l'éditeur continue sur son propre registre, comme sans hôte. La personne peut donc enregistrer sa scène et fermer la fenêtre.
+- La fenêtre principale se montre quand ses boutons sont sur la ligne de l'en-tête. L'attente de l'hôte et celle des boutons, ensemble, ne dépassent pas `editor.engine_host.start_wait_ms`. Après ce délai, la fenêtre se montre et le journal des événements le dit.
+- Le module `system_ui` donne son service à l'éditeur (`SystemUiModule::new`). Raison : l'éditeur dessine hors du monde du moteur.
+- Sans le module `window` ou sans `system_ui`, les boutons restent là où le système les met. L'en-tête déplace quand même la fenêtre. Si `system_ui` s'allume après le départ, il sert l'en-tête à l'ouverture suivante de l'éditeur.
+- Le module `window` reçoit la fenêtre principale par la seule demande de l'éditeur. S'il la lâche, l'éditeur la redemande aussitôt.
+- Les panneaux détachés s'ouvrent après la fenêtre principale.
+- Le travail qui fait un monde, celui qui lâche l'ancien, la lecture d'un projet et la lecture d'un dossier sont des tâches de l'ordonnanceur de l'hôte. Sans hôte, si l'ordonnanceur refuse, ou si la tâche d'avant travaille encore, un fil nommé fait le travail. Raison : un disque muet ne retient pas l'ouverture d'une scène.
+- À la fermeture, l'éditeur attend la fin du moteur au plus le délai d'arrêt de l'hôte (`engine.stop.user_files_budget_ms` et `editor.engine_host.stop_margin_ms`). Après ce délai, le programme finit et le dit : un disque muet ne le garde pas ouvert sans fenêtre.
+- Un hôte démarré sur un autre projet que celui de l'éditeur s'arrête avant le suivant. Son moteur ne tourne pas encore : l'éditeur ne lui demande rien et n'attend aucune réponse.
+- Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
+
+## Pas encore fait
+
+Le pas 8 n'est pas fini. Il reste, chacun sur sa branche :
+
+1. Lire les entrées par la ligne des événements (`EventLine`) et ouvrir les fenêtres filles par le module `window`. Aucun appel direct à `winit` ne reste alors hors de `t3dd_platform`.
+2. Mettre les bandes de la vue et les autres fils dédiés du §5 sur l'ordonnanceur.
+3. Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
 
 ## Rapport
 

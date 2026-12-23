@@ -26,7 +26,6 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
-use t3dd_platform::{HeaderMoment, HeaderPress};
 use t3dd_system_ui::BandFill;
 
 use crate::args::{self, Options, Parsed};
@@ -178,6 +177,9 @@ pub(crate) enum Wake {
     Presentation,
     /// The host of the engine answered, or a value of a set the editor follows moved.
     EngineHost,
+    /// The module `window` of the host asks something of the loop: served at the end of the turn
+    /// ([`hosted`]).
+    Pump,
     /// The program of a test image of the calibrator ended: its image, or why there is none.
     TestImage,
     /// The thread of the files of the scenes opened or saved a scene.
@@ -346,6 +348,9 @@ const PROJECT_READER: &str = "project-reader";
 /// Fixed (structure): the name of the thread that makes a world.
 const WORLD_MAKER: &str = "world-maker";
 
+/// Fixed (format): the name of the work that lets a world go.
+const WORLD_ENDER: &str = "world-ender";
+
 /// Fixed (structure): the setting of the folder of the project the host of the engine starts on.
 const PROJECT_SETTING: &str = "editor.project.path";
 
@@ -402,7 +407,10 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         &options,
         &options.launch_project(),
         &more,
-        std::sync::Arc::clone(&wake),
+        (
+            std::sync::Arc::clone(&wake),
+            crate::engine_host::EDITOR_BESIDE,
+        ),
     );
     // A run that closes by itself (the self-test, a snapshot, a run of seconds) never takes the
     // hand from the application the person works in: the application is not made active, and
@@ -446,13 +454,21 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     {
         app.person = person;
     }
-    if let Err(error) = event_loop.run_app(&mut app) {
-        t3dd_base::say_error!("t3dd-editor: the loop of events: {error}");
-        // Nothing when the end was written before.
-        app.errors.close(declared_end());
-        return ExitCode::FAILURE;
+    let engine = app.open_host();
+    let (app, ran) = hosted::run(app, event_loop, engine);
+    if let Err(why) = &ran {
+        t3dd_base::say_error!("t3dd-editor: {why}");
     }
-    app.exit_code()
+    match app {
+        Some(app) if ran.is_ok() => app.exit_code(),
+        app => {
+            if let Some(mut app) = app {
+                // Nothing when the end was written before.
+                app.errors.close(declared_end());
+            }
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Until when the last lines are waited for without a session, whose settings say it: the declared
@@ -464,12 +480,16 @@ fn declared_end() -> Instant {
 
 /// Starts the host of the engine on the project of the launch (`--project`, else the sample;
 /// amendment 1 point 6) with the values the command line of `options` gives (`--set`) and the
-/// facade's own arguments `more`; returns at once.
+/// facade's own arguments `more`, the program `program` in its registry
+/// ([`crate::engine_host::EDITOR_BESIDE`] for the editor); returns at once.
 pub(crate) fn begin_host(
     options: &Options,
     project: &std::path::Path,
     more: &[String],
-    wake: std::sync::Arc<crate::engine_host::HostWake>,
+    hands: (
+        std::sync::Arc<crate::engine_host::HostWake>,
+        t3dd_engine::ProgramCommands,
+    ),
 ) -> crate::engine_host::HostStart {
     let given = crate::engine_settings::host_words(&options.given);
     // The stop of a host not joined yet, or joined late, is waited for within the same bound as
@@ -480,7 +500,7 @@ pub(crate) fn begin_host(
         crate::engine_host::arguments(project, &given, more),
         (options.host_wait(), stop),
         &crate::engine_settings::FOLLOWED,
-        (wake, crate::engine_host::EDITOR_PROGRAM),
+        hands,
     )
 }
 
@@ -494,41 +514,110 @@ fn host_woken<W>(window: &mut W, serve: fn(&mut W) -> bool, follow_link: fn(&mut
     moved
 }
 
+/// The host of the engine once joined, or what the editor opens with in its place.
+struct JoinedHost {
+    settings: crate::engine_settings::EngineSettings,
+    link: Option<crate::engine_host::EngineHostLink>,
+    /// The end of a host still starting when the wait for it ran out.
+    end: Option<crate::engine_host::HostEnd>,
+    /// What opens the track of the commands of the editor.
+    track: Option<crate::engine_host::TrackOpener>,
+    /// The engine that runs the loop of the editor, stopped after it: none when a host serves the
+    /// settings alone.
+    engine: Option<t3dd_engine::MainThreadEngine>,
+}
+
+impl JoinedHost {
+    /// No host, for `why`, said in the terminal: the declared defaults, but what the command line of
+    /// `options` gives, which holds all the same.
+    fn without_host(why: String, options: &Options) -> Self {
+        t3dd_base::say_error!(
+            "t3dd-editor: the editor opens without the host of the engine: {why}"
+        );
+        Self {
+            settings: crate::engine_settings::EngineSettings::without_host_given(
+                why,
+                &options.given,
+            ),
+            link: None,
+            end: None,
+            track: None,
+            engine: None,
+        }
+    }
+}
+
 /// The engine's settings once the host `start` serves, waited for at most as long as
 /// `editor.engine_host.start_wait_ms` says on the command line of `options`, and what opens its
 /// main track, which the session of the window takes (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3); without a
 /// host, the declared defaults and why, said once (D11): the editor opens all the same.
-pub(crate) fn join_host(
-    start: crate::engine_host::HostStart,
-    options: &Options,
-) -> (
-    crate::engine_settings::EngineSettings,
-    Option<crate::engine_host::EngineHostLink>,
-    Option<crate::engine_host::HostEnd>,
-    Option<crate::engine_host::TrackOpener>,
-) {
+fn join_host(start: crate::engine_host::HostStart, options: &Options) -> JoinedHost {
     match start.join(options.host_wait()) {
         Ok((link, mut served)) => {
             let track = served.track.take();
+            let engine = served.engine.take();
             // What came before the loop is read once the session holds the main track
             // ([`App::start`]): its first page asked then crosses the track.
             let mut settings = crate::engine_settings::EngineSettings::of_host(served.follows);
             settings.system_ui_on = served.system_ui_on;
-            (settings, Some(link), None, track)
+            JoinedHost {
+                settings,
+                link: Some(link),
+                end: None,
+                track,
+                engine,
+            }
         }
-        Err(absent) => {
-            t3dd_base::say_error!(
-                "t3dd-editor: the editor opens without the host of the engine: {}",
-                absent.why
-            );
-            // What the command line gives holds all the same.
-            let settings = crate::engine_settings::EngineSettings::without_host_given(
-                absent.why,
-                &options.given,
-            );
-            (settings, None, absent.end, None)
-        }
+        Err(absent) => JoinedHost {
+            end: absent.end,
+            ..JoinedHost::without_host(absent.why, options)
+        },
     }
+}
+
+/// How long the end of the first host `joined` is waited for before another starts: the bound of
+/// its stop, `editor.engine_host.restart_wait_factor` times. A host that serves the settings alone
+/// is asked for it within `wait`, its main track played on no world meanwhile, then closed: every
+/// call it holds is answered before it is told to stop. An engine not run yet answers no call, and
+/// no file of the person waits in it: it is asked nothing.
+fn first_host_bound(joined: &mut JoinedHost, wait: Duration, events: &mut EventsLog) -> Duration {
+    let settings = &mut joined.settings;
+    let track = joined.track.take();
+    let Some(link) = joined.link.as_mut().filter(|_| joined.engine.is_none()) else {
+        let bound = settings.stop_wait(None, Duration::ZERO, &mut || ());
+        return bound * settings.followed().engine_host.now().restart_wait_factor;
+    };
+    // A track that does not open is said with its cause: the settings then wait for none.
+    let mut held = track.and_then(|opener| {
+        let opened = crate::session::track_limits_of_any_rate().and_then(|limits| {
+            let (_, held) = opener.open(&limits, link.wake())?;
+            Ok((held, limits))
+        });
+        opened
+            .map_err(|why| {
+                t3dd_base::say_error!(
+                    "t3dd-editor: the window does not hold the main track of the first host \
+                     while it waits for its end: {why}"
+                );
+                events.fact(format_args!(
+                    "the main track of the first host of the engine did not open: {why}"
+                ));
+            })
+            .ok()
+    });
+    // Its steps numbered at the rate assumed: no screen is read yet.
+    let budget = crate::session::step_budget(settings.followed().present.now().assumed_rate_hz);
+    let mut tick = 0_u64;
+    let bound = settings.stop_wait(Some(link), wait, &mut || {
+        if let Some((held, limits)) = held.as_mut() {
+            held.play_alone(*limits, budget, tick);
+            tick += 1;
+        }
+    });
+    if let Some((held, _)) = held {
+        held.close();
+    }
+    bound * settings.followed().engine_host.now().restart_wait_factor
 }
 
 /// The engine's settings of a launch with `options`, and the link of its host: the host started
@@ -545,9 +634,18 @@ pub(crate) fn open_settings(
         options,
         &options.launch_project(),
         more,
-        crate::engine_host::HostWake::new(),
+        (
+            crate::engine_host::HostWake::new(),
+            crate::engine_host::EDITOR_PROGRAM,
+        ),
     );
-    let (mut settings, mut link, _end, _track) = join_host(start, options);
+    let JoinedHost {
+        mut settings,
+        mut link,
+        end: _end,
+        track: _track,
+        engine: _,
+    } = join_host(start, options);
     // The schema the thread of the host reads, taken before the test looks at the lines.
     if let Some(link) = link.as_mut() {
         let came = crate::test_kit::until(|| {
@@ -915,7 +1013,7 @@ fn shown_of(session: &mut Session) -> PanelsShown {
     }
 }
 
-/// A world being made on a thread of its own: where it comes, and the handles of the entities it
+/// A world being made off the loop: where it comes, and the handles of the entities it
 /// carries over.
 type Making = (Receiver<crate::world_swap::WorldMade>, Vec<EntityHandle>);
 
@@ -1164,9 +1262,15 @@ impl core::fmt::Display for SentAreas {
 /// surface are gone, so that nothing of the window waits on it while it stops.
 struct Running {
     presenter: Presenter,
-    window: Window,
+    /// Shared with the module `window` of the host, which lends it to those that present on it.
+    window: std::sync::Arc<Window>,
+    /// This window in the module `window`: none without an engine that runs its loop.
+    engine_window: Option<EngineWindow>,
     /// The header of the window, the three buttons of the system on its line.
     own_header: OwnHeader,
+    /// Until when the main window waits, hidden, for the buttons of the system to be on the line of
+    /// its header; none once it shows.
+    shown_by: Option<Instant>,
     adapter_name: String,
     /// The layer the images are copied from: the frame and the panels, painted again when what
     /// they show changed.
@@ -1383,7 +1487,7 @@ struct Running {
     /// The version of the settings of the text of the controls the text took last.
     text_version: u64,
     /// The versions of the settings of the readout and of the full screen taken last.
-    live_versions: (u64, u64),
+    readout_version: u64,
     /// The versions of the settings of the history and of the presentation taken last.
     kept_versions: (u64, u64),
     /// What was said of the last part of the close ([`Running::follow_last_files`]).
@@ -1416,7 +1520,7 @@ struct Running {
     /// The entity whose name the field of the properties is typed for: the one chosen when its edit
     /// began, which the name kept names again.
     naming: Option<EntityHandle>,
-    /// The world being made on a thread of its own, if one is: its boxes, the handles of the
+    /// The world being made off the loop, if one is: its boxes, the handles of the
     /// entities it carries over, and where it comes.
     making: Option<Making>,
     period_ms: f32,
@@ -2360,7 +2464,7 @@ impl Running {
         let look = self.inputs.look;
         let (anchor, opener) = match owner {
             PickerOwner::Properties(place, _) => {
-                (self.ui.rect_of(Hit::Colour(place)), &self.window)
+                (self.ui.rect_of(Hit::Colour(place)), &*self.window)
             }
             PickerOwner::Settings(index) => (
                 self.config
@@ -2368,7 +2472,7 @@ impl Running {
                     .and_then(|config| config.control_of(index)),
                 self.settings_pane
                     .as_ref()
-                    .map_or(&self.window, |pane| &pane.window),
+                    .map_or(&*self.window, |pane| &pane.window),
             ),
         };
         // Its field out of view: beside the pointer.
@@ -2632,16 +2736,14 @@ impl Running {
         if editor.kept().fullscreen != self.fullscreen_asked {
             self.fullscreen_asked = editor.kept().fullscreen;
             if editor.kept().fullscreen {
-                self.window
-                    .set_fullscreen(Some(Fullscreen::Borderless(None)));
-                self.header_moment(HeaderMoment::FullScreenAsked);
-            } else if !self
-                .own_header
-                .leave_full_screen(&MainWindow(&self.window), Instant::now())
+                if !self.own_header.full_screen(true, &mut self.events) {
+                    self.window
+                        .set_fullscreen(Some(Fullscreen::Borderless(None)));
+                }
+            } else if !self.own_header.full_screen(false, &mut self.events)
                 && self.window.fullscreen().is_some()
             {
                 self.window.set_fullscreen(None);
-                self.header_moment(HeaderMoment::FullScreenLeft);
             }
         }
         self.follow_settings(event_loop);
@@ -2669,6 +2771,11 @@ impl Running {
         if self.host.reads_left() {
             self.woken = true;
         }
+        applied.max(self.read_answers())
+    }
+
+    /// Reads the answers that came to the calls of the window and writes them in the log: how many.
+    fn read_answers(&mut self) -> u32 {
         let mut answered = 0_u32;
         while let Some(envelope) = self.host.answer() {
             answered = answered.saturating_add(1);
@@ -2680,7 +2787,29 @@ impl Running {
             );
             self.scroll_answered |= self.answered(name);
         }
-        applied.max(answered)
+        answered
+    }
+
+    /// The engine stopped (a terminal asked it, a fault): its registry refuses every call, so the
+    /// editor goes on with its own, as without a host, and says it in its log; what is not saved can
+    /// be, and the window closes. A window that still waits for its buttons shows at once.
+    fn go_on_alone(&mut self) -> Result<(), String> {
+        self.shown_by = self.shown_by.map(|_| Instant::now());
+        self.woken = true;
+        self.log.noted(
+            [Label::EngineStopped.text(self.language), "", ""],
+            (LogLevel::Error, LogTopic::Shell),
+        );
+        let Some(link) = self.host_link.as_mut() else {
+            return Ok(());
+        };
+        link.leave_engine();
+        let wake = std::sync::Arc::clone(link.wake());
+        if let Some(alone) = self.host.leave_engine(&wake)? {
+            self.read_answers();
+            self.host.go_on_alone(&mut self.session, alone);
+        }
+        Ok(())
     }
 
     /// Validates what is typed in the fields that edit the world, as leaving them does
@@ -2752,34 +2881,30 @@ impl Running {
         put_back
     }
 
-    /// The moment `moment` of the window, told to its header.
-    fn header_moment(&mut self, moment: HeaderMoment) {
-        self.own_header.moment(
-            moment,
-            &MainWindow(&self.window),
-            Instant::now(),
-            &mut self.events,
-        );
-    }
-
-    /// The main button went down over the main window: whether its header took the press, and what
-    /// it asked done. A system that refuses leaves the window where it is.
-    fn header_pressed(&mut self) -> bool {
-        match self.own_header.pressed(&MainWindow(&self.window)) {
-            HeaderPress::Passed => return false,
-            HeaderPress::Taken => {}
-            HeaderPress::Drag => {
-                if let Err(refused) = self.window.drag_window() {
-                    self.events
-                        .fact(format_args!("header: the window not dragged: {refused}"));
-                }
-            }
-            HeaderPress::ToggleMaximized => {
-                self.window.set_maximized(!self.window.is_maximized());
-            }
-            HeaderPress::Minimize => self.window.set_minimized(true),
+    /// The header of the window at a wait of the loop: its service followed, what the editor says of
+    /// the full screen, and the content painted again only when it changed.
+    fn serve_header(&mut self) {
+        let given = self
+            .engine_window
+            .as_ref()
+            .filter(|window| window.header_is_own())
+            .and_then(EngineWindow::id)
+            .and_then(|id| own_header::service().map(|ui| (ui, id)));
+        let given_up = self
+            .engine_window
+            .as_mut()
+            .and_then(EngineWindow::take_given_up);
+        if let Some(sends) = given_up {
+            self.events.fact(format_args!(
+                "full screen exit: given up after {sends} sends"
+            ));
         }
-        true
+        let window = MainWindow(&*self.window);
+        if self.own_header.serve(given, &window, &mut self.events) || given_up.is_some() {
+            self.fullscreen_from_window();
+            self.layer_stale = true;
+            self.woken = true;
+        }
     }
 
     /// The editor's flag of the full screen, and the one last asked, as the window says it: the
@@ -2887,7 +3012,7 @@ impl Running {
         self.follow_navigation();
         self.follow_calibrator_settings();
         self.follow_look_values();
-        self.follow_readout_and_header();
+        self.follow_readout();
         self.follow_history_and_rate();
         self.follow_last_files();
     }
@@ -2937,23 +3062,17 @@ impl Running {
         }
     }
 
-    /// The period of the readout (`editor.readout.period_ms`) and the header of the window
-    /// (`system_ui.*`) follow their settings when one changed, at once.
-    fn follow_readout_and_header(&mut self) {
+    /// The period of the readout (`editor.readout.period_ms`) follows its setting when it changed, at
+    /// once.
+    fn follow_readout(&mut self) {
         let followed = self.session.settings.followed();
-        let versions = live_versions(followed);
-        if versions == self.live_versions {
+        let version = followed.readout.version();
+        if version == self.readout_version {
             return;
         }
-        self.live_versions = versions;
+        self.readout_version = version;
         self.readout.period =
             Duration::from_secs_f64(followed.readout.now().period_ms / crate::readout::MILLI);
-        self.own_header.follow(
-            self.session.settings.system_ui(),
-            &MainWindow(&self.window),
-            Instant::now(),
-            &mut self.events,
-        );
         self.woken = true;
     }
 
@@ -3635,7 +3754,7 @@ impl Running {
         self.read_project(folder, false);
     }
 
-    /// Reads the folder `folder` of a project, its folders and its scenes, on a thread of its own,
+    /// Reads the folder `folder` of a project, its folders and its scenes, off the loop,
     /// which wakes the loop when it answers; `launch`, the project of the launch, shown once read
     /// and nothing more.
     fn read_project(&mut self, folder: String, launch: bool) {
@@ -4457,7 +4576,7 @@ impl Running {
     }
 
     /// The scene of `path` (none: the example) read: its world takes the place of the one shown,
-    /// which ends on a thread of its own; its history empty, nothing chosen, the boxes made by a
+    /// which ends off the loop; its history empty, nothing chosen, the boxes made by a
     /// command numbered past those it holds. Not read, or its world refused: the log says why, and
     /// the world shown stays; but when the opening was to forget the changes of the scene
     /// (`forgetting`), the scene of example takes its place, without a file, so that no change
@@ -5240,7 +5359,7 @@ impl Running {
     /// settings, the picker of a colour, another window of the editor.
     fn window_of(&self, id: WindowId) -> Option<&Window> {
         match self.route(id) {
-            Route::Main => Some(&self.window),
+            Route::Main => Some(&*self.window),
             Route::Settings => self.settings_pane.as_ref().map(|pane| &pane.window),
             Route::Picker => self.picker.as_ref().map(|picker| &picker.pane.window),
             Route::Window(index) => self.windows.get(index).map(|window| &window.pane.window),
@@ -6406,7 +6525,7 @@ impl Running {
                     let opened = main_marker().and_then(|main| {
                         EditorWindow::open(
                             (event_loop, &mut self.gpu),
-                            (&self.window, main),
+                            (&*self.window, main),
                             (kind, self.language, self.zoom),
                             (
                                 &self.project,
@@ -7187,6 +7306,65 @@ impl Running {
         if host_woken(self, Self::serve_settings, Self::follow_link) {
             self.follow_language();
             self.woken = true;
+        }
+        self.follow_engine_window();
+    }
+
+    /// Shows the main window, then the panels the layout kept in windows of their own, on a screen:
+    /// never before it, which would cover them.
+    fn show(&mut self, event_loop: &ActiveEventLoop) {
+        self.window.set_visible(true);
+        self.follow_detached(event_loop);
+    }
+
+    /// After the requests of the module `window` were served, `lent` saying whether it has the main
+    /// window: a window it let go of is asked again, one its loop refused once a module starts.
+    fn follow_lent(&mut self, held: bool, lent: bool) {
+        let Some(window) = self.engine_window.as_mut() else {
+            return;
+        };
+        if held && !lent && window.id().is_some() {
+            window.not_lent();
+        } else if window.is_due() {
+            self.follow_engine_window();
+        }
+    }
+
+    /// The main button went down over the main window: without the service of the header, the
+    /// window is dragged by it all the same. A system that refuses leaves it where it is.
+    fn drag_by_header(&mut self) {
+        let drags = self.window.fullscreen().is_none()
+            && self
+                .pointer
+                .at()
+                .is_some_and(|at| self.own_header.drags_alone(at));
+        if !drags {
+            return;
+        }
+        match self.window.drag_window() {
+            Ok(()) => self.own_header.press(true),
+            Err(refused) => self
+                .events
+                .fact(format_args!("header: the window not dragged: {refused}")),
+        }
+    }
+
+    /// Follows the main window in the module `window` of the host: asked once the module runs, said
+    /// in the journal of the events when it holds it, and why when it refuses it.
+    fn follow_engine_window(&mut self) {
+        let Some(window) = self.engine_window.as_mut() else {
+            return;
+        };
+        let held = window.id();
+        if let Some(why) = window.follow() {
+            self.events.fact(format_args!(
+                "the module window does not hold the main window: {why}"
+            ));
+        }
+        if let Some(id) = window.id().filter(|id| held != Some(*id)) {
+            self.events.fact(format_args!(
+                "the module window holds the main window: {id:?}"
+            ));
         }
     }
 
@@ -9347,8 +9525,21 @@ fn points_of(at: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) -> 
 /// The editor.
 struct App {
     options: Options,
-    /// The host of the engine started at the launch, until the opening of the window joins it.
+    /// The host of the engine started at the launch, until it is joined ([`Self::open_host`]).
     host: Option<crate::engine_host::HostStart>,
+    /// That host joined, until the opening of the window takes it.
+    joined: Option<JoinedHost>,
+    /// What the first image needs, being made since the host was waited for, and the fonts it is
+    /// made with.
+    opening: Option<(Opening, opening::Fonts)>,
+    /// Whether the module `window` of the host runs the loop ([`hosted`]): the main window is then
+    /// lent to it.
+    lends_its_window: bool,
+    /// Until when the host joined last was waited for: the buttons of the main window are waited for
+    /// no longer.
+    host_due: Instant,
+    /// How long the end of the engine is waited for once the editor closed, as its host held it.
+    end_bound: Option<Duration>,
     /// The folders of the person the self-test gives its host, removed with it.
     #[cfg(feature = "self-test")]
     person: Option<self_test_loop::SelfTestFolders>,
@@ -9385,6 +9576,11 @@ impl App {
             errors,
             options,
             host: Some(host),
+            joined: None,
+            opening: None,
+            lends_its_window: false,
+            host_due: Instant::now(),
+            end_bound: None,
             #[cfg(feature = "self-test")]
             person: None,
             proxy,
@@ -9416,104 +9612,47 @@ impl App {
         event_loop.exit();
     }
 
-    /// Opens the window, the device, the surface, the registry and the session.
-    fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
-        let main = main_marker()?;
-        // What the first image needs (the text ready for the density of the window, its two
-        // images at its size) made on a thread of its own while the host of the engine is joined
-        // and the window, the device, the surface and the session open: the first image finds it
-        // ready. The fonts first, on the font the command line gives and the declared values of
-        // the text; made again only when the host gives others.
+    /// The engine that runs the loop stopped: the editor goes on without it
+    /// ([`Running::go_on_alone`]).
+    fn go_on_alone(&mut self) {
+        t3dd_base::say_error!("t3dd-editor: the engine stopped: the editor goes on without it");
+        if let Some(running) = self.running.as_mut()
+            && let Err(why) = running.go_on_alone()
+        {
+            t3dd_base::say_error!("t3dd-editor: the editor has no commands any more: {why}");
+        }
+    }
+
+    /// Joins the host of the engine started at the launch, on the project of the editor, before its
+    /// loop runs: the engine it started beside, which runs that loop, when there is one. What the
+    /// first image needs is made meanwhile on a thread of its own.
+    fn open_host(&mut self) -> Option<t3dd_engine::MainThreadEngine> {
+        // The fonts first, on the font the command line gives and the declared values of the text;
+        // made again only when the host gives others.
         let guessed = opening::Fonts {
             font: self.options.given_font(),
             values: t3dd_controls::settings::TextValues::default(),
         };
-        let mut opening = Opening::start(guessed.clone());
-        // What the system is, read once and kept for the look of the controls.
-        let system = crate::panes::system_look(event_loop);
-        // Every field of text copies to and pastes from the clipboard of the system.
-        let given = crate::clipboard::give();
-        debug_assert!(
-            given,
-            "the clipboard of the system given once, at the opening"
-        );
-        // Where the system puts the buttons of a window in its head (macOS: at its start), the
-        // header is the bar of the title of the window: its title hidden, the content under it
-        // (winit says so without `unsafe`).
-        let title_bar = system.buttons;
-        // The self-test shows every size, down to a pixel.
-        let least = if self.options.self_testing() {
-            (1.0, 1.0)
-        } else {
-            crate::theme::chart().window_least
-        };
-        // The window of the system and the device, opened hidden while the host of the engine
-        // starts, at the size the command line gives (else the declared one); its size, its state
-        // and its title as the host gives them are put once it is joined, before it shows: nothing
-        // moves on the screen (`009-editeur`).
-        let attributes = opening_size(Window::default_attributes(), &self.options)
-            .with_title(TITLE.text(self.options.language.unwrap_or_else(Language::of_system)))
-            .with_resizable(true)
-            .with_min_inner_size(LogicalSize::new(least.0, least.1))
-            .with_titlebar_transparent(title_bar)
-            .with_title_hidden(title_bar)
-            .with_fullsize_content_view(title_bar)
-            .with_active(!self.options.unattended());
-        let window = event_loop
-            .create_window(hidden_until_ready(attributes))
-            .map_err(|error| format!("the window: {error}"))?;
-        let adapter = presenter::choose_adapter()?;
-        let host = self
-            .host
-            .take()
-            .ok_or("the host of the engine is joined once")?;
-        let (settings, host_link, host_end, track) = join_host(host, &self.options);
-        self.options.adopt(&settings);
+        self.opening = Some((Opening::start(guessed.clone()), guessed));
+        let host = self.host.take()?;
+        self.host_due = Instant::now() + self.options.host_wait();
+        let mut joined = join_host(host, &self.options);
+        self.options.adopt(&joined.settings);
         // One project for the editor and for its host: the one the command line gives, else
         // `editor.project.path` as the host read it, else the sample. A host started on another
         // one is started again on it (amendment 1 point 6).
-        let (settings, mut host_link, host_end, track) = if self.options.host_project_differs() {
+        if self.options.host_project_differs() {
             // The first host waited for until it ends, said in the journal, within
             // `editor.engine_host.restart_wait_factor` times the bound of its stop: the next one
             // starts only once none runs; one that does not stop leaves the editor without a host,
             // said as a start that failed.
-            let mut settings = settings;
-            let mut host_link = host_link;
-            // The main track of the first host, held by the window while it waits for its
-            // settings, played on no world so that they are answered; closed before it stops.
-            // A track that does not open is said with its cause: the settings then wait for none.
-            let mut held = track.zip(host_link.as_ref()).and_then(|(opener, link)| {
-                let opened = crate::session::track_limits_of_any_rate().and_then(|limits| {
-                    let (_, held) = opener.open(&limits, link.wake())?;
-                    Ok((held, limits))
-                });
-                opened
-                    .map_err(|why| {
-                        t3dd_base::say_error!(
-                            "t3dd-editor: the window does not hold the main track of the first \
-                             host while it waits for its end: {why}"
-                        );
-                        self.events.fact(format_args!(
-                            "the main track of the first host of the engine did not open: {why}"
-                        ));
-                    })
-                    .ok()
-            });
-            // Its steps numbered at the rate assumed: no screen is read yet.
-            let budget =
-                crate::session::step_budget(settings.followed().present.now().assumed_rate_hz);
-            let mut tick = 0_u64;
-            let bound =
-                settings.stop_wait(host_link.as_mut(), self.options.host_wait(), &mut || {
-                    if let Some((held, limits)) = held.as_mut() {
-                        held.play_alone(*limits, budget, tick);
-                        tick += 1;
-                    }
-                }) * settings.followed().engine_host.now().restart_wait_factor;
-            // Closed before the host is told to stop: every call it holds answered.
-            if let Some((held, _)) = held {
-                held.close();
-            }
+            let bound = first_host_bound(&mut joined, self.options.host_wait(), &mut self.events);
+            let JoinedHost {
+                link: host_link,
+                end: host_end,
+                engine,
+                ..
+            } = joined;
             t3dd_base::say_error!(
                 "t3dd-editor: waiting at most {} ms for the end of the host of the engine before another starts on {}",
                 bound.as_millis(),
@@ -9524,6 +9663,10 @@ impl App {
             ));
             let ended = host_link.is_none_or(|link| link.stop_within(bound))
                 && host_end.is_none_or(|end| end.bounded(bound).finish());
+            // What served the editor let go, its engine stops: it never ran.
+            if let Some(engine) = engine {
+                let _report = engine.stop();
+            }
             if !ended {
                 self.events.fact(format_args!(
                     "the host of the engine did not end within {} ms: left to the end of the program",
@@ -9544,32 +9687,85 @@ impl App {
                 .unwrap_or_default();
             #[cfg(not(feature = "self-test"))]
             let more: Vec<String> = Vec::new();
-            let joined = if ended {
-                let start = begin_host(&self.options, &project, &more, wake);
+            joined = if ended {
+                let start = begin_host(
+                    &self.options,
+                    &project,
+                    &more,
+                    (wake, crate::engine_host::EDITOR_BESIDE),
+                );
+                self.host_due = Instant::now() + self.options.host_wait();
                 join_host(start, &self.options)
             } else {
                 let language = self.options.language.unwrap_or_else(Language::of_system);
                 let why = Label::EngineHostNotStopped.text(language).to_owned();
-                t3dd_base::say_error!(
-                    "t3dd-editor: the editor opens without the host of the engine: {why}"
-                );
-                (
-                    crate::engine_settings::EngineSettings::without_host_given(
-                        why,
-                        &self.options.given,
-                    ),
-                    None,
-                    None,
-                    None,
-                )
+                JoinedHost::without_host(why, &self.options)
             };
             // What the editor opens with comes from the project kept: its size, its language, its
             // zoom, its font, its full screen.
-            self.options.adopt_keeping_project(&joined.0, project);
-            joined
+            self.options
+                .adopt_keeping_project(&joined.settings, project);
+        }
+        let engine = joined.engine.take();
+        self.joined = Some(joined);
+        engine
+    }
+
+    /// Opens the window, the device, the surface, the registry and the session.
+    fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
+        let main = main_marker()?;
+        // What the first image needs (the text ready for the density of the window, its two
+        // images at its size), made on a thread of its own since before the host of the engine was
+        // joined, while the window, the device, the surface and the session open: the first image
+        // finds it ready.
+        let (mut opening, guessed) = self
+            .opening
+            .take()
+            .ok_or("the first image is prepared once")?;
+        // What the system is, read once and kept for the look of the controls.
+        let system = crate::panes::system_look(event_loop);
+        // Every field of text copies to and pastes from the clipboard of the system.
+        let given = crate::clipboard::give();
+        debug_assert!(
+            given,
+            "the clipboard of the system given once, at the opening"
+        );
+        // Where the system puts the buttons of a window in its head (macOS: at its start), the
+        // header is the bar of the title of the window: its title hidden, the content under it
+        // (winit says so without `unsafe`).
+        let title_bar = system.buttons;
+        // The self-test shows every size, down to a pixel.
+        let least = if self.options.self_testing() {
+            (1.0, 1.0)
         } else {
-            (settings, host_link, host_end, track)
+            crate::theme::chart().window_least
         };
+        // The window of the system and the device, opened hidden, at the size the command line
+        // gives (else the declared one); its size, its state and its title as the host gives them
+        // are put before it shows: nothing moves on the screen (`009-editeur`).
+        let attributes = opening_size(Window::default_attributes(), &self.options)
+            .with_title(TITLE.text(self.options.language.unwrap_or_else(Language::of_system)))
+            .with_resizable(true)
+            .with_min_inner_size(LogicalSize::new(least.0, least.1))
+            .with_titlebar_transparent(title_bar)
+            .with_title_hidden(title_bar)
+            .with_fullsize_content_view(title_bar)
+            .with_active(!self.options.unattended());
+        let window = event_loop
+            .create_window(hidden_until_ready(attributes))
+            .map(std::sync::Arc::new)
+            .map_err(|error| format!("the window: {error}"))?;
+        let adapter = presenter::choose_adapter()?;
+        let JoinedHost {
+            settings,
+            link: mut host_link,
+            end: host_end,
+            track,
+            engine: _,
+        } = self
+            .joined
+            .take()
+            .ok_or("the host of the engine is joined once")?;
         let language = self.options.language.unwrap_or_else(Language::of_system);
         window.set_title(TITLE.text(language));
         // The size first, then the state: the size set stays the standard frame the window takes
@@ -9763,11 +9959,6 @@ impl App {
             scale: window.scale_factor(),
         })?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
-        // The buttons of the system on the line of the header from the start.
-        let (now, lent) = (Instant::now(), MainWindow(&window));
-        let mut own_header = OwnHeader::new(now);
-        own_header.follow(session.settings.system_ui(), &lent, now, &mut self.events);
-        own_header.serve(&lent, now, &mut self.events);
         let (made, made_on, waited) = opening.take();
         let (read_in, ready_in, waited) =
             (millis(made.read_in), millis(made.ready_in), millis(waited));
@@ -9796,10 +9987,24 @@ impl App {
                 ));
             }
         }
+        // The main window asked of the module `window`; without it, nothing presents on it but the
+        // editor, and its buttons stay where the system puts them.
+        let system_ui_on = session.settings.system_ui_on;
+        let engine_window = host_link
+            .as_ref()
+            .filter(|_| self.lends_its_window)
+            .and_then(|link| {
+                link.source_beside()
+                    .map(|source| EngineWindow::new(source, system_ui_on))
+                    .map_err(|why| t3dd_base::say_error!("t3dd-editor: {why}"))
+                    .ok()
+            });
         Ok(Running {
             presenter,
             window,
-            own_header,
+            engine_window,
+            own_header: OwnHeader::new(),
+            shown_by: None,
             system,
             look_version,
             system_dark: (system_dark, system_dark),
@@ -9807,7 +10012,7 @@ impl App {
             reduce_motion,
             text_version: session.settings.text_version(),
             navigation_version,
-            live_versions: live_versions(followed),
+            readout_version: followed.readout.version(),
             kept_versions: kept_versions(followed),
             last_files: closing::LastFiles::default(),
             least_size: (!self.options.self_testing()).then_some(least),
@@ -10150,7 +10355,7 @@ impl App {
         let header = running.zones.header;
         running
             .own_header
-            .ask_row(&MainWindow(&running.window), &mut running.events);
+            .ask_row(&MainWindow(&*running.window), &mut running.events);
         running
             .own_header
             .lay(header, running.ui.pieces_in(header), &mut running.events);
@@ -11560,8 +11765,36 @@ impl App {
         window_drawn(self.running.as_mut().map_or(Ok(()), Running::draw_settings));
     }
 
-    /// Draws at once, and ends the editor on a failure.
+    /// Whether the header of the main window is told `event`: not the mouse while a box of the
+    /// system is open, nor what a person does while the self-test runs.
+    fn header_hears(&self, event: &WindowEvent) -> bool {
+        #[cfg(feature = "self-test")]
+        if self.ignores_a_person(event) {
+            return false;
+        }
+        !(matches!(event, WindowEvent::MouseInput { .. })
+            && self.running.as_ref().is_some_and(Running::system_box_open))
+    }
+
+    /// Asks the row of the buttons in the main window as it is now.
+    fn ask_header_row(&mut self) {
+        if let Some(running) = self.running.as_mut() {
+            running
+                .own_header
+                .ask_row(&MainWindow(&*running.window), &mut running.events);
+        }
+    }
+
+    /// Draws at once, and ends the editor on a failure; nothing while the main window waits to be
+    /// shown.
     fn draw_or_fail(&mut self, event_loop: &ActiveEventLoop) {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.shown_by.is_some())
+        {
+            return;
+        }
         if let Err(message) = self.draw(event_loop) {
             self.fail(event_loop, message);
         }
@@ -11837,9 +12070,6 @@ impl App {
         // The folder of a project being read is let go, never waited for: its answer finds no one
         // and it ends on its own.
         running.project_reading = None;
-        running
-            .own_header
-            .stop(&MainWindow(&running.window), Instant::now());
         running.events.fact(format_args!("the editor closes"));
         // From here a saving is written before its call is answered: no window is left to say that
         // it was refused.
@@ -11928,8 +12158,9 @@ impl App {
                 session
                     .settings
                     .stop_wait(host_link.as_mut(), host_wait, &mut || host.play_alone())
-            })
-            .min(left());
+            });
+        self.end_bound = Some(bound);
+        let bound = bound.min(left());
         let mut ended = running
             .host_link
             .take()
@@ -12107,6 +12338,7 @@ impl App {
             presenter,
             mut gpu,
             mut events,
+            window,
             ..
         } = running;
         let sent = presenter.sent();
@@ -12114,6 +12346,8 @@ impl App {
             Ok(kept) => write_kept_times((&mut events, limits.journal), &kept, sent),
             Err(message) => tell_end(&message, &mut events),
         }
+        // The module `window` lets go of it only as its loop leaves, just after.
+        window.set_visible(false);
         events.close(limits.journal);
         self.errors.close(limits.journal);
         drop(gpu);
@@ -12303,17 +12537,6 @@ struct TipSources<'a> {
     categories: Option<Rect>,
     /// The thing to place under the pointer that waits, greyed, where it lies, and why.
     waiting: Option<(Rect, Label)>,
-}
-
-/// The versions of the settings of the readout and of the header of the window: what
-/// `Running::live_versions` keeps.
-fn live_versions(followed: &crate::engine_settings::FollowedSets) -> (u64, u64) {
-    (
-        followed.readout.version(),
-        followed.header_buttons.version()
-            + followed.header.version()
-            + followed.full_screen.version(),
-    )
 }
 
 /// The versions of the settings of the history and of the presentation: what
@@ -12771,8 +12994,9 @@ impl ApplicationHandler<Wake> for App {
                     window.take_read();
                 }
             }
-            // The turn of the loop that follows reads what the thread of presentation did.
-            Wake::Presentation => {}
+            // The turn of the loop that follows reads what the thread of presentation did, or
+            // serves what the module `window` asked.
+            Wake::Presentation | Wake::Pump => {}
             Wake::TestImage => running.take_test_images(),
             // Read at the next image, after its boundary, as a world made is.
             Wake::SceneFile => running.woken = true,
@@ -12801,10 +13025,14 @@ impl ApplicationHandler<Wake> for App {
                     self.self_test = Some(SelfTest::new(size, scale, entities, now));
                 }
                 // Shown only now, everything made: from its first sight it answers its first click.
-                running.window.set_visible(true);
-                running.header_moment(HeaderMoment::Changed);
-                // The panels the layout kept in windows of their own open in them, on a screen.
-                running.follow_detached(event_loop);
+                // The buttons of the system are on the line of its header from its first sight: the
+                // module that puts them there is waited for no longer than the host, both together.
+                running.follow_engine_window();
+                if running.engine_window.is_some() && running.session.settings.system_ui_on {
+                    running.shown_by = Some(self.host_due);
+                } else {
+                    running.show(event_loop);
+                }
                 self.running = Some(running);
                 // `--settings`: the window of settings open at the opening, on its page, by its
                 // command.
@@ -12878,6 +13106,21 @@ impl ApplicationHandler<Wake> for App {
         {
             self.fail(event_loop, message);
             return;
+        }
+        let pressed_left = matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            }
+        );
+        if pressed_left
+            && self.header_hears(&event)
+            && let Some(running) = self.running.as_mut()
+            && id == running.window.id()
+        {
+            running.drag_by_header();
         }
         // A press, the wheel or a key, in any window: the bubble of help goes until the pointer
         // leaves its control. Its own window takes no input: it is only drawn.
@@ -12969,25 +13212,6 @@ impl ApplicationHandler<Wake> for App {
         {
             running.woken = true;
         }
-        // The header follows the pointer, and the moments the system puts its buttons back at its
-        // own place.
-        if let Some(running) = self.running.as_mut() {
-            match &event {
-                WindowEvent::CursorMoved { position, .. } => running
-                    .own_header
-                    .pointer(Some((position.x, position.y)), &MainWindow(&running.window)),
-                WindowEvent::CursorLeft { .. } => {
-                    running
-                        .own_header
-                        .pointer(None, &MainWindow(&running.window));
-                }
-                _ => {
-                    if let Some(moment) = own_header::moment_of(&event) {
-                        running.header_moment(moment);
-                    }
-                }
-            }
-        }
         match event {
             WindowEvent::CloseRequested => match self.running.as_mut() {
                 Some(running)
@@ -13040,7 +13264,11 @@ impl ApplicationHandler<Wake> for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } if self.running.as_mut().is_some_and(Running::header_pressed) => {
+            } if self
+                .running
+                .as_ref()
+                .is_some_and(|running| running.own_header.pressed()) =>
+            {
                 self.left_button(ElementState::Pressed);
                 self.left_button(ElementState::Released);
             }
@@ -13097,6 +13325,24 @@ impl ApplicationHandler<Wake> for App {
             event_loop.exit();
             return;
         }
+        // The main window shows once its header is laid: nothing is played nor drawn before.
+        if let Some(running) = self.running.as_mut()
+            && let Some(until) = running.shown_by
+        {
+            running.serve_header();
+            if !running.own_header.settled() && now < until {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(until));
+                return;
+            }
+            if !running.own_header.settled() {
+                running.events.fact(format_args!(
+                    "the main window shows before its buttons are on the line of its header"
+                ));
+            }
+            running.shown_by = None;
+            running.show(event_loop);
+            running.woken = true;
+        }
         // The calls that reached the main track from another thread (a terminal, an agent, the
         // service, whose call woke the loop) or that the window deposited outside of an image:
         // played at once, without waiting for an image nor asking one; an image is asked only when
@@ -13135,20 +13381,10 @@ impl ApplicationHandler<Wake> for App {
         // The full screen entered or left by the system ends with no event of the window: its
         // header, served at each wait, follows it; the editor says it and paints again only when
         // it changed. Served before the loop reads when to wake.
-        if let Some(running) = self.running.as_mut()
-            && running
-                .own_header
-                .serve(&MainWindow(&running.window), now, &mut running.events)
-        {
-            running.fullscreen_from_window();
-            running.layer_stale = true;
-            running.woken = true;
+        if let Some(running) = self.running.as_mut() {
+            running.serve_header();
         }
-        let header = self
-            .running
-            .as_mut()
-            .and_then(|running| running.own_header.due());
-        let wake = [wake, settings_due, bars, submenu, header]
+        let wake = [wake, settings_due, bars, submenu]
             .into_iter()
             .flatten()
             .min();
@@ -13927,13 +14163,10 @@ impl App {
     }
 }
 
-/// Lets `world` go on a thread of its own: a large world takes a while to end, never during an
+/// Lets `world` go off the loop: a large world takes a while to end, never during an
 /// image.
 fn end_world(world: Swarm) {
-    let ended = std::thread::Builder::new()
-        .name("world-ender".to_owned())
-        .spawn(move || drop(world));
-    if let Err(error) = ended {
+    if let Err(error) = crate::answering::start(WORLD_ENDER, || (), move || drop(world)) {
         t3dd_base::say_error!("t3dd-editor: the end of a world: {error}");
     }
 }
@@ -14204,6 +14437,11 @@ mod self_test_loop;
 
 // What a turn of the loop plays of a close on the window.
 mod closing_turn;
+mod engine_window;
+pub(crate) mod hosted;
+
+use engine_window::EngineWindow;
+pub(crate) use hosted::WINDOW;
 
 // The steps of a continuous gesture, which allocate nothing once warm.
 #[cfg(test)]

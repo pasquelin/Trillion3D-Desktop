@@ -36,7 +36,7 @@ pub struct StopReport {
     /// The files of the player not written at the stop: their write failed, or had not ended
     /// within `engine.stop.user_files_budget_ms`.
     pub user_files_failed: usize,
-    /// The dedicated threads of the server still running once the stop is done, asked to stop.
+    /// The dedicated threads of the server, or of the program beside a conductor, still running once the stop is done, asked to stop.
     pub threads_left: usize,
     /// The workers of the scheduler still in place when its stop (`Scheduler::stop_here`)
     /// returned: workers of service at rest, which leave on their own, or — when the thread of
@@ -274,6 +274,24 @@ fn stop_on_panic_taken(commands: &Registry) -> bool {
         .is_some_and(|ask| ask.take() == Some(ExitCause::StoppedOnPanic))
 }
 
+/// Takes the dedicated threads of the server, or of the program beside a conductor, each asked to
+/// stop: the first step of both stops, which counts those left at its end (`threads_running`).
+pub(crate) fn ask_threads_to_end(threads: &Mutex<Vec<DedicatedThread>>) -> Vec<DedicatedThread> {
+    let threads: Vec<DedicatedThread> = threads.locked().drain(..).collect();
+    for thread in &threads {
+        thread.request_stop();
+    }
+    threads
+}
+
+/// How many of `threads` still run.
+pub(crate) fn threads_running(threads: &[DedicatedThread]) -> usize {
+    threads
+        .iter()
+        .filter(|thread| !thread.is_finished())
+        .count()
+}
+
 /// Stops a host without a track: what `serve_without_track` does once its server ended. In
 /// this order: the threads of the server asked to stop, then the files of the player that wait
 /// written, the jobs of the commands ended and the files of the player changed meanwhile written
@@ -291,10 +309,7 @@ pub fn stop(
     if let Some(signals) = &service_loop.signals {
         signals.stop_asking();
     }
-    let threads: Vec<DedicatedThread> = threads.locked().drain(..).collect();
-    for thread in &threads {
-        thread.request_stop();
-    }
+    let threads = ask_threads_to_end(threads);
     // One due for every wait of the stop: the files of the player first, the last stacks of
     // panics with what is left.
     let clock = service_loop.clock;
@@ -328,10 +343,7 @@ pub fn stop(
     )
     .then_some(ExitCause::StoppedOnPanic)
     .or(stopped_by);
-    report.threads_left = threads
-        .iter()
-        .filter(|thread| !thread.is_finished())
-        .count();
+    report.threads_left = threads_running(&threads);
     // The stop is done: the system's default comes back to the stop signals.
     drop(signals);
     (report, stopped_by)

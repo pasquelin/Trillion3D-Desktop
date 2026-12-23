@@ -9,8 +9,7 @@
 //! A window draws only when what it shows changed; at rest it asks nothing. What it holds of
 //! words (its captions) is written when it opens, never at an image.
 
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::thread::JoinHandle;
+use std::sync::mpsc::Receiver;
 
 use t3dd_metal_bridge::MainThreadMarker;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -51,9 +50,8 @@ const PROJECT_BUTTON: ButtonKind = ButtonKind::Project;
 /// the web editor's.
 const NEW_GLYPH: Icon = Icon::FolderPlus;
 
-/// What reads the folders in a folder off the loop: on the thread of the window that reads
-/// ([`ReaderThread`]), the disk may be slow or far; then it wakes the loop, which takes what it
-/// read.
+/// What reads the folders in a folder off the loop, where the disk may be slow or far, one at a
+/// time; then it wakes the loop, which takes what it read. A window closed never waits for it.
 #[derive(Debug, Clone)]
 struct Reader {
     /// What reads the folders in a folder: the disk's.
@@ -62,79 +60,11 @@ struct Reader {
     wake: Option<EventLoopProxy<Wake>>,
 }
 
-/// The name of the thread that reads the folders in a folder.
-const READER_THREAD: &str = "folder-reader";
+/// Fixed (format): the name of the work that reads the folders in a folder.
+const FOLDER_READER: &str = "folder-reader";
 
-/// A folder asked to the thread that reads: the number of the ask, and the folder's path.
+/// A folder asked: the number of the ask, and the folder's path.
 type Ask = (u64, std::path::PathBuf);
-
-/// The thread of a window that reads the folders in a folder, started at the first folder it
-/// asks: where folders are asked, numbered, and where their folders come back with the number of
-/// the ask. While it reads, only the last folder asked is read next, those before it skipped. It
-/// ends once the window lets go of it, at the end of the folder it reads, without the window
-/// waiting for it.
-#[derive(Debug)]
-struct ReaderThread {
-    asks: Option<Sender<Ask>>,
-    got: Receiver<(u64, Vec<String>)>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl ReaderThread {
-    /// Starts the thread that reads as `reader` says.
-    fn start(reader: &Reader) -> std::io::Result<Self> {
-        let (asks, asked) = channel::<Ask>();
-        let (answers, got) = channel();
-        let Reader { read, wake } = reader.clone();
-        let thread = std::thread::Builder::new()
-            .name(READER_THREAD.to_owned())
-            .spawn(move || {
-                // Until the window lets go of where folders are asked.
-                while let Ok(mut ask) = asked.recv() {
-                    // Only the last folder asked meanwhile: those before it were left already.
-                    while let Ok(newer) = asked.try_recv() {
-                        ask = newer;
-                    }
-                    let (number, path) = ask;
-                    if answers.send((number, read(&path))).is_err() {
-                        return;
-                    }
-                    if let Some(wake) = &wake {
-                        let _ = wake.send_event(Wake::FoldersRead);
-                    }
-                }
-            })?;
-        Ok(Self {
-            asks: Some(asks),
-            got,
-            thread: Some(thread),
-        })
-    }
-
-    /// Asks it the folders of `ask`: whether it still reads.
-    fn ask(&self, ask: Ask) -> bool {
-        self.asks
-            .as_ref()
-            .is_some_and(|asks| asks.send(ask).is_ok())
-    }
-}
-
-impl Drop for ReaderThread {
-    /// Lets go of where folders are asked, and never waits for the thread: a folder on a slow or
-    /// silent disk would hold the loop as long. The thread already ended is joined; the one still
-    /// reading is let go, and ends alone at the end of its folder: where its folders come back is
-    /// gone once this is, so it then reads no other folder asked and does not wake the loop; it
-    /// holds nothing of the window.
-    fn drop(&mut self) {
-        self.asks = None;
-        if let Some(thread) = self.thread.take()
-            && thread.is_finished()
-            && thread.join().is_err()
-        {
-            t3dd_base::say_error!("t3dd-editor: the reader of the folders stopped on an error");
-        }
-    }
-}
 
 /// A reading of the folders in a folder under way: the column it fills, and the number of its ask.
 #[derive(Debug, Clone, Copy)]
@@ -146,9 +76,9 @@ struct Reading {
 /// The folders of the project a new document goes to, walked as a browser in columns: the name of
 /// the project and where it lies; the folders of each column (the project's, then those of each
 /// folder chosen, read from the disk off the loop when it is chosen, at any depth); the folder
-/// chosen in each column, the walk down to where the document goes; the thread that reads them,
-/// one for the window, and the count of the folders asked to it; the reading under way, the last
-/// column's, if its folders are not read yet.
+/// chosen in each column, the walk down to where the document goes; what reads them, one at a time,
+/// and the count of the folders asked; the reading waited for, the last column's, if its folders are
+/// not read yet.
 #[derive(Debug)]
 struct Places {
     project: String,
@@ -158,7 +88,10 @@ struct Places {
     /// Where a document goes, written when the walk changes: drawn as it is.
     path: String,
     reader: Reader,
-    thread: Option<ReaderThread>,
+    /// The reading that answers, and the number of its ask.
+    under_way: Option<(Receiver<Vec<String>>, u64)>,
+    /// The last folder asked while another is read.
+    next: Option<Ask>,
     asked: u64,
     reading: Option<Reading>,
 }
@@ -183,7 +116,8 @@ impl Places {
             walk: Vec::new(),
             path: String::new(),
             reader,
-            thread: None,
+            under_way: None,
+            next: None,
             asked: 0,
             reading: None,
         };
@@ -191,63 +125,58 @@ impl Places {
         places
     }
 
-    /// Asks the folders in `path` for `column` to the thread of the window that reads, started at
-    /// the first folder asked. The reading under way before is forgotten: what it reads is never
-    /// taken, and not even read if it was not started yet.
+    /// Asks the folders in `path` for `column`. The reading under way before is forgotten: what it
+    /// reads is never taken, and only the last folder asked meanwhile is read next.
     fn read(&mut self, column: usize, path: std::path::PathBuf) {
-        self.reading = None;
-        if self.thread.is_none() {
-            match ReaderThread::start(&self.reader) {
-                Ok(thread) => self.thread = Some(thread),
-                Err(error) => {
-                    t3dd_base::say_error!("t3dd-editor: the folders of a folder: {error}");
-                    return;
-                }
-            }
-        }
         self.asked += 1;
         let number = self.asked;
-        if self
-            .thread
-            .as_ref()
-            .is_some_and(|thread| thread.ask((number, path)))
-        {
-            self.reading = Some(Reading { column, number });
+        self.reading = Some(Reading { column, number });
+        if self.under_way.is_some() {
+            self.next = Some((number, path));
         } else {
-            // The thread stopped: let go, and started again at the next folder asked.
-            self.thread = None;
+            self.start((number, path));
+        }
+    }
+
+    /// Reads the folder of `ask` off the loop, which is woken once it is read.
+    fn start(&mut self, (number, path): Ask) {
+        let Reader { read, wake } = self.reader.clone();
+        let wake = move || {
+            if let Some(wake) = &wake {
+                let _ = wake.send_event(Wake::FoldersRead);
+            }
+        };
+        match crate::answering::start(FOLDER_READER, wake, move || read(&path)) {
+            Ok(answered) => self.under_way = Some((answered, number)),
+            Err(error) => {
+                t3dd_base::say_error!("t3dd-editor: the folders of a folder: {error}");
+                self.reading = None;
+            }
         }
     }
 
     /// Takes the folders of the reading under way, if they are read: whether the columns changed.
-    /// The folders of a reading forgotten since are dropped.
+    /// The folders of a reading forgotten since are dropped; one that ended on an error leaves its
+    /// column empty. The last folder asked meanwhile is then read.
     fn take_read(&mut self) -> bool {
-        let Some(thread) = &self.thread else {
+        let Some((read, number)) = crate::answering::taken(&mut self.under_way) else {
             return false;
         };
-        let mut taken = false;
-        loop {
-            match thread.got.try_recv() {
-                Ok((number, read)) => {
-                    if let Some(reading) = self.reading
-                        && reading.number == number
-                    {
-                        if let Some(column) = self.columns.get_mut(reading.column) {
-                            *column = read;
-                        }
-                        self.reading = None;
-                        taken = true;
-                    }
-                }
-                Err(TryRecvError::Empty) => return taken,
-                // The thread stopped: the column under way says it is empty.
-                Err(TryRecvError::Disconnected) => {
-                    let stopped = self.reading.take().is_some();
-                    self.thread = None;
-                    return taken || stopped;
+        let reading = self.reading.filter(|reading| reading.number == number);
+        if let Some(reading) = reading {
+            match (read, self.columns.get_mut(reading.column)) {
+                (Ok(read), Some(column)) => *column = read,
+                (Ok(_), None) => {}
+                (Err(()), _) => {
+                    t3dd_base::say_error!("t3dd-editor: the reader of the folders stopped");
                 }
             }
+            self.reading = None;
         }
+        if let Some(next) = self.next.take() {
+            self.start(next);
+        }
+        reading.is_some()
     }
 
     /// Chooses the folder named `home` of the first column, if it has one.
@@ -255,6 +184,7 @@ impl Places {
         self.walk.clear();
         self.columns.truncate(1);
         self.reading = None;
+        self.next = None;
         let home = self
             .columns
             .first()
@@ -2148,7 +2078,7 @@ mod tests {
     /// The folders of a project of example, by the path of their folder: read only on the thread
     /// of the reader, never on the loop's.
     fn inside(path: &std::path::Path) -> Vec<String> {
-        if std::thread::current().name() != Some(super::READER_THREAD) {
+        if std::thread::current().name() != Some(super::FOLDER_READER) {
             return vec!["read on the loop".to_owned()];
         }
         let folders: &[&str] = match path.to_string_lossy().as_ref() {
@@ -2238,11 +2168,11 @@ mod tests {
         );
     }
 
-    /// The folders of a window are read by one thread of its own, off the loop; while it reads,
-    /// only the last folder chosen is read next; the window closed, the thread ends its reading
-    /// alone, and reads nothing more.
+    /// The folders of a window are read one at a time, off the loop; while one is read, only the
+    /// last folder chosen is read next; the window closed, the reading ends alone, and nothing more
+    /// is read.
     #[test]
-    fn one_thread_of_the_window_reads_only_the_last_folder_chosen_and_ends_alone_at_its_closing() {
+    fn a_window_reads_only_the_last_folder_chosen_and_its_reading_ends_alone_at_its_closing() {
         let project = crate::panels::Project {
             name: "logged-project".to_owned(),
             root: std::path::PathBuf::from("/logged-project"),
@@ -2276,20 +2206,21 @@ mod tests {
             ],
             "B and C skipped"
         );
-        let threads: Vec<_> = reads().into_iter().map(|(thread, ..)| thread).collect();
+        let this = std::thread::current().id();
         assert!(
-            threads.iter().all(|thread| *thread == threads[0]),
-            "one thread"
+            reads().iter().all(|(thread, ..)| *thread != this),
+            "off the loop"
         );
-        assert_ne!(threads[0], std::thread::current().id(), "off the loop");
-        // Closed while it reads: the closing does not wait, the thread ends its reading alone.
+        // Closed while it reads: the closing does not wait, the reading ends alone.
         places.choose(0, 0);
         logged_up_to(5);
         drop(places);
         logged_up_to(6);
         assert_eq!(
-            reads().last(),
-            Some(&(threads[0], read("Slow", true).0, true))
+            reads()
+                .last()
+                .map(|(_, name, ended)| (name.clone(), *ended)),
+            Some(read("Slow", true))
         );
     }
 

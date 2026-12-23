@@ -15,10 +15,11 @@ use t3dd_command::Registry;
 use t3dd_frame::conductor::{WaitChange, WaitMethod};
 use t3dd_frame::settings::FrameWaitSettings;
 use t3dd_module::{CoreSettingsSink, ModuleBoard, ModuleDemand};
-use t3dd_settings::SettingsRegistry;
+use t3dd_settings::{SettingSetDecl, SettingsRegistry};
 use t3dd_tasks::SchedulerConfig;
 
 use super::pressure::PressureOut;
+use crate::host::HostState;
 use crate::settings::apply::{ChangedParts, FoundationInForce};
 use crate::settings::foundation::EngineSettings;
 use crate::settings::{memory_sets, resolved, task_sets};
@@ -156,6 +157,9 @@ pub(crate) struct CoreSink {
     pub(crate) upkeep: Arc<crate::tasks::upkeep::UpkeepOut>,
     /// The wait of the conductor, which a change of `frame.wait.*` makes again at the boundary.
     pub(crate) wait: WaitFollow,
+    /// The sets the program beside the conductor may follow, and the state that holds its
+    /// followers; none in a game.
+    pub(crate) followed: Option<(Arc<[&'static SettingSetDecl]>, Arc<HostState>)>,
 }
 
 /// `engine.post_retry_us` as `registry` resolves it, in nanoseconds.
@@ -196,6 +200,11 @@ impl CoreSettingsSink for CoreSink {
             if let Some(set) = registry.set_decl(rank) {
                 parts.mark(set);
                 wait |= core::ptr::eq(set, FrameWaitSettings::DECL);
+                if let Some((followed, state)) = &self.followed
+                    && let Some(values) = registry.current(set, None)
+                {
+                    state.tell_follower(followed, set, values);
+                }
             }
         }
         if wait {
