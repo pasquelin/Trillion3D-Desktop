@@ -1205,6 +1205,7 @@ version = "0.0.0"
 dependencies = [
  "arc-swap",
  "atomic_refcell",
+ "bytemuck",
  "rustix",
  "t3dd_alloc",
  "t3dd_base",

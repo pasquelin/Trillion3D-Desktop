@@ -2,6 +2,7 @@
 //! does.
 
 use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use t3dd_alloc::MemoryAccount;
@@ -60,6 +61,10 @@ fn visible_room(room: u32, wanted: u32) -> u32 {
     }
 }
 
+/// The complete publications asked so far, for every scene of the process: a scene, a device or a
+/// module made again never says the number of one before.
+static PUBLICATIONS: AtomicU64 = AtomicU64::new(0);
+
 /// The scene of a world.
 pub(super) struct WorldScene {
     pub(super) world: TrackId,
@@ -81,6 +86,8 @@ pub(super) struct WorldScene {
     triangles: u64,
     meshes: Vec<MeshReport>,
     report: Option<SceneReport>,
+    /// The complete publication asked last, as the report says it.
+    pub(super) publication_asked: u64,
 }
 
 /// What a point of service did of the scene of a world.
@@ -143,7 +150,21 @@ impl WorldScene {
             triangles: 0,
             meshes: Vec::new(),
             report: None,
+            publication_asked: 0,
         }
+    }
+
+    /// The conductor took a consumer of it, and asks a complete publication for it. `false` while the
+    /// scene has no slot, nothing noted: read then, it would be asked a second time.
+    pub(super) fn note_publication_asked(&mut self) -> bool {
+        let shared = &self.shared;
+        // Held by the head of an image, which asks another point of service.
+        let slots = shared.scene.with(|scene| scene.model.capacity());
+        if slots.is_none_or(|slots| slots == 0) {
+            return false;
+        }
+        self.publication_asked = PUBLICATIONS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        true
     }
 
     /// The point of service, at `now`, the card done with the images up to `done`; `before` changes the scene
@@ -253,7 +274,10 @@ impl WorldScene {
     }
 
     pub(super) fn report(&self) -> Option<SceneReport> {
-        self.report
+        self.report.map(|report| SceneReport {
+            publication_asked: self.publication_asked,
+            ..report
+        })
     }
 
     pub(super) fn meshes(&self) -> &[MeshReport] {

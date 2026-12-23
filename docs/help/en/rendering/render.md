@@ -169,7 +169,7 @@ for one that failed, the cause.
 | `render.scene.headroom_permille` | 250 | the free slots kept over the instances alive, in thousandths |
 | `render.scene.upload_unit_slots` | 4096 | the records one unit of the upload copies at most |
 | `render.scene.waiting_capacity` | 4096 | the instances that may wait for a slot |
-| `render.scene.retry_least_ms` | 100 | the first wait before what the memory of the card or the upload ring refused is asked again; each one lasts twice the one before |
+| `render.scene.retry_least_ms` | 100 | the first wait before what the memory of the card or the upload ring refused is asked again, and before arrays the graph still holds are looked at again; each one lasts twice the one before |
 | `render.scene.retry_most_ms` | 4000 | the longest of these waits |
 | `render.cull.visible_capacity` | empty | the visible meshlets a view has room for; empty, those of every instance of the scene |
 | `render.stats.history_ms` | 2000 | how long the counts of the images of a view are kept |

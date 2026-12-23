@@ -61,6 +61,10 @@ pub struct SceneReport {
     pub placements_lost: u64,
     /// The complete publications asked for a repair.
     pub republished: u64,
+    /// The number of the complete publication asked last, never given twice; zero before the first.
+    /// It comes with the next step of the world: whoever keeps its track paused plays one for each
+    /// new number.
+    pub publication_asked: u64,
     /// The bytes an image may hold of records of placement.
     pub step_records_bytes: u64,
 }
@@ -89,6 +93,7 @@ impl SceneReport {
             counts: model.counts(),
             placements_lost: scene.room.lost,
             republished: scene.room.republished,
+            publication_asked: 0,
             step_records_bytes: u64::from(scene.room.records())
                 * t3dd_base::saturated_u64(t3dd_frame::publish::TRANSFORM_RECORD_BYTES),
         }
@@ -96,9 +101,9 @@ impl SceneReport {
 }
 
 impl SceneReport {
-    /// Its world and the instances it holds.
-    fn held(&self) -> (TrackId, u32) {
-        (self.world, self.instances)
+    /// Its world, the instances it holds and the publication it waits for, or waited for.
+    fn held(&self) -> (TrackId, u32, u64) {
+        (self.world, self.instances, self.publication_asked)
     }
 }
 
@@ -484,6 +489,7 @@ mod tests {
             counts: SceneCounts::default(),
             placements_lost: 0,
             republished: 0,
+            publication_asked: 0,
             step_records_bytes: 0,
         }
     }
@@ -520,6 +526,12 @@ mod tests {
             ..scene(3)
         };
         assert!(!note_scenes(&mut kept, [sent].into_iter()));
+        let asked = SceneReport {
+            publication_asked: 1,
+            ..scene(3)
+        };
+        assert!(note_scenes(&mut kept, [asked].into_iter()));
+        assert!(!note_scenes(&mut kept, [asked].into_iter()));
         assert!(note_scenes(&mut kept, core::iter::empty()));
         assert!(kept.is_empty());
     }

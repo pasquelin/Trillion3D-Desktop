@@ -10407,30 +10407,36 @@ impl App {
         let bars = scene
             && (!view_held || running.overlays_stale || running.overlays_key != Some(overlay_key));
         let overlays = scene && (draws_view || bars);
-        // Over the view of the engine, the mark of the axes shows on a ground of its own.
-        let mark = placed.as_ref().map(|_| {
-            widgets::AxisMark::area(
+        // Over the view of the engine, the mark of the axes and its readout show on a ground each.
+        let marks = placed.as_ref().map(|_| {
+            widgets::AxisMark::areas(
                 (&running.text, &running.inputs.look),
                 view,
                 &running.texts.camera,
             )
         });
-        // Its ground would wipe the bar it lies over: the bars are drawn again with it.
+        // Their grounds would wipe the bar they lie over: the bars are drawn again with them.
         let bars = bars
             || draws_view
-                && mark.is_some_and(|mark| {
+                && marks.is_some_and(|marks| {
                     let mut kinds = view_tools::Bar::ALL.into_iter();
                     kinds.any(|bar| {
                         let frame = running.tools.frame(bar);
-                        frame.is_some_and(|frame| frame.overlaps(&mark))
+                        frame.is_some_and(|frame| marks.iter().any(|mark| frame.overlaps(mark)))
                     })
                 });
         // The view drawn laid itself into the image; else the last one drawn is laid again under
         // the bars drawn again.
-        if overlays && let Some(mark) = mark {
-            let ground = if bars { view } else { mark };
-            space::lay_ground(&mut running.frame, ground);
-            running.changed.add(ground);
+        if overlays && let Some(marks) = &marks {
+            let grounds = if bars {
+                core::slice::from_ref(&view)
+            } else {
+                marks.as_slice()
+            };
+            for ground in grounds {
+                space::lay_ground(&mut running.frame, *ground);
+                running.changed.add(*ground);
+            }
         } else if overlays && !draws_view {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.view_laid");
             running.space.lay_kept(&mut running.frame);
@@ -10482,7 +10488,7 @@ impl App {
                 let _ = place.cover(crate::display::area_of(area));
             }
         };
-        if let Some(mark) = mark {
+        for mark in marks.into_iter().flatten() {
             cover(mark);
         }
         if scene {

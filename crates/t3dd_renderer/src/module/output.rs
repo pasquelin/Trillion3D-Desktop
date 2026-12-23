@@ -121,6 +121,8 @@ struct OutputWorld {
     images: Arc<ImagesMade>,
     /// The consumer of its images; none until the conductor has a place for it.
     lease: Option<ConsumerLease>,
+    /// Whether the answer to `lease` is still to be read, and said to the scene.
+    unanswered: bool,
     /// Why its consumer was refused: asked again with another stage only.
     refused: Option<ErrorCode>,
     /// The reader of the contribution to come, and those before it.
@@ -314,6 +316,7 @@ impl DrawnOutput {
                     head: Arc::new(Lent::new(HeadViews::default())),
                     images: Arc::default(),
                     lease: None,
+                    unanswered: false,
                     refused: None,
                     reader: None,
                     readers: Vec::new(),
@@ -448,28 +451,47 @@ impl DrawnOutput {
         }
     }
 
-    /// Inscribes the consumers that miss, one per world. Whether the queue of the conductor is full.
+    /// Inscribes the consumers that miss, one per world, and says to its scene each one the conductor
+    /// took since, once it has slots: the complete publication asked then comes with a step. Whether
+    /// to come back: the queue of the conductor is full, or it has not answered, which wakes nobody.
     pub(super) fn inscribe(
         &mut self,
         board: &OutputBoard,
         channels: SceneChannels,
-        scenes: &[WorldScene],
+        scenes: &mut [WorldScene],
         service: &ServiceRequester,
     ) -> bool {
         let Some((stage, generation)) = self.place.stage else {
             // Asked again as its owner says the stage added.
             return false;
         };
-        let mut full = false;
+        let mut again = false;
         for held in &mut self.worlds {
+            let scene = scenes.iter_mut().find(|scene| scene.world == held.world);
             if let Some(lease) = &mut held.lease {
-                if let ConsumerState::Refused(code) = lease.state() {
-                    held.lease = None;
-                    held.refused = Some(code);
+                if held.unanswered {
+                    match lease.state() {
+                        ConsumerState::Waiting => {
+                            again = true;
+                            continue;
+                        }
+                        ConsumerState::Added => {
+                            if let Some(scene) = scene
+                                && !scene.note_publication_asked()
+                            {
+                                // Said at the point of service that gives it its first slots.
+                                continue;
+                            }
+                        }
+                        ConsumerState::Refused(code) => {
+                            held.lease = None;
+                            held.refused = Some(code);
+                        }
+                    }
+                    held.unanswered = false;
                 }
                 continue;
             }
-            let scene = scenes.iter().find(|scene| scene.world == held.world);
             let Some(scene) = scene.filter(|_| held.refused.is_none()) else {
                 continue;
             };
@@ -482,13 +504,17 @@ impl DrawnOutput {
             let output = held.intake(&self.place, service);
             match SceneIntake::new(&setup, channels, Arc::clone(&scene.shared), output) {
                 Ok(intake) => match board.add_consumer(stage, generation, Box::new(intake)) {
-                    Ok(lease) => held.lease = Some(lease),
-                    Err(_) => full = true,
+                    Ok(lease) => {
+                        held.lease = Some(lease);
+                        held.unanswered = true;
+                        again = true;
+                    }
+                    Err(_) => again = true,
                 },
                 Err(error) => held.refused = Some(error.code),
             }
         }
-        full
+        again
     }
 
     /// Gives its graph the contribution it needs, when what it is made of changed. Off the image.
