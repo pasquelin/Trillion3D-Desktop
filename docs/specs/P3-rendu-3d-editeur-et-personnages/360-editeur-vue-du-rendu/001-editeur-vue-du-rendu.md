@@ -122,7 +122,7 @@ aucune.
 |---|---|---|---|
 | images par seconde, rythme de l'écran | oui | `debug_panel.status` | affichée |
 | temps d'image moyen et pire | oui | `debug_panel.status`, `frame.history.read` | affichés |
-| retard d'affichage | attente seule | `frame.history.read` | affiché ; « -- » dans l'éditeur, dont les images ne montrent aucun pas de simulation : l'infobulle le dit |
+| retard d'affichage | attente seule | `frame.history.read` | affiché ; « -- » quand la dernière image ne montre aucun pas de simulation : l'infobulle le dit |
 | images perdues, images en préparation | à-coups seuls | `present.status` | affichées |
 | processeur, carte graphique | oui | `debug_panel.status`, `frame.history.read` | affichés |
 | étapes sur la carte | oui | `gpu.timing.get` | affichées |

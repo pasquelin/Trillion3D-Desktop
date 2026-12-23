@@ -790,7 +790,7 @@ impl Debug {
             keep_number(
                 &mut self.image_numbers,
                 self.images.room(),
-                image["image"].as_u64().unwrap_or_default(),
+                whole_in(image, "image").unwrap_or_default(),
             );
         }
         self.behind = self.page.is_some_and(|page| images.len() >= page.max(1));
@@ -803,7 +803,7 @@ impl Debug {
             self.undelayed = delay.is_none();
             self.set(Row::Delay, delay);
         }
-        if let Some(last) = result["last"].as_u64() {
+        if let Some(last) = whole_in(result, "last") {
             self.history_at = Some(last);
         }
     }
@@ -1272,11 +1272,11 @@ fn steps_of(image: &Value) -> Vec<(&str, f64)> {
     let at = |depth: u64| {
         ranges
             .iter()
-            .filter(move |range| range["depth"].as_u64() == Some(depth))
+            .filter(move |range| whole_in(range, "depth") == Some(depth))
     };
     let deepest = ranges
         .iter()
-        .filter_map(|range| range["depth"].as_u64())
+        .filter_map(|range| whole_in(range, "depth"))
         .max()
         .unwrap_or_default();
     let level = (0..=deepest)
@@ -1297,8 +1297,8 @@ fn steps_of(image: &Value) -> Vec<(&str, f64)> {
 /// Where `image` stands among those of `gpu.timing.get`: the generation of its output, then its number,
 /// which starts again with each.
 fn place_of_image(image: &Value) -> Option<(u64, u64)> {
-    let generation = image["generation"].as_u64().unwrap_or_default();
-    Some((generation, image["image"].as_u64()?))
+    let generation = whole_in(image, "generation").unwrap_or_default();
+    Some((generation, whole_in(image, "image")?))
 }
 
 /// The samples `chart` keeps, as [`Debug::new`] takes them.
@@ -1328,6 +1328,15 @@ fn size_words(value: &Value, width: &str, height: &str) -> Option<String> {
 /// The first of the list `name` of `value`.
 fn first_of<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
     value[name].as_array()?.first()
+}
+
+/// The whole number `name` of `value`: a number, or its digits in words, as the engine writes one of 64
+/// bits.
+fn whole_in(value: &Value, name: &str) -> Option<u64> {
+    let field = &value[name];
+    field
+        .as_u64()
+        .or_else(|| field.as_str().and_then(|words| words.parse().ok()))
 }
 
 /// The number `name` of `value`: a number, or its digits in words (a whole number past what every

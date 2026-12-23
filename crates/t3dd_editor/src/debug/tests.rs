@@ -969,10 +969,51 @@ fn the_steps_of_an_output_made_again_are_read() {
     assert!(debug.text(Row::SlowestStep).contains("7,00"));
 }
 
+/// The engine writes a whole number of 64 bits in words: the steps, the numbers of the images and the
+/// place in the history are read all the same. Fault to see failing: such a number taken for none: no
+/// step at all, and the whole history read again each time.
+#[test]
+fn the_numbers_the_engine_writes_in_words_are_read() {
+    let mut debug = debug();
+    let steps = [
+        ("render_scene_upload", 11_000),
+        ("render_view_setup", 58_584),
+        ("render_raster_instances", 420_000),
+        ("render_shade_plain", 910_000),
+        ("render_helpers_draw", 73_000),
+        ("present_final", 44_000),
+        ("present_view", 39_000),
+        ("present_painted", 25_000),
+    ];
+    let mut at = 1_000_000_000_u64;
+    let ranges: Vec<_> = steps
+        .iter()
+        .enumerate()
+        .map(|(rank, (label, nanos))| {
+            let begin = at;
+            at += nanos;
+            json!({"sequence": rank.to_string(), "label": label, "queue": 0, "value": "9000",
+                "depth": 0, "begin_ns": begin.to_string(), "end_ns": at.to_string(),
+                "gpu_ns": nanos.to_string()})
+        })
+        .collect();
+    let timing = json!({"images": [{"output": 0, "generation": 1, "image": "4073",
+        "gpu_ns": (at - 1_000_000_000).to_string(), "ranges": ranges, "complete": true}]});
+    take(&mut debug, rows::TIMING, &timing);
+    assert!(debug.text(Row::SlowestStep).contains("0,91"));
+    assert!(!debug.step_list.is_empty());
+    let history = json!({"images": [{"image": "4073", "period_ns": "8333000",
+        "delay_ns": "18570000", "after_rest": false}], "last": "977"});
+    take(&mut debug, rows::HISTORY, &history);
+    assert_eq!(debug.history_at(), Some(977));
+    assert_eq!(debug.image_numbers.last(), Some(&4_073));
+    assert!(debug.text(Row::Delay).contains("18,57"));
+}
+
 /// The commands a reading plays, with the arguments it gives them.
 const ASKED: [(&str, &str); 10] = [
     (rows::MEASURES, "{}"),
-    (rows::HISTORY, r#"{"kind":"image"}"#),
+    (rows::HISTORY, r#"{"kind":"image","after":0}"#),
     (rows::TIMING, r#"{"images":8,"limit":4294967295}"#),
     (rows::PRESENT, "{}"),
     (rows::CARD_MEMORY, "{}"),
@@ -1012,6 +1053,26 @@ fn window_answers() -> [serde_json::Value; 10] {
     ]
 }
 
+/// The number `value` says, or its digits in words, as the engine writes one of 64 bits.
+fn told(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|words| words.parse().ok()))
+}
+
+/// `value`, each whole number written in words, as the engine writes those of 64 bits.
+fn in_words(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Number(number) if number.is_u64() => json!(number.to_string()),
+        serde_json::Value::Array(all) => all.iter().map(in_words).collect(),
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| (name.clone(), in_words(value)))
+            .collect(),
+        _ => value.clone(),
+    }
+}
+
 /// What the line `row` is to read of `answers`, in the order of [`ASKED`], computed apart from the
 /// panel: its number, or none when the engine gives none.
 fn expected(row: Row, answers: &[serde_json::Value; 10]) -> Option<f64> {
@@ -1028,34 +1089,34 @@ fn expected(row: Row, answers: &[serde_json::Value; 10]) -> Option<f64> {
         _,
     ] = answers;
     let window = &measures["windows"][0];
-    let millis = |value: &serde_json::Value| value.as_f64().map(|nanos| nanos / 1e6);
+    let millis = |value: &serde_json::Value| told(value).map(|nanos| nanos / 1e6);
     let sum = |list: &serde_json::Value, of: fn(&serde_json::Value) -> Option<f64>| {
         list.as_array()
             .map(|all| all.iter().filter_map(of).fold(0.0, |sum, one| sum + one))
     };
     match row {
-        Row::Rate => window["fps"].as_f64(),
-        Row::ScreenRate => window["screen_hz"].as_f64(),
+        Row::Rate => told(&window["fps"]),
+        Row::ScreenRate => told(&window["screen_hz"]),
         Row::ImageTime => millis(&window["mean_ns"]),
         Row::WorstTime => millis(&window["worst_ns"]),
         Row::Delay => millis(&history["images"].as_array()?.last()?["delay_ns"]),
-        Row::Lost => sum(&present["outputs"][0]["lost"], |one| one["count"].as_f64())
+        Row::Lost => sum(&present["outputs"][0]["lost"], |one| told(&one["count"]))
             .or_else(|| present["outputs"].get(0).map(|_| 0.0)),
-        Row::InFlight => present["outputs"][0]["in_flight"].as_f64(),
+        Row::InFlight => told(&present["outputs"][0]["in_flight"]),
         Row::Processor => millis(&window["cpu_ns"]),
         Row::Card => millis(&window["gpu_ns"]),
-        Row::ProcessMemory => window["ram_bytes"].as_f64(),
-        Row::CardMemory => window["gpu_bytes"].as_f64(),
-        Row::CardBudget => memory["budget_bytes"].as_f64().filter(|bytes| *bytes > 0.0),
-        Row::Textures => memory["textures"].as_f64(),
-        Row::Buffers => memory["buffers"].as_f64(),
-        Row::Objects => render["instances"].as_f64(),
-        Row::Building => render["mesh_pending"].as_f64(),
+        Row::ProcessMemory => told(&window["ram_bytes"]),
+        Row::CardMemory => told(&window["gpu_bytes"]),
+        Row::CardBudget => told(&memory["budget_bytes"]).filter(|bytes| *bytes > 0.0),
+        Row::Textures => told(&memory["textures"]),
+        Row::Buffers => told(&memory["buffers"]),
+        Row::Objects => told(&render["instances"]),
+        Row::Building => told(&render["mesh_pending"]),
         Row::Triangles => sum(&meshes["meshes"], |mesh| {
-            Some(mesh["triangles"].as_f64()? * mesh["users"].as_f64()?)
+            Some(told(&mesh["triangles"])? * told(&mesh["users"])?)
         }),
-        Row::Workers => tasks["live_workers"].as_f64(),
-        Row::Asleep => Some(tasks["frame_asleep"].as_f64()? + tasks["service_asleep"].as_f64()?),
+        Row::Workers => told(&tasks["live_workers"]),
+        Row::Asleep => Some(told(&tasks["frame_asleep"])? + told(&tasks["service_asleep"])?),
         _ => None,
     }
 }
@@ -1117,6 +1178,12 @@ fn asked_of_an_engine() -> ([serde_json::Value; 10], [Option<String>; 10]) {
             }));
             eprintln!("{command}: {}", told[0].answer);
             if told[0].refused {
+                // Not there on a machine without a card; there, never refused for its arguments.
+                assert!(
+                    commands.describe(command).is_err(),
+                    "{command} {args}: {}",
+                    told[0].answer
+                );
                 return serde_json::Value::Null;
             }
             match serde_json::from_str(&told[0].answer) {
@@ -1165,12 +1232,16 @@ fn every_line_says_what_its_source_answers() {
             );
         }
     }
-    debug.begin(false);
-    for ((command, _), answer) in ASKED.iter().zip(&window) {
-        debug.take(command, answer);
+    // The same answers, their whole numbers as numbers, then in words.
+    for window in [window.clone(), window.each_ref().map(in_words)] {
+        debug = self::debug();
+        debug.begin(false);
+        for ((command, _), answer) in ASKED.iter().zip(&window) {
+            debug.take(command, answer);
+        }
+        debug.end();
+        hold_lines(&debug, &window);
     }
-    debug.end();
-    hold_lines(&debug, &window);
     let words = [
         (Row::SlowestStep, "0,34\u{a0}ms"),
         (Row::CardName, "card"),
