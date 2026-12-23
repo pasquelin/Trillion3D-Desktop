@@ -742,6 +742,10 @@ impl<T> LaneFamily<T> {
 /// lot of service gives every buffer back down to the room itself, without it.
 pub(crate) const ROOM_SLACK: usize = 2;
 
+/// Fixed (structure): the families of lanes of the placements a slot holds, the transforms and the
+/// display sets, in this order.
+pub(crate) const FAMILIES: usize = 2;
+
 /// The lanes the publication of the steps of a track keeps ready for one family (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 71): spare buffers, empty, made ahead at the room of the publication, which a slot
 /// that holds more steps than it ever did (a backlog, steps added to a slot published and not yet
@@ -1314,7 +1318,8 @@ impl<T> LaneReserve<T> {
             // What a late view adds to a slot: the steps joined to it, and the lanes a step that
             // says again goes on in, each up to a backlog as deep as the reserve covers.
             lanes: steps
-                .saturating_add(self.steps.saturating_mul(2))
+                .saturating_add(self.steps)
+                .saturating_add(self.steps)
                 .saturating_mul(self.width),
             kept: self.width,
             room: self.room,
@@ -2156,7 +2161,7 @@ impl SlotPublication {
     /// family (`LaneFamily::ready_pieces`). At the launch of a lot, off the steps.
     pub(crate) fn ready_pieces(
         &mut self,
-        [transforms, sets]: [usize; 2],
+        [transforms, sets]: [usize; FAMILIES],
         room: &mut PublicationRoom,
     ) {
         let round = room.round;

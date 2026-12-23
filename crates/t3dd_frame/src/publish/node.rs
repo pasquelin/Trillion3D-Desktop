@@ -59,7 +59,7 @@ use super::channel_out::ChannelRounds;
 use super::channel_reserve::ChannelsReserve;
 use super::join_room::{PublicationRoom, hold_in};
 use super::lanes::{
-    GoneLanes, KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes, WindowBytes,
+    FAMILIES, GoneLanes, KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes, WindowBytes,
 };
 use super::pieces::{CaseLanes, PieceList, Pieces};
 use super::record::{TransformRecord, flags};
@@ -399,7 +399,7 @@ impl PublishReserves {
     pub(crate) fn ready_pieces(
         &mut self,
         slot: &mut FrameSlot,
-        ([transforms, sets], steps): ([usize; 2], usize),
+        ([transforms, sets], steps): ([usize; FAMILIES], usize),
         feed: Option<&PublishFeed>,
         room: &mut PublicationRoom,
     ) {

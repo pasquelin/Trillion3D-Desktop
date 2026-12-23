@@ -43,7 +43,7 @@ use t3dd_base::{TickIndex, TrackId};
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    FamilyShape, GoneLanes, KeptLanes, PublicationRoom, PublishCursor, PublishFeed,
+    FAMILIES, FamilyShape, GoneLanes, KeptLanes, PublicationRoom, PublishCursor, PublishFeed,
     PublishReserves, PublishedSteps, Reserved, RoomPool, SegmentEnds, SlotPublication,
     SlotSettings, TransformRecord, TrimShare, fit_from, give_room_back, hold_in, lend_pool,
     take_back_pool, trim_pool,
@@ -834,12 +834,12 @@ struct Out {
     read: u64,
     joins_round: u64,
     /// The records it left with (`records_in`).
-    records: [usize; 2],
+    records: [usize; FAMILIES],
 }
 
 /// The records `slot` holds, of the placements and of the display sets. A length per lane.
 #[inline]
-fn records_in(slot: &FrameSlot) -> [usize; 2] {
+fn records_in(slot: &FrameSlot) -> [usize; FAMILIES] {
     let publication = slot.publication();
     [publication.transforms(), publication.sets()].map(|lanes| lanes.family().records())
 }
@@ -1485,11 +1485,11 @@ impl FrameRing {
     /// The records of every slot that waits or is out in an image, of the placements and of the
     /// display sets: no step that says again what a late view missed (`late_since`) says more. A
     /// walk of the slots, for a lot that carries such a step only.
-    fn records_not_read(&self) -> [usize; 2] {
+    fn records_not_read(&self) -> [usize; FAMILIES] {
         let waiting = self.waiting.iter().map(|waiting| records_in(&waiting.slot));
         waiting
             .chain(self.out.iter().map(|out| out.records))
-            .fold([0; 2], |[transforms, sets], [more, more_sets]| {
+            .fold([0; FAMILIES], |[transforms, sets], [more, more_sets]| {
                 [transforms + more, sets + more_sets]
             })
     }
