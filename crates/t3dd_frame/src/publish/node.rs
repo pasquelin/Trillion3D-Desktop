@@ -37,7 +37,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use atomic_refcell::{AtomicRefCell, AtomicRefMut};
+use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{FrameBuffer, MemoryAccount, declare_account};
 use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_ecs::change::{LogRead, VersionRange, WorldVersion};
@@ -61,6 +61,7 @@ use super::join_room::{PublicationRoom, hold_in};
 use super::lanes::{
     GoneLanes, KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes, WindowBytes,
 };
+use super::pieces::{CaseLanes, PieceList, Pieces};
 use super::record::{TransformRecord, flags};
 use super::sets::{CpuInterpolated, LatePresented};
 use crate::ring::{FrameRing, FrameSlot};
@@ -189,10 +190,11 @@ impl PublishCursor {
 
 /// The case of one part: the records of its blocks, those of the display sets apart, and the
 /// rows it published sheared. The first case holds, at its head, the disappearances and the
-/// exits by removal the plan read (`notices` of its transforms, `set_notices` of its sets).
+/// exits by removal the plan read (`notices` of its transforms, `set_notices` of its sets, counted
+/// for a round of cases of one lane).
 pub(crate) struct PartCase {
-    transforms: FrameBuffer<TransformRecord>,
-    sets: FrameBuffer<TransformRecord>,
+    transforms: CaseLanes,
+    sets: CaseLanes,
     sheared: u64,
     notices: usize,
     set_notices: usize,
@@ -202,8 +204,8 @@ impl PartCase {
     /// An empty case, under `account`.
     fn new(account: MemoryAccount) -> Self {
         Self {
-            transforms: FrameBuffer::new(account, 0),
-            sets: FrameBuffer::new(account, 0),
+            transforms: CaseLanes::new(FrameBuffer::new(account, 0)),
+            sets: CaseLanes::new(FrameBuffer::new(account, 0)),
             sheared: 0,
             notices: 0,
             set_notices: 0,
@@ -213,37 +215,41 @@ impl PartCase {
     /// Empties the case for its part, its capacity kept.
     #[inline]
     fn restart(&mut self) {
-        self.transforms.recycle();
-        self.sets.recycle();
+        self.transforms.restart();
+        self.sets.restart();
         self.sheared = 0;
         self.notices = 0;
         self.set_notices = 0;
     }
 
     /// Hands the case over to `publication`: each family that holds a record exchanged against
-    /// one lane, a spare of `reserves` past the highest mark of the slot, what the step wrote
-    /// noted in `wrote`, the rows published sheared counted, then the case emptied.
+    /// one lane, a spare of `reserves` past the highest mark of the slot, after the lanes of
+    /// `pieces` it filled before; what the step wrote noted in `wrote`, the rows published sheared
+    /// counted, then the case emptied.
+    ///
+    /// # Errors
+    ///
+    /// `task.output_busy`: a lane of `pieces` still borrowed, a fault of construction.
     #[inline]
     fn hand_to(
         &mut self,
         publication: &mut SlotPublication,
-        reserves: &mut PublishReserves,
+        (reserves, pieces): (&mut PublishReserves, &Pieces),
         wrote: &mut StepWrote,
-    ) {
-        if !self.transforms.is_empty() {
-            wrote.transforms.note(&self.transforms);
-            publication
-                .transforms_mut()
-                .exchange_reserved(&mut self.transforms, &mut reserves.transforms);
-        }
-        if !self.sets.is_empty() {
-            wrote.sets.note(&self.sets);
-            publication
-                .sets_mut()
-                .exchange_reserved(&mut self.sets, &mut reserves.sets);
-        }
+    ) -> Result<(), OutputError> {
+        hand_family(
+            (&mut self.transforms, &pieces.transforms),
+            (publication.transforms_mut(), &mut reserves.transforms),
+            &mut wrote.transforms,
+        )?;
+        hand_family(
+            (&mut self.sets, &pieces.sets),
+            (publication.sets_mut(), &mut reserves.sets),
+            &mut wrote.sets,
+        )?;
         publication.count_sheared(self.sheared);
         self.restart();
+        Ok(())
     }
 
     /// Raises each buffer of the case, emptied, below the room of its family in `reserves`, so
@@ -254,15 +260,36 @@ impl PartCase {
     #[cold]
     #[inline(never)]
     fn raise_to(&mut self, reserves: &PublishReserves) {
-        raise_buffer(&mut self.transforms, reserves.transforms.room());
-        raise_buffer(&mut self.sets, reserves.sets.room());
+        raise_buffer(&mut self.transforms.open, reserves.transforms.room());
+        raise_buffer(&mut self.sets.open, reserves.sets.room());
     }
 
     /// `raise_to` for a case past the parts of the round: a buffer never used is not made.
     fn raise_used_to(&mut self, reserves: &PublishReserves) {
-        raise_used(&mut self.transforms, reserves.transforms.room());
-        raise_used(&mut self.sets, reserves.sets.room());
+        raise_used(&mut self.transforms.open, reserves.transforms.room());
+        raise_used(&mut self.sets.open, reserves.sets.room());
     }
+}
+
+/// Hands `case`, one family of a case, over to the lanes `lanes` of a slot: the lanes of `pieces` it
+/// filled, then the one it wrote last, exchanged against `reserve`.
+#[inline]
+fn hand_family(
+    (case, pieces): (&mut CaseLanes, &PieceList),
+    (lanes, reserve): (&mut super::lanes::Lanes, &mut LaneReserve<TransformRecord>),
+    wrote: &mut FamilyWrote,
+) -> Result<(), OutputError> {
+    if case.open.is_empty() {
+        return Ok(());
+    }
+    wrote.lanes += 1;
+    case.each_filled(pieces, |lane| {
+        wrote.need = wrote.need.max(lane.len());
+        lanes.family_mut().take_piece(lane);
+    })?;
+    wrote.need = wrote.need.max(case.open.len());
+    lanes.exchange_reserved(&mut case.open, reserve);
+    Ok(())
 }
 
 /// Makes `buffer`, empty, again at `room` when it holds less, unless it was never used.
@@ -291,6 +318,10 @@ pub(crate) struct PublishReserves {
     sets: LaneReserve<TransformRecord>,
     /// Those of the channels the systems of the modules write.
     channels: ChannelsReserve,
+    /// The lanes the next step that says again what a late view missed goes on in: filled at the
+    /// launch of its lot (`ready_pieces`), lent to the feed by its node 1 (`PublishFeed::rejoin`),
+    /// given back by its node 10 (`PublishFeed::take_pieces`).
+    pieces: Pieces,
     /// Whether a mark rose, or a slot held lanes of a peak, since it was last asked
     /// (`take_moved`).
     moved: bool,
@@ -359,9 +390,54 @@ impl PublishReserves {
         self.channels.make_ready(publication.channels_mut(), steps);
     }
 
+    /// The lanes the step of a lot of `steps` steps in `slot` that says again what a late view
+    /// missed will go on in, by family, and their room in the slot. Such a step says no more than the
+    /// steps the view did not read, which fill the lanes `missed` (`FrameRing::lanes_not_read`), and
+    /// those of its own lot: as many lanes hold it, whatever part writes them. Those `feed` still
+    /// holds, for want of a step that published, first. Off the steps, before the lot leaves.
+    pub(crate) fn ready_pieces(
+        &mut self,
+        slot: &mut FrameSlot,
+        ([transforms, sets], steps): ([usize; 2], usize),
+        feed: Option<&PublishFeed>,
+    ) {
+        if let Some(feed) = feed {
+            feed.take_pieces(self);
+        }
+        let ready = |lanes: &mut super::lanes::Lanes,
+                     reserve: &mut LaneReserve<TransformRecord>,
+                     pieces: &mut PieceList,
+                     missed: usize| {
+            let wanted = missed
+                .saturating_add(lanes.used() as usize)
+                .saturating_add(steps.saturating_mul(reserve.width()));
+            pieces.fill(wanted, reserve);
+            lanes.family_mut().ready_pieces(wanted);
+        };
+        let (publication, pieces) = (slot.publication_mut(), &mut self.pieces);
+        ready(
+            publication.transforms_mut(),
+            &mut self.transforms,
+            &mut pieces.transforms,
+            transforms,
+        );
+        ready(
+            publication.sets_mut(),
+            &mut self.sets,
+            &mut pieces.sets,
+            sets,
+        );
+    }
+
+    /// Whether lanes wait for a step that says again what a late view missed.
+    #[inline]
+    pub(crate) fn holds_pieces(&self) -> bool {
+        !self.pieces.is_empty()
+    }
+
     /// Makes, in `room`, the room of the joins `slot`, one a late view joins `steps` more steps
     /// to, will need: a vector for each family of the placements that will be short
-    /// (`LaneFamily::room_wanted`), and those of the channels (`ChannelsReserve::hold_join_room`).
+    /// (`hold_lanes_room`), and those of the channels (`ChannelsReserve::hold_join_room`).
     /// At the launch of a lot, off the steps (`FrameRing::ready_joins`).
     pub(crate) fn hold_join_room(
         &mut self,
@@ -369,17 +445,38 @@ impl PublishReserves {
         steps: usize,
         room: &mut PublicationRoom,
     ) {
-        let publication = slot.publication_mut();
-        let transforms = publication.transforms().family();
-        let round = room.round;
-        if let Some(total) = transforms.room_wanted(&self.transforms, steps) {
-            hold_in(&mut room.transforms, total, 1, round);
-        }
-        if let Some(total) = publication.sets().family().room_wanted(&self.sets, steps) {
-            hold_in(&mut room.sets, total, 1, round);
-        }
+        self.hold_lanes_room(slot, steps, room);
         self.channels
-            .hold_join_room(publication.channels_mut(), steps, room);
+            .hold_join_room(slot.publication_mut().channels_mut(), steps, room);
+    }
+
+    /// The part of `hold_join_room` for the placements: a vector for each family that will be short
+    /// (`LaneFamily::room_wanted`), the lanes of a step that says again counted.
+    pub(crate) fn hold_lanes_room(
+        &self,
+        slot: &FrameSlot,
+        steps: usize,
+        room: &mut PublicationRoom,
+    ) {
+        let (publication, round) = (slot.publication(), room.round);
+        for (lanes, reserve, pieces, room) in [
+            (
+                publication.transforms(),
+                &self.transforms,
+                &self.pieces.transforms,
+                &mut room.transforms,
+            ),
+            (
+                publication.sets(),
+                &self.sets,
+                &self.pieces.sets,
+                &mut room.sets,
+            ),
+        ] {
+            if let Some(total) = lanes.family().room_wanted(reserve, steps, pieces.len()) {
+                hold_in(room, total, 1, round);
+            }
+        }
     }
 
     /// Whether the memory it keeps is to be watched: a mark rose, or a slot held lanes of a peak
@@ -428,13 +525,22 @@ impl PublishReserves {
         feed: Option<&PublishFeed>,
     ) -> TrimBytes {
         let mut bytes = TrimBytes::default();
-        for (reserve, kept, family) in [
-            (&mut self.transforms, transforms, Family::Transforms),
-            (&mut self.sets, sets, Family::Sets),
+        if let Some(feed) = feed.filter(|feed| !feed.rejoins()) {
+            feed.take_pieces(self);
+        }
+        for (reserve, kept, family, pieces) in [
+            (
+                &mut self.transforms,
+                transforms,
+                Family::Transforms,
+                &mut self.pieces.transforms,
+            ),
+            (&mut self.sets, sets, Family::Sets, &mut self.pieces.sets),
         ] {
             if !reserve.marked() {
                 continue;
             }
+            bytes.freed = bytes.freed.saturating_add(reserve.give_up(pieces.drain()));
             let kept = if after_peak {
                 Some(reserve.kept_after_peak(keep_permille))
             } else {
@@ -489,20 +595,12 @@ impl Family {
     }
 }
 
-/// What one family of a step wrote: the cases that held a record, and the most records one held.
+/// What one family of a step wrote: the cases that held a record, and the most records one of their
+/// lanes held.
 #[derive(Clone, Copy, Default)]
 struct FamilyWrote {
     lanes: usize,
     need: usize,
-}
-
-impl FamilyWrote {
-    /// Notes a case of the family that holds a record.
-    #[inline]
-    fn note(&mut self, case: &FrameBuffer<TransformRecord>) {
-        self.lanes += 1;
-        self.need = self.need.max(case.len());
-    }
 }
 
 /// What a step wrote, by family.
@@ -532,6 +630,8 @@ pub(crate) struct PublishFeed {
     /// Where the next step that publishes starts from for a late view (`rejoin`); « never » when
     /// none is late.
     rejoin: AtomicU64,
+    /// The lanes the cases of the step of `rejoin` go on in once full; none otherwise.
+    pieces: AtomicRefCell<Pieces>,
     /// One past the highest version of the copies of the world node 1 read at; 0 while it never
     /// read them, so that the version 0 is never taken for « read ».
     read_through: AtomicU64,
@@ -604,6 +704,7 @@ impl PublishFeed {
             carried: AtomicRefCell::new(FrameBuffer::new(account, 0)),
             published: AtomicU64::new(PublishCursor::NEVER.raw()),
             rejoin: AtomicU64::new(PublishCursor::NEVER.raw()),
+            pieces: AtomicRefCell::new(Pieces::default()),
             fresh: AtomicBool::new(true),
             account,
             rounds: ChannelRounds::new(FramePipelineSettings::default().trim_keep_permille),
@@ -654,10 +755,43 @@ impl PublishFeed {
     /// that wait for the view were published after, so that it says all they said
     /// (`FrameSlot::fold`). Kept for the next step whose types moved (`plan_at`): while nothing
     /// changes, nothing is said again. The cursor of the channels stays: their values all reach the
-    /// view, once.
+    /// view, once. It publishes what several steps did: its cases, once full, go on in the lanes
+    /// `reserves` holds for it (`PublishReserves::ready_pieces`), exchanged against those here.
     #[inline]
-    pub(crate) fn rejoin(&self, since: PublishCursor) {
+    pub(crate) fn rejoin(&self, since: PublishCursor, reserves: &mut PublishReserves) {
         self.rejoin.store(since.raw(), Ordering::Relaxed);
+        // An exclusive node: no part holds them, or the cases grow.
+        if let Ok(mut pieces) = self.pieces.try_borrow_mut() {
+            core::mem::swap(&mut *pieces, &mut reserves.pieces);
+        }
+    }
+
+    /// Whether a step that says again what a late view missed is still to come.
+    pub(crate) fn rejoins(&self) -> bool {
+        PublishCursor::of_raw(self.rejoin.load(Ordering::Relaxed)) != PublishCursor::NEVER
+    }
+
+    /// Gives the lanes the cases did not take back to `reserves`: node 10 once the round is handed
+    /// over, the launch of the next lot of a late view, and the trim. One test without any.
+    /// Moves only, nothing allocated nor freed.
+    #[inline]
+    pub(crate) fn take_pieces(&self, reserves: &mut PublishReserves) {
+        let Ok(mut pieces) = self.pieces.try_borrow_mut() else {
+            return;
+        };
+        if pieces.is_empty() {
+            return;
+        }
+        pieces.transforms.give_back(&mut reserves.transforms);
+        pieces.sets.give_back(&mut reserves.sets);
+        if reserves.pieces.is_empty() {
+            core::mem::swap(&mut *pieces, &mut reserves.pieces);
+        }
+    }
+
+    /// The lanes of `rejoin`, for the parts of a round to share.
+    fn pieces(&self) -> Result<AtomicRef<'_, Pieces>, OutputError> {
+        self.pieces.try_borrow().map_err(|_| OutputError::Busy)
     }
 
     /// The cursor a step that publishes starts from, `cursor` being that of the feed: moved back to
@@ -852,12 +986,16 @@ impl PublishFeed {
         }
         let mut sheared = 0_u64;
         let mut wrote = StepWrote::default();
-        for part in 0..parts {
-            self.output.write(part, |case| {
-                sheared = sheared.saturating_add(case.sheared);
-                case.hand_to(slot.publication_mut(), reserves, &mut wrote);
-            })?;
+        {
+            let pieces = self.pieces()?;
+            for part in 0..parts {
+                self.output.write(part, |case| {
+                    sheared = sheared.saturating_add(case.sheared);
+                    case.hand_to(slot.publication_mut(), (reserves, &pieces), &mut wrote)
+                })??;
+            }
         }
+        self.take_pieces(reserves);
         reserves
             .transforms
             .note_step(wrote.transforms.lanes, wrote.transforms.need, self.account);
@@ -870,6 +1008,9 @@ impl PublishFeed {
         reserves.moved |=
             made | reserves.transforms.take_left_rose() | reserves.sets.take_left_rose();
         if made {
+            let lanes = reserves.transforms.backlog_spares();
+            reserves.pieces.transforms.hold(lanes);
+            reserves.pieces.sets.hold(reserves.sets.backlog_spares());
             let raised = self.raise_cases(reserves, parts);
             // A case still borrowed is a fault of construction: the step goes on, such a case
             // grows in a walk later at worst.
@@ -925,21 +1066,21 @@ impl PublishFeed {
             let _brought = self.output.write(part, |case| {
                 if part < written {
                     if transforms {
-                        bytes.add(reserves.transforms.bring(&mut case.transforms));
+                        bytes.add(reserves.transforms.bring(&mut case.transforms.open));
                     }
                     if sets {
-                        bytes.add(reserves.sets.bring(&mut case.sets));
+                        bytes.add(reserves.sets.bring(&mut case.sets.open));
                     }
                 } else {
                     if transforms {
                         bytes.freed = bytes
                             .freed
-                            .saturating_add(reserves.transforms.lower(&mut case.transforms));
+                            .saturating_add(reserves.transforms.lower(&mut case.transforms.open));
                     }
                     if sets {
                         bytes.freed = bytes
                             .freed
-                            .saturating_add(reserves.sets.lower(&mut case.sets));
+                            .saturating_add(reserves.sets.lower(&mut case.sets.open));
                     }
                 }
             });
@@ -986,16 +1127,22 @@ impl PublishFeed {
     #[cold]
     #[inline(never)]
     fn throw_round(&self, parts: u32) -> Result<bool, OutputError> {
-        let mut carried = self.carried_mut()?;
+        let (mut carried, pieces) = (self.carried_mut()?, self.pieces()?);
+        let mut carry = |lane: &mut FrameBuffer<TransformRecord>| {
+            for record in lane.iter() {
+                if record.has(flags::TELEPORT) {
+                    carried.push(record.instance);
+                }
+            }
+        };
         for part in 0..parts {
             self.output.write(part, |case| {
-                for record in case.transforms.iter() {
-                    if record.has(flags::TELEPORT) {
-                        carried.push(record.instance);
-                    }
-                }
+                case.transforms
+                    .each_filled(&pieces.transforms, &mut carry)?;
+                carry(&mut case.transforms.open);
                 case.restart();
-            })?;
+                Ok(())
+            })??;
         }
         self.close_round();
         Ok(!carried.is_empty())
@@ -1039,7 +1186,8 @@ impl PublishFeed {
     /// `parts` cases of the round, but to an index the first case says vanished: the record
     /// after its disappearance is an entry, which never slides, and the jump carried was that of
     /// the entity gone. The order of the disappearances says nothing: they are sorted to be
-    /// searched. For a round that carries jumps, after a fault only.
+    /// searched. For a round that carries jumps, after a fault only: each of its cases is one lane
+    /// (`Pieces::start`).
     ///
     /// # Errors
     ///
@@ -1048,19 +1196,19 @@ impl PublishFeed {
     #[inline(never)]
     fn give_carried_jumps(&self, carried: &[u32], parts: u32) -> Result<(), OutputError> {
         self.output.write(0, |first| {
-            let (vanished, walked) = first.transforms.split_at_mut(first.notices);
+            let (vanished, walked) = first.transforms.open.split_at_mut(first.notices);
             vanished.sort_unstable_by_key(|record| record.instance);
             give_jumps(carried, vanished, walked);
             let vanished: &[TransformRecord] = vanished;
             give_jumps(
                 carried,
                 vanished,
-                first.sets.split_at_mut(first.set_notices).1,
+                first.sets.open.split_at_mut(first.set_notices).1,
             );
             for part in 1..parts {
                 self.output.write(part, |case| {
-                    give_jumps(carried, vanished, &mut case.transforms);
-                    give_jumps(carried, vanished, &mut case.sets);
+                    give_jumps(carried, vanished, &mut case.transforms.open);
+                    give_jumps(carried, vanished, &mut case.sets.open);
                 })?;
             }
             Ok(())
@@ -1239,6 +1387,11 @@ impl PublishNode {
             state.tolerance = f64::from_bits(feed.tolerance.load(Ordering::Relaxed));
             state.threads = feed.threads.load(Ordering::Relaxed);
         }
+        match feed.pieces() {
+            // The jumps carried are given to cases of one lane.
+            Ok(pieces) => pieces.start(!carries),
+            Err(error) => return self.fail(&mut state, error.code()),
+        }
         // What is gone since the cursor, at the head of the first case, emptied first; a gap of
         // the log makes the publication complete.
         let (since, told) = match self.tell_removals(share, since) {
@@ -1366,6 +1519,7 @@ impl PublishNode {
             return Ok((None, false));
         };
         let [global, late, cpu] = self.watched;
+        let pieces = self.feed.pieces().map_err(|error| error.code())?;
         let mut told = false;
         let read = self
             .read_removals(share, after, &mut |_, record| {
@@ -1385,9 +1539,9 @@ impl PublishNode {
                 };
                 let notice = TransformRecord::notice(record.entity().raw().index(), said);
                 if said == flags::VANISHED {
-                    first.transforms.push(notice);
+                    first.transforms.push(notice, &pieces.transforms);
                 }
-                first.sets.push(notice);
+                first.sets.push(notice, &pieces.sets);
             })
             .map_err(|error| error.code())?;
         if read.gap.is_some() {
@@ -1397,8 +1551,8 @@ impl PublishNode {
             return Ok((None, false));
         }
         if let Some(first) = first {
-            first.notices = first.transforms.len();
-            first.set_notices = first.sets.len();
+            first.notices = first.transforms.open.len();
+            first.set_notices = first.sets.open.len();
         }
         Ok((Some(after), told))
     }
@@ -1455,12 +1609,16 @@ impl PublishNode {
         let mut query = share
             .query(query, run)
             .map_err(|error| TaskFault { code: error.code() })?;
+        let pieces = self
+            .feed
+            .pieces()
+            .map_err(|error| TaskFault { code: error.code() })?;
         let walked = self.feed.output.write(part, |case| {
             // The first case holds the notices of the plan, which emptied it.
             if part > 0 {
                 case.restart();
             }
-            walk(&mut query, case, state.tolerance, state.since)
+            walk(&mut query, (case, &pieces), state.tolerance, state.since)
         });
         walked
             .map_err(|error| TaskFault { code: error.code() })?
@@ -1475,7 +1633,7 @@ impl PublishNode {
 #[inline]
 fn walk<F: RowFilter>(
     query: &mut t3dd_ecs::Query<'_, Walked, F>,
-    case: &mut PartCase,
+    (case, pieces): (&mut PartCase, &Pieces),
     tolerance: f64,
     since: Option<WorldVersion>,
 ) -> Result<(), EcsError> {
@@ -1511,9 +1669,9 @@ fn walk<F: RowFilter>(
                 decomposed.rotation,
                 decomposed.scale,
             );
-            case.transforms.push(record);
+            case.transforms.push(record, &pieces.transforms);
             if bits & SET_FLAGS != 0 {
-                case.sets.push(record);
+                case.sets.push(record, &pieces.sets);
             }
             if jumped {
                 jump.set(at, !JUMPED);

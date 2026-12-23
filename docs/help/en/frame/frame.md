@@ -515,6 +515,8 @@ them:
   entities that changed in that window, each once per step. A still scene publishes nothing.
   - The memory of the states does not grow with the delay. That of the events follows their
     number, until the display counts as hidden.
+  - A step that publishes again takes more lanes of the reserve (`frame.publish.reserve_ticks`),
+    each at its usual size, and gives them back once read: no step allocates for a delay.
   - After steps left out, an entity is placed at its new state and does not slide into it.
   - A consumer added to or removed from a display while a display behind it is late changes
     nothing for the track: the slots read before and after the change join all the same. A

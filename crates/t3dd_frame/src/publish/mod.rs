@@ -28,6 +28,7 @@ mod consumer;
 mod join_room;
 mod lanes;
 mod node;
+mod pieces;
 mod record;
 mod registry;
 mod saturation;

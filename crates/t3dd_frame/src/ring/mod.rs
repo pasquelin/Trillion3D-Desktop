@@ -833,6 +833,15 @@ struct Out {
     stage: u16,
     read: u64,
     joins_round: u64,
+    /// The lanes in use it left with (`lanes_in_use`).
+    lanes: [usize; 2],
+}
+
+/// The lanes in use of `slot`, of the placements and of the display sets.
+#[inline]
+fn lanes_in_use(slot: &FrameSlot) -> [usize; 2] {
+    let publication = slot.publication();
+    [publication.transforms(), publication.sets()].map(|lanes| lanes.used() as usize)
 }
 
 /// The bit of the stage of rank `rank` among those that read a slot: none past the sixty-fourth,
@@ -1473,6 +1482,21 @@ impl FrameRing {
         since
     }
 
+    /// The lanes in use of every slot that waits or is out in an image, of the placements and of the
+    /// display sets: no step that says again what a late view missed (`late_since`) fills more. A
+    /// walk of the slots, for a lot that carries such a step only.
+    pub(crate) fn lanes_not_read(&self) -> [usize; 2] {
+        let waiting = self
+            .waiting
+            .iter()
+            .map(|waiting| lanes_in_use(&waiting.slot));
+        waiting
+            .chain(self.out.iter().map(|out| out.lanes))
+            .fold([0; 2], |[transforms, sets], [more, more_sets]| {
+                [transforms + more, sets + more_sets]
+            })
+    }
+
     /// Whether a lot that ends at step `end` may need the room of a join (`ready_joins`): a stage
     /// may skip, and more steps than a slot holds lie between the first step of the oldest slot
     /// that waits and `end`. Otherwise `ready_joins` would make no room: each slot it makes the
@@ -1527,8 +1551,12 @@ impl FrameRing {
             // in an image, or this lot's), may be joined to it.
             let more = usize::try_from(end.0.saturating_sub(slot.end.0)).unwrap_or(usize::MAX);
             let total = slot.steps.len().saturating_add(more);
-            // Within the steps of a slot, its own vectors hold the join: no view is late.
+            // Within the steps of a slot, its own vectors hold the join: no view is late. The lanes
+            // a step says again what a view missed in may pass them.
             if total <= slot.capacity {
+                if reserves.holds_pieces() {
+                    reserves.hold_lanes_room(slot, more, &mut self.room.publication);
+                }
                 continue;
             }
             if slot.steps.capacity() < total {
@@ -1763,6 +1791,7 @@ impl FrameRing {
             Self::count(&mut self.pending_ticks, &mut waiting.slot, counted);
             let (first, end, read) = (waiting.slot.first(), waiting.slot.end(), waiting.read);
             let joins_round = waiting.slot.joins_round;
+            let lanes = lanes_in_use(&waiting.slot);
             if let Err(mut slot) = take(waiting.slot) {
                 Self::count(&mut self.pending_ticks, &mut slot, before);
                 self.waiting.insert(at, Waiting::new(slot, stage, read));
@@ -1782,6 +1811,7 @@ impl FrameRing {
                     stage,
                     read,
                     joins_round,
+                    lanes,
                 });
             }
         }

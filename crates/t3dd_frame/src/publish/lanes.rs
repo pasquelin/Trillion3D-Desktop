@@ -179,6 +179,27 @@ impl<T> LaneFamily<T> {
         }
     }
 
+    /// Takes `lane`, full, a lane of the step under way past those the marks foresee
+    /// (`PieceList`), and leaves an empty buffer without room in its place. The lanes the family
+    /// keeps for the steps to come stay, after it. Within the room of the vector, made at the launch
+    /// of the lot (`ready_pieces`): nothing allocated.
+    pub(crate) fn take_piece(&mut self, lane: &mut FrameBuffer<T>) {
+        let account = lane.account();
+        self.lot_need = self.lot_need.max(lane.len());
+        self.own_need = None;
+        self.hold_closed_steps(account);
+        let last = self.lanes.len();
+        self.lanes
+            .push(core::mem::replace(lane, FrameBuffer::new(account, 0)));
+        self.lanes.swap(self.used, last);
+        self.used += 1;
+    }
+
+    /// Room in its vector for `pieces` lanes more than it holds (`take_piece`). Off the steps.
+    pub(crate) fn ready_pieces(&mut self, pieces: usize) {
+        self.lanes.reserve(pieces);
+    }
+
     /// At the trim of the lot of service, off the steps, the lanes of a free slot brought to the
     /// marks of `reserve` (`LaneReserve::lower_marks`): the lanes past its width given back to its
     /// spares when they hold the room and a place is left, given up otherwise; each lane it keeps
@@ -472,10 +493,10 @@ impl<T> LaneFamily<T> {
             .used
             .saturating_add(steps.saturating_mul(reserve.width));
         self.lanes.reserve(wanted.saturating_sub(self.lanes.len()));
-        while self.lanes.len() < wanted {
-            let lane = reserve.take_spare();
-            self.lanes
-                .push(lane.unwrap_or_else(|| FrameBuffer::new(account, reserve.room)));
+        while self.lanes.len() < wanted
+            && let Some(lane) = reserve.spare_or_made()
+        {
+            self.lanes.push(lane);
         }
     }
 
@@ -501,13 +522,19 @@ impl<T> LaneFamily<T> {
     }
 
     /// The vector of lanes it needs to hold `steps` more steps of the width of `reserve`, past
-    /// those it holds, when its own is short of it: rounded up to a power of two, as a growing
-    /// vector doubles. None when it has the room.
-    pub(crate) fn room_wanted(&self, reserve: &LaneReserve<T>, steps: usize) -> Option<usize> {
+    /// those it holds, and `pieces` lanes more (`take_piece`), when its own is short of it: rounded
+    /// up to a power of two, as a growing vector doubles. None when it has the room.
+    pub(crate) fn room_wanted(
+        &self,
+        reserve: &LaneReserve<T>,
+        steps: usize,
+        pieces: usize,
+    ) -> Option<usize> {
         let total = self
             .lanes
             .len()
-            .saturating_add(steps.saturating_mul(reserve.width));
+            .saturating_add(steps.saturating_mul(reserve.width))
+            .saturating_add(pieces);
         (self.lanes.capacity() < total).then(|| total.next_power_of_two())
     }
 
@@ -814,6 +841,39 @@ impl<T> LaneReserve<T> {
         self.spares.pop()
     }
 
+    /// A spare, or a lane made at the room when none is left; none before a step marked the reserve.
+    /// Off the steps.
+    pub(crate) fn spare_or_made(&mut self) -> Option<FrameBuffer<T>> {
+        let account = self.account?;
+        let spare = self.take_spare();
+        Some(spare.unwrap_or_else(|| FrameBuffer::new(account, self.room)))
+    }
+
+    /// Puts a lane at the room in place of `lane`, empty, when it holds less. Off the steps.
+    pub(crate) fn raise_to_room(&mut self, lane: &mut FrameBuffer<T>) {
+        if lane.capacity() < self.room
+            && let Some(raised) = self.spare_or_made()
+        {
+            *lane = raised;
+        }
+    }
+
+    /// Gives up `lanes` at the trim of the lot of service (`take_gone`). The bytes given up.
+    pub(crate) fn give_up(&mut self, lanes: impl Iterator<Item = FrameBuffer<T>>) -> u64 {
+        let mut freed = 0_u64;
+        for lane in lanes {
+            freed = freed.saturating_add(bytes_of::<T>(lane.capacity()));
+            self.gone.push(lane);
+        }
+        freed
+    }
+
+    /// The most lanes one of its steps wrote.
+    #[inline]
+    pub(crate) fn width(&self) -> usize {
+        self.width
+    }
+
     /// A spare of the part of a slot (`LaneFamily::adopt`); none when every part is taken.
     #[inline]
     fn take_covered(&mut self) -> Option<FrameBuffer<T>> {
@@ -896,7 +956,7 @@ impl<T> LaneReserve<T> {
 
     /// The spares of the backlogs the ring may hold at once.
     #[inline]
-    fn backlog_spares(&self) -> usize {
+    pub(crate) fn backlog_spares(&self) -> usize {
         self.steps
             .saturating_mul(self.width)
             .saturating_mul(self.sets)
@@ -933,7 +993,7 @@ impl<T> LaneReserve<T> {
     /// Whether `lane` would be taken back among the spares: it holds the room and a place is
     /// left. A lane refused stays where it is, never freed in a step.
     #[inline]
-    fn takes_back(&self, lane: &FrameBuffer<T>) -> bool {
+    pub(crate) fn takes_back(&self, lane: &FrameBuffer<T>) -> bool {
         lane.capacity() >= self.room && self.has_place()
     }
 
@@ -945,7 +1005,7 @@ impl<T> LaneReserve<T> {
 
     /// Takes `lane`, emptied, back among the spares (`takes_back` said yes).
     #[inline]
-    fn give_back(&mut self, mut lane: FrameBuffer<T>) {
+    pub(crate) fn give_back(&mut self, mut lane: FrameBuffer<T>) {
         lane.recycle();
         self.spares.push(lane);
     }

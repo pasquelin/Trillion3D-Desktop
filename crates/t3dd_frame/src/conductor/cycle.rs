@@ -8432,12 +8432,17 @@ impl FrameConductor {
             let steps = usize::try_from(plan.ticks).unwrap_or(usize::MAX);
             slot.reserve_steps(steps);
             lot.reserves.make_ready(slot, steps);
+            if lot_rejoin.is_some() {
+                let missed = entry.ring.lanes_not_read();
+                lot.reserves
+                    .ready_pieces(slot, (missed, steps), lot.publication.as_deref());
+            }
         }
         // The slot each view that may skip joins the steps of this lot to gets the room of that
         // join, and of the joins of the slots that wait behind it: a stage that shows every step
         // may hand it many at once. In an ordinary lot, whose joins fit in their slots, two tests
         // of the ring and no walk (`FrameRing::joins_ahead`).
-        if lot.slot.is_some() && entry.ring.joins_ahead(plan.end()) {
+        if lot.slot.is_some() && (lot_rejoin.is_some() || entry.ring.joins_ahead(plan.end())) {
             entry.ring.ready_joins(plan.end(), &mut lot.reserves);
         }
         if let Some(history) = lot.history.as_mut() {
