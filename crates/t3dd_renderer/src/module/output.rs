@@ -341,6 +341,13 @@ impl DrawnOutput {
         }
     }
 
+    /// Takes back what was given, if anything: whether it is to be asked again.
+    fn withdraw(&mut self, sink: &ContributionSink) -> bool {
+        self.given = None;
+        self.deposited = self.deposited && !self.leave(sink);
+        self.deposited
+    }
+
     /// Takes its passes back, a painted interface left alone in their place. Whether it is done: the
     /// queue of the graph may be full.
     fn leave(&self, sink: &ContributionSink) -> bool {
@@ -498,11 +505,7 @@ impl DrawnOutput {
     pub(super) fn give(&mut self, making: &Making<'_>, scenes: &[WorldScene]) -> Made {
         let mut made = Made::default();
         if self.worlds.is_empty() {
-            if self.deposited {
-                made.again = !self.leave(making.sink);
-                self.deposited = made.again;
-            }
-            self.given = None;
+            made.again = self.withdraw(making.sink);
             self.drawing = OutputDrawing::WithoutView;
             return made;
         }
@@ -547,6 +550,7 @@ impl DrawnOutput {
         if painted.is_some()
             && let Some(Err(error)) = planned.map(|(screen, shared)| screen.plan(shared))
         {
+            made.again = self.withdraw(making.sink);
             self.drawing = kept_by_the_painter(error);
             return made;
         }

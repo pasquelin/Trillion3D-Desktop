@@ -780,6 +780,8 @@ pub(crate) struct PaintedWords {
     /// Whether it could not take the covers of a view: the view of that image is drawn under what
     /// the texture held before.
     covers_refused: AtomicBool,
+    /// The images in a row that could not take them.
+    covers_missed: AtomicU32,
     /// The form of the graph whose texture the image being made filled with the covers of its
     /// packet; `NO_FORM` when it did not.
     covers_written: AtomicU64,
@@ -836,6 +838,7 @@ impl PaintedWords {
             written: AtomicU64::new(NO_IMAGE),
             refused: AtomicBool::new(false),
             covers_refused: AtomicBool::new(false),
+            covers_missed: AtomicU32::new(0),
             covers_written: AtomicU64::new(NO_FORM),
             covers_held: AtomicU64::new(NO_FORM),
             applied: AtomicU64::new(NO_IMAGE),
@@ -953,11 +956,14 @@ impl PaintedWords {
 
     /// Whether the output `texture` may be shown: it holds a painted image, or the image being made
     /// wrote one. An output just made whose first image found no room is not shown, nor an image
-    /// whose covers found none: the screen keeps the one before until they are sent. Always for a
-    /// window nobody paints.
+    /// whose covers found none: the screen keeps the one before until they are sent, for a bounded
+    /// number of images (`present.painted.retries_most`): a card without memory freezes no window.
+    /// Always for a window nobody paints.
     pub(crate) fn shows(&self, texture: TextureId) -> bool {
         !self.opened.load(Ordering::Acquire)
-            || !self.covers_refused.load(Ordering::Acquire)
+            || (!self.covers_refused.load(Ordering::Acquire)
+                || self.covers_missed.load(Ordering::Relaxed)
+                    >= self.retries_most.load(Ordering::Relaxed))
                 && (self.written.load(Ordering::Acquire) != NO_IMAGE
                     || self.holds.load(Ordering::Acquire) == texture.raw().to_word())
     }
@@ -1009,7 +1015,12 @@ impl PaintedWords {
         }
         let written = self.written.swap(NO_IMAGE, Ordering::AcqRel);
         let refused = self.refused.swap(false, Ordering::AcqRel);
-        self.covers_refused.store(false, Ordering::Release);
+        if self.covers_refused.swap(false, Ordering::AcqRel) {
+            // A few images: it never comes round.
+            self.covers_missed.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.covers_missed.store(0, Ordering::Relaxed);
+        }
         let covers = self.covers_written.swap(NO_FORM, Ordering::AcqRel);
         let taken = self.taken.load();
         if whole {
@@ -1836,6 +1847,43 @@ mod tests {
         );
     }
 
+    /// The pass of the covers is new at the image that sends them, and the same at the next ones: the
+    /// view under them is not drawn again. Fault to be seen: new at each image.
+    #[test]
+    fn covers_that_stay_keep_the_stamp_of_their_pass() {
+        let (shared, mut layer) = painter();
+        let mut set = PassSetBuilder::new(ContributionId(1), 1);
+        let held = set.texture(
+            COVERS_HELD,
+            &DeclaredTextureDesc {
+                extent: Extent::OutputScaled {
+                    permille: PERMILLE_U32,
+                },
+                format: TextureFormat::Bgra8Unorm,
+                mips: 1,
+                layers: 1,
+                samples: 1,
+            },
+        );
+        let mut pass = set.pass(COVERS_PASS);
+        let sent = CoversSend {
+            shared: Arc::clone(&shared),
+            to: pass.copy_to(DeclaredResource::Texture(held)).token(),
+        };
+        let facts = ImageFacts::default();
+        let view = ViewPlace::new(Area::new(10, 10, 50, 40));
+        let _ = painted(&mut layer, &ChangedAreas::whole(), Some(&view));
+        shared.painted.latch();
+        assert_eq!(sent.stamp(&facts), Stamp::ALWAYS, "sent");
+        assert!(!image(&shared, true));
+        assert_eq!(sent.stamp(&facts), HELD_STAMP, "nothing to send");
+        // Around the view alone.
+        let around = painted(&mut layer, &changes(&[Area::new(0, 0, 4, 4)]), Some(&view));
+        assert!(around.contains(&Area::new(0, 0, 4, 4)));
+        shared.painted.latch();
+        assert_eq!(sent.stamp(&facts), HELD_STAMP, "the covers as they were");
+    }
+
     /// A packet whose covers found no room is not in the output, though the rest of it is: it is sent
     /// again, and the image without them is not shown. Faults to be seen: the image taken for applied,
     /// the bar never drawn; the image shown, the bar drawn from a texture that holds nothing.
@@ -1854,6 +1902,24 @@ mod tests {
         assert!(!shared.painted.shows(output), "without its covers");
         assert!(image(&shared, true), "another image is asked");
         assert!(shared.painted.shows(output), "the next one is");
+        // A card without memory refuses them for good.
+        let most = shared.painted.retries_most.load(Ordering::Relaxed);
+        for _ in 1..most {
+            shared.painted.covers_refused.store(true, Ordering::Release);
+            assert!(!shared.painted.shows(output));
+            let _ = image(&shared, true);
+        }
+        shared.painted.covers_refused.store(true, Ordering::Release);
+        assert!(shared.painted.shows(output), "never frozen for good");
+        shared.painted.refused.store(true, Ordering::Release);
+        let again = layer.hand(
+            IMAGE,
+            &ChangedAreas::whole(),
+            Some(&view),
+            &mut |_, _, _| {},
+        );
+        assert_eq!(again, Handed::Taken);
+        assert!(image(&shared, true));
         assert!(shared.painted.pending());
         assert!(!image(&shared, true));
         assert!(!shared.painted.pending());
