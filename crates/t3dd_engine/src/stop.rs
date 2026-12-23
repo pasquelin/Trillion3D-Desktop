@@ -363,7 +363,7 @@ mod tests {
         PANICS_READ_AT_MOST, a_worker_panics, a_worker_panics_in, wait_until,
     };
     use crate::service_only::test_host::{
-        TRIAL_PROGRAM, TestHost, end_told, host, host_of, host_of_project, host_on_project, saving,
+        TRIAL_PROGRAM, TestHost, end_told, host, host_of, host_of_project, host_on_project,
         trial_job,
     };
 
@@ -632,7 +632,9 @@ mod tests {
         );
         let lots = test.host.service_loop();
         lots.lot();
-        lots.scheduler.set_energy_state(&saving());
+        let saving =
+            t3dd_topology::test_support::energy_state(true, t3dd_topology::ThermalLevel::Cool);
+        lots.scheduler.set_energy_state(&saving);
         assert!(lots.scheduler.status().jobs.background_paused, "paused");
         lots.lent.service.mark_user_changed(None);
         let threads = Arc::clone(&test.host.threads);

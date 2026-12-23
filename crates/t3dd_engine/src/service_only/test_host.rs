@@ -103,14 +103,6 @@ fn host_started(program: ProgramCommands, files: MemoryStorage, more: &[&str]) -
     }
 }
 
-/// The state of energy of a machine in its low power mode.
-pub(crate) fn saving() -> t3dd_topology::EnergyState {
-    t3dd_topology::EnergyState {
-        low_power: Some(true),
-        ..t3dd_topology::EnergyState::unread("a test")
-    }
-}
-
 /// The commands of the tests of the stop: two jobs.
 #[t3dd_command::command_set]
 pub(crate) mod trial_commands {
