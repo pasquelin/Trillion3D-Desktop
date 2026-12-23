@@ -21,7 +21,7 @@ use t3dd_platform::{
     DisplayKey, DisplayReadOutcome, DisplayReads, DisplaySource, DisplayTable, HeaderWindow,
     LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost,
     WindowBackend, WindowChange, WindowError, WindowFrame, WindowKeepAlive, WindowMode,
-    WindowModule, WindowSpec,
+    WindowModule, WindowPlace, WindowSpec,
 };
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
@@ -448,6 +448,26 @@ impl NativeWindows for Natives<'_> {
             inner_px: [inner.x, inner.y],
             outer_px: [outer.x, outer.y],
             outer_size_px: [size.width, size.height],
+        })
+    }
+
+    fn place_of(&mut self, id: NativeWindowId) -> Option<WindowPlace> {
+        let window = self.lent(id)?;
+        // Where the system puts it meanwhile is no place to open it at again.
+        if window.is_minimized() == Some(true)
+            || window.is_maximized()
+            || window.fullscreen().is_some()
+        {
+            return None;
+        }
+        let (monitor, outer) = (window.current_monitor()?, window.outer_position().ok()?);
+        let from = monitor.position();
+        Some(WindowPlace::OnDisplay {
+            display: key_of(&monitor),
+            at_px: [
+                outer.x.saturating_sub(from.x),
+                outer.y.saturating_sub(from.y),
+            ],
         })
     }
 
