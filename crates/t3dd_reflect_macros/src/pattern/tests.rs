@@ -649,7 +649,7 @@ fn the_program_capacity_keeps_its_key_default_and_bounds() {
             "T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY"
         )
     );
-    assert_eq!((program.default(), program.bounds()), (256, (141, 4_096)));
+    assert_eq!((program.default(), program.bounds()), (256, (165, 4_096)));
     // The value this build was compiled with is the value read.
     assert_eq!(u64::try_from(PATTERN_PROGRAM_CAPACITY), Ok(program.value()));
 }
@@ -679,7 +679,7 @@ fn a_refused_build_setting_says_its_variable_and_bounds() {
     assert!(
         said.is_err_and(|said| said.starts_with(
             "the build setting `reflect.pattern.program_capacity` \
-             (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`) takes a whole number from 141 to 4096"
+             (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`) takes a whole number from 165 to 4096"
         )),
         "{said:?}"
     );
@@ -761,7 +761,7 @@ fn rust_files(folder: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
 /// tests, compiles at it, and the longest needs it all. This crate is passed over, its tests write
 /// patterns made to be refused; so is a pattern refused at the most room, made to be refused too.
 /// A longer pattern fails here, in whatever crate it is: the bound then rises to its measure.
-/// Fault seen failing: at a bound of 140, the shape of the cursor of a window needs 141.
+/// Fault seen failing: at a bound of 164, the shape of the cursor of a window needs 165.
 #[test]
 fn the_least_capacity_is_the_longest_pattern_of_the_engine() -> Result<(), String> {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

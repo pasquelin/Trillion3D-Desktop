@@ -172,7 +172,7 @@ A pattern stops the build, with a message on its text, when it is outside the su
 it is too big:
 
 - it needs more instructions, once its repetitions are unrolled (`a{3}` is three), than the
-  build setting `reflect.pattern.program_capacity` allows: 256 by default, from 141 to 4 096,
+  build setting `reflect.pattern.program_capacity` allows: 256 by default, from 165 to 4 096,
   set by the variable `T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY` when the engine is built. The
   least value is the longest pattern of the engine, so every value admitted builds the engine;
   a test of the macros of the reflection reads every pattern of the engine and fails when one
