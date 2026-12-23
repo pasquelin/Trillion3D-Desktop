@@ -1875,7 +1875,10 @@ fn a_refresh_held_by_an_image_in_flight_leaves_at_its_end() {
     let (entry, shared) = rig.output();
     let (_, mut stage) = rig.stage(&entry, &shared);
     // This thread plays the conductor: a wake lets its next park return at once.
-    shared.set_conductor(WakeHandle::of_current_thread());
+    shared.set_conductor(
+        WakeHandle::of_current_thread(),
+        t3dd_base::MonotonicClock::start(),
+    );
     shared.push_notice_for_tests(ImageSubmitted {
         image: FrameIndex(1),
         shown: None,
@@ -1895,6 +1898,56 @@ fn a_refresh_held_by_an_image_in_flight_leaves_at_its_end() {
     assert!(
         stage.image_due(at_end.saturating_add(quarter)).is_none(),
         "one image per refresh"
+    );
+}
+
+/// The work of an image ends at its notice, not at its return, which the conductor reads late when
+/// nothing wakes it: a light image read back a whole period later is not a long one. An image whose
+/// notice never left says no work. Fault not posed yet: the return taken for the end.
+#[test]
+fn the_work_of_an_image_ends_at_its_notice() {
+    use t3dd_frame::conductor::{ImageReport, WakeHandle};
+
+    let rig = Rig::new();
+    let (_, shared) = rig.output();
+    let clock = t3dd_base::MonotonicClock::start();
+    shared.set_conductor(WakeHandle::of_current_thread(), clock);
+    let launched = clock.now();
+    shared.push_notice_for_tests(ImageSubmitted {
+        image: FrameIndex(1),
+        shown: None,
+    });
+    let submitted = clock.now();
+    let report = |launched: t3dd_base::Nanos, returned: t3dd_base::Nanos| ImageReport {
+        image: 1,
+        launched,
+        returned,
+        gpu_ns: None,
+        settings_applied: 0,
+        failed: false,
+        consumer_fault: false,
+    };
+    let returned = submitted.saturating_add(period());
+    let work = shared
+        .processor_work(&report(launched, returned))
+        .unwrap_or_else(|| panic!("the work of an image whose notice left"));
+    assert!(work <= submitted.0 - launched.0, "{work}");
+    let after = t3dd_base::Nanos(submitted.0 + 1);
+    assert_eq!(shared.processor_work(&report(after, returned)), None);
+}
+
+/// A stage made again starts the rule of `auto` from one image, and says so. Fault not posed yet:
+/// what the stage before it said, kept.
+#[test]
+fn a_stage_made_again_starts_auto_from_one() {
+    let rig = Rig::new();
+    let (entry, shared) = rig.output();
+    shared.say_auto_for_tests(crate::settings::InFlightReason::AutoTwoLate);
+    assert_eq!(shared.in_flight_effective().0, 2);
+    let (_, _stage) = rig.stage(&entry, &shared);
+    assert_eq!(
+        shared.in_flight_effective(),
+        (1, crate::settings::InFlightReason::AutoOne)
     );
 }
 

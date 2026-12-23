@@ -29,7 +29,7 @@ demandée. `gpu.heap.block_bytes_ceiling` borne ce que la règle du budget donne
 rien n'est rendu, la mémoire ouverte reste ainsi sous un premier bloc plus deux fois la mémoire
 prise, par genre ; un bloc à moitié vidé reste ouvert. Au point de
 service, les blocs vides au-delà d'un par genre sont rendus, sans attendre que la mémoire manque ;
-le plus petit reste, pour qu'une ressource refaite souvent n'ouvre pas de bloc. L'ouverture
+le plus petit reste, pour qu'une ressource qu'il tient, refaite souvent, n'ouvre pas de bloc. L'ouverture
 d'un bloc garde sa place et ses promesses d'avant. État de l'art lu le 2026-12-22 : Vulkan Memory
 Allocator (blocs de 256 Mio au plus, commencés au huitième), D3D12 Memory Allocator (64 Mio, même
 départ), `gpu-allocator` (4 à 256 Mio, croissance par genre).
@@ -54,9 +54,11 @@ tranche, le temps du rappel, sans plus rien partager. La région revient quand l
 **La taille d'une région suit le besoin** (issue #178). `gpu.upload.bytes_per_image_ceiling` borne
 la région de départ que donne le budget. L'anneau grandit au point de service, comme après un refus,
 dès qu'une image prend plus de `gpu.upload.grow_permille` de sa région : il demande le double, et
-une scène qui grossit ne perd pas d'image. Une demande déjà servie, ou retenue par le budget, ne
-redemande rien. Un envoi qui saute d'un coup au-delà de la région est
-refusé une fois, compté, puis tient après l'agrandissement. `gpu.upload.bytes_per_image` écrit par
+une scène qui grossit ne perd pas d'image. Cet
+agrandissement d'avance se fait en entier ou pas du tout : il ne prend jamais la dernière mémoire
+libre. Une demande déjà servie, ou retenue par le budget, ne redemande rien. Un envoi qui saute d'un coup au-delà de la région est
+refusé une fois, compté, puis tient après l'agrandissement. Un anneau déjà agrandi qui refuse encore
+double au moins. `gpu.upload.bytes_per_image` écrit par
 la personne passe outre le plafond.
 
 **Dans la frontière** (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md), ligne 4) : l'anneau est un `UploadRing`, un tampon marqué

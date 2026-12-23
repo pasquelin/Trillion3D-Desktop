@@ -305,6 +305,12 @@ impl HeapBlocks {
         self.surplus.load(Ordering::Relaxed) && self.surplus.swap(false, Ordering::Acquire)
     }
 
+    /// Whether [`Self::take_surplus`] would find one: one read.
+    pub(crate) fn has_surplus(&self) -> bool {
+        // Relaxed: the service point that takes it acquires.
+        self.surplus.load(Ordering::Relaxed)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, BlockSet> {
         #[cfg(test)]
         BLOCK_LOCKS.with(|count| count.set(count.get() + 1));
@@ -859,7 +865,8 @@ impl GpuDevice {
     }
 
     /// Gives back the empty blocks past one per kind of memory, as [`Self::trim`] does: the
-    /// smallest stays for the next resource, so that one made again and again opens no block.
+    /// smallest stays for the next resource: one it holds, made again and again, opens no block; a
+    /// larger one opens its own again, the price of the memory given back.
     /// Whether one is given back is told by the count of the blocks alone: no pressure asks it.
     pub(crate) fn trim_surplus(&self) {
         let _ = self.trim_empty(false, true);

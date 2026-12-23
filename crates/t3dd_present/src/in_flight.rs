@@ -67,12 +67,14 @@ impl InFlight {
     /// The images in flight on the device of `access`: the gate entered, and the main queue read
     /// once, only when a presentation may not be reached yet.
     pub fn count_now(&self, access: &ImageAccess) -> u32 {
+        // Before the presentations: a notice handled in between leaves its value there after.
+        let waiting = self.waiting();
         if self
             .presented
             .iter()
             .all(|place| place.load(Ordering::Acquire) == 0)
         {
-            return self.waiting();
+            return waiting;
         }
         let completed = access
             .enter()

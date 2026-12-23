@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::Thread;
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{FrameIndex, NanoDuration, Nanos, Rate};
+use t3dd_base::{FrameIndex, MonotonicClock, NanoDuration, Nanos, Rate};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::{ImageGroup, ImageReport, ImageRequest, OutputStage, WakeHandle};
 use t3dd_gpu::{ImageAccess, OutputLastWrite, TextureId};
@@ -163,8 +163,12 @@ pub struct OutputShared {
     auto_budget_permille: AtomicU32,
     auto_hysteresis_ms: AtomicU32,
     auto_late_images: AtomicU32,
-    /// What wakes the conductor when an image in flight is over, set as its stage is added.
-    conductor: OnceLock<WakeHandle>,
+    /// What wakes the conductor when an image in flight is over, and its clock, set as its stage is
+    /// added.
+    conductor: OnceLock<(WakeHandle, MonotonicClock)>,
+    /// The instant the notice of the last image was pushed, on the clock of the conductor: the end
+    /// of the work of the processor on it. 0 before one.
+    submitted_at: AtomicU64,
     /// The share of the output in the images in flight the rings of the device hold:
     /// `gpu.images_in_flight_capacity` less one, the image recorded, over its outputs; 0 before a
     /// device is read. Read at each image due.
@@ -317,6 +321,7 @@ impl OutputShared {
             auto_hysteresis_ms: AtomicU32::new(0),
             auto_late_images: AtomicU32::new(0),
             conductor: OnceLock::new(),
+            submitted_at: AtomicU64::new(0),
             device_cap: AtomicU32::new(0),
             mode_choice: AtomicU8::new(ModeChoice::Auto.byte()),
             mode: AtomicU32::new(0),
@@ -457,6 +462,10 @@ impl OutputShared {
         let taken = self.notices.push(notice).is_ok();
         if taken {
             self.in_flight.notice_pushed();
+            if let Some((_, clock)) = self.conductor.get() {
+                // Release: read by the stage once the image came back.
+                self.submitted_at.store(clock.now().0, Ordering::Release);
+            }
         }
         taken
     }
@@ -615,16 +624,26 @@ impl OutputShared {
         }
     }
 
-    /// Writes what wakes the conductor, once: every stage of the output is of the same one.
-    pub(crate) fn set_conductor(&self, wake: WakeHandle) {
-        let _ = self.conductor.set(wake);
+    /// Writes what wakes the conductor and its clock, once: every stage of the output is of the
+    /// same one.
+    pub(crate) fn set_conductor(&self, wake: WakeHandle, clock: MonotonicClock) {
+        let _ = self.conductor.set((wake, clock));
+    }
+
+    /// The time the processor worked on the image of `report`: from its launch to its notice, never
+    /// to its return, which the conductor reads at its next wake only. `None` when no notice of it
+    /// left.
+    pub(crate) fn processor_work(&self, report: &ImageReport) -> Option<u64> {
+        let end = self.submitted_at.load(Ordering::Acquire);
+        // Never read against the return, the instant its cycle began, which may come before.
+        end.checked_sub(report.launched.0)
     }
 
     /// Wakes the conductor when its stage waits for the image whose notice was just handled: on
     /// the thread of presentation, two loads at each image.
     pub(crate) fn wake_held_stage(&self) {
         if self.in_flight.take_hold()
-            && let Some(conductor) = self.conductor.get()
+            && let Some((conductor, _)) = self.conductor.get()
         {
             conductor.wake();
         }
@@ -727,6 +746,12 @@ impl OutputShared {
     #[cfg(test)]
     pub(crate) fn push_notice_for_tests(&self, notice: ImageSubmitted) {
         let _ = self.push_notice(notice);
+    }
+
+    /// Writes what `auto` last said, for the tests.
+    #[cfg(test)]
+    pub(crate) fn say_auto_for_tests(&self, reason: InFlightReason) {
+        self.auto_reason.store(reason.byte(), Ordering::Relaxed);
     }
 
     /// Fails the head of the form `form` while the test asks it, for the tests.
@@ -964,6 +989,10 @@ impl PresentStage {
         outcome: OutputOutcome,
     ) -> Self {
         let asked = shared.shown.read().is_some();
+        // The rule of `auto` starts again from one image with the stage: so does what it said.
+        shared
+            .auto_reason
+            .store(InFlightReason::AutoOne.byte(), Ordering::Relaxed);
         Self {
             shared,
             entry,
@@ -1118,7 +1147,7 @@ impl OutputStage for PresentStage {
         if self.held {
             // Asked again at the end of the image, by the wake of the conductor: a refresh missed
             // by a hair costs that hair, never a whole period.
-            if let Some(conductor) = self.shared.conductor.get() {
+            if let Some((conductor, _)) = self.shared.conductor.get() {
                 self.shared
                     .in_flight
                     .wake_when_over(&self.access, conductor);
@@ -1157,10 +1186,10 @@ impl OutputStage for PresentStage {
             return;
         }
         self.consumer_row = 0;
-        let processor = report.returned.0.saturating_sub(report.launched.0);
-        self.work = Some(NanoDuration(
-            processor.saturating_add(report.gpu_ns.unwrap_or(0)),
-        ));
+        self.work = self
+            .shared
+            .processor_work(report)
+            .map(|processor| NanoDuration(processor.saturating_add(report.gpu_ns.unwrap_or(0))));
         let (end, failed) = self.end_of(report);
         let shared = &self.shared;
         // An image whose notice never left is lost here; one whose notice left is the thread's.

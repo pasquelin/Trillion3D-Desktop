@@ -45,7 +45,7 @@ use crate::graph::{GraphDesk, GraphFacts, Opening, OutputGraph, output_name};
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
 use crate::settings::{
-    InFlightReason, LayerImagesChoice, PresentBaseSettings, PresentFinalSettings,
+    InFlightReason, LayerImagesChoice, OccludedPolicy, PresentBaseSettings, PresentFinalSettings,
     PresentInFlightSettings, PresentOutputSettings,
 };
 use crate::stage::{OutputShared, OutputState, PresentStage};
@@ -527,7 +527,10 @@ impl RunningModule for Running {
     ) {
         if let Some(base) = value_as::<PresentBaseSettings>(values) {
             let fallback_before = self.life.fallback_hz();
-            let in_flight_changed = self.life.base.images_in_flight != base.images_in_flight;
+            // The policy of the hidden windows says which of them take a share of the images in
+            // flight.
+            let in_flight_changed = self.life.base.images_in_flight != base.images_in_flight
+                || self.life.base.occluded_policy != base.occluded_policy;
             self.life.base = base.clone();
             // The surfaces made from now on take the images of the layer of the images in flight
             // applied, by the value of `present.layer_images` that waits if one does; changed,
@@ -1167,7 +1170,13 @@ impl Life {
         };
         // Taken out for the loop, which starts threads through `self`; put back after.
         let mut outputs = core::mem::take(&mut self.outputs);
-        let sharing = outputs.iter().filter(|output| output.presents()).count();
+        // A window whose hiding pauses its images has none in flight: it takes no share.
+        let pauses = self.base.occluded_policy == OccludedPolicy::Pause;
+        let paused = |output: &Output| pauses && output.entry.occluded();
+        let sharing = outputs
+            .iter()
+            .filter(|output| output.presents() && !paused(output))
+            .count();
         let sharing = t3dd_base::saturated_u32(sharing);
         for (index, output) in outputs.iter_mut().enumerate() {
             if !output.presents() {
@@ -1180,6 +1189,9 @@ impl Life {
             }
             // The images in flight of every output together held one under those the rings of the
             // device hold (#195).
+            // A paused window gets the share it takes once shown again: its first image may leave
+            // before the next point of service.
+            let sharing = sharing.saturating_add(u32::from(paused(output)));
             output
                 .shared
                 .set_device_capacity(device.images_in_flight_capacity(), sharing);
@@ -1304,9 +1316,11 @@ impl Life {
                 }
             }
         };
-        output
-            .shared
-            .set_conductor(board.image_requests().wake_handle());
+        if let Some(compiler) = board.graph_compiler() {
+            output
+                .shared
+                .set_conductor(board.image_requests().wake_handle(), compiler.clock());
+        }
         match board.add_stage(request) {
             Ok(lease) => {
                 output.lease = Some(lease);

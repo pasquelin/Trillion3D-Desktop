@@ -538,6 +538,9 @@ pub struct UploadRing {
     /// The bytes of a region the refusals read since the last change want, raised before the
     /// refusals of a region are forgotten, consumed by the change.
     wanted: AtomicU64,
+    /// The bytes of a region a turn that refused nothing wants ahead of the need: as `wanted`, but
+    /// the ring grows to them whole or not at all.
+    ahead: AtomicU64,
     /// The largest demand of a turn a growth answered, or was held for: one no larger asks nothing
     /// before a refusal. Back to zero as the ring goes back to its setting.
     answered: AtomicU64,
@@ -755,6 +758,7 @@ impl UploadRing {
             refused: AtomicU64::new(0),
             high: AtomicU64::new(0),
             wanted: AtomicU64::new(0),
+            ahead: AtomicU64::new(0),
             answered: AtomicU64::new(0),
             switched: AtomicU64::new(0),
             switch_waiting: AtomicU64::new(0),
@@ -934,31 +938,38 @@ impl UploadRing {
         // still sealed. Nothing counts a refusal into a sealed region.
         let slices = held.refused_slices.swap(0, Ordering::Relaxed);
         // Relaxed: written by the openings and the service, a demand answered twice at worst.
-        let (wanted, answered) = if slices == 0 {
+        let current = self.region_bytes();
+        // What is needed, what is wished ahead of the need, and the demand they answer.
+        let (needed, wished, answered) = if slices == 0 {
             if taken <= self.answered.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let wanted = wanted_ahead(
-                taken,
-                self.region_bytes(),
-                self.grow_permille,
-                UPLOAD_BYTES_HIGHEST,
-            );
-            (wanted, taken)
+            let wished = wanted_ahead(taken, current, self.grow_permille, UPLOAD_BYTES_HIGHEST);
+            (0, wished, taken)
         } else {
-            let wanted = wanted_region_bytes(
+            let needed = wanted_region_bytes(
                 taken,
                 held.refused_bytes.swap(0, Ordering::Relaxed),
                 slices,
                 align,
                 UPLOAD_BYTES_HIGHEST,
             );
-            (wanted, wanted)
+            // A ring that grew already and refuses again follows a demand that rises: twice its size
+            // is wished, so that it is not refused at each step.
+            let wished = if current > self.set_bytes {
+                current
+                    .saturating_mul(crate::memory::heap::GROWTH)
+                    .min(UPLOAD_BYTES_HIGHEST)
+            } else {
+                0
+            };
+            (needed, wished, needed)
         };
-        if wanted != 0 {
+        if needed.max(wished) != 0 {
             self.answered.fetch_max(answered, Ordering::Relaxed);
             // Relaxed: read and consumed by the service point.
-            self.wanted.fetch_max(wanted, Ordering::Relaxed);
+            self.wanted.fetch_max(needed, Ordering::Relaxed);
+            self.ahead.fetch_max(wished, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -984,7 +995,8 @@ impl UploadRing {
         // Relaxed: one raised by an image that opens its region at this moment is read here, at the
         // next service point, or consumed with a growth held or a change of the ring; the next
         // refusal asks again.
-        Some(self.wanted.load(Ordering::Relaxed))
+        let wanted = self.wanted.load(Ordering::Relaxed);
+        Some(wanted.max(self.ahead.load(Ordering::Relaxed)))
     }
 
     /// Its regions, one per image in flight.
@@ -1518,8 +1530,6 @@ impl GpuDevice {
                 )
             }
             (Some(_), None) if shrinking => {
-                // The demands start again from the setting.
-                ring.answered.store(0, Ordering::Relaxed);
                 self.make_upload_buffer(ring.set_bytes, None);
                 (true, 0)
             }
@@ -1575,7 +1585,23 @@ impl GpuDevice {
     fn grow_upload_ring(&self, wanted: u64, current: u64) {
         let ring = &self.objects.upload;
         let room = self.objects.budget.room_under_critical();
-        match self.growth_under(wanted, current, room, ring.fit.step) {
+        let growth = self.growth_under(wanted, current, room, ring.fit.step);
+        let whole = matches!(&growth, Ok(Growth::To { bytes, .. }) if *bytes == wanted);
+        // Relaxed: as `UploadRing::wanted_bytes`.
+        let needed = match ring.wanted.load(Ordering::Relaxed) {
+            0 => 0,
+            needed => ring.fitted(needed),
+        };
+        if wanted > needed && growth.is_ok() && !whole {
+            // A growth ahead of the need never takes the last of the memory: given up, then what was
+            // refused alone is looked at. A larger demand, or a refusal, wishes again.
+            ring.ahead.store(0, Ordering::Relaxed);
+            if needed > current {
+                self.grow_upload_ring(needed, current);
+            }
+            return;
+        }
+        match growth {
             Ok(Growth::Held { permitted }) => {
                 // Relaxed: counts written by the service point alone, read by the commands.
                 ring.growth_held.fetch_add(1, Ordering::Relaxed);
@@ -1597,6 +1623,7 @@ impl GpuDevice {
                 }
                 // Consumed: only a new refusal asks again, never an upload no one asks any more.
                 ring.wanted.store(0, Ordering::Relaxed);
+                ring.ahead.store(0, Ordering::Relaxed);
             }
             Ok(Growth::To { bytes, footprint }) => {
                 // A point the budget did not hold ends the run of the held ones.
@@ -1936,6 +1963,11 @@ impl GpuDevice {
         }
         // The size wanted is consumed by the change: the refusals of the new buffer raise it.
         ring.wanted.store(0, Ordering::Relaxed);
+        ring.ahead.store(0, Ordering::Relaxed);
+        if new.region_bytes <= ring.set_bytes {
+            // Back to the setting: the demands start again from it.
+            ring.answered.store(0, Ordering::Relaxed);
+        }
         ring.switched.fetch_add(1, Ordering::Relaxed);
         // A refusal, and a growth held, after this change are said again.
         ring.switch_refusal_said.store(false, Ordering::Relaxed);
@@ -2512,6 +2544,73 @@ mod tests {
         turn((share / align + 2) * align);
         assert_eq!((ring.region_bytes(), ring.switched()), (set * 2, 1));
         assert_eq!(ring.refused.load(Ordering::Relaxed), 0, "nothing refused");
+    }
+
+    /// A growth ahead of the need takes its whole size or nothing: a budget that holds only part of
+    /// it is left to the resources, nothing held is said, since nothing was refused. Fault not posed
+    /// yet: the largest size that holds taken, as after a refusal.
+    #[test]
+    fn a_growth_ahead_never_takes_the_last_of_the_memory() {
+        use crate::retire::tests::device_with_budget;
+
+        static BUDGET: AtomicU64 = AtomicU64::new(OPEN_BUDGET);
+        let device = budgeted_ring(&BUDGET, device_with_budget);
+        let ring = device.upload_ring();
+        device.serve_upload_ring(false);
+        let set = ring.region_bytes();
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        assert!(
+            device
+                .take_upload_chunk(0, set - 256, &mut write_nothing)
+                .is_ok()
+        );
+        let value = submit_image(&device, 0);
+        reach(&device, value);
+        // Opened again: its turn is read.
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        // Room for regions half as large again, not twice.
+        leave_room_served(&device, &BUDGET, ring.region_count() * (set + set / 2));
+        assert_eq!((ring.region_bytes(), ring.switched()), (set, 0));
+        assert_eq!(ring.growth_held(), 0, "nothing was refused");
+    }
+
+    /// A demand that goes on rising past a region that grew is refused once, then finds its room:
+    /// the ring at least doubles at its second refusal. Fault not posed yet: the exact size asked at
+    /// each refusal.
+    #[test]
+    fn a_rising_demand_is_not_refused_at_each_step() {
+        let device = device(&DeviceOptions::default());
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        refuse_past(&device, set * 2);
+        serve_ring_steps(&device, false);
+        serve_ring_steps(&device, false);
+        let grown = ring.region_bytes();
+        assert!(grown >= set * 2 && grown < set * 3, "{grown}");
+        refuse_past(&device, grown + 1);
+        serve_ring_steps(&device, false);
+        serve_ring_steps(&device, false);
+        assert!(ring.region_bytes() >= grown * 2);
+    }
+
+    /// Twice the size does not hold in the budget, what was refused does: the ring takes what was
+    /// refused, never all that is left. Fault not posed yet: the doubling taken for a need.
+    #[test]
+    fn a_refusal_takes_its_need_where_the_double_does_not_hold() {
+        use crate::retire::tests::device_with_budget;
+
+        static BUDGET: AtomicU64 = AtomicU64::new(OPEN_BUDGET);
+        let device = budgeted_ring(&BUDGET, device_with_budget);
+        let ring = device.upload_ring();
+        refuse_past(&device, ring.region_bytes() * 2);
+        serve_ring_steps(&device, false);
+        serve_ring_steps(&device, false);
+        let grown = ring.region_bytes();
+        let past = grown + grown / 4;
+        let need = wanted_region_bytes(0, past, 1, device.upload_align(), UPLOAD_BYTES_HIGHEST);
+        refuse_past(&device, past);
+        leave_room_served(&device, &BUDGET, ring.region_count() * (grown + grown / 2));
+        assert_eq!((ring.region_bytes(), ring.growth_held()), (need, 0));
     }
 
     #[test]

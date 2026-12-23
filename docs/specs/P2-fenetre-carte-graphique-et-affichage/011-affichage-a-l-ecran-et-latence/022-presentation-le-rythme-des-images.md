@@ -122,7 +122,7 @@ conducteur, sans horloge à elle.
 - **De une à deux.** Une image encore en vol à la synchronisation qui suit la sienne est en retard : elle
   compte pour une. Une image dont le travail connu passe le budget compte pour une aussi.
   À `present.in_flight.auto_late_images` dans `present.in_flight.hysteresis_ms`, k passe à deux.
-- **Le travail connu** est celui du processeur, plus celui de la carte quand elle le dit. Une carte
+- **Le travail connu** est celui du processeur, du départ de l'image à son avis « image soumise », plus celui de la carte quand elle le dit. Une carte
   qui ne dit pas son temps est jugée par les images en retard seulement.
 - **De deux à une.** Il faut `present.in_flight.hysteresis_ms` entières sans une image en retard,
   ni un travail trop long.
@@ -134,7 +134,8 @@ conducteur, sans horloge à elle.
 image en vol quand le processeur et la carte tiennent dans une période, deux sinon).
 
 **Les fenêtres d'un appareil partagent ses images en vol** (issue #195). Chaque fenêtre reçoit une
-part égale de `gpu.images_in_flight_capacity` − 1, et au moins une image. Avec trois régions, une
+part égale de `gpu.images_in_flight_capacity` − 1, et au moins une image. Une fenêtre cachée dont
+`present.occluded_policy` arrête les images ne prend pas de part. Avec trois régions, une
 fenêtre seule va jusqu'à deux images en vol, deux fenêtres en gardent une chacune. Au-delà de
 `gpu.images_in_flight_capacity` − 1 fenêtres, une image peut encore manquer de région : elle est
 perdue, comptée, et redemandée.

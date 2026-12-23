@@ -1521,6 +1521,10 @@ impl GpuDevice {
         // waits for the card asks nothing here, so that no service point turns in a loop.
         if report.released.saturating_add(report.nulled) != 0 && report.waiting != 0 {
             objects.ask_service();
+        } else if report.released != 0 && objects.blocks.has_surplus() {
+            // A block these releases emptied goes back at the next service point, asked here: at
+            // rest, no other comes.
+            objects.ask_service();
         }
         // Pipelines given back since the last service point: the watchers of the ends woken once.
         let shared = &self.pipelines.shared;
