@@ -1609,7 +1609,8 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     let sorter = HostSorter::taken(&commands)?;
     forget_posted_drain();
     let post_retry_us =
-        resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
+        crate::settings::resolved::<EngineSettings>(service.registry(), EngineSettings::DECL)
+            .post_retry_us;
     let waker = Arc::new(LoopWaker::new(&state));
     commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
     // A stop asked from another thread than the loop's — a stop signal of the system — wakes it.
