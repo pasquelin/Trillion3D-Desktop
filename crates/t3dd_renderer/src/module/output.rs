@@ -385,7 +385,7 @@ impl DrawnOutput {
                     let parts = HeadParts {
                         values: Arc::clone(&held.values),
                         extent: held.extent.clone(),
-                        helpers: held.helpers.card().map(Arc::clone),
+                        helpers: held.helpers.card().cloned(),
                     };
                     head_of(held.view, parts)
                 })
@@ -658,7 +658,7 @@ fn shown_worlds(
                 values: Arc::clone(&held.values),
                 extent: held.extent.clone(),
                 shown: Arc::clone(making.board.shown(held.view)?),
-                helpers: held.helpers.card().map(Arc::clone),
+                helpers: held.helpers.card().cloned(),
             })
         });
         let link = scenes

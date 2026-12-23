@@ -53,7 +53,7 @@ pub enum HelperKind {
 
 impl HelperKind {
     /// Its number in `helpers.slang`.
-    const fn word(self) -> u32 {
+    pub(crate) const fn word(self) -> u32 {
         match self {
             Self::Lines => 0,
             Self::Boxes => 1,
@@ -231,8 +231,6 @@ pub(crate) fn copy_batches(to: &mut Vec<HelperBatch>, from: &[HelperBatch]) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HelperDraw {
     pub(crate) kind: HelperKind,
-    /// The number of `kind` in the shaders.
-    pub(crate) kind_word: u32,
     pub(crate) on_top: bool,
     /// The word its records begin at.
     pub(crate) first: u32,
@@ -291,7 +289,6 @@ impl Encoded {
             };
             self.draws.push(HelperDraw {
                 kind: batch.kind,
-                kind_word: batch.kind.word(),
                 on_top: batch.depth == HelperDepth::OnTop,
                 first: t3dd_base::saturated_u32(first * RECORD_WORDS),
                 vertices: batch.kind.vertices(),

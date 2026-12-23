@@ -532,7 +532,7 @@ impl ViewBoard {
                 .give(batches, &rules)
                 .ok_or(RenderError::HelpersFull { most })?;
             table.note_helpers(change);
-            Ok(change)
+            Ok::<_, RenderError>(change)
         })?;
         if change == HelperChange::Content {
             self.ask_image();
@@ -643,8 +643,9 @@ impl RenderViews {
             let (helpers, rules) = table.helpers(view)?;
             let most = rules.capacity;
             let shown = helpers.show(batch, lasts, &rules);
+            let id = shown.ok_or(RenderError::HelpersFull { most })?;
             table.note_helpers(HelperChange::Service);
-            shown.ok_or(RenderError::HelpersFull { most })
+            Ok::<_, RenderError>(id)
         })?;
         self.ask();
         Ok(id)
@@ -659,8 +660,10 @@ impl RenderViews {
         let taken = self.board.with(|table| {
             let (helpers, rules) = table.helpers(view)?;
             let taken = helpers.clear(id, &rules);
-            table.note_helpers(HelperChange::Service);
-            Ok(taken)
+            if !taken.is_empty() {
+                table.note_helpers(HelperChange::Service);
+            }
+            Ok::<_, RenderError>(taken)
         })?;
         if id.is_some() && taken.is_empty() {
             return Err(RenderError::UnknownHelpers);

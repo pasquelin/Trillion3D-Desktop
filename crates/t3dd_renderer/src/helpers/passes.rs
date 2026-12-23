@@ -92,7 +92,7 @@ impl DrawPass {
         };
         let push = HelperPush {
             first: draw.first,
-            kind: draw.kind_word,
+            kind: draw.kind.word(),
             on_top: draw.on_top.into(),
             ..*shared
         };
