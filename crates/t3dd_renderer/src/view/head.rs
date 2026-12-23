@@ -10,8 +10,9 @@ use t3dd_ecs::EntityHandle;
 use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_gpu::EXTENT_AXES;
 use t3dd_present::OutputShared;
-use t3dd_render_graph::OutputExtent;
+use t3dd_render_graph::{ImageEnd, OutputExtent};
 
+use crate::helpers::card::HelperCard;
 use crate::shaders::generated::PlainLight;
 use crate::view::camera::{Camera, CameraPlace, Projection};
 use crate::view::desc::ViewExtent;
@@ -96,6 +97,8 @@ pub(crate) struct HeadView {
     /// What its passes read.
     pub(crate) values: Arc<ViewValues>,
     pub(crate) extent: OutputExtent,
+    /// Its aids; none while there is none to draw.
+    pub(crate) helpers: Option<Arc<HelperCard>>,
     /// The window that shows it: an interface painted there gives the place of the view, and its
     /// size with it, image by image.
     pub(crate) window: Option<Arc<OutputShared>>,
@@ -156,6 +159,14 @@ impl HeadViews {
             view.write(output, &self.light);
         }
     }
+
+    /// Writes the aids of every view, the image before having ended as `last`. In the head of an
+    /// image: nothing allocated.
+    pub(crate) fn write_helpers(&self, last: ImageEnd) {
+        for card in self.views.iter().filter_map(|view| view.helpers.as_ref()) {
+            card.write(last);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -192,6 +203,7 @@ mod tests {
             size,
             values: Arc::default(),
             extent: OutputExtent::new([1, 1], Arc::default()),
+            helpers: None,
             window: None,
         }
     }

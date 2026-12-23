@@ -7,8 +7,8 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use t3dd_base::RawHandle;
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::{NanoDuration, Nanos, RawHandle};
 use t3dd_collections::RingReader;
 use t3dd_frame::conductor::{ImageRequestHandle, OutputId};
 use t3dd_gpu::{BindIndex, EXTENT_AXES, TextureId};
@@ -16,7 +16,11 @@ use t3dd_module::ServiceRequester;
 use t3dd_render_graph::{OutputExtent, RenderOutputId};
 
 use crate::error::RenderError;
+use crate::helpers::batch::{GridLines, HelperBatch};
+use crate::helpers::feed::HelperFeed;
+use crate::helpers::given::{HelperChange, HelperRules, ShownBatch, ViewHelpers};
 use crate::scene::at;
+use crate::settings::RenderHelperSettings;
 use crate::view::camera::CameraPlace;
 use crate::view::desc::{CameraSource, ViewChange, ViewDesc, ViewExtent, ViewOutputId};
 
@@ -129,6 +133,8 @@ struct Place {
     desc: Option<ViewDesc>,
     /// The hand its camera is in.
     held: Option<RingReader<CameraPlace>>,
+    /// Its aids.
+    helpers: ViewHelpers,
 }
 
 /// The size a view is drawn at, and that of its output, width then height, in pixels.
@@ -162,6 +168,9 @@ pub(crate) struct ViewTable {
     outputs: Vec<(RenderOutputId, OutputExtent)>,
     /// The outputs no window shows.
     offscreen: Vec<OffscreenOutput>,
+    /// The settings `render.helpers.*`, and whether they changed since the last point of service.
+    helper_rules: HelperRules,
+    helper_rules_changed: bool,
 }
 
 impl ViewTable {
@@ -173,7 +182,69 @@ impl ViewTable {
             version: 0,
             outputs: Vec::new(),
             offscreen: Vec::new(),
+            helper_rules: RenderHelperSettings::default().rules(),
+            helper_rules_changed: false,
         }
+    }
+
+    /// The aids of every view follow `rules` from now on.
+    pub(crate) fn set_helper_rules(&mut self, rules: HelperRules) {
+        self.helper_rules_changed |= self.helper_rules != rules;
+        self.helper_rules = rules;
+    }
+
+    /// `render.helpers.capacity`.
+    pub(crate) fn helper_capacity(&self) -> u32 {
+        self.helper_rules.capacity
+    }
+
+    /// The measures of a grid a command shows.
+    pub(crate) fn helper_grid(&self) -> GridLines {
+        self.helper_rules.grid
+    }
+
+    /// The aids of `view`, and the rules they follow.
+    fn helpers(
+        &mut self,
+        view: ViewOutputId,
+    ) -> Result<(&mut ViewHelpers, HelperRules), RenderError> {
+        self.get(view)?;
+        let rules = self.helper_rules;
+        Ok((&mut self.places[at(view.raw().index())].helpers, rules))
+    }
+
+    /// What the passes of `view` read of its aids; `None` while there is none to draw.
+    pub(crate) fn helper_feed(&self, view: ViewOutputId) -> Option<&Arc<HelperFeed>> {
+        self.get(view).ok()?;
+        self.places[at(view.raw().index())].helpers.feed()
+    }
+
+    /// The batches of aids the commands show in `view`, the oldest first.
+    pub(crate) fn shown_helpers(&self, view: ViewOutputId) -> Result<&[ShownBatch], RenderError> {
+        self.get(view)?;
+        Ok(self.places[at(view.raw().index())].helpers.shown())
+    }
+
+    /// Notes what `change` asks: other passes, once the aids of a view come or go.
+    fn note_helpers(&mut self, change: HelperChange) {
+        if change == HelperChange::Service {
+            self.version += 1;
+        }
+    }
+
+    /// A point of service at `now` for the aids of every view: whether an image is wanted, and when
+    /// the next batch leaves.
+    pub(crate) fn serve_helpers(&mut self, now: Nanos) -> (bool, Option<Nanos>) {
+        let again = core::mem::take(&mut self.helper_rules_changed);
+        let rules = self.helper_rules;
+        let (mut wants_image, mut next) = (false, None);
+        for rank in 0..self.places.len() {
+            let (change, leaves) = self.places[rank].helpers.serve(now, &rules, again);
+            self.note_helpers(change);
+            wants_image |= change != HelperChange::Same;
+            next = next.into_iter().chain(leaves).min();
+        }
+        (wants_image, next)
     }
 
     /// The outputs no window shows.
@@ -279,6 +350,7 @@ impl ViewTable {
                 generation: NonZeroU32::MIN,
                 desc: None,
                 held: None,
+                helpers: ViewHelpers::default(),
             });
             self.places.len() - 1
         });
@@ -296,6 +368,7 @@ impl ViewTable {
         let place = &mut self.places[at(view.raw().index())];
         place.desc = None;
         place.held = None;
+        place.helpers = ViewHelpers::default();
         place.generation = place.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
         self.version += 1;
         Ok(())
@@ -448,6 +521,28 @@ impl ViewBoard {
         self.with(|table| table.set(view, change))
     }
 
+    /// Makes `batches` the aids of `view`, those of the commands apart. Whether the point of service
+    /// is wanted.
+    fn give_helpers(
+        &self,
+        view: ViewOutputId,
+        batches: &[HelperBatch],
+    ) -> Result<bool, RenderError> {
+        let change = self.with(|table| {
+            let (helpers, rules) = table.helpers(view)?;
+            let most = rules.capacity;
+            let change = helpers
+                .give(batches, &rules)
+                .ok_or(RenderError::HelpersFull { most })?;
+            table.note_helpers(change);
+            Ok::<_, RenderError>(change)
+        })?;
+        if change == HelperChange::Content {
+            self.ask_image();
+        }
+        Ok(change == HelperChange::Service)
+    }
+
     /// The image of `view`: no lock.
     pub(crate) fn image(&self, view: ViewOutputId) -> Option<ViewImage> {
         self.shown(view)?.of_view(view, ShownView::image)
@@ -522,6 +617,65 @@ impl RenderViews {
         self.board.set(view, &change)?;
         self.ask();
         Ok(())
+    }
+
+    /// Draws `batches` over the image of `view`, in this order, in the place of those given before; none
+    /// takes them away. Call it at each image of an interface if you like: nothing is allocated, sent
+    /// nor recorded while the batches are the same. They come before those of the commands, which wait
+    /// when no room is left. Off the image.
+    ///
+    /// # Errors
+    ///
+    /// `render.unknown_view`; `render.helpers_full`, those before staying.
+    pub fn set_helpers(
+        &self,
+        view: ViewOutputId,
+        batches: &[HelperBatch],
+    ) -> Result<(), RenderError> {
+        if self.board.give_helpers(view, batches)? {
+            self.ask();
+        }
+        Ok(())
+    }
+
+    /// Draws `batch` over the image of `view` too, for `lasts`, or until it is cleared: its number.
+    pub(crate) fn show_helpers(
+        &self,
+        view: ViewOutputId,
+        batch: HelperBatch,
+        lasts: Option<NanoDuration>,
+    ) -> Result<u64, RenderError> {
+        let id = self.board.with(|table| {
+            let (helpers, rules) = table.helpers(view)?;
+            let most = rules.capacity;
+            let shown = helpers.show(batch, lasts, &rules);
+            let id = shown.ok_or(RenderError::HelpersFull { most })?;
+            table.note_helpers(HelperChange::Service);
+            Ok::<_, RenderError>(id)
+        })?;
+        self.ask();
+        Ok(id)
+    }
+
+    /// Takes away the batch `id` `show_helpers` drew, or every one: what they were.
+    pub(crate) fn clear_helpers(
+        &self,
+        view: ViewOutputId,
+        id: Option<u64>,
+    ) -> Result<Vec<ShownBatch>, RenderError> {
+        let taken = self.board.with(|table| {
+            let (helpers, rules) = table.helpers(view)?;
+            let taken = helpers.clear(id, &rules);
+            if !taken.is_empty() {
+                table.note_helpers(HelperChange::Service);
+            }
+            Ok::<_, RenderError>(taken)
+        })?;
+        if id.is_some() && taken.is_empty() {
+            return Err(RenderError::UnknownHelpers);
+        }
+        self.ask();
+        Ok(taken)
     }
 
     /// Draws the views of `output`, which no window shows: said once it is open, and again once its

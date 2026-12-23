@@ -17,6 +17,7 @@ pub mod commands;
 pub mod component;
 pub mod cull;
 pub mod error;
+pub mod helpers;
 pub mod module;
 pub mod pipelines;
 pub mod scene;
@@ -25,6 +26,7 @@ pub mod state;
 pub mod view;
 
 pub use error::RenderError;
+pub use helpers::{GridLines, HelperBatch, HelperDepth, HelperItem, HelperKind};
 pub use module::{MODULE, MODULE_NAME};
 pub use state::{RenderModule, render_views};
 pub use view::camera::{CameraPlace, Projection};

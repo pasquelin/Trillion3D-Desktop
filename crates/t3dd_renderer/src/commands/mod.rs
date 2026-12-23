@@ -1,9 +1,10 @@
 //! The commands of the domain `render`
 //! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/008-surface-de-commande.md`
-//! §9): the reads of the module, of the scene of the card, of its meshes and of the culling, and the
-//! views. A read gives what the last point of service noted; a view opened, changed or closed is
-//! drawn so from the next one.
+//! §9): the reads of the module, of the scene of the card, of its meshes and of the culling, the
+//! views and the aids drawn over them. A read gives what the last point of service noted; a view
+//! opened, changed or closed is drawn so from the next one.
 
+mod aids;
 mod forms;
 
 use t3dd_base::{HasErrorCode as _, StableId};
@@ -82,6 +83,9 @@ mod set {
         Applied, CommandError, ControlCtx, DestroyCtx, HandlerResult, ObserveCtx, Plan,
     };
 
+    use super::aids::{
+        HelperBatchEntry, HelpersAddArgs, HelpersClearArgs, HelpersClearResult, batch_of, lasting,
+    };
     use super::forms::{
         DrawnOutputEntry, ID_BYTES, MeshEntry, MeshListArgs, MeshListResult, PathEntry,
         PipelineEntry, StatusArgs, StatusResult, ViewArgs, ViewEntry, ViewListArgs, ViewListResult,
@@ -89,9 +93,11 @@ mod set {
     };
     use super::{camera_of, output_of, refusal, view_of, world_of};
     use crate::codes::{
-        CAPABILITY_MISSING, UNKNOWN_ENTITY, UNKNOWN_OUTPUT, UNKNOWN_VIEW, VIEW_INVALID,
-        VIEW_OVER_CAPACITY, VIEWS_FULL,
+        CAPABILITY_MISSING, HELPERS_FULL, HELPERS_INVALID, UNKNOWN_ENTITY, UNKNOWN_HELPERS,
+        UNKNOWN_OUTPUT, UNKNOWN_VIEW, VIEW_INVALID, VIEW_OVER_CAPACITY, VIEWS_FULL,
     };
+    use crate::error::RenderError;
+    use crate::helpers::HelperBatch;
     use crate::scene::at;
     use crate::state::{RenderModule, SceneReport, ViewCounts};
     use crate::view::desc::{CameraSource, ViewChange, ViewDesc, ViewOutputId};
@@ -573,6 +579,122 @@ mod set {
         ctx.with_module_state::<RenderModule, _>(|render| entry(render, view))??;
         Ok(Plan {
             summary: format!("the view {view} would be drawn as asked from its next image"),
+            ..Plan::default()
+        })
+    }
+
+    /// The batch `args` asks.
+    fn helpers_of(
+        args: &HelpersAddArgs,
+        render: &RenderModule,
+    ) -> Result<HelperBatch, CommandError> {
+        let grid = render.views().board().with(|table| table.helper_grid());
+        batch_of(args, &grid).map_err(|why| {
+            CommandError::new(HELPERS_INVALID, t3dd_base::message!("{why}", why = why))
+        })
+    }
+
+    /// Add lines, boxes, spheres, arrows, handles or a grid over a view, outside its scene.
+    ///
+    /// They stay for the time asked, or until `render.helpers.clear`. What the editor draws of its
+    /// own, its grid and its handles, is apart.
+    #[command(
+        name = "render.helpers.add",
+        effect = control,
+        scope = global,
+        errors(UNKNOWN_VIEW, HELPERS_INVALID, HELPERS_FULL),
+        example(args = "{\"view\":\"0v1\",\"kind\":\"boxes\",\"items\":[{\"from\":[-1.0,0.0,-1.0],\"to\":[1.0,2.0,1.0]}],\"duration_ms\":2000}"),
+    )]
+    fn render_helpers_add(
+        args: &HelpersAddArgs,
+        result: &mut HelperBatchEntry,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let view = view_of(&args.view)?;
+        *result = ctx.with_module_state::<RenderModule, _>(|render| {
+            let batch = helpers_of(args, render)?;
+            let shown = render.views().show_helpers(view, batch, lasting(args));
+            shown
+                .map(|id| HelperBatchEntry::drawn(args, view, id))
+                .map_err(refusal)
+        })??;
+        Ok(Applied::Done)
+    }
+
+    /// What `render.helpers.add` would draw.
+    #[plan]
+    fn render_helpers_add_plan(
+        args: &HelpersAddArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let view = view_of(&args.view)?;
+        ctx.with_module_state::<RenderModule, _>(|render| helpers_of(args, render).map(drop))??;
+        shown_in(ctx, view, None)?;
+        Ok(Plan {
+            summary: format!(
+                "{} aids would be drawn over the view {view}",
+                args.items.len()
+            ),
+            ..Plan::default()
+        })
+    }
+
+    /// The batches of aids the commands show in `view`, or the one of the number `batch`.
+    fn shown_in(
+        ctx: &ObserveCtx<'_>,
+        view: ViewOutputId,
+        batch: Option<u32>,
+    ) -> Result<usize, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| {
+            let is_asked = |id: u64| batch.is_none_or(|batch| u64::from(batch) == id);
+            render.views().board().with(|table| {
+                let shown = table.shown_helpers(view).map_err(refusal)?;
+                Ok(shown.iter().filter(|held| is_asked(held.id)).count())
+            })
+        })?
+    }
+
+    /// Take away the aids commands drew over a view, one batch or every one.
+    ///
+    /// It gives what it took: `render.helpers.add` draws each batch again.
+    #[command(
+        name = "render.helpers.clear",
+        effect = control,
+        scope = global,
+        errors(UNKNOWN_VIEW, UNKNOWN_HELPERS),
+        example(args = "{\"view\":\"0v1\"}"),
+        example(args = "{\"view\":\"0v1\",\"batch\":1}"),
+    )]
+    fn render_helpers_clear(
+        args: &HelpersClearArgs,
+        result: &mut HelpersClearResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let view = view_of(&args.view)?;
+        let batch = args.batch.map(u64::from);
+        let taken = ctx.with_module_state::<RenderModule, _>(|render| {
+            render.views().clear_helpers(view, batch).map_err(refusal)
+        })??;
+        result.batches = taken
+            .iter()
+            .map(|held| HelperBatchEntry::of(held, view))
+            .collect();
+        Ok(Applied::Done)
+    }
+
+    /// What `render.helpers.clear` would take away.
+    #[plan]
+    fn render_helpers_clear_plan(
+        args: &HelpersClearArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let view = view_of(&args.view)?;
+        let count = shown_in(ctx, view, args.batch)?;
+        if args.batch.is_some() && count == 0 {
+            return Err(refusal(RenderError::UnknownHelpers));
+        }
+        Ok(Plan {
+            summary: format!("{count} batches of aids would leave the view {view}"),
             ..Plan::default()
         })
     }

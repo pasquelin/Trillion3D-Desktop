@@ -1002,6 +1002,14 @@ setting project.vcs.program
 setting reflect.descriptions
 setting reflect.pattern.program_capacity
 setting render.cull.visible_capacity
+setting render.helpers.capacity
+setting render.helpers.grid_fade_gone_px
+setting render.helpers.grid_fade_whole_px
+setting render.helpers.grid_haze_end
+setting render.helpers.grid_haze_start
+setting render.helpers.grid_major
+setting render.helpers.grid_sizes
+setting render.helpers.line_width_px
 setting render.mesh.max_shape_triangles
 setting render.mesh.position_precision_m
 setting render.meshlet.cone_weight
