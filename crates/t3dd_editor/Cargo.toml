@@ -105,6 +105,9 @@ t3dd_scene = { path = "../t3dd_scene" }
 # without its server on `rmcp` (the editor serves no MCP through it).
 t3dd_module = { path = "../t3dd_module" }
 t3dd_gpu = { path = "../t3dd_gpu" }
+# The panel of measures of a game in development, declared to the host: its settings
+# (`debug_panel.*`) on the page of the debugging.
+t3dd_debug_panel = { path = "../t3dd_debug_panel" }
 t3dd_input = { path = "../t3dd_input" }
 t3dd_link = { path = "../t3dd_link" }
 # The sets of settings of the render graph, which the window of settings shows (engine_settings.rs).

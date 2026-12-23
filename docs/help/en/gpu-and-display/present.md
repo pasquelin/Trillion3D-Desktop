@@ -108,9 +108,16 @@ presents only where the module `window` runs and the host has a conductor; other
   (`mode_reason`) and the mode of the surface; `present.mode_changed` says each change. Until the
   signals of the displays come, `auto` takes the mailbox where the surface carries it.
 - **The images in flight**: `present.status` says those asked (`in_flight_asked`), those kept
-  (`in_flight_effective`) and why (`in_flight_reason`): as chosen, `auto` at one until its rule,
-  or held one under the images of the layer, or one under `gpu.images_in_flight_capacity`, the
-  image recorded taking the last.
+  (`in_flight_effective`) and why (`in_flight_reason`): as chosen, as `auto` decides, or held one
+  under the images of the layer, or one under `gpu.images_in_flight_capacity`, the image recorded
+  taking the last. The windows of one card share that number, each keeping one at least: with the
+  default of 3, two windows keep one image each. A hidden window whose images are paused takes no
+  share. `auto` keeps one image, the least latency, while
+  the work of an image holds in a refresh (`auto_one_the_work_holds`). It goes to two when images are
+  late, still in flight at the next refresh (`auto_two_images_late`) or when the work passes its share
+  of a refresh (`auto_two_the_work_is_long`), and comes back to one after
+  `present.in_flight.hysteresis_ms` without an image late. `present.in_flight_changed` says each change. A refresh that finds too many
+  images in flight waits for the end of one, not for the next refresh.
 - **A window closes, or the engine stops**: its surface goes first, then the window. Under Apple
   the main thread destroys it once its thread deposited it, and waits for that; elsewhere the
   thread of presentation destroys it, and the window is « closing » meanwhile, without a wait. If a
@@ -161,8 +168,9 @@ counted among the images lost (`image_aborted`) too.
 Events: `present.output_failed` (the window, the cause, the restarts counted, the bound, whether a
 restart follows), `present.output_restarted` (the window, the cause, the restarts counted, every
 restart so far, whether after a failure), `present.hdr_changed` (the window, whether the range is
-extended, the headroom of its display) and `present.mode_changed` (the window, the mode in
-service, its reason). A cause is the rank of its code among the codes of `present` plus one, 0 for
+extended, the headroom of its display), `present.mode_changed` (the window, the mode in
+service, its reason) and `present.in_flight_changed` (the window, the images in flight, their
+reason). A cause is the rank of its code among the codes of `present` plus one, 0 for
 a code of another domain; `present.status` names it.
 
 ## Settings that matter
@@ -170,7 +178,10 @@ a code of another domain; `present.status` names it.
 | Setting | What it does |
 |---------|--------------|
 | `present.mode` | `auto`, `fifo_paced`, `mailbox`, `fifo` or `immediate`: how images are presented |
-| `present.images_in_flight` | `auto`, `one` or `two`: images allowed in flight; `auto` is one for now |
+| `present.images_in_flight` | `auto`, `one` or `two`: images allowed in flight; `auto` goes from one to two when the rate is not held |
+| `present.in_flight.auto_budget_permille` | the share of a refresh the work of an image must hold in for `auto` to keep one image |
+| `present.in_flight.auto_late_images` | the images late within the hysteresis that take `auto` to two images |
+| `present.in_flight.hysteresis_ms` | the least time between two changes of `auto` |
 | `present.layer_images` | `auto`, `two` or `three`: images of the layer under Metal |
 | `present.thread_class` | the class of the threads of presentation |
 | `present.acquire_timeout_periods` | how many periods an acquisition may wait |

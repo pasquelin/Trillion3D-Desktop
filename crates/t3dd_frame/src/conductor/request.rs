@@ -375,6 +375,13 @@ impl ImageRequestHandle {
         Self { requests }
     }
 
+    /// What wakes the conductor without asking an image: a stage that waits for an event of its
+    /// own (the end of an image on the card) has it raised, and answers at its next look
+    /// (`OutputStage::image_due`). A wake without cause costs one look.
+    pub fn wake_handle(&self) -> WakeHandle {
+        self.requests.wake.clone()
+    }
+
     /// Asks one image of `stage`, drawn even without a new step: a window exposed, resized,
     /// moved to another scale or display, a surface made again. An identifier no stage of this
     /// conductor has asks nothing. An identifier kept past its stage, whose place another stage

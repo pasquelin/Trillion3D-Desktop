@@ -100,7 +100,13 @@ chemins, ligne `[precise_wait]`.
 au plus `gpu.images_in_flight_capacity` − 1 (`gpu.md` §9). L'image N + k ne démarre pas tant que
 le compteur GPU de l'image N n'est pas atteint : la présentation lit `GpuDevice::completed` dans
 `image_due`, et quand il manque, demande au fil de veille de `gpu.md` de réveiller le conducteur à
-cette valeur (`arm_wake`) ; **jamais d'attente**. En `auto`, k vaut 1 quand le travail prévu du
+cette valeur (`arm_wake`) ; **jamais d'attente**. Une synchronisation qui trouve k images en vol
+n'est pas perdue : son image part dès la fin de la plus ancienne, une seule fois, sans attendre la
+synchronisation suivante (issue #179 : l'image partait une période trop tard, la cadence tombait de
+moitié). Quand l'image en vol n'a pas encore été présentée, c'est le fil de présentation qui
+réveille le conducteur, son avis traité. Le fil de veille est armé une fois par image attendue,
+jamais à chaque regard du conducteur : sa boîte pleine réveillerait aussitôt, et le conducteur
+tournerait jusqu'à la fin de l'image. En `auto`, k vaut 1 quand le travail prévu du
 processeur et celui de la carte graphique **ensemble** tiennent dans
 `present.in_flight.auto_budget_permille` de la période (la règle de DXGI : une image quand les
 deux font moins d'une image à eux deux, M5/S4), 2 sinon, avec une hystérésis de
@@ -109,6 +115,30 @@ dépende pas de la cadence). Chaque plateforme reçoit aussi k en propre : `pref
 du lien d'affichage, latence maximale de l'objet d'attente de DXGI, attente de la présentation
 N − k sous Vulkan (table des chemins, ligne `[in_flight]` ; offerts par `gpu.md` §3.20,
 amendement `001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4` lignes 11 à 13).
+
+**La règle d'`auto`, en détail** (issue #179). Elle est lue une fois par synchronisation, sur le
+conducteur, sans horloge à elle.
+
+- **De une à deux.** Une image encore en vol à la synchronisation qui suit la sienne est en retard : elle
+  compte pour une. Une image dont le travail connu passe le budget compte pour une aussi.
+  À `present.in_flight.auto_late_images` dans `present.in_flight.hysteresis_ms`, k passe à deux.
+- **Le travail connu** est celui du processeur, du départ de l'image à son avis « image soumise », plus celui de la carte quand elle le dit. Une carte
+  qui ne dit pas son temps est jugée par les images en retard seulement.
+- **De deux à une.** Il faut `present.in_flight.hysteresis_ms` entières sans une image en retard,
+  ni un travail trop long.
+- Deux bascules ne sont jamais plus proches que cette durée.
+- **La couche** a, sous `auto`, les images qu'il faut pour deux en vol : une bascule ne refait
+  jamais la surface.
+
+État de l'art lu le 2026-12-22 : la bibliothèque de cadence d'Android suit le même principe (une
+image en vol quand le processeur et la carte tiennent dans une période, deux sinon).
+
+**Les fenêtres d'un appareil partagent ses images en vol** (issue #195). Chaque fenêtre reçoit une
+part égale de `gpu.images_in_flight_capacity` − 1, et au moins une image. Une fenêtre cachée dont
+`present.occluded_policy` arrête les images ne prend pas de part. Avec trois régions, une
+fenêtre seule va jusqu'à deux images en vol, deux fenêtres en gardent une chacune. Au-delà de
+`gpu.images_in_flight_capacity` − 1 fenêtres, une image peut encore manquer de région : elle est
+perdue, comptée, et redemandée.
 
 **La borne compte aussi les avis non traités.** Une image soumise mais pas encore présentée par
 le fil de présentation (son avis « image soumise » est encore dans l'anneau du fil) compte parmi

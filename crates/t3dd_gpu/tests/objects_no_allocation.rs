@@ -74,8 +74,6 @@ struct Setup {
     name: NameId,
     /// The budget the device listed, which a round that is not critical gives back.
     listed_budget: u64,
-    /// The bytes of a block.
-    block_bytes: u64,
 }
 
 /// One round: everything made, used, destroyed and released, under a critical pressure every
@@ -349,6 +347,7 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     let early = device.serve_objects();
     assert_eq!((early.released, early.waiting), (0, DESTROYED - 1));
     realization.simulate_progress(main, value);
+    let open = device.memory_report().block_open_bytes;
     let first = device.serve_objects();
     assert_eq!(
         device.waiting_on_views(),
@@ -371,7 +370,12 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     );
     assert_eq!(
         trimmed,
-        u64::from(given_back) * setup.block_bytes,
+        open - device.memory_report().block_open_bytes,
+        "the bytes of the blocks closed"
+    );
+    assert_eq!(
+        trimmed != 0,
+        critical,
         "the block emptied, given back under a critical pressure only"
     );
     assert_eq!(
@@ -416,7 +420,6 @@ fn retire_without_allocation() {
         account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),
         name: intern("test").unwrap_or_else(|_| panic!("a name")),
         listed_budget: report.budget_bytes,
-        block_bytes: report.block_bytes,
     };
     let mut ranges = device
         .create_range_buffer(

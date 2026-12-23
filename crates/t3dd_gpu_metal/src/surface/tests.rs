@@ -114,6 +114,27 @@ fn a_time_finds_the_image_it_was_presented_for() {
     assert_eq!(take_pending(&mut pending, 9), Some(FrameIndex(9)));
 }
 
+/// A time comes once the parts of the batch that presented its drawable open again, a whole turn of
+/// the parts of the queue later: it still finds its image. Fault seen on a card, not posed yet here:
+/// a room of the images of the layer alone (no time ever entered, no rate by the display).
+#[test]
+fn a_time_a_turn_of_the_parts_late_finds_its_image() {
+    const MADE: usize = 3;
+    const PARTS: u32 = 16;
+    const FRAMES: usize = 100;
+    let late = MADE + widen(PARTS);
+    let mut pending = VecDeque::with_capacity(pending_room(MADE, PARTS));
+    for frame in 0..FRAMES {
+        if let Some(shown) = frame.checked_sub(late) {
+            assert_eq!(
+                take_pending(&mut pending, shown),
+                Some(FrameIndex(shown as u64))
+            );
+        }
+        note_pending(&mut pending, frame, FrameIndex(frame as u64));
+    }
+}
+
 /// `the_layer_counts_times_its_history_drops` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2 (d)): the
 /// realization keeps the only history; a full window that receives one time more counts the time it
 /// drops in `overwritten_times`, once per time dropped, and a time of no presentation of its own

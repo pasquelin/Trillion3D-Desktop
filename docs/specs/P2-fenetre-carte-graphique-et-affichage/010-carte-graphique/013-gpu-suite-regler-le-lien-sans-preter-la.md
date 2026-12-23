@@ -144,6 +144,11 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
          gardée et par image économisé une ou deux fois**. Vulkan et Direct3D 12 suivent la même
          règle pour leurs heures (les statistiques de DXGI, l'attente de présentation de Vulkan) :
          une lecture par tour. Essai `presented_times_read_once_per_turn` (un compte de lectures).
+         **Une heure revient tard** (issue #179) : l'image d'une couche revient quand les pièces du
+         lot qui l'a présentée se rouvrent, soit un tour des pièces de la file plus tard
+         (`gpu.pools.max_per_queue`). Les présentations en attente de leur heure ont donc une place
+         par pièce, en plus de celles de la couche ; avec moins, chaque heure trouvait sa
+         présentation oubliée. Essai `a_time_a_turn_of_the_parts_late_finds_its_image`.
        - **L'entrelacement : aucun réveil n'est perdu.** Le délégué fait (1) `force_push`, puis (2)
          `unpark`. Le fil de présentation tourne en boucle : (a) `link_update()`, (b) ses autres
          sources, (c) `park_timeout` jusqu'à sa borne, puis de nouveau (a). Si (1) et (2) tombent

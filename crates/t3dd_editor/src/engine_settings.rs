@@ -5769,6 +5769,7 @@ mod tests {
             "t3dd_platform",
             "t3dd_render_graph",
             "t3dd_present",
+            "t3dd_debug_panel",
             "t3dd_shader",
             "t3dd_screen_pass",
             "t3dd_renderer",
