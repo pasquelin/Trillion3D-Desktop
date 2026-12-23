@@ -1900,7 +1900,7 @@ mod tests {
 
     /// Laid before they are drawn, the bars say where they will draw: what is under them is cleared
     /// there, and nowhere else. A view narrowed gives their new places. Fault to be seen: the places
-    /// of the last drawing.
+    /// of the last drawing; the shadow left out.
     #[test]
     fn the_bars_placed_say_where_they_will_draw() {
         let (text, look) = text_and_look();
@@ -1923,8 +1923,11 @@ mod tests {
             tools.reaches(&look).eq(placed.iter().copied()),
             "drawn where it said"
         );
-        // The shadow past the frame is of the bar.
-        let shadow = Rect::new(placed[0].x, placed[0].y + 20, 1, 1);
+        // The shadow past the frame is of the bar: the pixels right under its frame.
+        let frame = tools
+            .frame(Bar::Column)
+            .unwrap_or_else(|| panic!("the column placed"));
+        let shadow = Rect::new(frame.x + frame.w / 2, frame.y + frame.h, 1, 1);
         assert!(tools.meets(&look, &[Rect::new(0, 0, 1, 1), shadow]));
         assert!(!tools.meets(&look, &[Rect::new(0, 0, 1, 1)]));
     }
