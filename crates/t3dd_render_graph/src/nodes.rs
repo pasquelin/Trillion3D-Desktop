@@ -1277,6 +1277,7 @@ impl OutputImage {
             lost_uses: self.lost_uses.get(pass.uses.clone()).unwrap_or(&[]),
             uses: self.form.uses_at(position),
             current: &self.current,
+            service: self.service.get(),
         };
         // The items of the unit: an even share of the items of the pass, contiguous.
         let items = u64::from(pass.items.max(1));

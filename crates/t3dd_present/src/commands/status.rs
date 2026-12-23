@@ -124,7 +124,8 @@ pub(crate) struct OutputStatus {
     pub painted_sent: u64,
     /// The bytes they sent to the card.
     pub painted_bytes: u64,
-    /// Those the upload ring had no room for, sent again by the next image.
+    /// The times the upload ring could not take one (no room, or its region not open yet): sent
+    /// again by the next image.
     pub painted_refused: u64,
     /// The images in flight, as the stage last read the card: the notices waiting and the
     /// presentations the card had not reached.
