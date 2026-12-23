@@ -11,7 +11,7 @@ use t3dd_controls::widgets::{
 
 use super::rows::{ROWS, Row, RowSpec, Section};
 use super::settings::DebugSettings;
-use super::{Chart, Debug, Focus, STEPS_NAMED};
+use super::{Chart, Debug, Focus, SIDES, STEPS_NAMED};
 use crate::labels::Label;
 use crate::panels::{Folds, Lines, lines_area};
 use crate::session::PanelId;
@@ -73,7 +73,7 @@ pub(crate) struct Inks {
     /// The whole image.
     image: Pixel,
     /// The processor then the graphics card.
-    pub(crate) work: [Pixel; 2],
+    pub(crate) work: [Pixel; SIDES],
     /// The steps, then the others together.
     pub(crate) steps: [Pixel; STEPS_NAMED + 1],
 }

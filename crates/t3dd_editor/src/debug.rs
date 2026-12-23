@@ -29,6 +29,10 @@ use rows::{ROW_COUNT, ROWS, Row, Section, Unit};
 /// Fixed (format): what a line without a value reads.
 pub(crate) const NO_VALUE: &str = "--";
 
+/// Fixed (structure): the two that work on an image and hold memory: the processor, the graphics
+/// card.
+pub(crate) const SIDES: usize = 2;
+
 /// Fixed (structure): the steps of an image with an ink of their own; the others share one.
 pub(crate) const STEPS_NAMED: usize = 4;
 
@@ -63,7 +67,7 @@ pub(crate) enum Shown {
 }
 
 impl Shown {
-    /// Every size and its name for a command.
+    /// Fixed (structure): every size and its name for a command.
     pub(crate) const NAMED: [(Self, &'static str); 3] = [
         (Self::Closed, "closed"),
         (Self::Pill, "pill"),
@@ -239,9 +243,9 @@ impl Debug {
             version: 0,
             language: Language::English,
             images: LiveChart::new(images, 1),
-            work: LiveChart::new(images, 2),
+            work: LiveChart::new(images, SIDES),
             steps: LiveChart::new(images, STEPS_NAMED + 1),
-            memory: LiveChart::new(readings, 2),
+            memory: LiveChart::new(readings, SIDES),
             image_numbers: VecDeque::with_capacity(images + 1),
             step_numbers: VecDeque::with_capacity(images + 1),
             step_names: std::array::from_fn(|_| String::new()),
@@ -272,14 +276,14 @@ impl Debug {
         let (images, readings) = (count(images), count(readings));
         if self.images.room() != images {
             self.images = LiveChart::new(images, 1);
-            self.work = LiveChart::new(images, 2);
+            self.work = LiveChart::new(images, SIDES);
             self.steps = LiveChart::new(images, STEPS_NAMED + 1);
             self.image_numbers.clear();
             self.step_numbers.clear();
             self.pointed = None;
         }
         if self.memory.room() != readings {
-            self.memory = LiveChart::new(readings, 2);
+            self.memory = LiveChart::new(readings, SIDES);
             self.pointed = None;
         }
     }

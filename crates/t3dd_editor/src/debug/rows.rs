@@ -35,7 +35,7 @@ pub(crate) enum Section {
 }
 
 impl Section {
-    /// Every section, in the order of the panel.
+    /// Fixed (structure): every section, in the order of the panel.
     pub(crate) const ALL: [Self; 7] = [
         Self::Image,
         Self::Work,

@@ -224,7 +224,10 @@ impl MeasurePill<'_> {
             .flat_map(|one| edges_x(one).into_iter())
             .flat_map(|x| taken.iter().flat_map(edges_y).map(move |y| (x, y)))
             .filter(|at| within(*at) == *at && free(*at))
-            .min_by_key(|at| (at.0 - asked.0).pow(2) + (at.1 - asked.1).pow(2))
+            .min_by_key(|at| {
+                let (across, down) = (at.0 - asked.0, at.1 - asked.1);
+                across * across + down * down
+            })
             .unwrap_or(asked)
     }
 
