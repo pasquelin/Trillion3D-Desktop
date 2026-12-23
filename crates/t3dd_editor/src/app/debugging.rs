@@ -7,10 +7,10 @@ use t3dd_controls::widgets;
 
 use super::{Drag, Running, within_click};
 use crate::command::{DebugSetArgs, LogLevel, LogTopic, SettingsOpenArgs, Source, commands};
-use crate::debug::Shown;
 use crate::debug::reader::{Reader, Said};
-use crate::debug::rows::{Row, Section};
+use crate::debug::rows::{self, Row, Section};
 use crate::debug::view::DebugHit;
+use crate::debug::{Debug, Shown};
 use crate::session::PanelId;
 use crate::ui::Hit;
 
@@ -79,7 +79,9 @@ impl Running {
             self.stale_panel(PanelId::Debug);
         }
         if shown == Shown::Closed {
-            self.debugging.reader = None;
+            if let Some(mut reader) = self.debugging.reader.take() {
+                reader.rest();
+            }
             return None;
         }
         if self.debugging.reader.is_none() && !self.debugging.refused {
@@ -112,12 +114,17 @@ impl Running {
     /// Reads the answers that came: once those of a reading are all there, the panel and the pill
     /// are drawn again if what they show changed; the answer a person asked is written in the log.
     pub(super) fn debug_answers(&mut self) {
+        let period = self.debug_period();
         let Some(reader) = self.debugging.reader.as_mut() else {
             return;
         };
         let mut told = Vec::new();
         reader.answers(&mut self.session.debug, |said| told.push(said));
         if reader.settled() {
+            // The panel opened without the pill: the engine measures for it all the same.
+            if self.session.debug.unmeasured {
+                reader.measure(Instant::now(), period);
+            }
             if let Some(spent) = reader.ended() {
                 let cost = spent + self.session.debug.drawing;
                 self.session.debug.cost(super::millis(cost));
@@ -128,7 +135,7 @@ impl Running {
             }
         }
         for said in told {
-            self.debug_said(&said);
+            self.debug_said(said);
         }
     }
 
@@ -147,28 +154,49 @@ impl Running {
 
     /// Writes in the log the command a person asked by a line and its answer, cut to
     /// `editor.debug.answer_characters`.
-    fn debug_said(&mut self, said: &Said) {
-        let most = self
-            .session
-            .settings
-            .followed()
-            .debug
-            .now()
-            .answer_characters;
-        let most = usize::try_from(most).unwrap_or(usize::MAX);
-        let end = said.answer.char_indices().nth(most).map(|(at, _)| at);
-        let (answer, cut) = match end {
-            Some(end) => (&said.answer[..end], "…"),
-            None => (said.answer.as_str(), ""),
-        };
+    fn debug_said(&mut self, said: Said) {
+        let settings = self.session.settings.followed().debug.now();
+        let most = usize::try_from(settings.answer_characters).unwrap_or(usize::MAX);
+        let mut answer = said.answer;
+        if let Some((end, _)) = answer.char_indices().nth(most) {
+            answer.truncate(end);
+            answer.push('…');
+        }
         let level = if said.refused {
             LogLevel::Error
         } else {
             LogLevel::Info
         };
-        self.log
-            .noted([said.command, answer, cut], (level, LogTopic::Shell));
+        self.log.noted(
+            [said.command, &said.args, &answer],
+            (level, LogTopic::Shell),
+        );
         self.woken = true;
+    }
+
+    /// Plays by the reader what a person asked, said in the log, shown if it is not: the answer
+    /// comes there.
+    fn debug_ask(&mut self, ask: impl FnOnce(&mut Reader, &Debug) -> Option<Said>) {
+        if !self.session.editor.open(PanelId::Log) {
+            self.call(
+                crate::command::Action::Panel(PanelId::Log, true),
+                Source::Button,
+            );
+        }
+        let said = match self.debugging.reader.as_mut() {
+            Some(reader) => ask(reader, &self.session.debug),
+            None => Some(Said::no_engine()),
+        };
+        if let Some(said) = said {
+            self.debug_said(said);
+        }
+    }
+
+    /// Reads by `command` the detail of a line, for a person.
+    fn debug_detail(&mut self, command: &'static str) {
+        self.debug_ask(|reader, debug| {
+            reader.ask(command, &rows::args_of(command, debug.history_at()))
+        });
     }
 
     /// Asks the debugging shown at `shown`, on `section`, the lines to watch alone or not.
@@ -190,7 +218,7 @@ impl Running {
             DebugHit::Pill => self.debug_show(Shown::Open, None, None),
             DebugHit::PillClose => self.debug_show(Shown::Closed, None, None),
             DebugHit::Sentence => {
-                let section = self.session.debug.cause.section();
+                let section = self.session.debug.section();
                 self.debug_show(Shown::Open, Some(section), None);
             }
             DebugHit::OnlyProblems => {
@@ -198,21 +226,12 @@ impl Running {
                 self.debug_show(Shown::Open, None, Some(only));
             }
             DebugHit::Line { row, .. } => {
-                // Its answer is read in the log: shown, if it is not.
-                if !self.session.editor.open(PanelId::Log) {
-                    self.call(
-                        crate::command::Action::Panel(PanelId::Log, true),
-                        Source::Button,
-                    );
-                }
-                let command = Row::of_rank(row).map(|spec| spec.command);
-                let said = command
-                    .zip(self.debugging.reader.as_mut())
-                    .and_then(|(command, reader)| reader.ask(command));
-                if let Some(said) = said {
-                    self.debug_said(&said);
+                if let Some(spec) = Row::of_rank(row) {
+                    self.debug_detail(spec.command);
                 }
             }
+            DebugHit::Step(_) => self.debug_detail(rows::TIMING),
+            DebugHit::Capture => self.debug_ask(Reader::capture),
             DebugHit::Setting(row) => {
                 if let Some(setting) = Row::of_rank(row).and_then(|spec| spec.setting) {
                     let args = SettingsOpenArgs {

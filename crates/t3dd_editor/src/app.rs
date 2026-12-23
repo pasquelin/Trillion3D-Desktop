@@ -6510,6 +6510,7 @@ impl Running {
             bar: self.bar_tip(),
             scene: &self.texts.scene_tip,
             readout: &self.texts.readout.bubble,
+            debug: &self.session.debug,
             // The notes searched only while the pointer is over the run of the layouts.
             layout: (self.ui.hovered == Some(Hit::CalibratorLayouts))
                 .then(|| self.ui.rect_of(Hit::CalibratorLayouts))
@@ -12758,6 +12759,8 @@ struct TipSources<'a> {
     scene: &'a str,
     /// What the bubble of the readout of the engine says: where the time of an image goes.
     readout: &'a str,
+    /// The debugging of the engine, whose steps say their passes.
+    debug: &'a crate::debug::Debug,
     /// The tile of the recent document of the welcome under the pointer, and what it says of
     /// itself: its kind in its folder.
     recent: Option<(Rect, &'a str)>,
@@ -12881,6 +12884,16 @@ fn tip_asked(
             tip,
             false,
         ));
+    }
+    // A step of an image: its plain name, then the passes of the engine it is made of.
+    if let Hit::Debug(DebugHit::Step(rank)) = hit {
+        let step = sources.debug.step(rank)?;
+        let tip = widgets::Tip {
+            name: &step.name,
+            shortcut: "",
+            explains: &step.passes,
+        };
+        return Some((anchor, placement_of(sources.zones, hit, anchor), tip, false));
     }
     // A thing to place that waits while a world is being made: why, as every control that waits.
     if let (Hit::Shelves, Some((at, why))) = (hit, sources.waiting) {

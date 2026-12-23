@@ -22,6 +22,7 @@ use crate::theme;
 pub(crate) mod reader;
 pub(crate) mod rows;
 pub(crate) mod settings;
+pub(crate) mod steps;
 pub(crate) mod view;
 
 use rows::{ROW_COUNT, ROWS, Row, Section, Unit};
@@ -40,6 +41,10 @@ pub(crate) const STEPS_NAMED: usize = 4;
 const NANOS_IN_MILLI: f64 = 1.0e6;
 /// Fixed (math): the milliseconds of a second.
 const MILLIS_IN_SECOND: f64 = 1.0e3;
+
+/// Fixed (math): how many times the worst time of the window of measure the images read since may
+/// last: past it they came after a rest, and the measures are of the movement before.
+const APART: f64 = 2.0;
 
 /// Fixed (structure): the lines of words under a chart.
 pub(crate) const CAPTIONS: usize = 2;
@@ -104,8 +109,10 @@ pub(crate) enum Cause {
     Nothing,
     /// The graphics card takes more than the time of an image.
     Card,
-    /// The processor does.
+    /// The processor does, its waits counted with its work.
     Processor,
+    /// Both do: either may be waiting for the other.
+    Both,
     /// Both end in time, and images are missing all the same: they wait to be shown.
     Display,
     /// The memory of the graphics card is nearly all taken.
@@ -115,11 +122,11 @@ pub(crate) enum Cause {
 /// What [`Cause::of`] reads.
 #[derive(Clone, Copy, Debug, Default)]
 struct Measures {
-    /// Whether an image was measured in the last window of measure.
+    /// Whether the view moves, its measures those of its images now.
     moving: bool,
     at_screen_rate: bool,
-    /// The times of the processor, of the card and the time the screen gives an image, in
-    /// milliseconds.
+    /// The times of the processor and of the card, of the same reading, and the time the screen
+    /// gives an image, in milliseconds.
     processor: Option<f64>,
     card: Option<f64>,
     budget: Option<f64>,
@@ -145,12 +152,14 @@ impl Cause {
             Self::Still
         } else if read.at_screen_rate {
             Self::Nothing
-        } else if card.max(processor) <= budget * over {
-            Self::Display
-        } else if card >= processor {
-            Self::Card
         } else {
-            Self::Processor
+            // The time of the processor counts its waits: with a card late too, it accuses nobody.
+            match (processor > budget * over, card > budget * over) {
+                (false, false) => Self::Display,
+                (false, true) => Self::Card,
+                (true, false) => Self::Processor,
+                (true, true) => Self::Both,
+            }
         }
     }
 
@@ -162,6 +171,7 @@ impl Cause {
             Self::Nothing => "nothing",
             Self::Card => "gpu",
             Self::Processor => "cpu",
+            Self::Both => "both",
             Self::Display => "display",
             Self::Memory => "memory",
         }
@@ -171,7 +181,7 @@ impl Cause {
     pub(crate) const fn section(self) -> Section {
         match self {
             Self::Card => Section::Steps,
-            Self::Processor => Section::Work,
+            Self::Processor | Self::Both => Section::Work,
             Self::Memory => Section::Memory,
             Self::Unknown | Self::Still | Self::Nothing | Self::Display => Section::Image,
         }
@@ -183,6 +193,15 @@ impl Cause {
 pub(crate) enum Focus {
     Section(Section),
     Line(u8),
+}
+
+/// A step of an image: the pass that stands for it ([`steps::key_of`]), its name in the language of
+/// the window, and the names of the passes it is made of.
+#[derive(Debug, Default)]
+pub(crate) struct Step {
+    key: String,
+    pub(crate) name: String,
+    pub(crate) passes: String,
 }
 
 /// What the debugging read of the engine, and how its panel shows it.
@@ -205,19 +224,39 @@ pub(crate) struct Debug {
     /// first.
     image_numbers: VecDeque<u64>,
     step_numbers: VecDeque<u64>,
-    /// The steps with an ink of their own, by their name for the engine; empty: none yet.
-    step_names: [String; STEPS_NAMED],
-    /// The time of each on the last image, then of the others.
+    /// The steps with an ink of their own, without a key while the ink is free, then the others
+    /// together.
+    step_list: [Step; STEPS_NAMED + 1],
+    /// The time of each on the last image.
     step_times: [Option<f32>; STEPS_NAMED + 1],
+    /// The longest step of the last image, by its key, and its time in milliseconds.
+    slowest: Option<(String, f64)>,
     /// The last record of the history read, and the last image whose steps were.
     history_at: Option<u64>,
     steps_at: Option<u64>,
     lost_before: Option<f64>,
     at_screen_rate: bool,
     moving: bool,
+    /// Whether no image but its own was drawn since the reading before.
+    still: bool,
+    /// The times of the processor and of the card of the last reading alone, none kept of one
+    /// before: only what was measured together is weighed.
+    work_now: [Option<f64>; SIDES],
+    /// The shortest time between two of the images the reading brings, in milliseconds: without end
+    /// until they are read, none when nothing says it.
+    fresh: Option<f64>,
+    /// Whether the engine measures nothing: its measures are hidden.
+    pub(crate) unmeasured: bool,
+    /// The counts of the scene the triangles were last asked for, and whether they are to ask.
+    scene: [Option<f64>; SCENE_COUNTS],
+    pub(crate) triangles_due: bool,
     memory_short: bool,
     pub(crate) cause: Cause,
     sentence: String,
+    /// What limited the image when the view last moved, and the sentence that said it: a person
+    /// stops to read it.
+    last: Option<Cause>,
+    last_sentence: String,
     /// What a command pointed out, and whether only the lines to watch show.
     pub(crate) focus: Option<Focus>,
     pub(crate) only_problems: bool,
@@ -248,16 +287,25 @@ impl Debug {
             memory: LiveChart::new(readings, SIDES),
             image_numbers: VecDeque::with_capacity(images + 1),
             step_numbers: VecDeque::with_capacity(images + 1),
-            step_names: std::array::from_fn(|_| String::new()),
+            step_list: std::array::from_fn(|_| Step::default()),
             step_times: [None; STEPS_NAMED + 1],
+            slowest: None,
             history_at: None,
             steps_at: None,
             lost_before: None,
             at_screen_rate: false,
             moving: false,
+            still: false,
+            work_now: [None; SIDES],
+            fresh: None,
+            unmeasured: false,
+            scene: [None; SCENE_COUNTS],
+            triangles_due: true,
             memory_short: false,
             cause: Cause::Unknown,
             sentence: String::new(),
+            last: None,
+            last_sentence: String::new(),
             focus: None,
             only_problems: false,
             scroll: crate::panels::Scroll::default(),
@@ -266,6 +314,7 @@ impl Debug {
             drawing: std::time::Duration::ZERO,
             scratch: String::new(),
         };
+        new.name_steps_again();
         new.write_sentence();
         new
     }
@@ -359,12 +408,20 @@ impl Debug {
         self.known(Row::CardName)
     }
 
+    /// The language its lines are written in.
+    pub(crate) fn language(&self) -> Language {
+        self.language
+    }
+
     /// Takes the language of the window: every line is written again when it changed.
     pub(crate) fn speak(&mut self, language: Language) {
         if self.language == language {
             return;
         }
         self.language = language;
+        self.name_steps_again();
+        self.write_slowest();
+        self.last = None;
         for spec in &ROWS {
             self.write(spec.row);
         }
@@ -447,6 +504,9 @@ impl Debug {
                 self.set(Row::Objects, number_in(result, "instances"));
                 let waiting = number_in(result, "mesh_pending");
                 self.set(Row::Building, waiting);
+                let scene = SCENE_FIELDS.map(|name| number_in(result, name));
+                self.triangles_due |= self.scene != scene;
+                self.scene = scene;
             }
             rows::MESHES => {
                 let triangles = result["meshes"].as_array().map(|meshes| {
@@ -458,6 +518,7 @@ impl Debug {
                         .sum()
                 });
                 self.set(Row::Triangles, triangles);
+                self.triangles_due = false;
             }
             rows::GRAPH => {
                 let fault = first_of(result, "outputs")
@@ -493,9 +554,61 @@ impl Debug {
         self.judge();
     }
 
+    /// A reading begins, `still` when no image but the panel's own was drawn since the one before.
+    pub(crate) fn begin(&mut self, still: bool) {
+        self.still = still;
+        self.fresh = Some(f64::INFINITY);
+    }
+
+    /// The section that shows what limits the image; of a view that is still, what limited it.
+    pub(crate) fn section(&self) -> Section {
+        match self.cause {
+            Cause::Still => self.last.unwrap_or(Cause::Still).section(),
+            cause => cause.section(),
+        }
+    }
+
+    /// Keeps pointed the sample the person reads when `charts` took samples, `taken` counting those
+    /// held before with those that came: it slides with its chart, let go once past its start.
+    fn slide(&mut self, charts: &[Chart], taken: usize) {
+        if let Some((chart, sample)) = self.pointed.filter(|(on, _)| charts.contains(on)) {
+            let lost = taken.saturating_sub(self.chart(chart).room());
+            self.pointed = sample.checked_sub(lost).map(|sample| (chart, sample));
+        }
+    }
+
+    /// The engine refused `command`: the lines its answer fills have no value any more.
+    pub(crate) fn refused(&mut self, command: &str) {
+        for row in filled_by(command) {
+            let rank = row.rank();
+            self.words[rank].clear();
+            self.states[rank] = None;
+            self.set(*row, None);
+        }
+        match command {
+            rows::MEASURES => self.unmeasured_now(),
+            rows::CARD_MEMORY => {
+                self.memory_short = false;
+                self.states[Row::CardMemory.rank()] = None;
+            }
+            rows::HISTORY => self.fresh = None,
+            _ => {}
+        }
+        self.judge();
+    }
+
+    /// Nothing measured by the last reading: what was kept of those before weighs no more.
+    fn unmeasured_now(&mut self) {
+        self.moving = false;
+        self.at_screen_rate = false;
+        self.work_now = [None; SIDES];
+    }
+
     /// Takes what the measures of the window say: the figures of the panel the engine draws.
     fn take_measures(&mut self, result: &Value) {
+        self.unmeasured = result["visible"] == Value::Bool(false);
         let Some(window) = first_of(result, "windows") else {
+            self.unmeasured_now();
             return;
         };
         let rate = number_in(window, "fps");
@@ -507,8 +620,9 @@ impl Debug {
         self.set_last(Row::ScreenRate, number_in(window, "screen_hz"));
         self.set_last(Row::ImageTime, millis_in(window, "mean_ns"));
         self.set_last(Row::WorstTime, millis_in(window, "worst_ns"));
-        self.set_last(Row::Processor, millis_in(window, "cpu_ns"));
-        self.set_last(Row::Card, millis_in(window, "gpu_ns"));
+        self.work_now = [millis_in(window, "cpu_ns"), millis_in(window, "gpu_ns")];
+        self.set_last(Row::Processor, self.work_now[0]);
+        self.set_last(Row::Card, self.work_now[1]);
         let held = [
             number_in(window, "ram_bytes"),
             number_in(window, "gpu_bytes"),
@@ -517,14 +631,12 @@ impl Debug {
         self.set(Row::CardMemory, held[1]);
         if held.iter().any(Option::is_some) {
             // A chart of sizes: their f32 is exact to a few bytes in a million.
+            let before = self.memory.len();
             self.memory
                 .push(&held.map(|size| size.map(|size| size as f32)));
+            self.slide(&[Chart::Memory], before + 1);
         }
-        let size = number_in(window, "width_px").zip(number_in(window, "height_px"));
-        let mut words = String::new();
-        if let Some((width, height)) = size {
-            let _ = write!(words, "{width} × {height}");
-        }
+        let words = size_words(window, "width_px", "height_px").unwrap_or_default();
         self.say(Row::Size, &words);
     }
 
@@ -533,6 +645,7 @@ impl Debug {
         let Some(images) = result["images"].as_array() else {
             return;
         };
+        let held = self.images.len();
         for image in images {
             let period = millis_in(image, "period_ns").filter(|period| *period > 0.0);
             self.images.push(&[shown(period)]);
@@ -544,9 +657,13 @@ impl Debug {
                 image["image"].as_u64().unwrap_or_default(),
             );
         }
-        // What was pointed slid: the pointer says it again at its next move.
+        self.fresh = images
+            .iter()
+            .filter_map(|image| millis_in(image, "period_ns"))
+            .filter(|period| *period > 0.0)
+            .reduce(f64::min);
         if !images.is_empty() {
-            self.pointed = None;
+            self.slide(&[Chart::Images, Chart::Work], held + images.len());
             self.version += 1;
         }
         self.set_last(
@@ -563,7 +680,6 @@ impl Debug {
         let Some(images) = result["images"].as_array() else {
             return;
         };
-        let mut slowest: Option<(&str, f64)> = None;
         // The oldest first, those read already left out.
         let mut fresh: Vec<&Value> = images
             .iter()
@@ -575,22 +691,39 @@ impl Debug {
             .collect();
         fresh.sort_by_key(|image| image["image"].as_u64());
         for image in fresh {
-            let steps = steps_of(image);
-            if steps.is_empty() {
+            let passes = steps_of(image);
+            if passes.is_empty() {
                 continue;
+            }
+            // The passes of one step are one.
+            let mut steps: Vec<(&str, f64)> = Vec::with_capacity(passes.len());
+            for (pass, millis) in &passes {
+                let key = steps::key_of(pass);
+                match steps.iter_mut().find(|(known, _)| *known == key) {
+                    Some((_, sum)) => *sum += millis,
+                    None => steps.push((key, *millis)),
+                }
             }
             self.name_steps(&steps);
             let mut times = [None; STEPS_NAMED + 1];
-            for (name, millis) in &steps {
-                let place = self
-                    .step_names
-                    .iter()
-                    .position(|known| known == name)
-                    .unwrap_or(STEPS_NAMED);
+            for (key, millis) in &steps {
                 // A time in milliseconds: its f32 is exact to the nanosecond.
-                *times[place].get_or_insert(0.0) += *millis as f32;
+                *times[self.place_of(key)].get_or_insert(0.0) += *millis as f32;
             }
+            for step in &mut self.step_list {
+                step.passes.clear();
+            }
+            for (pass, _) in &passes {
+                let place = self.place_of(steps::key_of(pass));
+                let held = &mut self.step_list[place].passes;
+                if !held.is_empty() {
+                    held.push_str(", ");
+                }
+                held.push_str(pass);
+            }
+            let held = self.steps.len();
             self.steps.push(&times);
+            self.slide(&[Chart::Steps], held + 1);
             self.step_times = times;
             self.steps_at = image["image"].as_u64();
             keep_number(
@@ -598,32 +731,105 @@ impl Debug {
                 self.steps.room(),
                 self.steps_at.unwrap_or_default(),
             );
-            slowest = steps
+            self.slowest = steps
                 .into_iter()
-                .max_by(|(_, one), (_, other)| one.total_cmp(other));
-        }
-        if let Some((name, millis)) = slowest {
-            let mut words = String::from(step_word(name));
-            words.push_str(" · ");
-            write_number(&mut words, Unit::Millis, millis, self.language);
+                .max_by(|(_, one), (_, other)| one.total_cmp(other))
+                .map(|(key, millis)| (key.to_owned(), millis));
             self.version += 1;
-            self.say(Row::SlowestStep, &words);
         }
+        self.write_slowest();
+    }
+
+    /// Writes the line of the slowest step: its name and its time.
+    fn write_slowest(&mut self) {
+        let mut words = String::new();
+        if let Some((key, millis)) = &self.slowest {
+            steps::write_name(&mut words, key, self.language);
+            words.push_str(" · ");
+            write_number(&mut words, Unit::Millis, *millis, self.language);
+        }
+        self.say(Row::SlowestStep, &words);
+    }
+
+    /// The place of the step `key` among those with an ink of their own; past them, the others'.
+    fn place_of(&self, key: &str) -> usize {
+        self.step_list[..STEPS_NAMED]
+            .iter()
+            .position(|known| known.key == key)
+            .unwrap_or(STEPS_NAMED)
     }
 
     /// Gives an ink to the steps of `steps`, the longest first, while one is free: a step keeps
     /// its own from then on.
     fn name_steps(&mut self, steps: &[(&str, f64)]) {
-        while let Some(free) = self.step_names.iter().position(String::is_empty) {
+        while let Some(free) = self.step_list[..STEPS_NAMED]
+            .iter()
+            .position(|step| step.key.is_empty())
+        {
             let longest = steps
                 .iter()
-                .filter(|(name, _)| !self.step_names.iter().any(|known| known == name))
+                .filter(|(key, _)| self.place_of(key) == STEPS_NAMED)
                 .max_by(|(_, one), (_, other)| one.total_cmp(other));
-            let Some((name, _)) = longest else {
+            let Some((key, _)) = longest else {
                 return;
             };
-            self.step_names[free].push_str(name);
+            let step = &mut self.step_list[free];
+            step.key.push_str(key);
+            steps::write_name(&mut step.name, key, self.language);
         }
+    }
+
+    /// Writes the name of every step again, in the language of the window.
+    fn name_steps_again(&mut self) {
+        let language = self.language;
+        for step in &mut self.step_list {
+            step.name.clear();
+            steps::write_name(&mut step.name, &step.key, language);
+        }
+        self.step_list[STEPS_NAMED]
+            .name
+            .push_str(Label::DebugOtherSteps.text(language));
+    }
+
+    /// The steps of the last image, in the order of their inks, the others last: each with its time
+    /// in milliseconds, « none » when that image had not it.
+    pub(crate) fn steps_shown(&self) -> impl Iterator<Item = (u8, &Step, Option<f32>)> {
+        self.step_list
+            .iter()
+            .zip(self.step_times)
+            .zip(0_u8..)
+            .map(|((step, millis), place)| (place, step, millis))
+            .filter(|(place, step, millis)| {
+                if usize::from(*place) == STEPS_NAMED {
+                    millis.is_some()
+                } else {
+                    !step.key.is_empty()
+                }
+            })
+    }
+
+    /// The step of place `place` among [`Self::steps_shown`].
+    pub(crate) fn step(&self, place: u8) -> Option<&Step> {
+        self.step_list.get(usize::from(place))
+    }
+
+    /// The arguments that write the last image of the window measured in a file of the project,
+    /// `surfaces` being the answer of `gpu.surface.list`; none while no window showed an image.
+    fn capture_args(&self, surfaces: &Value) -> Option<String> {
+        let size = &self.words[Row::Size.rank()];
+        let shown = |surface: &&Value| {
+            surface["target"] == "window"
+                && surface["output"].as_str().is_some_and(|o| !o.is_empty())
+        };
+        let measured = |surface: &&Value| {
+            size_words(surface, "width", "height").is_some_and(|words| words == *size)
+        };
+        let surfaces = surfaces["surfaces"].as_array()?;
+        let mut windows = surfaces.iter().filter(shown);
+        let surface = windows.clone().find(measured).or_else(|| windows.next())?;
+        let image = self.image_numbers.back().copied().unwrap_or_default();
+        let path = format!("project:capture-{image}.png");
+        Some(serde_json::json!({"surface": surface["handle"], "path": path}).to_string())
     }
 
     /// Takes what the display says of the images it was given.
@@ -673,12 +879,18 @@ impl Debug {
         self.states[Row::ImageTime.rank()] = time;
         self.states[Row::Rate.rank()] = time.filter(|_| self.known(Row::Rate));
         self.states[Row::WorstTime.rank()] = against(self.number(Row::WorstTime), (late, late));
+        // The images that came last are of the window measured, not the first after a rest.
+        let together = self
+            .fresh
+            .zip(self.number(Row::WorstTime))
+            .is_none_or(|(fresh, worst)| fresh <= worst * APART);
+        let [processor, card] = self.work_now;
         let cause = Cause::of(
             Measures {
-                moving: self.moving,
+                moving: self.moving && !self.still && together,
                 at_screen_rate: self.at_screen_rate,
-                processor: self.number(Row::Processor),
-                card: self.number(Row::Card),
+                processor,
+                card,
                 budget,
                 memory_short: self.memory_short,
             },
@@ -698,6 +910,7 @@ impl Debug {
             Cause::Nothing | Cause::Display => [self.text(Row::Rate), ""],
             Cause::Card => [self.text(Row::Card), self.text(Row::SlowestStep)],
             Cause::Processor => [self.text(Row::Processor), ""],
+            Cause::Both => [self.text(Row::Processor), self.text(Row::Card)],
             Cause::Memory => [self.text(Row::CardMemory), self.text(Row::CardBudget)],
         };
         let said = match self.cause {
@@ -706,10 +919,23 @@ impl Debug {
             Cause::Nothing => Label::DebugLimitNothing,
             Cause::Card => Label::DebugLimitCard,
             Cause::Processor => Label::DebugLimitProcessor,
+            Cause::Both => Label::DebugLimitBoth,
             Cause::Display => Label::DebugLimitDisplay,
             Cause::Memory => Label::DebugLimitMemory,
         };
         labels::fill(&mut out, said.text(self.language), &values);
+        match self.cause {
+            Cause::Unknown | Cause::Memory => {}
+            Cause::Still if self.last.is_some() => {
+                out.push(' ');
+                out.push_str(&self.last_sentence);
+            }
+            Cause::Still => {}
+            cause => {
+                self.last = Some(cause);
+                self.last_sentence.clone_from(&out);
+            }
+        }
         if out != self.sentence {
             self.version += 1;
             std::mem::swap(&mut out, &mut self.sentence);
@@ -797,13 +1023,13 @@ impl Debug {
         out.push_str(Label::DebugSectionSteps.text(self.language));
         out.push_str(" : ");
         let start = out.len();
-        for (series, name) in self.step_names.iter().enumerate() {
+        for (series, step) in self.step_list.iter().enumerate() {
             let time = sample.and_then(|sample| self.steps.value(sample, series));
-            if time.is_some() && !name.is_empty() {
+            if time.is_some() {
                 if out.len() > start {
                     out.push_str(" · ");
                 }
-                out.push_str(step_word(name));
+                out.push_str(&step.name);
                 out.push(' ');
                 write_time(out, time, self.language);
             }
@@ -819,12 +1045,39 @@ const PRESSURE_WARNING: &str = "warning";
 /// Fixed (format): as [`PRESSURE_WARNING`], when nearly nothing is left.
 const PRESSURE_CRITICAL: &str = "critical";
 
-/// A step as the panel names it: its own name without the module that draws it.
-pub(crate) fn step_word(name: &str) -> &str {
-    name.rsplit(['.', '/']).next().unwrap_or(name)
+/// Fixed (structure): the counts of a scene its triangles hang on.
+const SCENE_COUNTS: usize = 3;
+/// Fixed (format): those counts, as `render.status` names them.
+const SCENE_FIELDS: [&str; SCENE_COUNTS] = ["instances", "mesh_pending", "meshes_building"];
+
+/// The lines the answer of `command` fills.
+fn filled_by(command: &str) -> &'static [Row] {
+    match command {
+        rows::MEASURES => &[
+            Row::Rate,
+            Row::ScreenRate,
+            Row::ImageTime,
+            Row::WorstTime,
+            Row::Processor,
+            Row::Card,
+            Row::ProcessMemory,
+            Row::CardMemory,
+            Row::Size,
+        ],
+        rows::HISTORY => &[Row::Delay],
+        rows::TIMING => &[Row::SlowestStep],
+        rows::PRESENT => &[Row::Lost, Row::InFlight, Row::Mode],
+        rows::CARD_MEMORY => &[Row::CardBudget, Row::Textures, Row::Buffers],
+        rows::RENDER => &[Row::Objects, Row::Building],
+        rows::MESHES => &[Row::Triangles],
+        rows::GRAPH => &[Row::Fault],
+        rows::TASKS => &[Row::Workers, Row::Asleep],
+        rows::ADAPTERS => &[Row::CardName, Row::Api],
+        _ => &[],
+    }
 }
 
-/// The steps of `image` that make up its time: those of the outermost level that has several, each
+/// The passes of `image` that make up its time: those of the outermost level that has several, each
 /// its name and its time in milliseconds.
 fn steps_of(image: &Value) -> Vec<(&str, f64)> {
     let Some(ranges) = image["ranges"].as_array() else {
@@ -867,6 +1120,12 @@ fn keep_number(numbers: &mut VecDeque<u64>, room: usize, number: u64) {
     numbers.push_back(number);
 }
 
+/// The size `value` gives in its fields `width` and `height`, in words.
+fn size_words(value: &Value, width: &str, height: &str) -> Option<String> {
+    let (width, height) = number_in(value, width).zip(number_in(value, height))?;
+    Some(format!("{width} × {height}"))
+}
+
 /// The first of the list `name` of `value`.
 fn first_of<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
     value[name].as_array()?.first()
@@ -904,16 +1163,11 @@ fn say_time(out: &mut String, name: &str, millis: Option<f32>, language: Languag
 }
 
 /// Writes a time, or « -- ».
-fn write_time(out: &mut String, millis: Option<f32>, language: Language) {
+pub(crate) fn write_time(out: &mut String, millis: Option<f32>, language: Language) {
     match millis {
         Some(millis) => write_number(out, Unit::Millis, f64::from(millis), language),
         None => out.push_str(NO_VALUE),
     }
-}
-
-/// Writes the time of a step into `out`, for the list of the steps.
-pub(crate) fn write_step_time(out: &mut String, millis: Option<f32>, language: Language) {
-    write_time(out, millis, language);
 }
 
 /// Writes `number` as `unit` says, with the words of `language`.

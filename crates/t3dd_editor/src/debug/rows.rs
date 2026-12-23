@@ -193,6 +193,10 @@ pub(crate) const GRAPH: &str = "render_graph.status";
 pub(crate) const TASKS: &str = "task.status";
 /// Fixed (format): as [`MEASURES`]: the graphics cards of the machine.
 pub(crate) const ADAPTERS: &str = "gpu.adapter.list";
+/// Fixed (format): as [`MEASURES`]: the windows of the graphics card, one of which is captured.
+pub(crate) const SURFACES: &str = "gpu.surface.list";
+/// Fixed (format): the command that writes the last image of a window in a file.
+pub(crate) const CAPTURE: &str = "gpu.surface.export";
 /// Fixed (format): the command that gives the lines of the panel, the cost of its own included.
 const OWN: &str = "editor.debug.get";
 
@@ -416,6 +420,19 @@ pub(crate) const ROWS: [RowSpec; ROW_COUNT] = {
         ),
     ]
 };
+
+/// The arguments that give the detail of a line by its command `command`, in JSON: the last image
+/// for those that read images, `last` the number of the last record of their history.
+pub(crate) fn args_of(command: &str, last: Option<u64>) -> String {
+    match (command, last) {
+        (HISTORY, Some(last)) => {
+            format!(r#"{{"kind":"image","after":{}}}"#, last.saturating_sub(1))
+        }
+        (HISTORY, None) => String::from(r#"{"kind":"image"}"#),
+        (TIMING, _) => String::from(r#"{"images":1}"#),
+        _ => String::from("{}"),
+    }
+}
 
 impl Row {
     /// The line of rank `rank`.

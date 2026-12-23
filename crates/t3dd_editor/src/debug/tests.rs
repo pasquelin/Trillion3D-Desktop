@@ -46,17 +46,18 @@ fn read(debug: &mut Debug, (period, cpu, gpu): (u64, u64, u64)) {
     let steps: Vec<_> = (30..=90_u64)
         .map(|image| {
             let shares = [
-                ("render.scene", 5),
-                ("render.shadows", 3),
-                ("render.sky", 1),
-                ("render.helpers", 1),
-                ("present.final", 1),
+                ("render_raster_instances", 5),
+                ("render_shade_plain", 3),
+                ("render_cull_instances", 1),
+                ("render_cull_meshlets", 1),
+                ("render_helpers_draw", 1),
+                ("present_final", 1),
             ];
             let mut at = 0;
             let mut ranges = vec![json!({"label": "image", "depth": 0, "begin_ns": 0,
                 "end_ns": gpu * MILLI})];
             for (label, share) in shares {
-                let long = gpu * MILLI * share / 11 + (image % 4) * 60_000;
+                let long = gpu * MILLI * share / 12 + (image % 4) * 60_000;
                 ranges.push(json!({"label": label, "depth": 1, "begin_ns": at,
                     "end_ns": at + long}));
                 at += long;
@@ -136,7 +137,7 @@ fn a_value_absent_is_never_a_zero() {
     // The view stops: its last measures stay, never turned into nothing.
     debug.take(rows::MEASURES, &json!({"windows": [{"fps": null}]}));
     assert_eq!(debug.text(Row::Rate), "62\u{a0}img/s");
-    assert_eq!(debug.cause, Cause::Still);
+    assert_eq!(debug.cause, Cause::Unknown, "nothing measured says why");
 }
 
 /// Each line is found by its rank, named once, and hangs on a section that shows it.
@@ -169,7 +170,12 @@ fn what_limits_the_image_is_said_or_not_known() {
         processor: Some(30.0),
         ..slow
     };
-    assert_eq!(of(processor), Cause::Processor);
+    assert_eq!(of(processor), Cause::Both, "either may wait for the other");
+    let alone = Measures {
+        card: Some(4.0),
+        ..processor
+    };
+    assert_eq!(of(alone), Cause::Processor);
     assert_eq!(
         of(Measures {
             card: Some(9.0),
@@ -217,9 +223,76 @@ fn what_limits_the_image_is_said_or_not_known() {
     read(&mut debug, (24, 5, 22));
     assert_eq!(debug.cause, Cause::Card);
     let said = debug.sentence();
-    assert!(said.contains("22,00") && said.contains("scene"), "{said}");
+    assert!(
+        said.contains("22,00") && said.contains("Dessin des formes"),
+        "{said}"
+    );
     assert_eq!(debug.state(Row::Card), Some(MeasureState::Bad));
     assert!(debug.in_trouble(Row::Card) && !debug.in_trouble(Row::Processor));
+}
+
+/// Times of different ages accuse nobody: a card that says nothing any more, a first image after a
+/// rest, an engine that refuses to answer. Fault to see failing: the time of the card kept from a
+/// reading before weighed against the processor of now.
+#[test]
+fn measures_of_different_ages_accuse_nobody() {
+    let mut debug = debug();
+    read(&mut debug, (24, 5, 22));
+    assert_eq!(debug.cause, Cause::Card);
+    let window = |gpu: Option<u64>| {
+        json!({"visible": true, "windows": [{
+            "fps": 40, "screen_hz": 60.0, "at_screen_rate": false, "mean_ns": 24 * MILLI,
+            "worst_ns": 33 * MILLI, "cpu_ns": 5 * MILLI, "gpu_ns": gpu}]})
+    };
+    debug.take(rows::MEASURES, &window(None));
+    assert_eq!(debug.text(Row::Card), "22,00\u{a0}ms", "its last is kept");
+    assert_eq!(debug.cause, Cause::Unknown);
+    // One image, three seconds after the last: the window is of the movement before.
+    let image =
+        |period: u64| json!({"images": [{"image": 91, "period_ns": period * MILLI}], "last": 91});
+    debug.begin(false);
+    debug.take(rows::MEASURES, &window(Some(22 * MILLI)));
+    debug.take(rows::HISTORY, &image(3_000));
+    assert_eq!(debug.cause, Cause::Still);
+    debug.begin(false);
+    debug.take(rows::MEASURES, &window(Some(22 * MILLI)));
+    debug.take(rows::HISTORY, &image(24));
+    assert_eq!(debug.cause, Cause::Card);
+    // The view stops: what limited it is still said, and its section still shown.
+    debug.begin(true);
+    debug.take(rows::MEASURES, &window(Some(22 * MILLI)));
+    assert_eq!(
+        (debug.cause, debug.section()),
+        (Cause::Still, Section::Steps)
+    );
+    let said = debug.sentence();
+    assert!(
+        said.contains("immobile") && said.contains("22,00"),
+        "{said}"
+    );
+    debug.refused(rows::MEASURES);
+    assert_eq!(debug.cause, Cause::Unknown);
+    assert_eq!(debug.text(Row::Rate), NO_VALUE);
+}
+
+/// The image captured is that of the window measured, among those that showed one.
+#[test]
+fn the_window_measured_is_the_one_captured() {
+    let mut debug = debug();
+    let surface = |handle: &str, width: u32, output: &str| {
+        json!({"handle": handle, "target": "window", "width": width, "height": 1440,
+            "output": output})
+    };
+    let none = json!({"surfaces": [surface("surface:0v1", 2560, "")]});
+    assert_eq!(debug.capture_args(&none), None);
+    read(&mut debug, (24, 5, 22));
+    let two = json!({"surfaces": [surface("surface:1v1", 300, "texture:1v1"),
+        surface("surface:2v1", 2560, "texture:2v1")]});
+    let args = debug.capture_args(&two).unwrap_or_default();
+    assert!(
+        args.contains("surface:2v1") && args.contains("project:capture-90.png"),
+        "{args}"
+    );
 }
 
 /// Images lost before the opening of the panel are not to watch, those lost since are.
@@ -252,7 +325,10 @@ fn a_step_keeps_its_ink() {
     assert_eq!(debug.chart(Chart::Steps).len(), 1);
     let more = [("c", 9), ("b", 3), ("d", 4), ("e", 1), ("f", 1)];
     debug.take(rows::TIMING, &image(2, &more));
-    assert_eq!(debug.step_names, ["a", "b", "c", "d"]);
+    let keys: Vec<&str> = debug.step_list.iter().map(|step| &*step.key).collect();
+    assert_eq!(keys, ["a", "b", "c", "d", ""]);
+    let others = debug.step(4).map(|step| step.passes.as_str());
+    assert_eq!(others, Some("e, f"));
     assert_eq!(
         debug.step_times,
         [None, Some(3.0), Some(9.0), Some(4.0), Some(2.0)]
@@ -268,10 +344,34 @@ fn a_peak_pointed_says_its_image_and_its_steps() {
     debug.point(Some((Chart::Images, 39)));
     let [image, steps] = debug.captions(Chart::Images).clone();
     assert!(image.starts_with("Image 40 · 45,00"), "{image}");
-    assert!(steps.contains("shadows"), "{steps}");
+    assert!(steps.contains("Lumière et matières"), "{steps}");
     debug.point(Some((Chart::Images, 9)));
     let [_, steps] = debug.captions(Chart::Images);
     assert!(steps.ends_with(NO_VALUE), "{steps}");
+}
+
+/// The image pointed stays the one read while others come, until it leaves the chart. Fault to see
+/// failing: its words gone at the next reading, or those of another image in their place.
+#[test]
+fn the_image_pointed_stays_while_others_come() {
+    let mut debug = debug();
+    read(&mut debug, (24, 5, 22));
+    let more = |debug: &mut Debug, count: u64| {
+        let images: Vec<_> = (0..count)
+            .map(|at| json!({"image": 100 + at, "period_ns": 24 * MILLI}))
+            .collect();
+        debug.take(rows::HISTORY, &json!({"images": images, "last": 99}));
+    };
+    debug.point(Some((Chart::Images, 39)));
+    more(&mut debug, 60);
+    assert_eq!(
+        debug.pointed,
+        Some((Chart::Images, 9)),
+        "30 images left the chart"
+    );
+    assert!(debug.captions(Chart::Images)[0].starts_with("Image 40 "));
+    more(&mut debug, 10);
+    assert_eq!(debug.pointed, None);
 }
 
 /// Everything the panel is painted with, at 2 pixels a point.
@@ -364,6 +464,7 @@ fn a_command_opens_the_panel_on_a_line_and_its_state_is_read() {
         (state.limited_by.as_str(), state.lines.len()),
         ("gpu", ROWS.len())
     );
+    assert_eq!(state.steps[0].passes, "render_raster_instances");
     let triangles = &state.lines[Row::Triangles.rank()];
     assert_eq!(triangles.value, Some(95_040.0));
     assert_eq!(state.lines[Row::Lights.rank()].text, NO_VALUE);
@@ -389,6 +490,17 @@ fn the_search_and_the_lines_to_watch_keep_their_lines() {
     let Some(place) = crate::ui::search_of(crate::session::PanelId::Debug) else {
         panic!("the panel has a search");
     };
+    for words in ["raster_instances", "dessin des formes"] {
+        let filter = &mut bench.session.editor.kept_mut(Writ::for_tests()).filters;
+        words.clone_into(&mut filter[usize::from(place)]);
+        bench.paint(&Folds::OPENING);
+        let step = bench.ui.rect_of(Hit::Debug(DebugHit::Step(0)));
+        assert!(
+            step.is_some(),
+            "a step by its pass or its plain name: {words}"
+        );
+        assert!(bench.ui.rect_of(Hit::Debug(DebugHit::Step(1))).is_none());
+    }
     for words in ["triangles", "thread", "fils"] {
         let filter = &mut bench.session.editor.kept_mut(Writ::for_tests()).filters;
         words.clone_into(&mut filter[usize::from(place)]);
@@ -481,7 +593,7 @@ fn a_line_clicked_gives_the_answer_of_its_command() {
     let mut reader = Reader::new(source);
     let mut debug = debug();
     for (command, refused) in [(rows::TASKS, false), ("editor.no_such.get", true)] {
-        let mut told: Vec<Said> = reader.ask(command).into_iter().collect();
+        let mut told: Vec<Said> = reader.ask(command, "{}").into_iter().collect();
         assert!(crate::test_kit::until(|| {
             reader.answers(&mut debug, |said| told.push(said));
             !told.is_empty()
@@ -500,6 +612,31 @@ fn a_line_clicked_gives_the_answer_of_its_command() {
         reader.settled()
     }));
     assert!(debug.known(Row::Workers));
+}
+
+/// The panel opened while the measures of the engine are hidden has them all the same, and hides
+/// them again as it goes. Fault to see failing: a panel that reads « -- » for ever.
+#[test]
+fn a_panel_opened_without_the_pill_is_measured() {
+    let (_turn, _host, _session, link) = crate::test_kit::opened_on_host(0);
+    let Ok(source) = link.source_beside() else {
+        panic!("the host gives a source");
+    };
+    let mut reader = Reader::new(source);
+    let mut debug = debug();
+    let hidden = json!({"visible": false, "windows": []});
+    debug.take(rows::MEASURES, &hidden);
+    assert!(debug.unmeasured);
+    let now = Instant::now();
+    reader.due = None;
+    reader.measure(now, Duration::ZERO);
+    assert_eq!(reader.due, Some(now), "read again");
+    reader.due = None;
+    reader.measure(now, Duration::ZERO);
+    assert_eq!(reader.due, None, "asked once");
+    debug.take(rows::MEASURES, &json!({"visible": true, "windows": []}));
+    assert!(!debug.unmeasured);
+    reader.rest();
 }
 
 /// A view at rest is read once more, then never: the image that shows what was read wakes no

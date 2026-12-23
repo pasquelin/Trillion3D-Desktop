@@ -11,7 +11,7 @@ use t3dd_controls::widgets::{
 
 use super::rows::{ROWS, Row, RowSpec, Section};
 use super::settings::DebugSettings;
-use super::{Chart, Debug, Focus, SIDES, STEPS_NAMED};
+use super::{Chart, Debug, Focus, SIDES, STEPS_NAMED, Step};
 use crate::labels::Label;
 use crate::panels::{Folds, Lines, lines_area};
 use crate::session::PanelId;
@@ -28,6 +28,11 @@ pub(crate) enum DebugHit {
     /// A line, by its rank: a click plays the command that reads its detail, said in the log.
     /// Whether it has a value, which its bubble tells from its absence.
     Line { row: u8, known: bool },
+    /// A step of the last image, by its place: a click reads the steps of the last image, said in
+    /// the log.
+    Step(u8),
+    /// The button that writes the last image shown in a file.
+    Capture,
     /// The button of a line that opens its setting.
     Setting(u8),
     /// The sentence that says what limits the image: a click shows where.
@@ -57,8 +62,9 @@ impl DebugHit {
                 };
                 (spec.name, says)
             }
-            // The words under it say the sample.
-            Self::Chart(_) => return None,
+            Self::Capture => (Label::DebugCapture, Label::DebugCaptureHelp),
+            // The words under a chart say the sample; those of a step are read of the engine.
+            Self::Chart(_) | Self::Step(_) => return None,
         };
         Some((name, None, Some(says)))
     }
@@ -103,6 +109,19 @@ fn shows(paint: &Paint<'_>, debug: &Debug, spec: &RowSpec, filter: &str) -> bool
             paint.word(spec.name),
             spec.key,
             paint.word(spec.section.title()),
+        ]
+        .into_iter()
+        .any(|words| holds(words, filter))
+}
+
+/// Whether the step `step` shows under the lines of its section: held by the words searched, in its
+/// plain name, the names of its passes or the title of its section. None is to watch.
+fn step_shows(paint: &Paint<'_>, debug: &Debug, step: &Step, filter: &str) -> bool {
+    !debug.only_problems
+        && [
+            step.name.as_str(),
+            step.passes.as_str(),
+            paint.word(Section::Steps.title()),
         ]
         .into_iter()
         .any(|words| holds(words, filter))
@@ -154,7 +173,11 @@ fn panel(
     for section in Section::ALL {
         let rank = section as u8;
         let held = |spec: &&RowSpec| spec.section == section && shows(paint, debug, spec, filter);
-        if sorted && !ROWS.iter().any(|spec| held(&spec)) {
+        let step_held = section == Section::Steps
+            && debug
+                .steps_shown()
+                .any(|(_, step, _)| step_shows(paint, debug, step, filter));
+        if sorted && !step_held && !ROWS.iter().any(|spec| held(&spec)) {
             continue;
         }
         any = true;
@@ -178,8 +201,8 @@ fn panel(
                 line(paint, &mut lines, (debug, spec), &inks);
             }
         }
-        if section == Section::Steps && !sorted {
-            steps(paint, &mut lines, debug, &inks);
+        if step_held {
+            steps(paint, &mut lines, (debug, filter), &inks);
         }
     }
     lines.note(
@@ -195,8 +218,8 @@ fn panel(
     debug.scroll = scroll;
 }
 
-/// The search of the panel with, at its end, the button that keeps the lines to watch alone. The
-/// body under them.
+/// The search of the panel with, at its end, the button that keeps the lines to watch alone and the
+/// one that writes the image in a file. The body under them.
 fn head(paint: &mut Paint<'_>, body: Rect, debug: &Debug) -> Rect {
     let chart = theme::chart();
     let (inset, control) = (paint.p(chart.inset), paint.p(chart.control));
@@ -207,9 +230,13 @@ fn head(paint: &mut Paint<'_>, body: Rect, debug: &Debug) -> Rect {
         ..bar.inset_x(inset)
     };
     let look = paint.inputs.look;
-    let button = Rect::new(row.right() - control, row.y, control, control);
+    let capture = Rect::new(row.right() - control, row.y, control, control);
+    let button = Rect {
+        x: capture.x - look.gap - control,
+        ..capture
+    };
     if let Some(index) = crate::ui::search_of(PanelId::Debug) {
-        let search = Rect::new(row.x, row.y, row.w - control - look.gap, row.h);
+        let search = Rect::new(row.x, row.y, button.x - look.gap - row.x, row.h);
         paint.search(search, index);
     }
     let state = Tool {
@@ -219,6 +246,14 @@ fn head(paint: &mut Paint<'_>, body: Rect, debug: &Debug) -> Rect {
     };
     let hit = Hit::Debug(DebugHit::OnlyProblems);
     paint.tool(button, hit, Icon::Filter, ToolHost::Header, state);
+    let hit = Hit::Debug(DebugHit::Capture);
+    paint.tool(
+        capture,
+        hit,
+        Icon::Picture,
+        ToolHost::Header,
+        Tool::default(),
+    );
     paint.rule(body.x, rest.y - paint.edge(), body.w);
     rest
 }
@@ -266,32 +301,34 @@ fn line(
     }
 }
 
-/// The steps of the last image, each with its ink and its time.
-fn steps(paint: &mut Paint<'_>, lines: &mut Lines<'_>, debug: &Debug, inks: &Inks) {
+/// The steps of the last image that `filter` keeps, each with its ink and its time.
+fn steps(
+    paint: &mut Paint<'_>,
+    lines: &mut Lines<'_>,
+    (debug, filter): (&Debug, &str),
+    inks: &Inks,
+) {
     let look = paint.inputs.look;
     let mut time = std::mem::take(&mut paint.inputs.debug_time);
-    let named = debug.step_names.iter().zip(inks.steps);
-    let others = (paint.word(Label::DebugOtherSteps), inks.steps[STEPS_NAMED]);
-    let every = named
-        .map(|(name, ink)| (super::step_word(name), ink))
-        .chain([others]);
-    for ((name, ink), millis) in every.zip(debug.step_times) {
-        if name.is_empty() || (name == others.0 && millis.is_none()) {
+    for (place, step, millis) in debug.steps_shown() {
+        if !step_shows(paint, debug, step, filter) {
             continue;
         }
         let Some(rect) = lines.block(lines.control) else {
             continue;
         };
+        let hit = Hit::Debug(DebugHit::Step(place));
+        paint.note(rect, hit);
         time.clear();
-        super::write_step_time(&mut time, millis, paint.language);
+        super::write_time(&mut time, millis, paint.language);
         let drawn = MeasureLine {
-            name,
+            name: &step.name,
             value: &time,
             known: millis.is_some(),
             state: None,
-            series: Some(ink),
+            series: inks.steps.get(usize::from(place)).copied(),
             chosen: false,
-            hovered: false,
+            hovered: paint.ui.hovered == Some(hit),
             good: look.text,
         };
         drawn.draw(paint.canvas, (paint.text, &look), rect);

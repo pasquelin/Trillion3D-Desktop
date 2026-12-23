@@ -17,11 +17,14 @@ use super::{Debug, rows};
 const NO_ARGS: &str = "{}";
 
 /// Fixed (structure): the commands of a reading, whose answers it awaits together.
-const READING: usize = 9;
+const READING: usize = 10;
 
-/// Fixed (structure): a click at a time is answered: the calls of a person awaited at most, those
-/// past it said in the log without their answer.
+/// Fixed (structure): the calls of a person awaited at most: past it, the engine is not answering
+/// and a click asks nothing more.
 const ASKED_MOST: usize = 8;
+
+/// Fixed (format): the command that shows or hides the measures of the engine.
+const MEASURING: &str = "debug_panel.visibility.set";
 
 /// What an answer is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,13 +33,19 @@ enum For {
     Reading,
     /// A person, who clicked on a line: said in the log.
     Person,
+    /// Nobody: it says nothing.
+    Nothing,
+    /// The windows, one of which a person asked the image of.
+    Capture,
 }
 
 /// A call sent, not answered yet.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct Awaited {
     call: InvocationId,
     command: &'static str,
+    /// Its arguments, kept for the log alone.
+    args: String,
     what: For,
 }
 
@@ -44,9 +53,23 @@ struct Awaited {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Said {
     pub(crate) command: &'static str,
+    /// Its arguments, in JSON.
+    pub(crate) args: String,
     /// Its result in JSON, or its refusal.
     pub(crate) answer: String,
     pub(crate) refused: bool,
+}
+
+impl Said {
+    /// What a click is answered when the editor runs without its engine.
+    pub(crate) fn no_engine() -> Self {
+        Self {
+            command: "editor.debug",
+            args: String::from(NO_ARGS),
+            answer: String::from("the engine is not running: nothing answers"),
+            refused: true,
+        }
+    }
 }
 
 /// The reading of the engine by the debugging.
@@ -65,6 +88,8 @@ pub(crate) struct Reader {
     spent: Duration,
     /// Whether the time of the last reading was not given yet.
     untold: bool,
+    /// Whether it asked the engine to measure, its measures being hidden.
+    measuring: bool,
 }
 
 impl Reader {
@@ -79,6 +104,24 @@ impl Reader {
             own_image: false,
             spent: Duration::ZERO,
             untold: false,
+            measuring: false,
+        }
+    }
+
+    /// Asks the engine to measure, once, when its measures are hidden: the panel opened without the
+    /// pill has figures all the same. Read again a `period` later.
+    pub(crate) fn measure(&mut self, now: Instant, period: Duration) {
+        if !std::mem::replace(&mut self.measuring, true) {
+            let _queued = self.send(MEASURING, r#"{"visible":true}"#, For::Nothing);
+            self.moved = true;
+            self.due = Some(now + period);
+        }
+    }
+
+    /// Lets go what it asked to measure, before it is closed.
+    pub(crate) fn rest(&mut self) {
+        if std::mem::take(&mut self.measuring) {
+            let _queued = self.send(MEASURING, r#"{"visible":false}"#, For::Nothing);
         }
     }
 
@@ -114,7 +157,9 @@ impl Reader {
             return;
         }
         // One reading past the last image, for the figures of its end.
-        self.due = std::mem::take(&mut self.moved).then_some(now + period);
+        let moved = std::mem::take(&mut self.moved);
+        self.due = moved.then_some(now + period);
+        debug.begin(!moved);
         let began = Instant::now();
         let history = match debug.history_at() {
             Some(after) => format!(r#"{{"kind":"image","after":{after}}}"#),
@@ -128,12 +173,13 @@ impl Reader {
             (rows::PRESENT, NO_ARGS),
             (rows::CARD_MEMORY, NO_ARGS),
             (rows::RENDER, NO_ARGS),
-            (rows::MESHES, NO_ARGS),
             (rows::GRAPH, NO_ARGS),
             (rows::TASKS, NO_ARGS),
         ];
         let device = (!debug.device_known()).then_some((rows::ADAPTERS, NO_ARGS));
-        for (command, args) in asked.into_iter().chain(device) {
+        // As long as the scene has shapes: read when its counts changed, and as the view stops.
+        let shapes = (debug.triangles_due || !moved).then_some((rows::MESHES, NO_ARGS));
+        for (command, args) in asked.into_iter().chain(device).chain(shapes) {
             if let Some(envelope) = self.send(command, args, For::Reading) {
                 self.take(debug, command, &envelope);
             }
@@ -142,14 +188,44 @@ impl Reader {
         self.untold = true;
     }
 
-    /// Plays `command` for a person: its answer comes by [`Self::answers`]; at once when it is
-    /// refused at once.
-    pub(crate) fn ask(&mut self, command: &'static str) -> Option<Said> {
+    /// Plays `command` with `args` for a person: its answer comes by [`Self::answers`]; at once when
+    /// it is refused at once.
+    pub(crate) fn ask(&mut self, command: &'static str, args: &str) -> Option<Said> {
         if self.awaited.len() >= READING + ASKED_MOST {
             return None;
         }
-        let envelope = self.send(command, NO_ARGS, For::Person)?;
-        Some(said(command, &envelope, &self.commands))
+        let envelope = self.send(command, args, For::Person)?;
+        Some(said((command, args), &envelope, &self.commands))
+    }
+
+    /// Asks the last image of the window `debug` measures, written in a file: what was written is
+    /// said as the answer of a command a person asked.
+    pub(crate) fn capture(&mut self, debug: &Debug) -> Option<Said> {
+        if self.awaited.len() >= READING + ASKED_MOST {
+            return None;
+        }
+        let windows = self.send(rows::SURFACES, NO_ARGS, For::Capture)?;
+        self.export(debug, &windows)
+    }
+
+    /// Asks the image of the window of `debug` among `windows`; what is said at once of it.
+    fn export(&mut self, debug: &Debug, windows: &Envelope) -> Option<Said> {
+        if windows.error.is_some() {
+            return Some(said((rows::SURFACES, NO_ARGS), windows, &self.commands));
+        }
+        let answer = windows.json_value(&self.commands);
+        match debug.capture_args(&answer["result"]) {
+            Some(args) => {
+                let envelope = self.send(rows::CAPTURE, &args, For::Person)?;
+                Some(said((rows::CAPTURE, &args), &envelope, &self.commands))
+            }
+            None => Some(Said {
+                command: rows::CAPTURE,
+                args: String::from(NO_ARGS),
+                answer: String::from("no window showed an image yet"),
+                refused: true,
+            }),
+        }
     }
 
     /// Sends `command`; its answer when it is ready at once.
@@ -157,9 +233,14 @@ impl Reader {
         let source = self.source.as_mut()?;
         match source.call(&self.commands, CallRequest::json(command, args)) {
             CallTicket::Queued(call) => {
+                let args = match what {
+                    For::Person => args.to_owned(),
+                    For::Reading | For::Capture | For::Nothing => String::new(),
+                };
                 self.awaited.push(Awaited {
                     call,
                     command,
+                    args,
                     what,
                 });
                 None
@@ -185,7 +266,13 @@ impl Reader {
                 continue;
             };
             match one.what {
-                For::Person => say(said(one.command, &envelope, &self.commands)),
+                For::Person => say(said((one.command, &one.args), &envelope, &self.commands)),
+                For::Capture => {
+                    if let Some(said) = self.export(debug, &envelope) {
+                        say(said);
+                    }
+                }
+                For::Nothing => {}
                 For::Reading => {
                     self.take(debug, one.command, &envelope);
                     read = true;
@@ -197,10 +284,12 @@ impl Reader {
         }
     }
 
-    /// Gives `debug` what `envelope` answers of `command`; refused, its lines stay as they are.
+    /// Gives `debug` what `envelope` answers of `command`; refused, its lines have no value.
     fn take(&self, debug: &mut Debug, command: &'static str, envelope: &Envelope) {
         if envelope.error.is_none() {
             debug.take(command, &envelope.json_value(&self.commands)["result"]);
+        } else {
+            debug.refused(command);
         }
     }
 
@@ -216,11 +305,12 @@ impl Reader {
     }
 }
 
-/// What `envelope` says of `command`.
-fn said(command: &'static str, envelope: &Envelope, commands: &Registry) -> Said {
+/// What `envelope` says of `command` called with `args`.
+fn said((command, args): (&'static str, &str), envelope: &Envelope, commands: &Registry) -> Said {
     let answer = envelope.json_value(commands);
     Said {
         command,
+        args: args.to_owned(),
         answer: match &envelope.error {
             Some(error) => error.to_string(),
             None => answer["result"].to_string(),

@@ -654,9 +654,25 @@ pub struct DebugLine {
     /// The command that reads its detail.
     #[reflect(trusted)]
     pub command: String,
+    /// The arguments of that command, in JSON.
+    #[reflect(trusted)]
+    pub args: String,
     /// The setting it hangs on; empty: none.
     #[reflect(trusted)]
     pub setting: String,
+}
+
+/// A step of the last image the graphics card timed, as the panel shows it.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.debug_step", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugStep {
+    /// Its name as the panel shows it.
+    pub label: String,
+    /// The passes of the engine it is made of, as `gpu.timing.get` names them.
+    pub passes: String,
+    /// Its time in milliseconds; none when the last image had not this step.
+    pub value: Option<f64>,
 }
 
 /// The debugging of the engine as the panel shows it.
@@ -667,8 +683,9 @@ pub struct DebugState {
     /// `closed`, `pill` or `open`; closed, nothing is read: its lines are those last read.
     #[reflect(trusted)]
     pub size: String,
-    /// What limits the image: `cpu`, `gpu`, `display`, `memory`, `nothing`, `still` (the view is
-    /// still, the measures are of its last images) or `unknown` (not enough measures to say).
+    /// What limits the image: `cpu`, `gpu`, `both` (both are late, either may wait for the other),
+    /// `display`, `memory`, `nothing`, `still` (the view is still, the measures are of its last
+    /// images: the sentence says what limited them) or `unknown` (not enough measures to say).
     #[reflect(trusted)]
     pub limited_by: String,
     /// The same in a sentence, with its value.
@@ -678,6 +695,8 @@ pub struct DebugState {
     #[reflect(trusted)]
     pub line: String,
     pub lines: Vec<DebugLine>,
+    /// The steps of the last image: those with an ink of their own, then the others together.
+    pub steps: Vec<DebugStep>,
 }
 
 /// A folder, by its path.
@@ -985,7 +1004,7 @@ pub mod commands {
         CloseArgs, RescueArgs, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState,
         TabCloseArgs,
     };
-    use super::{DebugLine, DebugSetArgs, DebugState};
+    use super::{DebugLine, DebugSetArgs, DebugState, DebugStep};
     use super::{
         FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
         ViewToolArgs,
@@ -4064,6 +4083,10 @@ pub mod commands {
         if session.editor.open(panel) != open {
             session.editor.set_open(writ(), panel, open);
         }
+        if !open {
+            // What was pointed out is put away with the panel.
+            session.debug.focus = None;
+        }
         if let Some(only) = args.only_problems {
             session.debug.only_problems = only;
         }
@@ -4141,7 +4164,6 @@ pub mod commands {
         use t3dd_controls::widgets::MeasureState;
         let session = observed(ctx).ok_or_else(session_missing)?;
         let debug = &session.debug;
-        let english = crate::labels::Language::English;
         let line = match debug.focus {
             Some(Focus::Line(row)) => rows::Row::of_rank(row).map_or("", |spec| spec.key),
             Some(Focus::Section(_)) | None => "",
@@ -4157,7 +4179,7 @@ pub mod commands {
                 .map(|spec| DebugLine {
                     name: spec.key.to_owned(),
                     section: spec.section.key().to_owned(),
-                    label: spec.name.text(english).to_owned(),
+                    label: spec.name.text(debug.language()).to_owned(),
                     text: debug.text(spec.row).to_owned(),
                     value: debug.number(spec.row),
                     state: match debug.state(spec.row) {
@@ -4169,7 +4191,16 @@ pub mod commands {
                     .to_owned(),
                     published: spec.published,
                     command: spec.command.to_owned(),
+                    args: rows::args_of(spec.command, debug.history_at()),
                     setting: spec.setting.unwrap_or_default().to_owned(),
+                })
+                .collect(),
+            steps: debug
+                .steps_shown()
+                .map(|(_, step, millis)| DebugStep {
+                    label: step.name.clone(),
+                    passes: step.passes.clone(),
+                    value: millis.map(f64::from),
                 })
                 .collect(),
         })
