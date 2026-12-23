@@ -47,8 +47,8 @@ réduite n'a aucune image due (`present.occluded_policy`).
 réduite, ou elle n'est pas montrée. Une commande qui cache ou réduit la fenêtre l'écrit donc tout de
 suite, sans attendre un avis du système ; une commande qui la rend le lève et demande une image. Un
 avis du système qui dit la fenêtre rendue de sa réduction lève aussi la réduction. Wayland ne dit ni
-la réduction ni sa fin : une fenêtre qui y prend le focus n'est donc plus réduite. Wayland ne cache
-aucune fenêtre : celle qu'une commande cache reste à l'écran, `window.get` la dit montrée, et elle
+la réduction ni sa fin, et X11 peut dire la fin en retard : une fenêtre qui prend le focus n'est donc
+plus réduite, sauf si le système la dit encore réduite. Wayland ne cache aucune fenêtre montrée : celle qu'une commande cache reste à l'écran, `window.get` la dit montrée, et elle
 continue de dessiner.
 
 **Une fenêtre de taille nulle.** Une fenêtre réduite peut annoncer une taille nulle (sous Windows,

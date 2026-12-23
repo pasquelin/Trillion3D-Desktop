@@ -499,7 +499,14 @@ impl ReferenceBackend {
                     now,
                 ),
                 OwnedEvent::Focus { window, focused } => {
-                    host.on_event(&PlatformEvent::Focus { window, focused }, now);
+                    host.on_event(
+                        &PlatformEvent::Focus {
+                            window,
+                            focused,
+                            minimized: None,
+                        },
+                        now,
+                    );
                 }
                 OwnedEvent::Resized { window, size_px } => host.on_event(
                     &PlatformEvent::Resized {
@@ -861,6 +868,7 @@ mod tests {
             self.event(&PlatformEvent::Focus {
                 window: Self::native(window),
                 focused,
+                minimized: None,
             });
         }
 
@@ -2014,38 +2022,45 @@ mod tests {
         asks(WindowChange::Minimized(false), false, true);
     }
 
-    /// A window minimised by a command, then given back by the person where the system says neither
-    /// (Wayland): the focus it takes says it back in sight, once. A system that answers says it by
-    /// itself. Fault to see failing: the focus saying nothing of it (its output never draws again).
+    /// A window minimised by a command, then given back by the person where the system does not say
+    /// it (Wayland, or X11 late): the focus it takes says it back in sight, once; not where the system
+    /// still says it minimised. Faults to see failing: the focus changing nothing of it (its output
+    /// never draws again); every focus told as a return (an image drawn at each).
     #[test]
-    fn a_window_that_takes_the_focus_is_back_in_sight_where_the_system_says_nothing() {
-        let mut driven = Driven::new(1);
-        let (id, window) = (driven.ids[0], Driven::native(0));
-        let (line, heard) = HearsWindows::new();
-        registered(&mut driven, line);
-        let minimize = [WindowChange::Minimized(true)];
-        assert!(driven.client.request_changes(id, &minimize).is_ok());
-        driven.turn();
-        let _hidden = heard_of(&heard);
-        assert_eq!(PlatformEvent::back_in_sight(window, false, None), None);
-        for minimized in [Some(true), Some(false)] {
-            let told = PlatformEvent::back_in_sight(window, true, minimized);
-            assert_eq!(told, None);
+    fn a_window_that_takes_the_focus_is_not_minimised() {
+        for minimized in [None, Some(false)] {
+            let mut driven = Driven::new(1);
+            let (id, window) = (driven.ids[0], Driven::native(0));
+            let (line, heard) = HearsWindows::new();
+            registered(&mut driven, line);
+            let minimize = [WindowChange::Minimized(true)];
+            assert!(driven.client.request_changes(id, &minimize).is_ok());
+            driven.turn();
+            let _hidden = heard_of(&heard);
+            let shown = WindowNotice::Occluded {
+                id,
+                occluded: false,
+            };
+            for (focused, minimized, told) in [
+                (false, minimized, vec![]),
+                (true, Some(true), vec![]),
+                (true, minimized, vec![shown]),
+                (true, minimized, vec![]),
+            ] {
+                driven.event(&PlatformEvent::Focus {
+                    window,
+                    focused,
+                    minimized,
+                });
+                assert_eq!(heard_of(&heard), told, "{focused}, {minimized:?}");
+            }
+            assert!(
+                driven
+                    .client
+                    .window(id)
+                    .is_ok_and(|view| !view.minimized && !view.occluded)
+            );
         }
-        if let Some(back) = PlatformEvent::back_in_sight(window, true, None) {
-            driven.event(&back);
-        }
-        let shown = WindowNotice::Occluded {
-            id,
-            occluded: false,
-        };
-        assert_eq!(heard_of(&heard), vec![shown]);
-        assert!(
-            driven
-                .client
-                .window(id)
-                .is_ok_and(|view| !view.minimized && !view.occluded)
-        );
     }
 
     /// Windows says a window minimised by a size of nothing, then given back by its size: its lines

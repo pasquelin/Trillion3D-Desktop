@@ -839,7 +839,11 @@ impl PumpCore {
                     at,
                 );
             }
-            PlatformEvent::Focus { window, focused } => self.focus(window, focused, at),
+            PlatformEvent::Focus {
+                window,
+                focused,
+                minimized,
+            } => self.focus(window, focused && minimized != Some(true), focused, at),
             PlatformEvent::Resized {
                 window,
                 size_px,
@@ -987,18 +991,30 @@ impl PumpCore {
 
     /// A window took or lost the focus (amendment 8 point 44): its table updated, then the bit of
     /// the focus of the process written, then, for a loss, `focus_lost`.
-    fn focus(&mut self, native: NativeWindowId, focused: bool, at: Nanos) {
+    /// A window that has the focus, and that the system does not say minimised, is `given_back`: its
+    /// lines are told it is in sight when it was not. Wayland says neither that a window is minimised
+    /// nor its return, and X11 may say the return late: the focus alone tells it.
+    fn focus(&mut self, native: NativeWindowId, given_back: bool, focused: bool, at: Nanos) {
         let Some((slot, id)) = self.table.find(native) else {
             return;
         };
         let any = self.table.set_focus(slot, focused);
+        let mut in_sight = false;
         if let Some(described) = self.table.described_mut(slot) {
+            if given_back {
+                let was_hidden = flag::hidden(described.flags);
+                set_flag(&mut described.flags, flag::MINIMIZED, false);
+                in_sight = was_hidden && !flag::hidden(described.flags);
+            }
             self.shared.board.describe(slot, described, None);
         }
         let lost = (!focused).then(|| compact(id));
         self.translator.focus(self.producers.ring(), any, lost, at);
         self.tell(facts::Topic::FocusChanged, id, u64::from(focused));
         self.notify_lines(WindowNotice::Focus { id, focused });
+        if in_sight {
+            self.tell_hidden(id, false);
+        }
     }
 
     /// The next life first, then the requests of the other threads, then (a) and (b) of the order
@@ -1227,9 +1243,7 @@ impl PumpCore {
                     .move_state(id, SlotState::Asked, SlotState::Open) =>
             {
                 let mut flags = 0;
-                let shown =
-                    spec.placement.visible || self.shared.link.no_hiding.load(Ordering::Acquire);
-                set_flag(&mut flags, flag::VISIBLE, shown);
+                set_flag(&mut flags, flag::VISIBLE, spec.placement.visible);
                 set_flag(&mut flags, flag::IME, spec.ime);
                 let own_header = spec.header == WindowHeader::Own;
                 set_flag(
@@ -1362,7 +1376,9 @@ impl PumpCore {
                 }
                 WindowChange::Visible(on) => {
                     // What the system shows, never what was asked.
-                    let shown = *on || self.shared.link.no_hiding.load(Ordering::Acquire);
+                    let shown = *on
+                        || (described.flags & flag::VISIBLE != 0
+                            && self.shared.link.no_hiding.load(Ordering::Acquire));
                     set_flag(&mut described.flags, flag::VISIBLE, shown);
                     visible = Some(shown);
                 }

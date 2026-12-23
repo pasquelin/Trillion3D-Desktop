@@ -151,6 +151,9 @@ pub enum PlatformEvent<'a> {
         window: NativeWindowId,
         /// Whether it has the focus now.
         focused: bool,
+        /// Whether it is minimised, where the system says it. A window that has the focus is not,
+        /// unless the system says it is.
+        minimized: Option<bool>,
     },
     /// The size of the inner area of a window changed.
     Resized {
@@ -194,23 +197,6 @@ pub enum PlatformEvent<'a> {
     Suspended,
     /// The system gives the native surfaces back.
     Resumed,
-}
-
-impl PlatformEvent<'static> {
-    /// What the focus `window` takes says besides itself, where the system says nothing of a window
-    /// minimised (`minimized` as it answers: `None` under Wayland): the person gave it back, and it
-    /// is in sight. Nothing where the system says it by itself.
-    pub fn back_in_sight(
-        window: NativeWindowId,
-        focused: bool,
-        minimized: Option<bool>,
-    ) -> Option<Self> {
-        (focused && minimized.is_none()).then_some(Self::Occluded {
-            window,
-            occluded: false,
-            minimized: Some(false),
-        })
-    }
 }
 
 impl PlatformEvent<'_> {

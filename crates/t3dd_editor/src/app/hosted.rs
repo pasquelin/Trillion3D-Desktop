@@ -213,14 +213,7 @@ impl Hosted<'_> {
             return;
         };
         let window = native(id);
-        let told = state_of(window, event, || lent.0.is_minimized());
-        let back = match event {
-            WindowEvent::Focused(focused) => {
-                PlatformEvent::back_in_sight(window, *focused, lent.0.is_minimized())
-            }
-            _ => None,
-        };
-        for event in told.into_iter().chain(back) {
+        if let Some(event) = state_of(window, event, || lent.0.is_minimized()) {
             let now = self.host.now();
             self.host.on_event(&event, now);
         }
@@ -376,6 +369,7 @@ fn state_of(
         WindowEvent::Focused(focused) => PlatformEvent::Focus {
             window,
             focused: *focused,
+            minimized: minimized(),
         },
         WindowEvent::Occluded(occluded) => PlatformEvent::Occluded {
             window,
