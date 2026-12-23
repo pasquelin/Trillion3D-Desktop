@@ -416,9 +416,10 @@ d'image à venir) ou l'est et se compte.
 `gpu.queue_busy` laisse son image à la surface : le fil de présentation l'acquiert de nouveau et refait
 `present`, pendant `present.queue_retry_periods` périodes au plus. Il dort un court instant entre deux
 essais, sans attendre un verrou. Passé cette borne, l'image est perdue et comptée. Une image perdue sur
-ce fil (acquisition expirée, refus de l'API, surface en recréation) en demande une autre à l'étage de sa
-fenêtre, qui sort alors de son repos ; une fenêtre au repos ne garde donc jamais l'ancien contenu. La
-demande suit le rythme de la fenêtre, et une fenêtre cachée n'en dessine aucune.
+ce fil (acquisition expirée, refus de l'API, surface en recréation, avis sans place) en demande une
+autre à l'étage de sa fenêtre, qui la dessine à son rafraîchissement suivant, au repos aussi ; une
+fenêtre au repos ne garde donc jamais l'ancien contenu. Une fenêtre cachée n'en dessine aucune avant
+son retour.
 
 **L'occultation.** winit la signale sous macOS et iOS (W5) ; sous Windows, la réduction donne une
 taille nulle (non vérifié, §3.7), l'horloge du compositeur rend « occultée » quand l'écran est éteint

@@ -101,6 +101,8 @@ pub(crate) fn apply_mode(
 pub struct PresentThreadParts {
     /// The output.
     pub shared: Arc<OutputShared>,
+    /// The clock of the engine: when an image was handed over, for who follows the images.
+    pub clock: t3dd_base::MonotonicClock,
     /// The case of the loan of its window.
     pub loan: Arc<SurfaceLoan>,
     /// The gate of its device.
@@ -143,16 +145,6 @@ impl PresentThreadParts {
         PresentBounds {
             acquire: self.acquire_bound(),
             queue: self.periods(self.shared.queue_retry_periods()),
-        }
-    }
-
-    /// Asks another image in place of one lost on this thread: at rest, nothing else would, and
-    /// the window would keep what it showed. At the pace of the window: its stage asks it at its
-    /// next refresh, and none while it is hidden.
-    fn ask_again(&self) {
-        if !self.handoff.ask_image_of(&self.entry) {
-            // Its stage not known yet: its first image due draws.
-            self.shared.ask_image();
         }
     }
 
@@ -378,13 +370,18 @@ pub fn run(
                 }
             }
             while let Some(notice) = shared.next_notice() {
+                let image = notice.image.0;
                 let presented = present_one(parts, surface, notice);
-                if lent_while_waiting && presented.is_some() {
-                    OutputCounters::count(&shared.counters.loan_delayed);
+                if presented.is_some() {
+                    shared.events.note_presented(image, &parts.clock);
+                    if lent_while_waiting {
+                        OutputCounters::count(&shared.counters.loan_delayed);
+                    }
                 }
                 shared.in_flight.notice_handled(presented);
                 shared.wake_held_stage();
             }
+            shared.events.note_shown(surface.presented_times());
             lent_while_waiting = false;
             // While it presents, the displays are read again only where no notice of the
             // system says a display plugged (`window.display.poll_ms`, §3.8 point 4); never at
@@ -1082,8 +1079,11 @@ pub(crate) fn present_one(
             counters,
         )
     };
-    if presented.is_none() {
-        parts.ask_again();
+    if presented.is_some() {
+        counters.note_presented(notice.stage, notice.image.0);
+    } else {
+        // At rest nothing else would, and the window would keep what it showed.
+        parts.shared.ask_image();
     }
     presented
 }
@@ -1134,7 +1134,6 @@ pub fn present_output(
             None,
         ) {
             Ok(ticket) => {
-                OutputCounters::count(&counters.presented);
                 return Some(ticket.point.value);
             }
             Err(error) if error.code() == t3dd_gpu::codes::SURFACE_IMAGE_STALE => {

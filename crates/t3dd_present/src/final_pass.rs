@@ -142,19 +142,16 @@ impl OutputShared {
     }
 
     /// Applies the settings of the final pass. Changed under an output a pass draws, they ask an
-    /// image: a view that does not move shows them at once. Whether one is asked, for the caller to
-    /// take its stage out of its rest (`Handoff::ask_image_of`).
-    pub(crate) fn apply_final(&self, settings: &PresentFinalSettings) -> bool {
+    /// image: a view that does not move shows them at once.
+    pub(crate) fn apply_final(&self, settings: &PresentFinalSettings) {
         let words = &self.final_pass;
         let curve = settings.tone_curve.byte();
         let curve_changed = words.curve.swap(curve, Ordering::Relaxed) != curve;
         let dither_changed =
             words.dither.swap(settings.dither, Ordering::Relaxed) != settings.dither;
-        let asked = (curve_changed || dither_changed) && self.drawn_by_a_pass();
-        if asked {
+        if (curve_changed || dither_changed) && self.drawn_by_a_pass() {
             self.ask_image();
         }
-        asked
     }
 
     /// Whether the form of the current image is filled by a pass: the copy of the image shown is
@@ -212,14 +209,17 @@ mod tests {
         shared.apply_final(&none);
         assert_eq!(shared.tone_curve(), ToneCurve::None);
         assert!(
-            !shared.image_asked(),
+            !shared.take_image_asked_for_tests(),
             "a copied output does not read the curve"
         );
         shared.note_drawn(true);
         shared.apply_final(&none);
-        assert!(!shared.image_asked(), "nothing changed, nothing asked");
+        assert!(
+            !shared.take_image_asked_for_tests(),
+            "nothing changed, nothing asked"
+        );
         shared.apply_final(&PresentFinalSettings::default());
-        assert!(shared.image_asked());
+        assert!(shared.take_image_asked_for_tests());
         assert_eq!(shared.tone_curve(), ToneCurve::Neutral);
     }
 

@@ -1524,6 +1524,7 @@ fn a_lost_list_closes_and_opens_the_output_once() {
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
     let first = bench.graph_of(window);
+    let stage = shared.stage.load(Ordering::Relaxed);
     // Taken between two images: the case may be borrowed by one in flight, tried again.
     assert!(
         bench.until(|_| shared.lose_list_for_tests()),
@@ -1550,6 +1551,15 @@ fn a_lost_list_closes_and_opens_the_output_once() {
     );
     let again = bench.graph_of(window);
     assert!(again.is_some() && again != first, "opened again");
+    assert_eq!(
+        shared.stage.load(Ordering::Relaxed),
+        stage + 1,
+        "its images are those of another stage"
+    );
+    assert!(
+        bench.until(|_| shared.was_presented(shared.image.load(Ordering::Relaxed))),
+        "known under the new one"
+    );
     assert!(bench.proved(window), "{}", bench.status());
     assert_eq!(bench.graph_facts(window).compiled, 1, "once");
 }

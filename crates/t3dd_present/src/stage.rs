@@ -58,7 +58,9 @@ pub struct DrawnOutput {
 /// The notice « image submitted », pushed by the last node of an image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ImageSubmitted {
-    /// The image.
+    /// The stage of the image, by its number (`OutputShared::stage`).
+    pub stage: u64,
+    /// The image, by its number in that stage.
     pub image: FrameIndex,
     /// The output it was drawn into, when a pass drew into it: without one, nothing is presented;
     /// nor when the output was made again since, the one there now having received nothing.
@@ -114,6 +116,10 @@ pub struct OutputShared {
     notices: BoundedQueue<ImageSubmitted>,
     /// The image the current run draws: written by the head of its graph, read by its notice.
     pub(crate) image: AtomicU64,
+    /// The stage of that image, by its number: written with it. 0 before the first.
+    pub(crate) stage: AtomicU64,
+    /// The stages made so far.
+    stages: AtomicU64,
     /// The form of the graph the current run draws, by its number: written first by the head of
     /// its graph, before anything of it may fail; `NO_FORM` before the first run.
     pub(crate) drawing: AtomicU64,
@@ -196,6 +202,8 @@ pub struct OutputShared {
     /// Written by the module at each point of service, read by the stage at each refresh and by
     /// the thread at each acquisition: a new value is in force at its next use.
     period_ns: AtomicU64,
+    /// Whether a display said that period; else it is `present.fallback_refresh_hz`.
+    screen_says: AtomicBool,
     /// `present.acquire_timeout_periods`, as the module last applied it: read at each turn.
     acquire_periods: AtomicU32,
     /// `present.queue_retry_periods`, as the module last applied it: read at each turn.
@@ -217,6 +225,8 @@ pub struct OutputShared {
     rereads: AtomicU64,
     /// Those of them that found the capabilities changed since the surface was made.
     capability_changes: AtomicU64,
+    /// What each image did, for a module that measures it.
+    pub events: crate::events::ImageEvents,
     /// What its final pass reads, and what the last image holds (`crate::final_pass`).
     pub(crate) final_pass: crate::final_pass::FinalPassWords,
     /// Whether the thread of presentation panics at its next notice, for the tests.
@@ -304,6 +314,8 @@ impl OutputShared {
                 core::num::NonZeroUsize::new(NOTICES).unwrap_or(core::num::NonZeroUsize::MIN),
             ),
             image: AtomicU64::new(0),
+            stage: AtomicU64::new(0),
+            stages: AtomicU64::new(0),
             drawing: AtomicU64::new(NO_FORM),
             panicked: AtomicU64::new(NO_FORM),
             output: TextureCell::new(FirstEntry::WithoutContent),
@@ -332,13 +344,9 @@ impl OutputShared {
             class_posed: AtomicU16::new(crate::settings::class_rank(defaults.thread_class)),
             // No display read yet: the declared cadence of fallback, until the module poses it.
             period_ns: AtomicU64::new(
-                crate::source::period_of(
-                    &[],
-                    None,
-                    Rate::whole(defaults.fallback_refresh_hz.max(1)),
-                )
-                .0,
+                crate::source::period_of(None, Rate::whole(defaults.fallback_refresh_hz.max(1))).0,
             ),
+            screen_says: AtomicBool::new(false),
             acquire_periods: AtomicU32::new(0),
             queue_retry_periods: AtomicU32::new(0),
             rest_wake_ms: AtomicU32::new(0),
@@ -349,6 +357,7 @@ impl OutputShared {
             capabilities: AtomicU64::new(0),
             rereads: AtomicU64::new(0),
             capability_changes: AtomicU64::new(0),
+            events: crate::events::ImageEvents::default(),
             final_pass: crate::final_pass::FinalPassWords::new(),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
@@ -435,6 +444,19 @@ impl OutputShared {
     /// acquisitions with `present.acquire_timeout_periods`.
     pub(crate) fn period(&self) -> NanoDuration {
         NanoDuration(self.period_ns.load(Ordering::Relaxed))
+    }
+
+    /// The period of the display of its window, for who measures; `None` when no display says its
+    /// cadence.
+    pub fn screen_period(&self) -> Option<NanoDuration> {
+        self.screen_says
+            .load(Ordering::Relaxed)
+            .then(|| self.period())
+    }
+
+    /// Writes whether a display says the period.
+    pub(crate) fn set_screen_says(&self, says: bool) {
+        self.screen_says.store(says, Ordering::Relaxed);
     }
 
     /// Writes the period of the display of its window, in force at its next use.
@@ -578,15 +600,36 @@ impl OutputShared {
     }
 
     /// Asks the next image of the output launched though nothing new is shown: what fills it
-    /// changed.
-    pub(crate) fn ask_image(&self) {
+    /// changed, or the image that showed it was lost. At its next refresh, at rest too; hidden, once
+    /// it is shown again. From any thread.
+    pub fn ask_image(&self) {
         self.shown_new.store(true, Ordering::Release);
     }
 
-    /// Whether an image is asked, for the tests.
-    #[cfg(test)]
-    pub(crate) fn image_asked(&self) -> bool {
-        self.shown_new.load(Ordering::Acquire)
+    /// The number of a stage made now, from 1: the numbers of its images start again.
+    pub(crate) fn new_stage(&self) -> u64 {
+        self.stages.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Whether the image `image` of the stage that draws now was presented: never one lost, nor one of
+    /// a stage before under the same number. For a pass of the image, which writes a buffer by its
+    /// images and must know that one of them left.
+    pub fn was_presented(&self, image: u64) -> bool {
+        self.counters
+            .was_presented(self.stage.load(Ordering::Relaxed), image)
+    }
+
+    /// Takes whether an image is asked, as the stage does, for the tests of who asks it.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn take_image_asked_for_tests(&self) -> bool {
+        self.shown_new.swap(false, Ordering::AcqRel)
+    }
+
+    /// Tells the image `image` handed to the system, as the thread of presentation does, for the
+    /// tests of who follows the images.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn tell_presented_for_tests(&self, image: u64, clock: &t3dd_base::MonotonicClock) {
+        self.events.note_presented(image, clock);
     }
 
     /// Applies the settings `base` the output reads while it runs: what a hidden window does,
@@ -978,6 +1021,9 @@ pub struct PresentStage {
     /// Its list of tapes lost, or its device ended: it asks no image more, its output being
     /// built again. One image lost per loss, never a run of them.
     retired: bool,
+    /// Whether an image was asked and none came back since: asked again so, the one before was
+    /// refused for want of news.
+    offered: bool,
 }
 
 impl core::fmt::Debug for PresentStage {
@@ -1022,6 +1068,7 @@ impl PresentStage {
             held: false,
             asked,
             retired: false,
+            offered: false,
         }
     }
 
@@ -1142,6 +1189,8 @@ impl PresentStage {
 impl OutputStage for PresentStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
         if self.idle() {
+            // A window hidden rests: the image after it is no late image.
+            self.offered = true;
             return None;
         }
         // The refresh first: a request of the system waits for its refresh, never more. One that
@@ -1170,6 +1219,9 @@ impl OutputStage for PresentStage {
         let shown_new = self.shared.shown_new.load(Ordering::Acquire)
             && self.shared.shown_new.swap(false, Ordering::AcqRel);
         let redraw = core::mem::take(&mut self.asked) | shown_new;
+        if core::mem::replace(&mut self.offered, true) {
+            self.shared.events.note_rest();
+        }
         Some(ImageRequest {
             at: now,
             display_at: Some(self.timer.next(now)),
@@ -1191,6 +1243,12 @@ impl OutputStage for PresentStage {
 
     fn image_done(&mut self, report: &ImageReport, _copies: &PublishedCopies) {
         OutputCounters::count(&self.shared.counters.rendered);
+        self.offered = false;
+        self.shared.events.note_worked(
+            report.returned,
+            report.returned.0.saturating_sub(report.launched.0),
+            report.gpu_ns,
+        );
         // Its plan never began: no end of the graph is read for it, no row of its form moves.
         if report.consumer_fault {
             self.lost_by_a_consumer();

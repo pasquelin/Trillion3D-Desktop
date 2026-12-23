@@ -557,9 +557,7 @@ impl RunningModule for Running {
         } else if let Some(final_pass) = value_as::<PresentFinalSettings>(values) {
             self.life.final_pass = final_pass.clone();
             for output in &self.life.outputs {
-                if output.shared.apply_final(final_pass) {
-                    self.life.shared.handoff.ask_image_of(&output.entry);
-                }
+                output.shared.apply_final(final_pass);
             }
         } else if let Some(in_flight) = value_as::<PresentInFlightSettings>(values) {
             self.life.in_flight = in_flight.clone();
@@ -837,7 +835,9 @@ impl Life {
             let Some(view) = self.views.iter().find(|view| view.id == output.window) else {
                 continue;
             };
-            let period = crate::source::period_of(&self.displays, view.on_display, fallback);
+            let cadence = crate::source::cadence_of(&self.displays, view.on_display);
+            let period = crate::source::period_of(cadence, fallback);
+            output.shared.set_screen_says(cadence.is_some());
             if output.shared.period() != period {
                 output.shared.set_period(period);
             }
@@ -1392,6 +1392,7 @@ impl Life {
     ) -> Option<DedicatedThread> {
         let parts = PresentThreadParts {
             shared: Arc::clone(&output.shared),
+            clock: self.clock,
             loan: Arc::clone(&output.entry.loan),
             access: access.clone(),
             entry: Arc::clone(&output.entry),
