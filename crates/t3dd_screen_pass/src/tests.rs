@@ -828,10 +828,24 @@ fn the_pass_under_an_interface_leaves_the_output_alone() {
         .finish()
         .unwrap_or_else(|error| panic!("the contribution: {error}"));
     let (texture, index) = rig.source;
+    let under = self::texture(
+        &rig.device,
+        SIZE,
+        SDR_FORMATS[0],
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+    );
     let (image, _) = image_by_hand(
         &rig.device,
         set,
-        &[CardObject::Texture { texture, index }, CURRENT],
+        &[
+            CardObject::Texture { texture, index },
+            // By hand, the texture of the graph is one of the card too.
+            CardObject::Texture {
+                texture: under,
+                index,
+            },
+            CURRENT,
+        ],
         SIZE,
     );
     let shown = Shown { rig: &rig, image };
