@@ -53,6 +53,9 @@ pub(crate) struct Sampling {
     pub(crate) last: SampleReport,
 }
 
+/// Fixed (structure): the axes a late value holds, as many as an input has at most.
+pub const LATE_INPUT_AXES: usize = 2;
+
 /// The value of a command of input that came since the boundary of a step.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct LateInputValue {
@@ -61,7 +64,7 @@ pub struct LateInputValue {
     /// The command of input: its identity in the registry, and no other.
     pub command: CommandId,
     /// The value; a command of one axis leaves the second at zero.
-    pub value: [f32; 2],
+    pub value: [f32; LATE_INPUT_AXES],
 }
 
 /// The inputs that came since the boundary of the step an image shows. Read, never consumed:

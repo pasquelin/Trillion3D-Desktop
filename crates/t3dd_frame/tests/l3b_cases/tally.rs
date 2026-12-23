@@ -10,7 +10,8 @@
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock, Rate};
 use t3dd_command::{
-    BoundaryBudget, PlayLimits, PlayValues, Registry, command_args, command_result, command_set,
+    BoundaryBudget, CommandId, InputPress, PlayActionSink, PlayArgs, PlayLimits, PlayValues,
+    Registry, SourceId, command_args, command_result, command_set,
 };
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, Query, Resource, ResourceDecl, ResourceSet,
@@ -243,6 +244,25 @@ pub fn tally_commands_with(
 
 /// The digit a press appends.
 pub const PRESS_DIGIT: u32 = 8;
+
+/// A press, as a sampler of the inputs hands it.
+struct Press(CommandId, InputPress);
+
+impl PlayArgs for Press {
+    fn command(&self) -> CommandId {
+        self.0
+    }
+
+    fn as_any(&self) -> &dyn core::any::Any {
+        &self.1
+    }
+}
+
+/// Pushes a press of `command` in `sink`, from one source; whether the sink takes it.
+pub fn push_press(command: CommandId, sink: &mut dyn PlayActionSink) -> bool {
+    let press = Press(command, InputPress { down: true });
+    sink.push(command, SourceId::live(1), &press).is_ok()
+}
 
 /// The first digit `tally.send` sends at each step.
 pub const SENT_FIRST: u32 = 1;

@@ -33,8 +33,8 @@ fn note(ctx: &mut PlayCtx<'_>, move_by: i32) -> HandlerResult {
     Ok(Applied::Done)
 }
 
-static PROBE_PRESS: CommandDecl = CommandDecl::new(
-    "probe.press.run",
+static GI_PRESS: CommandDecl = CommandDecl::new(
+    "gi.press.run",
     "Press a button.",
     desc!(InputPress),
     desc!(crate::commands::NoResult),
@@ -48,8 +48,8 @@ static PROBE_PRESS: CommandDecl = CommandDecl::new(
 .alloc_free()
 .play_input(0);
 
-static PROBE_TURN: CommandDecl = CommandDecl::new(
-    "probe.turn.run",
+static GI_TURN: CommandDecl = CommandDecl::new(
+    "gi.turn.run",
     "Turn the view.",
     desc!(InputMotion),
     desc!(crate::commands::NoResult),
@@ -63,9 +63,9 @@ static PROBE_TURN: CommandDecl = CommandDecl::new(
 .alloc_free()
 .play_input(0);
 
-static PROBE_SET: CommandSet = CommandSet {
-    module: Some(ModuleName("probe")),
-    commands: &[&PROBE_PRESS, &PROBE_TURN],
+static GI_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_PRESS, &GI_TURN],
     topics: &[],
 };
 
@@ -98,7 +98,7 @@ struct Bench {
 impl Bench {
     fn new() -> Outcome<Self> {
         let registry = registry_with(&settings(), host(true), |builder| {
-            builder.add_set(&PROBE_SET)?;
+            builder.add_set(&GI_SET)?;
             Ok(())
         })?;
         let mut track = Track::open(&registry, TrackId::MAIN)?;
@@ -106,8 +106,8 @@ impl Bench {
         let mut sources = ActionSources::new();
         sources.follow(&track.limits);
         Ok(Self {
-            press: registry.find("probe.press.run").ok_or("the press")?,
-            turn: registry.find("probe.turn.run").ok_or("the turn")?,
+            press: registry.find("gi.press.run").ok_or("the press")?,
+            turn: registry.find("gi.turn.run").ok_or("the turn")?,
             registry,
             track,
             sources,
