@@ -577,8 +577,11 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 30] = [
     ),
     (
         "trillion3d-editor-shortcuts 2",
-        "taken ",
         "a file: the first line of the file of the shortcuts, what it is and its version",
+    ),
+    (
+        "taken ",
+        "a file: before the keys a shortcut lost, in the file of the shortcuts",
     ),
     (
         "the swarm moves",
