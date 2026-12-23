@@ -8,6 +8,7 @@ use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
 use t3dd_gpu::{
     BindIndex, BufferId, BufferRange, BufferRef, PassRecorder, PipelineId, TextureId, UploadSpan,
 };
+use t3dd_module::ServiceRequester;
 
 use crate::compile::form::FormUse;
 use crate::current::{CurrentSlots, CurrentTexture, CurrentTextures};
@@ -217,6 +218,8 @@ pub struct PassContext<'r> {
     pub(crate) uses: &'r [FormUse],
     /// The current textures of the form, as the plan of this image read them.
     pub(crate) current: &'r CurrentSlots,
+    /// What asks the point of service.
+    pub(crate) service: Option<&'r ServiceRequester>,
 }
 
 impl core::fmt::Debug for PassContext<'_> {
@@ -232,6 +235,16 @@ impl<'r> PassContext<'r> {
     /// The recorder of the card: its cuts and its header are already set.
     pub fn recorder(&mut self) -> &mut PassRecorder<'r> {
         &mut self.recorder
+    }
+
+    /// Asks a point of service after this image. A pass that takes from the upload ring
+    /// (`PassRecorder::upload`) asks it, whether the ring took its bytes or not: the region an image
+    /// sealed opens again there, and the ring grows there. The graph asks it by itself for the forms
+    /// that hold image blocks alone. One atomic word when one is asked already; never a wait.
+    pub fn ask_service(&self) {
+        if let Some(service) = self.service {
+            service.request();
+        }
     }
 
     /// What `token` resolves to in this pass, `None` for a token of another pass or of another

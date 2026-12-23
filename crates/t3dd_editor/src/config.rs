@@ -6234,7 +6234,7 @@ mod tests {
         assert!(config.items.contains(&Item::Row(size)), "found by its name");
     }
 
-    /// A setting the editor does not read (the GPU, the input, MCP: inscribed for their declarations
+    /// A setting the editor does not read (the shaders, the input, MCP: inscribed for their declarations
     /// alone) is greyed and says why, its button that puts the default back kept; the settings the
     /// editor reads (the text of the controls, the editor's) are not, nor do those of the link,
     /// whose entry point the editor opens on them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), say they change nothing.
@@ -6247,7 +6247,7 @@ mod tests {
         let fixed = Label::SetByPlatformOrScene.text(Language::French);
         let not_applied = Label::SetNotAppliedYet.text(Language::French);
         let mut said = 0;
-        for prefix in ["gpu.", "input.", "mcp.", "ecs.", "frame.", "scene."] {
+        for prefix in ["shader.", "input.", "mcp.", "ecs.", "frame.", "scene."] {
             for row in engine_rows(&config, prefix) {
                 assert!(!row.settable(), "{} greyed", row.name);
                 let whys: &[&str] = if row.fixed {

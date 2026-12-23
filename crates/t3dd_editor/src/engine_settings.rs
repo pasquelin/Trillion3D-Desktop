@@ -4249,7 +4249,11 @@ mod tests {
             "a setting of link is put in force"
         );
         assert!(
-            !applied(&format!("{head}{}{tail}", t3dd_gpu::MODULE_NAME.0)),
+            applied(&format!("{head}{}{tail}", t3dd_gpu::MODULE_NAME.0)),
+            "the switch of the device the main window is shown on is put in force"
+        );
+        assert!(
+            !applied(&format!("{head}{}{tail}", t3dd_shader::MODULE_NAME.0)),
             "the switch of a module declared and never run says it changes nothing yet"
         );
     }

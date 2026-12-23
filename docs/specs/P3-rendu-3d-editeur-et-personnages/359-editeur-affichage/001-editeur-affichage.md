@@ -37,8 +37,8 @@ Le module `present` est servi par le conducteur, comme dans un jeu : il n'y a pa
 6. **Au repos, rien.** Sans changement, `hand` rend `Nothing` et aucune image n'est demandée.
 7. **La cadence.** `ready` dit si l'image d'avant est prise ; sinon le peintre est réveillé quand elle l'est.
    Il peint donc au plus une image par rafraîchissement.
-8. **L'anneau d'envoi trop petit** n'est pas une faute : l'image d'avant reste à l'écran, l'anneau grandit au
-   point de service, et l'image repart. Une sortie neuve n'est montrée qu'une fois remplie.
+8. **L'anneau d'envoi trop petit**, ou dont la région n'est pas encore rouverte, n'est pas une faute : l'image d'avant reste à l'écran, l'anneau grandit ou
+   se rouvre au point de service, que la passe demande (`PassContext::ask_service`), et l'image repart. Une sortie neuve n'est montrée qu'une fois remplie.
 9. **Les réglages** : `present.painted.changed_rects_most` (les rectangles par image) et
    `present.painted.retries_most` (les images redemandées à la suite). **L'état** : `present.status` donne
    `painted_sent`, `painted_bytes` et `painted_refused`.

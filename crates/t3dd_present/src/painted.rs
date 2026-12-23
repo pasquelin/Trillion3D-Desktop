@@ -631,7 +631,7 @@ pub(crate) struct PaintedWords {
     taken: ArcSwapOption<Packet>,
     /// The number of the packet the image being made recorded; `NO_IMAGE` without one.
     written: AtomicU64,
-    /// Whether the upload ring had no room for it.
+    /// Whether the upload ring could not take it: no room, or its region not open yet.
     refused: AtomicBool,
     /// The last number known in the output.
     applied: AtomicU64,
@@ -1158,11 +1158,14 @@ impl PassRecord for PaintedSend {
             let sent = ctx.recorder().upload(texels.len(), &mut |into| {
                 written = into.write(0, texels);
             });
+            // The region this image takes, or finds sealed, opens again there.
+            ctx.ask_service();
             let range = match sent {
                 Ok(range) => range,
-                // The ring grows at the next points of service: sent again by the next images. No
-                // fault: the form would be given up for a ring too small.
-                Err(GpuError::UploadFull { .. }) => {
+                // Too small, the ring grows at the next points of service; its region sealed by the
+                // image before, it opens again at the next one: sent again by the next images. No
+                // fault: the form would be given up for it.
+                Err(GpuError::UploadFull { .. } | GpuError::UsageMismatch { .. }) => {
                     words.refused.store(true, Ordering::Release);
                     OutputCounters::count(&self.shared.counters.painted_refused);
                     return Ok(());

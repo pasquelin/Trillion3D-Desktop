@@ -273,8 +273,8 @@ graph show through a rectangle:
 
 `ViewPlace` gives the rectangle of the view, and up to sixteen opaque rectangles of the interface over
 it. Place a view only once its texture is published. `present.status` counts the images and the bytes
-sent (`painted_sent`, `painted_bytes`), and the images the upload ring had no room for
-(`painted_refused`), sent again once it grew.
+sent (`painted_sent`, `painted_bytes`), and the times the upload ring could not take one
+(`painted_refused`): no room, or its region not open yet. It is sent again by the next image.
 
 ## Drawing what the simulation moves
 
