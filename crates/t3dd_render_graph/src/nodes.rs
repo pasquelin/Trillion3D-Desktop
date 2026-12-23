@@ -166,7 +166,8 @@ struct ImageState {
     images: u64,
     /// Whether the last image wrote the tables of the plan: lost after that, they prove nothing.
     planned: bool,
-    /// The tape of the head of the image: the slice of the image blocks, submitted first.
+    /// The tape of the head of the image: the first layouts of the textures of the form, the slice of
+    /// the image blocks, submitted first.
     head: Option<CommandTape>,
     /// The times of the last images, a ring of `render_graph.stats.history_images` places,
     /// written by the gathering alone.
@@ -648,13 +649,15 @@ impl OutputImage {
         self.tapes
             .write(block, |case| {
                 let recorded = case.as_ref().and_then(|recorded| recorded.as_ref().ok());
-                recorded.map_or_else(Vec::new, |tape| {
-                    tape.read()
-                        .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::Cuts)
-                        .flat_map(|(_, words)| t3dd_gpu::read_cuts(words))
-                        .collect()
-                })
+                recorded.map_or_else(Vec::new, cuts_of)
             })
+            .unwrap_or_default()
+    }
+
+    /// The cuts the head of this image poses, between its plan and its gathering.
+    #[cfg(test)]
+    pub(crate) fn head_cuts(&self) -> Vec<t3dd_gpu::SyncCut> {
+        self.with_state(|state| state.head.as_ref().map_or_else(Vec::new, cuts_of))
             .unwrap_or_default()
     }
 
@@ -939,6 +942,12 @@ impl OutputImage {
                 self.took_over(state, &self.facts());
             }
         }
+        // The head leaves with the rest: an image that lacks a command posed it all the same, unless
+        // the card refused it whole, which `Incomplete` does not tell from an object gone.
+        let head_ran = before
+            .lost
+            .is_none_or(|lost| lost.went_to_its_end() && lost != ImageLoss::Incomplete);
+        self.bound.first_layouts().settle(&before, head_ran);
         state.images += 1;
         let number = image.unwrap_or(state.images);
         // The kept tapes a lost image left taken: given up, never gathered by a later image.
@@ -982,27 +991,41 @@ impl OutputImage {
         }
         self.region.store(region, Ordering::Release);
         let _held = RegionOfAPanic(self);
-        // The head of the image: the slice of its image blocks, taken from the upload ring of its
-        // region, each block written by its author or by the lock of the owner: nothing written
-        // here. A slice no shader reads yet (the views of the ring not written) loses the image, as a
-        // region not open does.
-        if self.form.block_bytes() > 0 {
-            let head = PassHeader::main(
-                t3dd_base::saturated_u32(self.form.passes.len()),
-                PassRegion::image(region),
-            );
+        // The head of the image: the textures made with the form laid out, until an image that did it
+        // ran, of this form or of one made on the same textures; then the slice of its image blocks,
+        // taken from the upload ring of its region, each block written by its author or by the lock
+        // of the owner: nothing written here. A slice no shader reads yet (the views of the ring not
+        // written) loses the image, as a region not open does.
+        let first = self.bound.first_layouts().due(self.number);
+        if self.form.block_bytes() > 0 || first.is_some() {
+            let head = PassHeader {
+                accesses: first.map_or(&[], |first| first.accesses.as_slice()),
+                ..PassHeader::main(
+                    t3dd_base::saturated_u32(self.form.passes.len()),
+                    PassRegion::image(region),
+                )
+            };
             let bytes = usize::try_from(self.form.block_bytes()).unwrap_or(usize::MAX);
             let taken = device.begin_copy(&head).and_then(|mut recorder| {
-                let range = recorder.upload(bytes, &mut |_| {})?;
-                let shader = recorder.upload_span(&range)?;
-                Ok((range, shader, recorder.finish()?))
+                if let Some(first) = first {
+                    recorder.cuts(&first.cuts);
+                }
+                let slice = if bytes > 0 {
+                    let range = recorder.upload(bytes, &mut |_| {})?;
+                    Some((range.offset, recorder.upload_span(&range)?))
+                } else {
+                    None
+                };
+                Ok((slice, recorder.finish()?))
             });
             let leaves = taken.is_ok();
             match taken {
-                Ok((range, shader, tape)) => {
-                    self.block_base.store(range.offset, Ordering::Release);
-                    self.block_index.store(shader.index.0, Ordering::Release);
-                    self.block_start.store(shader.offset, Ordering::Release);
+                Ok((slice, tape)) => {
+                    if let Some((base, shader)) = slice {
+                        self.block_base.store(base, Ordering::Release);
+                        self.block_index.store(shader.index.0, Ordering::Release);
+                        self.block_start.store(shader.offset, Ordering::Release);
+                    }
                     state.head = Some(tape);
                 }
                 // Nothing of the image leaves: its region is given back with its claim, and the
@@ -1644,6 +1667,15 @@ impl OutputImage {
             }
         }
     }
+}
+
+/// The cuts `tape` poses.
+#[cfg(test)]
+fn cuts_of(tape: &CommandTape) -> Vec<t3dd_gpu::SyncCut> {
+    tape.read()
+        .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::Cuts)
+        .flat_map(|(_, words)| t3dd_gpu::read_cuts(words))
+        .collect()
 }
 
 /// The region of the upload ring an image claimed, given back when a panic of the node that holds
