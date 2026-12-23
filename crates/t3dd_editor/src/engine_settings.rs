@@ -1167,18 +1167,6 @@ impl EngineSettings {
             .and_then(|(_, desc)| desc.texts.title())
     }
 
-    /// Whether the module `system_ui` is on, and its settings: what the header of the window is
-    /// served by.
-    pub(crate) fn system_ui(&self) -> (bool, t3dd_system_ui::SoleSettings<'_>) {
-        let followed = &self.followed;
-        let sets = (
-            followed.header_buttons.now(),
-            followed.header.now(),
-            followed.full_screen.now(),
-        );
-        (self.system_ui_on, sets)
-    }
-
     /// The category the declaration of `key` gives (`appearance`, `text_memory`…), for a setting
     /// of the editor or of the controls; none otherwise (demand B of §13.5 brings them to the
     /// schema).
@@ -5693,8 +5681,11 @@ mod tests {
                 && followed.header_buttons.now().tolerance_pt == 1.5
                 && margin.and_then(|key| settings.value(key)) == Some(&SettingValue::Unsigned(6))
         }));
-        let (on, (_, _, full_screen)) = settings.system_ui();
-        assert!(on, "the module of the header is on, as its manifest says");
+        let full_screen = settings.followed().full_screen.now();
+        assert!(
+            settings.system_ui_on,
+            "the module of the header is on, as its manifest says"
+        );
         assert_eq!(
             (full_screen.settle_looks, full_screen.settle_every_ms),
             (20, 50)
@@ -5723,8 +5714,8 @@ mod tests {
             .map(str::to_owned),
         );
         let (settings, _link) = crate::app::open_settings(&options, &more);
-        let (on, (_, _, full_screen)) = settings.system_ui();
-        assert!(!on, "switched off");
+        let full_screen = settings.followed().full_screen.now();
+        assert!(!settings.system_ui_on, "switched off");
         assert_eq!(
             (
                 full_screen.settle_looks,

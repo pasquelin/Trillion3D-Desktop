@@ -2,25 +2,24 @@
 //! its line: the module `system_ui` places them and drags the window; the editor says where its
 //! line is, and by which parts of the header the window is dragged.
 //!
-//! The host of the editor declares its modules and runs none: the editor serves the header itself,
-//! on its own loop ([`SoleHeader`]), under the settings and the switch
-//! (`module.system_ui.initial_state`) the host resolves, as it opens the entry point of `link`.
-//! Switched on again, everything is asked again: the service, the line, the parts.
+//! The module runs in the host of the editor, over the loop of the module `window`
+//! ([`crate::app::WINDOW`]), which tells it the moments, the pointer and the presses of the window.
+//! The editor asks its service ([`MODULE`]), the line and the parts, and reads where the buttons
+//! are. Switched on again, everything is asked again. Without the module, the buttons stay where
+//! the system puts them.
 //!
 //! At rest it costs a comparison at each wait of the loop.
 
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
-use t3dd_base::Nanos;
+use arc_swap::ArcSwapOption;
 use t3dd_controls::widgets;
 use t3dd_math::Rect;
 use t3dd_platform::{
-    DisplayKey, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, PublishOutcome,
-    ReservedBand, SystemButtonsRow, WindowId, WindowPart, WindowPartWriter, WindowPartZone,
+    DisplayKey, HeaderMoment, HeaderWindow, PublishOutcome, ReservedBand, SystemButtonsRow,
+    WindowChange, WindowId, WindowMode, WindowPart, WindowPartWriter, WindowPartZone,
 };
-use t3dd_system_ui::{
-    BandFill, ButtonsPlace, ButtonsSettings, SoleHeader, SoleSettings, SystemButtonsState,
-};
+use t3dd_system_ui::{BandFill, ButtonsPlace, SystemButtonsState, SystemUi, SystemUiModule};
 use winit::event::WindowEvent;
 use winit::platform::macos::MonitorHandleExtMacOS;
 use winit::window::Window;
@@ -57,15 +56,6 @@ impl HeaderWindow for MainWindow<'_> {
         self.0
             .current_monitor()
             .map(|monitor| DisplayKey(u64::from(monitor.native_id())))
-    }
-}
-
-/// The one window of the editor whose header is its own.
-struct Sole<'w>(&'w dyn HeaderWindow);
-
-impl HeaderWindows for Sole<'_> {
-    fn window(&mut self, _: WindowId) -> Option<&dyn HeaderWindow> {
-        Some(self.0)
     }
 }
 
@@ -134,17 +124,32 @@ fn parts_of(
     parts.extend(pieces.map(|piece| zone(WindowPart::Content, piece)));
 }
 
-/// The module while it is on: its service, and what was asked of it.
+/// The service of the module `system_ui` of the host, as the module gives it at each start; it says
+/// itself when it serves no more.
+static GIVEN: ArcSwapOption<SystemUi> = ArcSwapOption::const_empty();
+
+/// The module `system_ui` of the host of the editor: its service is read by the header.
+pub(crate) static MODULE: SystemUiModule =
+    SystemUiModule::new(|ui| GIVEN.store(Some(Arc::new(ui.clone()))));
+
+/// The service that serves now, if one does.
+pub(crate) fn service() -> Option<Arc<SystemUi>> {
+    GIVEN.load_full().filter(|ui| ui.serves())
+}
+
+/// The service while it serves, and what was asked of it.
 #[derive(Debug)]
 struct Served {
-    header: SoleHeader,
+    ui: Arc<SystemUi>,
+    /// The main window, as the service names it.
+    window: WindowId,
     /// The row last asked.
     row: Option<SystemButtonsRow>,
     /// The writer of the parts, and whether it holds those the header last gave.
     writer: Option<WindowPartWriter>,
     published: bool,
     /// The room the writer was made with (`system_ui.header.zones_max`, `.map_slots`).
-    room: (u32, u32),
+    room: [u32; 2],
 }
 
 /// What the editor follows of its window: a change is painted.
@@ -152,19 +157,16 @@ struct Served {
 struct Seen {
     full_screen: bool,
     band: Option<ReservedBand>,
+    fill: BandFill,
 }
 
 /// The header of the main window, kept with the module `system_ui`.
 #[derive(Debug)]
 pub(crate) struct OwnHeader {
-    /// When the clock of the module starts.
-    started: Instant,
     served: Option<Served>,
     /// The margin of the first button from the window's starting side, once read out of the full
     /// screen: the room over the buttons.
     left_pt: Option<f64>,
-    /// How far a button may be from its place (`system_ui.buttons.tolerance_pt`).
-    tolerance_pt: f64,
     /// The parts of the header as last laid, and the room the next ones are written in.
     parts: Vec<WindowPartZone>,
     next_parts: Vec<WindowPartZone>,
@@ -176,13 +178,11 @@ pub(crate) struct OwnHeader {
 }
 
 impl OwnHeader {
-    /// Nothing served yet: [`Self::follow`] starts it. Its clock starts at `started`.
-    pub(crate) fn new(started: Instant) -> Self {
+    /// Nothing served yet: [`Self::serve`] starts it, once the module holds the window.
+    pub(crate) fn new() -> Self {
         Self {
-            started,
             served: None,
             left_pt: None,
-            tolerance_pt: ButtonsSettings::TOLERANCE_PT_DEFAULT,
             parts: Vec::with_capacity(PARTS_ROOM),
             next_parts: Vec::with_capacity(PARTS_ROOM),
             seen: Seen::default(),
@@ -191,51 +191,31 @@ impl OwnHeader {
         }
     }
 
-    /// `now` by the clock of the module.
-    fn nanos(&self, now: Instant) -> Nanos {
-        let since = now.saturating_duration_since(self.started);
-        Nanos(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
-    }
-
-    /// Follows the switch of the module (`on`) and its settings: switched off, everything is given
-    /// back to the system; switched on again, the service, the row and the parts are asked again;
-    /// a new room for the parts takes a new writer.
-    pub(crate) fn follow(
-        &mut self,
-        (on, settings): (bool, SoleSettings<'_>),
-        window: &dyn HeaderWindow,
-        now: Instant,
-        events: &mut EventsLog,
-    ) {
-        let nanos = self.nanos(now);
-        self.tolerance_pt = settings.0.tolerance_pt;
-        let room = (settings.1.zones_max, settings.1.map_slots);
-        match (self.served.as_mut(), on) {
-            (Some(served), true) => {
-                served.header.follow(settings);
+    /// Follows the service `given` for the window it names: another, and the row and the parts are
+    /// asked again; none (the module switched off, the window not held), and nothing is asked. A new
+    /// room for the parts takes a new writer.
+    fn follow(&mut self, given: Option<(Arc<SystemUi>, WindowId)>) {
+        let Some((ui, window)) = given else {
+            self.served = None;
+            return;
+        };
+        let room = ui.part_room();
+        match self.served.as_mut() {
+            Some(served) if Arc::ptr_eq(&served.ui, &ui) && served.window == window => {
                 if served.room != room {
                     (served.writer, served.published, served.room) = (None, false, room);
                 }
             }
-            (None, true) => {
+            _ => {
                 self.served = Some(Served {
-                    header: SoleHeader::new(settings, window, nanos),
+                    ui,
+                    window,
                     row: None,
                     writer: None,
                     published: false,
                     room,
                 });
             }
-            (_, false) => self.stop(window, now),
-        }
-        self.ask_row(window, events);
-    }
-
-    /// The module switched off, or the window about to close: everything given back to the system.
-    pub(crate) fn stop(&mut self, window: &dyn HeaderWindow, now: Instant) {
-        let nanos = self.nanos(now);
-        if let Some(served) = self.served.take() {
-            served.header.stop(&mut Sole(window), nanos);
         }
     }
 
@@ -257,7 +237,7 @@ impl OwnHeader {
             return;
         };
         served.row = row;
-        if let Err(refused) = served.header.ui().set_row(served.header.window(), row) {
+        if let Err(refused) = served.ui.set_row(served.window, row) {
             events.fact(format_args!(
                 "system buttons: row refused: {}",
                 refused.code
@@ -290,8 +270,7 @@ impl OwnHeader {
             return;
         };
         if served.writer.is_none() {
-            let window = served.header.window();
-            served.writer = served.header.ui().part_writer(window).ok();
+            served.writer = served.ui.part_writer(served.window).ok();
         }
         let Some(writer) = served.writer.as_mut() else {
             return;
@@ -309,40 +288,15 @@ impl OwnHeader {
         };
     }
 
-    /// A moment of `window` the system may have moved the buttons at.
-    pub(crate) fn moment(
-        &mut self,
-        moment: HeaderMoment,
-        window: &dyn HeaderWindow,
-        now: Instant,
-        events: &mut EventsLog,
-    ) {
-        let nanos = self.nanos(now);
-        self.ask_row(window, events);
-        if let Some(served) = self.served.as_mut() {
-            let id = served.header.window();
-            served.header.line().moment(id, moment, window, nanos);
-        }
+    /// The main button went down over the main window: whether the header took the press
+    /// (`taken`), as the loop says it, which did what it asks.
+    pub(crate) fn press(&mut self, taken: bool) {
+        self.press_taken = taken;
     }
 
-    /// The pointer of the window at `at_px`, or out of it. A comparison but where it crosses the
-    /// buttons in the full screen.
-    pub(crate) fn pointer(&mut self, at_px: Option<(f64, f64)>, window: &dyn HeaderWindow) {
-        if let Some(served) = self.served.as_mut() {
-            let id = served.header.window();
-            let at = at_px.map(|(x, y)| [x, y]);
-            served.header.line().pointer(id, at, window);
-        }
-    }
-
-    /// The main button went down where the pointer is: what the header asks of the window.
-    pub(crate) fn pressed(&mut self, window: &dyn HeaderWindow) -> HeaderPress {
-        let press = self.served.as_mut().map_or(HeaderPress::Passed, |served| {
-            let id = served.header.window();
-            served.header.line().pressed(id, window)
-        });
-        self.press_taken = press != HeaderPress::Passed;
-        press
+    /// Whether the header took the press now down.
+    pub(crate) fn pressed(&self) -> bool {
+        self.press_taken
     }
 
     /// The main button came up: whether the header had taken its press.
@@ -350,48 +304,44 @@ impl OwnHeader {
         std::mem::take(&mut self.press_taken)
     }
 
-    /// The exit from the full screen asked by a command: whether the module sees to it; else the
-    /// window is to be asked.
-    pub(crate) fn leave_full_screen(&mut self, window: &dyn HeaderWindow, now: Instant) -> bool {
-        let nanos = self.nanos(now);
-        self.served.as_mut().is_some_and(|served| {
-            let id = served.header.window();
-            served.header.line().leave_full_screen(id, window, nanos)
-        })
+    /// Asks the window entered in the full screen of the system, or left out of it, of the module,
+    /// which sees to the exit: kept during an entry, sent again while the system does not take it.
+    /// Whether the module serves; else the window is to be asked.
+    pub(crate) fn full_screen(&self, on: bool, events: &mut EventsLog) -> bool {
+        let Some(served) = self.served.as_ref() else {
+            return false;
+        };
+        let mode = if on {
+            WindowMode::Borderless { display: None }
+        } else {
+            WindowMode::Windowed
+        };
+        let asked = served
+            .ui
+            .windows()
+            .request_changes(served.window, &[WindowChange::Mode(mode)]);
+        if let Err(refused) = &asked {
+            events.fact(format_args!("full screen: not asked: {refused}"));
+        }
+        asked.is_ok()
     }
 
-    /// A wait of the loop: what was asked is done, a change of the full screen followed, an exit
-    /// sent looked at. The corner of the buttons is made even once their place is read. Whether
-    /// what the editor paints changed (the full screen, the band above the header), or an exit was
-    /// given up.
+    /// A wait of the loop, the header served by the loop just before: what was asked is given to
+    /// the service `given`, a change of the full screen followed. The corner of the buttons is made
+    /// even once their place is read. Whether what the editor paints changed (the full screen, the
+    /// band above the header and its paint).
     pub(crate) fn serve(
         &mut self,
+        given: Option<(Arc<SystemUi>, WindowId)>,
         window: &dyn HeaderWindow,
-        now: Instant,
         events: &mut EventsLog,
     ) -> bool {
-        let nanos = self.nanos(now);
-        let full_screen = window.full_screen();
-        if full_screen != self.seen.full_screen {
-            self.ask_row(window, events);
-        }
+        self.follow(given);
+        self.ask_row(window, events);
         self.publish(events);
-        let mut given_up = None;
-        if let Some(served) = self.served.as_mut() {
-            served.header.line().serve(&mut Sole(window), nanos);
-            given_up = served.header.take_given_up();
-        }
-        if let Some(sends) = given_up {
-            events.fact(format_args!(
-                "full screen exit: given up after {sends} sends"
-            ));
-        }
         if let Some(left) = self.uneven() {
             self.left_pt = Some(left);
             self.ask_row(window, events);
-            if let Some(served) = self.served.as_mut() {
-                served.header.line().serve(&mut Sole(window), nanos);
-            }
         }
         let buttons = self.buttons();
         if self.told != buttons {
@@ -408,10 +358,21 @@ impl OwnHeader {
             events.fact(format_args!("system buttons: {buttons:?}"));
         }
         let seen = Seen {
-            full_screen,
+            full_screen: window.full_screen(),
             band: buttons.and_then(|buttons| buttons.top_band),
+            fill: self.band_fill(),
         };
-        std::mem::replace(&mut self.seen, seen) != seen || given_up.is_some()
+        std::mem::replace(&mut self.seen, seen) != seen
+    }
+
+    /// Whether the buttons are where the header wants them, or stay where the system puts them for
+    /// good: the window can be shown.
+    pub(crate) fn settled(&self) -> bool {
+        self.uneven().is_none()
+            && self.served.as_ref().is_some_and(|served| {
+                !served.ui.follows_header()
+                    || served.ui.buttons(served.window).place != ButtonsPlace::System
+            })
     }
 
     /// The margin the first button wants, when the corner of the buttons on their line is not even.
@@ -419,20 +380,14 @@ impl OwnHeader {
         let buttons = self
             .buttons()
             .filter(|buttons| buttons.place == ButtonsPlace::Placed)?;
-        let row = self.served.as_ref()?.row?;
-        even_left(buttons.rect_pt?, &row, self.tolerance_pt)
+        let served = self.served.as_ref()?;
+        even_left(buttons.rect_pt?, &served.row?, served.ui.tolerance_pt())
     }
 
-    /// Where the buttons are; none while the module is off.
+    /// Where the buttons are; none while the module does not serve them.
     fn buttons(&self) -> Option<SystemButtonsState> {
-        let header = &self.served.as_ref()?.header;
-        Some(header.ui().buttons(header.window()))
-    }
-
-    /// When the loop must wake for the header, if it must.
-    pub(crate) fn due(&mut self) -> Option<Instant> {
-        let due = self.served.as_mut()?.header.line().due()?;
-        Some(self.started + Duration::from_nanos(due.0))
+        let served = self.served.as_ref()?;
+        Some(served.ui.buttons(served.window))
     }
 
     /// The height in points of the band kept free above the header, as the module says it now: a new
@@ -446,14 +401,16 @@ impl OwnHeader {
     pub(crate) fn band_fill(&self) -> BandFill {
         self.served
             .as_ref()
-            .map_or(BandFill::default(), |served| served.header.ui().band_fill())
+            .map_or(BandFill::default(), |served| served.ui.band_fill())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use t3dd_system_ui::{FullScreenSettings, HeaderSettings};
+    use crate::app::hosted::tests::beside_the_conductor;
+    use crate::engine_host::EngineHostLink;
+    use crate::test_kit::until;
 
     /// A window no system holds: its scale, and whether it is in full screen. The calls to the
     /// system find no handle and do nothing; what the editor asks of the module is read back.
@@ -485,40 +442,32 @@ mod tests {
     const WINDOW: Told = Told { full_screen: false };
     const FULL: Told = Told { full_screen: true };
 
-    /// The settings of the module, a clock the test moves, and the header under them.
-    struct Tried {
-        settings: (ButtonsSettings, HeaderSettings, FullScreenSettings),
-        now: Instant,
+    /// The header under the service of the module of a host, for the window it holds.
+    struct Tried<'l> {
+        link: &'l mut EngineHostLink,
+        window: WindowId,
         header: OwnHeader,
         events: EventsLog,
     }
 
-    impl Tried {
-        fn new() -> Self {
-            let now = Instant::now();
-            let mut tried = Self {
-                settings: Default::default(),
-                now,
-                header: OwnHeader::new(now),
+    /// What `act` tries of the header, in a host started with `more`.
+    fn tried(more: &[&str], act: impl FnOnce(&mut Tried<'_>) + Send + 'static) {
+        beside_the_conductor(more, |link, window| {
+            let mut tried = Tried {
+                link,
+                window,
+                header: OwnHeader::new(),
                 events: EventsLog::off(),
             };
-            tried.switch(true);
-            tried
-        }
+            tried.serve(&WINDOW);
+            act(&mut tried);
+        });
+    }
 
-        /// The module on or off, under the settings as they are.
-        fn switch(&mut self, on: bool) {
-            let (buttons, header, full_screen) = &self.settings;
-            self.header.follow(
-                (on, (buttons, header, full_screen)),
-                &WINDOW,
-                self.now,
-                &mut self.events,
-            );
-        }
-
+    impl Tried<'_> {
         fn serve(&mut self, window: &Told) -> bool {
-            self.header.serve(window, self.now, &mut self.events)
+            let given = service().map(|ui| (ui, self.window));
+            self.header.serve(given, window, &mut self.events)
         }
 
         /// The header laid with one piece drawn in it, then served.
@@ -530,10 +479,9 @@ mod tests {
 
         /// The row the module holds.
         fn row_held(&self) -> Option<SystemButtonsRow> {
-            let header = &self.header.served.as_ref()?.header;
-            let ui = header.ui();
-            let held = ui.set_row(header.window(), None).ok()?;
-            let _put_back = ui.set_row(header.window(), held);
+            let served = self.header.served.as_ref()?;
+            let held = served.ui.set_row(served.window, None).ok()?;
+            let _put_back = served.ui.set_row(served.window, held);
             held
         }
 
@@ -562,51 +510,49 @@ mod tests {
     /// is drawn in it. Fault caught: the row or the parts not given, a control that drags.
     #[test]
     fn the_module_holds_the_line_of_the_header_and_its_parts() {
-        let mut tried = Tried::new();
-        tried.lay(&[CONTROL]);
-        assert_eq!(tried.row_held(), Some(row(SCALE, None)));
-        let served = tried.header.served.as_ref();
-        let Some(writer) = served.and_then(|served| served.writer.as_ref()) else {
-            panic!("the parts are given");
-        };
-        let part_at = |at| writer.cell().part_at(at);
-        assert_eq!(part_at([1000.0, 40.0]), WindowPart::Drag);
-        assert_eq!(part_at([2710.0, 40.0]), WindowPart::Content);
-        assert_eq!(part_at([1000.0, 200.0]), WindowPart::Content);
+        tried(&[], |tried| {
+            tried.lay(&[CONTROL]);
+            assert_eq!(tried.row_held(), Some(row(SCALE, None)));
+            let served = tried.header.served.as_ref();
+            let Some(writer) = served.and_then(|served| served.writer.as_ref()) else {
+                panic!("the parts are given");
+            };
+            let part_at = |at| writer.cell().part_at(at);
+            assert_eq!(part_at([1000.0, 40.0]), WindowPart::Drag);
+            assert_eq!(part_at([2710.0, 40.0]), WindowPart::Content);
+            assert_eq!(part_at([1000.0, 200.0]), WindowPart::Content);
+        });
     }
 
     /// The module switched off then on again: the service, the line and the parts are asked again,
-    /// with nothing laid again meanwhile; off, no part drags and the loop is not woken. Fault
-    /// caught: what was asked taken for held by the new service.
+    /// with nothing laid again meanwhile; off, no part drags and the full screen is asked of the
+    /// window. Fault caught: what was asked taken for held by the new service.
     #[test]
     fn the_module_on_again_is_asked_the_service_the_line_and_the_parts() {
-        let mut tried = Tried::new();
-        tried.lay(&[CONTROL]);
-        let (line, parts) = (tried.row_held(), tried.parts_held());
-        let kept = tried
-            .header
-            .served
-            .as_ref()
-            .map(|served| (served.header.ui().clone(), served.header.window()));
-        let Some((kept, window)) = kept else {
-            panic!("the module is on");
-        };
-        tried.now += Duration::from_secs(1);
-        tried.switch(false);
-        assert_eq!(
-            kept.set_row(window, line).map_err(|refused| refused.code),
-            Err(t3dd_system_ui::codes::UNAVAILABLE),
-            "the service before serves no more"
-        );
-        tried.serve(&WINDOW);
-        assert_eq!((tried.row_held(), tried.parts_held()), (None, None));
-        assert_eq!(tried.header.pressed(&WINDOW), HeaderPress::Passed);
-        assert_eq!(tried.header.due(), None);
-        tried.now += Duration::from_secs(1);
-        tried.switch(true);
-        tried.serve(&WINDOW);
-        assert!(line.is_some() && parts.is_some());
-        assert_eq!((tried.row_held(), tried.parts_held()), (line, parts));
+        tried(&[], |tried| {
+            tried.lay(&[CONTROL]);
+            let (line, parts) = (tried.row_held(), tried.parts_held());
+            let Some(kept) = service() else {
+                panic!("the module is on");
+            };
+            let named = r#"{"name":"system_ui"}"#;
+            let _off = tried.link.call("module.disable", named);
+            assert!(until(|| service().is_none()), "switched off");
+            assert_eq!(
+                kept.set_row(tried.window, line)
+                    .map_err(|refused| refused.code),
+                Err(t3dd_system_ui::codes::UNAVAILABLE),
+                "the service before serves no more"
+            );
+            tried.serve(&WINDOW);
+            assert_eq!((tried.row_held(), tried.parts_held()), (None, None));
+            assert!(!tried.header.full_screen(true, &mut tried.events));
+            let _on = tried.link.call("module.enable", named);
+            assert!(until(|| service().is_some()), "switched on");
+            tried.serve(&WINDOW);
+            assert!(line.is_some() && parts.is_some());
+            assert_eq!((tried.row_held(), tried.parts_held()), (line, parts));
+        });
     }
 
     /// Another room for the parts takes a new writer, which holds them again; too small a room,
@@ -614,32 +560,36 @@ mod tests {
     /// kept, the parts of before kept in it.
     #[test]
     fn another_room_for_the_parts_is_taken_at_once() {
-        let mut tried = Tried::new();
-        tried.settings.1.zones_max = 4;
-        tried.switch(true);
-        tried.lay(&[CONTROL]);
-        assert_eq!(tried.parts_held().map(|parts| parts.len()), Some(2));
-        tried.lay(&[CONTROL; 6]);
-        assert_eq!(tried.parts_held(), Some(Vec::new()), "nothing drags");
-        tried.settings.1.zones_max = 8;
-        tried.switch(true);
-        tried.serve(&WINDOW);
-        assert_eq!(tried.parts_held().map(|parts| parts.len()), Some(7));
+        tried(&["--set=system_ui.header.zones_max=4"], |tried| {
+            tried.lay(&[CONTROL]);
+            assert_eq!(tried.parts_held().map(|parts| parts.len()), Some(2));
+            tried.lay(&[CONTROL; 6]);
+            assert_eq!(tried.parts_held(), Some(Vec::new()), "nothing drags");
+            let _wider = tried.link.call(
+                "setting.set",
+                r#"{"name":"system_ui.header.zones_max","value":"8"}"#,
+            );
+            let wider = || service().is_some_and(|ui| ui.part_room()[0] == 8);
+            assert!(until(wider), "the module follows its settings");
+            tried.serve(&WINDOW);
+            assert_eq!(tried.parts_held().map(|parts| parts.len()), Some(7));
+        });
     }
 
     /// In the full screen of the system the row asked is the line moved by the inset of the
     /// chart, never past the corner; out of it, the line again; each change is painted once.
     #[test]
     fn the_row_is_moved_in_the_full_screen_and_comes_back() {
-        let mut tried = Tried::new();
-        tried.serve(&WINDOW);
+        tried(&[], |tried| {
+            let line = row(SCALE, None);
+            assert!(tried.serve(&FULL), "the full screen is painted");
+            let inset = theme::chart().system_buttons_inset;
+            assert_eq!(tried.row_held(), Some(moved(line, inset)));
+            assert!(!tried.serve(&FULL), "once");
+            assert!(tried.serve(&WINDOW));
+            assert_eq!(tried.row_held(), Some(line));
+        });
         let line = row(SCALE, None);
-        assert!(tried.serve(&FULL), "the full screen is painted");
-        let inset = theme::chart().system_buttons_inset;
-        assert_eq!(tried.row_held(), Some(moved(line, inset)));
-        assert!(!tried.serve(&FULL), "once");
-        assert!(tried.serve(&WINDOW));
-        assert_eq!(tried.row_held(), Some(line));
         let corner = moved(line, -100.0);
         assert_eq!((corner.top_pt, corner.left_pt), (0.0, 0.0));
         assert_eq!(corner.height_pt, line.height_pt);
@@ -663,20 +613,16 @@ mod tests {
         assert_eq!((even.top_pt, even.height_pt), (line.top_pt, line.height_pt));
     }
 
-    /// The release of a press the header took is its own, and that one alone.
+    /// The release of a press the header took is its own, and that one alone. Fault caught: the
+    /// release after a press passed kept from the editor.
     #[test]
     fn a_press_passed_leaves_its_release_to_the_editor() {
-        let mut tried = Tried::new();
-        tried.lay(&[CONTROL]);
-        let press = |tried: &mut Tried, at| {
-            tried.header.pointer(Some(at), &WINDOW);
-            let press = tried.header.pressed(&WINDOW);
-            (press == HeaderPress::Passed, tried.header.released())
-        };
-        assert_eq!(press(&mut tried, (2710.0, 40.0)), (true, false));
-        // No press is being received from the system: taken, the window left where it is.
-        assert_eq!(press(&mut tried, (1000.0, 40.0)), (false, true));
-        assert!(!tried.header.released(), "once");
+        let mut header = OwnHeader::new();
+        header.press(false);
+        assert_eq!((header.pressed(), header.released()), (false, false));
+        header.press(true);
+        assert_eq!((header.pressed(), header.released()), (true, true));
+        assert!(!header.released(), "once");
     }
 
     /// The moments the system may have put the buttons back at its own place.
@@ -698,19 +644,19 @@ mod tests {
         }
     }
 
-    /// At rest, a move of the pointer and a header laid the same allocate nothing.
+    /// At rest, a header laid the same allocates nothing.
     #[test]
     fn a_header_that_does_not_change_allocates_nothing() {
-        let mut tried = Tried::new();
-        tried.lay(&[CONTROL]);
-        tried.lay(&[CONTROL]);
-        let counted = t3dd_base::test_support::allocations_of!(|| {
-            for step in 0..100_u32 {
-                tried.header.pointer(Some((f64::from(step), 40.0)), &WINDOW);
-                tried.header.ask_row(&WINDOW, &mut tried.events);
-                tried.lay(&[CONTROL]);
-            }
+        tried(&[], |tried| {
+            tried.lay(&[CONTROL]);
+            tried.lay(&[CONTROL]);
+            let counted = t3dd_base::test_support::allocations_of!(|| {
+                for _ in 0..100_u32 {
+                    tried.header.ask_row(&WINDOW, &mut tried.events);
+                    tried.lay(&[CONTROL]);
+                }
+            });
+            assert_eq!(counted, 0);
         });
-        assert_eq!(counted, 0);
     }
 }
