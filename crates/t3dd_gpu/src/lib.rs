@@ -126,6 +126,7 @@ pub use commands::memory::{
 };
 pub use commands::queue::{QueueEntry, QueuePriority};
 pub use commands::status::{ModuleDevices, module_device, module_devices};
+pub use commands::surface::{LastImage, last_image, prepare_last_image};
 pub use device::GpuDevice;
 pub use encode::{ImageTape, ImageTapes, NativeEncodeTask};
 pub use handle_table::{HandleTable, Resolved};
