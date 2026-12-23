@@ -199,7 +199,7 @@ a code of another domain; `present.status` names it.
 | `present.final.tone_curve` | `neutral` or `none`: how the highlights of a drawn image reach the screen; the next image shows it |
 | `present.final.dither` | whether a drawn image is dithered, so that a slow gradient shows no band; the next image shows it |
 | `present.painted.changed_rects_most` | the rectangles a window painted by the processor sends at most per image; past them, the nearest are joined |
-| `present.painted.retries_most` | the images asked again in a row for a painted image that did not reach the output |
+| `present.painted.retries_most` | the images asked again in a row for a painted image that did not reach the output; as many in a row that lack what lies over their view are not shown |
 | `present.output.failure_policy` | `restart` or `stay_failed` |
 | `present.output.max_restarts` | restarts allowed before an output stays failed |
 | `present.output.healthy_run_ms` | the run after which the count of restarts starts afresh |
@@ -290,10 +290,27 @@ graph show through a rectangle:
 4. `hand(size, &changed, view_place, paint)` hands an image: `paint` is called for each rectangle to
    send. `Nothing` means that nothing changed: no image is made.
 
-`ViewPlace` gives the rectangle of the view, and up to sixteen opaque rectangles of the interface over
-it. Place a view only once its texture is published. `present.status` counts the images and the bytes
+`ViewPlace` gives the rectangle of the view, and up to sixteen rectangles of the interface over it: its
+covers. Place a view only once its texture is published. `present.status` counts the images and the bytes
 sent (`painted_sent`, `painted_bytes`), and the times the upload ring could not take one
 (`painted_refused`): no room, or its region not open yet. It is sent again by the next image.
+
+Paint a cover over clear pixels, `[0, 0, 0, 0]`, with each colour multiplied by its opacity: the view shows
+through a shadow, a round corner and the smoothed edge of a letter. The pass that draws the view blends the
+covers over it:
+
+1. `declare_covers(&mut set, &shared, format)` gives the texture that holds them, one pixel for a pixel of
+   the window. `ScreenPassPlan::declare_under_interface` calls it for you.
+2. After the view, draw each rectangle of `OutputShared::view_place()` that `ViewPlace::over` gives, with the
+   blending `source + (1 - opacity) * view`.
+
+Only what changed of a cover is sent. The packet keeps the covers whole, so that a graph made again shows
+them without your painter.
+
+Another module may lay something over the view, as the panel of measures does: it takes the output by
+`PassSetBuilder::overlay_texture`, in a contribution of a higher rank, and stays within
+`OutputShared::view_area()`. The view is copied again when its place changes and when that module
+withdraws its passes: nothing of it is left. Never write out of the view: what is there is sent once.
 
 A window without a view takes `painted_alone(&shared)`. The render withdraws it when it draws a view in
 that window, since its own contribution then fills the window whole. It puts it back when the view closes.

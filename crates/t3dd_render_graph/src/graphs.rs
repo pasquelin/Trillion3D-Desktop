@@ -43,7 +43,7 @@ use t3dd_gpu::{
 use t3dd_module::{BackgroundTicket, JobPriority, ServiceRequester};
 use t3dd_tasks::{BoundGraph, GraphCompiler};
 
-use crate::bind::{CardObject, bind, first_layouts};
+use crate::bind::{CardObject, bind};
 use crate::compile::graph::ResourceRole;
 use crate::compile::memory::CLASSES;
 use crate::compile::{
@@ -3019,7 +3019,8 @@ impl RenderGraphs {
     }
 
     /// The objects of `form` made on `device` in `heaps`, noted in `made`, then the form bound to
-    /// them, and the layers of its histories laid out once, off the image.
+    /// them. Nothing is submitted: the engine serves its modules on a thread of the image, which is
+    /// refused it, and the first image of the form lays its textures out (R1.55).
     fn build(
         &self,
         device: &GpuDevice,
@@ -3032,21 +3033,6 @@ impl RenderGraphs {
         let bound = bind(form, &objects)?;
         if let Some(place) = device.declared_place() {
             bound.check_declared(form, place)?;
-        }
-        let (cuts, accesses) = first_layouts(form, &objects);
-        if !cuts.is_empty() {
-            let header = PassHeader {
-                pass: u32::MAX,
-                queue: QueueRole::Main,
-                region: PassRegion::without(),
-                accesses: &accesses,
-            };
-            let mut recorder = device.begin_copy(&header).map_err(refused)?;
-            recorder.cuts(&cuts);
-            let tape = recorder.finish().map_err(refused)?;
-            device
-                .submit_background(QueueRole::Main, &[&tape], &[], None)
-                .map_err(refused)?;
         }
         Ok(bound)
     }

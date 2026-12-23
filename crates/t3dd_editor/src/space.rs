@@ -2769,11 +2769,11 @@ impl Space {
     }
 }
 
-/// Fills `area` of `canvas` with the ground of the view, for what the interface draws over the view
-/// of the engine.
-pub(crate) fn lay_ground(canvas: &mut Canvas, area: Rect) {
+/// Leaves nothing painted in `area` of `canvas`: the view of the engine shows through it, under what
+/// the interface draws there next, each pixel by its opacity.
+pub(crate) fn clear(canvas: &mut Canvas, area: Rect) {
     let (x, y, w, h) = area.numbers();
-    canvas.fill(x, y, w, h, theme::chart().viewport);
+    canvas.fill(x, y, w, h, Pixel::default());
 }
 
 /// A fingerprint of the pixels of `viewport` in `canvas`: one in [`FINGERPRINT_STRIDE`] across and

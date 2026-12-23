@@ -43,7 +43,8 @@ pub struct DebugPanelSettings {
               sources = "project, user, session", writer = author)]
     pub dot_px: u32,
 
-    /// The dots between the panel and the top left corner of its window.
+    /// The dots between the panel and the top left corner of its window, or the sides of the view of
+    /// an editor.
     #[reflect(range(0..=100), unit = "count(dots)")]
     #[setting(default = 6, machine = none,
               origin = "reasoning: near the height of a letter, so that the panel reads apart from the edge",

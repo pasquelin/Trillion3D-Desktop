@@ -5,6 +5,9 @@
 //! the values cleaned, brought to linear sRGB, softened by the tone curve, encoded for the screen,
 //! dithered. The copy of the output to the screen stays `present`'s.
 //!
+//! Under an interface painted by the processor, the same pass lays over the view what the interface
+//! shows there, one draw per rectangle, blended: no pass, no copy and no texture of the view more.
+//!
 //! An image reads three atomic words (the curve and the dither, the extent of the source, the cell of
 //! the output), writes 80 bytes and draws one triangle. Nothing is allocated, nothing is waited for;
 //! when none of them moved, the pass is skipped and the output is presented again as it is.
@@ -17,7 +20,9 @@ use t3dd_gpu::{
     DrawArgs, EXTENT_AXES, LoadAction, PipelineId, SamplerIndex, StoreAction, TextureFormat,
 };
 use t3dd_math::{AXES, Mat3, VEC4_AXES};
-use t3dd_present::{DRAWN_OUTPUT, OutputCounters, OutputShared, ToneCurve};
+use t3dd_present::{
+    Area, DRAWN_OUTPUT, OutputCounters, OutputShared, ToneCurve, ViewPlace, declare_covers,
+};
 use t3dd_render_graph::{
     CurrentTextures, DeclaredTexture, DeclaredTextureDesc, Extent, ImageFacts, ImportedTexture,
     OutputExtent, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp, Use,
@@ -25,7 +30,7 @@ use t3dd_render_graph::{
 };
 
 use crate::error::ScreenPassError;
-use crate::shaders::generated::FinalPassPush;
+use crate::shaders::generated::{CoverPush, FinalPassPush};
 use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 
 /// Fixed (format): the name of the pass, as `render_graph.pass.list` says it.
@@ -47,6 +52,15 @@ pub(crate) const TRIANGLE: DrawArgs = DrawArgs {
     first_vertex: 0,
     first_instance: 0,
 };
+
+/// Fixed (math): the two triangles of a rectangle, their corners made by the shader.
+pub(crate) const RECTANGLE: DrawArgs = DrawArgs {
+    vertex_count: 6,
+    ..TRIANGLE
+};
+
+/// Fixed (math): the side of the clip space, from -1 to 1.
+const CLIP_SPAN: f32 = 2.0;
 
 /// Fixed (standard): the light of a white sheet in the standard range.
 const SDR_PAPER_WHITE: f32 = 1.0;
@@ -88,6 +102,8 @@ pub struct ScreenPassPlan {
     pub(crate) output: Arc<OutputShared>,
     pub(crate) format: TextureFormat,
     pub(crate) pipeline: PipelineId,
+    /// What lays the covers of a view; `None` for an output nobody painted then.
+    pub(crate) covers: Option<PipelineId>,
     pub(crate) sampler: SamplerIndex,
 }
 
@@ -115,7 +131,7 @@ impl ScreenPassPlan {
             Use::CopySource,
             Use::CopySource,
         );
-        self.draw(set, (source, space), output, Some(output));
+        self.draw(set, (source, space), Target::Output(output));
         Ok(())
     }
 
@@ -124,9 +140,14 @@ impl ScreenPassPlan {
     /// `t3dd_present::declare_painted`, which copies it under the interface. The source is read texel
     /// for pixel from its first corner: the part it draws there is at that corner of the texture.
     ///
+    /// What the interface shows over the view (`t3dd_present::ViewPlace::over`) is laid over it
+    /// there, blended by the opacity of each pixel: the pass that sends it
+    /// (`t3dd_present::declare_covers`) is declared here too.
+    ///
     /// # Errors
     ///
-    /// Those of [`Self::declare`].
+    /// Those of [`Self::declare`]; `screen_pass.not_ready` for a plan made before the output had a
+    /// painter.
     pub fn declare_under_interface(
         self,
         set: &mut PassSetBuilder,
@@ -134,6 +155,10 @@ impl ScreenPassPlan {
         color_space: ColorSpace,
     ) -> Result<DeclaredTexture, ScreenPassError> {
         let space = SourceSpace::of(color_space)?;
+        let pipeline = self.covers.ok_or(ScreenPassError::NotReady)?;
+        // A texture just made by this set, exported once: nothing for the graph to refuse.
+        let painted = declare_covers(set, &self.output, self.format)
+            .map_err(|_| ScreenPassError::NotReady)?;
         let drawn = set.texture(
             UNDER_INTERFACE,
             &DeclaredTextureDesc {
@@ -151,18 +176,30 @@ impl ScreenPassPlan {
             color_space,
             extent: SourceExtent::Output,
         };
-        self.draw(set, (source, space), drawn, None);
+        let target = Target::UnderInterface {
+            drawn,
+            painted,
+            pipeline,
+        };
+        self.draw(set, (source, space), target);
         Ok(drawn)
     }
 
-    /// Declares the pass that writes `target`; `output` is the output of the window when it is it.
+    /// Declares the pass that writes `target`.
     fn draw(
         self,
         set: &mut PassSetBuilder,
         (source, space): (ScreenSource, SourceSpace),
-        target: DeclaredTexture,
-        output: Option<DeclaredTexture>,
+        target: Target,
     ) {
+        let (target, output, over) = match target {
+            Target::Output(output) => (output, Some(output), None),
+            Target::UnderInterface {
+                drawn,
+                painted,
+                pipeline,
+            } => (drawn, None, Some((painted, pipeline))),
+        };
         let mut pass = set.pass(FINAL_PASS);
         let read = pass
             .sample(source.texture, ReadStage::Fragment, None)
@@ -171,6 +208,13 @@ impl ScreenPassPlan {
             .color(target, LoadAction::DontCare, StoreAction::Store)
             .token();
         pass.full_write(written).pipeline(self.pipeline);
+        let covers = over.map(|(painted, pipeline)| Covers {
+            pipeline,
+            read: pass.sample(painted, ReadStage::Fragment, None).token(),
+        });
+        if let Some(covers) = &covers {
+            pass.pipeline(covers.pipeline);
+        }
         if output.is_some() {
             // Nothing new, nothing drawn: the output keeps its image, presented again when asked.
             pass.optional().keeps_output();
@@ -183,10 +227,30 @@ impl ScreenPassPlan {
             space,
             extent: source.extent,
             output,
+            covers,
             read,
             written,
         }));
     }
+}
+
+/// Where a final pass draws.
+enum Target {
+    /// The output of the window, as the contribution imports it.
+    Output(DeclaredTexture),
+    /// The texture `drawn` of the graph, the covers of `painted` laid over it by `pipeline`.
+    UnderInterface {
+        drawn: DeclaredTexture,
+        painted: DeclaredTexture,
+        pipeline: PipelineId,
+    },
+}
+
+/// What lays the interface over the view.
+struct Covers {
+    pipeline: PipelineId,
+    /// The read of the texture that holds what the interface shows.
+    read: UseToken,
 }
 
 /// The space of a source, read once as the pass is declared.
@@ -239,6 +303,7 @@ struct FinalPass {
     extent: SourceExtent,
     /// The output of the window, as the contribution imports it; `None` for a texture of the graph.
     output: Option<DeclaredTexture>,
+    covers: Option<Covers>,
     /// Its read of the source.
     read: UseToken,
     /// Its write of the output.
@@ -266,6 +331,56 @@ impl FinalPass {
             SourceExtent::Output => facts.extent(),
             SourceExtent::Published(extent) => extent.read(),
         }
+    }
+
+    /// Lays each rectangle the interface shows over the view, in the target of the image.
+    fn lay_covers(&self, ctx: &mut PassContext<'_>, covers: &Covers) -> Result<(), RecordFault> {
+        let Some(view) = self.shared.view_place() else {
+            return Ok(());
+        };
+        if view.covers().is_empty() {
+            return Ok(());
+        }
+        ctx.set_pipeline(covers.pipeline)
+            .map_err(|error| RecordFault { code: error.code() })?;
+        // A texture of the graph has the extent its form was made for, not that of the image.
+        let target = ctx.facts().capacity();
+        let painted = ctx.bind(covers.read);
+        let mut laid = Ok(());
+        view.over(&mut |part| {
+            if laid.is_err() {
+                return;
+            }
+            let mut push = cover_push(&view, part, target);
+            push.set_painted(painted);
+            laid = ctx.recorder().push_data(bytemuck::bytes_of(&push));
+            ctx.recorder().draw(&RECTANGLE);
+        });
+        laid.map_err(|error| RecordFault { code: error.code() })
+    }
+}
+
+/// The block of pushed data that lays `part`, a rectangle of the window over `view`, in a target of
+/// `target` pixels whose first one is the corner of the view. The caller writes the index of the
+/// painted texture.
+pub(crate) fn cover_push(
+    view: &ViewPlace,
+    part: Area,
+    [width, height]: [u32; EXTENT_AXES],
+) -> CoverPush {
+    let corner = [view.area().x, view.area().y];
+    // From -1 at the first edge of the target to 1 at its last one.
+    let along = |edge: u32, side: u32| CLIP_SPAN * edge as f32 / side.max(1) as f32 - 1.0;
+    let [left, top] = [part.x - corner[0], part.y - corner[1]];
+    CoverPush {
+        edges: [
+            along(left, width),
+            -along(top, height),
+            along(left + part.w, width),
+            -along(top + part.h, height),
+        ],
+        corner,
+        ..CoverPush::default()
     }
 }
 
@@ -318,12 +433,18 @@ pub(crate) fn push_of(
 
 impl PassRecord for FinalPass {
     fn stamp(&self, image: &ImageFacts) -> Stamp {
-        stamp_of(
+        let drawn = stamp_of(
             self.flags(),
             self.space.rank,
             self.source_size(image),
             self.sampler,
-        )
+        );
+        if self.covers.is_some() {
+            // The rectangles laid; what they hold is a content the graph follows.
+            Stamp(mix_into(drawn.0, self.shared.view_placed()))
+        } else {
+            drawn
+        }
     }
 
     /// Due when the output is there, in the format the pipeline writes. In another one, counted, the
@@ -371,6 +492,59 @@ impl PassRecord for FinalPass {
             .push_data(bytemuck::bytes_of(&push))
             .map_err(|error| fault(error.code()))?;
         ctx.recorder().draw(&TRIANGLE);
-        Ok(())
+        match &self.covers {
+            Some(covers) => self.lay_covers(ctx, covers),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::{handle_at, name_key};
+    use t3dd_platform::WindowId;
+    use t3dd_render_graph::ContributionId;
+
+    use super::*;
+
+    /// A view that moves, or a cover of it, has its pass recorded again, whatever its covers hold: the
+    /// rectangles laid are in its commands. Fault to be seen: the place left out of the stamp, a bar
+    /// that closes still drawn.
+    #[test]
+    fn a_view_placed_again_is_drawn_again() {
+        let shared = Arc::new(OutputShared::new(WindowId::from_raw(handle_at(0))));
+        let mut set = PassSetBuilder::new(ContributionId(1), 1);
+        let texture = set.import_texture(
+            name_key("test_source"),
+            ImportedTexture::Current(shared.output_cell().clone()),
+            Use::CopySource,
+            Use::CopySource,
+        );
+        let mut pass = set.pass(FINAL_PASS);
+        let token = pass.sample(texture, ReadStage::Fragment, None).token();
+        let pipeline = PipelineId::from_raw(handle_at(1));
+        let space = SourceSpace::of(ColorSpace::LinearSrgb)
+            .unwrap_or_else(|error| panic!("a linear space: {error}"));
+        let drawn = FinalPass {
+            shared: Arc::clone(&shared),
+            format: TextureFormat::Bgra8Unorm,
+            pipeline,
+            sampler: SamplerIndex(0),
+            space,
+            extent: SourceExtent::Output,
+            output: None,
+            covers: Some(Covers {
+                pipeline,
+                read: token,
+            }),
+            read: token,
+            written: token,
+        };
+        let stamp = || drawn.stamp(&ImageFacts::default());
+        t3dd_present::test_support::place_view(&shared, Area::new(0, 0, 8, 8));
+        let first = stamp();
+        assert_eq!(stamp(), first, "nothing moved");
+        t3dd_present::test_support::place_view(&shared, Area::new(2, 0, 8, 8));
+        assert_ne!(stamp(), first, "moved");
     }
 }

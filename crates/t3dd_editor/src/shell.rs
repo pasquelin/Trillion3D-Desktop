@@ -51,6 +51,9 @@ pub(crate) enum Row {
     /// recent first (`editor.recent_projects_most` of them, kept from one opening to the next); a
     /// click on one opens it again by `editor.project.open`.
     RecentProjects,
+    /// Window › Show › Engine statistics: shows or hides the panel of measures over the view, by its
+    /// setting (`debug_panel.visible`); ticked while it is shown.
+    Measures,
     /// Tools › Debug: a row whose rows hang to its right, the calibrator and every test scene of
     /// the catalogue (`crate::calibrator::MENU`, `011-affichage-a-l-ecran-et-latence`, A1.2 A).
     Debug,
@@ -148,7 +151,7 @@ const SHOW: &[Line] = &[
     switch(Label::MenuImmersive, false, "Ctrl+F11"),
     act(Action::ToggleMaximize, Label::MenuMaximize),
     switch(Label::MenuGrid, true, ""),
-    switch(Label::RowStats, false, ""),
+    does(Row::Measures, Label::RowStats, ""),
     switch(Label::ViewIcons, true, ""),
     switch(Label::GroupVolumes, true, ""),
     switch(Label::MenuFlagBounds, false, ""),
@@ -389,6 +392,7 @@ impl Row {
             | Self::Save
             | Self::SaveAs
             | Self::RecentProjects
+            | Self::Measures
             | Self::Debug => None,
         }
     }
@@ -1901,6 +1905,7 @@ mod tests {
                             | Row::Save
                             | Row::SaveAs
                             | Row::RecentProjects
+                            | Row::Measures
                     ),
                     "the row {place} of the menu {menu} plays nothing"
                 );

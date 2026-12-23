@@ -12,6 +12,8 @@
 //! the image there.
 
 use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use t3dd_gpu::{
     AccessMask, BindIndex, BufferId, BufferRange, BufferRef, ColorAttachment, DeclaredAccess,
@@ -25,6 +27,7 @@ use crate::compile::graph::ResourceRole;
 use crate::current::CurrentSlots;
 use crate::declare::{ResourceOrigin, UseKind};
 use crate::error::RenderGraphError;
+use crate::output::ImageEnd;
 use crate::record::Bound;
 
 /// One object of the card for a resource of a form, and the index a shader reads it by.
@@ -191,9 +194,15 @@ pub struct BoundForm {
     accesses: Vec<DeclaredAccess>,
     colors: Vec<ColorAttachment>,
     current: Vec<CurrentPlace>,
+    first: FirstLayouts,
 }
 
 impl BoundForm {
+    /// What lays its textures just made out, at the head of its first image.
+    pub(crate) fn first_layouts(&self) -> &FirstLayouts {
+        &self.first
+    }
+
     /// What the pass at `position` reads at the case `case` (modulo its cases).
     pub fn case(&self, position: usize, case: u32) -> Option<BoundCase<'_>> {
         let &(first, count) = self.passes.get(position)?;
@@ -560,19 +569,62 @@ impl BoundCuts {
     }
 }
 
+/// Fixed (structure): the word of textures no image laid out: no form has the number zero.
+const NOT_LAID_OUT: u64 = 0;
+/// Fixed (structure): the word of textures an image that ran laid out: no form has this number.
+const LAID_OUT: u64 = u64::MAX;
+
+/// What lays the textures of a form just made out, once: the cuts, and the accesses their tape
+/// declares. A clone is of the same textures: it knows what the others laid out.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FirstLayouts {
+    pub(crate) cuts: Vec<SyncCut>,
+    pub(crate) accesses: Vec<DeclaredAccess>,
+    /// `NOT_LAID_OUT`, `LAID_OUT`, or the number of the form whose last image poses the cuts, how it
+    /// ended not read yet. Written by the plans of the images of one output, one at a time.
+    laid_by: Arc<AtomicU64>,
+}
+
+impl FirstLayouts {
+    /// Reads how the image that posed the cuts ended: `before`, the last of the output, which `ran`
+    /// or not. By every plan, first: one atomic load once the textures are laid out, or without any.
+    pub(crate) fn settle(&self, before: &ImageEnd, ran: bool) {
+        let form = self.laid_by.load(Ordering::Relaxed);
+        if form == NOT_LAID_OUT || form == LAID_OUT {
+            return;
+        }
+        // The image of another form came between: how that one ended is lost, and it says nothing.
+        let laid = ran && before.form == form;
+        self.laid_by.store(
+            if laid { LAID_OUT } else { NOT_LAID_OUT },
+            Ordering::Relaxed,
+        );
+    }
+
+    /// What the head of an image of the form `form` poses; `None` once an image that ran did.
+    pub(crate) fn due(&self, form: u64) -> Option<&Self> {
+        if self.cuts.is_empty() || self.laid_by.load(Ordering::Relaxed) == LAID_OUT {
+            return None;
+        }
+        self.laid_by.store(form, Ordering::Relaxed);
+        Some(self)
+    }
+}
+
 /// The changes of layout that put the layers of every history of `form` and every texture it
 /// keeps or exports, just made by the card, in the layout their first image assumes they left
-/// the image before with: from a content undefined, once, off the image; and the accesses their
-/// tape declares. Nothing under an API without layouts.
+/// the image before with: from a content undefined, once, at the head of that image (R1.55). Each is
+/// declared written by the stages of the use it enters with: the first pass that touches it waits
+/// for them, as at every image. Nothing under an API without layouts.
 pub(crate) fn first_layouts(
     form: &CompiledRenderGraph,
     objects: &[Vec<CardObject>],
-) -> (Vec<SyncCut>, Vec<DeclaredAccess>) {
-    let mut cuts = Vec::new();
-    let mut accesses = Vec::new();
+) -> FirstLayouts {
+    let mut first = FirstLayouts::default();
     if !has_layouts(form.api) {
-        return (cuts, accesses);
+        return first;
     }
+    let mut waiting = (StageMask::NONE, AccessMask::NONE);
     // The layers of a history, a texture kept or exported: made with each form, they enter
     // its first image as the image before would have left them.
     for (resource, list) in form.resources.iter().zip(objects) {
@@ -588,7 +640,7 @@ pub(crate) fn first_layouts(
             let CardObject::Texture { texture, .. } = *object else {
                 continue;
             };
-            cuts.push(SyncCut::Layout {
+            first.cuts.push(SyncCut::Layout {
                 texture,
                 range: SubresourceRange {
                     first_mip: 0,
@@ -599,15 +651,31 @@ pub(crate) fn first_layouts(
                 from: Layout::Undefined,
                 to: entering.layout,
             });
-            accesses.push(DeclaredAccess {
+            first.accesses.push(DeclaredAccess {
                 resource: DeviceObject::Texture(texture),
-                stages: StageMask::COPY,
-                accesses: AccessMask::COPY_WRITE,
+                stages: entering.stages,
+                accesses: entering.accesses,
                 writes: true,
             });
+            waiting = (
+                waiting.0.with(entering.stages),
+                waiting.1.with(entering.accesses),
+            );
         }
     }
-    (cuts, accesses)
+    if !waiting.0.is_empty() {
+        // The changes run before the stages the first passes wait for.
+        first.cuts.insert(
+            0,
+            SyncCut::Stages {
+                before: StageMask::ALL,
+                after: waiting.0,
+                before_access: AccessMask::NONE,
+                after_access: waiting.1,
+            },
+        );
+    }
+    first
 }
 
 /// The cuts at the entry of the pass at `position`, at `case` of its cycle `cycle`, the first time
@@ -797,6 +865,7 @@ pub fn bind(
         }
     }
     bound.cuts = cuts.cuts;
+    bound.first = first_layouts(form, objects);
     Ok(bound)
 }
 
@@ -949,9 +1018,9 @@ mod tests {
     }
 
     /// The layers of a history and a texture exported, just made, enter their first image from a
-    /// content undefined, in the layout the form assumes: once, off the image. Fault seen failing:
-    /// the first image of a form changing the layout of a texture from the layout of a read it
-    /// never had.
+    /// content undefined, in the layout the form assumes, before the stages its passes wait for: what
+    /// the form bound to them holds. Fault seen failing: the first image of a form changing the
+    /// layout of a texture from the layout of a read it never had.
     #[test]
     fn the_layers_of_a_new_history_are_laid_out_once() -> Result<(), RenderGraphError> {
         let (mut builder, history) = taa_history();
@@ -967,10 +1036,24 @@ mod tests {
             &small_input(ApiFamily::Vulkan),
             &Flat,
         )?;
-        let (cuts, accesses) = first_layouts(&form, &objects);
-        assert_eq!(cuts.len(), 2, "each layer once: {cuts:?}");
+        let waited = |after| SyncCut::Stages {
+            before: StageMask::ALL,
+            after,
+            before_access: AccessMask::NONE,
+            after_access: AccessMask::SHADER_READ,
+        };
+        let bound = bind(&form, &objects)?;
+        let FirstLayouts { cuts, accesses, .. } = bound.first_layouts();
+        let Some((stages, layers)) = cuts.split_first() else {
+            panic!("the layers laid out");
+        };
+        let shaders = StageMask::VERTEX
+            .with(StageMask::FRAGMENT)
+            .with(StageMask::COMPUTE);
+        assert_eq!(*stages, waited(shaders), "every reader of a history");
+        assert_eq!(layers.len(), 2, "each layer once: {cuts:?}");
         assert_eq!(accesses.len(), 2);
-        assert!(cuts.iter().all(|cut| matches!(
+        assert!(layers.iter().all(|cut| matches!(
             cut,
             SyncCut::Layout {
                 from: Layout::Undefined,
@@ -983,19 +1066,21 @@ mod tests {
         builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
         clear_pass(&mut builder, "draw", view, Box::new(Nothing));
         let kept = compile(&[builder.finish()?], &small_input(ApiFamily::Vulkan), &Flat)?;
-        let (cuts, _) = first_layouts(&kept, &[vec![texture(3)]]);
         assert_eq!(
-            cuts,
-            [SyncCut::Layout {
-                texture: handle(3),
-                range: SubresourceRange::FIRST_LEVEL,
-                from: Layout::Undefined,
-                to: Layout::ShaderRead,
-            }],
+            first_layouts(&kept, &[vec![texture(3)]]).cuts,
+            [
+                waited(StageMask::FRAGMENT),
+                SyncCut::Layout {
+                    texture: handle(3),
+                    range: SubresourceRange::FIRST_LEVEL,
+                    from: Layout::Undefined,
+                    to: Layout::ShaderRead,
+                }
+            ],
             "an export, made with its form, laid out once"
         );
         let metal = compile(&[set], &small_input(ApiFamily::Metal), &Flat)?;
-        assert!(first_layouts(&metal, &objects).0.is_empty());
+        assert!(first_layouts(&metal, &objects).cuts.is_empty());
         Ok(())
     }
 }
