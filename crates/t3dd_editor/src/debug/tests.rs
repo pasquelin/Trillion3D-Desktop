@@ -610,6 +610,12 @@ fn the_panel_and_the_pill_are_drawn() -> Result<(), String> {
         assert!(parts.card.within(&view) && !parts.card.overlaps(&bar));
         write(&canvas, name)?;
     }
+    rest_of(&mut bench.session.debug);
+    bench.paint(&open);
+    write(&bench.canvas, "panneau-au-repos.bmp")?;
+    bench.session.debug.stop();
+    bench.paint(&open);
+    write(&bench.canvas, "panneau-moteur-arrete.bmp")?;
     Ok(())
 }
 
