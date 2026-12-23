@@ -610,8 +610,11 @@ fn a_session_file_of_the_working_folder_is_read() {
     let outside = working.join(PROJECT_FOLDER);
     let (status, errors, _) = launch(&outside, &inside).finish();
     assert!(!status.success(), "{errors}");
+    // Windows gives a program its working folder without the prefix `\\?\` of the path resolved.
+    let outside = outside.display().to_string();
+    let read = outside.strip_prefix(r"\\?\").unwrap_or(&outside);
     assert!(
-        errors.contains(&format!("working folder `{}`", outside.display())),
+        errors.contains(&format!("working folder `{read}`")),
         "{errors}"
     );
 }

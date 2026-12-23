@@ -8,7 +8,8 @@
 //! with the limits of the files; nothing of the facade touches the file system itself. What cannot
 //! be read is said after the freeze, which knows `setting.strict_files`.
 
-use std::path::{Component, Path, PathBuf};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use t3dd_command::{NativeFiles, StorageBackend, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::file::{
@@ -52,15 +53,15 @@ pub fn absolute_in(working: &Path, path: &Path) -> PathBuf {
 /// `setting.facts_override`), as a logical path: a logical path as it is written
 /// (`project:settings/a.toml`), else a path of the working folder of the process, the root
 /// `local`: relative (`./a.toml` or `a.toml`), or absolute inside it, the two compared once made
-/// absolute and normalized by their text. A path out of the working folder has no place in the
-/// storage, and is refused.
+/// absolute and normalized by their text, under one writing of their disk (`plain_disk`). A path
+/// out of the working folder has no place in the storage, and is refused.
 pub fn session_path(given: &str, working: &Path) -> Option<StoragePath> {
     if let Some(logical) = StoragePath::parse(given) {
         return Some(logical);
     }
-    let path = absolute_in(working, Path::new(given));
+    let path = plain_disk(&absolute_in(working, Path::new(given)));
     let relative = path
-        .strip_prefix(absolute_in(working, Path::new("")))
+        .strip_prefix(plain_disk(&absolute_in(working, Path::new(""))))
         .ok()?;
     let parts: Vec<&str> = relative
         .components()
@@ -70,6 +71,30 @@ pub fn session_path(given: &str, working: &Path) -> Option<StoragePath> {
         })
         .collect::<Option<_>>()?;
     StoragePath::new(StorageRoot::Local, &parts.join("/"))
+}
+
+/// `path`, absolute, its disk or its share written the plain way: Windows writes one disk `C:` or
+/// `\\?\C:`, the way of a path the system resolved, and one share `\\server\share` or
+/// `\\?\UNC\server\share`. To compare two paths by their text; the same path on the other systems.
+fn plain_disk(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::VerbatimDisk(letter) => plain.push(format!("{}:", char::from(letter))),
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut unc = OsString::from(r"\\");
+                    unc.push(server);
+                    unc.push(r"\");
+                    unc.push(share);
+                    plain.push(unc);
+                }
+                _ => plain.push(part),
+            },
+            other => plain.push(other),
+        }
+    }
+    plain
 }
 
 /// Why a file of the session is refused: the working folder its path is compared to.
@@ -311,4 +336,57 @@ fn refuse_lines_of(parsed: &mut ParsedSettingsFile, key: SettingKey, name: &str)
         }
         admitted
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::session_path;
+
+    /// The logical path of `given`, read from the working folder `working`.
+    fn session(given: &str, working: &str) -> Option<String> {
+        session_path(given, Path::new(working)).map(|path| path.to_text())
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_path_of_the_working_folder_is_local_and_no_other() {
+        let local = Some(String::from("local:b/c.toml"));
+        for given in ["b/c.toml", "./d/../b/c.toml", "/a/b/c.toml"] {
+            assert_eq!(session(given, "/a"), local, "{given}");
+        }
+        for given in ["../b/c.toml", "/ab/c.toml", "/b/c.toml"] {
+            assert_eq!(session(given, "/a"), None, "{given}");
+        }
+    }
+
+    /// A disk, and a share, are one under their two writings, on either side of the comparison;
+    /// another disk, another share or another folder stays out.
+    #[test]
+    #[cfg(windows)]
+    fn the_two_writings_of_a_disk_are_one() {
+        let local = Some(String::from("local:b/c.toml"));
+        let disk = [r"C:\a", r"\\?\C:\a"];
+        let share = [r"\\server\share\a", r"\\?\UNC\server\share\a"];
+        for writings in [disk, share] {
+            for working in writings {
+                for folder in writings {
+                    let inside = format!(r"{folder}\b\c.toml");
+                    assert_eq!(session(&inside, working), local, "{inside} from {working}");
+                    let beside = format!(r"{folder}b\c.toml");
+                    assert_eq!(session(&beside, working), None, "{beside} from {working}");
+                }
+            }
+        }
+        for outside in [
+            r"\\?\D:\a\b\c.toml",
+            r"\\?\UNC\server\other\a\b\c.toml",
+            r"\\?\C:\b\c.toml",
+        ] {
+            for working in disk.into_iter().chain(share) {
+                assert_eq!(session(outside, working), None, "{outside} from {working}");
+            }
+        }
+    }
 }
