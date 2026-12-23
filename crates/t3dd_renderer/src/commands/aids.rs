@@ -249,7 +249,7 @@ mod tests {
 
     /// What no image can draw is refused. Fault to see failing: a grid without a step taken.
     #[test]
-    fn a_batch_no_image_draws_is_asked() {
+    fn a_batch_no_image_draws_is_refused() {
         let args = |kind, items| HelpersAddArgs {
             kind,
             items,
