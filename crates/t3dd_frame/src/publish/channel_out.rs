@@ -1427,10 +1427,11 @@ mod tests {
     use crate::publish::{PublishChannel, PublishSince, SlotChannels};
     use crate::settings::{FramePublishSettings, OutputBoardSettings};
     use crate::step::tests::settings::TrialSettings;
-    use crate::step::tests::{TestScheduler, arm, lot_in, play, scheduler, step_lot};
+    use crate::step::tests::{TestScheduler, arm, lot_in, play, scheduler};
     use crate::step::{
         PublishPolicy, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate, StepVariant,
     };
+    use crate::test_support::publishing_lot;
 
     /// A cache of first level small enough that a few hundred entities fill several blocks.
     const SMALL_L1D: u32 = 4 * 1024;
@@ -1821,15 +1822,7 @@ mod tests {
             let test = scheduler()?;
             let base = world.version().0;
             let (slot, feed) = install(&test, template, &mut world, systems)?;
-            let mut lot = step_lot(world);
-            // The reserves follow the ring of the track, as at the launch of each lot.
-            let steps = lot
-                .slot
-                .as_ref()
-                .map_or(0, crate::ring::FrameSlot::capacity);
-            let order = crate::ring::RingOrder::new(0, 0);
-            let mut ring = crate::ring::FrameRing::new(TrackId::MAIN, 3, steps, order)?;
-            lot.reserves.follow_ring(&mut ring);
+            let lot = publishing_lot(world)?;
             Ok(Self {
                 test,
                 graph: slot,

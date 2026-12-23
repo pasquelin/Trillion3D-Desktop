@@ -134,7 +134,8 @@ pub enum ReadOutcome {
     /// The copy is done: the reader received the bytes of the ticket, once, and the case is
     /// free again.
     Ready,
-    /// The copy is not done yet: the reader was not called; the ticket, to present again.
+    /// The copy is not done yet, or the realization does not know of it and its tape still lives:
+    /// the reader was not called; the ticket, to present again.
     NotYet(ReadTicket),
     /// The copy will never take place (its command skipped at the encoding, or its batch
     /// discarded): the reader was not called, the case is free again; ask again if needed.
@@ -146,8 +147,8 @@ pub enum ReadOutcome {
 /// A ticket refused, the reader not called: the refusal, and the ticket given back.
 #[derive(PartialEq, Eq, Debug)]
 pub struct ReadRefused {
-    /// Why: of another ring or device, of a ring given back, of a case nothing was asked of
-    /// yet, borrowed or abandoned.
+    /// Why: of another ring or device, of a ring given back, of a case borrowed; for an abandon, of
+    /// a case whose tape is not encoded yet.
     pub error: GpuError,
     /// The ticket, given back.
     pub ticket: ReadTicket,
@@ -278,14 +279,14 @@ impl ReadbackRing {
 
     /// Reads `ticket` without ever waiting: once its copy is done on the card, `read` receives
     /// its bytes, once, for the time of the call, and its case comes back to the free ones,
-    /// even when `read` panics. The ticket is consumed but by `ReadOutcome::NotYet`.
+    /// even when `read` panics. The ticket is consumed but by `ReadOutcome::NotYet`, also given
+    /// between the recording of the tape and its encoding.
     ///
     /// # Errors
     ///
     /// The ticket given back, the reader not called: `gpu.wrong_device`, `gpu.usage_mismatch`
     /// for a ticket of another ring; what the realization refused (`gpu.stale_handle`,
-    /// `gpu.out_of_bounds`, `gpu.readback_not_requested`, `gpu.readback_in_use`,
-    /// `gpu.readback_abandoned`).
+    /// `gpu.out_of_bounds`, `gpu.readback_in_use`).
     pub fn try_take(
         &self,
         device: &GpuDevice,
@@ -323,10 +324,16 @@ impl ReadbackRing {
             Ok(SlotRead::Unwritten) => Ok(ReadOutcome::Unwritten),
             Ok(SlotRead::NotYet) => Ok(ReadOutcome::NotYet(ticket)),
             Ok(SlotRead::Lost) => Ok(ReadOutcome::Lost),
-            // Its tape ended without reaching the realization: the case comes back.
-            Err(GpuError::ReadbackNotRequested) if ended => {
+            // Its tape ended without reaching the realization: the case comes back. An abandoned
+            // case is so by an earlier ticket, its own being consumed by its abandon.
+            Err(GpuError::ReadbackNotRequested | GpuError::ReadbackAbandoned) if ended => {
                 self.put_back(ticket.slot);
                 Ok(ReadOutcome::Unwritten)
+            }
+            // Its tape still lives: not encoded yet, or its read skipped without a mark. A refusal
+            // would lose the case with a ticket its reader drops.
+            Err(GpuError::ReadbackNotRequested | GpuError::ReadbackAbandoned) => {
+                Ok(ReadOutcome::NotYet(ticket))
             }
             Err(error) => Err(ReadRefused { error, ticket }),
         }
@@ -340,7 +347,7 @@ impl ReadbackRing {
     ///
     /// The ticket given back: `gpu.wrong_device`, `gpu.usage_mismatch` for a ticket of another
     /// ring; what the realization refused (`gpu.readback_not_requested`,
-    /// `gpu.readback_in_use`).
+    /// `gpu.readback_abandoned` while an earlier ticket's copy runs, `gpu.readback_in_use`).
     pub fn abandon(&self, device: &GpuDevice, ticket: ReadTicket) -> Result<(), ReadRefused> {
         if let Err(error) = self.check(device, &ticket) {
             return Err(ReadRefused { error, ticket });
@@ -350,7 +357,7 @@ impl ReadbackRing {
         match device.backend_ref().abandon_slot(self.id, ticket.slot) {
             Ok(()) => {}
             // Its tape ended without reaching the realization: the case comes back.
-            Err(GpuError::ReadbackNotRequested) if ended => {}
+            Err(GpuError::ReadbackNotRequested | GpuError::ReadbackAbandoned) if ended => {}
             Err(error) => return Err(ReadRefused { error, ticket }),
         }
         self.put_back(ticket.slot);
@@ -612,6 +619,88 @@ mod tests {
             Ok(ReadOutcome::Ready)
         );
         assert!(called, "the bytes of its own tape");
+    }
+
+    /// The images a ring is read during: many times its cases, so that one lost at an image shows.
+    const IMAGES_READ: u32 = 64;
+
+    /// A reader that looks between the recording of an image and its encoding, as the service of a
+    /// module does on its own thread, reads every image: no case is lost. Fault seen failing: the
+    /// ticket refused then, dropped by its reader with its case, and the ring full for good a few
+    /// images later.
+    #[test]
+    fn a_ring_read_before_the_encoding_of_each_image_never_runs_out() {
+        let device = device(&DeviceOptions::default());
+        let ring = device
+            .create_readback_ring(2, 64)
+            .unwrap_or_else(|error| panic!("a ring of two cases: {error}"));
+        let from = buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
+        let mut read = 0;
+        for _ in 0..IMAGES_READ {
+            let mut asked = None;
+            let tape = copy_tape(&device, &HEADER, |pass| {
+                // An image whose ring is full is not read, and draws all the same.
+                asked = pass.read_back(&ring, source(from)).ok();
+            });
+            let mut look = |asked: &mut Option<ReadTicket>| {
+                let Some(ticket) = asked.take() else { return };
+                match ring.try_take(&device, ticket, &mut |_| read += 1) {
+                    Ok(ReadOutcome::NotYet(ticket)) => *asked = Some(ticket),
+                    Ok(_) => {}
+                    Err(refused) => drop(ring.abandon(&device, refused.ticket)),
+                }
+            };
+            look(&mut asked);
+            assert!(matches!(
+                device.submit_background(QueueRole::Main, &[&tape], &[], None),
+                Ok(BackgroundSubmit::Submitted(_))
+            ));
+            look(&mut asked);
+        }
+        assert_eq!(read, IMAGES_READ, "every image is read");
+        assert_eq!(ring.free_slots(), 2);
+    }
+
+    /// The case of a ticket abandoned while its copy runs is taken again at once: the next ticket
+    /// waits for its own tape, and never pays for the abandon of the one before. Fault seen
+    /// failing: the next ticket refused as abandoned.
+    #[test]
+    fn a_ticket_never_pays_for_the_abandon_of_the_one_before() {
+        let device = device(&DeviceOptions::default());
+        let main = device.queues().native(QueueRole::Main);
+        let from = buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
+        let ring = device
+            .create_readback_ring(1, 64)
+            .unwrap_or_else(|error| panic!("a ring of one case: {error}"));
+        let taped = |pass: PassRecorder<'_>| {
+            pass.finish()
+                .unwrap_or_else(|error| panic!("a tape: {error}"))
+        };
+        reference(&device).hold_queue(main, true);
+        let (pass, given_up) = reading(&device, &ring, from);
+        let first = taped(pass);
+        let Ok(BackgroundSubmit::Submitted(point)) =
+            device.submit_background(QueueRole::Main, &[&first], &[], None)
+        else {
+            panic!("the first copy submitted");
+        };
+        assert_eq!(ring.abandon(&device, given_up), Ok(()));
+        // Its copy still runs, the next tape is recorded and not encoded.
+        let (pass, ticket) = reading(&device, &ring, from);
+        let next = taped(pass);
+        let Ok(ReadOutcome::NotYet(ticket)) = ring.try_take(&device, ticket, &mut |_| {}) else {
+            panic!("a ticket waits for the encoding of its own tape");
+        };
+        reference(&device).hold_queue(main, false);
+        reference(&device).simulate_progress(main, point.value);
+        assert!(matches!(
+            device.submit_background(QueueRole::Main, &[&next], &[], None),
+            Ok(BackgroundSubmit::Submitted(_))
+        ));
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut |_| {}),
+            Ok(ReadOutcome::Ready)
+        );
     }
 
     /// A ring of one case of `device` whose case a submission copies into, the main queue

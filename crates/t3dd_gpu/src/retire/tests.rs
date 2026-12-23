@@ -4123,14 +4123,14 @@ fn a_placed_resource_keeps_its_heap() {
 
 #[test]
 fn a_resource_no_empty_block_holds_takes_its_own_allocation() {
-    // A block that is no power of two, and a footprint whose rounding passes it.
+    // A block that is no power of two, and a footprint one step past it.
     let mut options = DeviceOptions::default();
     let block = *GpuHeapSettings::BLOCK_BYTES_RANGE.start() + PROBE_ALIGN * 3 + 7;
     options.objects.heap.block_bytes = Some(block);
     options.objects.heap.dedicated_min_bytes =
         Some(*GpuHeapSettings::DEDICATED_MIN_BYTES_RANGE.end());
     let device = probe_device(PROBE_ALIGN, false, &Arc::default(), &options);
-    let bytes = block - PROBE_ALIGN;
+    let bytes = block + PROBE_ALIGN;
     assert!(!SubAllocator::empty_block_holds(block, bytes, PROBE_ALIGN));
     for _ in 0..2 {
         let buffer = device

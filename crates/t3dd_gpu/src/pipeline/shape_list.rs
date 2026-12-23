@@ -28,6 +28,8 @@ pub enum OwnerHead {
     RenderGraph = 0x01,
     /// The pass that ends each image on its output: the pipelines of its profiles.
     ScreenPass = 0x02,
+    /// The render of the scenes: the pipelines of its views.
+    Render = 0x03,
 }
 
 /// Who holds pipelines: a compiled shape of the graph of rendering, an asset, an output. Made

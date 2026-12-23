@@ -52,7 +52,7 @@ pub use sealed::{
     WRITE_ID_PUSH_BYTES,
 };
 pub use service::service_point;
-pub use unrun::unrun_pipeline;
+pub use unrun::{unrun_kernel, unrun_pipeline};
 
 use core::cell::Cell;
 use core::time::Duration;

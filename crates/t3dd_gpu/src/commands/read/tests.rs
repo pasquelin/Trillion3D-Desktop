@@ -95,13 +95,8 @@ fn read_whole(device: &GpuDevice, object: DeviceObject) -> Vec<u8> {
 /// What a read of the whole of `object` on `device` takes (a buffer whole, or mip 0, layer 0
 /// of a texture), under no bound.
 fn whole_of(device: &GpuDevice, object: DeviceObject) -> ReadWhat {
-    read_of(
-        device,
-        object,
-        ReadPart::Whole { mip: 0, layer: 0 },
-        u64::MAX,
-    )
-    .unwrap_or_else(|error| panic!("what to read: {error}"))
+    read_of(device, object, ReadPart::FIRST_LEVEL, u64::MAX)
+        .unwrap_or_else(|error| panic!("what to read: {error}"))
 }
 
 /// The instant a read of the tests waits until: the deadline of a step of the tests of the
@@ -183,14 +178,14 @@ fn a_half_float_image_is_exported_and_says_what_it_clamped() {
         matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
         "{sent:?}"
     );
-    let (file, size, clamped) = texture_png(&device, texture, (0, 0), later())
+    let (file, size, clamped) = texture_png(&device, texture, ReadPart::FIRST_LEVEL, later())
         .unwrap_or_else(|error| panic!("an export: {error:?}"));
     assert_eq!((size, clamped), (extent, 3), "one texel of four kept whole");
     let expected: Vec<u8> = TEXELS.iter().flat_map(|(_, held)| *held).collect();
     assert_eq!(texels_of(file, (2, 2)), expected);
     // Every bit of an integer: no PNG file of eight bits holds it.
     let integers = made(TextureFormat::R32Uint);
-    let refused = texture_png(&device, integers, (0, 0), later())
+    let refused = texture_png(&device, integers, ReadPart::FIRST_LEVEL, later())
         .err()
         .map(|error| error.0.code);
     assert_eq!(
@@ -208,12 +203,50 @@ fn a_texture_export_writes_its_rows_tight() {
     let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &pattern);
     let step = device.read_row_step();
     assert!(step > 12, "the rows of the case are apart: {step}");
-    let (file, extent, clamped) = texture_png(&device, texture, (0, 0), later())
+    let (file, extent, clamped) = texture_png(&device, texture, ReadPart::FIRST_LEVEL, later())
         .unwrap_or_else(|error| panic!("an export: {error:?}"));
     assert_eq!((extent, clamped), ([3, 2], 0));
     let read = texels_of(file, (3, 2));
     assert_eq!(read[..12], pattern[..12], "the first row");
     assert_eq!(read[12..], pattern[12..], "the second row, right after it");
+}
+
+/// A region alone is written, its rows tight: the image a view shows, without the margin of its
+/// texture; a region past the texture is refused by its name. Fault to see failing: the region of
+/// the arguments left out, the whole level asked.
+#[test]
+fn a_region_of_a_texture_is_exported_alone() {
+    let device = device(&DeviceOptions::default());
+    let pattern: Vec<u8> = (1..=24).collect();
+    let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &pattern);
+    let region = |extent| ReadPart::Region {
+        mip: 0,
+        layer: 0,
+        corner: [0, 0],
+        extent,
+    };
+    let asked = set::TextureExportArgs {
+        region: Some(set::ExportRegion {
+            width: 2,
+            height: 2,
+            ..set::ExportRegion::default()
+        }),
+        ..set::TextureExportArgs::default()
+    };
+    assert_eq!(set::export_part(&asked), region([2, 2]));
+    assert_eq!(
+        set::export_part(&set::TextureExportArgs::default()),
+        ReadPart::FIRST_LEVEL
+    );
+    let (file, extent, _) = texture_png(&device, texture, region([2, 2]), later())
+        .unwrap_or_else(|error| panic!("an export: {error:?}"));
+    assert_eq!(extent, [2, 2]);
+    let kept = [&pattern[..8], &pattern[12..20]].concat();
+    assert_eq!(texels_of(file, (2, 2)), kept, "the third column left out");
+    let refused = texture_png(&device, texture, region([4, 2]), later())
+        .err()
+        .map(|error| error.0.code);
+    assert_eq!(refused, Some(crate::model::error::codes::OUT_OF_BOUNDS));
 }
 
 /// `a_texture_read_sizes_its_case_on_the_step_of_the_rows` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
@@ -363,7 +396,7 @@ fn a_read_without_copy_source_is_refused_by_name() {
     let held = device
         .create_readback_ring(1, 64)
         .unwrap_or_else(|error| panic!("the ring of the test: {error}"));
-    let Err(refused) = texture_png(&device, texture, (0, 0), later()) else {
+    let Err(refused) = texture_png(&device, texture, ReadPart::FIRST_LEVEL, later()) else {
         panic!("an export of a texture without copy_source is refused");
     };
     assert_eq!(refused.0.code, crate::model::error::codes::USAGE_MISMATCH);
@@ -376,7 +409,7 @@ fn a_read_without_copy_source_is_refused_by_name() {
 fn a_read_past_its_bound_is_refused_before_any_ring() {
     let device = device(&DeviceOptions::default());
     let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &[1; 24]);
-    let whole = ReadPart::Whole { mip: 0, layer: 0 };
+    let whole = ReadPart::FIRST_LEVEL;
     let object = DeviceObject::Texture(texture);
     assert!(read_of(&device, object, whole, u64::MAX).is_ok());
     assert!(matches!(

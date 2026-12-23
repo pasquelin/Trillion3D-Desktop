@@ -228,6 +228,24 @@ pub enum SyncCut {
     },
 }
 
+impl SyncCut {
+    /// The cut of stages that gives the order this one asks, for a card whose barriers name no
+    /// resource: itself, or everything before everything after for a range of a heap that changes
+    /// of resource, whose uses before are unknown. `None` for a cut that orders nothing there.
+    pub const fn by_stages(self) -> Option<Self> {
+        match self {
+            Self::Stages { .. } => Some(self),
+            Self::Alias { .. } => Some(Self::Stages {
+                before: StageMask::ALL,
+                after: StageMask::ALL,
+                before_access: AccessMask::ALL,
+                after_access: AccessMask::ALL,
+            }),
+            Self::Layout { .. } | Self::Handoff { .. } | Self::Discard { .. } => None,
+        }
+    }
+}
+
 /// The kinds of cut, as their first word, their rank.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum CutKind {
@@ -505,7 +523,7 @@ impl RenderCuts {
 
     /// Notes `cut`, recorded inside the pass.
     pub fn cut(&mut self, cut: &SyncCut) {
-        let SyncCut::Stages { before, after, .. } = *cut else {
+        let Some(SyncCut::Stages { before, after, .. }) = cut.by_stages() else {
             return;
         };
         let waited = PassKinds::of_stages(before);
@@ -698,5 +716,13 @@ mod tests {
         resumed.cut(&sampled);
         assert!(!resumed.left_to_next_tape());
         assert_eq!(resumed.draw(), DrawStart::Splits);
+        // A range of a heap that changes of resource waits for everything before.
+        let mut taken = RenderCuts::opened(false, false);
+        taken.cut(&SyncCut::Alias {
+            before: None,
+            after: DeviceObject::Buffer(BufferId::from_raw(RawHandle::new(1, NonZeroU32::MIN))),
+        });
+        assert_eq!(taken.entry(), PassKinds::ALL);
+        assert_eq!(taken.draw(), DrawStart::First);
     }
 }

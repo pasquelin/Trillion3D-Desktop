@@ -64,12 +64,17 @@ pub enum Projection { Perspective { vertical_fov_rad: f32, near_m: f32 }, OffAxi
 pub enum CameraSource { Entity(EntityRef), Block(ImageBlockId) }   // the late-latched camera of present, or an entity's published placement
 pub struct ViewRules { pub occlusion: bool, pub lod_error_px: Option<f32>, pub lod_bias_eighths: i8, pub forced_lod: Option<u8>, pub picking: bool }
 pub struct ViewImage { pub bind: BindIndex, pub timeline: u64 }
+// an output its own module opened, for a capture, a bench or a machine without a screen; no final pass is declared for it
+pub struct OffscreenOutput { pub graph: RenderOutputId, pub stage: Option<(OutputId, u32)> }   // no stage yet: its graph is made of the passes of its views
 pub struct RenderViews { /* Send + Sync view of the module's view table, cloned by the editor and the ui */ }
 impl RenderViews {
     pub fn open_view(&self, desc: ViewDesc) -> Result<ViewOutputId, RenderError>;    // deposits the view's contribution; off the image
     pub fn close_view(&self, view: ViewOutputId) -> Result<(), RenderError>;
     pub fn set_view(&self, view: ViewOutputId, change: ViewChange) -> Result<(), RenderError>;   // extent within capacity: no recompile
     pub fn image(&self, view: ViewOutputId) -> Option<ViewImage>;                       // None before its first image
+    pub fn drawn_extent(&self, view: ViewOutputId) -> Option<[u32; 2]>;                 // the part of its textures it is drawn in
+    pub fn set_offscreen(&self, output: OffscreenOutput);                               // an output no window shows, then again once its stage is added
+    pub fn remove_offscreen(&self, graph: RenderOutputId);                              // its views are closed at the next point of service
     pub fn pick(&self, view: ViewOutputId, at: [u32; 2]) -> Result<PickTicket, RenderError>;      // answered later by the event render.picked; never waited
     pub fn pick_rect(&self, view: ViewOutputId, rect: RectU32) -> Result<PickTicket, RenderError>;
 }

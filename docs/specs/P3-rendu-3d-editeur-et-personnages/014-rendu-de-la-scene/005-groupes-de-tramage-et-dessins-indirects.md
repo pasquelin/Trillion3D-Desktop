@@ -32,7 +32,7 @@ n'y a rien à trier : la passe des paquets ajoute chaque paquet gardé à la lis
 atomique, et **écrit elle-même l'enregistrement du dessin indirect** (sommets, instances, premier
 sommet, première instance : la même forme sous Metal, Vulkan et Direct3D 12, §8) ; le processeur
 enregistre **un** dessin indirect par vue. Une surface marquée « deux faces » se trame à une face, le
-compte le dit (`render.cull.stats`, `double_sided_as_one`). `rendu-L2` apporte le groupe à deux faces,
+compte le dit (`render.cull.read`, `double_sided_as_one`). `rendu-L2` apporte le groupe à deux faces,
 le tri par comptage et l'encodage par le noyau commun, et retire l'écriture directe (aucun code gardé
 pour rien).
 
@@ -74,7 +74,9 @@ d'un réglage, dit à la compilation de la vue.
 
 - **Borne** : `B = 2^(32 − b)`, où `b` est le nombre de bits du numéro de triangle (7 jusqu'à 128
   triangles par paquet, donc `B = 2²⁵` au défaut de 124 ; 6 jusqu'à 64, donc `B = 2²⁶`). C'est un
-  invariant de structure, dit à la compilation de la vue.
+  invariant de structure, dit à la compilation de la vue. **Ce qui reste** : `rendu-L1` fixe `b` à 7, dans le
+  code et dans les shaders. `B` vaut donc `2²⁵` à tout réglage. `rendu-chemins`, qui mesure les tailles de paquet,
+  déduira `b` de `render.meshlet.max_triangles`.
 - **Capacité** (`render.cull.visible_capacity`, de 2¹⁰ à `B`) : **avant `rendu-niveaux`**, le nombre
   de paquets de toutes les instances de la scène, borné par `B` ; **à partir de `rendu-niveaux`**, un
   paquet pour 8 pixels de la plus grande vue, borné par `B`, plus la réserve grossière (§3.10). Dans
@@ -82,7 +84,7 @@ d'un réglage, dit à la compilation de la vue.
 - **Écriture bornée** : la passe des paquets prend sa case par un compteur atomique et n'écrit que
   sous la capacité.
 - **Débordement compté et dit** : chaque paquet refusé ajoute un au compteur de débordement de la vue,
-  lu en différé (`render.cull.stats`, `overflow`) ; l'événement `render.cull_overflow` part au point de
+  lu en différé (`render.cull.read`, `overflow`) ; l'événement `render.cull_overflow` part au point de
   service (regroupé, jamais un par image) ; `render.status` le dit.
 - **Ce qui se passe au-delà, honnêtement** : **avant `rendu-niveaux`, le débordement est possible** et
   un paquet refusé n'est pas dessiné (un trou, compté et dit, jamais silencieux). Il suffit pour cela
@@ -175,6 +177,12 @@ chemin :
 La matière neutre de son pipeline est un gris uniforme (§3.13). L'essai
 `plain_light_is_declared_only_without_the_lighting_module` garde la règle.
 
+**Précisions de réalisation (`rendu-L1`).** Les couleurs du soleil, du ciel et du sol sont des
+éclairements. Un pixel vide (profondeur 0) montre le ciel ou le sol dans la direction de son rayon, sous
+la même exposition. Le soleil par défaut a la direction de la vue provisoire de l'éditeur. Une instance
+en miroir (échelle négative) échange deux sommets par triangle : sa face avant reste dehors. `view_setup`
+met aussi à zéro les comptes de la vue.
+
 ### 3.17 Ce qui ne coûte rien quand rien ne change (D16, EX-1, C-5)
 
 **Quel lot.** Les faits et les interrupteurs de cette section arrivent au **second lot**
@@ -245,6 +253,14 @@ mouvement avec un τ d'avant au-delà de lui.
 **Demander une image.** Une image n'est demandée (`frame.output.redraw`) que si un des faits ci-dessus
 change pour une vue montrée. Sinon `frame.md` ne demande rien, et le rendu ne contredit jamais son
 redessin à la demande.
+
+#### Précision de réalisation des empreintes (`rendu-L1`)
+
+Trois passes s'enregistrent à chaque image : `render_view_setup`, `render_shade_plain` et
+`render_read_counts`. Les deux premières lisent la caméra ou la lumière ; la troisième copie les comptes.
+`render.status` les nomme (`always_recorded`). Chaque autre passe donne une empreinte de ce qu'elle
+enregistre. Quand seule la caméra bouge, ces empreintes ne changent pas. Les interrupteurs de cette
+section viennent avec `rendu-L2`.
 
 ### 3.18 Les dessins d'aide, hors de la scène, et l'interface (brief de P3)
 

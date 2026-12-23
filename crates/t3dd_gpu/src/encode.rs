@@ -1739,7 +1739,10 @@ impl ImageWork {
         };
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         self.asked_panics.play(CardStep::Encode);
-        let handles = device.handles();
+        // Relaxed: written by the claim of this image, which the graph orders before.
+        let handles = device
+            .handles()
+            .of_image(self.region.load(Ordering::Relaxed));
         for part in parts {
             let ends = self.starts.iter().skip(1);
             for (start, end) in self.starts.iter().zip(ends) {
@@ -2967,6 +2970,39 @@ pub(crate) mod tests {
             Some(2),
             "the new ticket reads its own bytes"
         );
+    }
+
+    /// Two images in flight, the second one encoding again a tape the first one recorded, as a kept
+    /// tape is: its pushed data are taken from the region of the second one, the card still reading
+    /// that of the first (#162). Fault seen failing: the region of the header of the tape, its commands
+    /// skipped, the image shown without them.
+    #[test]
+    fn a_tape_encoded_again_pushes_its_data_in_the_region_of_its_image() {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let mut images = images(&device, 1, true);
+        let main = device.queues().native(QueueRole::Main);
+        reference(&device).hold_queue(main, true);
+        let faulty = || device.image.skipped()[SkipReason::Faulty.rank()];
+        let taken = |region| device.backend_ref().upload_taken(region).unwrap_or(0);
+        let mut tapes = vec![copy_tape(
+            &device,
+            &PassHeader::main(1, PassRegion::image(0)),
+            |pass| assert_eq!(pass.push_data(&[7; 16]), Ok(())),
+        )];
+        for region in 0..device.upload_ring().regions() {
+            assert_eq!(device.claim_image_cases(region), Ok(()));
+            assert!(device.hold_image_region(region), "region {region}");
+            lend(&device, tapes);
+            images.run();
+            tapes = taken_back(&device);
+            assert_eq!(
+                faulty(),
+                0,
+                "nothing skipped in the image of region {region}"
+            );
+            assert!(taken(region) > 0, "pushed in the region {region}");
+        }
+        assert_eq!(refused_images(&device), 0);
     }
 
     #[test]
