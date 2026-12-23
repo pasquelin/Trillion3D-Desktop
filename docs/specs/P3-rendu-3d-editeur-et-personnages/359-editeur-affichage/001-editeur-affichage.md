@@ -156,5 +156,5 @@ les coins ronds et le texte lissé laissent voir la scène. Le panneau des mesur
 - **Relecture complète** : faite par un agent neuf, avec corrections. Le même agent a relu la réunion avec `develop`.
 - **Contrôle du lot** : vert sous Linux, macOS et Windows, conformité et valeurs en dur comprises.
 - **Sur une vraie carte (Metal)** : `sealed-draw`, 135 essais réussis, aucun échec, dont
-  `the_covers_are_blended_over_the_view_on_the_card`.
+  `the_covers_are_blended_over_the_view_on_the_card`. Cet essai échoue avec chacune de ses quatre fautes.
 - **Pas encore vu à l'écran** : l'éditeur n'a pas encore été ouvert avec cette version.
