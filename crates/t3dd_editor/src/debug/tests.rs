@@ -12,7 +12,7 @@ use super::rows::{self, ROWS, Row, Section};
 use super::view::{DebugHit, Dropped, Pill, paint};
 use super::{Cause, Chart, Debug, Focus, Measures, NO_VALUE, Shown};
 use crate::command::{DebugState, Writ};
-use crate::labels::Language;
+use crate::labels::{Label, Language};
 use crate::panels::Folds;
 use crate::session::{Host, Session};
 use crate::ui::{Hit, Inputs, Paint, Ui};
@@ -512,7 +512,8 @@ fn the_search_and_the_lines_to_watch_keep_their_lines() {
     let Some(place) = crate::ui::search_of(crate::session::PanelId::Debug) else {
         panic!("the panel has a search");
     };
-    for words in ["raster_instances", "dessin des formes"] {
+    let name = Label::DebugStepShapes.text(Language::French).to_lowercase();
+    for words in ["raster_instances", &name] {
         let filter = &mut bench.session.editor.kept_mut(Writ::for_tests()).filters;
         words.clone_into(&mut filter[usize::from(place)]);
         bench.paint(&Folds::OPENING);

@@ -213,7 +213,7 @@ impl Running {
         }
         let said = match self.debugging.reader.as_mut() {
             Some(reader) => ask(reader, &self.session.debug),
-            None => Some(Said::no_engine()),
+            None => Some(Said::no_engine(self.language)),
         };
         if let Some(said) = said {
             self.debug_said(said);

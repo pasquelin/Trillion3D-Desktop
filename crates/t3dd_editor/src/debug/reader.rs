@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use t3dd_command::{CallRequest, CallTicket, Envelope, InvocationId, LocalSource, Registry};
 
 use super::{Debug, rows};
+use crate::labels::{Label, Language};
 
 /// Fixed (format): the arguments of a command that takes none.
 const NO_ARGS: &str = "{}";
@@ -81,11 +82,11 @@ pub(crate) struct Said {
 
 impl Said {
     /// What a click is answered when the editor runs without its engine.
-    pub(crate) fn no_engine() -> Self {
+    pub(crate) fn no_engine(language: Language) -> Self {
         Self {
             command: "editor.debug",
             args: String::from(NO_ARGS),
-            answer: String::from("the engine is not running: nothing answers"),
+            answer: Label::EngineStopped.text(language).to_owned(),
             refused: true,
         }
     }
@@ -247,7 +248,7 @@ impl Reader {
             None => Some(Said {
                 command: rows::CAPTURE,
                 args: String::from(NO_ARGS),
-                answer: String::from("no window showed an image yet"),
+                answer: Label::DebugCaptureNone.text(debug.language()).to_owned(),
                 refused: true,
             }),
         }
