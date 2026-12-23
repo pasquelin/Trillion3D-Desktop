@@ -12,8 +12,10 @@
 //! the events before it. An event ranged at the boundary (a command of node 1, played before its
 //! step opens) is of the step that opens next: its key is made again then, before those of the
 //! systems (`SourceRanks::key_boundary`), so that a command played again gives it the same.
-//! Until then, or read before, it goes on from the ranks of the step before: never a key twice. Every part here holds nothing and does nothing for an event that is
-//! not of presentation, and without the option `rollback`.
+//! Until then, or read before, it goes on from the ranks of the step before: never a key twice.
+//!
+//! Every part here holds nothing and does nothing for an event that is not of presentation, and
+//! without the option `rollback`.
 
 use t3dd_base::StableId;
 #[cfg(feature = "rollback")]
@@ -108,19 +110,10 @@ impl LaneSources {
     }
 
     /// The source of the event of rank `at`.
+    #[cfg(feature = "rollback")]
     #[inline]
     fn get(&self, at: usize) -> Option<StableId> {
-        #[cfg(feature = "rollback")]
-        let source = self
-            .kept
-            .as_ref()
-            .and_then(|kept| kept.get(at).copied().flatten());
-        #[cfg(not(feature = "rollback"))]
-        let source = {
-            let _ = at;
-            None
-        };
-        source
+        self.kept.as_ref()?.get(at).copied().flatten()
     }
 
     /// Empties the sources, their room kept.
@@ -201,7 +194,7 @@ impl QueueKeys {
             });
         }
         #[cfg(not(feature = "rollback"))]
-        let _ = (ranks, sources.map(|(sources, at)| sources.get(at)), ranged);
+        let _ = (ranks, sources, ranged);
     }
 
     /// The key of the event of rank `at`, of the type named `event`.

@@ -149,25 +149,19 @@ pub fn pings(mut pings: EventOutbox<'_, '_, Ping>) -> Result<(), EcsError> {
 /// Applies a batch of the world that holds a type it does not say.
 #[system(module = "reach", exclusive, predicted, touches(Mark))]
 pub fn pours(world: &mut World) -> Result<(), EcsError> {
-    pour(world, BatchOrigin::World)
+    pour(world)
 }
 
 /// Applies the same batch, saying its two types.
 #[system(module = "reach", exclusive, predicted, touches(Mark, Other))]
 pub fn pours_said(world: &mut World) -> Result<(), EcsError> {
-    pour(world, BatchOrigin::World)
+    pour(world)
 }
 
-/// Applies a batch of three entities of a mark and of another type.
-fn pour(world: &mut World, origin: BatchOrigin) -> Result<(), EcsError> {
-    let mark = world
-        .types()
-        .key_of::<Mark>()
-        .ok_or(EcsError::UnknownType)?;
-    let other = world
-        .types()
-        .key_of::<Other>()
-        .ok_or(EcsError::UnknownType)?;
+/// Applies a batch of the world of three entities of a mark and of another type.
+fn pour(world: &mut World) -> Result<(), EcsError> {
+    let mark = type_key::<Mark>(world)?;
+    let other = type_key::<Other>(world)?;
     let mut batch = CreationBatch::new(world.types());
     let section = batch.section(&[mark, other])?;
     for row in 0..3 {
@@ -175,7 +169,7 @@ fn pour(world: &mut World, origin: BatchOrigin) -> Result<(), EcsError> {
         batch.column(section, other)?.push_reflected(&Other(row))?;
     }
     batch.group(&[(section, 0, 3)])?;
-    world.apply_creation_batch(&mut batch, origin)?;
+    world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
     Ok(())
 }
 
@@ -443,7 +437,7 @@ fn a_batch_of_the_world_outside_touches_is_refused_whole() -> Outcome {
         world.run_system_alone(&POURS_SAID)?;
         assert_eq!(world.status()?.entities, live + 3);
         // Out of a system, no declaration to compare with.
-        pour(&mut world, BatchOrigin::World)?;
+        pour(&mut world)?;
         assert_eq!(world.status()?.entities, live + 6);
     }
     let mut world = Place::Alone.world()?;

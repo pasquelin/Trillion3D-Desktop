@@ -475,12 +475,12 @@ pub(crate) struct RunVersions {
     /// instant it starts at: written at such a step only, nothing at a fixed step.
     /// `NO_VARIABLE_STEP` before the first, and from the first fixed step after one.
     variable_tick: AtomicU64,
+    variable_start: AtomicU64,
     /// The first version of the last step a track opened (`set_time`): what tells two openings of
     /// one step of the track apart, the second a resimulation. The boundary after the step and
     /// a system run alone keep it.
     #[cfg(feature = "rollback")]
     track_opening: AtomicU64,
-    variable_start: AtomicU64,
     /// The nodes of systems bound to the world, told when the step of their plan is abandoned.
     /// Written when a node is bound, out of a frame; read by `abandon_step`.
     rewinds: AtomicRefCell<Vec<Weak<NodeRewind>>>,
@@ -497,9 +497,9 @@ impl RunVersions {
             anchor_instant: AtomicU64::new(0),
             anchor_rate: AtomicRate::empty(),
             variable_tick: AtomicU64::new(NO_VARIABLE_STEP),
+            variable_start: AtomicU64::new(0),
             #[cfg(feature = "rollback")]
             track_opening: AtomicU64::new(0),
-            variable_start: AtomicU64::new(0),
             rewinds: AtomicRefCell::new(Vec::new()),
         }
     }

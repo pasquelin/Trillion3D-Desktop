@@ -16,7 +16,7 @@ use atomic_refcell::AtomicRefCell;
 
 use crate::Component;
 use crate::deferred::hooks::AuthorityCheck;
-use crate::entity::world::{World, WorldCells, WorldTally};
+use crate::entity::world::{World, WorldTally};
 use crate::identity::{Authority, Predicted, ReplicationGroup, StableIdentity};
 use crate::registry::archetype::Archetype;
 use crate::registry::decl::ComponentDecl;
@@ -190,7 +190,7 @@ impl Reach {
     }
 }
 
-/// Counts and says a change of `system` refused because it reaches `ty`, which its declaration
+/// Says a change of `system` refused because it reaches `ty`, which its declaration
 /// does not name.
 #[cold]
 pub(crate) fn say_outside_reach(system: &'static str, ty: &'static str) {
@@ -202,14 +202,6 @@ pub(crate) fn say_outside_reach(system: &'static str, ty: &'static str) {
         system,
         ty
     );
-}
-
-/// The stable name of the type of `key`; empty for a key of another build.
-pub(crate) fn name_of(cells: &WorldCells, key: ComponentKey) -> &'static str {
-    cells
-        .types
-        .decl(key)
-        .map_or("", |decl| decl.desc.stable_name)
 }
 
 impl World {
@@ -240,7 +232,7 @@ impl World {
         let Some(key) = keys.find(|&key| !reach.touches(key)) else {
             return Ok(());
         };
-        let ty = name_of(&self.cells, key);
+        let ty = self.cells.types.name_of(key);
         WorldTally::add(&self.cells.tally.authority_refused, 1);
         say_outside_reach(reach.system(), ty);
         Err(EcsError::BatchOutsideTouches {

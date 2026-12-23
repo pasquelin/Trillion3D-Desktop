@@ -35,7 +35,7 @@ use crate::deferred::hooks::{
 use crate::deferred::lanes::{
     Item, Lane, LaneLog, Op, Record, WriterTable, pending_handle_of, pending_rank, round,
 };
-use crate::deferred::reach::{Reach, name_of};
+use crate::deferred::reach::{Reach, say_outside_reach};
 use crate::deferred::values::{ValueQueue, leads_to_entity};
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
@@ -1683,7 +1683,7 @@ impl Planner<'_> {
         let refusals = &mut self.st.refusals;
         refusals.authority_refused = refusals.authority_refused.saturating_add(u64::from(n));
         self.refused_n(n);
-        crate::deferred::reach::say_outside_reach(self.writer_name, what);
+        say_outside_reach(self.writer_name, what);
     }
 
     /// Whether the system may create, add or remove the type `key`: refused and counted
@@ -1696,7 +1696,7 @@ impl Planner<'_> {
         if reach.touches(key) {
             return true;
         }
-        self.outside_reach(name_of(self.cells, key), 1);
+        self.outside_reach(self.cells.types.name_of(key), 1);
         false
     }
 
@@ -1765,7 +1765,7 @@ impl Planner<'_> {
         } else {
             reach.outside(&cells.types, archetype.by_name())
         };
-        let what = outside.map_or(DESTRUCTION, |key| name_of(cells, key));
+        let what = outside.map_or(DESTRUCTION, |key| cells.types.name_of(key));
         self.outside_reach(what, 1);
         Ok(false)
     }

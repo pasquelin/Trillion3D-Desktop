@@ -167,7 +167,7 @@ pub struct GraphSystems {
     stamp: u64,
     entries: Vec<GraphEntry>,
     /// The systems of the authority left out of the graph (`BuiltSystem::left_out`), by their
-    /// stable names: they take no place, so the system the compiler places next may be built at
+    /// declarations: they take no place, so the system the compiler places next may be built at
     /// the rank one of them was built at.
     left_out: Vec<&'static SystemDecl>,
     /// The mode of authority its systems were built for, from the first added: a world of

@@ -7,7 +7,7 @@
 #[path = "common/rewind.rs"]
 #[expect(
     dead_code,
-    reason = "the bench of the going back is shared by the programs of tests; these read no count of the photo"
+    reason = "the bench of the going back is shared by the programs of tests; these open the window by its length alone"
 )]
 mod rewind;
 
@@ -30,14 +30,14 @@ use t3dd_base::{StableId, TickIndex};
 use t3dd_ecs::rollback::RollbackScope;
 use t3dd_ecs::{
     BatchOrigin, Component, ComponentSet, CreationBatch, DeferredWriter, EcsError, EntityHandle,
-    Event, EventInbox, EventOutbox, PresentationKey, Query, ReflectedValues, Resource,
-    ResourceRead, ResourceSet, ResourceWrite, StableIdentity, SystemId, TypeRegistry, World,
-    WriterId, component_set, system,
+    Event, EventInbox, EventOutbox, GraphSlot, GraphSystems, PresentationKey, Query, QueryFilter,
+    ReflectedValues, Resource, ResourceRead, ResourceSet, ResourceWrite, StableIdentity, SystemId,
+    SystemSetup, TypeRegistry, World, WriterId, component_set, system,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
-use rewind::{open_window, read, step, step_by_system};
+use rewind::{last_photo_allocations, open_window, read, step, step_by_system};
 use runner::{Machine, Runner, Shape};
 
 /// A thing that bursts: how many times a step. Not predicted.
@@ -394,6 +394,55 @@ fn the_keys_allocate_nothing_once_warm() -> Outcome {
         })?;
     }
     assert_eq!(last, 0);
+    Ok(())
+}
+
+/// Every fuse of the world.
+static FUSES: QueryFilter = QueryFilter::new(&[Fuse::DECL], &[]);
+
+/// A window left open: the records checked, the births noted and the deaths kept allocate
+/// nothing once warm, and the room of the going back stays where it is.
+#[test]
+fn a_window_left_open_allocates_and_grows_no_more() -> Outcome {
+    let mut world = keys_world()?;
+    open_window(&mut world, 8, RollbackScope::All)?;
+    let types = world.types().clone();
+    let setup = SystemSetup::new(world.id(), &types, NodeRank(0));
+    let mut systems = GraphSystems::new(world.id(), &types);
+    systems.add(NodeRank(0), &LIGHTS, &LIGHTS.build_for(&setup)?)?;
+    world.prepare_systems(GraphSlot::default(), &systems)?;
+    let writer = world.add_writer(SystemId(NodeRank(0)))?;
+    let (mut allocations, mut room) = (0, 0);
+    for tick in 1..=300 {
+        let mut made = 0;
+        step(&mut world, tick, |world| {
+            let mut done = Ok(());
+            made = allocations_of!(|| {
+                done = (|| {
+                    world.begin_writes(writer, 1)?;
+                    world.write_deferred(writer, 0, 0, &mut |deferred| {
+                        deferred.destroy_matching(&FUSES);
+                        for at in 0..16 {
+                            deferred.create(&mut ReflectedValues(&[(Fuse::DECL, &Fuse(at))]));
+                        }
+                    })?;
+                    world.write_queued_now().map(|_| ())
+                })();
+            });
+            done
+        })?;
+        if tick == 100 {
+            room = world.rollback_status().bytes;
+        }
+        if tick > 100 {
+            allocations += made + last_photo_allocations();
+        }
+    }
+    assert_eq!(allocations, 0);
+    assert_eq!(world.rollback_status().bytes, room);
+    // The births and the deaths of the window were followed all along.
+    let report = world.rollback_to(TickIndex(299))?;
+    assert_eq!((report.births_undone, report.deaths_undone), (16, 16));
     Ok(())
 }
 
