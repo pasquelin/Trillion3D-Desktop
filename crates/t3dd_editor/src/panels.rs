@@ -845,7 +845,7 @@ pub(crate) fn empty_panel(
     (panel, title): (PanelId, Label),
     (icon, sentence): (Icon, Label),
 ) {
-    let body = paint.panel(rect, (panel, title), None, None);
+    let (body, _) = paint.panel(rect, (panel, title), None, None);
     empty(paint, body, icon, sentence);
 }
 
@@ -892,7 +892,7 @@ pub(crate) fn quality(
 ) {
     let panel = PanelId::Quality;
     let shown = folds.shown(panel, sections_of(panel, false));
-    let body = paint.panel(rect, (panel, Label::PanelQuality), Some(shown), None);
+    let (body, _) = paint.panel(rect, (panel, Label::PanelQuality), Some(shown), None);
     let area = lines_area(paint, body);
     let QualityTexts { scroll, value } = texts;
     let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
@@ -1009,6 +1009,9 @@ fn write_mode_words(
     }
 }
 
+/// Fixed (structure): the button that folds all of a panel of the low band, waiting for the engine.
+const FOLD_WAITS: (Icon, Hit) = (Icon::Collapse, Hit::Inert(0));
+
 /// The tool of the head of the history, `empty` or not: it clears it, or, with nothing to clear,
 /// is greyed and says so.
 fn history_clear(empty: bool) -> (Icon, Hit) {
@@ -1028,10 +1031,10 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     let history = &editor.history;
     let (done, undone) = history.depths();
     let tool = history_clear(done + undone == 0);
-    let (_, body, _) = band_card(
-        paint,
+    let (body, _) = paint.panel(
         rect,
         (PanelId::History, Label::PanelHistory),
+        None,
         Some(tool),
     );
     if done + undone == 0 {
@@ -2276,7 +2279,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
         return;
     }
     let shown = folds.shown(panel, sections_of(panel, false));
-    let body = paint.panel(rect, (panel, Label::PanelGeneration), Some(shown), None);
+    let (body, _) = paint.panel(rect, (panel, Label::PanelGeneration), Some(shown), None);
     let control = paint.p(theme::chart().control);
     let inset = paint.p(theme::chart().inset);
     let look = paint.inputs.look;
@@ -2440,7 +2443,7 @@ pub(crate) fn game_setup(
 ) {
     let panel = PanelId::GameSetup;
     let shown = folds.shown(panel, sections_of(panel, false));
-    let body = paint.panel(rect, (panel, Label::PanelGameSetup), Some(shown), None);
+    let (body, _) = paint.panel(rect, (panel, Label::PanelGameSetup), Some(shown), None);
     let area = lines_area(paint, body);
     let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
     if !lines.head(
@@ -2548,41 +2551,6 @@ const CHARACTER_HEADS: [(Label, Label); CHARACTER_GROUPS.len()] = {
     }
     heads
 };
-
-/// The card of the panel `panel` of the low band at `rect`, titled `title` (§3.1 rule 2: its bar
-/// in the line of its title), its head the component of a head, with its one tool `tool` playing
-/// `hit` (fold all, waiting for the engine, when `None`): the head, the body, and the room of its
-/// bar, from after its title to before its tools.
-fn band_card(
-    paint: &mut Paint<'_>,
-    rect: Rect,
-    (panel, title): (PanelId, Label),
-    tool: Option<(Icon, Hit)>,
-) -> (Rect, Rect, (i64, i64)) {
-    paint.card(rect);
-    let look = paint.inputs.look;
-    let (head, body) = rect.split_top(t3dd_controls::widgets::PanelHead::height(&look));
-    let (tool, hit) = match tool {
-        // A tool refused for now is greyed; its bubble says why.
-        Some((icon, hit)) => (
-            t3dd_controls::widgets::Tool {
-                disabled: matches!(hit, Hit::Refused(_)),
-                ..t3dd_controls::widgets::Tool::new(icon)
-            },
-            hit,
-        ),
-        None => (
-            t3dd_controls::widgets::Tool {
-                disabled: true,
-                ..t3dd_controls::widgets::Tool::new(Icon::Collapse)
-            },
-            Hit::Inert(0),
-        ),
-    };
-    let (title_end, tools) = paint.head(head, (panel, title), (&[tool], &[hit]));
-    let inset = paint.p(theme::chart().inset);
-    (head, body, (title_end + inset, tools - inset))
-}
 
 /// The kinds of document the library offers templates of: those of a new document but the
 /// project, in its order.
@@ -2856,10 +2824,13 @@ pub(crate) fn library_searched(session: &Session, place: LibraryPlace) -> &str {
 /// search of the templates alone), the button that closes; under it, the library itself
 /// ([`library_browser`]).
 pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
-    let (head, body, (x, right)) =
-        band_card(paint, rect, (PanelId::Library, Label::PanelLibrary), None);
+    let (body, bar) = paint.panel(
+        rect,
+        (PanelId::Library, Label::PanelLibrary),
+        None,
+        Some(FOLD_WAITS),
+    );
     let inset = paint.p(theme::chart().inset);
-    let bar = Rect::new(x, head.y, (right - x).max(0), head.h);
     draw_bar(paint, bar, BAR_LIBRARY, false);
     let (area, _) = body.split_bottom(inset);
     let place = LibraryPlace::Band;
@@ -3108,7 +3079,7 @@ pub(crate) const PALETTE_CATEGORIES: usize = PALETTE.len();
 /// stands: what places a thing greyed while a world is being made.
 pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session::Editor) {
     let shown = paint.inputs.shelves.fold_shown();
-    let body = paint.panel(
+    let (body, _) = paint.panel(
         rect,
         (PanelId::Palette, Label::PanelPlace),
         Some(shown),
@@ -3390,11 +3361,11 @@ pub(crate) fn tree(
     rows: &mut TreeRows,
 ) -> Result<(), String> {
     let shown = scene_folds(&session.editor, session.swarm.entities() > 0);
-    let body = paint.panel(
+    let (body, _) = paint.panel(
         rect,
         (PanelId::SceneTree, Label::PanelOutline),
         Some(shown),
-        Some(Icon::FolderPlus),
+        Some((Icon::FolderPlus, Hit::Inert(0))),
     );
     let body = inline_bar(paint, body, BAR_SCENE, Icon::Filter);
     let list = tree_list(paint, body);
@@ -3619,7 +3590,7 @@ pub(crate) fn properties(
     texts: &mut PropertyTexts,
 ) {
     let shown = section_folds(folds, PanelId::Properties, &session.editor);
-    let body = paint.panel(
+    let (body, _) = paint.panel(
         rect,
         (PanelId::Properties, Label::PanelProperties),
         Some(shown),
@@ -5303,8 +5274,12 @@ pub(crate) fn files(
     session: &Session,
     count: &mut String,
 ) {
-    let (head, body, (x, right)) =
-        band_card(paint, rect, (PanelId::Files, Label::PanelFiles), None);
+    let (body, bar) = paint.panel(
+        rect,
+        (PanelId::Files, Label::PanelFiles),
+        None,
+        Some(FOLD_WAITS),
+    );
     let control = paint.p(theme::chart().control);
     let inset = paint.p(theme::chart().inset);
     let inert = Tool {
@@ -5314,7 +5289,6 @@ pub(crate) fn files(
     // Before the tools of the head (fold, close): the bar of the collection (the tools of the
     // browser, its search, its order, the switch between icons and list, the sizes of the tiles;
     // what does not fit folds into its menu « ⋯ », rank after rank).
-    let bar = Rect::new(x, head.y, (right - x).max(0), head.h);
     let descending = session.editor.kept().descending;
     let setup = draw_bar(paint, bar, BAR_FILES, descending);
     // Its own tools, where the bar keeps their places, over it.
@@ -5550,11 +5524,9 @@ fn level_ink(look: &t3dd_controls::widgets::Look, level: LogLevel) -> t3dd_contr
 /// button that shows every line again.
 pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::session::Editor) {
     let clear = (Icon::Sweep, Hit::Act(Action::ClearLog));
-    let (head, body, (start, end)) =
-        band_card(paint, rect, (PanelId::Log, Label::PanelLog), Some(clear));
+    let (body, bar) = paint.panel(rect, (PanelId::Log, Label::PanelLog), None, Some(clear));
     let look = paint.inputs.look;
     let gap = paint.p(theme::chart().gap);
-    let bar = Rect::new(start, head.y, (end - start).max(0), head.h);
     paint.note(bar, Hit::LogBar);
     let values = log_values(paint.language);
     let facets = log_facets(paint.language, &values, editor);

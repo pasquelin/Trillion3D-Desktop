@@ -860,28 +860,30 @@ impl Paint<'_> {
     }
 
     /// The card of a panel at `rect` and its head (§3.1), the component of a head: its title, its
-    /// tools (a button the engine has not yet, `extra`, dim; the one that folds everything, when
+    /// tools (a button of its own, `extra`, dim while the engine has not what it plays or refuses
+    /// it, its bubble saying why; the one that folds everything, when
     /// the panel folds something, as `fold` says: two chevrons toward the middle while something
     /// is open, apart when all is folded, greyed with its reason when nothing folds), the rule
     /// and the button that closes it, each button noted as the piece it plays. The body under the
-    /// head.
+    /// head, and the room of a bar of the panel in the line of its title, from after the title to
+    /// before the tools.
     pub(crate) fn panel(
         &mut self,
         rect: Rect,
         (panel, title): (PanelId, Label),
         fold: Option<widgets::FoldShown>,
-        extra: Option<Icon>,
-    ) -> Rect {
+        extra: Option<(Icon, Hit)>,
+    ) -> (Rect, Rect) {
         self.card(rect);
         let look = self.inputs.look;
         let (head, body) = rect.split_top(widgets::PanelHead::height(&look));
         // In the order of the editor of the style: a new folder, then fold all.
-        let waiting = extra.map(|icon| {
+        let own = extra.map(|(icon, hit)| {
             let tool = widgets::Tool {
-                disabled: true,
+                disabled: matches!(hit, Hit::Inert(_) | Hit::Refused(_)),
                 ..widgets::Tool::new(icon)
             };
-            (tool, Hit::Inert(0))
+            (tool, hit)
         });
         let refusal = crate::panels::FoldRows::of(panel).refusal();
         let folding = fold.map(|shown| match (shown, refusal) {
@@ -904,13 +906,16 @@ impl Paint<'_> {
         let mut tools = [widgets::Tool::new(Icon::Collapse); FOLD_TOOLS];
         let mut hits = [Hit::Inert(0); FOLD_TOOLS];
         let mut count = 0;
-        for (tool, hit) in [waiting, folding].into_iter().flatten() {
+        for (tool, hit) in [own, folding].into_iter().flatten() {
             tools[count] = tool;
             hits[count] = hit;
             count += 1;
         }
-        self.head(head, (panel, title), (&tools[..count], &hits[..count]));
-        body
+        let (title_end, tools_x) =
+            self.head(head, (panel, title), (&tools[..count], &hits[..count]));
+        let inset = self.p(theme::chart().inset);
+        let room = (tools_x - title_end - crate::numbers::TWICE * inset).max(0);
+        (body, Rect::new(title_end + inset, head.y, room, head.h))
     }
 
     /// The head of the panel `panel` at `head`, the component of a head: its title, its tools,
