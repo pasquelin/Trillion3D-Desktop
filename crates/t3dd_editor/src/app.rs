@@ -43,7 +43,7 @@ use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::opening::{self, Opening};
 use crate::own_header::{self, OwnHeader};
 use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
-use crate::panes::{Pane, PaneKind, Place};
+use crate::panes::{Pane, PaneKind, Place, newly_stale};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
@@ -9120,8 +9120,8 @@ impl Running {
             self.stale_parts.mark(Part::Zone(zone));
             self.woken = true;
         } else if let Some(detached) = self.detached.iter_mut().find(|one| one.panel == panel) {
-            detached.pane.stale = true;
-            self.woken = true;
+            // One that waits already (put away, minimised) is drawn at its return: no image till then.
+            self.woken |= newly_stale(&mut detached.pane.stale);
         }
         // Open but shown nowhere (its zone without room): nothing of it is seen, nothing painted.
     }

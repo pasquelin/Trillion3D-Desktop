@@ -534,9 +534,25 @@ fn pane_extent(window: &SystemWindow) -> LayerExtent {
     }
 }
 
+/// Marks a window `stale`, to be drawn again: whether it was not yet.
+pub(crate) fn newly_stale(stale: &mut bool) -> bool {
+    !std::mem::replace(stale, true)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Grip, Health};
+    use super::{Grip, Health, newly_stale};
+
+    /// A window that keeps its change until its return asks an image once. Fault posed: asked each
+    /// time it is told → the log minimised alone has the main window drawn without end.
+    #[test]
+    fn a_window_that_waits_to_be_drawn_asks_no_other_image() {
+        let mut stale = false;
+        assert!(newly_stale(&mut stale));
+        assert!(stale);
+        assert!(!newly_stale(&mut stale), "kept until it is drawn");
+        assert!(stale);
+    }
 
     /// A window whose display fails is told once, and plays nothing more until it is closed. The
     /// fault: its failure ended the editor, or was told at each turn of the loop.
