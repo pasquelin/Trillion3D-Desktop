@@ -488,6 +488,10 @@ pub(crate) struct Writer {
     /// What its system says its changes reach, from the preparation that named it; `None` for a
     /// writer only ever added by hand, whose records are not checked against anything.
     pub(crate) reach: Option<Arc<Reach>>,
+    /// The number of a round that waited while its rank was prepared again, and what the system
+    /// that wrote it says it reaches: its records are judged by it, never by the declaration of
+    /// another.
+    waiting_reach: Option<(u64, Option<Arc<Reach>>)>,
 }
 
 /// The room of the largest of each list, and of each queue of values, among the lanes of a
@@ -632,6 +636,14 @@ impl Writer {
     /// begun since the last point with nothing recorded yet.
     pub(crate) fn in_round(&self, points: u64) -> bool {
         matches!(self.state_at(points), round::WRITTEN | round::OPEN)
+    }
+
+    /// What the system that wrote its round says it reaches.
+    pub(crate) fn round_reach(&self) -> Option<&Arc<Reach>> {
+        match &self.waiting_reach {
+            Some((round, reach)) if *round == self.round.load(Ordering::Acquire) => reach.as_ref(),
+            _ => self.reach.as_ref(),
+        }
     }
 
     /// Whether it waits for something: its round open (`in_round`), or the boundary for the
@@ -1072,6 +1084,7 @@ impl World {
             .writers
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
+        let points = self.cells.deferred.points();
         // The rank of a writer retired is no rank of a graph.
         if system == RETIRED {
             return Err(EcsError::Full);
@@ -1085,7 +1098,18 @@ impl World {
                 && let Some(writer) = table.writers.get_mut(found)
             {
                 writer.name = name;
-                writer.reach = reach;
+                let before = core::mem::replace(&mut writer.reach, reach);
+                if writer.waits(points) {
+                    let round = writer.round.load(Ordering::Acquire);
+                    // Prepared twice meanwhile: the first kept is the one that wrote.
+                    if writer
+                        .waiting_reach
+                        .as_ref()
+                        .is_none_or(|(kept, _)| *kept != round)
+                    {
+                        writer.waiting_reach = Some((round, before));
+                    }
+                }
             }
             return Ok(WriterId(index, generation));
         }
@@ -1103,6 +1127,7 @@ impl World {
             sent: AtomicBool::new(false),
             marks: AtomicRefCell::new(LaneMarks::default()),
             reach,
+            waiting_reach: None,
         };
         // The place of a writer retired is taken first: the table never grows past the writers
         // the graphs name at once.
@@ -1175,6 +1200,7 @@ impl World {
             writer.generation = writer.generation.wrapping_add(1);
             writer.lanes = Vec::new();
             writer.reach = None;
+            writer.waiting_reach = None;
             *writer.cases.get_mut() = BlockOutput::with_capacity(0, BlockSpan::default);
             writer.state.store(round::IDLE, Ordering::Release);
             let id = u32::try_from(at).map_err(|_| EcsError::Full)?;

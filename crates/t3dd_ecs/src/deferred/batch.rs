@@ -853,7 +853,11 @@ impl World {
             },
             BatchOrigin::Service { .. } => Bound::Clock(budget),
         };
-        if origin == BatchOrigin::World {
+        // A batch with nothing left, or made for the types before a reload, is answered by its
+        // preparation: its keys are not compared.
+        let left = !batch.prepared || batch.groups_left() != 0 || !batch.links.is_empty();
+        let same_types = batch.types.stamp() == self.cells.types.stamp();
+        if origin == BatchOrigin::World && left && same_types {
             let sections = batch.sections.iter().map(|section| section.keys.as_slice());
             let links = batch
                 .payloads

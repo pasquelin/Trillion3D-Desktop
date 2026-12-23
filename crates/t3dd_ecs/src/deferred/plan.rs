@@ -1207,7 +1207,7 @@ impl Planner<'_> {
             };
             self.writer_name = writer.name;
             if self.checks_reach {
-                self.reach.clone_from(&writer.reach);
+                self.reach = writer.round_reach().cloned();
             }
             let mut outcome = Ok(());
             for case in cases.read_in_order() {
@@ -1683,7 +1683,8 @@ impl Planner<'_> {
         let refusals = &mut self.st.refusals;
         refusals.authority_refused = refusals.authority_refused.saturating_add(u64::from(n));
         self.refused_n(n);
-        say_outside_reach(self.writer_name, what);
+        let system = self.reach.as_ref().map(|reach| reach.system());
+        say_outside_reach(system.unwrap_or(self.writer_name), what);
     }
 
     /// Whether the system may create, add or remove the type `key`: refused and counted
@@ -1727,8 +1728,8 @@ impl Planner<'_> {
 
     /// Whether the system may destroy the live entity `entity`, at `location`: every type it
     /// carries is of `destroys_with`, or set by the engine itself. The dense types judged once
-    /// per archetype (`Reach::destroys`); the keyed ones, out of the archetypes, read in the
-    /// stores that hold something. Refused and counted otherwise.
+    /// per archetype (`Reach::destroys`); the keyed ones and the links it is the source of, out
+    /// of the archetypes, read in the stores that hold something. Refused and counted otherwise.
     fn may_destroy(&mut self, entity: EntityHandle, location: Location) -> Result<bool, EcsError> {
         if !self
             .reach
@@ -1744,7 +1745,7 @@ impl Planner<'_> {
         let cells = self.cells;
         let archetype = self.graph.get(location.archetype)?;
         let outside = if reach.destroys(&cells.types, location.archetype, archetype)? {
-            let mut keyed = None;
+            let mut apart = None;
             for &key in &self.st.occupied_keyed {
                 if !reach.destroys_type(&cells.types, key)
                     && cells
@@ -1754,14 +1755,26 @@ impl Planner<'_> {
                         .value(entity)
                         .is_some()
                 {
-                    keyed = Some(key);
+                    apart = Some(key);
                     break;
                 }
             }
-            if keyed.is_none() {
+            for &(key, _) in &self.st.occupied_links {
+                if apart.is_none()
+                    && !reach.destroys_type(&cells.types, key)
+                    && cells
+                        .pairs(key)?
+                        .try_borrow()
+                        .map_err(|_| EcsError::Busy)?
+                        .has_targets(entity)
+                {
+                    apart = Some(key);
+                }
+            }
+            if apart.is_none() {
                 return Ok(true);
             }
-            keyed
+            apart
         } else {
             reach.outside(&cells.types, archetype.by_name())
         };

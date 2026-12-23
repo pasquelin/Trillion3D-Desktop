@@ -114,9 +114,15 @@ fn record(act: Act, aim: Option<EntityHandle>, other: ComponentKey, to: &mut Def
     }
 }
 
-/// Says it touches and destroys the marks alone.
-#[system(module = "reach", always, touches(Mark), destroys_with(Mark))]
+/// Says it touches the marks alone, and destroys the marks and those tied.
+#[system(module = "reach", always, touches(Mark), destroys_with(Mark, Tied))]
 pub fn said(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// Says it destroys the marks alone, no link.
+#[system(module = "reach", always, touches(Mark), destroys_with(Mark))]
+pub fn cuts(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     Ok(())
 }
 
@@ -156,6 +162,19 @@ pub fn pours(world: &mut World) -> Result<(), EcsError> {
 #[system(module = "reach", exclusive, predicted, touches(Mark, Other))]
 pub fn pours_said(world: &mut World) -> Result<(), EcsError> {
     pour(world)
+}
+
+/// Applies a batch cancelled, of a type it does not say: nothing is left to compare.
+#[system(module = "reach", exclusive, predicted, touches(Mark))]
+pub fn pours_nothing(world: &mut World) -> Result<(), EcsError> {
+    let other = type_key::<Other>(world)?;
+    let mut batch = CreationBatch::new(world.types());
+    let section = batch.section(&[other])?;
+    batch.column(section, other)?.push_reflected(&Other(1))?;
+    batch.group(&[(section, 0, 1)])?;
+    world.cancel_creation_batch(&mut batch)?;
+    world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    Ok(())
 }
 
 /// Applies a batch of the world of three entities of a mark and of another type.
@@ -379,6 +398,10 @@ fn a_cascade_spares_what_the_system_does_not_say() -> Outcome {
         let tied = type_key::<Tied>(&world)?;
         world.relate_now(tied, said, target, &Tied)?;
         world.relate_now(tied, other, target, &Tied)?;
+        // A link is a type its source carries: destroyed only by a system that says it.
+        let refused = order(&mut world, &CUTS, Act::Destroy, Some(said))?;
+        assert_eq!(refused, (1, 1), "{place:?}");
+        assert!(world.contains(said), "{place:?}");
         let refused = order(&mut world, &SAID, Act::Destroy, Some(target))?;
         assert_eq!(refused, (1, 1), "{place:?}");
         assert!(!world.contains(target));
@@ -434,6 +457,8 @@ fn a_batch_of_the_world_outside_touches_is_refused_whole() -> Outcome {
         );
         assert_eq!(world.status()?.entities, live);
         assert_eq!(world.status()?.authority_refused, 1);
+        world.run_system_alone(&POURS_NOTHING)?;
+        assert_eq!(world.status()?.authority_refused, 1);
         world.run_system_alone(&POURS_SAID)?;
         assert_eq!(world.status()?.entities, live + 3);
         // Out of a system, no declaration to compare with.
@@ -442,6 +467,29 @@ fn a_batch_of_the_world_outside_touches_is_refused_whole() -> Outcome {
     }
     let mut world = Place::Alone.world()?;
     world.run_system_alone(&POURS)?;
+    Ok(())
+}
+
+/// Changes written, then the rank prepared for another system before they are applied: they
+/// are judged by the declaration of the system that wrote them, the next by the new one.
+#[test]
+fn changes_that_wait_are_judged_by_the_system_that_wrote_them() -> Outcome {
+    for &place in CHECKED {
+        let mut world = place.world()?;
+        let writer = writer_of(&mut world, &SAID)?;
+        let other = type_key::<Other>(&world)?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            record(Act::CreateSaid, None, other, deferred);
+        })?;
+        assert_eq!(writer_of(&mut world, &DIMS)?, writer);
+        assert_eq!(world.write_queued_now()?.refused, 0, "{place:?}");
+        assert_eq!(
+            written(&mut world, writer, Act::CreateSaid, None)?,
+            (1, 1),
+            "{place:?}"
+        );
+    }
     Ok(())
 }
 

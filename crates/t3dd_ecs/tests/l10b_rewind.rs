@@ -5,10 +5,6 @@
 #![cfg(feature = "rollback")]
 
 #[path = "common/rewind.rs"]
-#[expect(
-    dead_code,
-    reason = "the bench of the going back is shared by the programs of tests; these open the window by its length alone"
-)]
 mod rewind;
 
 #[path = "common/track.rs"]

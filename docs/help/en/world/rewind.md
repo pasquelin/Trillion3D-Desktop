@@ -101,7 +101,7 @@ against its declaration:
 |---------|---------|
 | a component created, added or removed that the system does not name | `touches(…)` |
 | an event sent by the deferred writer of a system that says `touches(…)`: send it by `EventOutbox` | `touches(…)` |
-| the destruction of an entity that carries a component the system does not name, by a cascade too | `destroys_with(…)` |
+| the destruction of an entity that carries a component the system does not name, or is the source of a link it does not name, by a cascade too | `destroys_with(…)` |
 | a batch of the world (`BatchOrigin::World`) an exclusive system applies, that holds a component it does not name: refused whole, `ecs.batch_outside_touches` | `touches(…)` |
 
 A change refused is left out, counted in `authority_refused` (`world.status`) and written in the
