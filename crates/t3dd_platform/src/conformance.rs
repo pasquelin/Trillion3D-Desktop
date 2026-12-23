@@ -27,7 +27,7 @@ use crate::backend::{
     WindowBackend, WindowError,
 };
 use crate::client::{
-    LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowMode, WindowSpec,
+    LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowMode, WindowPlace, WindowSpec,
 };
 use crate::display::{DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable};
 use crate::event_line::WindowFrame;
@@ -324,6 +324,20 @@ impl NativeWindows for ReferenceNatives {
             })
     }
 
+    fn place_of(&mut self, id: NativeWindowId) -> Option<WindowPlace> {
+        let display = self.display_of(id)?;
+        let [left, top] = self
+            .displays
+            .iter()
+            .find(|known| known.key == display)?
+            .position_px;
+        let [x, y] = self.places.iter().find(|place| place.id == id)?.position_px;
+        Some(WindowPlace::OnDisplay {
+            display,
+            at_px: [x - left, y - top],
+        })
+    }
+
     fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
         self.log.write(NativeOp::Dragged(id));
         Ok(())
@@ -618,7 +632,7 @@ mod tests {
     };
     use crate::client::{
         ChildRole, ChildWindow, PumpShared, WindowChange, WindowClient, WindowId, WindowMode,
-        WindowPlacement, WindowSpec,
+        WindowPlace, WindowPlacement, WindowSpec,
     };
     use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey};
@@ -1121,13 +1135,18 @@ mod tests {
         said: Vec<String>,
         frame: Option<WindowFrame>,
         frame_at_event: Option<WindowFrame>,
+        place: Option<WindowPlace>,
         moves: u32,
         due: Option<Nanos>,
         ends: bool,
+        /// Whether an event is only counted, so that the path of the loop is measured alone.
+        counts: bool,
+        counted: u32,
+        /// What the line does at its next `serve`, as another thread would then.
+        at_serve: Option<Box<dyn FnOnce(WindowClient) + Send>>,
     }
 
-    /// The line of the events of the tests: writes what it is told; a move only counted, so that
-    /// the path of a move is measured alone.
+    /// The line of the events of the tests: writes what it is told; a move only counted.
     struct ReceivingLine {
         received: Arc<Mutex<Received>>,
         ids: Vec<WindowId>,
@@ -1158,6 +1177,10 @@ mod tests {
             windows: &mut dyn EventWindows,
         ) {
             let mut received = self.received.locked();
+            if received.counts {
+                received.counted += 1;
+                return;
+            }
             let said = match *event {
                 PlatformEvent::PointerMoved { .. } => {
                     received.moves += 1;
@@ -1191,7 +1214,12 @@ mod tests {
         }
         fn serve(&mut self, windows: &mut dyn EventWindows, _: Nanos) {
             let first = self.ids.first().copied();
-            self.received.locked().frame = first.and_then(|id| windows.frame_of(id));
+            let mut received = self.received.locked();
+            received.frame = first.and_then(|id| windows.frame_of(id));
+            received.place = first.and_then(|id| windows.place_of(id));
+            if let Some(act) = received.at_serve.take() {
+                act(windows.client());
+            }
         }
         fn due(&self) -> Option<Nanos> {
             self.received.locked().due
@@ -1222,16 +1250,31 @@ mod tests {
         core::mem::take(&mut received.locked().said)
     }
 
-    /// A child of `parent` of the role `role`, asked and created.
-    #[track_caller]
-    fn child_of(driven: &mut Driven, parent: WindowId, role: ChildRole) -> WindowId {
-        let asked = driven.client.request_create(&WindowSpec {
+    /// The spec of a child of `parent` of the role `role`.
+    fn child_spec(parent: WindowId, role: ChildRole) -> WindowSpec {
+        WindowSpec {
             placement: WindowPlacement {
                 child: Some(ChildWindow { parent, role }),
                 ..WindowPlacement::default()
             },
             ..spec()
-        });
+        }
+    }
+
+    /// The client of a next life of the module, on the link of `driven`, at the settings of the tests.
+    fn next_client(driven: &Driven) -> WindowClient {
+        let link = Arc::clone(&driven.client.shared.link);
+        let next = WindowClient {
+            shared: Arc::new(PumpShared::new(settings().sizes(), link)),
+        };
+        apply_settings(&next.shared, &settings());
+        next
+    }
+
+    /// A child of `parent` of the role `role`, asked and created.
+    #[track_caller]
+    fn child_of(driven: &mut Driven, parent: WindowId, role: ChildRole) -> WindowId {
+        let asked = driven.client.request_create(&child_spec(parent, role));
         let Ok(child) = asked else {
             panic!("a child is asked");
         };
@@ -1340,7 +1383,104 @@ mod tests {
         assert_eq!(received.locked().moves, 100, "locked, it is nowhere");
     }
 
-    /// The place of a window on the desktop is read of the system at the end of a passage alone.
+    /// Every event of the keyboard: a key held and repeated, one without a place, the keys held, the
+    /// text typed and the text composed.
+    #[test]
+    fn a_key_handed_to_the_line_allocates_nothing() {
+        const ROUNDS: u32 = 20;
+        let (mut driven, received) = with_events(1);
+        driven.focus(0, true);
+        received.locked().counts = true;
+        let window = Driven::native(0);
+        let key = |code, down, repeat| PlatformEvent::Key {
+            window,
+            code,
+            logical: LogicalKey::Sign("a"),
+            down,
+            repeat,
+            synthetic: false,
+        };
+        let held = |held| PlatformEvent::Modifiers { window, held };
+        let events = [
+            held(KeyModifiers::SHIFT),
+            key(Some(0x14), true, false),
+            key(Some(0x14), true, true),
+            key(Some(0x14), false, false),
+            key(None, true, false),
+            key(None, false, false),
+            PlatformEvent::Text { window, text: "a" },
+            PlatformEvent::Composition {
+                window,
+                text: "^",
+                cursor: Some([0, 1]),
+            },
+            held(KeyModifiers::NONE),
+        ];
+        let counted = allocations_of!(|| {
+            for _ in 0..ROUNDS {
+                for event in &events {
+                    driven.event(event);
+                }
+            }
+        });
+        assert_eq!(counted, 0, "an event of the keyboard allocates nothing");
+        let given = u32::try_from(events.len()).unwrap_or(0) * ROUNDS;
+        assert_eq!(received.locked().counted, given, "each reached the line");
+    }
+
+    /// What another thread hands the line while it is served, the loop awake already, wakes the loop
+    /// again: else it would sleep on it.
+    #[test]
+    fn a_wake_asked_while_the_line_is_served_is_kept() {
+        let (mut driven, received) = with_events(1);
+        driven.turn();
+        let raised = |driven: &Driven| driven.client.shared.wake_posted.load(Ordering::SeqCst);
+        assert!(!raised(&driven));
+        driven.client.wake_loop();
+        received.locked().at_serve = Some(Box::new(|client| client.wake_loop()));
+        driven.turn();
+        assert!(
+            raised(&driven),
+            "the second wake is not taken for the first"
+        );
+        driven.turn();
+        assert!(!raised(&driven));
+    }
+
+    /// The line outlives a life of the module: the client lent to it is the one of the life served.
+    #[test]
+    fn the_line_of_the_events_asks_its_windows_of_the_life_served() {
+        let (mut driven, received) = with_events(1);
+        let next = next_client(&driven);
+        let handed = Box::new(life(&next, PumpProducers::none()));
+        driven.client.shared.link.hand_next(handed);
+        let _ = said(&received);
+        received.locked().at_serve = Some(Box::new(|client| {
+            assert!(client.request_create(&spec()).is_ok());
+        }));
+        driven.turn();
+        // Each life numbers its handles from the start: the window opened has the handle of the one
+        // closed, and the board of the next life holds it.
+        assert_eq!(said(&received), ["closed 0", "opened 0"]);
+        assert!(next.window(driven.ids[0]).is_ok_and(|view| view.created));
+    }
+
+    /// A menu asked before the loop runs, on a system that floats none: refused as the loop takes it.
+    #[test]
+    fn a_menu_asked_before_the_loop_knows_its_system_is_refused_by_it() {
+        let (mut driven, received) = with_events(1);
+        let _ = said(&received);
+        let menu = child_spec(driven.ids[0], ChildRole::Menu);
+        let asked = driven.client.request_create(&menu);
+        assert!(asked.is_ok(), "nothing said the system yet");
+        let link = &driven.client.shared.link;
+        link.no_floating.store(true, Ordering::Release);
+        driven.turn();
+        assert_eq!(said(&received), ["closed unknown"]);
+    }
+
+    /// The place of a window on the desktop is read of the system at the end of a passage, never at
+    /// an event.
     #[test]
     fn the_frame_of_a_window_is_lent_at_the_end_of_a_passage() {
         let (mut driven, received) = with_events(1);
@@ -1353,6 +1493,11 @@ mod tests {
         driven.turn();
         let frame = received.locked().frame;
         assert_eq!(frame.map(|frame| frame.inner_px), Some([30, 40]));
+        let on_display = WindowPlace::OnDisplay {
+            display: display().key,
+            at_px: [30, 40],
+        };
+        assert_eq!(received.locked().place, Some(on_display));
     }
 
     #[test]
@@ -1440,17 +1585,9 @@ mod tests {
         let (mut driven, received) = with_events(1);
         let parent = driven.ids[0];
         let asked = |driven: &Driven, role| {
-            let child = ChildWindow { parent, role };
-            let placement = WindowPlacement {
-                child: Some(child),
-                ..WindowPlacement::default()
-            };
             driven
                 .client
-                .request_create(&WindowSpec {
-                    placement,
-                    ..spec()
-                })
+                .request_create(&child_spec(parent, role))
                 .map_err(|error| error.code())
         };
         driven
@@ -2076,12 +2213,8 @@ mod tests {
     #[test]
     fn a_life_taken_late_keeps_the_settings_changed_since_its_preparation() {
         let mut driven = Driven::new(0);
-        let link = Arc::clone(&driven.client.shared.link);
-        let next = WindowClient {
-            shared: Arc::new(PumpShared::new(settings().sizes(), link)),
-        };
         // Prepared at the settings of the tests, then changed before the loop takes it.
-        apply_settings(&next.shared, &settings());
+        let next = next_client(&driven);
         next.shared.set_pixels_per_line(8.0);
         driven
             .client

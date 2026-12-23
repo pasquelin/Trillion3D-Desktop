@@ -17,7 +17,7 @@ use t3dd_base::{EngineError, Nanos};
 use t3dd_input::TouchPhase;
 use t3dd_math::PAIR_PARTS;
 
-use crate::client::{WindowChange, WindowSpec};
+use crate::client::{WindowChange, WindowPlace, WindowSpec};
 use crate::display::{DisplayKey, DisplaySource};
 use crate::event_line::WindowFrame;
 use crate::header::{HeaderMoment, HeaderWindow};
@@ -370,6 +370,13 @@ pub trait NativeWindows {
     /// Where the window `id` is on the desktop now, read of the system; `None` where it does not say
     /// it (Wayland), or when the realisation holds no such window.
     fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame>;
+
+    /// The place of the window `id` on its display, both read of the system now
+    /// (`WindowPlace::OnDisplay`); `None` as `frame_of`, while it is minimised, maximised or in full
+    /// screen, and for a realisation that does not say it.
+    fn place_of(&mut self, _id: NativeWindowId) -> Option<WindowPlace> {
+        None
+    }
 
     /// The system drags the window `id` with the pointer, from the press being received.
     ///

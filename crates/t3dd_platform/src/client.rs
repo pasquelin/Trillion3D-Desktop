@@ -152,8 +152,19 @@ impl Default for WindowPlacement {
 /// Where a window is put, in pixels.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowPlace {
-    /// The top left corner of its outer frame, on the desktop.
+    /// The top left corner of its outer frame, on the desktop. Under macOS, whose displays of
+    /// different scales share no pixel, `OnDisplay` alone says the same place again.
     Desktop([i32; PAIR_PARTS]),
+    /// The top left corner of its outer frame, from the one of a display, in the pixels of that
+    /// display: `EventWindows::place_of` gives it. The system's choice for a display that is gone.
+    /// macOS and X11 may number a display otherwise at the next run: a place kept that long is kept
+    /// with the name of the display (`DisplayInfo::name`), which finds its key again.
+    OnDisplay {
+        /// The display.
+        display: DisplayKey,
+        /// The corner, from the one of the display.
+        at_px: [i32; PAIR_PARTS],
+    },
     /// The top left corner of its outer frame, from the one of the inner area of its parent: a menu
     /// under its button.
     InParent([i32; PAIR_PARTS]),
@@ -218,8 +229,8 @@ pub enum WindowChange {
     Size([u32; PAIR_PARTS]),
     /// The position of its outer frame, in pixels.
     Position([i32; PAIR_PARTS]),
-    /// Where it is, on the desktop or over its parent; refused where the system does not say where
-    /// the parent is.
+    /// Where it is, on the desktop, on a display or over its parent; refused where the system does
+    /// not say where the parent is, and for a display that is gone.
     Place(WindowPlace),
     /// The least inner size the person can give it, in pixels; none takes the limit off.
     LeastSize(Option<[u32; PAIR_PARTS]>),
@@ -946,7 +957,8 @@ impl WindowClient {
     }
 
     /// Whether the system puts a menu or a tooltip over a window, where it is asked
-    /// (`WindowBackend::floats_children`): known once the loop runs, taken as so before.
+    /// (`WindowBackend::floats_children`): known once the loop runs, taken as so before. A menu asked
+    /// before is refused by the loop then: its handle is stale, and the line told `closed`.
     pub fn floats_children(&self) -> bool {
         !self.shared.link.no_floating.load(Ordering::Acquire)
     }

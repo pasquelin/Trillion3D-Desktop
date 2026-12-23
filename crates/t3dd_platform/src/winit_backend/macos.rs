@@ -11,6 +11,14 @@ use crate::client::ChildRole;
 /// menu or a tooltip needs.
 pub(super) const FLOATS_CHILDREN: bool = true;
 
+/// Whether a full screen has a level of its own, which the engine leaves: macOS may
+/// put it over everything.
+pub(super) const FULL_SCREEN_HAS_ITS_LEVEL: bool = true;
+
+/// Whether a place on the desktop is in points: macOS places its windows in points, one measure for displays of different
+/// scales, and winit opens a window there by the corner of its inner area.
+pub(super) const DESKTOP_IN_POINTS: bool = true;
+
 /// Whether the level of a child keeps it over its parent, written again by the engine as the focus
 /// comes and goes: winit ties a child to its parent by an unsafe call alone.
 pub(super) const LEVEL_KEEPS_CHILDREN: bool = true;

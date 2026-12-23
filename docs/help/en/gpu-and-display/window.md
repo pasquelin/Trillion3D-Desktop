@@ -244,7 +244,9 @@ the events (`WindowClient::serve_events`), called on the main thread:
 - **The pointer** gives its position in pixels of the window, from the top left corner of its inner
   area. It goes past the edges while a button is held. A locked cursor gives none.
 - **A child window** names its parent and its role: a palette, a menu or a tooltip. It stays over its
-  parent and closes before it.
+  parent while the application has the focus, and closes before it. Under macOS and X11, it goes under the
+  other windows when the application loses the focus. Hide it yourself there when you minimise its
+  parent; Windows hides it.
 
 Wayland, Android and iOS put no menu nor tooltip over a window where it is asked. The creation is
 refused there with `window.child_unavailable`: draw the menu inside the window.
