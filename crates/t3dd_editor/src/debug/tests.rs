@@ -1065,7 +1065,7 @@ fn window_answers() -> [serde_json::Value; 10] {
             range("render_view_setup", 0, 58_584), range("render_cull_instances", 60_000, 400_000)]}]}),
         json!({"outputs": [{"in_flight": 2, "mode": "fifo",
             "lost": [{"reason": "skipped", "count": 0}, {"reason": "refused", "count": 0}]}]}),
-        json!({"budget_bytes": 28_991_029_248_u64, "textures": 214, "buffers": 387,
+        json!({"budget_bytes": 28_991_029_248_u64, "used_bytes": 731_906_048_u64, "textures": 214, "buffers": 387,
             "pressure": "none"}),
         json!({"instances": 12, "mesh_pending": 0, "meshes_building": 0}),
         json!({"meshes": []}),
@@ -1128,7 +1128,7 @@ fn expected(row: Row, answers: &[serde_json::Value; 10]) -> Option<f64> {
         Row::Processor => millis(&window["cpu_ns"]),
         Row::Card => millis(&window["gpu_ns"]),
         Row::ProcessMemory => told(&window["ram_bytes"]),
-        Row::CardMemory => told(&window["gpu_bytes"]),
+        Row::CardMemory => told(&memory["used_bytes"]).or_else(|| told(&memory["taken_bytes"])),
         Row::CardBudget => told(&memory["budget_bytes"]).filter(|bytes| *bytes > 0.0),
         Row::Textures => told(&memory["textures"]),
         Row::Buffers => told(&memory["buffers"]),
@@ -1284,7 +1284,8 @@ fn every_line_says_what_its_source_answers() {
         hold_lines(&debug, &window);
     }
     let words = [
-        (Row::SlowestStep, "0,34\u{a0}ms"),
+        // The two passes of one step together.
+        (Row::SlowestStep, "0,40\u{a0}ms"),
         (Row::CardName, "card"),
         (Row::Api, "metal"),
         (Row::Mode, "fifo"),

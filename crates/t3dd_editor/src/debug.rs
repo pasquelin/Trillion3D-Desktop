@@ -580,6 +580,10 @@ impl Debug {
                     Row::CardBudget,
                     number_in(result, "budget_bytes").filter(|b| *b > 0.0),
                 );
+                // As the measures of the window say it, which has them only while they are shown.
+                let taken =
+                    number_in(result, "used_bytes").or_else(|| number_in(result, "taken_bytes"));
+                self.set_last(Row::CardMemory, taken);
                 self.set(Row::Textures, number_in(result, "textures"));
                 self.set(Row::Buffers, number_in(result, "buffers"));
                 let pressure = result["pressure"].as_str().unwrap_or_default();
