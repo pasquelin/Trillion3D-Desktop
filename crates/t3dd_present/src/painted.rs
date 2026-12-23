@@ -34,9 +34,8 @@ use t3dd_gpu::{
     TextureRegion,
 };
 use t3dd_render_graph::{
-    ContributionId, CurrentTexture, CurrentTextures, DeclaredResource, DeclaredTexture, ImageFacts,
-    ImportedTexture, PassContext, PassRecord, PassSet, PassSetBuilder, RecordFault,
-    RenderGraphError, Stamp, Use, UseToken,
+    CurrentTexture, CurrentTextures, DeclaredResource, DeclaredTexture, ImageFacts,
+    ImportedTexture, PassContext, PassRecord, PassSetBuilder, RecordFault, Stamp, Use, UseToken,
 };
 
 use crate::counters::OutputCounters;
@@ -63,9 +62,6 @@ const AREAS_ROOM: usize = *PresentPaintedSettings::CHANGED_RECTS_MOST_RANGE.end(
 /// Fixed (structure): the rectangles of the interface over a view, at most: each is one copy more
 /// and cuts those of the view.
 const COVERS_MOST: usize = 16;
-
-/// Fixed (format): the words that name an image: its stage, then its number there.
-const IMAGE_WORDS: usize = 2;
 
 /// Fixed (structure): the packets of a painter: the one the image reads, the one handed.
 const PACKETS: usize = 2;
@@ -643,9 +639,10 @@ pub(crate) struct PaintedWords {
     holds: AtomicU64,
     /// The output whose painted image was presented once, by its word.
     presented: AtomicU64,
-    /// The last image begun then: its stage, whose images are numbered from the start again, then
-    /// its number.
-    begun: [AtomicU64; IMAGE_WORDS],
+    /// The stage of the last image begun then, whose images are numbered from the start again.
+    begun_stage: AtomicU64,
+    /// The number of that image in its stage.
+    begun_image: AtomicU64,
     /// The output whose painted image was presented again by an image begun after, by its word: the
     /// first is on the screen.
     shown: AtomicU64,
@@ -690,7 +687,8 @@ impl PaintedWords {
             applied: AtomicU64::new(NO_IMAGE),
             holds: AtomicU64::new(NO_TEXTURE),
             presented: AtomicU64::new(NO_TEXTURE),
-            begun: [const { AtomicU64::new(0) }; IMAGE_WORDS],
+            begun_stage: AtomicU64::new(0),
+            begun_image: AtomicU64::new(0),
             shown: AtomicU64::new(NO_TEXTURE),
             lost: AtomicU64::new(0),
             retried: AtomicU32::new(0),
@@ -761,17 +759,6 @@ impl PaintedWords {
         }
     }
 
-    /// Puts a view at `area` in the image being made, without a painter.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub(crate) fn place_view(&self, area: Area) {
-        let mut packet = Packet::new(TextureId::from_raw(t3dd_base::RawHandle::new(
-            0,
-            core::num::NonZeroU32::MIN,
-        )));
-        packet.view = Some(ViewPlace::new(area));
-        self.taken.store(Some(Arc::new(packet)));
-    }
-
     /// Wakes the painter, when there is one.
     pub(crate) fn wake(&self) {
         if let Some(waker) = self.waker.load().as_ref() {
@@ -818,26 +805,24 @@ impl PaintedWords {
     pub(crate) fn presented(
         &self,
         texture: TextureId,
-        image: [u64; IMAGE_WORDS],
-        begun: [u64; IMAGE_WORDS],
+        image: (u64, u64),
+        begun: (u64, u64),
     ) -> bool {
         let word = texture.raw().to_word();
         if !self.opened.load(Ordering::Acquire) || self.shown.load(Ordering::Relaxed) == word {
             return false;
         }
         if self.presented.load(Ordering::Acquire) != word {
-            for (word, value) in self.begun.iter().zip(begun) {
-                word.store(value, Ordering::Relaxed);
-            }
+            self.begun_stage.store(begun.0, Ordering::Relaxed);
+            self.begun_image.store(begun.1, Ordering::Relaxed);
             self.presented.store(word, Ordering::Release);
             return true;
         }
-        if image
-            > self
-                .begun
-                .each_ref()
-                .map(|word| word.load(Ordering::Relaxed))
-        {
+        let begun_then = (
+            self.begun_stage.load(Ordering::Relaxed),
+            self.begun_image.load(Ordering::Relaxed),
+        );
+        if image > begun_then {
             self.shown.store(word, Ordering::Release);
             self.wake();
         }
@@ -1112,12 +1097,6 @@ impl Drop for PaintedLayer {
 }
 
 impl OutputShared {
-    /// Whether a painter holds the output: who draws a view under its interface declares the passes of
-    /// both ([`declare_painted`]), and takes the place of [`PAINTED_CONTRIBUTION`].
-    pub fn is_painted(&self) -> bool {
-        self.painted.opened.load(Ordering::Acquire)
-    }
-
     /// Where the view shows in the image being made, as its painter placed it; `None` without a
     /// view. Read by the passes that draw the view, at each image: the same answer until the next
     /// one begins. The view is drawn at this size, from the corner of its texture.
@@ -1136,25 +1115,6 @@ impl OutputShared {
 struct Side {
     import: DeclaredTexture,
     token: UseToken,
-}
-
-/// Fixed (format): the contribution of a painted interface without a view ([`painted_alone`]). Who
-/// declares a view under the interface withdraws it as it deposits its own, and deposits it again
-/// when the view leaves: one writer of the output at a time, and never none.
-pub const PAINTED_CONTRIBUTION: ContributionId = ContributionId(u32::from_be_bytes(*b"pntd"));
-
-/// Fixed (structure): the rank of the painted interface among the contributions of an output: last.
-const PAINTED_RANK: u16 = 1;
-
-/// The contribution of the painted interface of the output `shared`, without a view under it.
-///
-/// # Errors
-///
-/// What the graph refuses of its passes.
-pub fn painted_alone(shared: &Arc<OutputShared>) -> Result<PassSet, RenderGraphError> {
-    let mut set = PassSetBuilder::new(PAINTED_CONTRIBUTION, PAINTED_RANK);
-    declare_painted(&mut set, shared, None);
-    set.finish()
 }
 
 /// Declares in `set`, the contribution of the caller to the output `shared`, the passes that fill
@@ -1345,10 +1305,8 @@ impl PassRecord for ViewCopy {
             return Ok(());
         };
         let place = view.area;
-        // A view drawn smaller than its place, while it follows it, fills its corner. One of the graph
-        // is never drawn past the image: a window made much larger keeps the textures of its former
-        // size until its graph is made again.
-        let [w, h] = held.unwrap_or(ctx.facts().extent());
+        // A view drawn smaller than its place, while it follows it, fills its corner.
+        let [w, h] = held.unwrap_or([place.w, place.h]);
         let shown = Area {
             w: place.w.min(w),
             h: place.h.min(h),
@@ -1609,13 +1567,13 @@ mod tests {
         assert!(!shared.painted.pending(), "in the output");
         if let Some((texture, _)) = shared.output() {
             assert!(
-                shared.painted.presented(texture, [1, 4], [1, 5]),
+                shared.painted.presented(texture, (1, 4), (1, 5)),
                 "another is asked"
             );
-            assert!(!shared.painted.presented(texture, [1, 5], [1, 5]), "once");
+            assert!(!shared.painted.presented(texture, (1, 5), (1, 5)), "once");
             assert!(!layer.shown(), "begun before: not on the screen yet");
             // A stage opened since numbers its images from the start.
-            assert!(!shared.painted.presented(texture, [2, 1], [2, 1]));
+            assert!(!shared.painted.presented(texture, (2, 1), (2, 1)));
         }
         assert!(layer.shown());
         // The next painted image has a bound of its own.
