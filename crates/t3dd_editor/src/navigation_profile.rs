@@ -1,0 +1,909 @@
+//! The profiles of the navigation (`editor.navigation.profile`): what each press of the mouse does
+//! in the view, when the keys of movement fly, and the keys that differ. A profile is data: **the
+//! one table** ([`PROFILES`]) says only what a profile does otherwise than `studio`, the editor's
+//! own; what it does not say stays the studio's. The view, the window of the settings, the bar of
+//! the view and the commands read it by one path ([`Scheme::of`]).
+//!
+//! The rectangle that chooses is a use the table names, so that its press is kept for it and said;
+//! the editor draws no such rectangle yet, and the press moves nothing.
+
+use t3dd_platform::{KeyModifiers, KeyPlace};
+use t3dd_reflect::Reflect;
+use t3dd_settings::SettingChoice;
+
+use crate::command::{Action, KeyMatch};
+use crate::labels::{Label, Language};
+use crate::navigation::{Gesture, ViewButton};
+use crate::settings::NavigationSettings;
+
+/// The profile the mouse and the keys follow in the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.navigation_profile", version = 1, default)]
+pub(crate) enum NavigationProfile {
+    /// The editor's own.
+    #[default]
+    Studio,
+    /// The left button walks, any button flies, the tools are on the letters Q and W.
+    WalkAndFly,
+    /// The left button chooses with a rectangle, the right one flies.
+    Unity,
+    /// The middle button turns, slides and brings closer, by the key held with it.
+    Blender,
+    /// The keys of movement fly at any time.
+    Roblox,
+    /// Each gesture as `editor.navigation.custom_*` chooses it.
+    Custom,
+}
+
+t3dd_base::define_choice_table!(pub(crate) NavigationProfile {
+    Studio, WalkAndFly, Unity, Blender, Roblox, Custom,
+});
+
+/// When the keys of movement fly the camera.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.fly_mode", version = 1, default)]
+pub(crate) enum FlyMode {
+    /// While the left button, or the right one alone, is held in the view.
+    #[default]
+    AnyButton,
+    /// While the right button alone is held in the view.
+    RightButton,
+    /// At any time while the view has the keys, a button held or not.
+    Always,
+}
+
+impl FlyMode {
+    /// Fixed (structure): every choice, at its rank.
+    pub(crate) const ALL: [Self; 3] = [Self::AnyButton, Self::RightButton, Self::Always];
+}
+
+/// What turns the camera around what it looks at, in the profile `custom`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.custom_orbit", version = 1, default)]
+pub(crate) enum CustomOrbit {
+    /// Option and the left button.
+    #[default]
+    LeftAlt,
+    /// The left button, Option held or not.
+    Left,
+    /// The middle button.
+    Middle,
+}
+
+impl CustomOrbit {
+    /// Fixed (structure): every choice, at its rank.
+    pub(crate) const ALL: [Self; 3] = [Self::LeftAlt, Self::Left, Self::Middle];
+}
+
+/// What slides the view, in the profile `custom`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.custom_pan", version = 1, default)]
+pub(crate) enum CustomPan {
+    /// The middle button; with Shift when the middle button alone turns the camera.
+    #[default]
+    Middle,
+    /// Shift and the middle button.
+    MiddleShift,
+    /// Shift, Option and the left button.
+    LeftAltShift,
+}
+
+impl CustomPan {
+    /// Fixed (structure): every choice, at its rank.
+    pub(crate) const ALL: [Self; 3] = [Self::Middle, Self::MiddleShift, Self::LeftAltShift];
+}
+
+/// What brings the camera closer, in the profile `custom`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.custom_dolly", version = 1, default)]
+pub(crate) enum CustomDolly {
+    /// Option and the right button.
+    #[default]
+    RightAlt,
+    /// Control and the middle button.
+    MiddleControl,
+}
+
+impl CustomDolly {
+    /// Fixed (structure): every choice, at its rank.
+    pub(crate) const ALL: [Self; 2] = [Self::RightAlt, Self::MiddleControl];
+}
+
+/// What the left button alone does, in the profile `custom`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.custom_left_drag", version = 1, default)]
+pub(crate) enum CustomLeftDrag {
+    /// It walks.
+    #[default]
+    Walk,
+    /// It is kept for the rectangle that chooses, which the editor does not draw yet.
+    Select,
+}
+
+impl CustomLeftDrag {
+    /// Fixed (structure): every choice, at its rank.
+    pub(crate) const ALL: [Self; 2] = [Self::Walk, Self::Select];
+}
+
+/// A button of the mouse pressed with keys held: those named must be, any other may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Chord {
+    pub(crate) button: ViewButton,
+    pub(crate) held: KeyModifiers,
+}
+
+const fn chord(button: ViewButton, held: KeyModifiers) -> Chord {
+    Chord { button, held }
+}
+
+const NONE: KeyModifiers = KeyModifiers::NONE;
+const OPTION: KeyModifiers = KeyModifiers::ALT;
+const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
+const CONTROL: KeyModifiers = KeyModifiers::CONTROL;
+const OPTION_SHIFT: KeyModifiers = OPTION.with(SHIFT, true);
+const OPTION_CONTROL: KeyModifiers = OPTION.with(CONTROL, true);
+
+const LEFT_ALONE: Chord = chord(ViewButton::Left, NONE);
+const LEFT_OPTION: Chord = chord(ViewButton::Left, OPTION);
+const LEFT_OPTION_SHIFT: Chord = chord(ViewButton::Left, OPTION_SHIFT);
+const LEFT_OPTION_CONTROL: Chord = chord(ViewButton::Left, OPTION_CONTROL);
+const MIDDLE_ALONE: Chord = chord(ViewButton::Middle, NONE);
+const MIDDLE_SHIFT: Chord = chord(ViewButton::Middle, SHIFT);
+const MIDDLE_CONTROL: Chord = chord(ViewButton::Middle, CONTROL);
+const RIGHT_ALONE: Chord = chord(ViewButton::Right, NONE);
+const RIGHT_OPTION: Chord = chord(ViewButton::Right, OPTION);
+
+/// What a press in the view is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Use {
+    /// The rectangle that chooses: kept for it, nothing moves (the editor draws none yet).
+    Rectangle,
+    /// A gesture of the camera.
+    Camera(Gesture),
+}
+
+/// A key a profile gives an action, at a place of its shortcut, in the place of the studio's.
+pub(crate) type ProfileKey = (KeyMatch, Action, usize);
+
+/// What a profile does otherwise than `studio`: what it does not say (`None`, no key) stays the
+/// studio's.
+struct Profile {
+    profile: NavigationProfile,
+    rectangle: Option<&'static [Chord]>,
+    dolly: Option<&'static [Chord]>,
+    pan: Option<&'static [Chord]>,
+    orbit: Option<&'static [Chord]>,
+    walk: Option<&'static [Chord]>,
+    fly: Option<FlyMode>,
+    keys: &'static [ProfileKey],
+}
+
+/// A profile that changes nothing.
+const fn as_studio(profile: NavigationProfile) -> Profile {
+    Profile {
+        profile,
+        rectangle: None,
+        dolly: None,
+        pan: None,
+        orbit: None,
+        walk: None,
+        fly: None,
+        keys: &[],
+    }
+}
+
+/// Unity's gestures for a mouse with no middle button: on a Mac, Option and Command with the left
+/// button slide, Option and Control bring closer; elsewhere Alt and Control slide.
+const UNITY_DOLLY: &[Chord] = if cfg!(target_os = "macos") {
+    &[RIGHT_OPTION, LEFT_OPTION_CONTROL]
+} else {
+    &[RIGHT_OPTION]
+};
+/// Unity's slide, as [`UNITY_DOLLY`] says.
+const UNITY_PAN: &[Chord] = if cfg!(target_os = "macos") {
+    &[
+        MIDDLE_ALONE,
+        chord(ViewButton::Left, OPTION.with(KeyModifiers::SUPER, true)),
+    ]
+} else {
+    &[MIDDLE_ALONE, LEFT_OPTION_CONTROL]
+};
+
+/// Fixed (structure): **the one table** of the profiles, in the order they are offered. The
+/// gestures of each application are those its own documentation or its default controls give (read
+/// on 2026-12-23); the spec of the editor says where each differs from the web editor's table.
+static PROFILES: [Profile; NavigationProfile::ALL.len()] = [
+    as_studio(NavigationProfile::Studio),
+    Profile {
+        pan: Some(&[MIDDLE_ALONE]),
+        keys: &[
+            (KeyMatch::Place(KeyPlace::KeyQ), Action::ToolSelect, 0),
+            (KeyMatch::Place(KeyPlace::KeyW), Action::ToolMove, 0),
+        ],
+        ..as_studio(NavigationProfile::WalkAndFly)
+    },
+    Profile {
+        rectangle: Some(&[LEFT_ALONE]),
+        dolly: Some(UNITY_DOLLY),
+        pan: Some(UNITY_PAN),
+        walk: Some(&[]),
+        fly: Some(FlyMode::RightButton),
+        keys: &[(KeyMatch::Place(KeyPlace::KeyW), Action::ToolMove, 0)],
+        ..as_studio(NavigationProfile::Unity)
+    },
+    Profile {
+        rectangle: Some(&[LEFT_ALONE]),
+        dolly: Some(&[MIDDLE_CONTROL]),
+        pan: Some(&[MIDDLE_SHIFT]),
+        orbit: Some(&[MIDDLE_ALONE]),
+        walk: Some(&[]),
+        // The point of the keypad frames: by the sign it types, and by its place.
+        keys: &[
+            (KeyMatch::Sign("."), Action::FrameChosen, 1),
+            (
+                KeyMatch::Place(KeyPlace::NumpadDecimal),
+                Action::FrameChosen,
+                1,
+            ),
+        ],
+        ..as_studio(NavigationProfile::Blender)
+    },
+    Profile {
+        rectangle: Some(&[LEFT_ALONE]),
+        pan: Some(&[MIDDLE_ALONE]),
+        walk: Some(&[]),
+        fly: Some(FlyMode::Always),
+        ..as_studio(NavigationProfile::Roblox)
+    },
+    as_studio(NavigationProfile::Custom),
+];
+
+/// What the mouse and the keys of movement do in the view: the profile chosen, over `studio`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Scheme {
+    pub(crate) profile: NavigationProfile,
+    rectangle: &'static [Chord],
+    dolly: &'static [Chord],
+    pan: &'static [Chord],
+    orbit: &'static [Chord],
+    walk: &'static [Chord],
+    pub(crate) fly: FlyMode,
+}
+
+/// The studio's gestures, which every profile starts from.
+const STUDIO: Scheme = Scheme {
+    profile: NavigationProfile::Studio,
+    rectangle: &[LEFT_OPTION_CONTROL],
+    dolly: &[RIGHT_OPTION],
+    pan: &[MIDDLE_ALONE, LEFT_OPTION_SHIFT],
+    orbit: &[LEFT_OPTION],
+    walk: &[LEFT_ALONE],
+    fly: FlyMode::AnyButton,
+};
+
+impl Scheme {
+    /// What the settings `rules` choose: **the one path** the table of the profiles is read by.
+    pub(crate) fn of(rules: &NavigationSettings) -> Self {
+        match rules.profile {
+            NavigationProfile::Custom => Self::custom(rules),
+            profile => Self::of_profile(profile),
+        }
+    }
+
+    /// What `profile` says, over `studio` (`custom` without its choices).
+    fn of_profile(profile: NavigationProfile) -> Self {
+        let says = &PROFILES[profile.rank()];
+        Self {
+            profile,
+            rectangle: says.rectangle.unwrap_or(STUDIO.rectangle),
+            dolly: says.dolly.unwrap_or(STUDIO.dolly),
+            pan: says.pan.unwrap_or(STUDIO.pan),
+            orbit: says.orbit.unwrap_or(STUDIO.orbit),
+            walk: says.walk.unwrap_or(STUDIO.walk),
+            fly: says.fly.unwrap_or(STUDIO.fly),
+        }
+    }
+
+    /// The profile `custom`, each gesture as the settings choose it. No choice hides another: the
+    /// middle button that turns leaves the slide to Shift and that button; the left button that
+    /// turns neither walks nor draws the rectangle, which keeps the studio's keys.
+    fn custom(rules: &NavigationSettings) -> Self {
+        let (rectangle, walk): (&[Chord], &[Chord]) =
+            match (rules.custom_orbit, rules.custom_left_drag) {
+                (CustomOrbit::Left, _) => (STUDIO.rectangle, &[]),
+                (_, CustomLeftDrag::Walk) => (STUDIO.rectangle, STUDIO.walk),
+                (_, CustomLeftDrag::Select) => (&[LEFT_ALONE], &[]),
+            };
+        Self {
+            rectangle,
+            dolly: match rules.custom_dolly {
+                CustomDolly::RightAlt => &[RIGHT_OPTION],
+                CustomDolly::MiddleControl => &[MIDDLE_CONTROL],
+            },
+            pan: match (rules.custom_pan, rules.custom_orbit) {
+                (CustomPan::Middle, CustomOrbit::Middle) | (CustomPan::MiddleShift, _) => {
+                    &[MIDDLE_SHIFT]
+                }
+                (CustomPan::Middle, _) => &[MIDDLE_ALONE],
+                (CustomPan::LeftAltShift, _) => &[LEFT_OPTION_SHIFT],
+            },
+            orbit: match rules.custom_orbit {
+                CustomOrbit::LeftAlt => &[LEFT_OPTION],
+                CustomOrbit::Left => &[LEFT_ALONE],
+                CustomOrbit::Middle => &[MIDDLE_ALONE],
+            },
+            walk,
+            fly: rules.custom_fly,
+            ..Self::of_profile(NavigationProfile::Custom)
+        }
+    }
+
+    /// Every press that does something and what it is for, in the order they are read; last, the
+    /// right button alone, which turns the head in every profile.
+    pub(crate) fn uses(&self) -> impl Iterator<Item = (Use, Chord)> + use<> {
+        [
+            (Use::Rectangle, self.rectangle),
+            (Use::Camera(Gesture::Dolly), self.dolly),
+            (Use::Camera(Gesture::Pan), self.pan),
+            (Use::Camera(Gesture::Orbit), self.orbit),
+            (Use::Camera(Gesture::Walk), self.walk),
+            (Use::Camera(Gesture::Look), &[RIGHT_ALONE]),
+        ]
+        .into_iter()
+        .flat_map(|(what, chords)| chords.iter().map(move |chord| (what, *chord)))
+    }
+
+    /// What a press of `button` with the keys `held` is for: the press that names the most of the
+    /// keys held (Option and the left button before the left button alone); of two that name
+    /// different keys, the first in the order they are read.
+    pub(crate) fn use_of(&self, button: ViewButton, held: KeyModifiers) -> Option<Use> {
+        let mut found: Option<(Use, Chord)> = None;
+        for (what, chord) in self.uses() {
+            if chord.button != button || !held.holds(chord.held) {
+                continue;
+            }
+            let names_more = found.is_none_or(|(_, before)| {
+                chord.held != before.held && chord.held.holds(before.held)
+            });
+            if names_more {
+                found = Some((what, chord));
+            }
+        }
+        found.map(|(what, _)| what)
+    }
+
+    /// The gesture of the camera a press of `button` with the keys `held` starts, if it starts one.
+    pub(crate) fn gesture(&self, button: ViewButton, held: KeyModifiers) -> Option<Gesture> {
+        match self.use_of(button, held)? {
+            Use::Camera(gesture) => Some(gesture),
+            Use::Rectangle => None,
+        }
+    }
+
+    /// Whether the keys of movement fly while `button` holds `gesture`: the left button whatever
+    /// it does, unless the right one alone flies; the right one when it turns the head; never the
+    /// middle one.
+    pub(crate) fn flies(&self, gesture: Gesture, button: ViewButton) -> bool {
+        match button {
+            ViewButton::Left => self.fly != FlyMode::RightButton,
+            ViewButton::Right => gesture == Gesture::Look,
+            ViewButton::Middle => false,
+        }
+    }
+
+    /// The keys the profile gives in the place of the studio's.
+    pub(crate) fn keys(&self) -> &'static [ProfileKey] {
+        PROFILES[self.profile.rank()].keys
+    }
+
+    /// Writes in `words` what each button of the mouse does and when the keys fly, in plain words
+    /// in `language`: a sentence a press.
+    pub(crate) fn write_words(&self, words: &mut String, language: Language) {
+        words.clear();
+        for (what, chord) in self.uses() {
+            chord.write_words(words, language);
+            for piece in [": ", what.label().text(language), ". "] {
+                words.push_str(piece);
+            }
+        }
+        for piece in [
+            Label::RowFlyKeys.text(language),
+            ": ",
+            self.fly.label().text(language),
+            ".",
+        ] {
+            words.push_str(piece);
+        }
+    }
+}
+
+/// Fixed (format): the sign of the key Control, which no shortcut holds.
+const CONTROL_SIGN: &str = "⌃";
+
+impl Chord {
+    /// Writes the keys held and the button after `words`, in `language` (`⌥ Left button`).
+    pub(crate) fn write_words(self, words: &mut String, language: Language) {
+        let [shift, command, option] = crate::command::KEY_WORDS.mods;
+        for (key, sign) in [
+            (CONTROL, CONTROL_SIGN),
+            (OPTION, option),
+            (SHIFT, shift),
+            (KeyModifiers::SUPER, command),
+        ] {
+            if self.held.holds(key) {
+                words.push_str(sign);
+                words.push(' ');
+            }
+        }
+        words.push_str(self.button.label().text(language));
+    }
+}
+
+impl ViewButton {
+    /// Its name.
+    fn label(self) -> Label {
+        match self {
+            Self::Left => Label::MouseLeft,
+            Self::Middle => Label::OrbitMiddle,
+            Self::Right => Label::MouseRight,
+        }
+    }
+}
+
+impl Use {
+    /// What it does, in plain words.
+    pub(crate) fn label(self) -> Label {
+        match self {
+            Self::Rectangle => Label::GestureRectangle,
+            Self::Camera(Gesture::Orbit) => Label::GestureOrbit,
+            Self::Camera(Gesture::Pan) => Label::GesturePan,
+            Self::Camera(Gesture::Dolly) => Label::GestureDolly,
+            Self::Camera(Gesture::Walk) => Label::GestureWalk,
+            Self::Camera(Gesture::Look) => Label::GestureLook,
+        }
+    }
+
+    /// Its name for a program that reads it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Rectangle => "rectangle",
+            Self::Camera(Gesture::Orbit) => "orbit",
+            Self::Camera(Gesture::Pan) => "pan",
+            Self::Camera(Gesture::Dolly) => "dolly",
+            Self::Camera(Gesture::Walk) => "walk",
+            Self::Camera(Gesture::Look) => "look",
+        }
+    }
+}
+
+impl FlyMode {
+    /// When the keys fly, in plain words.
+    fn label(self) -> Label {
+        match self {
+            Self::AnyButton => Label::FlyAnyButton,
+            Self::RightButton => Label::FlyRightButton,
+            Self::Always => Label::FlyAlways,
+        }
+    }
+
+    /// Its name, as `editor.navigation.custom_fly` takes it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::AnyButton => "any_button",
+            Self::RightButton => "right_button",
+            Self::Always => "always",
+        }
+    }
+}
+
+/// The name the profile `walk_and_fly` is shown under, granted by the maintainer (2026-12-23) for
+/// this one line: the conformity check refuses it anywhere else.
+pub(crate) const SHOWN_NAME_OF_WALK_AND_FLY: &str = "Unreal";
+
+impl NavigationProfile {
+    /// Its name as the lists show it, in `language`.
+    pub(crate) fn shown(self, language: Language) -> &'static str {
+        match self {
+            Self::Studio => Label::NavStudio.text(language),
+            Self::WalkAndFly => SHOWN_NAME_OF_WALK_AND_FLY,
+            Self::Unity => Label::NavUnity.text(language),
+            Self::Blender => Label::NavBlender.text(language),
+            Self::Roblox => Label::NavRoblox.text(language),
+            Self::Custom => Label::NavCustom.text(language),
+        }
+    }
+
+    /// Its name, as `editor.navigation.profile` takes it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Studio => "studio",
+            Self::WalkAndFly => "walk_and_fly",
+            Self::Unity => "unity",
+            Self::Blender => "blender",
+            Self::Roblox => "roblox",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+/// Fixed (structure): the lines of the window of the settings that show the profile and the choices
+/// of `custom`, in the order [`Scheme::of_ranks`] reads them.
+pub(crate) const LINES: [&str; 6] = [
+    "view.scheme",
+    "view.orbit_with",
+    "view.pan_with",
+    "view.dolly_with",
+    "view.left_drag",
+    "view.fly_keys",
+];
+
+impl Scheme {
+    /// The scheme the lines [`LINES`] of the window of the settings show, each at the rank of its
+    /// choice: those changed and not applied yet too.
+    pub(crate) fn of_ranks(ranks: [usize; LINES.len()]) -> Self {
+        fn at<T: Copy + Default>(choices: &[T], rank: usize) -> T {
+            choices.get(rank).copied().unwrap_or_default()
+        }
+        let [profile, orbit, pan, dolly, left_drag, fly] = ranks;
+        Self::of(&NavigationSettings {
+            profile: at(&NavigationProfile::ALL, profile),
+            custom_orbit: at(&CustomOrbit::ALL, orbit),
+            custom_pan: at(&CustomPan::ALL, pan),
+            custom_dolly: at(&CustomDolly::ALL, dolly),
+            custom_left_drag: at(&CustomLeftDrag::ALL, left_drag),
+            custom_fly: at(&FlyMode::ALL, fly),
+            ..NavigationSettings::default()
+        })
+    }
+}
+
+/// Every profile as the settings `rules` make it, and the one they choose: what
+/// `editor.navigation.list` answers. Off the images: it allocates.
+pub(crate) fn listed(rules: &NavigationSettings) -> crate::command::NavigationList {
+    use crate::command::{NavigationGesture, NavigationKey, NavigationList, NavigationRow};
+    let english = Language::English;
+    let profiles = NavigationProfile::ALL.map(|profile| {
+        let scheme = Scheme::of(&NavigationSettings {
+            profile,
+            ..rules.clone()
+        });
+        let gestures = scheme.uses().map(|(what, chord)| {
+            let mut press = String::new();
+            chord.write_words(&mut press, english);
+            NavigationGesture {
+                gesture: what.name().to_owned(),
+                press,
+                does: what.label().text(english).to_owned(),
+            }
+        });
+        let keys = scheme.keys().iter().filter_map(|(key, action, slot)| {
+            Some(NavigationKey {
+                action: crate::command::binding_of(*action)?.to_owned(),
+                slot: t3dd_base::saturated_u32(*slot),
+                keys: crate::command::combination_words(key.combination()?),
+            })
+        });
+        NavigationRow {
+            name: profile.name().to_owned(),
+            shown: profile.shown(english).to_owned(),
+            active: profile == rules.profile,
+            fly: scheme.fly.name().to_owned(),
+            gestures: gestures.collect(),
+            keys: keys.collect(),
+        }
+    });
+    NavigationList {
+        active: rules.profile.name().to_owned(),
+        profiles: profiles.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::{Held, KeyContext, Shortcuts};
+    use crate::settings::BoostKey;
+    use ViewButton::{Left, Middle, Right};
+    use t3dd_platform::LogicalKey;
+
+    /// The scheme of `profile`, nothing else changed.
+    fn scheme(profile: NavigationProfile) -> Scheme {
+        Scheme::of(&NavigationSettings {
+            profile,
+            ..NavigationSettings::default()
+        })
+    }
+
+    /// What each press of `presses` starts under `scheme`.
+    fn assert_starts(scheme: &Scheme, presses: &[(ViewButton, KeyModifiers, Option<Use>)]) {
+        for (button, held, starts) in presses {
+            assert_eq!(
+                scheme.use_of(*button, *held),
+                *starts,
+                "{:?}: {button:?} with {held:?}",
+                scheme.profile
+            );
+        }
+    }
+
+    const fn camera(gesture: Gesture) -> Option<Use> {
+        Some(Use::Camera(gesture))
+    }
+
+    /// The table holds each profile at its rank, each shown under a name of its own.
+    #[test]
+    fn the_table_holds_each_profile_at_its_rank() {
+        for (rank, profile) in NavigationProfile::ALL.into_iter().enumerate() {
+            assert_eq!(PROFILES[rank].profile, profile);
+            assert_eq!(profile.rank(), rank);
+            let named = NavigationProfile::ALL
+                .iter()
+                .filter(|other| other.shown(Language::French) == profile.shown(Language::French));
+            assert_eq!(named.count(), 1, "{profile:?}");
+        }
+    }
+
+    /// The profile `studio`: Option and the left button orbit, the left alone walks, the middle or
+    /// Shift, Option and the left slide, Option and the right bring closer, the right alone looks
+    /// around; Control and Option with the left are kept for the rectangle.
+    #[test]
+    fn each_button_and_its_keys_start_the_gesture_of_the_profile_studio() {
+        let studio = scheme(NavigationProfile::Studio);
+        assert_starts(
+            &studio,
+            &[
+                (Left, NONE, camera(Gesture::Walk)),
+                (Left, SHIFT, camera(Gesture::Walk)),
+                (Left, OPTION, camera(Gesture::Orbit)),
+                (Left, OPTION_SHIFT, camera(Gesture::Pan)),
+                (Left, OPTION_CONTROL, Some(Use::Rectangle)),
+                (Middle, NONE, camera(Gesture::Pan)),
+                (Middle, OPTION, camera(Gesture::Pan)),
+                (Right, OPTION, camera(Gesture::Dolly)),
+                (Right, NONE, camera(Gesture::Look)),
+            ],
+        );
+        assert_eq!(studio.gesture(Left, OPTION_CONTROL), None, "nothing moves");
+        // The keys fly under the left button and the right that looks, never the others.
+        assert!(studio.flies(Gesture::Walk, Left) && studio.flies(Gesture::Orbit, Left));
+        assert!(studio.flies(Gesture::Look, Right));
+        assert!(!studio.flies(Gesture::Dolly, Right));
+        assert!(!studio.flies(Gesture::Pan, Middle));
+    }
+
+    /// The gestures of the other profiles, as each application documents them.
+    #[test]
+    fn each_profile_starts_the_gestures_of_its_application() {
+        let walk_and_fly = scheme(NavigationProfile::WalkAndFly);
+        assert_starts(
+            &walk_and_fly,
+            &[
+                (Left, NONE, camera(Gesture::Walk)),
+                (Left, OPTION, camera(Gesture::Orbit)),
+                (Middle, NONE, camera(Gesture::Pan)),
+                (Right, OPTION, camera(Gesture::Dolly)),
+                (Left, OPTION_CONTROL, Some(Use::Rectangle)),
+            ],
+        );
+        assert_eq!(walk_and_fly.fly, FlyMode::AnyButton);
+        let unity = scheme(NavigationProfile::Unity);
+        assert_starts(
+            &unity,
+            &[
+                (Left, NONE, Some(Use::Rectangle)),
+                (Left, OPTION, camera(Gesture::Orbit)),
+                (Middle, NONE, camera(Gesture::Pan)),
+                (Right, OPTION, camera(Gesture::Dolly)),
+                (Right, NONE, camera(Gesture::Look)),
+            ],
+        );
+        assert!(unity.flies(Gesture::Look, Right) && !unity.flies(Gesture::Orbit, Left));
+        let blender = scheme(NavigationProfile::Blender);
+        assert_starts(
+            &blender,
+            &[
+                (Left, NONE, Some(Use::Rectangle)),
+                (Middle, NONE, camera(Gesture::Orbit)),
+                (Middle, SHIFT, camera(Gesture::Pan)),
+                (Middle, CONTROL, camera(Gesture::Dolly)),
+                (Middle, CONTROL.with(SHIFT, true), camera(Gesture::Dolly)),
+            ],
+        );
+        let roblox = scheme(NavigationProfile::Roblox);
+        assert_starts(
+            &roblox,
+            &[
+                (Left, NONE, Some(Use::Rectangle)),
+                (Middle, NONE, camera(Gesture::Pan)),
+                (Right, NONE, camera(Gesture::Look)),
+            ],
+        );
+        assert_eq!(roblox.fly, FlyMode::Always);
+    }
+
+    /// The profile `custom` opens as the studio, its slide on the middle button alone; each choice
+    /// moves its own gesture, and no two choices take one press.
+    #[test]
+    fn each_gesture_of_the_custom_profile_is_chosen_and_none_hides_another() {
+        let base = NavigationSettings {
+            profile: NavigationProfile::Custom,
+            ..NavigationSettings::default()
+        };
+        let opened = Scheme::of(&base);
+        assert_eq!(opened.gesture(Left, NONE), Some(Gesture::Walk));
+        assert_eq!(opened.gesture(Middle, NONE), Some(Gesture::Pan));
+        for custom_orbit in CustomOrbit::ALL {
+            for custom_pan in CustomPan::ALL {
+                for custom_dolly in CustomDolly::ALL {
+                    for custom_left_drag in CustomLeftDrag::ALL {
+                        let scheme = Scheme::of(&NavigationSettings {
+                            custom_orbit,
+                            custom_pan,
+                            custom_dolly,
+                            custom_left_drag,
+                            ..base.clone()
+                        });
+                        for (what, chord) in scheme.uses() {
+                            assert_eq!(
+                                scheme.use_of(chord.button, chord.held),
+                                Some(what),
+                                "{custom_orbit:?} {custom_pan:?} {custom_dolly:?} \
+                                 {custom_left_drag:?}: {chord:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let flies = Scheme::of(&NavigationSettings {
+            custom_fly: FlyMode::Always,
+            ..base
+        });
+        assert_eq!(flies.fly, FlyMode::Always);
+    }
+
+    /// The words of a profile say each button, what it does and when the keys fly.
+    #[test]
+    fn a_profile_says_in_words_what_each_button_does() {
+        let mut words = String::from("before");
+        let language = Language::French;
+        scheme(NavigationProfile::Blender).write_words(&mut words, language);
+        let middle = Label::OrbitMiddle.text(language);
+        let turns = format!("{middle}: {}.", Label::GestureOrbit.text(language));
+        let slides = format!("⇧ {middle}: {}.", Label::GesturePan.text(language));
+        assert!(words.contains(&turns) && words.contains(&slides), "{words}");
+        assert!(!words.starts_with("before"));
+        assert!(
+            words.contains(Label::FlyAnyButton.text(language)),
+            "{words}"
+        );
+    }
+
+    /// The list a program reads: every profile, the one chosen marked, its gestures and its keys.
+    #[test]
+    fn the_list_names_the_active_profile_its_gestures_and_its_keys() {
+        let list = listed(&NavigationSettings {
+            profile: NavigationProfile::Unity,
+            ..NavigationSettings::default()
+        });
+        assert_eq!(list.active, "unity");
+        assert_eq!(list.profiles.len(), NavigationProfile::ALL.len());
+        let active: Vec<_> = list.profiles.iter().filter(|row| row.active).collect();
+        let [unity] = active[..] else {
+            panic!("one active profile");
+        };
+        assert_eq!((&*unity.name, &*unity.fly), ("unity", "right_button"));
+        assert!(
+            unity
+                .gestures
+                .iter()
+                .any(|row| row.gesture == "orbit" && row.press == "⌥ Left button")
+        );
+        let [key] = &unity.keys[..] else {
+            panic!("one key");
+        };
+        assert_eq!((&*key.action, &*key.keys), ("editor.tool.set:move", "W"));
+    }
+
+    /// The key that types `letter` at `place`, pressed alone.
+    fn plays(shortcuts: &Shortcuts, letter: &str, place: KeyPlace) -> Option<Action> {
+        shortcuts.action_of(&LogicalKey::Sign(letter), Some(place), NONE)
+    }
+
+    /// The combination of the key `letter` alone.
+    fn letter(letter: char) -> Held {
+        let key = t3dd_controls::widgets::Key::Letter(letter);
+        Held::Given(Some((key, t3dd_controls::widgets::Mods::NONE)))
+    }
+
+    /// The keys of a profile take the place of the studio's, those it does not say stay; back to
+    /// the studio, its own play again. What shows the shortcuts reads them again.
+    #[test]
+    fn the_keys_of_a_profile_take_the_place_of_the_studio_s() {
+        let mut shortcuts = Shortcuts::new();
+        assert_eq!(
+            plays(&shortcuts, "g", KeyPlace::KeyG),
+            Some(Action::ToolMove)
+        );
+        let version = shortcuts.version();
+        shortcuts.follow_profile(scheme(NavigationProfile::WalkAndFly).keys());
+        assert_ne!(shortcuts.version(), version);
+        let after = [
+            ("w", KeyPlace::KeyW, Some(Action::ToolMove)),
+            ("q", KeyPlace::KeyQ, Some(Action::ToolSelect)),
+            ("g", KeyPlace::KeyG, None),
+            ("f", KeyPlace::KeyF, Some(Action::FrameChosen)),
+        ];
+        for (typed, place, action) in after {
+            assert_eq!(plays(&shortcuts, typed, place), action, "{typed}");
+        }
+        assert_eq!(shortcuts.words(Action::ToolMove), Some("W"));
+        shortcuts.follow_profile(scheme(NavigationProfile::Studio).keys());
+        assert_eq!(
+            plays(&shortcuts, "g", KeyPlace::KeyG),
+            Some(Action::ToolMove)
+        );
+        assert_eq!(plays(&shortcuts, "w", KeyPlace::KeyW), None);
+    }
+
+    /// In no profile do two commands hold one key, nor a row of the menus of the system.
+    #[test]
+    fn no_profile_gives_one_key_to_two_commands() {
+        for profile in NavigationProfile::ALL {
+            let mut shortcuts = Shortcuts::new();
+            shortcuts.follow_profile(scheme(profile).keys());
+            let mut held = Vec::new();
+            for action in crate::command::BOUND {
+                if action.context() == KeyContext::Flight {
+                    continue;
+                }
+                for keys in shortcuts.combinations(action).into_iter().flatten() {
+                    assert!(!held.contains(&keys), "{profile:?}: {action:?} {keys:?}");
+                    assert!(crate::sysmenu::kept_by_bar(keys).is_none(), "{keys:?}");
+                    held.push(keys);
+                }
+            }
+        }
+    }
+
+    /// What a person gave plays before the keys of any profile, and stays when the profile
+    /// changes; the keys of the profile come back only when asked.
+    #[test]
+    fn the_keys_a_person_gave_win_and_stay_when_the_profile_changes() {
+        let mut shortcuts = Shortcuts::new();
+        assert!(shortcuts.set(Action::CreateBox, 0, letter('w')));
+        let written = shortcuts.written();
+        for profile in NavigationProfile::ALL {
+            shortcuts.follow_profile(scheme(profile).keys());
+            assert_eq!(
+                plays(&shortcuts, "w", KeyPlace::KeyW),
+                Some(Action::CreateBox),
+                "{profile:?}"
+            );
+            assert_eq!(shortcuts.written(), written, "{profile:?}");
+        }
+        shortcuts.follow_profile(scheme(NavigationProfile::Unity).keys());
+        assert!(shortcuts.restore() && !shortcuts.restore());
+        assert_eq!(
+            plays(&shortcuts, "w", KeyPlace::KeyW),
+            Some(Action::ToolMove)
+        );
+    }
+
+    /// The file of the shortcuts is read under the profile chosen: a key the studio alone gives
+    /// another action takes nothing from that action.
+    #[test]
+    fn the_file_of_the_shortcuts_is_read_under_the_profile() {
+        let keys = scheme(NavigationProfile::Unity).keys();
+        let mut shortcuts = Shortcuts::new();
+        shortcuts.follow_profile(keys);
+        assert!(shortcuts.set(Action::CreateBox, 0, letter('g')));
+        let read = Shortcuts::read(&shortcuts.written(), (BoostKey::Shift, keys));
+        let Ok((read, left_out, _)) = read else {
+            panic!("the file just written is read");
+        };
+        assert!(left_out.is_empty(), "{left_out:?}");
+        assert_eq!(plays(&read, "w", KeyPlace::KeyW), Some(Action::ToolMove));
+        assert_eq!(plays(&read, "g", KeyPlace::KeyG), Some(Action::CreateBox));
+    }
+}

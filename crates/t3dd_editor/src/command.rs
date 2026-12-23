@@ -20,6 +20,7 @@ use t3dd_reflect::Reflect;
 
 use crate::labels::{Label, Language};
 use crate::navigation::Way;
+use crate::navigation_profile::ProfileKey;
 use crate::session::{PanelId, PanelZone, WindowKind};
 use crate::settings::{CameraSettings, NavigationSettings};
 
@@ -703,6 +704,96 @@ pub struct SettingNameArgs {
     pub name: String,
 }
 
+/// A press the profile of the navigation reads, and what it does.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.navigation_gesture", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavigationGesture {
+    /// What it is for: `orbit`, `pan`, `dolly`, `walk`, `look`, or `rectangle` (kept for the
+    /// rectangle that chooses, which the editor does not draw yet).
+    #[reflect(trusted)]
+    pub gesture: String,
+    /// The keys held and the button.
+    #[reflect(trusted)]
+    pub press: String,
+    /// What it does, in words.
+    #[reflect(trusted)]
+    pub does: String,
+}
+
+/// A key the profile of the navigation gives an action in the place of the editor's.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.navigation_key", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavigationKey {
+    /// The action, as `editor.shortcut.set` names it.
+    #[reflect(trusted)]
+    pub action: String,
+    /// The place of its shortcut.
+    pub slot: u32,
+    /// The keys, as the page of the shortcuts writes them.
+    #[reflect(trusted)]
+    pub keys: String,
+}
+
+/// A profile of the navigation.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.navigation_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavigationRow {
+    /// Its name, as `setting.set` gives it to `editor.navigation.profile`.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its name as the lists show it.
+    #[reflect(trusted)]
+    pub shown: String,
+    /// Whether it is the one chosen.
+    pub active: bool,
+    /// When the keys of movement fly: `any_button`, `right_button` or `always`.
+    #[reflect(trusted)]
+    pub fly: String,
+    /// What each press does.
+    pub gestures: Vec<NavigationGesture>,
+    /// The keys it changes.
+    pub keys: Vec<NavigationKey>,
+}
+
+/// The profiles of the navigation, and the one chosen.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.navigation_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavigationList {
+    /// The name of the one chosen.
+    #[reflect(trusted)]
+    pub active: String,
+    /// Each, in the order they are offered.
+    pub profiles: Vec<NavigationRow>,
+}
+
+/// The shortcut of an action as it stands.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.shortcut_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShortcutRow {
+    /// The action, as `editor.shortcut.set` names it.
+    #[reflect(trusted)]
+    pub action: String,
+    /// The keys of each place, as the page writes them; empty: none.
+    #[reflect(trusted)]
+    pub keys: Vec<String>,
+    /// Whether a person gave one of its places other keys than the profile's.
+    pub given: bool,
+}
+
+/// The shortcut of every action a key plays.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.shortcut_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShortcutList {
+    /// Each, in the order of the page of the shortcuts.
+    pub shortcuts: Vec<ShortcutRow>,
+}
+
 /// An action a key plays, by its name ([`binding_name`]), a place of its shortcut,
 /// and the keys that place is given, written as the page writes them (`⇧⌘Z`, `P`, `Esc`; empty:
 /// none); or, `default`, its keys by default given back (the keys then unread).
@@ -906,9 +997,9 @@ pub mod commands {
     use super::{
         BranchArgs, CameraArgs, ColourArgs, DocumentArgs, EditorState, EntityArgs, FilterArgs,
         FlyArgs, FoldArgs, LayoutSizeArgs, LogFilterArgs, LookArgs, ModuleArgs, MoveArgs, NameArgs,
-        PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
-        SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs,
-        UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
+        NavigationList, PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs,
+        SettingArgs, SettingNameArgs, ShortcutArgs, ShortcutList, ShowArgs, SlideArgs, SpeedArgs,
+        SwitchArgs, TabArgs, UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
     };
     use super::{
         CalibratorLayoutArgs, CalibratorSplitArgs, CalibratorStatus, DebugMenu, DebugRow,
@@ -4237,6 +4328,54 @@ pub mod commands {
         ))
     }
 
+    /// List the profiles of the navigation, the one chosen, their gestures and their keys.
+    ///
+    /// `setting.set` changes them: `editor.navigation.profile`, and for the profile `custom` each
+    /// gesture (`editor.navigation.custom_orbit`, `custom_pan`, `custom_dolly`,
+    /// `custom_left_drag`, `custom_fly`).
+    #[command(name = "editor.navigation.list", effect = observe, example(args = "{}"))]
+    pub(crate) fn navigation_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<NavigationList, CommandError> {
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        Ok(crate::navigation_profile::listed(
+            session.settings.followed().navigation.now(),
+        ))
+    }
+
+    /// List the shortcut of every action a key plays.
+    #[command(name = "editor.shortcut.list", effect = observe, example(args = "{}"))]
+    pub(crate) fn shortcut_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ShortcutList, CommandError> {
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        Ok(session.shortcuts.listed())
+    }
+
+    /// Put back the keys of the profile of the navigation for every action.
+    ///
+    /// The keys a person gave are forgotten. Unchanged when none was given.
+    #[command(name = "editor.shortcut.restore", effect = control, example(args = "{}"))]
+    pub(crate) fn shortcut_restore(
+        _args: &NoArgs,
+        _result: &mut NoResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        Ok(if session(ctx)?.shortcuts.restore() {
+            Applied::Done
+        } else {
+            Applied::Unchanged
+        })
+    }
+    #[plan]
+    fn shortcut_restore_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(plan_of(
+            "every shortcut takes back the keys of the profile of the navigation".to_owned(),
+        ))
+    }
+
     /// Give a place of the shortcut of an action a combination of keys, or empty it.
     ///
     /// The action by its name (that of its command, and `:` and a variant where two play the
@@ -5103,7 +5242,7 @@ pub(crate) const fn panel_title(panel: PanelId) -> Label {
 
 /// A key that plays an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyMatch {
+pub(crate) enum KeyMatch {
     /// A key of this name, under any layout of the keyboard.
     Named(NamedKey),
     /// A key that gives this sign, under the layout of the keyboard, without Command, Control
@@ -5196,7 +5335,7 @@ const FLY_WAYS: [(Way, Action); 6] = [
 /// or ←, D or →, E and Q fly while a button holds the flight). A key and its other forms (the same
 /// key named, or at its place, or on the keypad) fill one place: a place given another combination
 /// drops them all.
-const KEYS: &[(KeyMatch, Action, usize)] = &[
+const KEYS: &[ProfileKey] = &[
     (KeyMatch::CommandPlace(KeyPlace::KeyQ), Action::Quit, 0),
     (
         KeyMatch::CommandPlace(KeyPlace::Comma),
@@ -5255,6 +5394,11 @@ const LAST_SLOT: u64 = SLOTS as u64 - 1;
 /// actions play the same command (`editor.camera.step:forward`).
 pub(crate) fn binding_name(rank: usize) -> Option<&'static str> {
     BOUND_NAMES.get(rank).map(String::as_str)
+}
+
+/// The name of `action` ([`binding_name`]), if a key plays it.
+pub(crate) fn binding_of(action: Action) -> Option<&'static str> {
+    binding_name(bound_rank(action)?)
 }
 
 /// The place among [`BOUND`] of the action named `name` ([`binding_name`]), if one has it.
@@ -5397,6 +5541,9 @@ pub(crate) const SHORTCUTS_FILE: &str = "shortcuts.txt";
 pub(crate) struct Shortcuts {
     held: [[Held; SLOTS]; BOUND_COUNT],
     words: [t3dd_controls::widgets::Small; BOUND_COUNT],
+    /// The keys the profile of the navigation gives in the place of the editor's
+    /// (`navigation_profile.rs`): the keys by default are read with them.
+    profile: &'static [ProfileKey],
     /// How many times a place changed: what shows them reads them again only when it moved.
     version: u64,
 }
@@ -5407,12 +5554,66 @@ impl Shortcuts {
         let mut shortcuts = Self {
             held: [[Held::Default; SLOTS]; BOUND_COUNT],
             words: [t3dd_controls::widgets::Small::new(); BOUND_COUNT],
+            profile: &[],
             version: 0,
         };
         for rank in 0..BOUND_COUNT {
             shortcuts.write_words(rank);
         }
         shortcuts
+    }
+
+    /// The keys by default become the editor's with those of the profile `keys` over them; what a
+    /// person gave stays, and plays first.
+    pub(crate) fn follow_profile(&mut self, keys: &'static [ProfileKey]) {
+        if std::ptr::eq(self.profile, keys) {
+            return;
+        }
+        self.profile = keys;
+        for rank in 0..BOUND_COUNT {
+            self.write_words(rank);
+        }
+        self.version += 1;
+    }
+
+    /// The keys of the profile followed ([`Self::follow_profile`]).
+    pub(crate) fn profile(&self) -> &'static [ProfileKey] {
+        self.profile
+    }
+
+    /// Every place back to its keys by default, those of the profile: whether one changed.
+    pub(crate) fn restore(&mut self) -> bool {
+        let changed = self.held != [[Held::Default; SLOTS]; BOUND_COUNT];
+        if changed {
+            self.held = [[Held::Default; SLOTS]; BOUND_COUNT];
+            for rank in 0..BOUND_COUNT {
+                self.write_words(rank);
+            }
+            self.version += 1;
+        }
+        changed
+    }
+
+    /// The keys by default, in the order they are read: those of the profile, then the editor's in
+    /// the places the profile leaves alone.
+    fn default_keys(&self) -> impl Iterator<Item = &'static ProfileKey> {
+        let profile = self.profile;
+        let left_alone = move |(_, action, slot): &&ProfileKey| {
+            !profile
+                .iter()
+                .any(|(_, other, place)| other == action && place == slot)
+        };
+        profile.iter().chain(KEYS.iter().filter(left_alone))
+    }
+
+    /// The combinations by default of the places of the shortcut of `action` ([`defaults`]), the
+    /// profile's over the editor's.
+    pub(crate) fn defaults(&self, action: Action) -> [Option<Combination>; SLOTS] {
+        std::array::from_fn(|slot| {
+            self.default_keys()
+                .filter(|(_, known, place)| *known == action && *place == slot)
+                .find_map(|(key, ..)| key.combination())
+        })
     }
 
     /// How many times a place changed.
@@ -5427,7 +5628,7 @@ impl Shortcuts {
 
     /// The combination each place of the shortcut of `action` holds.
     pub(crate) fn combinations(&self, action: Action) -> [Option<Combination>; SLOTS] {
-        held_combinations(self.places(action), defaults(action))
+        held_combinations(self.places(action), self.defaults(action))
     }
 
     /// Gives the place `slot` of the shortcut of `action` what `held` says: its keys by default,
@@ -5462,7 +5663,8 @@ impl Shortcuts {
                     continue;
                 }
                 let keep = (other == rank).then_some(slot);
-                if drop_combination(&mut self.held[other], defaults(holder), combination, keep) {
+                let defaults = self.defaults(holder);
+                if drop_combination(&mut self.held[other], defaults, combination, keep) {
                     self.write_words(other);
                     changed = true;
                     if other != rank {
@@ -5514,7 +5716,7 @@ impl Shortcuts {
     /// version, an action or a place unknown, keys no press makes. Nothing is half read.
     pub(crate) fn read(
         text: &str,
-        boost: crate::settings::BoostKey,
+        (boost, profile): (crate::settings::BoostKey, &'static [ProfileKey]),
     ) -> Result<(Self, Vec<LeftOut>, bool), String> {
         let mut lines = text.lines();
         // The version before named an action by its number, which never changed.
@@ -5524,6 +5726,7 @@ impl Shortcuts {
             _ => return Err(format!("its first line is not « {SHORTCUTS_HEAD} »")),
         };
         let mut shortcuts = Self::new();
+        shortcuts.follow_profile(profile);
         let mut left_out = Vec::new();
         let mut signs_read = false;
         for line in lines {
@@ -5585,6 +5788,21 @@ impl Shortcuts {
             shortcuts.write_words(rank);
         }
         Ok((shortcuts, left_out, signs_read))
+    }
+
+    /// The shortcut of every action as it stands: what `editor.shortcut.list` answers.
+    fn listed(&self) -> ShortcutList {
+        let row = |action: Action| ShortcutRow {
+            action: binding_of(action).unwrap_or_default().to_owned(),
+            keys: self
+                .combinations(action)
+                .map(|keys| keys.map_or_else(String::new, combination_words))
+                .into(),
+            given: self.places(action) != [Held::Default; SLOTS],
+        };
+        ShortcutList {
+            shortcuts: BOUND.into_iter().map(row).collect(),
+        }
     }
 
     /// The words a menu or a tooltip writes beside `action`: its first combination, if a key
@@ -5681,7 +5899,7 @@ impl Shortcuts {
                 }
             }
         }
-        KEYS.iter()
+        self.default_keys()
             .find(|(key, action, slot)| {
                 let kept =
                     bound_rank(*action).is_some_and(|rank| held(rank, *slot) == Held::Default);
@@ -5959,7 +6177,9 @@ pub(crate) fn place_sign(name: &str) -> Option<char> {
 impl KeyMatch {
     /// The combination of this key as a control reads it (a letter or a sign, a named key, the
     /// keys held), if it has one: what the capture of a shortcut shows.
-    fn combination(self) -> Option<(t3dd_controls::widgets::Key, t3dd_controls::widgets::Mods)> {
+    pub(crate) fn combination(
+        self,
+    ) -> Option<(t3dd_controls::widgets::Key, t3dd_controls::widgets::Mods)> {
         use t3dd_controls::widgets::{Key as Pressed, Mods};
         let place = sign_at;
         let (key, mods) = match self {
@@ -9922,7 +10142,7 @@ mod capture_tests {
         ));
         assert!(shortcuts.set(Action::TogglePause, 0, Held::Given(None)));
         let words = shortcuts.written();
-        let (read, _, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
+        let (read, _, _) = match Shortcuts::read(&words, (crate::settings::BoostKey::Shift, &[])) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
@@ -9944,7 +10164,7 @@ mod capture_tests {
             format!("{words}nothing\n"),
         ] {
             assert!(
-                Shortcuts::read(&wrong, crate::settings::BoostKey::Shift).is_err(),
+                Shortcuts::read(&wrong, (crate::settings::BoostKey::Shift, &[])).is_err(),
                 "{wrong}"
             );
         }
@@ -9962,7 +10182,7 @@ mod capture_tests {
         let head = super::SHORTCUTS_HEAD_NUMBERED;
         let words = format!("{head}\nplace {pause} 0 R\nplace {undo} 1 G\n");
         let (read, left_out, signs_read) =
-            match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
+            match Shortcuts::read(&words, (crate::settings::BoostKey::Shift, &[])) {
                 Ok(read) => read,
                 Err(why) => panic!("{why}: {words}"),
             };
@@ -9973,7 +10193,7 @@ mod capture_tests {
         // A way of the flight given a letter by that version: said, its key read by its place.
         let back = bound_rank(super::FLY_WAYS[1].1).unwrap_or(usize::MAX);
         let flight = format!("{words}place {back} 1 J\n");
-        let signs = Shortcuts::read(&flight, crate::settings::BoostKey::Shift)
+        let signs = Shortcuts::read(&flight, (crate::settings::BoostKey::Shift, &[]))
             .map(|(_, _, signs_read)| signs_read);
         assert_eq!(signs, Ok(true), "{flight}");
         let letter = |sign| (Key::Letter(sign), Mods::NONE);
@@ -10015,10 +10235,11 @@ mod capture_tests {
             "taken from it"
         );
         let words = shortcuts.written();
-        let (read, left_out, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
-            Ok(read) => read,
-            Err(why) => panic!("{why}: {words}"),
-        };
+        let (read, left_out, _) =
+            match Shortcuts::read(&words, (crate::settings::BoostKey::Shift, &[])) {
+                Ok(read) => read,
+                Err(why) => panic!("{why}: {words}"),
+            };
         assert_eq!(left_out, [], "nothing to tell: {words}");
         for action in BOUND {
             assert_eq!(read.places(action), shortcuts.places(action), "{action:?}");
@@ -10041,10 +10262,11 @@ mod capture_tests {
             name(rank),
             name(left_rank)
         );
-        let (read, left_out, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
-            Ok(read) => read,
-            Err(why) => panic!("{why}: {words}"),
-        };
+        let (read, left_out, _) =
+            match Shortcuts::read(&words, (crate::settings::BoostKey::Shift, &[])) {
+                Ok(read) => read,
+                Err(why) => panic!("{why}: {words}"),
+            };
         let shift_up = (Key::Up, Mods::NONE.with_shift(true));
         assert_eq!(left_out, [(shift_up, back, Label::ShortcutKeyAlone)]);
         assert_eq!(read.places(back), [Held::Default; SLOTS]);

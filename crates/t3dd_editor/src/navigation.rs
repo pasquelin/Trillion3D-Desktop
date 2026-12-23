@@ -1,18 +1,14 @@
 //! How the mouse and the keys drive the camera of the view (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/033-etudes-trillion3d-interface-interaction.md`
-//! §5.1, the profile `studio`, the editor's own and the one it opens on): Option and a drag of the
-//! left button turn the camera around what it looks at; the middle button, or Shift, Option and
-//! the left button, slide the view; Option and a drag of the right button bring it closer; the left
-//! button alone walks (up and down the mouse goes forward and back along the floor, left and right
-//! it turns the head); the right button alone turns the head where the camera stands. While a
-//! button of the mouse is held in the view (the left, or the right alone), the keys of the shortcuts
-//! of the flight fly it, by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up,
-//! Q down, Shift held faster (`command.rs`, the page of the shortcuts gives them others); never
-//! with Command or Control held. Out of a flight these letters are the commands' again, or kept by
-//! a row the engine has not yet (S, kept by « Échelle »).
+//! §5.1). Which press starts which gesture, and when the keys fly, is the profile's
+//! (`editor.navigation.profile`, `navigation_profile.rs`); here, what each gesture does to the
+//! camera, the flight on the keys and the wheel. By default the shortcuts of the flight are W or ↑
+//! forward, S or ↓ back, A or ← left, D or → right, E up, Q down, Shift held faster (`command.rs`,
+//! the page of the shortcuts gives them others); never with Command or Control held. While a button
+//! holds the flight they are the camera's; out of it, the commands' first, and in a profile whose
+//! keys always fly, the camera's when no command has them.
 //!
 //! Every move plays a command (`editor.camera.*`): one call a move of the pointer, one an image of
-//! a flight, never more. The rectangle that chooses (Control, Option and the left button) and the
-//! other profiles are not here yet.
+//! a flight, never more; a notch of the wheel, two at most (closer, then aside to the pointer).
 
 use std::time::Instant;
 
@@ -46,41 +42,11 @@ pub(crate) enum Gesture {
 }
 
 impl Gesture {
-    /// What a press of `button` with the keys `held` starts in the view, as the profile `studio`
-    /// reads it, the gestures that add a key first: none for Control and Option with the left
-    /// button (the rectangle that chooses, not here yet).
-    pub(crate) fn of(button: ViewButton, held: KeyModifiers) -> Option<Self> {
-        let (option, shift, control) = (
-            held.holds(KeyModifiers::ALT),
-            held.holds(KeyModifiers::SHIFT),
-            held.holds(KeyModifiers::CONTROL),
-        );
-        Some(match button {
-            ViewButton::Left if option && control => return None,
-            ViewButton::Left if option && shift => Self::Pan,
-            ViewButton::Left if option => Self::Orbit,
-            ViewButton::Left => Self::Walk,
-            ViewButton::Middle => Self::Pan,
-            ViewButton::Right if option => Self::Dolly,
-            ViewButton::Right => Self::Look,
-        })
-    }
-
-    /// Whether the keys of movement fly while `button` holds it: the left button whatever it
-    /// does, the right one when it turns the head; never the middle one, nor the right one that
-    /// brings the camera closer.
-    pub(crate) fn flies(self, button: ViewButton) -> bool {
-        match button {
-            ViewButton::Left => true,
-            ViewButton::Right => self == Self::Look,
-            ViewButton::Middle => false,
-        }
-    }
-
     /// Whether it waits for the pointer to leave the reach of a click before it moves the camera:
-    /// the walk, so that a hand that shakes on a click still chooses.
-    pub(crate) fn waits_for_a_drag(self) -> bool {
-        self == Self::Walk
+    /// one the left button alone makes (`held`: no Option), so that a hand that shakes on a click
+    /// still chooses.
+    pub(crate) fn waits_for_a_drag(self, button: ViewButton, held: KeyModifiers) -> bool {
+        self == Self::Walk || (button == ViewButton::Left && !held.holds(KeyModifiers::ALT))
     }
 
     /// The action of a move of the pointer by `moved` pixels (across, down) during it, `scale`
@@ -151,6 +117,8 @@ const WAY_COUNT: usize = Way::ALL.len();
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Flight {
     holder: Option<ViewButton>,
+    /// Whether the keys held fly with no button: a profile whose keys always fly took them.
+    free: bool,
     keys: [[Option<KeyPlace>; SLOTS]; WAY_COUNT],
     stepped: Option<Instant>,
 }
@@ -161,9 +129,16 @@ impl Flight {
         self.holder = Some(button);
     }
 
-    /// `button` let go: the flight ends if it held it, the keys it held with it.
-    pub(crate) fn let_go(&mut self, button: ViewButton) {
-        if self.holder == Some(button) {
+    /// `button` let go: the flight ends if it held it, the keys it held with it; where the keys
+    /// always fly (`always`), those still held go on.
+    pub(crate) fn let_go(&mut self, button: ViewButton, always: bool) {
+        if self.holder != Some(button) {
+            return;
+        }
+        if always {
+            self.holder = None;
+            self.free = true;
+        } else {
             *self = Self::default();
         }
     }
@@ -178,11 +153,21 @@ impl Flight {
         self.holder.is_some()
     }
 
+    /// Whether the right button holds the flight: the wheel changes the speed of the camera then.
+    pub(crate) fn held_by_the_right(&self) -> bool {
+        self.holder == Some(ViewButton::Right)
+    }
+
+    /// The keys pressed next fly with no button held (a profile whose keys always fly).
+    pub(crate) fn free(&mut self) {
+        self.free = true;
+    }
+
     /// The ways the camera flies, forward, right and up, each -1, 0 or 1, if it flies: a way held
     /// during a flight, two opposite keys cancelling (going nowhere, nothing is played, and no
     /// image is asked for it).
     fn going(&self) -> Option<(f32, f32, f32)> {
-        if !self.held() {
+        if !self.held() && !self.free {
             return None;
         }
         let held =
@@ -201,11 +186,11 @@ impl Flight {
     }
 
     /// The key at `code`, whose shortcut flies `way`, pressed at `now`: whether the flight takes
-    /// it (while a button holds the flight). The way goes on until every key held for it is let
+    /// it (while a button holds the flight, or the keys fly free). The way goes on until every key held for it is let
     /// go; a key that repeats is held once. A flight that starts to go somewhere starts its
     /// clock.
     pub(crate) fn key_down(&mut self, way: Way, code: KeyPlace, now: Instant) -> bool {
-        if !self.held() {
+        if !self.held() && !self.free {
             return false;
         }
         let was = self.flies();
@@ -265,6 +250,41 @@ impl Flight {
     }
 }
 
+/// What `lines` of the wheel do over the view, `height` pixels high, the pointer at `from_middle`
+/// pixels of its middle (across, down), for `camera` as it stands: the camera comes closer, then
+/// (`editor.navigation.wheel_to_pointer`) it slides, so that the point under the pointer, as far as
+/// what the camera looks at, stays under it.
+pub(crate) fn wheel_steps(
+    lines: f32,
+    (from_middle, height): ((f64, f64), f64),
+    camera: &Camera,
+    rules: &NavigationSettings,
+) -> (Action, Option<Action>) {
+    let closer = Action::Camera(0.0, 0.0, lines);
+    if !rules.wheel_to_pointer {
+        return (closer, None);
+    }
+    let mut after = *camera;
+    after.approach(lines);
+    let gained = f64::from(camera.framed_height() - after.framed_height());
+    let per_pixel = gained / height.max(f64::MIN_POSITIVE);
+    let aside = (
+        (from_middle.0 * per_pixel) as f32,
+        (-from_middle.1 * per_pixel) as f32,
+    );
+    let slides = aside != (0.0, 0.0);
+    (closer, slides.then_some(Action::Slide(aside.0, aside.1)))
+}
+
+/// The speed of the camera, `speed` metres a second, after `lines` of the wheel turned during a
+/// flight: `editor.navigation.fly_speed_per_notch` times faster each, within the bounds of
+/// `editor.navigation.fly_speed`.
+pub(crate) fn wheel_speed(speed: f32, lines: f32, rules: &NavigationSettings) -> f32 {
+    let bounds = NavigationSettings::FLY_SPEED_RANGE;
+    (speed * t3dd_math::transcendental::pow_f32(rules.fly_speed_per_notch as f32, lines))
+        .clamp(*bounds.start() as f32, *bounds.end() as f32)
+}
+
 /// Whether the key of the boost `key` (`editor.navigation.boost_key`) is held among `held`: a
 /// flight goes faster while it is. Held during a flight, Option starts no gesture either: a press
 /// during a flight starts none, the gesture under way keeping the mouse.
@@ -280,35 +300,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-
-    /// The gestures of the profile `studio`: Option and the left button orbit, the left alone walks,
-    /// the middle or Shift, Option and the left slide, Option and the right bring closer, the right
-    /// alone looks around; Control and Option with the left start nothing here.
-    #[test]
-    fn each_button_and_its_keys_start_the_gesture_of_the_profile_studio() {
-        let none = KeyModifiers::NONE;
-        let option = KeyModifiers::ALT;
-        let left = ViewButton::Left;
-        assert_eq!(Gesture::of(left, none), Some(Gesture::Walk));
-        assert_eq!(Gesture::of(left, option), Some(Gesture::Orbit));
-        assert_eq!(
-            Gesture::of(left, option.with(KeyModifiers::SHIFT, true)),
-            Some(Gesture::Pan)
-        );
-        assert_eq!(
-            Gesture::of(left, option.with(KeyModifiers::CONTROL, true)),
-            None
-        );
-        assert_eq!(Gesture::of(ViewButton::Middle, none), Some(Gesture::Pan));
-        assert_eq!(Gesture::of(ViewButton::Middle, option), Some(Gesture::Pan));
-        assert_eq!(Gesture::of(ViewButton::Right, option), Some(Gesture::Dolly));
-        assert_eq!(Gesture::of(ViewButton::Right, none), Some(Gesture::Look));
-        // The keys fly under the left button and the right that looks, never the others.
-        assert!(Gesture::Walk.flies(left) && Gesture::Orbit.flies(left));
-        assert!(Gesture::Look.flies(ViewButton::Right));
-        assert!(!Gesture::Dolly.flies(ViewButton::Right));
-        assert!(!Gesture::Pan.flies(ViewButton::Middle));
-    }
 
     /// The senses and the speeds of the web editor: a drag of the whole height turns a full turn,
     /// the world following the hand; the walk goes forward as the mouse goes up, a hundred points
@@ -401,9 +392,9 @@ mod tests {
         );
         flight.key_up(KeyPlace::KeyW, later(10_060));
         // A button that does not hold it let go: nothing ends.
-        flight.let_go(ViewButton::Left);
+        flight.let_go(ViewButton::Left, false);
         assert!(flight.flies());
-        flight.let_go(ViewButton::Right);
+        flight.let_go(ViewButton::Right, false);
         assert!(!flight.held() && !flight.flies());
         assert_eq!(flight.step(later(10_100), (4.0, false), &rules), None);
     }
@@ -446,6 +437,75 @@ mod tests {
         };
         assert_eq!(forward, 1.0);
         assert!((metres - 0.2).abs() < 1e-5, "from the key let go: {metres}");
+    }
+
+    /// Where the keys always fly, they fly with no button held; a button let go leaves those still
+    /// held flying; the flight ended, none does.
+    #[test]
+    fn the_keys_that_always_fly_need_no_button() {
+        let (start, later, rules, mut flight) = flight_start();
+        flight.free();
+        assert!(flight.key_down(Way::Forward, KeyPlace::KeyW, start));
+        assert!(!flight.held() && flight.step(later(50), (4.0, false), &rules).is_some());
+        flight.hold(ViewButton::Right);
+        assert!(flight.held_by_the_right());
+        flight.let_go(ViewButton::Right, true);
+        assert!(!flight.held() && flight.flies(), "W is still held");
+        flight.key_up(KeyPlace::KeyW, later(60));
+        assert!(!flight.flies());
+        assert!(flight.key_down(Way::Back, KeyPlace::KeyS, later(70)));
+        flight.end();
+        assert!(!flight.flies());
+    }
+
+    /// The left button alone waits for a drag whatever it does; with Option, its orbit starts at
+    /// once.
+    #[test]
+    fn the_left_button_alone_waits_for_a_drag() {
+        let (left, none) = (ViewButton::Left, KeyModifiers::NONE);
+        assert!(Gesture::Walk.waits_for_a_drag(left, none));
+        assert!(Gesture::Orbit.waits_for_a_drag(left, none));
+        assert!(!Gesture::Orbit.waits_for_a_drag(left, KeyModifiers::ALT));
+        assert!(!Gesture::Orbit.waits_for_a_drag(ViewButton::Middle, none));
+    }
+
+    /// The wheel closes in on the point under the pointer: what lay there before lies there after;
+    /// in the middle, or the setting off, the camera only comes closer.
+    #[test]
+    fn the_wheel_keeps_the_point_under_the_pointer() {
+        let camera = Camera::start();
+        let mut rules = NavigationSettings::default();
+        let (height, at) = (800.0, (200.0, -100.0));
+        let (closer, aside) = wheel_steps(2.0, (at, height), &camera, &rules);
+        let (Action::Camera(_, _, steps), Some(Action::Slide(right, up))) = (closer, aside) else {
+            panic!("closer, then aside: {closer:?} {aside:?}");
+        };
+        let mut after = camera;
+        after.approach(steps);
+        let lies =
+            |camera: &Camera, pixels: f64| pixels * f64::from(camera.framed_height()) / height;
+        assert!(right > 0.0 && up > 0.0, "towards the pointer: {right} {up}");
+        assert!((lies(&camera, at.0) - lies(&after, at.0) - f64::from(right)).abs() < 1e-4);
+        assert!((lies(&camera, -at.1) - lies(&after, -at.1) - f64::from(up)).abs() < 1e-4);
+        assert_eq!(
+            wheel_steps(2.0, ((0.0, 0.0), height), &camera, &rules).1,
+            None
+        );
+        rules.wheel_to_pointer = false;
+        assert_eq!(wheel_steps(2.0, (at, height), &camera, &rules).1, None);
+    }
+
+    /// A notch in flight makes the camera faster by the factor of its setting, one back slower,
+    /// never past the bounds of the speed.
+    #[test]
+    fn the_wheel_in_flight_changes_the_speed_within_its_bounds() {
+        let rules = NavigationSettings::default();
+        let faster = wheel_speed(4.0, 1.0, &rules);
+        assert!((f64::from(faster) - 4.0 * rules.fly_speed_per_notch).abs() < 1e-4);
+        assert!((wheel_speed(faster, -1.0, &rules) - 4.0).abs() < 1e-4);
+        let bounds = NavigationSettings::FLY_SPEED_RANGE;
+        assert_eq!(f64::from(wheel_speed(4.0, 1e3, &rules)), *bounds.end());
+        assert_eq!(f64::from(wheel_speed(4.0, -1e3, &rules)), *bounds.start());
     }
 
     /// The key of the boost chosen, and it alone, makes a flight faster: Option when it is Option,

@@ -1976,13 +1976,84 @@ impl Running {
         }
     }
 
+    /// What the mouse and the keys of movement do in the view (`editor.navigation.profile`).
+    fn scheme(&self) -> crate::navigation_profile::Scheme {
+        crate::navigation_profile::Scheme::of(self.session.settings.followed().navigation.now())
+    }
+
+    /// `button` let go of the flight ([`crate::navigation::Flight::let_go`]).
+    fn end_flight(&mut self, button: ViewButton) {
+        let always = self.scheme().fly == crate::navigation_profile::FlyMode::Always;
+        self.flight.let_go(button, always);
+    }
+
+    /// The key at `physical` (`logical` as it types) flies the camera with no button held, where
+    /// the profile says so: after the commands, which have it first, while the view has the keys
+    /// and no control has them. The arrows fly under a button alone.
+    fn fly_free(&mut self, logical: &LogicalKey<'_>, physical: Option<KeyPlace>) {
+        use t3dd_platform::NamedKey;
+        let forward = Action::Fly(1.0, 0.0, 0.0, 0.0);
+        let editor = &self.session.editor;
+        let arrow = matches!(
+            logical,
+            LogicalKey::Named(
+                NamedKey::ArrowUp
+                    | NamedKey::ArrowDown
+                    | NamedKey::ArrowLeft
+                    | NamedKey::ArrowRight
+            )
+        );
+        if self.scheme().fly != crate::navigation_profile::FlyMode::Always
+            || arrow
+            || self.focus.is_some()
+            || !self.hand.hears(forward)
+            || !forward.key_heard(editor.history.in_front(), false)
+        {
+            return;
+        }
+        let boost = self.session.settings.followed().navigation.now().boost_key;
+        if let Some(code) = physical
+            && let Some(way) =
+                (self.session.shortcuts).way_of((physical, logical), self.modifiers, boost)
+        {
+            self.flight.free();
+            self.woken |= self.flight.key_down(way, code, Instant::now());
+        }
+    }
+
+    /// The wheel turned by `lines` over the view, the pointer at `at`: the camera comes closer to
+    /// what is under the pointer; while the right button holds a flight, its speed changes.
+    fn wheel_view(&mut self, at: (f64, f64), lines: f32) {
+        use crate::navigation::{wheel_speed, wheel_steps};
+        let rules = self.session.settings.followed().navigation.now();
+        let camera = &self.session.editor.camera;
+        if self.flight.held_by_the_right() {
+            let speed = wheel_speed(camera.speed(), lines, rules);
+            self.call_step(Action::CameraSpeed(speed), Source::Mouse);
+            return;
+        }
+        let view = self.zones.view;
+        let half = |size: i64| size as f64 / crate::numbers::TWICE_F64;
+        let from_middle = (
+            at.0 - view.x as f64 - half(view.w),
+            at.1 - view.y as f64 - half(view.h),
+        );
+        let (closer, aside) = wheel_steps(lines, (from_middle, view.h as f64), camera, rules);
+        let most = self.travel_most();
+        self.call_step(closer, Source::Mouse);
+        if let Some(aside) = aside {
+            self.call_step(aside.within_travel(most), Source::Mouse);
+        }
+    }
+
     /// A button of the mouse went down in the view at `at`: the gesture of the camera it starts
     /// with the keys held (`navigation.rs`), and the flight on the keys it holds.
     fn start_camera(&mut self, button: ViewButton, at: (f64, f64)) {
-        let Some(gesture) = CameraGesture::of(button, self.modifiers) else {
+        let scheme = self.scheme();
+        let Some(gesture) = scheme.gesture(button, self.modifiers) else {
             return;
         };
-        if gesture.flies(button) {
+        if scheme.flies(gesture, button) {
             self.flight.hold(button);
         }
         // A gesture of its own: no move of one before is played for it.
@@ -2057,7 +2128,7 @@ impl Running {
     /// moves of the pointer played first.
     fn end_camera(&mut self, button: ViewButton) {
         self.play_gesture_moves();
-        self.flight.let_go(button);
+        self.end_flight(button);
         if matches!(self.drag, Some(Drag::Camera(held, ..)) if held == button) {
             self.drag = None;
         }
@@ -3246,6 +3317,10 @@ impl Running {
             return;
         }
         self.navigation_version = followed.version();
+        // The keys of the profile at once; a flight under way ends, what holds it may differ.
+        let keys = self.scheme().keys();
+        self.session.shortcuts.follow_profile(keys);
+        self.flight.end();
         self.take_speeds();
         self.layer_stale = true;
         self.woken = true;
@@ -6319,8 +6394,14 @@ impl Running {
 
     /// Plays what a press in the bars of tools asked; the bars are drawn again with the view.
     fn play_tools(&mut self, ask: ToolAsk) {
-        if let ToolAsk::Play(action) = ask {
-            self.call(action, Source::Button);
+        match ask {
+            ToolAsk::Play(action) => self.call(action, Source::Button),
+            // Kept from one opening to the next, where the window of the settings keeps it.
+            ToolAsk::Profile(profile) => {
+                let name = crate::settings::NavigationSettings::PROFILE_NAME.to_owned();
+                self.apply_settings(&[(name, profile.rank().to_string())]);
+            }
+            ToolAsk::None => {}
         }
         self.woken = true;
     }
@@ -9963,7 +10044,10 @@ impl App {
         // The shortcuts the person gave, beside it.
         if let Some(path) = self.preferences_file(command::SHORTCUTS_FILE) {
             let log = (&mut log, language);
-            let boost = session.settings.followed().navigation.now().boost_key;
+            let rules = session.settings.followed().navigation.now();
+            let boost = rules.boost_key;
+            let scheme = crate::navigation_profile::Scheme::of(rules);
+            session.shortcuts.follow_profile(scheme.keys());
             restore_shortcuts(
                 (&path, boost),
                 &mut session.shortcuts,
@@ -10721,8 +10805,10 @@ impl App {
         let action = running
             .session
             .key_action(logical, physical, running.modifiers);
-        if let Some(action) = action {
-            running.call_key(action);
+        match action {
+            Some(action) => running.call_key(action),
+            None if to == KeysTo::Main => running.fly_free(logical, physical),
+            None => {}
         }
     }
 
@@ -10743,10 +10829,10 @@ impl App {
         // The clock first: a menu the pointer leaves closes from now.
         running.clock_menus();
         match (running.drag, cursor) {
-            (Some(Drag::Camera(_, gesture, from)), Some(at)) => {
+            (Some(Drag::Camera(button, gesture, from)), Some(at)) => {
                 // A walk waits for the pointer to leave the reach of a click: a hand that shakes
                 // on a click still chooses; its first step covers the whole way from the press.
-                if gesture.waits_for_a_drag()
+                if gesture.waits_for_a_drag(button, running.modifiers)
                     && !running.camera_moved
                     && running
                         .pressed_at
@@ -10979,7 +11065,7 @@ impl App {
             }
             running.scrolled();
         } else if running.in_scene(cursor) {
-            running.call_step(Action::Camera(0.0, 0.0, lines), Source::Mouse);
+            running.wheel_view(cursor, lines);
         }
     }
 
@@ -11122,7 +11208,7 @@ impl App {
                     Some(Drag::Camera(button, ..)) if button != ViewButton::Left => None,
                     _ => running.drag.take(),
                 };
-                running.flight.let_go(ViewButton::Left);
+                running.end_flight(ViewButton::Left);
                 // The icon held is let go: a click, or carried, it lands where it is aimed.
                 if let Some(Drag::Rail(panel, held)) = drag {
                     running.drop_rail(panel, held);
@@ -14459,10 +14545,11 @@ fn restore_shortcuts(
     events: &mut EventsLog,
 ) {
     let named = ("the shortcuts", Label::ShortcutsUnread);
+    let profile = shortcuts.profile();
     let (log, language) = log;
     let Some((kept, left_out, signs_read)) = read_kept(
         path,
-        |text| command::Shortcuts::read(text, boost),
+        |text| command::Shortcuts::read(text, (boost, profile)),
         named,
         (&mut *log, language),
         events,

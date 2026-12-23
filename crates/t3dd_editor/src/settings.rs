@@ -8,6 +8,9 @@
 //! the platform nor a scene, T-EDI-6); the source Global joins them with the demand A of
 //! `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/004-editeur-reglages-ecarts-risques-et-questions.md` §13.5.
 
+use crate::navigation_profile::{
+    CustomDolly, CustomLeftDrag, CustomOrbit, CustomPan, FlyMode, NavigationProfile,
+};
 use t3dd_engine::settings::foundation::{DEFAULT_STOP_USER_FILES_BUDGET_MS, StopSettings};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 use t3dd_settings::{FactView, SettingChoice, SettingList, SettingSetDecl, SettingValue, Settings};
@@ -911,6 +914,66 @@ pub(crate) struct NavigationSettings {
               origin = "trillion3d: the step bounded to 0.1 s of the web editor (engine/navigation.ts, commit 7a9fe9d0)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) fly_step_most_ms: u32,
+
+    /// The profile of the mouse and of the keys: the editor's own (`studio`), the gestures another
+    /// application gives (`walk_and_fly`, `unity`, `blender`, `roblox`), or `custom`.
+    #[reflect(editor(title = "Navigation scheme", category = "view"))]
+    #[setting(default = NavigationProfile::Studio, machine = none,
+              origin = "trillion3d: the web editor opens on its own profile (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) profile: NavigationProfile,
+
+    /// What turns the camera around what it looks at, in the profile `custom`.
+    #[reflect(editor(title = "Turn with", category = "view"))]
+    #[setting(default = CustomOrbit::LeftAlt, machine = none,
+              origin = "trillion3d: the profile « custom » of the web editor (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) custom_orbit: CustomOrbit,
+
+    /// What slides the view, in the profile `custom`; the middle button that already turns the
+    /// camera slides with Shift.
+    #[reflect(editor(title = "Slide with", category = "view"))]
+    #[setting(default = CustomPan::Middle, machine = none,
+              origin = "trillion3d: the profile « custom » of the web editor (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) custom_pan: CustomPan,
+
+    /// What brings the camera closer, in the profile `custom`.
+    #[reflect(editor(title = "Move closer with", category = "view"))]
+    #[setting(default = CustomDolly::RightAlt, machine = none,
+              origin = "trillion3d: the profile « custom » of the web editor (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) custom_dolly: CustomDolly,
+
+    /// What the left button alone does, in the profile `custom`, unless it turns the camera.
+    #[reflect(editor(title = "The left button alone", category = "view"))]
+    #[setting(default = CustomLeftDrag::Walk, machine = none,
+              origin = "trillion3d: the profile « custom » of the web editor (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) custom_left_drag: CustomLeftDrag,
+
+    /// When the keys of movement fly, in the profile `custom`.
+    #[reflect(editor(title = "Movement keys", category = "view"))]
+    #[setting(default = FlyMode::AnyButton, machine = none,
+              origin = "trillion3d: the profile « custom » of the web editor (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) custom_fly: FlyMode,
+
+    /// How many times faster the camera flies for each notch of the wheel turned while the right
+    /// button holds a flight (as many times slower the other way).
+    #[reflect(range(1.0..=2.0), unit = "ratio", editor(title = "Speed of a notch in flight", category = "view"))]
+    #[setting(default = 1.15, machine = none,
+              origin = "trillion3d: the factor of a notch of the web editor (engine/navigation.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) fly_speed_per_notch: f64,
+
+    /// Whether the wheel brings the camera closer to what is under the pointer, not to the middle
+    /// of the view.
+    #[reflect(editor(title = "Closer to the pointer", category = "view"))]
+    #[setting(default = true, machine = none,
+              origin = "trillion3d: the wheel of the web editor goes to the pointer (engine/navigation.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) wheel_to_pointer: bool,
 }
 
 /// The camera of the view (`editor.camera.*`).
