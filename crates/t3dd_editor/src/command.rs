@@ -5634,7 +5634,7 @@ impl Shortcuts {
         modifiers: KeyModifiers,
         boost: crate::settings::BoostKey,
     ) -> Option<Way> {
-        if modifiers.holds(KeyModifiers::SUPER) || modifiers.holds(KeyModifiers::CONTROL) {
+        if crate::input::makes_shortcut(modifiers) {
             return None;
         }
         let held = match boost {
@@ -5799,10 +5799,9 @@ pub(crate) fn placed_key(
     physical: Option<KeyPlace>,
     logical: &LogicalKey<'_>,
 ) -> Option<t3dd_controls::widgets::Key> {
-    let placed = match physical {
-        Some(code) => sign_at(code).map(t3dd_controls::widgets::Key::Letter),
-        None => None,
-    };
+    let placed = physical
+        .and_then(sign_at)
+        .map(t3dd_controls::widgets::Key::Letter);
     placed.or_else(|| match logical {
         LogicalKey::Named(NamedKey::Space) => Some(t3dd_controls::widgets::Key::Space),
         _ => control_key(logical, t3dd_controls::widgets::Mods::NONE),

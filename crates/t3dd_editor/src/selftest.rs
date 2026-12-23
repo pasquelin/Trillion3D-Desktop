@@ -591,14 +591,12 @@ impl SelfTest {
     /// The test of a window of `start` pixels at `scale` pixels to the point, its world of
     /// `entities` entities. Off the image: it allocates its list of steps once.
     pub(crate) fn new(start: PixelSize, scale: f64, entities: u64, now: Instant) -> Self {
-        let resize_points = |points: (f64, f64)| Step {
-            order: Order::Window(WindowOrder::Resize(PixelSize::of_points(points, scale))),
-            expect: Expect::Size(PixelSize::of_points(points, scale)),
+        let resize = |size: PixelSize| Step {
+            order: Order::Window(WindowOrder::Resize(size)),
+            expect: Expect::Size(size),
         };
-        let back = Step {
-            order: Order::Window(WindowOrder::Resize(start)),
-            expect: Expect::Size(start),
-        };
+        let resize_points = |points: (f64, f64)| resize(PixelSize::of_points(points, scale));
+        let back = resize(start);
         let mut steps = Vec::new();
         for _ in 0..ROUNDS {
             steps.extend([

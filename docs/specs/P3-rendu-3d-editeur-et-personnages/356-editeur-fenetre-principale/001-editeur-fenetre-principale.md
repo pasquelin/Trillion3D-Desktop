@@ -21,7 +21,7 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 | Une boucle sur le fil principal, à côté du conducteur | Le module `window` et sa réalisation, à choisir (`WindowModule::new`) | Rien : l'éditeur donne sa boucle |
 | Sa fenêtre principale connue des modules | `window.create`, l'identité de la fenêtre, sa tenue partagée | Rien : l'éditeur prête sa fenêtre |
 | L'en-tête et ses boutons | `system_ui` sur la boucle du module | Rien : la boucle dit à l'en-tête les moments, le pointeur et les pressions |
-| Le signe d'une touche, la place du pointeur, les fenêtres filles | Les événements de la boucle (`PlatformEvent`), les fenêtres du système (`NativeWindows`) et leurs filles | Rien : l'éditeur se tient entre la boucle et le module |
+| Le signe d'une touche, la place du pointeur, les fenêtres filles | Les événements de la boucle (`PlatformEvent`), les fenêtres du système (`NativeWindows`) et leurs filles | Les filles dans le module `window` (« Pas encore fait », point 1) |
 
 - L'hôte démarre sur son fil. Le fil principal reçoit ensuite le moteur (`Engine::given_to_main`) et fait tourner la boucle.
 - Les commandes de l'éditeur ont leur piste, à côté de celle du conducteur (spec des commandes, §3.5.1).
@@ -52,8 +52,9 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 
 Le pas 8 n'est pas fini. Il reste, chacun sur sa branche :
 
-1. Mettre les bandes de la vue et les autres fils dédiés du §5 sur l'ordonnanceur.
-2. Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
+1. Ouvrir les fenêtres filles par le module `window`. L'éditeur les demande aujourd'hui à la boucle de `t3dd_platform`. `window.list` et les commandes `window.*` ne connaissent donc que la fenêtre principale.
+2. Mettre les bandes de la vue et les autres fils dédiés du §5 sur l'ordonnanceur.
+3. Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
 
 ## Rapport
 

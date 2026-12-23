@@ -127,6 +127,16 @@ struct Known {
     redraw: Cell<bool>,
 }
 
+impl Known {
+    /// The height of the bar the system draws over its content, in pixels: read off its two corners,
+    /// never off its size, which may be one just asked.
+    fn bar_height(&self) -> Option<u32> {
+        let frame = self.frame.get()?;
+        let ([_, inner], [_, outer]) = (frame.inner_px, frame.outer_px);
+        Some(u32::try_from(inner.saturating_sub(outer)).unwrap_or(0))
+    }
+}
+
 /// What is asked of a window until the end of the turn.
 #[derive(Debug)]
 enum Ask {
@@ -138,8 +148,8 @@ enum Ask {
 struct Shared {
     windows: RefCell<Vec<Rc<Known>>>,
     asks: RefCell<Vec<(NativeWindowId, Ask)>>,
-    /// The screens, as last read: at the opening of a window, and once a window is on one that is
-    /// not among them.
+    /// The screens, as last read: at the opening of a window, before one is placed, and once a window
+    /// is on one that is not among them.
     screens: RefCell<Vec<Screen>>,
 }
 
@@ -237,6 +247,10 @@ impl Desk {
                     if let Err(refused) = natives.change(id, &change) {
                         t3dd_base::say_error!("t3dd-editor: a window is not changed: {refused}");
                     }
+                    // The size the system gave, which no event says when it kept the one before.
+                    if let (WindowChange::Size(_), Some(known)) = (&change, self.known(id)) {
+                        self.read(&known, natives);
+                    }
                 }
                 Ask::Close => natives.destroy(id),
             }
@@ -284,9 +298,18 @@ impl Desk {
             .cloned()
     }
 
-    /// Reads where `known` is, and its screen.
+    /// Reads where `known` is, its size, its density and its screen.
     fn read(&self, known: &Known, natives: &mut dyn NativeWindows) {
         known.frame.set(natives.frame_of(known.id));
+        if let (Some(frame), Some(bar)) = (known.frame.get(), known.bar_height()) {
+            let [width, height] = frame.outer_size_px;
+            known
+                .size
+                .set(PixelSize::new(width, height.saturating_sub(bar)));
+        }
+        if let Some(window) = natives.header_window(known.id) {
+            known.scale.set(window.scale());
+        }
         let Some(key) = natives.display_of(known.id) else {
             known.screen.set(None);
             return;
@@ -306,6 +329,17 @@ impl Desk {
             .copied()
     }
 
+    /// The screen that has the point (`x`, `y`) of the desktop, in points.
+    fn screen_at(&self, (x, y): (f64, f64)) -> Option<Screen> {
+        let screens = self.0.screens.borrow();
+        let holds = |screen: &&Screen| {
+            let (left, top) = screen.position.points(screen.scale);
+            let (width, height) = screen.size.points(screen.scale);
+            (0.0..width).contains(&(x - left)) && (0.0..height).contains(&(y - top))
+        };
+        screens.iter().find(holds).copied()
+    }
+
     /// Where the point `at` of the desktop is, in points: on its screen, or by its pixels at `scale`
     /// when no screen has it.
     fn place_at(&self, (x, y): (f64, f64), scale: f64) -> WindowPlace {
@@ -315,18 +349,16 @@ impl Desk {
                 (down * scale).round() as i32,
             ]
         };
-        let screens = self.0.screens.borrow();
-        let on_screen = screens.iter().find_map(|screen| {
-            let (left, top) = screen.position.points(screen.scale);
-            let (width, height) = screen.size.points(screen.scale);
-            let (across, down) = (x - left, y - top);
-            let within = (0.0..width).contains(&across) && (0.0..height).contains(&down);
-            within.then(|| WindowPlace::OnDisplay {
-                display: screen.key,
-                at_px: pixels((across, down), screen.scale),
-            })
-        });
-        on_screen.unwrap_or_else(|| WindowPlace::Desktop(pixels((x, y), scale)))
+        match self.screen_at((x, y)) {
+            Some(screen) => {
+                let (left, top) = screen.position.points(screen.scale);
+                WindowPlace::OnDisplay {
+                    display: screen.key,
+                    at_px: pixels((x - left, y - top), screen.scale),
+                }
+            }
+            None => WindowPlace::Desktop(pixels((x, y), scale)),
+        }
     }
 
     /// Reads the screens of the system, and gives each window its own as it is now.
@@ -386,8 +418,7 @@ impl SystemWindow {
 
     /// The height of the bar the system draws over its content, in pixels.
     pub(crate) fn bar_height(&self) -> Option<u32> {
-        let [_, outer] = self.known.frame.get()?.outer_size_px;
-        Some(outer.saturating_sub(self.inner_size().height))
+        self.known.bar_height()
     }
 
     /// The screen it is on.
@@ -661,27 +692,133 @@ impl<'a> LoopTurn<'a> {
     /// Does what was asked of `window` now, and reads the size its frame then gives its content:
     /// the size a window hidden opens at, before its events say it.
     pub(crate) fn settle(&self, window: &SystemWindow) {
-        let bar = window.bar_height().unwrap_or(0);
         let mut lent = self.natives.borrow_mut();
         let Some(natives) = lent.as_deref_mut() else {
             return;
         };
         self.desk.apply(natives);
         self.desk.read(&window.known, natives);
-        if let Some(frame) = window.known.frame.get() {
-            let [width, height] = frame.outer_size_px;
-            let size = PixelSize::new(width, height.saturating_sub(bar));
-            window.known.size.set(size);
+    }
+
+    /// Reads the screens again, before a window is placed among them: no event says that one was
+    /// unplugged, moved or given another size.
+    pub(crate) fn read_screens(&self) {
+        if let Some(natives) = self.natives.borrow_mut().as_deref_mut() {
+            self.desk.read_screens(natives);
         }
     }
 
-    /// The screens of the system, the first of the system first.
+    /// The screens of the system as they are now, the first of the system first.
     pub(crate) fn screens(&self) -> Vec<Screen> {
-        if self.desk.0.screens.borrow().is_empty()
-            && let Some(natives) = self.natives.borrow_mut().as_deref_mut()
-        {
-            self.desk.read_screens(natives);
-        }
+        self.read_screens();
         self.desk.0.screens.borrow().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3dd_platform::conformance::{NativeLog, NativeOp, ReferenceNatives, one_display};
+    use t3dd_platform::{WindowHeader, WindowPlacement};
+
+    /// A window `size_px` large, at the size the system gives when none.
+    fn spec(size_px: [u32; t3dd_math::PAIR_PARTS]) -> WindowSpec {
+        WindowSpec {
+            title: "".into(),
+            size_px: Some(size_px),
+            mode: WindowMode::Windowed,
+            decorations: true,
+            header: WindowHeader::System,
+            ime: false,
+            placement: WindowPlacement::default(),
+        }
+    }
+
+    /// The window `spec` asks, made on `desk` in a turn that lends `natives`.
+    fn made(desk: &Desk, natives: &mut ReferenceNatives, spec: &WindowSpec) -> SystemWindow {
+        match LoopTurn::lending(desk, natives).create(spec, None) {
+            Ok(window) => window,
+            Err(message) => panic!("{message}"),
+        }
+    }
+
+    /// A change of size heard before the turn leaves the full screen as last read; the turn that
+    /// reads the window again says it moved, with the full screen of now. Fault posed: the flag of
+    /// the editor read at the event → the full screen just asked is taken back.
+    #[test]
+    fn the_full_screen_asked_is_read_with_the_windows_that_moved() {
+        let desk = Desk::default();
+        let mut natives = ReferenceNatives::new(NativeLog::default(), vec![one_display()]);
+        let window = made(&desk, &mut natives, &spec([640, 480]));
+        window.set_full_screen(true);
+        desk.apply(&mut natives);
+        desk.note(&PlatformEvent::Resized {
+            window: window.id(),
+            size_px: [1920, 1080],
+            minimized: Some(false),
+        });
+        assert_eq!(window.inner_size(), PixelSize::new(1920, 1080));
+        assert!(!window.fills_screen(), "not read at an event");
+        assert_eq!(desk.refresh(&mut natives), [window.id()]);
+        assert!(window.fills_screen());
+        assert!(desk.refresh(&mut natives).is_empty(), "told once");
+    }
+
+    /// The screens are read again before a window is placed among them. Fault posed: those read at
+    /// the opening of the window kept → a menu placed on the screen as it was.
+    #[test]
+    fn a_window_placed_reads_the_screens_of_now() {
+        let desk = Desk::default();
+        let mut natives = ReferenceNatives::new(NativeLog::default(), vec![one_display()]);
+        let window = made(&desk, &mut natives, &spec([640, 480]));
+        let mut smaller = one_display();
+        smaller.size_px = [1280, 720];
+        natives.set_displays(vec![smaller]);
+        LoopTurn::lending(&desk, &mut natives).read_screens();
+        let size = window.screen().map(|screen| screen.size);
+        assert_eq!(size, Some(PixelSize::new(1280, 720)));
+    }
+
+    /// A window asked another size, then settled, has the size its frame gives. Fault posed: the
+    /// bar read off the size just asked → a size wrong by the difference.
+    #[test]
+    fn a_window_settled_has_the_size_of_its_frame() {
+        let desk = Desk::default();
+        let mut natives = ReferenceNatives::new(NativeLog::default(), vec![one_display()]);
+        let window = made(&desk, &mut natives, &spec([640, 480]));
+        window.resize(PixelSize::new(320, 200));
+        LoopTurn::lending(&desk, &mut natives).settle(&window);
+        assert_eq!(window.inner_size(), PixelSize::new(320, 200));
+    }
+
+    /// Windows let go close at the end of the turn, in the order they were let go, no hold of the
+    /// editor left on them; none is made at an event.
+    #[test]
+    fn a_child_let_go_before_its_parent_closes_before_it() {
+        let desk = Desk::default();
+        let log = NativeLog::default();
+        let mut natives = ReferenceNatives::new(log.clone(), vec![one_display()]);
+        let parent = made(&desk, &mut natives, &spec([640, 480]));
+        let child = LoopTurn::lending(&desk, &mut natives).create(&spec([64, 48]), Some(&parent));
+        let Ok(child) = child else {
+            panic!("the child is made");
+        };
+        let ids = [child.id(), parent.id()];
+        assert!(
+            LoopTurn::at_event(&desk)
+                .create(&spec([1, 1]), None)
+                .is_err()
+        );
+        drop(child);
+        drop(parent);
+        desk.apply(&mut natives);
+        let closed: Vec<NativeOp> = log
+            .ops()
+            .into_iter()
+            .map(|(op, _)| op)
+            .filter(|op| matches!(op, NativeOp::Destroyed(_) | NativeOp::HeldAtDestruction(..)))
+            .collect();
+        let told = ids.map(|id| [NativeOp::HeldAtDestruction(id, 1), NativeOp::Destroyed(id)]);
+        assert_eq!(closed, told.concat());
     }
 }

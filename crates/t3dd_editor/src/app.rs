@@ -6655,8 +6655,8 @@ impl Running {
                     });
                     match opened {
                         Ok(pane) => {
-                            // Opened by its outer corner: its content brought to the place kept.
-                            place_content(&pane.window, frame);
+                            // Opened by its outer corner, at the density of the main window.
+                            lay_content(turn, &pane.window, frame);
                             // At the main window's density until it is first drawn at its own.
                             self.detached.push(Detached {
                                 panel,
@@ -6688,11 +6688,7 @@ impl Running {
                     if frame != detached.frame {
                         detached.frame = frame;
                         let window = &detached.pane.window;
-                        place_content(window, frame);
-                        window.resize(PixelSize::of_points(
-                            (frame.width, frame.height),
-                            window.scale_factor(),
-                        ));
+                        lay_content(turn, window, frame);
                     }
                     detached.pane.stale = true;
                 }
@@ -9782,6 +9778,8 @@ impl App {
             .ok_or("the host of the engine is joined once")?;
         let language = self.options.language.unwrap_or_else(Language::of_system);
         window.set_title(TITLE.text(language));
+        // In the pixels of the screen it opened on.
+        window.set_least_size(least);
         // The size first, then the state: the size set stays the standard frame the window takes
         // back once it leaves the state it filled the screen in (a size asked after would undo
         // that state: the system sets the size of the content under macOS, and clears the state
@@ -12364,17 +12362,7 @@ impl App {
         // Every window closed by its own end: its thread ends, its surface with it, and what it
         // holds on the device is let go, before the device ends.
         running.gpu.closes_by(limits.graphics);
-        let panes = running
-            .settings_pane
-            .take()
-            .into_iter()
-            .chain(running.windows.drain(..).map(|window| window.pane))
-            .chain(running.detached.drain(..).map(|one| one.pane));
-        for pane in panes {
-            if let Err(message) = pane.close(&mut running.gpu) {
-                tell_end(&message, &mut running.events);
-            }
-        }
+        // What is open over a window goes before it.
         if let Err(message) = running.tip_surface.close(&mut running.gpu) {
             tell_end(&message, &mut running.events);
         }
@@ -12384,10 +12372,18 @@ impl App {
         if let Err(message) = running.surface.close(&mut running.gpu) {
             tell_end(&message, &mut running.events);
         }
-        if let Some(picker) = running.picker.take()
-            && let Err(message) = picker.pane.close(&mut running.gpu)
-        {
-            tell_end(&message, &mut running.events);
+        let panes = running
+            .picker
+            .take()
+            .map(|picker| picker.pane)
+            .into_iter()
+            .chain(running.settings_pane.take())
+            .chain(running.windows.drain(..).map(|window| window.pane))
+            .chain(running.detached.drain(..).map(|one| one.pane));
+        for pane in panes {
+            if let Err(message) = pane.close(&mut running.gpu) {
+                tell_end(&message, &mut running.events);
+            }
         }
         // The main window's last, then the device; the window itself after its surface.
         let Running {
@@ -13341,13 +13337,9 @@ impl App {
             PlatformEvent::RedrawRequested { .. } => self.draw_or_fail(turn),
             // Drawn at once at the new size: while the system resizes the window by hand, it
             // shows the image of the right size, never the one before stretched.
-            PlatformEvent::Resized { .. } => {
-                // The window may fill the screen by its own button: the editor says it as it is.
-                if let Some(running) = self.running.as_mut() {
-                    running.fullscreen_from_window();
-                }
-                self.draw_or_fail(turn);
-            }
+            // Its full screen is followed by its header alone, once the window is read again
+            // (`Running::serve_header`): read here, one just asked would be taken back.
+            PlatformEvent::Resized { .. } => self.draw_or_fail(turn),
             PlatformEvent::ScaleChanged { .. } => {
                 if let Some(running) = self.running.as_mut() {
                     running.layer_stale = true;
@@ -14451,6 +14443,23 @@ fn opener_of<'w>(
     match settings {
         Some(pane) if from_settings => &pane.window,
         _ => window,
+    }
+}
+
+/// Lays the content of `window`, a panel in a window of its own, on `frame`, in points of the
+/// screens. The system gives it the density of the screen it goes to, read once it is there: its
+/// size and its least size are asked in those pixels.
+fn lay_content(turn: &LoopTurn<'_>, window: &SystemWindow, frame: t3dd_math::Rect) {
+    turn.read_screens();
+    place_content(window, frame);
+    turn.settle(window);
+    window.set_least_size(theme::chart().panel_window_least);
+    let size = PixelSize::of_points((frame.width, frame.height), window.scale_factor());
+    if window.inner_size() != size {
+        window.resize(size);
+        // The system may keep its bottom edge as it is sized.
+        turn.settle(window);
+        place_content(window, frame);
     }
 }
 

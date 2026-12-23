@@ -74,6 +74,7 @@ impl PickerWindow {
         let content = ColorField::window_size(look);
         let size = (content.0, content.1 + WindowHead::DIALOG.height(look));
         let origin = opener.inner_position().unwrap_or_default();
+        event_loop.read_screens();
         let work = crate::surfaces::work_area(opener, origin);
         let at = beside(anchor, size, look.menu_gap, work);
         let scale = opener.scale_factor();

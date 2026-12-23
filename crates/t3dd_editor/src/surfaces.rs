@@ -230,6 +230,7 @@ impl SurfaceHost {
         if !self.follows_again(&followed) {
             return Ok(());
         }
+        event_loop.read_screens();
         let placed = surface.place(work_area(opener, origin));
         // Its window holds the surface and the margins of its shadow around it.
         self.margins = followed.margins;
