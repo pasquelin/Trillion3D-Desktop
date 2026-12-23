@@ -62,9 +62,13 @@ pub struct Click(pub u32);
 #[derive(Clone, PartialEq, Eq, Debug, Default, Reflect, Resource)]
 #[reflect(name = "keys.heard")]
 pub struct Heard {
+    /// The sources.
     pub sources: Vec<StableId>,
+    /// The steps.
     pub steps: Vec<u64>,
+    /// The ranks.
     pub ranks: Vec<u32>,
+    /// The values of the events.
     pub values: Vec<u32>,
 }
 

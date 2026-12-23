@@ -141,10 +141,7 @@ pub fn slips(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
 
 /// Emits by the outbox it declares, saying it touches nothing.
 #[system(module = "reach", always, touches(), destroys_with())]
-pub fn pings(
-    _deferred: &mut DeferredWriter<'_>,
-    mut pings: EventOutbox<'_, '_, Ping>,
-) -> Result<(), EcsError> {
+pub fn pings(mut pings: EventOutbox<'_, '_, Ping>) -> Result<(), EcsError> {
     pings.send(Ping(2));
     Ok(())
 }
