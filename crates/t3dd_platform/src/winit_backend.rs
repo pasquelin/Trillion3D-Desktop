@@ -777,7 +777,9 @@ impl ApplicationHandler for App<'_> {
             }),
             WindowEvent::Occluded(occluded) => {
                 let minimized = self.windows.get_mut(&id).and_then(|entry| {
-                    let minimized = entry.window.is_minimized();
+                    // One in sight is not, though the system may say so as it opens again: kept, the
+                    // next change of size would say it.
+                    let minimized = entry.window.is_minimized().map(|on| on && occluded);
                     if let Some(on) = minimized {
                         entry.minimized = on;
                     }
