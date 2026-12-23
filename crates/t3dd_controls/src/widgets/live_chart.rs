@@ -8,6 +8,9 @@
 //! Where several samples fall in one column of pixels, the column draws the greatest: a peak never
 //! falls between two columns. The sample under the pointer is given back ([`LiveChart::at`]) and
 //! marked, for its caller to say its values in words. Nothing is allocated once it is made.
+//!
+//! [`super::CountCurve`] keeps the whole life of one count and joins its values as it grows: no
+//! sample of its own is left to point at.
 
 use super::{Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};

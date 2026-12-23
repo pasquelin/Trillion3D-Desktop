@@ -59,18 +59,31 @@ Hors de l'éditeur, le panneau dessiné par la carte reste le même.
 **La phrase du haut** dit ce qui limite l'image : la carte graphique, le processeur, l'attente de l'écran, la mémoire
 de la carte, ou rien. Un clic mène à la section. S'il manque une mesure, la phrase le dit et ne nomme aucune cause.
 
+- La phrase compare seulement des mesures prises ensemble. Une valeur gardée d'une lecture passée n'accuse personne.
+- Le temps du processeur compte ses attentes. Seul en retard, il est « sans doute » la cause.
+- Si le processeur et la carte sont tous deux en retard, la phrase le dit : l'un attend peut-être l'autre.
+- Une vue arrêtée est dite immobile. La phrase garde ce qui limitait son dernier mouvement.
+
+**Les étapes** portent un nom simple, traduit : « Dessin des formes », « Lumière et matières ». Les passes du moteur
+qui font une même chose forment une seule étape. L'infobulle, la recherche et `editor.debug.get` donnent leurs noms
+techniques. Une passe inconnue garde son nom, écrit en mots lisibles.
+
 **Les couleurs.** Le processeur, la carte et chaque étape ont chacun leur couleur, la même partout. Une étape
 garde la sienne tant que l'éditeur est ouvert. Un état a un signe et une couleur. Ses seuils sont des réglages :
 `editor.chart.readout_near_budget`, `readout_over_budget`, `readout_late_periods`, et `gpu.memory.warning_permille`.
 
 **Une valeur absente** s'écrit « -- ». Son infobulle dit si le moteur ne la donne pas encore, ou si aucune mesure
-n'est arrivée. Elle n'est jamais un zéro.
+n'est arrivée. Elle n'est jamais un zéro. Une commande que le moteur refuse remet ses lignes à « -- ».
+Le panneau ouvert sans la pastille demande au moteur de mesurer, puis le laisse se reposer à sa fermeture.
 
 **La console.** Un clic sur une ligne lance la commande de lecture liée. La commande et sa réponse s'écrivent dans le
-journal. Le bouton de réglage ouvre le réglage lié. Un clic ne lance que des commandes de lecture.
+journal. Le bouton de réglage ouvre le réglage lié. Un clic sur une ligne ne lance que des commandes de lecture.
+Le bouton « Enregistrer l'image » écrit la dernière image de la fenêtre dans le projet (`gpu.surface.export`).
+Le journal dit le nom du fichier.
 
 **Les commandes.** `editor.debug.set` prend une taille, une section, une ligne, et « seulement les lignes à
-surveiller ». `editor.debug.get` rend la taille, la cause, la phrase et chaque ligne. Une IA lit donc l'effet.
+surveiller ». `editor.debug.get` rend la taille, la cause, la phrase, chaque ligne et chaque étape. Chaque ligne donne
+sa commande et ses arguments. Une IA lit donc l'effet, et rejoue la même lecture.
 
 **Le coût.** Peindre le panneau n'alloue rien. Les réponses du moteur sont lues tous les
 `editor.debug.refresh_ms`, et cette lecture alloue. Une vue immobile n'est pas réveillée par le débogage. Une ligne
@@ -104,10 +117,11 @@ montre son coût propre.
 Ces promesses restent dues. Aucune n'est retirée.
 
 - **Les valeurs « -- » du débogage** : appels de dessin, lumières, pages d'ombre et réserves. Le rendu doit les publier.
-- **Les étapes du processeur** et l'ouverture d'un enregistrement dans le panneau : spec 192.
-- **La console avec la commande déjà écrite** et **la capture depuis une ligne** : le journal n'a pas de champ de
-  saisie, et le moteur n'a pas de commande de capture. Spec 365.
-- **Le nom simple d'une étape** : une étape porte encore le nom court que le moteur lui donne.
+- **Les étapes du processeur** et l'ouverture d'un enregistrement dans le panneau : spec 192, ligne 276 du plan.
+- **La console avec la commande déjà écrite** : le journal n'a pas de champ pour écrire une commande ; il a seulement
+  une recherche. Spec 365, ligne 389 du plan.
+- **La capture détaillée d'une image** (chaque dessin, chaque ressource) : le moteur sait écrire l'image finale et le
+  temps des passes, pas ce détail. Spec 365, ligne 389 du plan.
 - **Les lumières de la scène** : la vue prend la lumière simple des réglages du rendu.
 - **`--self-test` et `--snapshot`** : ils lisent l'image de l'interface, donc encore la vue du processeur.
 - **La mémoire rendue à la fermeture** : une image compilée remplacée reste tenue par la boucle d'image, donc ses
@@ -134,7 +148,7 @@ Ces promesses restent dues. Aucune n'est retirée.
 
 **L'interface mélangée sur la vue, 2026-12-23.** Le rapport est dans la spec 359 : même lot, mêmes contrôles.
 
-**Le débogage de l'éditeur, 2026-12-23 (issue #270).** Écrit, pas encore relu ni essayé dans une fenêtre.
+**Le débogage de l'éditeur, 2026-12-23 (issue #270).** Écrit et relu, pas encore essayé dans une fenêtre.
 
 - **Fait** : la pastille, le panneau, quatre graphiques, 31 lignes, la phrase de cause, les deux commandes.
 - **Composants neufs partagés** : `LiveChart`, `MeasureLine`, `MeasurePill` et `ChartLegend` (`t3dd_controls`).
