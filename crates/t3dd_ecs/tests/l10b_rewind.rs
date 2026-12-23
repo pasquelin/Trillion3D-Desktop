@@ -187,6 +187,13 @@ pub fn lights_batch(world: &mut World) -> Result<(), EcsError> {
     Ok(())
 }
 
+/// Makes an entity without any type at once, predicted, and aims at it.
+#[system(module = "keys", exclusive, predicted, touches())]
+pub fn lights_bare_now(world: &mut World) -> Result<(), EcsError> {
+    let made = world.create_now(&mut ReflectedValues(&[]))?;
+    world.insert_resource(Aim(Some(made)))
+}
+
 /// Destroys the entity aimed at.
 #[system(module = "keys", always, predicted, touches(Fuse), destroys_with(Fuse))]
 pub fn snuffs(
@@ -237,8 +244,10 @@ fn keys_on(workers: u32) -> Outcome<Heard> {
     }
     let mut runner = Runner::start(workers)?;
     let shape = Shape {
+        simulate: &[&BURST],
+        passes: 1,
         react: &[&HEAR],
-        ..Shape::of(&[&BURST])
+        resim: false,
     };
     let mut machine = Machine::with_shape(&mut runner, world, shape)?;
     machine.play(3)?;
@@ -380,5 +389,25 @@ fn a_death_after_such_a_birth_is_undone_with_its_handle() -> Outcome {
     assert_eq!(world.find_stable(LIT), Some(made));
     assert_eq!(read::<Fuse>(&world, made)?, Some(Fuse(7)));
     assert!(!world.contains(later));
+    Ok(())
+}
+
+#[test]
+fn the_death_of_an_entity_without_a_column_is_undone_with_its_handle() -> Outcome {
+    let mut world = keys_world()?;
+    open_window(&mut world, 8, RollbackScope::All)?;
+    step_by_system(&mut world, 1, &LIGHTS_BARE_NOW)?;
+    let made = world.resource::<Aim>()?.0.ok_or("made")?;
+    step_by_system(&mut world, 2, &SNUFFS)?;
+    assert!(!world.contains(made));
+    step(&mut world, 3, |world| {
+        let later = world.create_now(&mut ReflectedValues(&[(Fuse::DECL, &Fuse(1))]))?;
+        // No sink of a store holds the index: the world does, for the birth it noted.
+        assert_ne!(later.raw().index(), made.raw().index());
+        Ok(())
+    })?;
+    let report = world.rollback_to(TickIndex(1))?;
+    assert_eq!(report.deaths_undone, 1);
+    assert!(world.contains(made));
     Ok(())
 }

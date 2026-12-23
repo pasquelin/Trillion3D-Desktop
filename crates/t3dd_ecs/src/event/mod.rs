@@ -1487,7 +1487,7 @@ mod tests {
     /// Pushes the events numbered `from..to`, each holding its number.
     fn push(ring: &mut Ring<Tick>, from: u64, to: u64) -> Result<(), EcsError> {
         for number in from..to {
-            assert_eq!(ring.push(Tick(number))?, number);
+            assert_eq!(ring.push(Tick(number), RangedAt::default())?, number);
         }
         Ok(())
     }

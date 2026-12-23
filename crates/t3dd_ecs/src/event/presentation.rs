@@ -19,6 +19,7 @@ use t3dd_base::TickIndex;
 use t3dd_collections::FastMap;
 
 use crate::change::step::RunVersions;
+#[cfg(feature = "rollback")]
 use crate::registry::error::EcsError;
 use crate::room_to_free::RoomToFree;
 
