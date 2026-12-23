@@ -75,7 +75,7 @@ pub const CONFIRMATION_REJECT: &str = "confirmation.reject";
 /// The command that lists the clients approved for the session.
 pub const CONFIRMATION_SESSION_LIST: &str = "confirmation.session.list";
 /// The command by which a person takes back the approval of a session.
-pub const CONFIRMATION_SESSION_REVOKE: &str = "confirmation.session.revoke";
+pub const CONFIRMATION_SESSION_REMOVE: &str = "confirmation.session.remove";
 
 pub(crate) use declared::{LocalSourceStatus, page_limit};
 
@@ -1738,7 +1738,7 @@ mod declared {
     #[reflect(name = "confirmation.session_entry", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct AccordEntry {
-        /// Its number, for `confirmation.session.revoke`.
+        /// Its number, for `confirmation.session.remove`.
         pub number: u32,
         /// The name the client gives itself.
         #[reflect(untrusted)]
@@ -1936,15 +1936,16 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    /// Take back the approval of a session: the calls of the client wait for a person again;
-    /// needs the scope approve.
+    /// Take back the approval of a session: each change waits for a person again.
+    ///
+    /// Needs the scope `approve`. Without `number`, every approval of a session ends.
     #[command(
-        name = "confirmation.session.revoke",
+        name = "confirmation.session.remove",
         effect = control,
         phase = immediate,
         example(args = "{}"),
     )]
-    fn confirmation_session_revoke(
+    fn confirmation_session_remove(
         args: &AccordArgs,
         _out: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
@@ -1957,9 +1958,9 @@ mod declared {
         registry.ring_person();
         Ok(Applied::Done)
     }
-    /// What `confirmation.session.revoke` would change.
+    /// What `confirmation.session.remove` would change.
     #[plan]
-    fn confirmation_session_revoke_plan(
+    fn confirmation_session_remove_plan(
         args: &AccordArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {

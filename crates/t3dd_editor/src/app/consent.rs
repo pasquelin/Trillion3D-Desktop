@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use t3dd_command::{
     AccordArgs, AccordList, ApproveArgs, CONFIRMATION_APPROVE, CONFIRMATION_LIST,
-    CONFIRMATION_REJECT, CONFIRMATION_SESSION_LIST, CONFIRMATION_SESSION_REVOKE, CallRequest,
+    CONFIRMATION_REJECT, CONFIRMATION_SESSION_LIST, CONFIRMATION_SESSION_REMOVE, CallRequest,
     CallTicket, ConfirmationEntry, ConfirmationList, LocalSource, NoArgs, Registry, TokenArgs,
 };
 use t3dd_reflect::{Reflect, ValueToSerde};
@@ -134,7 +134,7 @@ impl Consent {
 
     /// Takes back every accord given for the session.
     fn end_accords(&mut self) {
-        let _ended = self.call(CONFIRMATION_SESSION_REVOKE, &AccordArgs::default());
+        let _ended = self.call(CONFIRMATION_SESSION_REMOVE, &AccordArgs::default());
     }
 
     /// Whether its alert is open.

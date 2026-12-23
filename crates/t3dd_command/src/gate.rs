@@ -758,7 +758,7 @@ pub(crate) fn key_out_of_bounds() -> CommandError {
 const PERSON_COMMANDS: [&str; 3] = [
     crate::CONFIRMATION_APPROVE,
     crate::CONFIRMATION_REJECT,
-    crate::CONFIRMATION_SESSION_REVOKE,
+    crate::CONFIRMATION_SESSION_REMOVE,
 ];
 
 /// The refusal of a command reserved to the scope `approve`.

@@ -12,7 +12,7 @@ use crate::endpoint::Grants;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{AuthorKind, CallOrigin};
 use crate::{
-    CONFIRMATION_APPROVE, CONFIRMATION_REJECT, CONFIRMATION_SESSION_REVOKE, ClientSession,
+    CONFIRMATION_APPROVE, CONFIRMATION_REJECT, CONFIRMATION_SESSION_REMOVE, ClientSession,
 };
 
 /// A connection of the client `key`, read only, each change under confirmation, `number` its
@@ -84,6 +84,7 @@ const CHANGE: (&str, &str) = ("demo.set", r#"{"value":1}"#);
 #[test]
 fn an_accord_covers_one_client_until_it_is_taken_back() -> Outcome {
     let registry = registry()?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
     let (mut first, mut other) = (client(2, "one"), client(3, "two"));
     let (name, args) = CHANGE;
     let waits = Some(codes::NEEDS_CONFIRMATION);
@@ -94,7 +95,7 @@ fn an_accord_covers_one_client_until_it_is_taken_back() -> Outcome {
     assert_eq!(refusal(&registry, &mut client(4, "one"), name, args), None);
     assert_eq!(refusal(&registry, &mut other, name, args), waits);
     let mut person = interface();
-    let revoked = refusal(&registry, &mut person, CONFIRMATION_SESSION_REVOKE, "{}");
+    let revoked = refusal(&registry, &mut person, CONFIRMATION_SESSION_REMOVE, "{}");
     assert_eq!(revoked, None);
     assert_eq!(refusal(&registry, &mut first, name, args), waits);
     Ok(())
@@ -197,7 +198,7 @@ fn a_client_cannot_answer_a_request() -> Outcome {
     for (name, args) in [
         (CONFIRMATION_APPROVE, args.as_str()),
         (CONFIRMATION_REJECT, args.as_str()),
-        (CONFIRMATION_SESSION_REVOKE, "{}"),
+        (CONFIRMATION_SESSION_REMOVE, "{}"),
     ] {
         let answered = refusal(&registry, &mut agent, name, args);
         assert_eq!(answered, Some(codes::PERMISSION_DENIED), "{name}");

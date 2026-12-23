@@ -227,7 +227,7 @@ Without an answer within `command.confirmation_ttl_ms`, the agent reads
 `command.confirmation_expired`. The approval of a session never covers the classes `destroy` and
 `external`, a command that needs `admin`, or a path outside the project: these ask each time. An
 agent never gives itself an approval: `confirmation.approve`, `confirmation.reject` and
-`confirmation.session.revoke` are refused to it. A host without a person in front of it answers
+`confirmation.session.remove` are refused to it. A host without a person in front of it answers
 `command.needs_confirmation` at once; a person then runs the command from a terminal attached to
 the host (`t3dd --attach <pid> call <command>`), which asks the confirmation there. A command the
 catalogue does not know (its class is not known) is refused, and so is a script named by its path
