@@ -143,6 +143,51 @@ const COPY_CUT: SyncCut = SyncCut::Stages {
     after_access: AccessMask::COPY_READ,
 };
 
+/// A pass written by two tapes, the second going on with the first, is one pass: judged against
+/// the cuts of its first tape, its accesses declared once, a new access of its second tape added; the
+/// same from the entries of their kept forms. Faults seen failing: the second tape not said to go
+/// on, the list is refused (`gpu.cut_missing`); the entry of its kept form opening a pass again.
+#[test]
+fn a_pass_of_two_tapes_is_judged_once() {
+    let device = tracked_device();
+    let (target, other, scratch) = (buffer(&device), buffer(&device), buffer(&device));
+    let accesses = [copy_access(target, true), copy_access(other, true)];
+    let part = |shown: &[DeclaredAccess], goes_on: bool| {
+        let header = PassHeader {
+            accesses: shown,
+            ..PassHeader::main(1, PassRegion::image(0))
+        };
+        crate::encode::tests::copy_tape(&device, &header, |recorder| {
+            if goes_on {
+                recorder.continues_pass();
+            }
+            recorder.fill_buffer(whole(scratch, 16), 1);
+        })
+    };
+    let (one, _) = accesses.split_at(1);
+    let first = part(one, false);
+    let list = |second: &CommandTape| {
+        list_of(
+            &device,
+            &[(&first, PassKinds::NONE), (second, PassKinds::NONE)],
+        )
+    };
+    let whole_pass = list(&part(&accesses, true));
+    let declared = whole_pass.declared();
+    assert_eq!((declared.passes.len(), declared.uses.len()), (1, 2));
+    judge(&device, &whole_pass, Some(1)).unwrap_or_else(|error| panic!("one pass: {error}"));
+    let mut kept = BatchList::with_places(1, 0).declaring(PLACES);
+    for tape in [&first, &part(&accesses, true)] {
+        kept.declared_mut()
+            .append(&crate::verify::entry::declared_entry_of(tape, &device))
+            .unwrap_or_else(|_| panic!("an entry of room"));
+    }
+    assert_eq!(kept.declared().passes, whole_pass.declared().passes);
+    assert_eq!(kept.declared().uses, whole_pass.declared().uses);
+    let refused = judge(&device, &list(&part(&accesses, false)), Some(2));
+    assert!(matches!(refused, Err(GpuError::CutMissing { .. })));
+}
+
 /// A read of a buffer after its write, on the same queue, without a cut, is refused by the
 /// verifier on the reference (`gpu.cut_missing`, naming the write and its pass), within a list
 /// and across two lists, the second against the value the first received; the same read behind
@@ -550,6 +595,69 @@ fn a_pass_without_a_command_reads_what_was_written() {
         assert_eq!(faults(&device), Vec::new(), "the texture was written");
         assert_eq!(sent(&reads(3), 3), Ok(()));
         assert_eq!(faults(&device), [codes::READ_BEFORE_WRITTEN], "forgotten");
+    }
+}
+
+/// A pass written by two tapes, the last of which gives its texture back, sent again and again on an
+/// API that keeps layouts: every list goes, whether that last tape holds a command before its cuts or
+/// its cuts alone (a part of the pass that has nothing to do); the same from the entries of their
+/// kept forms. Faults: the changes of a tape that goes on with a pass left out of its entry (the
+/// second list refused); those before its first command taken for a border (the second list refused,
+/// the last tape without a command); those of a kept entry left out as it joins its pass.
+#[test]
+fn the_last_tape_of_a_pass_says_the_layout_it_leaves() {
+    for (last_works, kept) in [(true, false), (false, false), (true, true), (false, true)] {
+        let device = tracked_device();
+        let scratch = buffer(&device);
+        let texture = device
+            .create_texture(&texture_desc(4), None)
+            .unwrap_or_else(|error| panic!("a texture: {error}"));
+        let access = DeclaredAccess {
+            resource: DeviceObject::Texture(texture),
+            stages: StageMask::COPY,
+            accesses: AccessMask::COPY_WRITE,
+            writes: true,
+        };
+        let sent = |pass: u32, from| {
+            let header = PassHeader {
+                accesses: &[access],
+                ..PassHeader::main(pass, PassRegion::image(0))
+            };
+            let first = crate::encode::tests::copy_tape(&device, &header, |recorder| {
+                recorder.cuts(&[COPY_CUT, layout(texture, from, Layout::CopyDestination)]);
+                recorder.fill_buffer(whole(scratch, 16), pass);
+            });
+            let last = crate::encode::tests::copy_tape(&device, &header, |recorder| {
+                recorder.continues_pass();
+                if last_works {
+                    recorder.fill_buffer(whole(scratch, 16), pass);
+                }
+                recorder.cuts(&[
+                    COPY_CUT,
+                    layout(texture, Layout::CopyDestination, Layout::CopySource),
+                ]);
+            });
+            assert_eq!(last.changes(), 1, "the layout it leaves, noted");
+            let mut list = BatchList::with_places(1, 0).declaring(PLACES);
+            for tape in [&first, &last] {
+                let entry = list.declared_mut();
+                let declared = if kept {
+                    entry.append(&crate::verify::entry::declared_entry_of(tape, &device))
+                } else {
+                    declare_tape(entry, tape, PassKinds::NONE, &device)
+                };
+                declared.unwrap_or_else(|_| panic!("an entry of room"));
+            }
+            judge(&device, &list, Some(u64::from(pass)))
+        };
+        assert_eq!(sent(1, Layout::Undefined), Ok(()), "{last_works} {kept}");
+        assert_eq!(sent(2, Layout::CopySource), Ok(()), "{last_works} {kept}");
+        assert_eq!(sent(3, Layout::CopySource), Ok(()), "{last_works} {kept}");
+        assert_eq!(
+            sent(4, Layout::CopyDestination),
+            Err(GpuError::LayoutMismatch { pass: 4, texture }),
+            "{last_works} {kept}"
+        );
     }
 }
 

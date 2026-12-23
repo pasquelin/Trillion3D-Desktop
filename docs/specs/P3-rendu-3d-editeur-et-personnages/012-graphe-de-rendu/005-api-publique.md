@@ -111,6 +111,8 @@ pub struct AccelRead(u32);   pub struct AccelWrite(u32);
 pub trait PassRecord: Send + Sync + 'static {
     /// Not written: Stamp::ALWAYS, the pass records every image (the safe default, counted).
     fn stamp(&self, image: &ImageFacts) -> Stamp { let _ = image; Stamp::ALWAYS }
+    /// Not written: every fault counts against the form (R5.6).
+    fn blames(&self, code: ErrorCode) -> bool { let _ = code; true }
     fn record(&self, ctx: &mut PassContext<'_>, items: core::ops::Range<u32>) -> Result<(), RecordFault>;
 }
 pub struct Stamp(pub u64);                                          // Stamp::ALWAYS: records every image
@@ -276,10 +278,11 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    reprise écrivent dans l'`ImageTapesReport` commun aux cases de toutes les formes de la sortie. `last` lit
    les deux ; une image commencée que rien ne finit est `Interrupted`. Une seule image d'une sortie tourne à
    la fois, et l'échange attend son retour (F1.5) : aucun mot n'a deux écrivains. `take_for_new_image` qui ne
-   rend rien se dit `DeviceEnded` si la porte est fermée, `TapesLost` sinon. Une perte est `Retaken` seulement si les
+   rend rien se dit `DeviceEnded` si la porte est fermée, `TapesLost` sinon. Une perte est `Retaken` dans deux cas. Dans le premier,
    deux conditions tiennent : (1) la passe qui échoue touche elle-même une cellule publiée de nouveau depuis la
    lecture du plan ; (2) la couche graphique refuse un objet qui n'existe plus (`gpu.stale_handle`), ou détruit et
-   pas encore retiré (`gpu.use_after_destroy`) : pour la personne, c'est le même cas. Tout autre refus
+   pas encore retiré (`gpu.use_after_destroy`) : pour la personne, c'est le même cas. Dans le second, la
+   passe dit que sa faute n'accuse pas la forme (`PassRecord::blames`, 2026-12-22). Tout autre refus
    est `PassFault`, et une seule faute de cette sorte suffit dans l'image. Un producteur qui publie à chaque image
    ne cache donc pas une forme fautive (essai `a_publication_at_each_image_never_hides_a_fault`).
    **Une image incomplète** (`Incomplete`) va à son terme, mais la carte n'a pas tout reçu : un objet a été détruit entre
@@ -408,3 +411,15 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    reprise à faire. La reprise ne tourne pas après une panique : elle ne lit donc jamais le résultat de l'image
    d'avant. `loss_code` rend le code de la passe ; pour un nœud, `frame.stage_failed` dit le code et le journal
    (canal `task`) dit le texte, une fois par série. Essai `a_panic_of_a_pass_loses_its_images_alone`
+
+**L'import posé par-dessus** (précision du 2026-12-22, pour le panneau de mesures, spec des mires §3.15).
+`PassSetBuilder::overlay_texture` nomme la cellule d'une texture qu'une contribution de rang plus bas dessine déjà.
+
+1. Les deux déclarations deviennent un seul import du graphe : le dernier de cette cellule déclaré avant. La passe posée
+   par-dessus suit donc ses écrivains, avec les bons changements de disposition. Sans ce lien, deux imports d'une même cellule
+   n'ont ni ordre ni barrière entre eux.
+2. Une passe qui écrit cet import ne dit jamais à elle seule que la texture porte une image : `holds_content` laisse le mot à la
+   passe d'avant. Une fenêtre vide avec un panneau reste une fenêtre vide.
+3. Une contribution qui n'emploie pas cette fonction compile comme avant.
+
+Essai `a_pass_laid_over_follows_the_writer_and_says_no_content`.

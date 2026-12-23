@@ -1506,6 +1506,7 @@ fn a_lost_list_closes_and_opens_the_output_once() {
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
     let first = bench.graph_of(window);
+    let stage = shared.stage.load(Ordering::Relaxed);
     // Taken between two images: the case may be borrowed by one in flight, tried again.
     assert!(
         bench.until(|_| shared.lose_list_for_tests()),
@@ -1532,6 +1533,15 @@ fn a_lost_list_closes_and_opens_the_output_once() {
     );
     let again = bench.graph_of(window);
     assert!(again.is_some() && again != first, "opened again");
+    assert_eq!(
+        shared.stage.load(Ordering::Relaxed),
+        stage + 1,
+        "its images are those of another stage"
+    );
+    assert!(
+        bench.until(|_| shared.was_presented(shared.image.load(Ordering::Relaxed))),
+        "known under the new one"
+    );
     assert!(bench.proved(window), "{}", bench.status());
     assert_eq!(bench.graph_facts(window).compiled, 1, "once");
 }
@@ -1660,17 +1670,17 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
 /// rule looks at the image waiting only, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/041-presentation-suite-le-premier-resultat-visible-un.md` line 12 (g));
 /// only once the surface is made again does the module say the surfaces reloaded, the value
 /// running from the next lot. At each lot, the card held or free: the value that runs runs on a
-/// surface of three images; the value that waits waits on a surface of two or three. The value
+/// surface of two images; the value that waits waits on a surface of three or two. The value
 /// runs in the end. Fault seen failing: the module that says the surfaces reloaded as soon as it
-/// learns the value (it runs on the surface made with two).
+/// learns the value (it runs on the surface made with three).
 #[test]
 fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
-    let three = t3dd_settings::SettingType::to_value(&crate::settings::LayerImagesChoice::Three);
+    let two = t3dd_settings::SettingType::to_value(&crate::settings::LayerImagesChoice::Two);
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let before = bench.made_images(window);
-    assert_eq!(before, 2, "auto: one image in flight, plus one");
+    assert_eq!(before, 3, "auto: two images in flight at most, plus one");
     let shared = bench.shared_of(window);
     bench.hold_the_card(true);
     assert!(
@@ -1681,10 +1691,10 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     let mut at = 1;
     let report = bench.settings_lot(
         at,
-        Some((PresentBaseSettings::LAYER_IMAGES_NAME, three.clone())),
+        Some((PresentBaseSettings::LAYER_IMAGES_NAME, two.clone())),
     );
     assert_eq!(report.waits_told, 1, "{report:?}");
-    assert_ne!(running_before.as_ref(), Some(&three), "the value waits");
+    assert_ne!(running_before.as_ref(), Some(&two), "the value waits");
     for _ in 0..HELD_CYCLES {
         at += 1;
         bench.settings_lot(at, None);
@@ -1696,9 +1706,9 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
         if bench
             .running(PresentBaseSettings::LAYER_IMAGES_NAME)
             .as_ref()
-            == Some(&three)
+            == Some(&two)
         {
-            assert_eq!(made, 3, "lot {at}: the value runs on a surface of three");
+            assert_eq!(made, 2, "lot {at}: the value runs on a surface of two");
         } else {
             assert_eq!(
                 bench.running(PresentBaseSettings::LAYER_IMAGES_NAME),
@@ -1706,8 +1716,8 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
                 "lot {at}: still waits"
             );
             assert!(
-                made == before || made == 3,
-                "lot {at}: the value waits on a surface of two or three, not {made}"
+                made == before || made == 2,
+                "lot {at}: the value waits on a surface of three or two, not {made}"
             );
         }
     }
@@ -1716,10 +1726,10 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     let ran = bench.lots_until_running(
         &mut at,
         PresentBaseSettings::LAYER_IMAGES_NAME,
-        &three,
+        &two,
         &mut |bench, runs| {
             let made = bench.made_images(window);
-            if runs && made != 3 {
+            if runs && made != 2 {
                 held_other = Some(made);
             }
         },
@@ -1733,7 +1743,7 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
         held_other, None,
         "the value ran on a surface of other images"
     );
-    assert_eq!(bench.made_images(window), 3);
+    assert_eq!(bench.made_images(window), 2);
     assert!(
         bench.presents_more(window, &shared, 1),
         "the output presents on its new surface"
@@ -2710,8 +2720,8 @@ fn the_mode_follows_the_setting_and_is_said() {
     assert_eq!(status.mode_reason.as_deref(), Some("chosen"));
 }
 
-/// `present.status` says the images in flight asked and kept, and why: `auto` keeps one until its
-/// rule; `two`, written as the session writes it and told to the module, keeps two on a device
+/// `present.status` says the images in flight asked and kept, and why: `auto` keeps one while the
+/// work holds; `two`, written as the session writes it and told to the module, keeps two on a device
 /// whose rings hold three once the surface is made again with the images of the layer it asks,
 /// and one on a device reserved for two, held under `gpu.images_in_flight_capacity`, as the module
 /// read it from the device. Fault seen
@@ -2741,10 +2751,16 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
                 status.in_flight_reason,
             )
         };
-        assert_eq!(
-            in_flight(&bench),
-            ("auto".to_owned(), 1, "auto_one_until_the_rule".to_owned()),
-            "{capacity:?}"
+        // One, once nothing is late: a machine under load may have been late first.
+        bench.change_setting(
+            crate::settings::PresentInFlightSettings::AUTO_LATE_IMAGES_NAME,
+            SettingValue::Unsigned(1_000),
+        );
+        let one = ("auto".to_owned(), 1, "auto_one_the_work_holds".to_owned());
+        assert!(
+            bench.until(|bench| in_flight(bench) == one),
+            "{capacity:?}: {:?}",
+            in_flight(&bench)
         );
         bench.change_setting(
             PresentBaseSettings::IMAGES_IN_FLIGHT_NAME,
@@ -2760,6 +2776,49 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
             bench.status()
         );
     }
+}
+
+/// The outputs of one device share the images in flight its rings hold: two windows that ask two
+/// images each keep one each, together under `gpu.images_in_flight_capacity` less the image
+/// recorded, so that no image finds the region of another taken (#195); one closed, the other keeps
+/// two again. Fault not posed yet: the capacity given whole to each window.
+#[test]
+fn the_windows_of_a_device_share_its_images_in_flight() {
+    let mut bench = Bench::new(true);
+    let kept = bench.window();
+    let closed = bench.window();
+    assert!(bench.presented(kept, 1), "an image presented");
+    assert!(bench.presented(closed, 1), "an image presented");
+    bench.change_setting(
+        PresentBaseSettings::IMAGES_IN_FLIGHT_NAME,
+        t3dd_settings::SettingType::to_value(&crate::settings::InFlightChoice::Two),
+    );
+    let shared = (
+        1,
+        Some("held_under_gpu.images_in_flight_capacity".to_owned()),
+    );
+    let in_flight = |bench: &Bench, window| {
+        bench
+            .status_of(window)
+            .map(|status| (status.in_flight_effective, Some(status.in_flight_reason)))
+    };
+    assert!(
+        bench.until(|bench| [kept, closed]
+            .iter()
+            .all(|window| in_flight(bench, *window).as_ref() == Some(&shared))),
+        "one each: {}",
+        bench.status()
+    );
+    bench
+        .client
+        .request_destroy(closed)
+        .unwrap_or_else(|error| panic!("the window closed: {error}"));
+    let whole = (2, Some("chosen".to_owned()));
+    assert!(
+        bench.until(|bench| in_flight(bench, kept).as_ref() == Some(&whole)),
+        "two again: {}",
+        bench.status()
+    );
 }
 
 /// An output whose surface the card refuses at each start fails at each start: after each failure
@@ -3104,9 +3163,9 @@ fn an_image_of_another_format_is_not_copied() {
     assert!(bench.presents_more(window, &shared, 1), "in its format");
 }
 
-/// `a_case_refused_is_an_image_without_reserve` (P1.8): no region of the upload ring open, an image
-/// that needs one is lost and counted `NoReserve`, without a blame on its form; once the regions
-/// open again, the next images leave. Fault: the loss not written by the plan (the image counted
+/// `a_case_refused_is_an_image_without_reserve` (P1.8): the card still reading every region of the
+/// upload ring, an image is lost and counted `NoReserve`, without a blame on its form; once the card
+/// is done with them, the next images leave. Fault: the loss not written by the plan (the image counted
 /// nowhere, the answer of an older one read).
 #[test]
 fn a_case_refused_is_an_image_without_reserve() {
@@ -3125,8 +3184,30 @@ fn a_case_refused_is_an_image_without_reserve() {
             && bench.graph_facts(window).trial == TrialState::Proved),
         "the form with a block in force"
     );
+    // Two in flight: an image that runs now, held with the card, leaves room for the next ones.
+    bench.change_setting(
+        PresentBaseSettings::IMAGES_IN_FLIGHT_NAME,
+        t3dd_settings::SettingType::to_value(&crate::settings::InFlightChoice::Two),
+    );
+    assert!(
+        bench.until(|bench| bench.status_now(window).in_flight_effective == 2),
+        "two in flight: {}",
+        bench.status()
+    );
     let refused = shared.counters.lost(LostReason::NoReserve);
-    // No point of service: the regions the images seal never open again.
+    // Every region sealed at a value the card does not reach.
+    bench.hold_the_card(true);
+    let device = bench.strong_device();
+    let main = device.queues().native(QueueRole::Main);
+    let point = t3dd_gpu::TimelinePoint {
+        role: QueueRole::Main,
+        value: Bench::reference(&device).simulate_submission(main),
+    };
+    for region in 0..device.upload_ring().regions() {
+        assert!(device.hold_image_region(region), "the region {region}");
+        assert_eq!(device.upload_ring().seal(region, point), Ok(()));
+    }
+    drop(device);
     assert!(
         until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             bench.show_everywhere();
@@ -3138,6 +3219,7 @@ fn a_case_refused_is_an_image_without_reserve() {
         bench.status()
     );
     assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
+    bench.hold_the_card(false);
     assert!(
         bench.presents_more(window, &shared, IMAGES),
         "the next images leave"
@@ -3467,11 +3549,8 @@ fn a_panic_of_the_card_loses_one_image_and_fails_at_the_bound() {
         assert_eq!(bench.listed(window).restarts, 0);
         drop(device);
         drop(bench);
-        // Not at each image: every submission that panics, the empty ones that prove the end of a
-        // region included, opens no region again. The images are then skipped, never failed.
-        if step == CardStep::Submitted {
-            continue;
-        }
+        // Every submission that panics, the empty ones that prove the end of a region included, opens
+        // no region again: the images that find theirs in doubt count against the bound too.
         let mut bench = Bench::new(true);
         let (listed, presented) = bench.fails_from_its_first_form(|bench, _| {
             bench.strong_device().panic_for_tests(step, ALL_FAIL);

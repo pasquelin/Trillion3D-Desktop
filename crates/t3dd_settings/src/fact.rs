@@ -453,6 +453,8 @@ pub mod fact_names {
     pub const DISPLAY_ANY_HDR: &str = "display.any_hdr";
     /// `display.any_variable_refresh`: whether a display refreshes at a variable cadence.
     pub const DISPLAY_ANY_VARIABLE_REFRESH: &str = "display.any_variable_refresh";
+    /// `render.working_color_space`: the space of the colour of the views, by its name.
+    pub const RENDER_WORKING_COLOR_SPACE: &str = "render.working_color_space";
 }
 
 /// The modules that give facts, as the table of the known facts names them
@@ -464,6 +466,9 @@ pub mod fact_providers {
     pub const WINDOW: &str = "window";
     /// The module `gpu`, which gives the facts of the adapter; checked by `t3dd_gpu`.
     pub const GPU: &str = "gpu";
+    /// The module `render`, which gives the space of the colour of its views; checked by
+    /// `t3dd_renderer`.
+    pub const RENDER: &str = "render";
 }
 
 // The name `t3dd_alloc`, below the settings, gives a fact it names in a refusal, beside the name
@@ -692,6 +697,12 @@ pub const KNOWN_FACTS: &[KnownFact] = &[
     known(
         fact_names::GPU_RAYS,
         fact_providers::GPU,
+        true,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::RENDER_WORKING_COLOR_SPACE,
+        fact_providers::RENDER,
         true,
         Means::Neutral,
     ),

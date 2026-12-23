@@ -424,7 +424,7 @@ impl Handoff {
             service: Mutex::new(None),
             layer_images: AtomicU32::new(
                 crate::settings::LayerImagesChoice::default()
-                    .images(crate::settings::InFlightChoice::default().images()),
+                    .images(crate::settings::InFlightChoice::default().most_images()),
             ),
             layer_awaited: AtomicBool::new(false),
             thread_class: AtomicU16::new(crate::settings::class_rank(
@@ -875,14 +875,15 @@ impl SurfaceLine for PresentLine {
         // Whether it is hidden, written here before the image is asked below: the stage reads it
         // as it is asked. From the description, hidden or minimised, which a size changes too
         // (a window only minimised, opened again by a size, is shown again).
-        if let WindowNotice::Occluded { occluded, .. } = notice {
-            let hidden = windows.hidden_of(window).unwrap_or(occluded);
-            entry.occluded.store(hidden, Ordering::Release);
-        } else if let WindowNotice::Resized { .. } = notice
-            && let Some(hidden) = windows.hidden_of(window)
-        {
-            entry.occluded.store(hidden, Ordering::Release);
-        }
+        let hidden = match notice {
+            WindowNotice::Occluded { occluded, .. } => {
+                Some(windows.hidden_of(window).unwrap_or(occluded))
+            }
+            WindowNotice::Resized { .. } => windows.hidden_of(window),
+            _ => None,
+        };
+        let hiding_changed =
+            hidden.is_some_and(|hidden| entry.occluded.swap(hidden, Ordering::AcqRel) != hidden);
         // Another display: a flag beside the ring, never lost to a full ring.
         if matches!(notice, WindowNotice::DisplayChanged { .. }) {
             entry.note_other_display();
@@ -919,14 +920,17 @@ impl SurfaceLine for PresentLine {
         {
             requests.request(stage);
         }
-        // A window gone, a surface given back, or another display, whose cadence the period of
-        // its output takes at the next point of service.
-        if matches!(
-            notice,
-            WindowNotice::Destroyed { .. }
-                | WindowNotice::SurfaceRestored { .. }
-                | WindowNotice::DisplayChanged { .. }
-        ) {
+        // A window gone, a surface given back, another display, whose cadence the period of its
+        // output takes at the next point of service, or a window hidden or shown again, whose share
+        // of the images in flight goes to the others or comes back.
+        if hiding_changed
+            || matches!(
+                notice,
+                WindowNotice::Destroyed { .. }
+                    | WindowNotice::SurfaceRestored { .. }
+                    | WindowNotice::DisplayChanged { .. }
+            )
+        {
             self.handoff.ask_service();
         }
     }

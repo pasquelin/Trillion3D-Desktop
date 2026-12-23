@@ -262,6 +262,7 @@ impl Graph {
                 });
             }
             let resources = to_index(base)..graph.resources.len();
+            let laid_over = graph.laid_over(set, to_index(base));
             for (local, pass) in set.passes.iter().enumerate() {
                 if graph.passes.iter().any(|other| other.name == pass.name) {
                     return Err(RenderGraphError::NameTaken { name: pass.name });
@@ -271,8 +272,13 @@ impl Graph {
                 };
                 let index = rank(graph.passes.len());
                 let first = graph.uses.len();
+                let mut flags = pass.flags;
                 for used in &pass.uses {
-                    let resource = base.saturating_add(used.resource);
+                    let over = laid_over.iter().find(|(own, _)| *own == used.resource);
+                    let access = used.kind.access(used.full_write);
+                    flags.laid_over |= over.is_some() && access.writes;
+                    let resource =
+                        over.map_or(base.saturating_add(used.resource), |(_, under)| *under);
                     // A current import has no view: a shader never reads nor writes it.
                     if let Some(entry) = graph.resource(resource)
                         && entry.origin.current().is_some()
@@ -287,7 +293,7 @@ impl Graph {
                         pass: index,
                         resource,
                         kind: used.kind,
-                        access: used.kind.access(used.full_write),
+                        access,
                         interval: Interval::of(used.range),
                         keep_declared: used.keep_declared,
                     });
@@ -300,7 +306,7 @@ impl Graph {
                     local: u16::try_from(local)
                         .map_err(|_| RenderGraphError::TooMany { name: pass.name })?,
                     kind: pass_kind(pass.uses.iter()),
-                    flags: pass.flags,
+                    flags,
                     items: pass.items,
                     uses: first..graph.uses.len(),
                     pipelines: pass.pipelines.clone(),
@@ -357,6 +363,28 @@ impl Graph {
             }
         }
         Ok(graph)
+    }
+
+    /// The resources of `set` laid over an import of the contributions before it, those before the
+    /// rank `base`: each its rank in `set`, and the last of those imports of the same cell. One
+    /// import for both, the graph orders their passes and lays the texture out from one to the next.
+    fn laid_over(&self, set: &PassSet, base: usize) -> Vec<(u32, u32)> {
+        let before = self.resources.get(..base).unwrap_or(&[]);
+        set.resources
+            .iter()
+            .enumerate()
+            .filter(|(_, resource)| resource.over)
+            .filter_map(|(own, resource)| {
+                let cell = resource.origin.current()?.identity();
+                let under = before.iter().rposition(|other| {
+                    other
+                        .origin
+                        .current()
+                        .is_some_and(|other| other.identity() == cell)
+                })?;
+                Some((rank(own), rank(under)))
+            })
+            .collect()
     }
 
     /// Gives each resource kept by a pass that keeps its output, and exported by none, the use

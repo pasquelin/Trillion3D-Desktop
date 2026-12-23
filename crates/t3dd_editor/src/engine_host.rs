@@ -165,6 +165,21 @@ static PRESENT: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &Declared(&t3dd_present::MODULE),
 );
+static DEBUG_PANEL: PresentModule = PresentModule {
+    initial_state: InitialState {
+        development: true,
+        shipped: false,
+    },
+    ..PresentModule::new(
+        t3dd_debug_panel::MODULE_NAME,
+        &[
+            t3dd_present::MODULE_NAME.0,
+            t3dd_render_graph::MODULE_NAME.0,
+        ],
+        HostSet::of(&[HostKind::Game, HostKind::Editor]),
+        &t3dd_debug_panel::MODULE,
+    )
+};
 static SHADER: PresentModule = PresentModule::new(
     t3dd_shader::MODULE_NAME,
     &[t3dd_gpu::MODULE_NAME.0],
@@ -180,6 +195,17 @@ static SCREEN_PASS: PresentModule = PresentModule::new(
     ],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &Declared(&t3dd_screen_pass::MODULE),
+);
+static RENDER: PresentModule = PresentModule::new(
+    t3dd_renderer::MODULE_NAME,
+    &[
+        t3dd_present::MODULE_NAME.0,
+        t3dd_render_graph::MODULE_NAME.0,
+        t3dd_screen_pass::MODULE_NAME.0,
+        t3dd_shader::MODULE_NAME.0,
+    ],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_renderer::MODULE,
 );
 static LINK: PresentModule = PresentModule {
     switch_needs_admin: true,
@@ -208,14 +234,16 @@ pub(crate) static SYSTEM_UI: PresentModule = PresentModule::new(
 /// ([`crate::link`]) and serves the header of its window by `system_ui` ([`crate::own_header`]),
 /// on the values of their sets and their switches as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
-pub(crate) static MODULES: [&PresentModule; 9] = [
+pub(crate) static MODULES: [&PresentModule; 11] = [
     &GPU,
     &INPUT,
     &WINDOW,
     &RENDER_GRAPH,
     &PRESENT,
+    &DEBUG_PANEL,
     &SHADER,
     &SCREEN_PASS,
+    &RENDER,
     &LINK,
     &SYSTEM_UI,
 ];

@@ -106,6 +106,9 @@ which takes a few service points; so it is when a pass gives back the refusal of
 When the card refuses the block of one pass, `ctx.image_block` gives nothing, and the pass is skipped
 with its group and counted, whatever its code gives back.
 
+An image with or without blocks is lost too when the card still reads its region of the upload ring:
+nothing is recorded, the image is counted in `images_lost`, and the window keeps the last good one.
+
 ### The nodes of the owner of an output
 
 The owner of an output (the module `present` for a window) places its own nodes around the graph

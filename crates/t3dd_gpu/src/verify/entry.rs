@@ -98,7 +98,7 @@ pub(crate) fn declared_entry_of(tape: &CommandTape, device: &GpuDevice) -> Decla
     });
     // Sized to the tape: never full.
     let _ = declare_pass(&mut entry, tape, PassKinds::NONE, device, true);
-    entry
+    entry.with_part(tape.continues_pass())
 }
 
 /// The handle of `object` when it is a buffer or a texture, the resources a command names
@@ -176,13 +176,14 @@ fn border_cuts(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
 
 /// The cuts of `tape` after its border that change what a texture holds: the layout its pass leaves
 /// a texture in is the one its next image finds. Those of stages after the border order nothing of
-/// the pass, and are not declared.
-fn changes_of(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
+/// the pass, and are not declared. A tape that `goes_on` with a pass has no border of its own: all
+/// its cuts come after the commands of that pass, even those before its first command.
+fn changes_of(tape: &CommandTape, goes_on: bool) -> impl Iterator<Item = SyncCut> + '_ {
     let exit_at = widen(tape.exit_at());
     tape.read()
         .enumerate()
         .skip_while(move |&(rank, (opcode, words))| {
-            rank < exit_at && !ends_border(opcode, command_kinds(opcode, words).0)
+            !goes_on && rank < exit_at && !ends_border(opcode, command_kinds(opcode, words).0)
         })
         .filter(|&(_, (opcode, _))| opcode == Opcode::Cuts)
         .flat_map(|(_, (_, words))| read_cuts(words))
@@ -324,7 +325,10 @@ pub(crate) fn head_cut(after: PassKinds) -> Option<SyncCut> {
 /// says it with the pass), the cuts of its tape before its first command that serves a sort, the
 /// cut at its head when the plan marked it towards `head`, then, for the verifier alone, its
 /// changes of textures after its commands: the tape is walked past its border only when it holds
-/// some and the verifier is on. Nothing allocated.
+/// some and the verifier is on. A tape that goes on with the pass opened last adds only the
+/// accesses that pass does not declare yet and its changes of textures: the pass is judged once,
+/// against the cuts of its first tape, and leaves its textures as its last tape does. Nothing
+/// allocated.
 ///
 /// # Errors
 ///
@@ -349,31 +353,41 @@ fn declare_pass(
 ) -> Result<(), EntryFull> {
     let (handles, verifier, boundary) = (device.handles(), &device.verify, device.backend_ref());
     let header = tape.header();
-    entry.open_pass(header.pass, header.queue)?;
-    for access in tape.accesses() {
+    let goes_on = tape.continues_pass() && entry.goes_on(header.pass, header.queue);
+    if !goes_on {
+        entry.open_pass(header.pass, header.queue)?;
+    }
+    for (rank, access) in tape.accesses().enumerate() {
         // Neither a buffer nor a texture: it has no record.
         let Some(word) = handle_word_of(access.resource) else {
             continue;
         };
         match handles.resolve(word) {
-            Resolved::Live(slot) => entry.add_use(DeclaredUse {
-                object: access.resource,
-                boundary: boundary.boundary_word(slot),
-                stages: access.stages,
-                accesses: access.accesses,
-                writes: access.writes,
-            })?,
+            Resolved::Live(slot) => {
+                let used = DeclaredUse {
+                    object: access.resource,
+                    boundary: boundary.boundary_word(slot),
+                    stages: access.stages,
+                    accesses: access.accesses,
+                    writes: access.writes,
+                };
+                if !goes_on || !entry.declares(rank, &used) {
+                    entry.add_use(used)?;
+                }
+            }
             Resolved::Stale | Resolved::Retiring => verifier.retired(header.pass, access.resource),
         }
     }
-    for cut in border_cuts(tape) {
-        entry.add_cut(cut)?;
-    }
-    if let Some(cut) = head_cut(head) {
-        entry.add_cut(cut)?;
+    if !goes_on {
+        for cut in border_cuts(tape) {
+            entry.add_cut(cut)?;
+        }
+        if let Some(cut) = head_cut(head) {
+            entry.add_cut(cut)?;
+        }
     }
     if changes && tape.changes() > 0 {
-        for cut in changes_of(tape) {
+        for cut in changes_of(tape, goes_on) {
             entry.add_change(cut)?;
         }
     }

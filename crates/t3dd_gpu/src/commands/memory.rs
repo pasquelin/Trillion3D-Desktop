@@ -155,8 +155,10 @@ pub struct MemoryReport {
     pub pressure: MemoryPressure,
     /// The blocks of the device's own, open.
     pub blocks: u32,
-    /// The bytes of a block.
+    /// The bytes of the largest block (`gpu.heap.block_bytes`).
     pub block_bytes: u64,
+    /// The bytes of the blocks open, all together.
+    pub block_open_bytes: u64,
     /// The bytes taken in the blocks.
     pub block_taken_bytes: u64,
     /// The slots of buffers not free: live, retiring, or being made.
@@ -181,7 +183,7 @@ impl GpuDevice {
     pub fn memory_report(&self) -> MemoryReport {
         let status = self.memory_status();
         let objects = &self.objects;
-        let (blocks, block_taken_bytes) = objects.blocks.usage();
+        let blocks = objects.blocks.usage();
         let buffers = objects.buffers.held_count();
         let textures = objects.textures.held_count();
         let heaps = objects.heaps.held_count();
@@ -190,9 +192,10 @@ impl GpuDevice {
             used_bytes: status.used_bytes,
             taken_bytes: status.taken_bytes,
             pressure: status.pressure,
-            blocks,
+            blocks: blocks.blocks,
             block_bytes: objects.blocks.block_bytes(),
-            block_taken_bytes,
+            block_open_bytes: blocks.open_bytes,
+            block_taken_bytes: blocks.taken_bytes,
             buffers,
             textures,
             heaps,
@@ -637,7 +640,7 @@ pub(crate) struct UploadResult {
     pub(crate) region_bytes: u64,
     /// The slices refused for want of room since the opening.
     pub(crate) refused: u32,
-    /// The most bytes a region took in one turn since the opening, read at the service point.
+    /// The most bytes a region took in one turn since the opening.
     pub(crate) high_bytes: u64,
     /// The service points where a change of the ring waited for a background region leased.
     pub(crate) switch_waiting: u64,
@@ -699,8 +702,10 @@ pub(crate) struct MemoryStatusResult {
     pub(crate) pressure: String,
     /// The blocks of the device's own heaps, open.
     pub(crate) blocks: u32,
-    /// The bytes of a block.
+    /// The bytes of the largest block.
     pub(crate) block_bytes: u64,
+    /// The bytes of the blocks open, all together.
+    pub(crate) block_open_bytes: u64,
     /// The bytes taken in the blocks.
     pub(crate) block_taken_bytes: u64,
     /// The slots of buffers held: live, retiring or being made.
@@ -962,6 +967,7 @@ pub(crate) fn memory_status_of(
         pressure: report.pressure.as_str().to_owned(),
         blocks: report.blocks,
         block_bytes: report.block_bytes,
+        block_open_bytes: report.block_open_bytes,
         block_taken_bytes: report.block_taken_bytes,
         buffers: report.buffers,
         textures: report.textures,
@@ -1336,6 +1342,9 @@ mod set {
                 trims.given_back_bytes = trims
                     .given_back_bytes
                     .saturating_add(report.given_back_bytes);
+                trims.given_back_blocks = trims
+                    .given_back_blocks
+                    .saturating_add(report.given_back_blocks);
                 trims.refused_blocks = report.refused_blocks;
                 if (report != TrimReport::default() || grown)
                     && let Some(requester) = &state.asked.requester
@@ -1354,10 +1363,12 @@ mod set {
     #[plan]
     fn gpu_memory_trim_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let (bytes, blocks, ring) = observe_device(ctx, |device| {
-            let bytes = device.trim(true).given_back_bytes;
-            let block = device.objects.blocks.block_bytes();
-            let blocks = bytes.checked_div(block).unwrap_or(0);
-            Ok((bytes, blocks, device.upload_ring().trimmable_bytes()))
+            let report = device.trim(true);
+            Ok((
+                report.given_back_bytes,
+                report.given_back_blocks,
+                device.upload_ring().trimmable_bytes(),
+            ))
         })?;
         Ok(Plan {
             summary: format!(

@@ -188,14 +188,10 @@ impl SubAllocator {
         matches!(self.blocks.get(widen(block)), Some(None))
     }
 
-    /// Whether an empty block of `block_bytes` holds `bytes` aligned on `align`, by the rule a
-    /// take rounds with: the class and subdivision of the one free range of an empty block are
-    /// at least those a take of these bytes asks.
+    /// Whether a take of `bytes` aligned on `align` finds its room in an empty block of
+    /// `block_bytes`: its one free range starts at zero, on every alignment, and needs no padding.
     pub(crate) fn empty_block_holds(block_bytes: u64, bytes: u64, align: u64) -> bool {
-        if block_bytes == 0 || bytes == 0 || !align.is_power_of_two() {
-            return false;
-        }
-        class_asked(bytes, align).is_some_and(|asked| class_of(block_bytes) >= asked)
+        bytes > 0 && bytes <= block_bytes && align.is_power_of_two()
     }
 
     /// The lists of the open block `block`.
@@ -286,8 +282,9 @@ impl SubAllocator {
         if bytes == 0 || !align.is_power_of_two() || !self.nodes_left(SPLIT_NODES) {
             return None;
         }
-        let (class, subdivision) = class_asked(bytes, align)?;
-        let node = self.find_free(block, class, subdivision)?;
+        let node = class_asked(bytes, align)
+            .and_then(|(class, subdivision)| self.find_free(block, class, subdivision))
+            .or_else(|| self.find_fitting(block, bytes, align))?;
         self.remove_free(node);
         let found = self.nodes[widen(node)];
         let aligned = found.offset.checked_add(align - 1)? & !(align - 1);
@@ -411,6 +408,25 @@ impl SubAllocator {
         (head != NONE).then_some(head)
     }
 
+    /// A free node of the block `block` that holds `bytes` aligned on `align` without the room the
+    /// lists ask for any padding and any rounding: the last range of a block cut in ranges of its
+    /// alignment has none to spare. The heads of two lists read, a constant time.
+    #[cold]
+    fn find_fitting(&self, block: u32, bytes: u64, align: u64) -> Option<u32> {
+        let fits = |node: &u32| {
+            let free = self.nodes[widen(*node)];
+            let aligned = free.offset.checked_next_multiple_of(align);
+            aligned
+                .and_then(|start| start.checked_add(bytes))
+                .is_some_and(|end| end <= free.offset + free.bytes)
+        };
+        [class_holding(bytes), Some(class_of(bytes))]
+            .into_iter()
+            .flatten()
+            .filter_map(|(class, subdivision)| self.find_free(block, class, subdivision))
+            .find(fits)
+    }
+
     /// Puts the free node `node` at the head of its list.
     fn insert_free(&mut self, node: u32) {
         let entry = self.nodes[widen(node)];
@@ -495,6 +511,22 @@ mod tests {
             .unwrap_or_else(|| panic!("a range"));
         assert_eq!(whole.offset, 0);
         assert!(ranges.take(0, 1, 1).is_none());
+    }
+
+    /// A block cut whole in ranges of its alignment gives the last one too, and a block of one range
+    /// gives it. Fault seen failing: the room of a padding asked of a free range aligned already, the
+    /// last range of every buffer of ranges refused.
+    #[test]
+    fn a_block_gives_its_last_aligned_range() {
+        for (block, bytes, align) in [(4096, 2048, 256), (48, 48, 16), (1040, 1040, 16)] {
+            let mut ranges = SubAllocator::new(1, 8);
+            assert!(ranges.open_block(0, block, Some(Lists::new())));
+            for rank in 0..block / bytes {
+                let taken = ranges.take(0, bytes, align);
+                assert_eq!(taken.map(|range| range.offset), Some(rank * bytes));
+            }
+            assert!(ranges.take(0, align, align).is_none());
+        }
     }
 
     #[test]

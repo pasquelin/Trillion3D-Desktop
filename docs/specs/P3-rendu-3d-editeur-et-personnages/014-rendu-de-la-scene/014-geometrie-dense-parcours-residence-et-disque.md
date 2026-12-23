@@ -125,7 +125,7 @@ La géométrie dense est le sous-module `render_dense` du module `render` : hié
      liste de la phase 2 d'au moins son nombre de paquets ; pour 10⁸ triangles, de l'ordre de 1 Mio et
      16 Mio) ; seules des milliers d'instances denses à la fois peuvent déborder, et alors une image au
      plus avant que la capacité grandisse ; ces images sont comptées dans C-6 et dans l'écart d'image du
-     banc. Compteurs : `render.cull.stats` (`queue_overflow`, `reject_overflow`, `phase2_overflow`,
+     banc. Compteurs : `render.cull.read` (`queue_overflow`, `reject_overflow`, `phase2_overflow`,
      `visible_reserve_refused`, régions grossières, instances en racines seules) ; événement
      `render.cull_overflow` (regroupé). Essais `queue_overflow_never_doubles_a_surface`,
      `visible_reserve_is_taken_before_phase_one`, `coarse_region_keeps_the_rest_of_the_instance`.
@@ -267,7 +267,7 @@ La géométrie dense est le sous-module `render_dense` du module `render` : hié
      lectures lancées sous le budget de temps du flux (point 4.8) ; **la fermeture se vérifie aussi à
      l'arrivée** (M-1) : les arrivées sont asynchrones sur tous les chemins, si bien qu'un bloc peut
      arriver avant un groupe qu'il nomme ; un tel bloc **attend**, sa plage gardée, sans recopie, sa case
-     non résidente, compté (`render.cull.stats` : blocs en attente de leur groupe nommé), jusqu'au point
+     non résidente, compté (`render.cull.read` : blocs en attente de leur groupe nommé), jusqu'au point
      de service où chacun de ses groupes nommés est résident ou recopié avant lui dans la même soumission ; un bloc décodé est écrit dans la
      réserve par l'anneau d'envoi, sa case de résidence passe à « résident » au point de service
      suivant : la carte le voit à l'image qui suit, la table restant figée pendant une image.

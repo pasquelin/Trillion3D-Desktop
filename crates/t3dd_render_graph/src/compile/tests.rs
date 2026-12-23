@@ -16,8 +16,8 @@ use crate::compile::{
 };
 use crate::current::{FirstEntry, TextureCell};
 use crate::declare::{
-    ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, ImportedTexture,
-    PassSet, PassSetBuilder, ReadStage, Use,
+    ContributionId, DeclaredBufferDesc, DeclaredResource, DeclaredTexture, DeclaredTextureDesc,
+    ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
 use crate::test_kit::{
@@ -862,6 +862,61 @@ fn layout_cuts_never_name_an_empty_range() -> Result<(), RenderGraphError> {
         })
         .collect();
     assert!(empty.is_empty(), "{empty:?}");
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
+/// An exported texture a pass of the image also reads: the first write of the next image waits for
+/// that read too, not for the use outside alone. Fault to see failing: the use outside taken as the
+/// only reader since the last write, the copy of the image before left without a cut.
+#[test]
+fn the_first_write_waits_for_the_last_reads_of_the_image_before() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
+    builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
+    let mut draw = builder.pass(name_key("draw"));
+    draw.color(view, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    draw.record(Box::new(Nothing));
+    copy(&mut builder, "read", view, out);
+    let form = compiled(builder.finish()?, &input(ApiFamily::Metal))?;
+    let waits = |stage| {
+        let cuts = form.entry_at(position(&form, "draw"));
+        cuts.iter()
+            .any(|cut| matches!(cut, FormCut::Stages { before, .. } if before.contains(stage)))
+    };
+    assert!(waits(StageMask::COPY), "{:?}", form.entry_at(0));
+    assert!(waits(Use::Sampled(ReadStage::Fragment).access().stages));
+    // And for the write before those reads: the pass that reads may have been skipped.
+    let written = form.entry_at(position(&form, "draw")).iter().any(|cut| {
+        matches!(cut, FormCut::Stages { before_access, .. }
+            if before_access.contains(AccessMask::COLOR_WRITE))
+    });
+    assert!(written, "{:?}", form.entry_at(0));
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
+/// An exported buffer no pass of the image reads: its first write waits for its write in the image
+/// before, the accesses of that write named, since the use outside is declared by nobody. Fault seen
+/// failing: the use outside taken alone, the card refused each image after the first
+/// (`gpu.cut_missing`).
+#[test]
+fn the_first_write_waits_for_the_write_of_the_image_before() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let kept = builder.buffer(name_key("kept"), &DeclaredBufferDesc { bytes: 16 });
+    builder.export_buffer(kept, Use::CopySource)?;
+    let mut fill = builder.pass(name_key("fill"));
+    let _ = fill.copy_to(DeclaredResource::Buffer(kept));
+    fill.record(Box::new(Nothing));
+    let form = compiled(builder.finish()?, &input(ApiFamily::Metal))?;
+    let entry = form.entry_at(position(&form, "fill"));
+    let waits = entry.iter().any(|cut| {
+        matches!(cut, FormCut::Stages { before, before_access, .. }
+            if before.contains(StageMask::COPY)
+                && before_access.contains(AccessMask::COPY_WRITE))
+    });
+    assert!(waits, "{entry:?}");
     assert!(replay(&form).is_empty(), "{:?}", replay(&form));
     Ok(())
 }

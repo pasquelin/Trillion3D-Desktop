@@ -241,7 +241,7 @@ struct Source {
     hash: ContentHash,
     /// The capabilities its head says it needs.
     needs: Vec<String>,
-    /// How its real numbers are reckoned, as the manifest beside it asks.
+    /// How its real numbers are reckoned, as the manifests beside it and what it takes in ask.
     math: MathMode,
 }
 
@@ -444,7 +444,7 @@ fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
             }
             Ok(Source {
                 hash: closure.hash(),
-                math: math_of(&path)?,
+                math: math_of(root, &closure)?,
                 shown,
                 path,
                 stem,
@@ -628,9 +628,18 @@ fn closure_of(root: &Path, shown: &str) -> Result<Closure> {
     Closure::read(root, ".", [shown]).map_err(|error| failed(error.to_string()))
 }
 
-/// How the real numbers of the source `path` are reckoned, as the manifest beside it asks.
-fn math_of(path: &Path) -> Result<MathMode> {
-    MathMode::asked_beside(path).map_err(|error| failed(error.to_string()))
+/// How the real numbers of a source of the repository `root` are reckoned, `closure` its files:
+/// precise when the manifest beside one of them asks it. A test source that takes in a shader the
+/// engine ships is then compiled as the engine ships it.
+fn math_of(root: &Path, closure: &Closure) -> Result<MathMode> {
+    for name in closure.names() {
+        let asked =
+            MathMode::asked_beside(&root.join(name)).map_err(|error| failed(error.to_string()))?;
+        if asked == MathMode::Precise {
+            return Ok(asked);
+        }
+    }
+    Ok(MathMode::Fast)
 }
 
 /// Refuses a source whose text, that of a file it takes in or whose mode changed since `sources`
@@ -638,11 +647,9 @@ fn math_of(path: &Path) -> Result<MathMode> {
 /// package would say, and the next seal would take that package for the old text.
 fn refuse_changed_sources(root: &Path, sources: &[Source]) -> std::result::Result<(), SealError> {
     for source in sources {
-        let changed = closure_of(root, &source.shown)
-            .map_err(SealError::Sources)?
-            .hash()
-            != source.hash
-            || math_of(&source.path).map_err(SealError::Sources)? != source.math;
+        let closure = closure_of(root, &source.shown).map_err(SealError::Sources)?;
+        let changed = closure.hash() != source.hash
+            || math_of(root, &closure).map_err(SealError::Sources)? != source.math;
         if changed {
             return Err(SealError::Sources(failed(format!(
                 "{} changed while it was compiled: seal again",
@@ -1403,8 +1410,8 @@ mod tests {
     }
 
     /// The manifest beside a source asks how its real numbers are reckoned: the compiler is told,
-    /// and a manifest that changes makes the package again; the sources it does not ask it of stay
-    /// in the fast mode. Faults: the tests of a precise shader run on another program than the one
+    /// for a test source elsewhere that takes that source in too, and a manifest that changes makes
+    /// the package again; the sources it does not ask it of stay in the fast mode. Faults: the tests of a precise shader run on another program than the one
     /// the engine ships; a package of the fast mode kept once the manifest asks the precise one.
     #[cfg(unix)]
     #[test]
@@ -1423,6 +1430,10 @@ mod tests {
             )
         };
         write_file(&shaders.join("manifest.toml"), &manifest(""));
+        write_file(
+            &root.join("one/tests/shaders/cull_taken.slang"),
+            "#include \"../../shaders/cull.slang\"\n",
+        );
         let tools = TemporaryDirectory::create("seal-math-tools");
         let program = crate::test_support::executable_script(
             &tools,
@@ -1434,7 +1445,10 @@ mod tests {
                 dir = tools.path().display()
             ),
         )?;
-        let settings = settings_of(&["one/shaders"], &program.to_string_lossy());
+        let settings = settings_of(
+            &["one/shaders", "one/tests/shaders"],
+            &program.to_string_lossy(),
+        );
         let data = folder.path().join("data");
         let told = || -> std::io::Result<Vec<String>> {
             let runs = tools.path().join("runs");
@@ -1447,7 +1461,11 @@ mod tests {
         assert!(passed(sealed(&root, &settings, &data, false), "the first").resealed);
         assert_eq!(
             told()?,
-            ["cull.slang -target metallib", "show.slang -target metallib"]
+            [
+                "cull.slang -target metallib",
+                "cull_taken.slang -target metallib",
+                "show.slang -target metallib"
+            ]
         );
         write_file(
             &shaders.join("manifest.toml"),
@@ -1456,7 +1474,11 @@ mod tests {
         assert!(passed(sealed(&root, &settings, &data, false), "the second").resealed);
         assert_eq!(
             told()?,
-            ["cull.slang -fp-mode precise", "show.slang -target metallib"]
+            [
+                "cull.slang -fp-mode precise",
+                "cull_taken.slang -fp-mode precise",
+                "show.slang -target metallib"
+            ]
         );
         assert!(!passed(sealed(&root, &settings, &data, false), "the third").resealed);
         write_file(

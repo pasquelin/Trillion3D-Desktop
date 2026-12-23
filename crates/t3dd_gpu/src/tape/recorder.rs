@@ -177,9 +177,9 @@ impl PassRegion {
         }
     }
 
-    /// The index of its region: the one the encoding of pushed data takes its slice from (spec
-    /// `331-carte-graphique-metal-dessin-et-calcul` point 9); outside every ring for a pass without
-    /// one.
+    /// The index of its region; outside every ring for a pass without one. The encoding of pushed data
+    /// takes its slice there for a tape of a lease, and in the region of the image that encodes it for
+    /// a tape of an image (spec `331-carte-graphique-metal-dessin-et-calcul` point 9).
     pub const fn index(self) -> u32 {
         self.index
     }
@@ -343,7 +343,10 @@ pub struct PassRecorder<'d> {
     owes: PassKinds,
     /// What the cuts recorded inside its render pass ask of it; nothing in another pass.
     cuts_inside: RenderCuts,
-    /// Whether a command that ends its border was recorded (`cut::ends_border`).
+    /// Whether it goes on with the pass of the tape before it.
+    continues: bool,
+    /// Whether a command that ends its border was recorded (`cut::ends_border`), or it goes on with
+    /// a pass, whose border is in another tape.
     past_border: bool,
     /// The cuts recorded since that change what a texture holds.
     changes: u32,
@@ -429,6 +432,7 @@ impl<'d> PassRecorder<'d> {
             serves: PassKinds::NONE,
             owes: PassKinds::NONE,
             cuts_inside: RenderCuts::opened(false, false),
+            continues: false,
             past_border: false,
             changes: 0,
             exit_at: None,
@@ -536,6 +540,15 @@ impl<'d> PassRecorder<'d> {
         self.names_upload_ring |= sink.names_upload_ring;
         self.words += u64::from(1 + words);
         self.commands += 1;
+    }
+
+    /// Says that this tape goes on with the pass of the tape before it: a long pass shared among
+    /// several tapes, each on a part of its own. The whole pass is judged once, against the cuts
+    /// of its first tape; nothing orders two tapes of one pass, which must not depend on each
+    /// other.
+    pub fn continues_pass(&mut self) {
+        self.continues = true;
+        self.past_border = true;
     }
 
     /// Notes `cuts`: for its render pass, if it is one, and those past its border that change what
@@ -1180,6 +1193,7 @@ impl<'d> PassRecorder<'d> {
                 serves: self.serves,
                 owes: self.owes,
                 cuts_inside: self.cuts_inside,
+                continues: self.continues,
                 changes: self.changes,
                 exit_at: self.exit_at,
             },
@@ -1307,6 +1321,8 @@ pub(crate) struct TapeShape {
     pub(crate) owes: PassKinds,
     /// What the cuts recorded inside its render pass ask of it.
     pub(crate) cuts_inside: RenderCuts,
+    /// Whether it goes on with the pass of the tape before it.
+    pub(crate) continues: bool,
     /// The cuts recorded past its border that change what a texture holds.
     pub(crate) changes: u32,
     /// The commands before the cuts of its exit; `None` when its recorder said none.
@@ -1437,6 +1453,11 @@ impl CommandTape {
     /// a draw splits it, known before its first command is encoded.
     pub fn cuts_inside(&self) -> RenderCuts {
         self.shape.cuts_inside
+    }
+
+    /// Whether it goes on with the pass of the tape before it ([`PassRecorder::continues_pass`]).
+    pub fn continues_pass(&self) -> bool {
+        self.shape.continues
     }
 
     /// The cuts recorded past its border that change what a texture holds, counted.

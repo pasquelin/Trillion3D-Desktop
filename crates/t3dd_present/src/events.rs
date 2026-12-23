@@ -1,0 +1,445 @@
+//! What each image of an output did, for a module that measures it
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md`
+//! PM.1 to PM.4): the instant each image showed, as the surface says it, the time each one took, and
+//! which images left after a rest.
+//!
+//! Nothing is noted while nobody follows: one load per image. Followed, each note is a push into a
+//! queue of fixed places, without a lock nor an allocation. The follower may sleep while the window
+//! rests: the thread of presentation wakes it at the next instant read, never a node of the image.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::{Arc, OnceLock};
+use std::thread::Thread;
+
+use arc_swap::ArcSwapOption;
+use t3dd_base::{MonotonicClock, Nanos};
+use t3dd_collections::BoundedQueue;
+use t3dd_gpu::{PresentedKind, PresentedTime};
+
+/// Fixed (structure): the notes kept for a follower: three per image and one more per rest, for
+/// a second at a thousand images per second. Past them the follower is told that notes were missed.
+const NOTES: usize = 4096;
+
+/// Fixed (format): the instant of no image read yet.
+const NO_INSTANT: u64 = 0;
+
+/// One note of an output.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ImageEvent {
+    /// The image leaves after a refresh that had nothing new to show: the time since the image
+    /// before it is a rest, not a delay.
+    AfterRest {
+        /// Its number.
+        image: u64,
+    },
+    /// The image showed.
+    Shown {
+        /// Its number.
+        image: u64,
+        /// When, on the clock of the engine.
+        at: Nanos,
+    },
+    /// The image was handed to the system, which took it: said whether or not the system tells later
+    /// when it showed.
+    Presented {
+        /// Its number.
+        image: u64,
+        /// When it was handed over, on the clock of the engine.
+        at: Nanos,
+    },
+    /// The image came back to the loop.
+    Worked {
+        /// When it came back.
+        at: Nanos,
+        /// From its start on the processor to its return.
+        cpu_ns: u64,
+        /// The time the card spent on an image, when the card says it.
+        gpu_ns: Option<u64>,
+    },
+}
+
+/// The turn of a follower of an output, given in the order they were wanted: one never takes the place
+/// of a later one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct FollowerTurn(u64);
+
+/// A follower that may sleep.
+#[derive(Debug)]
+struct Sleeper {
+    turn: FollowerTurn,
+    thread: Thread,
+}
+
+/// The notes of one output, and who follows them.
+#[derive(Debug, Default)]
+pub struct ImageEvents {
+    /// Its followers: one, and two for the moment a new one takes over from one that ends.
+    followers: AtomicU32,
+    /// Made at the first follow: an output nobody measures reserves nothing.
+    notes: OnceLock<BoundedQueue<ImageEvent>>,
+    missed: AtomicBool,
+    /// The last instant noted, `NO_INSTANT` before one: what the surface kept from before the follow
+    /// is not told. Written by the thread of presentation, cleared by the follow.
+    last: AtomicU64,
+    /// Whether a rest came since the last image submitted: written by the stage as it asks an image,
+    /// taken by the notice of the first that leaves. An image lost before its notice ends no rest.
+    after_rest: AtomicBool,
+    asleep: AtomicBool,
+    /// The turns given.
+    turns: AtomicU64,
+    /// The follower of the last turn that slept, swapped without a lock: read by the thread of
+    /// presentation as it wakes it.
+    follower: ArcSwapOption<Sleeper>,
+    /// Whether the thread of presentation gave an instant, for the tests.
+    #[cfg(test)]
+    given: AtomicBool,
+}
+
+impl ImageEvents {
+    /// The turn of a new follower: after all those given before. Taken by who replaces a follower by
+    /// another, not by their threads: one that ends may be the last to run.
+    pub fn next_turn(&self) -> FollowerTurn {
+        FollowerTurn(self.turns.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Starts to note the images, for one follower at a time: what the surface kept from before is not
+    /// told. A new follower may come before the one it replaces left.
+    pub fn follow(&self) {
+        let _ = self.notes.get_or_init(|| {
+            BoundedQueue::new(NonZeroUsize::new(NOTES).unwrap_or(NonZeroUsize::MIN))
+        });
+        self.last.store(NO_INSTANT, Ordering::Relaxed);
+        self.followers.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Stops noting them, the notes left let go, unless another follower came meanwhile. The thread
+    /// that slept is kept: taken away here, it could be that of a follower that just came.
+    pub fn unfollow(&self) {
+        if self.followers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            while self.next().is_some() {}
+        }
+    }
+
+    /// The oldest note not taken yet.
+    pub fn next(&self) -> Option<ImageEvent> {
+        self.notes.get()?.pop()
+    }
+
+    /// Whether notes were missed since the last look, the queue full: what is known of the images
+    /// before then has a hole.
+    pub fn take_missed(&self) -> bool {
+        self.missed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Asks `thread`, the follower of `turn`, woken at the next image handed over or shown; nothing once
+    /// a follower of a later turn asked: this one is being stopped, and who stops it wakes it. Look for
+    /// notes once more before the sleep: one written meanwhile wakes nobody.
+    pub fn wake_at_next(&self, turn: FollowerTurn, thread: Thread) {
+        // Swapped only for another turn. The memory comes and goes on the threads of the followers; the
+        // thread of presentation may give back that of a follower replaced as it woke it, once.
+        let held = self.follower.load().as_ref().map(|held| held.turn);
+        if held != Some(turn) {
+            let sleeper = Arc::new(Sleeper { turn, thread });
+            let before = self.follower.rcu(|held| {
+                let later = held.as_ref().filter(|held| held.turn > turn);
+                Some(Arc::clone(later.unwrap_or(&sleeper)))
+            });
+            if before.is_some_and(|before| before.turn > turn) {
+                return;
+            }
+        }
+        self.asleep.store(true, Ordering::SeqCst);
+        // With that of `wake`: either the look for notes that follows sees the note, or the thread
+        // that wrote it sees the sleep.
+        fence(Ordering::SeqCst);
+    }
+
+    /// Whether the thread of presentation gave an instant, for the tests.
+    #[cfg(test)]
+    pub(crate) fn an_instant_was_given(&self) -> bool {
+        self.given.load(Ordering::Relaxed)
+    }
+
+    /// Whether somebody follows: one load.
+    #[inline]
+    fn on(&self) -> bool {
+        self.followers.load(Ordering::Acquire) > 0
+    }
+
+    /// Pushes `event`.
+    fn push(&self, event: ImageEvent) {
+        if let Some(notes) = self.notes.get()
+            && notes.push(event).is_err()
+        {
+            self.missed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Notes, as an image is asked, that the one asked before it was refused for want of news.
+    pub(crate) fn note_rest(&self) {
+        // Written only when it changes: a window at rest asks at each refresh.
+        if !self.after_rest.load(Ordering::Relaxed) {
+            self.after_rest.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Notes the image `image` submitted.
+    pub(crate) fn note_submitted(&self, image: u64) {
+        // Read first: most images follow one another.
+        if self.after_rest.load(Ordering::Relaxed)
+            && self.after_rest.swap(false, Ordering::Relaxed)
+            && self.on()
+        {
+            self.push(ImageEvent::AfterRest { image });
+        }
+    }
+
+    /// Notes an image back at `at`.
+    pub(crate) fn note_worked(&self, at: Nanos, cpu_ns: u64, gpu_ns: Option<u64>) {
+        if self.on() {
+            self.push(ImageEvent::Worked { at, cpu_ns, gpu_ns });
+        }
+    }
+
+    /// Notes the image `image` handed to the system and taken, the instant read on `clock` only when
+    /// somebody follows. On the thread of presentation, which wakes the follower asleep.
+    pub(crate) fn note_presented(&self, image: u64, clock: &MonotonicClock) {
+        if self.on() {
+            self.push(ImageEvent::Presented {
+                image,
+                at: clock.now(),
+            });
+            self.wake();
+        }
+    }
+
+    /// Wakes the follower, if it sleeps.
+    fn wake(&self) {
+        // The note first, then the look: see `wake_at_next`.
+        fence(Ordering::SeqCst);
+        if self.asleep.load(Ordering::SeqCst)
+            && self.asleep.swap(false, Ordering::SeqCst)
+            && let Some(follower) = self.follower.load().as_ref()
+        {
+            follower.thread.unpark();
+        }
+    }
+
+    /// Notes the instants of `times`, those the surface keeps, not noted yet: those the system said.
+    /// An image replaced before it showed is no image shown, an instant estimated is no measure. On
+    /// the thread of presentation, which wakes the follower asleep when there is a new one.
+    pub(crate) fn note_shown(&self, times: &[PresentedTime]) {
+        #[cfg(test)]
+        self.given.fetch_or(!times.is_empty(), Ordering::Relaxed);
+        if !self.on() {
+            return;
+        }
+        let said = |time: &&PresentedTime| time.kind == PresentedKind::Displayed;
+        let Some(newest) = times.iter().rev().find(said) else {
+            return;
+        };
+        let last = self.last.swap(newest.at.0, Ordering::Relaxed);
+        if last == NO_INSTANT {
+            return;
+        }
+        let new = times
+            .iter()
+            .rposition(|time| said(&time) && time.at.0 <= last)
+            .map_or(0, |at| at + 1);
+        for time in times.get(new..).unwrap_or(&[]).iter().filter(said) {
+            self.push(ImageEvent::Shown {
+                image: time.frame.0,
+                at: time.at,
+            });
+        }
+        // Looked at again at rest too, with nothing new: the follower sleeps on.
+        if newest.at.0 != last {
+            self.wake();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3dd_base::FrameIndex;
+
+    fn shown(image: u64, at: u64, kind: PresentedKind) -> PresentedTime {
+        PresentedTime {
+            frame: FrameIndex(image),
+            at: Nanos(at),
+            kind,
+        }
+    }
+
+    fn taken(events: &ImageEvents) -> Vec<ImageEvent> {
+        core::iter::from_fn(|| events.next()).collect()
+    }
+
+    /// Nothing is noted before the follow nor after it, and no queue is made.
+    #[test]
+    fn nothing_is_noted_for_nobody() {
+        let events = ImageEvents::default();
+        events.note_rest();
+        events.note_submitted(1);
+        events.note_worked(Nanos(1), 1, None);
+        events.note_shown(&[shown(1, 1, PresentedKind::Displayed)]);
+        assert!(events.notes.get().is_none(), "nothing reserved");
+        events.follow();
+        events.note_worked(Nanos(2), 1, None);
+        events.unfollow();
+        events.note_worked(Nanos(3), 1, None);
+        assert_eq!(taken(&events), []);
+    }
+
+    /// A follower that takes over from another keeps its notes, whichever goes first.
+    #[test]
+    fn a_follower_takes_over_from_another() {
+        let events = ImageEvents::default();
+        events.follow();
+        events.follow();
+        events.unfollow();
+        events.note_worked(Nanos(1), 1, None);
+        assert_eq!(taken(&events).len(), 1);
+    }
+
+    /// Each instant the system said is told once, from the follow on; an image replaced is not shown,
+    /// and an instant estimated ahead hides none that follows. The follower wakes for a new instant
+    /// alone.
+    #[test]
+    fn each_instant_is_told_once() {
+        use PresentedKind::{Displayed, Estimated, Replaced};
+        let events = ImageEvents::default();
+        events.follow();
+        let times = [
+            shown(1, 10, Displayed),
+            shown(2, 20, Displayed),
+            shown(3, 30, Replaced),
+            shown(4, 30, Displayed),
+            shown(5, 90, Estimated),
+        ];
+        events.note_shown(&times[..1]);
+        assert_eq!(taken(&events), [], "from before the follow");
+        events.note_shown(&times[..2]);
+        events.note_shown(&times);
+        events.wake_at_next(events.next_turn(), std::thread::current());
+        events.note_shown(&times);
+        assert!(events.asleep.load(Ordering::SeqCst), "nothing new");
+        let at = |image, at| ImageEvent::Shown {
+            image,
+            at: Nanos(at),
+        };
+        assert_eq!(taken(&events), [at(2, 20), at(4, 30)]);
+        events.note_shown(&[times[3], times[4], shown(6, 40, Displayed)]);
+        assert!(!events.asleep.load(Ordering::SeqCst), "woken");
+        assert_eq!(taken(&events), [at(6, 40)]);
+    }
+
+    /// A follower asleep wakes for each note of another thread, whenever it comes: before its sleep,
+    /// after it, or between its last look and it. Fault seen failing: the follower never woken.
+    #[test]
+    fn no_wake_of_a_follower_is_lost() {
+        use t3dd_base::test_support::TEST_INNER_WAIT_LIMIT;
+        const NOTED: u64 = 2_000;
+        let events = ImageEvents::default();
+        events.follow();
+        let took = AtomicU64::new(0);
+        let overslept = std::thread::scope(|scope| {
+            let follower = scope.spawn(|| {
+                let turn = events.next_turn();
+                let mut taken = 0;
+                while taken < NOTED {
+                    if events.next().is_none() {
+                        events.wake_at_next(turn, std::thread::current());
+                        if events.next().is_none() {
+                            let start = std::time::Instant::now();
+                            std::thread::park_timeout(TEST_INNER_WAIT_LIMIT);
+                            if start.elapsed() >= TEST_INNER_WAIT_LIMIT {
+                                took.store(NOTED, Ordering::Release);
+                                return true;
+                            }
+                            continue;
+                        }
+                    }
+                    taken += 1;
+                    took.store(taken, Ordering::Release);
+                }
+                false
+            });
+            let clock = MonotonicClock::start();
+            for image in 0..NOTED {
+                events.note_presented(image, &clock);
+                while took.load(Ordering::Acquire) <= image {
+                    std::thread::yield_now();
+                }
+            }
+            follower
+                .join()
+                .unwrap_or_else(|_| panic!("the follower ends"))
+        });
+        assert!(!overslept, "a wake lost");
+    }
+
+    /// A follower being stopped, held up by the system until the one that replaces it sleeps, does not
+    /// take its place: the image after wakes the new one. Fault seen failing: the turns not compared.
+    #[test]
+    fn a_follower_replaced_never_takes_the_place_again() {
+        let events = ImageEvents::default();
+        let ended = std::thread::spawn(|| ());
+        let old_thread = ended.thread().clone();
+        ended.join().unwrap_or_else(|_| panic!("a thread"));
+        let (old, new) = (events.next_turn(), events.next_turn());
+        let held = || events.follower.load().as_ref().map(|held| held.thread.id());
+        events.wake_at_next(old, old_thread.clone());
+        assert_eq!(held(), Some(old_thread.id()));
+        events.wake_at_next(new, std::thread::current());
+        assert_eq!(held(), Some(std::thread::current().id()), "replaced");
+        events.wake_at_next(old, old_thread);
+        assert_eq!(held(), Some(std::thread::current().id()), "too late");
+    }
+
+    /// The image after a refusal says so, the next one not.
+    #[test]
+    fn the_image_after_a_rest_says_so_once() {
+        let events = ImageEvents::default();
+        events.follow();
+        events.note_rest();
+        events.note_submitted(7);
+        events.note_submitted(8);
+        assert_eq!(taken(&events), [ImageEvent::AfterRest { image: 7 }]);
+    }
+
+    /// A queue full says so, once.
+    #[test]
+    fn notes_missed_are_said() {
+        let events = ImageEvents::default();
+        events.follow();
+        for _ in 0..NOTES {
+            events.note_worked(Nanos(1), 1, None);
+        }
+        assert!(!events.take_missed());
+        events.note_worked(Nanos(1), 1, None);
+        assert!(events.take_missed() && !events.take_missed());
+    }
+
+    /// Noting allocates nothing once followed.
+    #[test]
+    fn noting_allocates_nothing() {
+        let events = ImageEvents::default();
+        events.follow();
+        let times = [shown(1, 10, PresentedKind::Displayed)];
+        events.note_shown(&times);
+        let clock = MonotonicClock::start();
+        let next = [shown(2, 20, PresentedKind::Displayed)];
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            events.note_rest();
+            events.note_submitted(2);
+            events.note_worked(Nanos(15), 1, Some(1));
+            events.note_presented(2, &clock);
+            events.note_shown(&next);
+        });
+        assert_eq!(counted, 0);
+        assert_eq!(taken(&events).len(), 4);
+    }
+}

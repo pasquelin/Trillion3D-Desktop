@@ -18,6 +18,7 @@ with the paths of the code it describes, for the developers of the engine.
 | Page | What it covers |
 |------|----------------|
 | [Profiling with Tracy](tools/profiling.md) | see a run in the Tracy profiler, record one without a window, instrument your own code |
+| [The panel of measures](tools/debug-panel.md) | the module `debug_panel`: the images per second, the times, the memory and the size of the image, drawn over the windows of a game in development; how to show, hide and read it |
 | [Workspace tools](tools/workspace-tools.md) | time a build of the workspace, check the crate graph, run every check with `tools/check.sh` |
 
 ### Engine core
@@ -95,6 +96,7 @@ with the paths of the code it describes, for the developers of the engine.
 
 | Page | What it covers |
 |------|----------------|
+| [The rendering of the scene](rendering/render.md) | the module `render`: the component that says how an entity is drawn, the views and their commands, the plain light, what the graphics card holds and what it left out, the settings |
 | [The render graph](rendering/render-graph.md) | how each pass says what it reads and writes, the order, synchronizations and working images the graph deduces, compiled once and kept |
 | [Shaders and pipelines](rendering/shaders.md) | the module `shader`: packages read and checked once, every pipeline prepared at the loading, an unforeseen variant drawn with branches and never waited for |
 | [The final pass](rendering/final-pass.md) | the module `screen_pass`: the image of the engine drawn into a window in the colours of its screen, its tone curve, its dither, how to declare it |

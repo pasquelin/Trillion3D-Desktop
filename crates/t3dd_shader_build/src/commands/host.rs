@@ -184,7 +184,7 @@ impl Serving {
                 programs_per_source: settings.budget.programs_per_source,
                 pipelines_per_recipe: settings.budget.pipelines_per_recipe,
             },
-            optimization: settings.compile.optimization.map(Into::into),
+            optimization: settings.compile.optimization.into(),
             debug_info: settings.compile.debug_info,
             metal_route: MetalRoute::default(),
             max_processes: settings

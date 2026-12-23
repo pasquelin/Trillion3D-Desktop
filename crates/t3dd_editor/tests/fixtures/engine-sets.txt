@@ -15,6 +15,7 @@ carried controls.look_compact_values
 carried controls.look_light_values
 carried controls.look_values
 carried controls.text_values
+carried debug_panel.settings
 carried ecs.apply_settings
 carried ecs.archetype_settings
 carried ecs.authority_settings
@@ -149,10 +150,19 @@ carried name.settings
 carried persist.settings
 carried present.base_settings
 carried present.final_settings
+carried present.in_flight_settings
 carried present.output_settings
 carried profiling.settings
 carried reflect.pattern_settings
 carried reflect.settings
+carried render.cull_settings
+carried render.mesh_settings
+carried render.meshlet_settings
+carried render.plain_light_settings
+carried render.scene_settings
+carried render.stats_settings
+carried render.view_settings
+carried render.views_settings
 carried render_graph.alias_settings
 carried render_graph.arena_settings
 carried render_graph.base_settings
