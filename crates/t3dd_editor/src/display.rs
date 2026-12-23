@@ -99,7 +99,7 @@ struct MainOutput {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CaptureShape {
     /// The pane of the scene, its corner then its width and height, in the pixels of the window.
-    pub(crate) view: ([u32; 2], [u32; 2]),
+    pub(crate) view: ([u32; t3dd_gpu::EXTENT_AXES], [u32; t3dd_gpu::EXTENT_AXES]),
     /// The longest side of the image answered (`editor.capture_side_most`).
     pub(crate) side_most: u32,
 }

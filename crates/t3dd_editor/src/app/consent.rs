@@ -21,7 +21,7 @@ use crate::engine_host::EngineHostLink;
 use crate::labels::{Label, Language, filled};
 use crate::swarm::EntityKind;
 
-/// Fixed (limit): the characters of the arguments of a request shown in the alert; the cut is
+/// Fixed (structure): the characters of the arguments of a request shown in the alert; the cut is
 /// marked.
 const ARGS_SHOWN: usize = 300;
 

@@ -22,7 +22,7 @@ use crate::settings::names;
 
 /// The bit of the scope `admin`: the commands that touch the piloting itself.
 const ADMIN_BIT: u16 = 1 << 8;
-/// Fixed (limit): the characters kept of the name a client gives itself, shown to a person.
+/// Fixed (structure): the characters kept of the name a client gives itself, shown to a person.
 const CLIENT_NAME_CHARS: usize = 64;
 /// The bit of the scope `approve`: approving a confirmation.
 const APPROVE_BIT: u16 = 1 << 9;

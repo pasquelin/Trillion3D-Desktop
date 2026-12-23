@@ -16,6 +16,7 @@ use crate::memory::kinds::DeviceObject;
 use crate::model::error::GpuError;
 use crate::model::handles::TextureId;
 use crate::surface::table::SurfaceSnapshot;
+use crate::tape::format::EXTENT_AXES;
 
 /// Fixed (format): the sort of a handle of a surface, before its rank and generation.
 const SURFACE_SORT: &str = "surface";
@@ -100,7 +101,7 @@ pub struct LastImage {
 /// the refusals of a read (`gpu.wait_timed_out`, `gpu.out_of_bounds` past `gpu.read.max_bytes`).
 pub fn last_image(
     ctx: &mut JobCtx<'_>,
-    area: Option<([u32; 2], [u32; 2])>,
+    area: Option<([u32; EXTENT_AXES], [u32; EXTENT_AXES])>,
     side_most: u32,
 ) -> Result<LastImage, CommandError> {
     let device = device_of_job(ctx)?;
