@@ -14,13 +14,13 @@
 //! What the crate holds, and how it is held:
 //!
 //! - it owns every native object it creates; none leaves it, the caller only handles slots
-//!   ([`NativeSlot`]: rank, generation and device tag), and releasing a slot is the only way to
+//!   (`NativeSlot`: rank, generation and device tag), and releasing a slot is the only way to
 //!   free one;
 //! - an object is given back to the system only once every queue has passed the value at
 //!   which it may have been seen, and once no batch being encoded may still name it (the
 //!   epochs and the retire counter);
 //! - a readback slot is read only through a borrow that its writer's completion allows
-//!   ([`MappedRead`]);
+//!   (`MappedRead`);
 //! - a native queue is submitted to only by the holder of its submission token, and the value
 //!   a submission signals is given by the crate, never by the caller.
 //!
@@ -29,7 +29,7 @@
 //! audit says is not held, or not verified, is written as such on the function.
 //!
 //! The code exists only on the Apple systems that have Metal; on every other system the
-//! crate is empty.
+//! crate is empty, and this text, documented there too, links to none of its items.
 //!
 //! It holds the device and its queues, the shared events and their notifications, buffers,
 //! textures, heaps and placement, views and the table of resources, the residency set, command

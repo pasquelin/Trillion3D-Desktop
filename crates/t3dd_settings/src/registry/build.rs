@@ -2150,6 +2150,8 @@ fn kind_of(setting: &SettingDecl, leaf: &'static FieldDesc) -> Option<SettingKin
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::{comment_end, literal_at};
+
     use super::*;
 
     /// The beginnings of the names the derivation keeps from the file for all the projects, read
@@ -2164,42 +2166,37 @@ mod tests {
         assert_eq!(first_texts_of_items(&EXPAND[start..]), NEVER_ALL_PROJECTS);
     }
 
-    /// The first string of each item `( … )` of the list `[ … ]` the constant `code` begins
-    /// with is given, after its `=` (its type holds brackets too): its strings (with their
-    /// escapes) and its line comments skipped, so that a bracket, a parenthesis or a `];`
-    /// written inside one is no part of the list.
-    fn first_texts_of_items(code: &str) -> Vec<String> {
+    /// The first text of each item `( … )` of the list `[ … ]` the constant `code` begins with is
+    /// given, after its `=` (its type holds brackets too), as written, its escapes kept: its texts
+    /// and its comments passed over, so that a bracket, a parenthesis or a `];` written inside one
+    /// is no part of the list.
+    fn first_texts_of_items(code: &str) -> Vec<&str> {
         let mut texts = Vec::new();
         let mut depth = 0_usize;
         let mut wanted = false;
-        let value = code.split_once('=').map_or("", |(_, value)| value);
-        let mut chars = value.chars().peekable();
-        while let Some(character) = chars.next() {
-            match character {
-                '/' if chars.peek() == Some(&'/') => {
-                    chars.by_ref().find(|&next| next == '\n');
+        let mut at = code.find('=').map_or(code.len(), |equals| equals + 1);
+        while let Some(sign) = code.as_bytes().get(at) {
+            if let Some(end) = comment_end(code, at) {
+                at = end;
+                continue;
+            }
+            if let Some(literal) = literal_at(code, at) {
+                at = literal.end;
+                if let Some(text) = literal.text.filter(|_| wanted) {
+                    texts.extend(code.get(text));
+                    wanted = false;
                 }
-                '"' => {
-                    let mut text = String::new();
-                    while let Some(next) = chars.next() {
-                        match next {
-                            '\\' => text.extend(chars.next()),
-                            '"' => break,
-                            other => text.push(other),
-                        }
-                    }
-                    if wanted {
-                        texts.push(text);
-                        wanted = false;
-                    }
-                }
-                '[' | '(' => {
+                continue;
+            }
+            at += 1;
+            match sign {
+                b'[' | b'(' => {
                     depth += 1;
-                    wanted = character == '(' && depth == 2;
+                    wanted = *sign == b'(' && depth == 2;
                 }
-                ']' | ')' => {
+                b']' | b')' => {
                     depth = depth.saturating_sub(1);
-                    if depth == 0 && character == ']' {
+                    if depth == 0 && *sign == b']' {
                         break;
                     }
                 }
@@ -2211,8 +2208,8 @@ mod tests {
 
     #[test]
     fn the_items_of_a_list_are_read_through_strings_and_comments() {
-        let code = "const X: &[(&str, &str)] = &[\n    // a (comment] with ];\n    (\"a.\", \"why (one]\"),\n    (\"b\\\"c.\", \"];\"),\n];\nconst Y: &[&str] = &[\"z\"];";
-        assert_eq!(first_texts_of_items(code), ["a.", "b\"c."]);
+        let code = "const X: &[(&str, &str)] = &[\n    // a (comment] with ];\n    /* (\"no\", ]; */\n    (\"a.\", \"why (one]\"),\n    (\"b\\\"c.\", \"];\"),\n];\nconst Y: &[&str] = &[\"z\"];";
+        assert_eq!(first_texts_of_items(code), ["a.", "b\\\"c."]);
     }
 
     #[test]

@@ -252,7 +252,8 @@ generated from the registry: see [Settings](../settings/settings.md).
   the samplers of Metal.
 - `crates/t3dd_gpu/src/conformance/indirect.rs`: the conformance case
   `one_indirect_draw_reads_its_arguments`.
-- `crates/t3dd_gpu/src/conformance/sealed.rs`: the reading of the sealed test shaders and the
-  pipelines they describe.
+- `crates/t3dd_gpu/src/conformance/package.rs`: the reading of the package of the sealed test
+  shaders.
+- `crates/t3dd_gpu/src/conformance/sealed.rs`: the pipelines these shaders describe.
 - `crates/t3dd_gpu_metal/src/tests/draw.rs` and `src/tests/sealed_tests.rs`: the tests of the
   drawing and of the compute.
