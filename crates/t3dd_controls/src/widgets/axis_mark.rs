@@ -59,19 +59,27 @@ impl AxisMark {
         )
     }
 
-    /// The rectangle of `view` the mark and `readout` are drawn in, however the camera is turned.
-    pub fn area((text, look): (&Text, &Look), view: Rect, readout: &str) -> Rect {
+    /// The rectangles of `view` the mark and `readout` are drawn in, however the camera is turned: that
+    /// of the axes, then that of the readout. They may share pixels.
+    pub fn areas((text, look): (&Text, &Look), view: Rect, readout: &str) -> [Rect; 2] {
         let mark = look.axis_mark;
         let reach = (mark.arm + mark.disc.max(mark.dot)).ceil() as i64 + 1;
         let middle = Self::middle(&mark, view);
         let (end, top, line) = Self::readout_line(text, &mark, view);
-        let left = (middle.0 - reach)
-            .min(end - text.width(READOUT, readout))
-            .max(view.x);
-        let right = (middle.0 + reach).max(end).min(view.right());
-        let high = (middle.1 - reach).min(top).max(view.y);
-        let low = (middle.1 + reach).max(top + line).min(view.bottom());
-        Rect::new(left, high, (right - left).max(0), (low - high).max(0))
+        let inside = |left: i64, high: i64, right: i64, low: i64| {
+            let (left, high) = (left.max(view.x), high.max(view.y));
+            let (right, low) = (right.min(view.right()), low.min(view.bottom()));
+            Rect::new(left, high, (right - left).max(0), (low - high).max(0))
+        };
+        [
+            inside(
+                middle.0 - reach,
+                middle.1 - reach,
+                middle.0 + reach,
+                middle.1 + reach,
+            ),
+            inside(end - text.width(READOUT, readout), top, end, top + line),
+        ]
     }
 
     /// Draws the mark over `view`, `seen` the axes x, y and z in the view of the camera (right,
@@ -160,18 +168,37 @@ mod tests {
         // The dot of -x, left of it: faint, between the ground and the colour of x.
         let back = canvas.pixel(middle.0 - arm, middle.1).unwrap_or_default();
         assert!(back != ground && back != mark.colors[0], "{back:?}");
-        // Nothing of it out of the rectangle it says. Fault to see failing: the discs left out.
-        let area = AxisMark::area((&text, &look), view, "");
-        for (x, y) in (0..200).flat_map(|y| (0..200).map(move |x| (x, y))) {
-            let inside =
-                (area.x..area.right()).contains(&x) && (area.y..area.bottom()).contains(&y);
-            assert!(inside || canvas.pixel(x, y) == Some(ground), "{x} {y}");
-        }
         // z towards the eye: its disc over the middle, drawn last, over the arm of x beside its
         // letter.
         let z = canvas
             .pixel(middle.0 + mark.disc as i64 - 2, middle.1)
             .unwrap_or_default();
         assert_eq!(z, mark.colors[2], "the disc of z, in front of the arm of x");
+    }
+
+    /// Nothing of the mark nor of its readout is out of the rectangles they say, and what lies between
+    /// the two is in neither. Fault to see failing: one rectangle around both, which hides the view.
+    #[test]
+    fn the_mark_and_its_readout_say_a_rectangle_each() {
+        let (look, text) = crate::widgets::test_kit::look_and_text();
+        let (wide, high) = (600, 200);
+        let mut canvas = sized_canvas(600, 200);
+        let ground = rgb(80, 80, 80);
+        canvas.fill(0, 0, wide, high, ground);
+        let view = Rect::new(0, 0, wide, high);
+        let seen = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let readout = "X 6,74 · Y 4,95 · Z 8,87 m";
+        AxisMark::draw(&mut canvas, (&text, &look), view, seen, readout);
+        let areas = AxisMark::areas((&text, &look), view, readout);
+        let holds = |area: &Rect, (x, y): (i64, i64)| {
+            (area.x..area.right()).contains(&x) && (area.y..area.bottom()).contains(&y)
+        };
+        for at in (0..high).flat_map(|y| (0..wide).map(move |x| (x, y))) {
+            let inside = areas.iter().any(|area| holds(area, at));
+            assert!(inside || canvas.pixel(at.0, at.1) == Some(ground), "{at:?}");
+        }
+        let [axes, words] = areas;
+        assert!(words.x < axes.x, "a readout longer than the mark is wide");
+        assert!(!areas.iter().any(|area| holds(area, (words.x, axes.y))));
     }
 }

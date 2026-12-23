@@ -472,10 +472,12 @@ impl Display {
             Some(scene) => Ok(scene),
             none => SceneMirror::new(world).map(|scene| none.insert(scene)),
         };
-        if let Err(error) = scene.and_then(|scene| scene.follow(world, objects)) {
+        let followed = scene.and_then(|scene| scene.follow(world, objects));
+        self.step.owed |= followed.unwrap_or_else(|error| {
             t3dd_base::say_error!("t3dd-editor: the view in space: {error}");
-        }
-        self.step.owed = true;
+            // The other objects are there all the same.
+            true
+        });
     }
 
     /// Reads what the render of `world` holds of the entities, and why it draws no view.

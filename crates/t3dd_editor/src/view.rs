@@ -265,21 +265,24 @@ impl SceneMirror {
 
     /// Makes `world` hold `objects`, in the order [`ObjectLists`] gives them, and nothing else of
     /// the editor: writes what changed alone, makes what is new, destroys what is gone. Allocates
-    /// nothing while the objects stay the same ones.
+    /// nothing while the objects stay the same ones. Whether anything changed: the same list given
+    /// again, as the view passes from the processor to the engine, asks no step.
     ///
     /// # Errors
     ///
     /// The first refusal of the world. The other objects are there all the same, and the next call
     /// tries again.
-    pub fn follow(&mut self, world: &mut World, objects: &[ShownObject]) -> Result<(), EcsError> {
+    pub fn follow(&mut self, world: &mut World, objects: &[ShownObject]) -> Result<bool, EcsError> {
         self.next.clear();
-        let mut refused = Ok(());
+        let (mut refused, mut changed) = (Ok(()), false);
         let mut kept = self.kept.drain(..).peekable();
         for object in objects {
             while let Some(gone) = kept.next_if(|held| held.object.rank() < object.rank()) {
                 remove(world, gone);
+                changed = true;
             }
             let held = kept.next_if(|held| held.object.key == object.key);
+            changed |= held.is_none_or(|held| held.object != *object);
             let entity = match held {
                 Some(held) if held.object == *object => Ok(held.entity),
                 Some(held) => world
@@ -305,9 +308,10 @@ impl SceneMirror {
         }
         for gone in kept {
             remove(world, gone);
+            changed = true;
         }
         core::mem::swap(&mut self.kept, &mut self.next);
-        refused
+        refused.map(|()| changed)
     }
 }
 
@@ -430,6 +434,25 @@ mod tests {
         Ok(())
     }
 
+    /// The same objects given again change nothing, and ask no step; one hidden, then one gone, do.
+    /// Fault to see failing: a step played each time the view passes from one that draws it to the
+    /// other.
+    #[test]
+    fn the_same_objects_again_change_nothing() -> Outcome {
+        let mut swarm = Swarm::new(64, None)?;
+        let mut world = engine_world()?;
+        let mut mirror = SceneMirror::new(&world)?;
+        let mut objects = shown(&mut swarm)?;
+        assert!(mirror.follow(&mut world, &objects)?, "made");
+        assert!(!mirror.follow(&mut world, &objects)?, "the same again");
+        objects[0].shown = !objects[0].shown;
+        assert!(mirror.follow(&mut world, &objects)?, "one hidden");
+        objects.truncate(1);
+        assert!(mirror.follow(&mut world, &objects)?, "one gone");
+        assert!(!mirror.follow(&mut world, &objects)?);
+        Ok(())
+    }
+
     /// The boxes that move are written without an allocation. Fault to see failing: the list made
     /// again at each call.
     #[test]
@@ -457,7 +480,7 @@ mod tests {
                         Ok(())
                     })
                     .and_then(|list| {
-                        let followed = mirror.follow(&mut world, &list);
+                        let followed = mirror.follow(&mut world, &list).map(drop);
                         waiting = Some(list);
                         followed
                     });
