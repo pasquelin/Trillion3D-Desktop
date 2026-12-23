@@ -24,7 +24,6 @@ mod module_tests;
 pub mod settings;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod shell;
-#[cfg(any(target_os = "macos", test))]
 pub mod state;
 
 pub use module::{MODULE, MODULE_NAME, SystemUiModule, system_ui};
