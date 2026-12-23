@@ -117,6 +117,18 @@ impl Bench {
             self.status()
         );
     }
+
+    /// No fault of the strict verifier is said, but of the images shown of the bench: made without
+    /// content, their copy says so rightly.
+    #[track_caller]
+    fn assert_no_fault_but_of_shown(&self, case: &str) {
+        let mut faults = self.strong_device().verify_faults_for_tests();
+        faults.retain(|(_, resource)| {
+            let shown = |(_, texture): &(_, _)| *resource == Some(DeviceObject::Texture(*texture));
+            !self.shown.iter().any(shown)
+        });
+        assert_eq!(faults, Vec::new(), "{case}");
+    }
 }
 
 /// `a_present_starts_from_what_the_graph_leaves` (P1.23): on the reference of an API that keeps
@@ -170,14 +182,7 @@ fn a_present_starts_from_what_the_graph_leaves() {
             ),
             "drawn by another module: {drawn}"
         );
-        // The image shown of the bench is made without content, and its copy says so rightly.
-        let empty = |resource| {
-            let shown = |(_, texture): &(_, _)| resource == Some(DeviceObject::Texture(*texture));
-            bench.shown.iter().any(shown)
-        };
-        let mut faults = device.verify_faults_for_tests();
-        faults.retain(|(_, resource)| !empty(*resource));
-        assert_eq!(faults, Vec::new(), "drawn by another module: {drawn}");
+        bench.assert_no_fault_but_of_shown(if drawn { "drawn" } else { "copied" });
     }
 }
 
@@ -206,13 +211,7 @@ fn a_texture_exported_is_laid_out_by_the_first_image() {
     for _ in 0..IMAGES {
         bench.assert_presents_without_loss(window, &shared);
     }
-    let shown: Vec<_> = bench.shown.iter().map(|(_, texture)| *texture).collect();
-    let mut faults = bench.strong_device().verify_faults_for_tests();
-    // The image shown of the bench is made without content, and its copy says so rightly.
-    faults.retain(|(_, resource)| {
-        !matches!(resource, Some(DeviceObject::Texture(texture)) if shown.contains(texture))
-    });
-    assert_eq!(faults, Vec::new());
+    bench.assert_no_fault_but_of_shown("a texture exported");
 }
 
 /// `a_drawn_window_copies_nothing` (PF.6): the form of the window carries a pass that draws its output:
