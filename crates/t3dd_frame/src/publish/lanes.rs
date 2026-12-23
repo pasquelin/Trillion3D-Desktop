@@ -485,15 +485,21 @@ impl<T> LaneFamily<T> {
     /// Makes in `reserve` the lanes a consumer took and gave none for, noted (`note_missing`), for a
     /// slot about to start again: a step that says again leaves more of them than a package gives
     /// back. At the launch of its lot, the slot settled and given the lanes it keeps first, so that
-    /// its first step takes no spare and finds none owed. One test without any missing.
+    /// its first step takes no spare and finds none owed. A slot written before the marks moved
+    /// takes its part at that step (`adopt`), and tells no shape before: a track that publishes
+    /// nothing more asks no lane of a consumer. One test without any missing.
     #[inline]
     pub(crate) fn make_missing(&mut self, reserve: &mut LaneReserve<T>) {
         if self.missing != 0 && self.used == 0 {
-            self.settle(reserve, reserve.slot_steps);
-            while self.lanes.len() < reserve.width
-                && let Some(lane) = reserve.spare_or_made()
-            {
-                self.lanes.push(lane);
+            if self.round == reserve.round {
+                self.settle(reserve, reserve.slot_steps);
+                while self.lanes.len() < reserve.width
+                    && let Some(lane) = reserve.spare_or_made()
+                {
+                    self.lanes.push(lane);
+                }
+            } else {
+                reserve.owed += core::mem::take(&mut self.missing);
             }
             reserve.make_owed();
         }

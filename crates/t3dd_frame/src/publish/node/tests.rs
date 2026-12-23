@@ -1960,19 +1960,15 @@ fn lanes_a_consumer_took_are_made_before_the_step() -> Outcome {
         case.push(TransformRecord::default());
         case
     };
-    for (full, risen) in [(true, false), (false, false), (true, true)] {
+    for (full, risen) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut reserves = PublishReserves::default();
+        reserves.transforms.follow_ring(1, None);
         let mut slot = FrameSlot::new(TrackId::MAIN, STEPS);
         // The second lot takes the part of the slot.
         for _ in 0..2 {
             lot_of_one_step(&mut slot, &mut case_of(), &mut reserves);
         }
         let spares = reserves.transforms.spares();
-        if !full {
-            // The spares away, as after a long delay.
-            let away = &mut reserves.pieces.transforms;
-            away.fill(spares, &mut reserves.transforms);
-        }
         // The lanes of the slot taken for an empty vector.
         let family = slot.publication_mut().transforms_mut().family_mut();
         family.take_family(&mut Vec::new());
@@ -1981,6 +1977,11 @@ fn lanes_a_consumer_took_are_made_before_the_step() -> Outcome {
             // The marks moved since the slot was written.
             reserves.transforms.note_step(1, 128, account);
             let _made = reserves.transforms.fill(STEPS - 1);
+        }
+        if !full {
+            // The spares away, as after a long delay.
+            let away = &mut reserves.pieces.transforms;
+            away.fill(spares, &mut reserves.transforms);
         }
         reserves.make_missing(&mut slot);
         let mut case = case_of();
@@ -1992,7 +1993,9 @@ fn lanes_a_consumer_took_are_made_before_the_step() -> Outcome {
             "a lane made in the step, spares full: {full}, marks risen: {risen}"
         );
         if full {
-            assert_eq!(reserves.transforms.spares(), spares, "a spare lost");
+            // After a rise, the slot took its part, held among the spares until then.
+            let part = usize::from(risen);
+            assert_eq!(reserves.transforms.spares() + part, spares, "a spare lost");
         }
     }
     Ok(())
