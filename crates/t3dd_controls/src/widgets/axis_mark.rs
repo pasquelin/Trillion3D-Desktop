@@ -40,6 +40,26 @@ const READOUT: Style = Style::Label;
 pub struct AxisMark;
 
 impl AxisMark {
+    /// The rectangle of `view` the mark and `readout` are drawn in, however the camera is turned.
+    pub fn area((text, look): (&Text, &Look), view: Rect, readout: &str) -> Rect {
+        let mark = look.axis_mark;
+        let reach = (mark.arm + mark.disc.max(mark.dot)).ceil() as i64 + 1;
+        let middle = (
+            view.right() - mark.from_end.0,
+            view.bottom() - mark.from_end.1,
+        );
+        let (end, line_middle) = mark.readout_from_end;
+        let (end, line) = (view.right() - end, text.line_height(READOUT));
+        let top = centred_in(view.bottom() - line_middle, 0, line);
+        let left = (middle.0 - reach)
+            .min(end - text.width(READOUT, readout))
+            .max(view.x);
+        let right = (middle.0 + reach).max(end).min(view.right());
+        let high = (middle.1 - reach).min(top).max(view.y);
+        let low = (middle.1 + reach).max(top + line).min(view.bottom());
+        Rect::new(left, high, (right - left).max(0), (low - high).max(0))
+    }
+
     /// Draws the mark over `view`, `seen` the axes x, y and z in the view of the camera (right,
     /// up, towards the eye), and `readout` under it.
     pub fn draw(
@@ -134,6 +154,13 @@ mod tests {
         // The dot of -x, left of it: faint, between the ground and the colour of x.
         let back = canvas.pixel(middle.0 - arm, middle.1).unwrap_or_default();
         assert!(back != ground && back != mark.colors[0], "{back:?}");
+        // Nothing of it out of the rectangle it says. Fault to see failing: the discs left out.
+        let area = AxisMark::area((&text, &look), view, "");
+        for (x, y) in (0..200).flat_map(|y| (0..200).map(move |x| (x, y))) {
+            let inside =
+                (area.x..area.right()).contains(&x) && (area.y..area.bottom()).contains(&y);
+            assert!(inside || canvas.pixel(x, y) == Some(ground), "{x} {y}");
+        }
         // z towards the eye: its disc over the middle, drawn last, over the arm of x beside its
         // letter.
         let z = canvas

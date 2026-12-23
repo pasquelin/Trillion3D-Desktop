@@ -13,32 +13,46 @@
 //! `present` switched off, no card), the own presenter comes back: the editor is never without a
 //! display.
 //!
+//! **The view in space.** The module also gives the window the views of the render and the output they
+//! show on; the window opens the view of its pane there ([`crate::view`]) and hands the entities it
+//! shows. The module brings them into the world of the engine, whose main track is paused, and has
+//! it play one step: the render reads the world at its steps alone.
+//!
 //! The windows that float (lists, bubbles, palettes) keep their own presenter: the module `window`
 //! holds the main window alone.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arc_swap::ArcSwapOption;
 use objc2_quartz_core::CACurrentMediaTime;
 use t3dd_base::{EngineError, ModuleName};
+use t3dd_command::{
+    AuthorKind, CallOrigin, CallRequest, CallTicket, Envelope, Grants, LocalSource, Registry,
+    ServiceWaker, Status,
+};
 use t3dd_controls::canvas::Canvas;
 use t3dd_ecs::World;
 use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule,
-    RunningModule, ServiceContext, StopContext,
+    RunningModule, ServiceContext, ServiceRequester, StopContext,
 };
 use t3dd_present::{
     ChangedAreas, Handed, OutputCounters, OutputFollow, OutputRecord, OutputShared, PaintedLayer,
-    PresentShared, painted_alone,
+    PresentShared, ViewPlace, painted_alone,
 };
 use t3dd_render_graph::{RenderGraphState, RenderOutputId};
+use t3dd_renderer::RenderViews;
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
 
 use crate::app::Wake;
 use crate::handoff::PresentTimes;
 use crate::presenter::{Changed, Gpu, KeptTimes, Presenter, Sent, layer};
+use crate::swarm::Swarm;
+use crate::ui::Rect;
+use crate::view::{EngineView, ObjectLists, SceneMirror, ShownObject};
 
 /// The module that gives the main window its output.
 pub(crate) const MODULE_NAME: ModuleName = ModuleName("editor_display");
@@ -50,14 +64,33 @@ pub(crate) static MODULE: DisplayModule = DisplayModule;
 /// process is lent to the engine, so one output is here.
 static MAIN: MainOutput = MainOutput {
     output: ArcSwapOption::const_empty(),
+    view: ArcSwapOption::const_empty(),
+    objects: ArcSwapOption::const_empty(),
     wake: ArcSwapOption::const_empty(),
+    view_came: AtomicBool::new(false),
 };
 
 /// What the module and the window share.
 struct MainOutput {
     output: ArcSwapOption<OutputShared>,
+    /// Where the window opens the view of its pane.
+    view: ArcSwapOption<ViewSource>,
+    /// The entities the window shows, until the module takes them.
+    objects: ArcSwapOption<Vec<ShownObject>>,
     /// What wakes the loop of the window.
     wake: ArcSwapOption<EventLoopProxy<Wake>>,
+    /// Raised when the window has an image to compose for the view; lowered by its loop.
+    view_came: AtomicBool,
+}
+
+/// Where the view of the window is opened, and who is asked once its entities changed.
+#[derive(Debug)]
+struct ViewSource {
+    views: RenderViews,
+    output: RenderOutputId,
+    service: ServiceRequester,
+    /// The window waits for an image of its view.
+    waits: AtomicBool,
 }
 
 impl MainOutput {
@@ -71,6 +104,45 @@ impl MainOutput {
             let _ = wake.send_event(Wake::Presentation);
         }
     }
+
+    /// Gives the window where to open its view, when it is elsewhere than before; then wakes it if
+    /// it waits for something of the view.
+    fn give_view(&self, source: Option<(RenderViews, RenderOutputId)>, service: &ServiceRequester) {
+        let held = self.view.load_full();
+        let kept = match (&held, &source) {
+            (Some(held), Some((views, output))) => {
+                held.output == *output && held.views.is_same(views)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        // SeqCst, as the window's: the wait it says before it looks for an image is seen here, or
+        // it sees the image this service follows.
+        let waited = held.is_some_and(|held| held.waits.swap(false, Ordering::SeqCst));
+        if !kept {
+            self.view.store(source.map(|(views, output)| {
+                views.follow_images(service.clone());
+                Arc::new(ViewSource {
+                    views,
+                    output,
+                    service: service.clone(),
+                    waits: AtomicBool::new(false),
+                })
+            }));
+        }
+        if (waited || !kept)
+            && let Some(wake) = self.wake.load().as_ref()
+        {
+            self.view_came.store(true, Ordering::Release);
+            // A loop already ended wakes for nothing.
+            let _ = wake.send_event(Wake::Presentation);
+        }
+    }
+}
+
+/// Whether the window has an image to compose for its view, said once.
+pub(crate) fn view_came() -> bool {
+    MAIN.view_came.swap(false, Ordering::AcqRel)
 }
 
 /// Whether `one` and `other` are the same output, or both none.
@@ -99,6 +171,13 @@ impl ModuleDefinition for DisplayModule {
             opener: context.opener().clone(),
             following: None,
             deposited: None,
+            scene: None,
+            step: MainStep {
+                commands: context.shared_commands(),
+                source: None,
+                playing: false,
+                owed: false,
+            },
         }))
     }
 }
@@ -110,6 +189,94 @@ struct Display {
     following: Option<(Arc<PresentShared>, OutputFollow)>,
     /// The output of the graph its passes were deposited on last.
     deposited: Option<RenderOutputId>,
+    /// The entities of the window in the world of the engine; none before the first ones.
+    scene: Option<SceneMirror>,
+    step: MainStep,
+}
+
+/// Asks the service of the module when an answer comes to its source.
+struct AnswerCame(ServiceRequester);
+
+impl ServiceWaker for AnswerCame {
+    fn wake(&self) {
+        self.0.request();
+    }
+}
+
+/// The steps the main track plays for the render, one at a time.
+struct MainStep {
+    commands: Arc<Registry>,
+    /// Where the answers come; opened at the first step.
+    source: Option<LocalSource>,
+    /// A step was asked, and is not over.
+    playing: bool,
+    /// The world changed since the last step asked.
+    owed: bool,
+}
+
+/// Fixed (format): the command that plays steps of a paused track, and its arguments: one step.
+const STEP: (&str, &str) = ("frame.step", "{\"steps\":1}");
+
+/// Fixed (format): the code of a step asked of a track that plays.
+const NOT_PAUSED: &str = "frame.not_paused";
+
+impl MainStep {
+    /// Reads what was answered, then asks the step owed once none plays.
+    fn serve(&mut self, service: &ServiceRequester) {
+        if let Some(source) = &mut self.source {
+            while let Some(answer) = source.next_answer(&self.commands) {
+                if answer.status != Status::Pending {
+                    self.playing = false;
+                    say_refused(&answer);
+                }
+            }
+        }
+        if !self.owed || self.playing {
+            return;
+        }
+        if self.source.is_none() {
+            let opened = self.commands.open_local_source(
+                CallOrigin::Local,
+                Grants::interface().grant_all(),
+                (AuthorKind::Person, 0),
+                Box::new(AnswerCame(service.clone())),
+            );
+            match opened {
+                Ok(source) => self.source = Some(source),
+                Err(error) => {
+                    t3dd_base::say_error!("t3dd-editor: the view in space: {error}");
+                    return;
+                }
+            }
+        }
+        let Some(source) = &mut self.source else {
+            return;
+        };
+        self.owed = false;
+        let (name, args) = STEP;
+        match source.call(&self.commands, CallRequest::json(name, args)) {
+            CallTicket::Ready(answer) if answer.status != Status::Pending => say_refused(&answer),
+            CallTicket::Ready(_) | CallTicket::Queued(_) => self.playing = true,
+        }
+    }
+
+    /// Lets its source go.
+    fn close(&mut self) {
+        if let Some(source) = self.source.take() {
+            // Its registry is the one it opened in: nothing is refused.
+            let _ = source.close(&self.commands);
+        }
+    }
+}
+
+/// Says why a step was refused; nothing for a track that plays already, whose next step shows what
+/// changed.
+fn say_refused(answer: &Envelope) {
+    if let Some(error) = &answer.error
+        && answer.error_code_text() != Some(NOT_PAUSED)
+    {
+        t3dd_base::say_error!("t3dd-editor: the view in space: {error}");
+    }
 }
 
 impl PreparedModule for Display {
@@ -124,6 +291,7 @@ impl RunningModule for Display {
         let Some(present) = t3dd_present::present_outputs(ctx.world) else {
             self.following = None;
             self.deposited = None;
+            MAIN.give_view(None, &self.opener.service_requester());
             MAIN.give(None);
             return;
         };
@@ -139,15 +307,41 @@ impl RunningModule for Display {
         let main = present.outputs().first().cloned();
         let main = main.filter(|record| record.failure.is_none());
         let filled = main.filter(|record| self.fills(record, ctx.world));
+        let service = self.opener.service_requester();
+        let views = t3dd_renderer::render_views(ctx.world)
+            .zip(filled.as_ref().and_then(|record| record.graph));
+        MAIN.give_view(views, &service);
         MAIN.give(filled.map(|record| record.shared));
+        if let Some(objects) = MAIN.objects.swap(None) {
+            self.bring(ctx.world, &objects);
+        }
+        self.step.serve(&service);
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
+    fn stop(mut self: Box<Self>, context: &mut StopContext<'_>) {
+        MAIN.give_view(None, &self.opener.service_requester());
         MAIN.give(None);
+        MAIN.objects.store(None);
+        if self.scene.is_some() {
+            self.bring(context.world(), &[]);
+        }
+        self.step.close();
     }
 }
 
 impl Display {
+    /// Makes `world` hold `objects`, for the next step.
+    fn bring(&mut self, world: &mut World, objects: &[ShownObject]) {
+        let scene = match &mut self.scene {
+            Some(scene) => Ok(scene),
+            none => SceneMirror::new(world).map(|scene| none.insert(scene)),
+        };
+        if let Err(error) = scene.and_then(|scene| scene.follow(world, objects)) {
+            t3dd_base::say_error!("t3dd-editor: the view in space: {error}");
+        }
+        self.step.owed = true;
+    }
+
     /// Whether the graph of `record` carries the passes of the interface, deposited on it here when
     /// it is a new one; `false` until it is open, or when they are refused.
     fn fills(&mut self, record: &OutputRecord, world: &World) -> bool {
@@ -195,6 +389,11 @@ pub(crate) struct MainPresenter {
     kept: KeptTimes,
     /// What the engine was sent, added to what the own presenters that ended sent.
     sent: Sent,
+    /// The view of the pane of the scene, drawn by the engine.
+    view: EngineView,
+    lists: ObjectLists,
+    /// Where the entities were given last, and the edits of the world then.
+    given: Option<(Arc<ViewSource>, u64)>,
 }
 
 /// The output of the engine a window hands its images to.
@@ -241,7 +440,12 @@ impl EngineScreen {
 
     /// Hands `image`, `changed` since the last one it took: what it sent, or `None` when it could
     /// not take it. No allocation, no wait.
-    fn hand(&mut self, image: &Canvas, changed: &Changed) -> Option<(usize, Option<usize>)> {
+    fn hand(
+        &mut self,
+        image: &Canvas,
+        changed: &Changed,
+        view: Option<&ViewPlace>,
+    ) -> Option<(usize, Option<usize>)> {
         let mut areas = ChangedAreas::none();
         if changed.is_whole() {
             areas.set_whole();
@@ -257,7 +461,7 @@ impl EngineScreen {
         let extent = [image.width(), image.height()];
         let handed = self
             .layer
-            .hand(extent, &areas, None, &mut |area, row_bytes, rows| {
+            .hand(extent, &areas, view, &mut |area, row_bytes, rows| {
                 count += 1;
                 let numbers = (
                     i64::from(area.x),
@@ -291,7 +495,7 @@ fn copy_rows(
 }
 
 /// `rect` in the pixels of an output, what lies before its first pixel cut.
-fn area_of(rect: crate::ui::Rect) -> t3dd_present::Area {
+pub(crate) fn area_of(rect: Rect) -> t3dd_present::Area {
     let side = |value: i64| u32::try_from(value.max(0)).unwrap_or(u32::MAX);
     let (left, top) = (rect.x.max(0), rect.y.max(0));
     t3dd_present::Area::new(
@@ -320,7 +524,56 @@ impl MainPresenter {
             presented_before: 0,
             kept: KeptTimes::default(),
             sent: Sent::default(),
+            view: EngineView::default(),
+            lists: ObjectLists::default(),
+            given: None,
         }
+    }
+
+    /// Follows the pane of the scene, `shown` in the pixels of the window, `None` while the engine
+    /// is not to draw it, seen from `camera`. Where the engine shows it under the interface; `None`
+    /// until it has an image of it: the loop is woken then.
+    pub(crate) fn follow_view(
+        &mut self,
+        shown: Option<Rect>,
+        camera: &crate::space::Camera,
+    ) -> Option<ViewPlace> {
+        let source = MAIN.view.load();
+        let source = source.as_ref()?;
+        // Its own presenter shows what the processor painted alone.
+        let shown = shown.filter(|_| self.own.is_none());
+        // SeqCst: said before the image is looked for ([`MainOutput::give_view`]).
+        source.waits.store(shown.is_some(), Ordering::SeqCst);
+        let pane = shown.map(|view| (source.output, area_of(view)));
+        let place = self.view.follow(&source.views, pane, &camera.into());
+        if place.is_some() {
+            source.waits.store(false, Ordering::SeqCst);
+        }
+        place
+    }
+
+    /// Gives the engine the entities `swarm` shows, when they changed since the last time: `again`
+    /// for another world. Allocates nothing once warm.
+    pub(crate) fn give_scene(&mut self, swarm: &mut Swarm, again: bool) -> Result<(), String> {
+        let source = MAIN.view.load();
+        let Some(source) = source.as_ref().filter(|_| self.own.is_none()) else {
+            return Ok(());
+        };
+        let edits = swarm.changes();
+        let known = self
+            .given
+            .as_ref()
+            .is_some_and(|(held, seen)| Arc::ptr_eq(held, source) && *seen == edits);
+        if known && !again && !swarm.moving() {
+            return Ok(());
+        }
+        let list = self.lists.filled(|objects| {
+            swarm.visit(|entity, seen| objects.extend(ShownObject::try_from((entity, &seen))))
+        })?;
+        MAIN.objects.store(Some(list));
+        source.service.request();
+        self.given = Some((Arc::clone(source), edits));
+        Ok(())
     }
 
     /// Follows the display of the window, never waiting but to end an own presenter: the output of
@@ -435,27 +688,27 @@ impl MainPresenter {
         }
     }
 
-    /// Hands `image` over, `changed` since the one before: whether the one that shows the window
-    /// took it.
+    /// Hands `image` over, `changed` since the one before, the view of the engine in `view`: whether
+    /// the one that shows the window took it.
     pub(crate) fn present_changed(
         &mut self,
         gpu: &mut Gpu,
-        image: &Canvas,
-        changed: &Changed,
+        (image, changed): (&Canvas, &Changed),
+        view: Option<&ViewPlace>,
     ) -> Result<bool, String> {
         if let Some(own) = self.own.as_mut() {
             // Not shown yet, the engine takes each image whole: one it could not take is not owed.
             if let Some(engine) = self.engine.as_mut()
                 && engine.ready(self.extent)
             {
-                let _ = engine.hand(image, &Changed::whole());
+                let _ = engine.hand(image, &Changed::whole(), None);
             }
             return own.present_changed(gpu, image, changed);
         }
         let Some((bytes, areas)) = self
             .engine
             .as_mut()
-            .and_then(|engine| engine.hand(image, changed))
+            .and_then(|engine| engine.hand(image, changed, view))
         else {
             return Ok(false);
         };
@@ -495,8 +748,12 @@ impl MainPresenter {
             own,
             engine,
             mut kept,
+            mut view,
             ..
         } = self;
+        if let Some(source) = MAIN.view.load().as_ref() {
+            view.close(&source.views);
+        }
         drop(engine);
         if let Some(own) = own {
             kept.add(own.close_keeping_times(gpu)?);
@@ -508,7 +765,6 @@ impl MainPresenter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::Rect;
 
     /// A rectangle of the interface that begins before the window keeps its part inside. Fault seen
     /// failing: its size kept, its corner moved.

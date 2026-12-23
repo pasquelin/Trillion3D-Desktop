@@ -785,6 +785,14 @@ pub(crate) struct ViewSettings {
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the threads of the view start with it"))]
     pub(crate) bands_per_thread: u32,
+
+    /// Whether the engine draws the view on the graphics card. Off, the processor draws it, with the
+    /// grid of the floor and the handles that move an object, which the engine does not draw yet.
+    #[reflect(editor(title = "View drawn by the engine", category = "rendering"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the editor shows the scene as the engine draws it",
+              scope = global, sources = "user, session", writer = player)]
+    pub(crate) drawn_by_engine: bool,
 }
 
 /// What a measured run holds its images to (`editor.measure.*`): `--spin`, `--sweep`, and the

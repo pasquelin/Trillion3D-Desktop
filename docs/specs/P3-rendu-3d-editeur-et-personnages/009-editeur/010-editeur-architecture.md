@@ -302,8 +302,12 @@ rien de l'interface ne change à ce branchement. Le dessinateur provisoire, la n
 retirés** dans le même lot (DEC-131), la grille passant au rendu du moteur avec ses règles (écart voulu 8).
 
 **Précision de réalisation (`editeur-vue-rendu`).** `view.rs` tient la vue du rendu et porte la scène de
-l'éditeur dans le monde que le rendu lit. La vue provisoire reste tant que le rendu ne dessine ni la
-grille ni les poignées (`rendu-aides`). Elle est posée tant que la vue du rendu n'a pas d'image.
+l'éditeur dans le monde que le rendu lit. Le module `editor_display` donne à la
+fenêtre les vues du rendu, porte les objets dans le monde du moteur et lui fait jouer un pas, car la
+piste principale est en pause. Le rendu dessine la vue par défaut. La vue provisoire se montre dans
+quatre cas : le rendu n'a pas encore d'image, la machine n'a pas de carte, la scène dépasse
+`editor.chart.view_boxes_at_most` objets, ou la personne éteint `editor.view.drawn_by_engine`. Elle seule dessine la grille, le contour et les poignées, jusqu'au lot
+`rendu-aides` ; sous la vue du rendu, aucune poignée invisible ne se prend.
 
 ### 3.11 Le rapport entre ses composants et `t3dd_ui` : tranché
 

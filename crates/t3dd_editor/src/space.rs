@@ -816,7 +816,7 @@ fn diffuse() -> f32 {
 
 /// Past this many entities, each is drawn as a dot rather than a cube: the cubes of millions of
 /// entities, filled by the processor, would take seconds an image.
-fn cubes_at_most() -> u64 {
+pub(crate) fn cubes_at_most() -> u64 {
     theme::chart().view_boxes_at_most
 }
 

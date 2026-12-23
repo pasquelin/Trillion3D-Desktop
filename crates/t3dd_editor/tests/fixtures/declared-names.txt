@@ -621,6 +621,7 @@ setting editor.swarm
 setting editor.tooltip.host
 setting editor.view.bands
 setting editor.view.bands_per_thread
+setting editor.view.drawn_by_engine
 setting editor.view.threads_most
 setting editor.wheel.points_per_step
 setting editor.wheel_rows

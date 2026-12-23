@@ -349,6 +349,8 @@ pub(crate) struct ViewBoard {
     shown: Box<[Arc<ShownView>]>,
     /// What asks the images; none until the module met the conductor.
     images: OnceLock<ImageRequestHandle>,
+    /// Who shows the views in an interface: asked once a view has an image to read.
+    shower: Mutex<Option<ServiceRequester>>,
 }
 
 impl ViewBoard {
@@ -357,6 +359,7 @@ impl ViewBoard {
             table: Mutex::new(ViewTable::new()),
             shown: (0..VIEW_PLACES).map(|_| Arc::default()).collect(),
             images: OnceLock::new(),
+            shower: Mutex::new(None),
         }
     }
 
@@ -375,6 +378,13 @@ impl ViewBoard {
     pub(crate) fn ask_image(&self) {
         if let Some(images) = self.images.get() {
             images.request_all();
+        }
+    }
+
+    /// Says a view has an image where a shader reads none before. Off the image.
+    pub(crate) fn say_shown(&self) {
+        if let Some(shower) = &*self.shower.locked() {
+            shower.request();
         }
     }
 
@@ -465,6 +475,17 @@ impl RenderViews {
     /// Asks the point of service of the render.
     pub(crate) fn ask(&self) {
         self.service.request();
+    }
+
+    /// Whether `other` are the views of the same render: one started again has others.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.board, &other.board)
+    }
+
+    /// Asks `service` each time a view has its first image, or another texture: what shows it in an
+    /// interface then lays it. The last one given alone is asked. Off the image.
+    pub fn follow_images(&self, service: ServiceRequester) {
+        *self.board.shower.locked() = Some(service);
     }
 
     /// Opens a view: the contribution of its output is made again, compiled in the background.

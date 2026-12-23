@@ -944,6 +944,9 @@ impl Running {
         for bound in &mut served.bound {
             shown |= bound.serve(device, board);
         }
+        if shown {
+            board.say_shown();
+        }
         served
             .scenes_leaving
             .retain_mut(|scene| !scene.give_back(device, false));

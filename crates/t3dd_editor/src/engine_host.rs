@@ -186,7 +186,7 @@ static RENDER: PresentModule = PresentModule::new(
         t3dd_shader::MODULE_NAME.0,
     ],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    &t3dd_renderer::MODULE,
+    &Declared(&t3dd_renderer::MODULE),
 );
 static LINK: PresentModule = PresentModule {
     switch_needs_admin: true,
@@ -232,6 +232,10 @@ pub(crate) static MODULES: [&PresentModule; 10] = [
 static GPU_RUNNING: PresentModule = running(&GPU, &t3dd_gpu_module::MODULE);
 static RENDER_GRAPH_RUNNING: PresentModule = running(&RENDER_GRAPH, &t3dd_render_graph::MODULE);
 static PRESENT_RUNNING: PresentModule = running(&PRESENT, &t3dd_present::MODULE);
+static SHADER_RUNNING: PresentModule = running(&SHADER, &t3dd_shader::MODULE);
+static SCREEN_PASS_RUNNING: PresentModule = running(&SCREEN_PASS, &t3dd_screen_pass::MODULE);
+/// The module `render` running: what draws the view in space ([`crate::view`]).
+static RENDER_RUNNING: PresentModule = running(&RENDER, &t3dd_renderer::MODULE);
 
 /// What gives the main window its output ([`crate::display`]).
 static DISPLAY: PresentModule = PresentModule::new(
@@ -253,16 +257,18 @@ const fn running(declared: &PresentModule, module: &'static dyn ModuleDefinition
 }
 
 /// Fixed (structure): the modules of the host beside the conductor: those of [`MODULES`], the ones
-/// that present the main window running (docs/specs/P3-rendu-3d-editeur-et-personnages/359-editeur-affichage/001-editeur-affichage.md).
-static RUNNING: [&PresentModule; 10] = [
+/// that draw and present the main window running; `editor_display` comes after `render`, whose views
+/// it gives, and does without it when it is switched off (docs/specs/P3-rendu-3d-editeur-et-personnages/359-editeur-affichage/001-editeur-affichage.md).
+static RUNNING: [&PresentModule; 11] = [
     &GPU_RUNNING,
     &INPUT,
     &WINDOW,
     &RENDER_GRAPH_RUNNING,
     &PRESENT_RUNNING,
+    &SHADER_RUNNING,
+    &SCREEN_PASS_RUNNING,
+    &RENDER_RUNNING,
     &DISPLAY,
-    &SHADER,
-    &SCREEN_PASS,
     &LINK,
     &SYSTEM_UI,
 ];

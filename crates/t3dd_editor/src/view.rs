@@ -6,8 +6,11 @@
 //! the editor shows into the world the render reads. Both take plain values, so that the thread of
 //! the window and that of the engine share nothing else.
 //!
-//! The view drawn by the processor (`space.rs`) stays until the render draws the floor and the
-//! handles: this one is shown in its place once it has an image.
+//! It is shown once it has an image. The view drawn by the processor (`space.rs`) shows before it,
+//! on a machine without a card, and when `editor.view.drawn_by_engine` is off: it alone draws the
+//! grid of the floor and the handles, until the render does.
+
+use std::sync::Arc;
 
 use t3dd_base::NameKey;
 use t3dd_ecs::change::WorldVersion;
@@ -184,6 +187,42 @@ impl ShownObject {
     }
 }
 
+/// The lists of objects the thread of the window hands to the engine, their room used again.
+#[derive(Debug, Default)]
+pub struct ObjectLists {
+    made: Vec<Arc<Vec<ShownObject>>>,
+}
+
+impl ObjectLists {
+    /// A list `fill` wrote, in the order [`SceneMirror::follow`] reads. Allocates nothing once
+    /// warm, while as many objects are there: the list being filled, the one waiting and the one
+    /// being read are the most there are.
+    ///
+    /// # Errors
+    ///
+    /// Those of `fill`.
+    pub fn filled<E>(
+        &mut self,
+        fill: impl FnOnce(&mut Vec<ShownObject>) -> Result<(), E>,
+    ) -> Result<Arc<Vec<ShownObject>>, E> {
+        let free = self
+            .made
+            .iter_mut()
+            .position(|list| Arc::get_mut(list).is_some());
+        let at = free.unwrap_or_else(|| {
+            self.made.push(Arc::default());
+            self.made.len() - 1
+        });
+        let list = &mut self.made[at];
+        if let Some(objects) = Arc::get_mut(list) {
+            objects.clear();
+            fill(objects)?;
+            objects.sort_unstable_by_key(ShownObject::rank);
+        }
+        Ok(Arc::clone(list))
+    }
+}
+
 /// An object of the editor in the world the render reads.
 #[derive(Clone, Copy, Debug)]
 struct Mirrored {
@@ -215,24 +254,19 @@ impl SceneMirror {
         })
     }
 
-    /// Makes `world` hold `objects` and nothing else of the editor: writes what changed alone, makes
-    /// what is new, destroys what is gone. Leaves `objects` in order. Allocates nothing while the
-    /// objects stay the same ones.
+    /// Makes `world` hold `objects`, in the order [`ObjectLists`] gives them, and nothing else of
+    /// the editor: writes what changed alone, makes what is new, destroys what is gone. Allocates
+    /// nothing while the objects stay the same ones.
     ///
     /// # Errors
     ///
     /// The first refusal of the world. The other objects are there all the same, and the next call
     /// tries again.
-    pub fn follow(
-        &mut self,
-        world: &mut World,
-        objects: &mut [ShownObject],
-    ) -> Result<(), EcsError> {
-        objects.sort_unstable_by_key(ShownObject::rank);
+    pub fn follow(&mut self, world: &mut World, objects: &[ShownObject]) -> Result<(), EcsError> {
         self.next.clear();
         let mut refused = Ok(());
         let mut kept = self.kept.drain(..).peekable();
-        for object in &*objects {
+        for object in objects {
             while let Some(gone) = kept.next_if(|held| held.object.rank() < object.rank()) {
                 remove(world, gone);
             }
@@ -309,9 +343,10 @@ mod tests {
 
     /// What `swarm` shows.
     fn shown(swarm: &mut Swarm) -> Result<Vec<ShownObject>, String> {
-        let mut objects = Vec::new();
-        swarm.visit(|entity, seen| objects.extend(ShownObject::try_from((entity, &seen))))?;
-        Ok(objects)
+        let list = ObjectLists::default().filled(|objects| {
+            swarm.visit(|entity, seen| objects.extend(ShownObject::try_from((entity, &seen))))
+        })?;
+        Ok(list.to_vec())
     }
 
     /// What `mirror` drew in `world`, by rank.
@@ -336,7 +371,7 @@ mod tests {
         let mut swarm = Swarm::new(0, None)?;
         let mut world = engine_world()?;
         let mut mirror = SceneMirror::new(&world)?;
-        mirror.follow(&mut world, &mut shown(&mut swarm)?)?;
+        mirror.follow(&mut world, &shown(&mut swarm)?)?;
         let drawn = drawn(&mirror, &mut world)?;
         let sizes: Vec<_> = drawn
             .iter()
@@ -358,21 +393,21 @@ mod tests {
         let mut world = engine_world()?;
         let mut mirror = SceneMirror::new(&world)?;
         let objects = shown(&mut swarm)?;
-        mirror.follow(&mut world, &mut objects.clone())?;
+        mirror.follow(&mut world, &objects)?;
         let [floor, cube] = objects[..] else {
             return Err("a floor and a box".into());
         };
 
         assert!(swarm.place(cube.key, Vec3::new(2.0, 1.0, 0.0)));
         assert!(swarm.show(floor.key, false));
-        mirror.follow(&mut world, &mut shown(&mut swarm)?)?;
+        mirror.follow(&mut world, &shown(&mut swarm)?)?;
         let edited = drawn(&mirror, &mut world)?;
         assert!(!edited[0].1.flags.visible);
         assert_eq!(edited[1].0.position.to_array(), [2.0, 1.0, 0.0]);
 
         world.destroy_now(mirror.kept[1].entity)?;
         assert!(swarm.place(cube.key, Vec3::new(3.0, 1.0, 0.0)));
-        mirror.follow(&mut world, &mut shown(&mut swarm)?)?;
+        mirror.follow(&mut world, &shown(&mut swarm)?)?;
         assert_eq!(
             drawn(&mirror, &mut world)?[1].0.position.to_array(),
             [3.0, 1.0, 0.0]
@@ -380,7 +415,7 @@ mod tests {
 
         let lost = mirror.kept[0].entity;
         assert!(swarm.remove(floor.key)?.is_some());
-        mirror.follow(&mut world, &mut shown(&mut swarm)?)?;
+        mirror.follow(&mut world, &shown(&mut swarm)?)?;
         assert_eq!(drawn(&mirror, &mut world)?.len(), 1);
         assert!(world.destroy_now(lost).is_err(), "destroyed already");
         Ok(())
@@ -392,18 +427,32 @@ mod tests {
     fn a_scene_that_moves_allocates_nothing() -> Outcome {
         // Fixed (test): the calls that give every list its room.
         const WARM: u32 = 4;
+        // Fixed (test): the calls counted.
         const COUNTED: u32 = 4;
         let mut swarm = Swarm::new(64, None)?;
         let mut world = engine_world()?;
         let mut mirror = SceneMirror::new(&world)?;
         let mut objects = shown(&mut swarm)?;
+        let mut lists = ObjectLists::default();
+        let mut waiting = None;
         for turn in 0..WARM + COUNTED {
             for object in &mut objects {
                 object.at.x += 0.25;
             }
             let mut followed = Ok(());
             let made = allocations_of!(|| {
-                followed = mirror.follow(&mut world, &mut objects);
+                let read = waiting.take();
+                followed = lists
+                    .filled(|list| {
+                        list.extend_from_slice(&objects);
+                        Ok(())
+                    })
+                    .and_then(|list| {
+                        let followed = mirror.follow(&mut world, &list);
+                        waiting = Some(list);
+                        followed
+                    });
+                drop(read);
             });
             followed?;
             if turn >= WARM {
