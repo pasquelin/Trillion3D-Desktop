@@ -946,6 +946,11 @@ pub(crate) mod codes {
         /// The scene could not be written, asked while the editor closes: told to the caller, who
         /// has no log left to read.
         pub NOT_WRITTEN = "editor.not_written";
+        /// The engine has not the module yet: its switch in the window of the modules turns
+        /// nothing.
+        pub MODULE_ABSENT = "editor.module_absent";
+        /// The engine does not draw the part of the scene yet: its switch turns nothing.
+        pub PART_ABSENT = "editor.part_absent";
         /// No rescue copy of a scene of the project is offered.
         pub NO_RESCUE = "editor.no_rescue";
     }
@@ -985,6 +990,8 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::OUTSIDE_PROJECT, Label::RefusedOutsideProject),
     (&codes::NOT_WRITTEN, Label::RefusedNotWritten),
     (&codes::NO_RESCUE, Label::RefusedNoRescue),
+    (&codes::MODULE_ABSENT, Label::RefusedModuleAbsent),
+    (&codes::PART_ABSENT, Label::RefusedPartAbsent),
 ];
 
 /// The commands of the editor.
@@ -4172,50 +4179,72 @@ pub mod commands {
     }
 
     /// Switch a module of the engine on or off, for the whole project.
-    #[command(name = "editor.module.set", effect = control, errors(codes::UNKNOWN),
+    ///
+    /// Refused (`editor.module_absent`) while the engine has not the modules the window lists: the
+    /// modules it has are listed by `module.list`, switched by `module.enable` and
+    /// `module.disable`.
+    #[command(name = "editor.module.set", effect = control,
+              errors(codes::UNKNOWN, codes::MODULE_ABSENT),
               example(args = r#"{"module": 0, "on": false}"#))]
     pub(crate) fn module_set(
         args: &ModuleArgs,
-        ctx: &mut ControlCtx<'_>,
+        _ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let editor = &mut session(ctx)?.editor;
-        switched_at(
-            &mut editor.kept_mut(writ()).modules,
-            args.module,
-            args.on,
-            || unknown("module", args.module),
-        )
+        module_refused(args.module)
     }
     #[plan]
     fn module_set_plan(args: &ModuleArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        nothing(args)
+        module_refused(args.module)
+    }
+
+    /// Why the switch of the module `number` turns nothing, and what to do.
+    fn module_refused<T>(number: u32) -> Result<T, CommandError> {
+        let place = usize::try_from(number).unwrap_or(usize::MAX);
+        if crate::sample_data::MODULES.get(place).is_none() {
+            return Err(unknown("module", number));
+        }
+        Err(refuse(
+            &codes::MODULE_ABSENT,
+            t3dd_base::message!(
+                "the engine has not this module yet, nothing was switched: `module.list` gives \
+                 the modules it has, `module.enable` and `module.disable` switch them"
+            ),
+        ))
     }
 
     /// Switch a part of the scene on or off.
     ///
     /// A part is its atmosphere, its sun, its light of the sky, its fog or its clouds, by the
-    /// place of its section among those of the properties of the scene.
-    #[command(name = "editor.scene_part.set", effect = control, errors(codes::UNKNOWN),
+    /// place of its section among those of the properties of the scene. Refused
+    /// (`editor.part_absent`) while the engine draws none of them: the light it draws with is set
+    /// by `setting.set`, on the settings `render.plain_light.*`.
+    #[command(name = "editor.scene_part.set", effect = control,
+              errors(codes::UNKNOWN, codes::PART_ABSENT),
               example(args = r#"{"part": 3, "on": true}"#))]
     pub(crate) fn scene_part_set(
         args: &PartArgs,
-        ctx: &mut ControlCtx<'_>,
+        _ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        if crate::panels::part_title(args.part).is_none() {
-            return Err(unknown("part of the scene", args.part));
-        }
-        let parts = &mut session(ctx)?.editor.kept_mut(writ()).parts;
-        let bit = 1 << args.part;
-        if args.on {
-            *parts |= bit;
-        } else {
-            *parts &= !bit;
-        }
-        Ok(NoResult::default())
+        part_refused(args.part)
     }
     #[plan]
     fn scene_part_set_plan(args: &PartArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        nothing(args)
+        part_refused(args.part)
+    }
+
+    /// Why the switch of the part `number` of the scene turns nothing, and what to do.
+    fn part_refused<T>(number: u32) -> Result<T, CommandError> {
+        if crate::panels::part_title(number).is_none() {
+            return Err(unknown("part of the scene", number));
+        }
+        Err(refuse(
+            &codes::PART_ABSENT,
+            t3dd_base::message!(
+                "the engine does not draw this part of the scene yet, nothing was switched: \
+                 `setting.set` on `render.plain_light.sun_direction`, `.sun_color`, `.sky_color` or \
+                 `.ground_color` sets the light it draws with"
+            ),
+        ))
     }
 
     /// Give a line of example of the window of settings a value.
@@ -4722,9 +4751,6 @@ pub(crate) enum Action {
     Window(WindowKind, bool),
     /// A module of the engine, by its place, switched on or off.
     Module(u32, bool),
-    /// A part of the scene (its sky, its sun, its fog…), by the place of its section among those
-    /// of the properties of the scene, switched on or off.
-    Part(u32, bool),
     /// The log keeps the lines of these levels and of these subjects (a bit each; none: all).
     LogFilter(u32, u32),
     /// Every line of the log cleared.
@@ -5066,10 +5092,6 @@ impl Action {
                 commands::ModuleSetCommand::REF.name,
                 &ModuleArgs { module, on },
             ),
-            Self::Part(part, on) => visit(
-                commands::ScenePartSetCommand::REF.name,
-                &PartArgs { part, on },
-            ),
             Self::LogFilter(levels, topics) => visit(
                 commands::LogFilterSetCommand::REF.name,
                 &LogFilterArgs { levels, topics },
@@ -5168,9 +5190,6 @@ impl Action {
             Self::FullScreen(_) => Label::FullScreen,
             Self::Window(kind, _) => window_row(kind),
             Self::Module(..) => Label::ModulesTitle,
-            Self::Part(part, _) => {
-                crate::panels::part_title(part).unwrap_or(Label::PanelProperties)
-            }
             Self::LogFilter(..) => Label::LogFilterHelp,
             Self::ClearLog => Label::LogClear,
             Self::ClearHistory => Label::HistoryClear,
@@ -7398,7 +7417,6 @@ mod tests {
             Action::FullScreen(_) => 36,
             Action::Window(..) => 37,
             Action::Module(..) => 38,
-            Action::Part(..) => 39,
             Action::LogFilter(..) => 40,
             Action::ClearLog => 41,
             Action::ClearHistory => 42,
@@ -7426,12 +7444,12 @@ mod tests {
             Action::CalibratorLayout(_) => 64,
             Action::CalibratorShare(..) => 65,
             Action::CalibratorChoose(_) => 66,
-            Action::CalibratorToPane(_) => 67,
+            Action::CalibratorToPane(_) => 39,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 68;
+    const ACTION_KINDS: usize = 67;
 
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
@@ -7483,7 +7501,6 @@ mod tests {
             Action::Settings(false),
             Action::Window(WindowKind::Modules, true),
             Action::Module(0, false),
-            Action::Part(3, true),
             Action::LogFilter(0b100, 0b1),
             Action::ClearLog,
             Action::ClearHistory,
@@ -8896,7 +8913,8 @@ mod tests {
     /// Every example of every command of the editor is accepted, planned then applied: an example
     /// a terminal copies does what it says. Each is played on a session just opened where what an
     /// example acts on is there: a swarm of the first size, an entity made and chosen (an edit
-    /// to undo), that edit undone before a redo, the project the examples name opened.
+    /// to undo), that edit undone before a redo, the project the examples name opened. Two switches
+    /// turn what the engine has not yet (#265): theirs are refused, by that very code.
     #[test]
     fn every_example_of_the_commands_of_the_editor_is_accepted() {
         let mut refused = Vec::new();
@@ -8962,7 +8980,12 @@ mod tests {
                         }
                     }
                 };
-                if (planned, answered) != (None, None) {
+                let expected = match decl.name {
+                    "editor.module.set" => Some(codes::MODULE_ABSENT),
+                    "editor.scene_part.set" => Some(codes::PART_ABSENT),
+                    _ => None,
+                };
+                if (planned, answered) != (expected, expected) {
                     refused.push((decl.name, example.args, planned, answered));
                 }
             }
@@ -9104,6 +9127,16 @@ mod tests {
                 "editor.scene_part.set",
                 r#"{"part": 30, "on": true}"#.to_owned(),
                 &codes::UNKNOWN,
+            ),
+            (
+                "editor.module.set",
+                r#"{"module": 0, "on": false}"#.to_owned(),
+                &codes::MODULE_ABSENT,
+            ),
+            (
+                "editor.scene_part.set",
+                r#"{"part": 3, "on": true}"#.to_owned(),
+                &codes::PART_ABSENT,
             ),
             (
                 "editor.folder_branch.set",
@@ -9647,28 +9680,43 @@ mod tests {
         assert_ne!(status, Some(Status::Done), "nothing to clear: refused");
     }
 
+    /// The switch of a module or of a part of the scene the engine has not yet says so and
+    /// leaves what the editor shows as it was: never « done » for nothing. Fault
+    /// posed: the switch turned, then `Ok` → the window shows a module off that nothing turned off.
     #[test]
-    fn a_part_of_the_scene_is_switched_by_its_command_which_refuses_a_section_with_no_switch() {
+    fn the_switch_of_what_the_engine_has_not_yet_is_refused_and_turns_nothing() {
         let (mut host, mut session) = opened();
-        // The sun is off at the opening, the light of the sky on.
-        let (sun, sky_light) = (1 << 3, 1 << 4);
-        assert_eq!(session.editor.kept().parts & (sun | sky_light), sky_light);
-        let mut play = |action: Action| {
-            let (name, refused) = host.play(action, false);
-            if let Some(refused) = refused {
-                return refused.status;
-            }
-            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
-            let status = host.answer().map(|envelope| envelope.status);
-            assert!(status.is_some(), "{name} answers");
-            status.unwrap_or(Status::Done)
+        let shown = |session: &crate::session::Session| {
+            let kept = session.editor.kept();
+            (kept.modules.clone(), kept.parts)
         };
-        assert_eq!(play(Action::Part(3, true)), Status::Done);
-        assert_eq!(play(Action::Part(4, false)), Status::Done);
-        // The scene has no switch, nor has a place past the sections.
-        assert_ne!(play(Action::Part(0, true)), Status::Done);
-        assert_ne!(play(Action::Part(99, true)), Status::Done);
-        assert_eq!(session.editor.kept().parts & (sun | sky_light), sun);
+        let before = shown(&session);
+        for (name, json, code) in [
+            (
+                "editor.module.set",
+                r#"{"module": 0, "on": false}"#,
+                codes::MODULE_ABSENT,
+            ),
+            (
+                "editor.module.set",
+                r#"{"module": 4, "on": true}"#,
+                codes::MODULE_ABSENT,
+            ),
+            (
+                "editor.scene_part.set",
+                r#"{"part": 3, "on": true}"#,
+                codes::PART_ABSENT,
+            ),
+            (
+                "editor.scene_part.set",
+                r#"{"part": 4, "on": false}"#,
+                codes::PART_ABSENT,
+            ),
+        ] {
+            let answered = code_of((&mut host, &mut session), name, json);
+            assert_eq!(answered, Some(code), "{name} {json}");
+            assert_eq!(shown(&session), before, "{name} {json} turns nothing");
+        }
     }
 
     #[test]
