@@ -74,15 +74,17 @@ pub struct PlaceArgs {
     pub z: f32,
 }
 
-/// An entity moved, from a point to another, in metres.
+/// An entity moved to a point, in metres.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.move_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MoveArgs {
     pub entity: EntityArgs,
-    pub from_x: f32,
-    pub from_y: f32,
-    pub from_z: f32,
+    /// Where the caller believes it is, each optional: left out, it is read in the world; given,
+    /// the move is refused when the entity is no longer there.
+    pub from_x: Option<f32>,
+    pub from_y: Option<f32>,
+    pub from_z: Option<f32>,
     pub to_x: f32,
     pub to_y: f32,
     pub to_z: f32,
@@ -2217,7 +2219,9 @@ pub mod commands {
 
     /// Put an entity at a point while a gesture drags it.
     ///
-    /// The gesture ends with `editor.entity.move`, its one step of undo.
+    /// For the steps of a gesture: `editor.entity.move` moves an entity at once, and ends a
+    /// gesture as its one step of undo. A gesture nobody ends loses nothing: the scene is changed,
+    /// and what comes next makes a step of it.
     #[command(name = "editor.position.set", effect = control,
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "x": 0.0, "y": 1.0, "z": 0.0}"#))]
@@ -2226,12 +2230,8 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let (entity, session) = editable(&args.entity, ctx)?;
-        if !session
-            .swarm
-            .place(entity, Vec3::new(args.x, args.y, args.z))
-        {
-            return Err(entity_gone());
-        }
+        let (from, to) = placed(session, entity, Vec3::new(args.x, args.y, args.z))?;
+        session.editor.history.drag(entity, from, to);
         Ok(NoResult::default())
     }
     #[plan]
@@ -2239,27 +2239,68 @@ pub mod commands {
         nothing(args)
     }
 
-    /// Move an entity from a point to another: one step of undo.
-    #[command(name = "editor.entity.move", effect = control,
-              errors(codes::MAKING, codes::GONE),
-              example(args = r#"{"entity": {"index": 1, "generation": 1}, "from_x": 0.0, "from_y": 0.5, "from_z": 0.0, "to_x": 1.0, "to_y": 0.5, "to_z": 0.0}"#))]
-    pub(crate) fn entity_move(
-        args: &MoveArgs,
-        ctx: &mut ControlCtx<'_>,
-    ) -> Result<NoResult, CommandError> {
-        let (entity, session) = editable(&args.entity, ctx)?;
-        let from = Vec3::new(args.from_x, args.from_y, args.from_z);
-        if !session
+    /// Puts `entity` at `to`: where it was, and where the world says it is now.
+    fn placed(
+        session: &mut Session,
+        entity: EntityHandle,
+        to: Vec3,
+    ) -> Result<(Vec3, Vec3), CommandError> {
+        let from = session
             .swarm
-            .place(entity, Vec3::new(args.to_x, args.to_y, args.to_z))
-        {
+            .read(entity)
+            .map(|values| values.position.at)
+            .ok_or_else(entity_gone)?;
+        if !session.swarm.place(entity, to) {
             return Err(entity_gone());
         }
         let to = session
             .swarm
             .read(entity)
-            .map_or(from, |values| values.position.at);
-        session.editor.history.record(Edit::Moved(entity, from, to));
+            .map_or(to, |values| values.position.at);
+        Ok((from, to))
+    }
+
+    /// Move an entity to a point: one step of undo, none when it is there already.
+    ///
+    /// Where it starts is read in the world; `from_x`, `from_y` and `from_z`, when given, are
+    /// checked against it: the move is refused (`command.conflict`) if the entity moved since.
+    #[command(name = "editor.entity.move", effect = control,
+              errors(codes::MAKING, codes::GONE, t3dd_command::codes::CONFLICT),
+              example(args = r#"{"entity": {"index": 1, "generation": 1}, "to_x": 1.0, "to_y": 0.5, "to_z": 0.0}"#))]
+    pub(crate) fn entity_move(
+        args: &MoveArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let (entity, session) = editable(&args.entity, ctx)?;
+        let believed = [args.from_x, args.from_y, args.from_z];
+        if believed.iter().any(Option::is_some) {
+            let at = match session.editor.history.taken_from(entity) {
+                Some(from) => from,
+                None => {
+                    let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
+                    values.position.at
+                }
+            };
+            let stands = believed
+                .into_iter()
+                .zip([at.x, at.y, at.z])
+                .all(|(believed, is)| believed.is_none_or(|believed| believed == is));
+            if !stands {
+                return Err(refuse(
+                    &t3dd_command::codes::CONFLICT,
+                    t3dd_base::message!(
+                        "the entity starts at {x}, {y}, {z}, not where the call says: leave out \
+                         from_x, from_y and from_z, or give these",
+                        x = at.x,
+                        y = at.y,
+                        z = at.z
+                    ),
+                ));
+            }
+        }
+        let to = Vec3::new(args.to_x, args.to_y, args.to_z);
+        let (from, to) = placed(session, entity, to)?;
+        session.editor.history.moved(entity, from, to);
         Ok(NoResult::default())
     }
     #[plan]
@@ -4478,8 +4519,8 @@ pub(crate) enum Action {
     ChooseNone,
     /// An entity put at a point during a gesture.
     Place(EntityHandle, Vec3),
-    /// An entity moved from a point to another, one step of undo.
-    Move(EntityHandle, Vec3, Vec3),
+    /// An entity moved to a point from where it is, one step of undo.
+    Move(EntityHandle, Vec3),
     /// An entity shown or hidden.
     Show(EntityHandle, bool),
     /// The entity chosen hidden.
@@ -4688,16 +4729,14 @@ impl Action {
                     z: at.z,
                 },
             ),
-            Self::Move(entity, from, to) => visit(
+            Self::Move(entity, to) => visit(
                 commands::EntityMoveCommand::REF.name,
                 &MoveArgs {
                     entity: entity_args(entity),
-                    from_x: from.x,
-                    from_y: from.y,
-                    from_z: from.z,
                     to_x: to.x,
                     to_y: to.y,
                     to_z: to.z,
+                    ..MoveArgs::default()
                 },
             ),
             Self::Show(entity, shown) => visit(
@@ -7126,7 +7165,7 @@ mod tests {
             Action::Choose(entity),
             Action::ChooseNone,
             Action::Place(entity, Vec3::ZERO),
-            Action::Move(entity, Vec3::ZERO, Vec3::ONE),
+            Action::Move(entity, Vec3::ONE),
             Action::Show(entity, false),
             Action::Panel(PanelId::Log, true),
             Action::PanelMove(PanelId::Log, PanelZone::LowEndSecond, 0),
@@ -7285,7 +7324,7 @@ mod tests {
         assert!(host.lend("editor.entity_name.set", &named).is_none());
         for action in [
             Action::Colour(entity, [255, 0, 0]),
-            Action::Move(entity, from, to),
+            Action::Move(entity, to),
             Action::MoreBoxes,
         ] {
             let (name, refused) = host.play(action, false);
@@ -9084,7 +9123,7 @@ mod tests {
             Action::Colour(entity, [1, 2, 3]),
             Action::ColourShown(entity, [1, 2, 3]),
             Action::Place(entity, Vec3::ZERO),
-            Action::Move(entity, Vec3::ZERO, Vec3::ONE),
+            Action::Move(entity, Vec3::ONE),
             Action::Show(entity, false),
             Action::HistoryGo(0),
         ];
@@ -10300,3 +10339,7 @@ mod capture_tests {
 // The commands of the document of the scene, called as a terminal calls them.
 #[cfg(test)]
 mod scene_tests;
+
+// The objects of the scene, edited as a terminal or an agent does.
+#[cfg(test)]
+mod object_tests;

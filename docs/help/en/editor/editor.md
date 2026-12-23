@@ -209,7 +209,7 @@ of the host (see « From a terminal » below).
 |---|---|
 | `editor.selection.set`, `.clear` | a click in the view or on a row of the tree; Escape |
 | `editor.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete, « Supprimer » of the menu of a row of the tree |
-| `editor.position.set`, `editor.entity.move` | a drag on an axis of the entity chosen (its moves, then one step of undo) |
+| `editor.position.set`, `editor.entity.move` | a drag on an axis of the entity chosen (its moves, then one step of undo). A program sends `editor.entity.move` alone, with the new place: where the entity starts is read in the scene, and the move is one step of undo. A drag nobody ends is a step of undo too, and marks the scene changed |
 | `editor.colour.set`, `editor.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
 | `editor.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
 | `editor.visibility.set_chosen` | H, the tool « Masquer » of the column, Fenêtre › « Masquer la sélection »: the entity chosen hidden |

@@ -11,7 +11,7 @@ le même lot, aucun alias). Les noms ci-dessous sont ceux d'après le pas 2.
 |---------------------|-----------|----------|-------|:---:|-----------------|
 | `editor.selection.set`, `.clear` | entité | — | choisit, ou vide le choix | non | (pas 3) `editor.selection.changed` |
 | `editor.entity.create`, `.remove` | sorte ; entité | l'entité | fait ou retire une entité, un pas d'annulation | `remove` : oui, annulable, essai à blanc | (pas 3) `editor.scene.changed` |
-| `editor.position.set`, `editor.entity.move` | entité, position ; phase du geste | — | place, un pas par geste | non | idem |
+| `editor.position.set`, `editor.entity.move` | entité, position ; phase du geste | — | place, un pas par geste ; `editor.entity.move` seule suffit à un programme (la place de départ, facultative, se lit dans le monde ; donnée fausse : `command.conflict`) ; un geste jamais fini reste un pas annulable et marque la scène modifiée | non | idem |
 | `editor.colour.set`, `editor.colour_shown.set`, `editor.visibility.set`, `editor.entity_name.set` | entité, valeur | — | une propriété, un pas | non | idem |
 | `editor.edit.undo`, `.redo`, `editor.history.clear` | — | le pas joué | annule, rétablit ; vide l'historique (grisée et dit pourquoi s'il est vide) | `clear` : oui, classe `destroy`, accord demandé, « ne peut pas être annulée » avant et après | idem |
 | `editor.camera.move`, `.restore`, `editor.camera_target.set`, `.set_chosen` | angles, distance ; entité | — | place la caméra, cadre une entité | non | — |

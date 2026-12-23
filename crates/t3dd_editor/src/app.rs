@@ -2856,6 +2856,7 @@ impl Running {
             self.pressed_at = None;
         }
         let put_back = given_up.put_back(&mut self.session.swarm);
+        self.session.gesture_put_back();
         #[cfg(feature = "self-test")]
         {
             self.given_back |= put_back.iter().any(Option::is_some);
@@ -8483,8 +8484,8 @@ impl Running {
             }
             VectorIntent::Axis(_, Intent::Committed(_)) => {
                 let from = self.gesture.take().map(|(_, from, _)| from).or(at);
-                if let Some(from) = from.filter(|from| *from != to) {
-                    self.call(Action::Move(entity, from, to), Source::Key);
+                if from.is_some_and(|from| from != to) {
+                    self.call(Action::Move(entity, to), Source::Key);
                 }
             }
             VectorIntent::Axis(_, Intent::Cancelled(_)) => {
@@ -8493,8 +8494,8 @@ impl Running {
                 }
             }
             VectorIntent::Reset => {
-                if let Some(from) = at.filter(|from| *from != to) {
-                    self.call(Action::Move(entity, from, to), Source::Button);
+                if at.is_some_and(|from| from != to) {
+                    self.call(Action::Move(entity, to), Source::Button);
                 }
             }
             VectorIntent::Held(axis, held) => {
@@ -11155,7 +11156,7 @@ impl App {
                         .filter(|_| !running.axis_held(entity, axis))
                         .and_then(|at| running.axis_point((axis, from, grab), at));
                     if let Some(to) = to.filter(|to| *to != from) {
-                        running.call(Action::Move(entity, from, to), Source::Mouse);
+                        running.call(Action::Move(entity, to), Source::Mouse);
                     }
                     running.pressed_at = None;
                     return;
