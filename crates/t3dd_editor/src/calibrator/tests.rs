@@ -936,10 +936,7 @@ fn the_views_waiting_for_their_window_are_said_and_brought_back_to_a_pane() {
         None,
         "greyed: plays nothing"
     );
-    assert!(
-        ui.rect_of(Hit::Refused(Label::PanesTakenHint)).is_some(),
-        "noted with why"
-    );
+    assert!(ui.refuses(Label::PanesTakenHint), "noted with why");
 }
 
 /// The fault: a change of `editor.calibrator.list_column_share` that waits for the next command
@@ -1003,7 +1000,7 @@ fn the_line_of_the_views_waiting_and_the_bubble_of_a_segment_allocate_nothing() 
         let played = ui
             .rect_of(Hit::Act(Action::CalibratorToPane(views[views.len() - 1])))
             .is_some();
-        let refused = ui.rect_of(Hit::Refused(Label::PanesTakenHint)).is_some();
+        let refused = ui.refuses(Label::PanesTakenHint);
         assert_eq!((played, refused), (!greyed, greyed), "{names:?}");
         // The pointer over the third segment: its bubble.
         let Some(run) = ui.rect_of(Hit::CalibratorLayouts) else {

@@ -279,7 +279,8 @@ impl Ui {
     #[cfg(test)]
     pub(crate) fn refuses(&self, why: Label) -> bool {
         let refused = |hit: &Hit| matches!(hit, Hit::Refused(_, said) if *said == why);
-        self.under.iter().any(|(_, hit)| refused(hit))
+        let mut drawn = self.over.iter().chain(&self.under);
+        drawn.any(|(_, hit)| refused(hit))
     }
 
     /// The layer is painted again: its pieces are noted again.
