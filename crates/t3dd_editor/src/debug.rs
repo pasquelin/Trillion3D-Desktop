@@ -990,7 +990,9 @@ impl Debug {
 
     /// Says how the times stand against what the screen gives an image, and what limits it.
     fn judge(&mut self) {
-        self.resting = self.followed.map_or(self.still, |followed| !followed);
+        // A reading that ends a movement may still bring its last images: the view is at rest all the
+        // same, and nothing is read any more to say so later.
+        self.resting = self.still || self.followed == Some(false);
         self.write(Row::Rate);
         let chart = theme::chart();
         let budget = self.budget();

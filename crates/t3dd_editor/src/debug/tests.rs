@@ -899,6 +899,22 @@ fn a_view_at_rest_says_so_and_a_slow_movement_stays_bad() {
     );
 }
 
+/// The reading that ends a movement brings its last images: the view is at rest all the same, as no
+/// reading comes after it. Fault to see failing: « waits for the screen, 7 FPS » in red for ever over a
+/// still view.
+#[test]
+fn the_last_reading_of_a_movement_says_the_rest() {
+    let mut debug = debug();
+    read(&mut debug, (40, 5, 38));
+    debug.begin(true);
+    let last = json!({"images": [{"image": "92", "period_ns": 40 * MILLI, "after_rest": false}],
+        "last": "92"});
+    debug.take(rows::HISTORY, &last);
+    debug.end();
+    assert_eq!(debug.text(Row::Rate), "au repos");
+    assert_eq!(debug.state(Row::Rate), None);
+}
+
 /// The chart shows the images a second and the rate of the screen, or the time of each on the setting;
 /// pointed, an image says both, and a program reads both. Fault to see failing: a chart in
 /// milliseconds under the title « images a second ».
