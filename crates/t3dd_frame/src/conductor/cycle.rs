@@ -8426,6 +8426,9 @@ impl FrameConductor {
         // What a view has not read yet keeps its lanes: those of this lot are made here, off the
         // steps, and the room of their index.
         lot.set_rejoin(lot_rejoin);
+        if let Some(slot) = lot.slot.as_mut() {
+            lot.reserves.make_missing(slot);
+        }
         if let Some(slot) = lot.slot.as_mut()
             && (lot_waits || slot.ticks() > 0)
         {

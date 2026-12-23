@@ -59,7 +59,8 @@ use super::channel_out::ChannelRounds;
 use super::channel_reserve::ChannelsReserve;
 use super::join_room::{PublicationRoom, hold_in};
 use super::lanes::{
-    FAMILIES, GoneLanes, KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes, WindowBytes,
+    FAMILIES, GoneLanes, KeptLanes, LaneReserve, Lanes, Reserved, SlotPublication, TrimBytes,
+    WindowBytes,
 };
 use super::pieces::{CaseLanes, PieceList, Pieces};
 use super::record::{TransformRecord, flags};
@@ -277,7 +278,7 @@ impl PartCase {
 #[inline]
 fn hand_family(
     (case, pieces): (&mut CaseLanes, &PieceList),
-    (lanes, reserve): (&mut super::lanes::Lanes, &mut LaneReserve<TransformRecord>),
+    (lanes, reserve): (&mut Lanes, &mut LaneReserve<TransformRecord>),
     wrote: &mut FamilyWrote,
 ) -> Result<(), OutputError> {
     if case.open.is_empty() {
@@ -358,9 +359,14 @@ impl PublishReserves {
     /// already read (`LaneFamily::give_idle_lanes`), so that the next backlog finds them whatever
     /// slot it falls in. At the launch of each lot of steps, and of each lot of service that trims.
     /// Moves and counts only: nothing allocated nor freed; one comparison per family of a free
-    /// slot without such a lane.
+    /// slot without such a lane. The lanes made ready for a step that never came (its lot cut short)
+    /// go back first.
     #[inline]
     pub(crate) fn follow_ring(&mut self, ring: &mut FrameRing) {
+        if self.holds_pieces() {
+            self.pieces.transforms.give_back(&mut self.transforms);
+            self.pieces.sets.give_back(&mut self.sets);
+        }
         let (transforms, sets) = ring.born_past(self.transforms.slots());
         let (slots, backlogs) = (ring.slots(), ring.deep_backlogs());
         self.transforms.follow_ring(slots, transforms);
@@ -382,6 +388,17 @@ impl PublishReserves {
                 .give_idle_lanes(&mut self.sets);
             self.channels.take_idle(publication.channels_mut());
         }
+    }
+
+    /// Makes the lanes of the placements a consumer took from `slot` and gave none for
+    /// (`LaneFamily::make_missing`), at the launch of the lot that writes in it.
+    #[inline]
+    pub(crate) fn make_missing(&mut self, slot: &mut FrameSlot) {
+        let publication = slot.publication_mut();
+        let transforms = publication.transforms_mut().family_mut();
+        transforms.make_missing(&mut self.transforms);
+        let sets = publication.sets_mut().family_mut();
+        sets.make_missing(&mut self.sets);
     }
 
     /// Lanes for `steps` more steps in `slot`, by family and by channel, at their room
@@ -512,15 +529,6 @@ impl PublishReserves {
         let mut bytes = self.transforms.window_bytes();
         bytes.add(self.sets.window_bytes());
         bytes.add(self.channels.window_bytes());
-        for (pieces, room) in [
-            (&self.pieces.transforms, self.transforms.room()),
-            (&self.pieces.sets, self.sets.room()),
-        ] {
-            let left = pieces.len().saturating_mul(room);
-            bytes.left = bytes
-                .left
-                .saturating_add(super::lanes::bytes_of::<TransformRecord>(left));
-        }
         bytes
     }
 
@@ -610,7 +618,7 @@ enum Family {
 
 impl Family {
     /// The lanes of this family of `slot`.
-    fn of(self, slot: &mut FrameSlot) -> &mut super::lanes::Lanes {
+    fn of(self, slot: &mut FrameSlot) -> &mut Lanes {
         match self {
             Self::Transforms => slot.publication_mut().transforms_mut(),
             Self::Sets => slot.publication_mut().sets_mut(),
@@ -1065,9 +1073,14 @@ impl PublishFeed {
         reserves.moved |=
             made | reserves.transforms.take_left_rose() | reserves.sets.take_left_rose();
         if made {
-            let lanes = reserves.transforms.most_pieces();
-            reserves.pieces.transforms.hold(lanes);
+            reserves
+                .pieces
+                .transforms
+                .hold(reserves.transforms.most_pieces());
             reserves.pieces.sets.hold(reserves.sets.most_pieces());
+            // Those made ready for a step of this lot still to come.
+            reserves.pieces.transforms.raise(&mut reserves.transforms);
+            reserves.pieces.sets.raise(&mut reserves.sets);
             let raised = self.raise_cases(reserves, parts);
             // A case still borrowed is a fault of construction: the step goes on, such a case
             // grows in a walk later at worst.
@@ -1413,6 +1426,10 @@ impl PublishNode {
                 return WorkPlan::default();
             }
             since = feed.rejoined(cursor).since();
+        } else {
+            // A complete publication says every row: nothing is left to say again.
+            feed.rejoin
+                .store(PublishCursor::NEVER.raw(), Ordering::Relaxed);
         }
         // The plan runs alone for its node: its state is free, or a task of a run before still
         // holds it, a fault of construction, never a wait.

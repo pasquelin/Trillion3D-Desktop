@@ -1536,8 +1536,8 @@ impl FrameRing {
     /// own once started again (`FrameSlot::give_room_back`). Each launch is a round of its own:
     /// every slot it makes the room of has its own vectors, set apart in the room, however many
     /// views are late at once; a slot joined for several views gets them once. Called only when
-    /// `joins_ahead` says a join may need it: a walk of the slots that wait, by stage that may
-    /// skip.
+    /// `joins_ahead` says a join may need it, or for a lot that says again what a late view missed
+    /// (`ready_pieces`): a walk of the slots that wait, by stage that may skip.
     pub(crate) fn ready_joins(&mut self, end: TickIndex, reserves: &mut PublishReserves) {
         let round = self.room.publication.round.wrapping_add(1);
         self.room.publication.round = round;

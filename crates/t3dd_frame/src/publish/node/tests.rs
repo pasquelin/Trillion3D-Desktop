@@ -1863,6 +1863,93 @@ fn a_jump_in_a_lane_of_a_failed_late_step_is_published_again() -> Outcome {
     Ok(())
 }
 
+/// The lanes made ready for a step that says again go back to the spares when that step never came,
+/// its lot cut short: the next launch takes them.
+#[test]
+fn the_lanes_of_a_late_step_that_never_came_go_back() -> Outcome {
+    let account = t3dd_alloc::declare_account("test.frame.late_cut")?;
+    let mut reserves = PublishReserves::default();
+    reserves.transforms.note_step(1, 16, account);
+    let _made = reserves.transforms.fill(8);
+    let spares = reserves.transforms.spares();
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+    let room = &mut crate::publish::PublicationRoom::default();
+    reserves.ready_pieces(&mut slot, ([64, 0], 1), None, room);
+    assert!(reserves.holds_pieces() && reserves.transforms.spares() < spares);
+    let order = crate::ring::RingOrder::new(0, 0);
+    let mut ring = crate::ring::FrameRing::new(TrackId::MAIN, 3, 4, order).map_err(|_| "a ring")?;
+    reserves.follow_ring(&mut ring);
+    assert!(!reserves.holds_pieces());
+    assert_eq!(reserves.transforms.spares(), spares);
+    Ok(())
+}
+
+/// A complete publication, opened while a view is late, leaves nothing to say again; and the step
+/// that raises the room raises the lanes made ready for a step still to come.
+#[test]
+fn a_complete_publication_leaves_nothing_to_say_again() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let _ = row_of(&mut world, ENTITIES)?;
+    let (node, feed) = bound_node(&world, 1)?;
+    feed.rejoin(
+        PublishCursor::at(world.version()),
+        &mut PublishReserves::default(),
+    );
+    let (version, _) = played(&node, &mut world, 1)?;
+    assert!(!feed.rejoins(), "said by the complete publication");
+    let account = t3dd_alloc::declare_account("test.frame.late_rise")?;
+    let mut reserves = PublishReserves::default();
+    reserves.mark_placements(16, account);
+    reserves.pieces.transforms.fill(2, &mut reserves.transforms);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+    let step = VersionRange::starting(version, 2);
+    let _ = feed.hand_over(Some(&mut slot), Some(step), &mut reserves)?;
+    let room = reserves.transforms.room();
+    assert!(room > 16, "the room rose");
+    assert!(
+        reserves
+            .pieces
+            .transforms
+            .drain()
+            .all(|lane| lane.capacity() >= room)
+    );
+    Ok(())
+}
+
+/// The lanes a consumer took and gave none for are made at the launch of the next lot of the slot:
+/// its step allocates nothing.
+#[test]
+fn lanes_a_consumer_took_are_made_before_the_step() -> Outcome {
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 4;
+    let account = t3dd_alloc::declare_account("test.frame.late_taken")?;
+    let case_of = || {
+        let mut case = t3dd_alloc::FrameBuffer::new(account, 64);
+        case.push(TransformRecord::default());
+        case
+    };
+    let mut reserves = PublishReserves::default();
+    let mut slot = FrameSlot::new(TrackId::MAIN, STEPS);
+    lot_of_one_step(&mut slot, &mut case_of(), &mut reserves);
+    // The spares away, as after a long delay, and the lanes of the slot taken for an empty vector.
+    let spares = reserves.transforms.spares();
+    reserves
+        .pieces
+        .transforms
+        .fill(spares, &mut reserves.transforms);
+    let mut taken = Vec::with_capacity(8 * STEPS);
+    let family = slot.publication_mut().transforms_mut().family_mut();
+    family.take_family(&mut taken);
+    slot.restart(TickIndex(1));
+    reserves.make_missing(&mut slot);
+    let mut case = case_of();
+    let counted = t3dd_base::test_support::allocations_of!(|| {
+        lot_of_one_step(&mut slot, &mut case, &mut reserves);
+    });
+    assert_eq!(counted, 0, "a lane made in the step");
+    Ok(())
+}
+
 /// Three backlogs as deep as a slot holds in a ring whose stages show every step, the first read
 /// and its slot free: the launch of the next lot takes its lanes back, and the third, in a slot
 /// already taken, allocates nothing.
