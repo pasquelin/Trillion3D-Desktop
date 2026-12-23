@@ -144,6 +144,18 @@ memory.pressure.get {}
 returns `level` (the simulated level if there is one, else the one read), `read` and
 `simulated` (empty when there is no simulation).
 
+To try a level in development, simulate it:
+
+```
+memory.pressure.simulate {"level": "critical"}
+memory.pressure.simulate {"level": "none"}
+```
+
+It is `setting.fact.simulate` on the fact `memory.pressure`: one simulated value, seen by the trims,
+the modules and the settings. `none` gives the reading of the machine back. The answer gives the
+`level` in force and the `previous` simulated level, or `none`. The event `memory.pressure.changed`
+tells each change of the level in force.
+
 ## Trimming
 
 A trim asks each owner to give back what it holds: modules at their `trim` step, arenas at the
@@ -153,7 +165,30 @@ gives it on to the system is not certain, so there is a *release nudge*, behind
 `never`, the nudge is refused with `memory.release_unavailable`.
 
 Under pressure, the conductor sets off a trim as `memory.trim.on_pressure` says, with the scope
-`memory.trim.scope_on_pressure`.
+`memory.trim.scope_on_pressure`. A pressure that lasts sets off one trim; a pressure that rises to
+`critical` sets off another.
+
+To ask a trim yourself:
+
+```
+memory.trim {}
+memory.trim {"scope": "pools"}
+```
+
+| `scope` | What it gives back |
+|---------|--------------------|
+| `arenas` | the arenas of the workers |
+| `pools` | the pools and the empty chunks of the world |
+| `buffers` | the buffers kept for reuse, the free frame slots included |
+| `all` (default) | the three above |
+| `allocator` | the three above, then what the global allocator keeps |
+
+The command is a job: it answers when the trim is done, and no frame waits for it. The answer gives
+the bytes given back by each owner (`owners`), their sum (`total_bytes`), and the memory of the
+process before and after, when it can be read. `parts` says what became of each part: `done`;
+`asked`, since each worker trims its arena later, at its next stage or rest; `without_object`, in a
+host without a world; `refused` or `not_run`, for the nudge of the allocator. The event
+`memory.trimmed` tells each trim, asked or set off by the pressure. A dry run frees nothing.
 
 ## Reading the state
 
@@ -174,6 +209,16 @@ line larger than the alignment compiled for the target is reported in `cache_lin
 `readings_unavailable` (see [the allocator](allocator.md)). Both commands are read-only and
 answer at once. They answer `unavailable` when the facts are not there or the chosen allocator
 has no build on this target.
+
+```
+memory.arena.list {}
+memory.pool.list {"tag": "render.meshes"}
+```
+
+`memory.arena.list` gives, for each worker, the `capacity_bytes` of its arena, its
+`high_water_bytes` and its `resets`. `memory.pool.list` gives each living pool: its `tag`, its
+capacity, its blocks, its `live` values, its growths and its retired slots. `live` is the count of
+the last time the owner of the pool published it. Without `tag`, every pool is listed.
 
 ## Settings
 
