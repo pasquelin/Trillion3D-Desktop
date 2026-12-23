@@ -4370,10 +4370,13 @@ pub mod commands {
         })
     }
     #[plan]
-    fn shortcut_restore_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Ok(plan_of(
-            "every shortcut takes back the keys of the profile of the navigation".to_owned(),
-        ))
+    fn shortcut_restore_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        let rows = session.shortcuts.listed().shortcuts;
+        let given = rows.iter().filter(|row| row.given).count();
+        Ok(plan_of(format!(
+            "{given} shortcuts a person changed take back the keys of the profile of the navigation"
+        )))
     }
 
     /// Give a place of the shortcut of an action a combination of keys, or empty it.
