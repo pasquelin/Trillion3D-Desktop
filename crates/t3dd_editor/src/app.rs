@@ -35,6 +35,7 @@ use crate::closing::{self, CallAnswer, CloseNext, CloseStep, Leaves, Leaving, Se
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source, control_key, mods_of};
 use crate::config::{Config, ConfigIntent};
 use crate::densities::Densities;
+use crate::display::MainPresenter;
 use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
@@ -1208,7 +1209,7 @@ impl core::fmt::Display for SentAreas {
 /// before the window it is attached to; the host of the engine last, once the window and its
 /// surface are gone, so that nothing of the window waits on it while it stops.
 struct Running {
-    presenter: Presenter,
+    presenter: MainPresenter,
     /// Shared with the module `window` of the host, which lends it to those that present on it.
     window: std::sync::Arc<Window>,
     /// This window in the module `window`: none without an engine that runs its loop.
@@ -3312,7 +3313,12 @@ impl Running {
             self.presenter.resize(&mut self.gpu, (extent, screen))?;
             self.layer_stale = true;
         }
-        self.presenter.follow(&mut self.gpu, main)
+        self.presenter.follow(&mut self.gpu, main)?;
+        // The display of the engine just came, or left: it holds no image yet.
+        if self.presenter.asks_image() {
+            self.woken = true;
+        }
+        Ok(())
     }
 
     /// Runs `act` on every window but the main one, with the device: on each, even past one that
@@ -9765,6 +9771,13 @@ impl App {
             &MAIN_LAYER,
             main,
         )?;
+        // Its own until the engine shows the window.
+        let presenter = MainPresenter::new(
+            presenter,
+            std::sync::Arc::clone(&window),
+            largest_pixels,
+            &gpu,
+        );
         let period_ms = screen_period_ms(&window, gpu.assumed_period_ms);
         let screen = ScreenOf::of(&window, gpu.assumed_period_ms);
         let rate_hz = window

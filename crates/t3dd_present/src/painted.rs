@@ -74,6 +74,9 @@ const REMEMBERED: usize = 2 * MOST_IN_FLIGHT as usize;
 /// nothing, and is then skipped.
 const HELD_STAMP: Stamp = Stamp(0);
 
+/// Fixed (count): the rows whose bytes, less those of one, give the step from a row to the next.
+const TWO_ROWS: u32 = 2;
+
 /// Fixed (format): the number of no image: the painted images are numbered from one.
 const NO_IMAGE: u64 = 0;
 
@@ -634,6 +637,8 @@ pub(crate) struct PaintedWords {
     applied: AtomicU64,
     /// The output that holds it, by its word.
     holds: AtomicU64,
+    /// The output whose painted image was presented, by its word.
+    shown: AtomicU64,
     /// The images the card did not run whole: what the copy of the view is made again for.
     lost: AtomicU64,
     /// The images asked again in a row.
@@ -672,6 +677,7 @@ impl PaintedWords {
             refused: AtomicBool::new(false),
             applied: AtomicU64::new(NO_IMAGE),
             holds: AtomicU64::new(NO_TEXTURE),
+            shown: AtomicU64::new(NO_TEXTURE),
             lost: AtomicU64::new(0),
             retried: AtomicU32::new(0),
             wanted: AtomicBool::new(false),
@@ -697,7 +703,7 @@ impl PaintedWords {
     pub(crate) fn follow_device(&self, device: &GpuDevice) {
         // One texel in two rows, less one: the step of a row, as `upload_texels` lays it.
         let bytes = |rows| device.texels_upload_bytes([1, rows], TextureFormat::Bgra8Unorm);
-        let (Some(one), Some(two)) = (bytes(1), bytes(2)) else {
+        let (Some(one), Some(two)) = (bytes(1), bytes(TWO_ROWS)) else {
             return;
         };
         let slice = device.capabilities().profile().limits.upload_align_bytes;
@@ -772,6 +778,16 @@ impl PaintedWords {
         !self.opened.load(Ordering::Acquire)
             || self.written.load(Ordering::Acquire) != NO_IMAGE
             || self.holds.load(Ordering::Acquire) == texture.raw().to_word()
+    }
+
+    /// The output `texture` was presented: its painter is woken the first time ([`PaintedLayer::shown`]).
+    /// By the thread of presentation; two atomic reads the other times.
+    pub(crate) fn presented(&self, texture: TextureId) {
+        let word = texture.raw().to_word();
+        if self.opened.load(Ordering::Acquire) && self.shown.load(Ordering::Relaxed) != word {
+            self.shown.store(word, Ordering::Release);
+            self.wake();
+        }
     }
 
     /// Notes how the image that returned ended, `whole` when the card ran it all, the window having
@@ -879,6 +895,7 @@ impl PaintedLayer {
         if words.opened.swap(true, Ordering::AcqRel) {
             return None;
         }
+        words.shown.store(NO_TEXTURE, Ordering::Release);
         words.waker.store(Some(Arc::new(waker)));
         Some(Self {
             shared: Arc::clone(shared),
@@ -900,6 +917,14 @@ impl PaintedLayer {
             format: output.format,
             fresh: self.output != Some(output.texture),
         })
+    }
+
+    /// Whether the window shows an image of this painter, in the output it has now: what lets
+    /// another display of the window end without a gap. The painter is woken once it does.
+    pub fn shown(&self) -> bool {
+        self.output.is_some_and(|output| {
+            self.shared.painted.shown.load(Ordering::Acquire) == output.raw().to_word()
+        }) && self.target().is_some_and(|target| !target.fresh)
     }
 
     /// Whether an image took the last one handed: another painted now is not painted for nothing.
@@ -1480,8 +1505,13 @@ mod tests {
         }
         assert!(!image(&shared, false), "past the bound");
         assert!(layer.ready(), "taken");
+        assert!(!layer.shown(), "never presented");
         assert!(!image(&shared, true));
         assert!(!shared.painted.pending(), "in the output");
+        if let Some((texture, _)) = shared.output() {
+            shared.painted.presented(texture);
+        }
+        assert!(layer.shown());
     }
 
     /// One painter per output; the next one paints it whole. Fault seen failing: the numbers begun

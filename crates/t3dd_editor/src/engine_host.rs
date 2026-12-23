@@ -126,20 +126,16 @@ impl RunningModule for DoesNothing {
     t3dd_module::stops_nothing!();
 }
 
-/// The module `gpu`, for its declarations alone: no realization, the editor opens no device
-/// through it.
-static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
-
 // The modules of the engine the editor links, declared to its host: what each requires and the hosts
 // it lives on as its manifest says; on at the launch as the manifests say (`initial-state`), which
-// the test of their names reads: all of them. Beside the conductor, `input`, `window` and
-// `system_ui` run; the others are declared alone ([`Declared`]) until the editor presents through
-// them (step 9 of `009-editeur`), the entry point of `link` being opened by the editor.
+// the test of their names reads: all of them. `input`, `window` and `system_ui` run; the others are
+// declared alone ([`Declared`]), the entry point of `link` being opened by the editor. Beside the
+// conductor, those that present the main window run too ([`RUNNING`]).
 static GPU: PresentModule = PresentModule::new(
     t3dd_gpu::MODULE_NAME,
     &[],
     HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Tool]),
-    &Declared(&GPU_MODULE),
+    &Declared(&t3dd_gpu_module::MODULE),
 );
 static INPUT: PresentModule = PresentModule::new(
     t3dd_input::MODULE_NAME,
@@ -214,6 +210,45 @@ pub(crate) static MODULES: [&PresentModule; 9] = [
     &WINDOW,
     &RENDER_GRAPH,
     &PRESENT,
+    &SHADER,
+    &SCREEN_PASS,
+    &LINK,
+    &SYSTEM_UI,
+];
+
+/// The module `gpu` running: its device, the one the render of the engine draws on.
+static GPU_RUNNING: PresentModule = running(&GPU, &t3dd_gpu_module::MODULE);
+static RENDER_GRAPH_RUNNING: PresentModule = running(&RENDER_GRAPH, &t3dd_render_graph::MODULE);
+static PRESENT_RUNNING: PresentModule = running(&PRESENT, &t3dd_present::MODULE);
+
+/// What gives the main window its output ([`crate::display`]).
+static DISPLAY: PresentModule = PresentModule::new(
+    crate::display::MODULE_NAME,
+    &[
+        t3dd_present::MODULE_NAME.0,
+        t3dd_render_graph::MODULE_NAME.0,
+    ],
+    HostSet::of(&[HostKind::Editor]),
+    &crate::display::MODULE,
+);
+
+/// `declared`, run by `module` instead of declared alone.
+const fn running(declared: &PresentModule, module: &'static dyn ModuleDefinition) -> PresentModule {
+    PresentModule {
+        module,
+        ..*declared
+    }
+}
+
+/// Fixed (structure): the modules of the host beside the conductor: those of [`MODULES`], the ones
+/// that present the main window running (docs/specs/P3-rendu-3d-editeur-et-personnages/359-editeur-affichage/001-editeur-affichage.md).
+static RUNNING: [&PresentModule; 10] = [
+    &GPU_RUNNING,
+    &INPUT,
+    &WINDOW,
+    &RENDER_GRAPH_RUNNING,
+    &PRESENT_RUNNING,
+    &DISPLAY,
     &SHADER,
     &SCREEN_PASS,
     &LINK,
@@ -787,15 +822,23 @@ enum Beside {
 }
 
 /// Starts, on the calling thread, a host whose conductor runs the modules of the editor beside it.
+/// Without what the display of the engine needs (no card), it starts again with those modules
+/// declared alone: the editor then presents its main window itself.
 fn start_beside(launch: HostLaunch) -> Result<Beside, String> {
-    let mut engine = EngineBuilder::new(launch.kind, launch.profile)
-        .arguments(launch.arguments.clone())
-        .sets(launch.sets)
-        .program(launch.program)
-        .modules(&MODULES, &DIRECTORY, NO_MARK)
-        .paused()
-        .start()
-        .map_err(|error| error_text(&error))?;
+    let start = |modules: &'static [&'static PresentModule]| {
+        EngineBuilder::new(launch.kind, launch.profile)
+            .arguments(launch.arguments.clone())
+            .sets(launch.sets)
+            .program(launch.program)
+            .modules(modules, &DIRECTORY, NO_MARK)
+            .paused()
+            .start()
+            .map_err(|error| error_text(&error))
+    };
+    let mut engine = start(&RUNNING).or_else(|why| {
+        t3dd_base::say_error!("t3dd-editor: the engine does not present the main window: {why}");
+        start(&MODULES)
+    })?;
     let served = engine.served();
     match (served, engine.given_to_main()) {
         (Some(served), Ok(engine)) => Ok(Beside::Conductor(Box::new(served), engine)),

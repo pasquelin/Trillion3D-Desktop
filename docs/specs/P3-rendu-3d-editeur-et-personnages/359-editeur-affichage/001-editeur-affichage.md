@@ -70,6 +70,27 @@ pixels ne passe par le processeur.
 et les rectangles changés donnés au système (`Present1`, `VK_KHR_incremental_present`), que `t3dd_gpu` n'offre
 pas encore. Aucun des deux ne change la couture.
 
+## Le passage de la fenêtre principale au moteur (`t3dd_editor`)
+
+1. L'hôte à conducteur fait tourner `gpu`, `render_graph` et `present`, et un module de l'éditeur,
+   `editor_display` (`src/display.rs`). Ce module dépose les passes de la couche peinte et donne la sortie à la
+   fenêtre.
+2. L'éditeur montre sa première image par `presenter.rs`, comme avant. Il n'attend pas la carte du moteur.
+3. Quand la sortie existe, chaque image part aux deux affichages. La surface du moteur est dessous : elle se
+   remplit avant d'être vue.
+4. Quand la sortie est montrée (`PaintedLayer::shown`), l'ancien affichage se ferme. La fenêtre principale
+   n'utilise alors que l'appareil du moteur.
+5. Si la sortie disparaît (moteur arrêté, `present` éteint, carte absente), l'affichage de l'éditeur revient,
+   avec une image entière. Si le moteur ne démarre pas avec ces modules, l'hôte redémarre sans eux.
+
+**Ce qui retient `presenter.rs`** : les fenêtres flottantes. Le module `window` ne tient que la fenêtre
+principale, et une surface de `t3dd_gpu` ne laisse pas voir ce qui est sous ses pixels transparents. Le fichier
+disparaît quand ces deux manques sont comblés ; le repli sans carte demande alors un autre chemin.
+
+**Ce que la fenêtre principale ne mesure plus une fois passée au moteur** : l'heure de chaque image à l'écran
+(le journal des images) et les attentes de l'écran. `present.status` et les mesures de latence de `present` les
+remplacent ; `editor-cadence` doit les lire avant sa prochaine mesure.
+
 ## Rapport
 
 (à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
