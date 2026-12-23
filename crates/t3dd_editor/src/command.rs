@@ -15,8 +15,8 @@ use std::fmt::Write as _;
 use t3dd_command::{Envelope, Status};
 use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
+use t3dd_platform::{KeyModifiers, KeyPlace, LogicalKey, NamedKey};
 use t3dd_reflect::Reflect;
-use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::labels::{Label, Language};
 use crate::navigation::Way;
@@ -5111,36 +5111,42 @@ enum KeyMatch {
     Sign(&'static str),
     /// The key at this place of the keyboard, without Command, Control, Option nor Shift: a chord
     /// of those is another shortcut (Shift and F follow what is chosen, F alone frames it).
-    Place(KeyCode),
+    Place(KeyPlace),
     /// The key at this place, with Command held (and not Shift).
-    CommandPlace(KeyCode),
+    CommandPlace(KeyPlace),
     /// The key at this place, with Command and Shift held.
-    CommandShiftPlace(KeyCode),
+    CommandShiftPlace(KeyPlace),
     /// The key at this place, with Shift held and neither Command, Control nor Option.
-    ShiftPlace(KeyCode),
+    ShiftPlace(KeyPlace),
 }
 
 impl KeyMatch {
     /// Whether the key `logical`, at `physical`, pressed with `modifiers`, is this one.
-    fn matches(self, logical: &Key, physical: PhysicalKey, modifiers: ModifiersState) -> bool {
-        let command = modifiers.super_key();
-        let chord = command || modifiers.control_key() || modifiers.alt_key();
+    fn matches(
+        self,
+        logical: &LogicalKey<'_>,
+        physical: Option<KeyPlace>,
+        modifiers: KeyModifiers,
+    ) -> bool {
+        let command = modifiers.holds(KeyModifiers::SUPER);
+        let chord =
+            command || modifiers.holds(KeyModifiers::CONTROL) || modifiers.holds(KeyModifiers::ALT);
         match self {
-            Self::Named(name) => *logical == Key::Named(name),
+            Self::Named(name) => *logical == LogicalKey::Named(name),
             Self::Sign(sign) => {
-                !chord && matches!(logical, Key::Character(text) if text.as_str() == sign)
+                !chord && matches!(logical, LogicalKey::Sign(text) if *text == sign)
             }
             Self::Place(code) => {
-                !chord && !modifiers.shift_key() && physical == PhysicalKey::Code(code)
+                !chord && !modifiers.holds(KeyModifiers::SHIFT) && physical == Some(code)
             }
             Self::CommandPlace(code) => {
-                command && !modifiers.shift_key() && physical == PhysicalKey::Code(code)
+                command && !modifiers.holds(KeyModifiers::SHIFT) && physical == Some(code)
             }
             Self::CommandShiftPlace(code) => {
-                command && modifiers.shift_key() && physical == PhysicalKey::Code(code)
+                command && modifiers.holds(KeyModifiers::SHIFT) && physical == Some(code)
             }
             Self::ShiftPlace(code) => {
-                modifiers.shift_key() && !chord && physical == PhysicalKey::Code(code)
+                modifiers.holds(KeyModifiers::SHIFT) && !chord && physical == Some(code)
             }
         }
     }
@@ -5191,51 +5197,51 @@ const FLY_WAYS: [(Way, Action); 6] = [
 /// key named, or at its place, or on the keypad) fill one place: a place given another combination
 /// drops them all.
 const KEYS: &[(KeyMatch, Action, usize)] = &[
-    (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit, 0),
+    (KeyMatch::CommandPlace(KeyPlace::KeyQ), Action::Quit, 0),
     (
-        KeyMatch::CommandPlace(KeyCode::Comma),
+        KeyMatch::CommandPlace(KeyPlace::Comma),
         Action::Settings(true),
         0,
     ),
-    (KeyMatch::CommandShiftPlace(KeyCode::KeyZ), Action::Redo, 0),
-    (KeyMatch::CommandPlace(KeyCode::KeyZ), Action::Undo, 0),
+    (KeyMatch::CommandShiftPlace(KeyPlace::KeyZ), Action::Redo, 0),
+    (KeyMatch::CommandPlace(KeyPlace::KeyZ), Action::Undo, 0),
     (KeyMatch::Named(NamedKey::Escape), Action::ChooseNone, 0),
     (KeyMatch::Named(NamedKey::Backspace), Action::Remove, 0),
     (KeyMatch::Named(NamedKey::Delete), Action::Remove, 1),
-    (KeyMatch::Place(KeyCode::Backspace), Action::Remove, 0),
-    (KeyMatch::Place(KeyCode::Delete), Action::Remove, 1),
-    (KeyMatch::Place(KeyCode::KeyP), Action::TogglePause, 0),
+    (KeyMatch::Place(KeyPlace::Backspace), Action::Remove, 0),
+    (KeyMatch::Place(KeyPlace::Delete), Action::Remove, 1),
+    (KeyMatch::Place(KeyPlace::KeyP), Action::TogglePause, 0),
     (KeyMatch::Sign("+"), Action::MoreBoxes, 0),
     (KeyMatch::Sign("="), Action::MoreBoxes, 1),
-    (KeyMatch::Place(KeyCode::NumpadAdd), Action::MoreBoxes, 0),
+    (KeyMatch::Place(KeyPlace::NumpadAdd), Action::MoreBoxes, 0),
     (KeyMatch::Sign("-"), Action::FewerBoxes, 0),
     (
-        KeyMatch::Place(KeyCode::NumpadSubtract),
+        KeyMatch::Place(KeyPlace::NumpadSubtract),
         Action::FewerBoxes,
         0,
     ),
-    (KeyMatch::Place(KeyCode::KeyF), Action::FrameChosen, 0),
-    (KeyMatch::Place(KeyCode::KeyC), Action::CameraBack, 0),
+    (KeyMatch::Place(KeyPlace::KeyF), Action::FrameChosen, 0),
+    (KeyMatch::Place(KeyPlace::KeyC), Action::CameraBack, 0),
     (KeyMatch::Named(NamedKey::Home), Action::CameraBack, 1),
-    (KeyMatch::Place(KeyCode::KeyN), Action::CreateBox, 0),
-    (KeyMatch::Place(KeyCode::KeyV), Action::ToolSelect, 0),
-    (KeyMatch::Place(KeyCode::KeyG), Action::ToolMove, 0),
+    (KeyMatch::Place(KeyPlace::KeyN), Action::CreateBox, 0),
+    (KeyMatch::Place(KeyPlace::KeyV), Action::ToolSelect, 0),
+    (KeyMatch::Place(KeyPlace::KeyG), Action::ToolMove, 0),
     (
-        KeyMatch::ShiftPlace(KeyCode::Space),
+        KeyMatch::ShiftPlace(KeyPlace::Space),
         Action::ToggleMaximize,
         0,
     ),
-    (KeyMatch::Place(KeyCode::KeyH), Action::HideChosen, 0),
-    (KeyMatch::Place(KeyCode::KeyW), FLY_WAYS[0].1, 0),
+    (KeyMatch::Place(KeyPlace::KeyH), Action::HideChosen, 0),
+    (KeyMatch::Place(KeyPlace::KeyW), FLY_WAYS[0].1, 0),
     (KeyMatch::Named(NamedKey::ArrowUp), FLY_WAYS[0].1, 1),
-    (KeyMatch::Place(KeyCode::KeyS), FLY_WAYS[1].1, 0),
+    (KeyMatch::Place(KeyPlace::KeyS), FLY_WAYS[1].1, 0),
     (KeyMatch::Named(NamedKey::ArrowDown), FLY_WAYS[1].1, 1),
-    (KeyMatch::Place(KeyCode::KeyA), FLY_WAYS[2].1, 0),
+    (KeyMatch::Place(KeyPlace::KeyA), FLY_WAYS[2].1, 0),
     (KeyMatch::Named(NamedKey::ArrowLeft), FLY_WAYS[2].1, 1),
-    (KeyMatch::Place(KeyCode::KeyD), FLY_WAYS[3].1, 0),
+    (KeyMatch::Place(KeyPlace::KeyD), FLY_WAYS[3].1, 0),
     (KeyMatch::Named(NamedKey::ArrowRight), FLY_WAYS[3].1, 1),
-    (KeyMatch::Place(KeyCode::KeyE), FLY_WAYS[4].1, 0),
-    (KeyMatch::Place(KeyCode::KeyQ), FLY_WAYS[5].1, 0),
+    (KeyMatch::Place(KeyPlace::KeyE), FLY_WAYS[4].1, 0),
+    (KeyMatch::Place(KeyPlace::KeyQ), FLY_WAYS[5].1, 0),
 ];
 
 /// How many actions a key plays: as many as [`BOUND_LIST`] writes.
@@ -5603,9 +5609,9 @@ impl Shortcuts {
     /// order. A step of the camera is one step each way ([`Action::stepped`]).
     pub(crate) fn action_of(
         &self,
-        logical: &Key,
-        physical: PhysicalKey,
-        modifiers: ModifiersState,
+        logical: &LogicalKey<'_>,
+        physical: Option<KeyPlace>,
+        modifiers: KeyModifiers,
     ) -> Option<Action> {
         let pressed = pressed(logical, modifiers);
         let played = |action: Action| action.context() != KeyContext::Flight;
@@ -5624,20 +5630,20 @@ impl Shortcuts {
     /// held or not.
     pub(crate) fn way_of(
         &self,
-        (physical, logical): (PhysicalKey, &Key),
-        modifiers: ModifiersState,
+        (physical, logical): (Option<KeyPlace>, &LogicalKey<'_>),
+        modifiers: KeyModifiers,
         boost: crate::settings::BoostKey,
     ) -> Option<Way> {
-        if modifiers.super_key() || modifiers.control_key() {
+        if crate::input::makes_shortcut(modifiers) {
             return None;
         }
         let held = match boost {
-            crate::settings::BoostKey::Shift => modifiers - ModifiersState::SHIFT,
-            crate::settings::BoostKey::Alt => modifiers - ModifiersState::ALT,
+            crate::settings::BoostKey::Shift => modifiers.without(KeyModifiers::SHIFT),
+            crate::settings::BoostKey::Alt => modifiers.without(KeyModifiers::ALT),
         };
         let pressed = placed_key(physical, logical).map(|key| (key, mods_of(held)));
         let flies = |action: Action| action.context() == KeyContext::Flight;
-        let plain = held - ModifiersState::SHIFT - ModifiersState::ALT;
+        let plain = held.without(KeyModifiers::SHIFT).without(KeyModifiers::ALT);
         // Given under another key of the boost, a combination the rule refuses now holds nothing.
         let void = |action: Action, combination| !may_hold(action, combination, boost);
         let action = self.action_where((logical, physical, plain), pressed, (flies, void))?;
@@ -5652,7 +5658,7 @@ impl Shortcuts {
     /// then the keys by default of the places that keep them, in their order.
     fn action_where(
         &self,
-        (logical, physical, modifiers): (&Key, PhysicalKey, ModifiersState),
+        (logical, physical, modifiers): (&LogicalKey<'_>, Option<KeyPlace>, KeyModifiers),
         pressed: Option<Combination>,
         (wanted, void): (
             impl Fn(Action) -> bool,
@@ -5692,8 +5698,8 @@ pub(crate) type LeftOut = (Combination, Action, Label);
 /// The combination a key pressed makes, as a capture reads it: a key a control reads, or the
 /// space bar, with the keys held; else the sign it types, alone or with Shift. None with Control
 /// held, which no combination holds.
-fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
-    if modifiers.control_key() {
+fn pressed(logical: &LogicalKey<'_>, modifiers: KeyModifiers) -> Option<Combination> {
+    if modifiers.holds(KeyModifiers::CONTROL) {
         return None;
     }
     let mods = mods_of(modifiers);
@@ -5701,8 +5707,8 @@ fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
         return Some((key, mods));
     }
     match logical {
-        Key::Named(NamedKey::Space) => Some((t3dd_controls::widgets::Key::Space, mods)),
-        Key::Character(text) if !mods.command => t3dd_controls::widgets::single_key(text),
+        LogicalKey::Named(NamedKey::Space) => Some((t3dd_controls::widgets::Key::Space, mods)),
+        LogicalKey::Sign(text) if !mods.command => t3dd_controls::widgets::single_key(text),
         _ => None,
     }
 }
@@ -5737,49 +5743,49 @@ pub(crate) fn may_hold(
 /// Fixed (structure): each key at a place of the keyboard a way of the flight is read by, its name
 /// on the keyboard (`KeyQ`, as the tables of the menus write it) and its sign, as the reference
 /// layout writes it: the letters, the digits, the comma. **The one table** of the places.
-const PLACE_SIGNS: [(KeyCode, &str, char); 37] = [
-    (KeyCode::KeyA, "KeyA", 'a'),
-    (KeyCode::KeyB, "KeyB", 'b'),
-    (KeyCode::KeyC, "KeyC", 'c'),
-    (KeyCode::KeyD, "KeyD", 'd'),
-    (KeyCode::KeyE, "KeyE", 'e'),
-    (KeyCode::KeyF, "KeyF", 'f'),
-    (KeyCode::KeyG, "KeyG", 'g'),
-    (KeyCode::KeyH, "KeyH", 'h'),
-    (KeyCode::KeyI, "KeyI", 'i'),
-    (KeyCode::KeyJ, "KeyJ", 'j'),
-    (KeyCode::KeyK, "KeyK", 'k'),
-    (KeyCode::KeyL, "KeyL", 'l'),
-    (KeyCode::KeyM, "KeyM", 'm'),
-    (KeyCode::KeyN, "KeyN", 'n'),
-    (KeyCode::KeyO, "KeyO", 'o'),
-    (KeyCode::KeyP, "KeyP", 'p'),
-    (KeyCode::KeyQ, "KeyQ", 'q'),
-    (KeyCode::KeyR, "KeyR", 'r'),
-    (KeyCode::KeyS, "KeyS", 's'),
-    (KeyCode::KeyT, "KeyT", 't'),
-    (KeyCode::KeyU, "KeyU", 'u'),
-    (KeyCode::KeyV, "KeyV", 'v'),
-    (KeyCode::KeyW, "KeyW", 'w'),
-    (KeyCode::KeyX, "KeyX", 'x'),
-    (KeyCode::KeyY, "KeyY", 'y'),
-    (KeyCode::KeyZ, "KeyZ", 'z'),
-    (KeyCode::Digit0, "Digit0", '0'),
-    (KeyCode::Digit1, "Digit1", '1'),
-    (KeyCode::Digit2, "Digit2", '2'),
-    (KeyCode::Digit3, "Digit3", '3'),
-    (KeyCode::Digit4, "Digit4", '4'),
-    (KeyCode::Digit5, "Digit5", '5'),
-    (KeyCode::Digit6, "Digit6", '6'),
-    (KeyCode::Digit7, "Digit7", '7'),
-    (KeyCode::Digit8, "Digit8", '8'),
-    (KeyCode::Digit9, "Digit9", '9'),
-    (KeyCode::Comma, "Comma", ','),
+const PLACE_SIGNS: [(KeyPlace, &str, char); 37] = [
+    (KeyPlace::KeyA, "KeyA", 'a'),
+    (KeyPlace::KeyB, "KeyB", 'b'),
+    (KeyPlace::KeyC, "KeyC", 'c'),
+    (KeyPlace::KeyD, "KeyD", 'd'),
+    (KeyPlace::KeyE, "KeyE", 'e'),
+    (KeyPlace::KeyF, "KeyF", 'f'),
+    (KeyPlace::KeyG, "KeyG", 'g'),
+    (KeyPlace::KeyH, "KeyH", 'h'),
+    (KeyPlace::KeyI, "KeyI", 'i'),
+    (KeyPlace::KeyJ, "KeyJ", 'j'),
+    (KeyPlace::KeyK, "KeyK", 'k'),
+    (KeyPlace::KeyL, "KeyL", 'l'),
+    (KeyPlace::KeyM, "KeyM", 'm'),
+    (KeyPlace::KeyN, "KeyN", 'n'),
+    (KeyPlace::KeyO, "KeyO", 'o'),
+    (KeyPlace::KeyP, "KeyP", 'p'),
+    (KeyPlace::KeyQ, "KeyQ", 'q'),
+    (KeyPlace::KeyR, "KeyR", 'r'),
+    (KeyPlace::KeyS, "KeyS", 's'),
+    (KeyPlace::KeyT, "KeyT", 't'),
+    (KeyPlace::KeyU, "KeyU", 'u'),
+    (KeyPlace::KeyV, "KeyV", 'v'),
+    (KeyPlace::KeyW, "KeyW", 'w'),
+    (KeyPlace::KeyX, "KeyX", 'x'),
+    (KeyPlace::KeyY, "KeyY", 'y'),
+    (KeyPlace::KeyZ, "KeyZ", 'z'),
+    (KeyPlace::Digit0, "Digit0", '0'),
+    (KeyPlace::Digit1, "Digit1", '1'),
+    (KeyPlace::Digit2, "Digit2", '2'),
+    (KeyPlace::Digit3, "Digit3", '3'),
+    (KeyPlace::Digit4, "Digit4", '4'),
+    (KeyPlace::Digit5, "Digit5", '5'),
+    (KeyPlace::Digit6, "Digit6", '6'),
+    (KeyPlace::Digit7, "Digit7", '7'),
+    (KeyPlace::Digit8, "Digit8", '8'),
+    (KeyPlace::Digit9, "Digit9", '9'),
+    (KeyPlace::Comma, "Comma", ','),
 ];
 
 /// The sign of the key at the place `code` ([`PLACE_SIGNS`]), if it is a letter, a digit or the
 /// comma. Nothing allocated.
-fn sign_at(code: KeyCode) -> Option<char> {
+fn sign_at(code: KeyPlace) -> Option<char> {
     PLACE_SIGNS
         .iter()
         .find(|(known, ..)| *known == code)
@@ -5790,15 +5796,14 @@ fn sign_at(code: KeyCode) -> Option<char> {
 /// its place ([`PLACE_SIGNS`]), whatever the layout and the keys held type; else a key of a name
 /// (`logical`: an arrow, Space). Nothing allocated.
 pub(crate) fn placed_key(
-    physical: PhysicalKey,
-    logical: &Key,
+    physical: Option<KeyPlace>,
+    logical: &LogicalKey<'_>,
 ) -> Option<t3dd_controls::widgets::Key> {
-    let placed = match physical {
-        PhysicalKey::Code(code) => sign_at(code).map(t3dd_controls::widgets::Key::Letter),
-        PhysicalKey::Unidentified(_) => None,
-    };
+    let placed = physical
+        .and_then(sign_at)
+        .map(t3dd_controls::widgets::Key::Letter);
     placed.or_else(|| match logical {
-        Key::Named(NamedKey::Space) => Some(t3dd_controls::widgets::Key::Space),
+        LogicalKey::Named(NamedKey::Space) => Some(t3dd_controls::widgets::Key::Space),
         _ => control_key(logical, t3dd_controls::widgets::Mods::NONE),
     })
 }
@@ -5808,10 +5813,10 @@ pub(crate) fn placed_key(
 /// that types another (Shift and 1 type `!`).
 fn pressable((key, mods): Combination) -> bool {
     use t3dd_controls::widgets::Key as Read;
-    let mut modifiers = ModifiersState::empty();
-    modifiers.set(ModifiersState::SHIFT, mods.shift);
-    modifiers.set(ModifiersState::SUPER, mods.command);
-    modifiers.set(ModifiersState::ALT, mods.alt);
+    let modifiers = KeyModifiers::NONE
+        .with(KeyModifiers::SHIFT, mods.shift)
+        .with(KeyModifiers::SUPER, mods.command)
+        .with(KeyModifiers::ALT, mods.alt);
     let mut sign = [0; UTF8_MOST];
     let logical = match key {
         Read::Letter(letter) => {
@@ -5820,11 +5825,11 @@ fn pressable((key, mods): Combination) -> bool {
             } else {
                 letter
             };
-            Key::Character(typed.encode_utf8(&mut sign).into())
+            LogicalKey::Sign(typed.encode_utf8(&mut sign))
         }
-        Read::Space => Key::Named(NamedKey::Space),
+        Read::Space => LogicalKey::Named(NamedKey::Space),
         named => match named_key(named) {
-            Some(name) => Key::Named(name),
+            Some(name) => LogicalKey::Named(name),
             None => return false,
         },
     };
@@ -5873,26 +5878,26 @@ pub(crate) fn key_named(name: &str) -> Option<t3dd_controls::widgets::Key> {
 }
 
 /// The modifiers as the controls read them.
-pub(crate) fn mods_of(modifiers: ModifiersState) -> t3dd_controls::widgets::Mods {
+pub(crate) fn mods_of(modifiers: KeyModifiers) -> t3dd_controls::widgets::Mods {
     t3dd_controls::widgets::Mods::NONE
-        .with_shift(modifiers.shift_key())
-        .with_command(modifiers.super_key())
-        .with_alt(modifiers.alt_key())
-        .with_control(modifiers.control_key())
+        .with_shift(modifiers.holds(KeyModifiers::SHIFT))
+        .with_command(modifiers.holds(KeyModifiers::SUPER))
+        .with_alt(modifiers.holds(KeyModifiers::ALT))
+        .with_control(modifiers.holds(KeyModifiers::CONTROL))
 }
 
 /// The key `logical` as a control reads it, if it is one it reads.
 pub(crate) fn control_key(
-    logical: &Key,
+    logical: &LogicalKey<'_>,
     mods: t3dd_controls::widgets::Mods,
 ) -> Option<t3dd_controls::widgets::Key> {
     match logical {
-        Key::Named(name) => NAMED_KEYS
+        LogicalKey::Named(name) => NAMED_KEYS
             .iter()
             .find(|(known, _)| known == name)
             .map(|(_, read)| *read),
         // Shift held writes the letter in capitals: its small case, as a capture keeps it.
-        Key::Character(text) if mods.command => Some(t3dd_controls::widgets::Key::Letter(
+        LogicalKey::Sign(text) if mods.command => Some(t3dd_controls::widgets::Key::Letter(
             t3dd_controls::widgets::small_letter(text.chars().next()?),
         )),
         _ => None,
@@ -5958,7 +5963,10 @@ impl KeyMatch {
         use t3dd_controls::widgets::{Key as Pressed, Mods};
         let place = sign_at;
         let (key, mods) = match self {
-            Self::Named(name) => (control_key(&Key::Named(name), Mods::NONE)?, Mods::NONE),
+            Self::Named(name) => (
+                control_key(&LogicalKey::Named(name), Mods::NONE)?,
+                Mods::NONE,
+            ),
             Self::Sign(sign) => (Pressed::Letter(sign.chars().next()?), Mods::default()),
             Self::Place(code) => (Pressed::Letter(place(code)?), Mods::default()),
             Self::CommandPlace(code) => {
@@ -5968,7 +5976,7 @@ impl KeyMatch {
                 Pressed::Letter(place(code)?),
                 Mods::NONE.with_command(true).with_shift(true),
             ),
-            Self::ShiftPlace(KeyCode::Space) => (Pressed::Space, Mods::NONE.with_shift(true)),
+            Self::ShiftPlace(KeyPlace::Space) => (Pressed::Space, Mods::NONE.with_shift(true)),
             Self::ShiftPlace(code) => (Pressed::Letter(place(code)?), Mods::NONE.with_shift(true)),
         };
         Some((key, mods))
@@ -6598,9 +6606,9 @@ mod tests {
 
     /// The action of a key by the shortcuts by default.
     fn key_action(
-        logical: &Key,
-        physical: PhysicalKey,
-        modifiers: ModifiersState,
+        logical: &LogicalKey<'_>,
+        physical: Option<KeyPlace>,
+        modifiers: KeyModifiers,
     ) -> Option<Action> {
         Shortcuts::new().action_of(logical, physical, modifiers)
     }
@@ -6621,28 +6629,32 @@ mod tests {
 
     #[test]
     fn keys_give_their_actions_and_escape_chooses_nothing() {
-        let none = ModifiersState::empty();
-        let escape = Key::Named(NamedKey::Escape);
-        let elsewhere = PhysicalKey::Code(KeyCode::Escape);
+        let none = KeyModifiers::NONE;
+        let escape = LogicalKey::Named(NamedKey::Escape);
+        let elsewhere = Some(KeyPlace::Escape);
         assert_eq!(
             key_action(&escape, elsewhere, none),
             Some(Action::ChooseNone)
         );
-        let q = Key::Character("q".into());
-        let q_place = PhysicalKey::Code(KeyCode::KeyQ);
+        let q = LogicalKey::Sign("q");
+        let q_place = Some(KeyPlace::KeyQ);
         assert_eq!(
-            key_action(&q, q_place, ModifiersState::SUPER),
+            key_action(&q, q_place, KeyModifiers::SUPER),
             Some(Action::Quit)
         );
         assert_eq!(key_action(&q, q_place, none), None);
-        let z = Key::Character("z".into());
-        let z_place = PhysicalKey::Code(KeyCode::KeyZ);
+        let z = LogicalKey::Sign("z");
+        let z_place = Some(KeyPlace::KeyZ);
         assert_eq!(
-            key_action(&z, z_place, ModifiersState::SUPER),
+            key_action(&z, z_place, KeyModifiers::SUPER),
             Some(Action::Undo)
         );
         assert_eq!(
-            key_action(&z, z_place, ModifiersState::SUPER | ModifiersState::SHIFT),
+            key_action(
+                &z,
+                z_place,
+                KeyModifiers::SUPER.with(KeyModifiers::SHIFT, true)
+            ),
             Some(Action::Redo)
         );
         // Z alone is the way the view draws, which the engine has not yet: nothing.
@@ -6655,34 +6667,29 @@ mod tests {
     /// a letter is another shortcut.
     #[test]
     fn the_letters_of_the_tools_are_those_of_the_profile_studio() {
-        let none = ModifiersState::empty();
-        let press = |letter: &str, code, held| {
-            key_action(
-                &Key::Character(letter.into()),
-                PhysicalKey::Code(code),
-                held,
-            )
-        };
-        assert_eq!(press("v", KeyCode::KeyV, none), Some(Action::ToolSelect));
-        assert_eq!(press("g", KeyCode::KeyG, none), Some(Action::ToolMove));
-        assert_eq!(press("f", KeyCode::KeyF, none), Some(Action::FrameChosen));
-        assert_eq!(press("h", KeyCode::KeyH, none), Some(Action::HideChosen));
+        let none = KeyModifiers::NONE;
+        let press =
+            |letter: &str, code, held| key_action(&LogicalKey::Sign(letter), Some(code), held);
+        assert_eq!(press("v", KeyPlace::KeyV, none), Some(Action::ToolSelect));
+        assert_eq!(press("g", KeyPlace::KeyG, none), Some(Action::ToolMove));
+        assert_eq!(press("f", KeyPlace::KeyF, none), Some(Action::FrameChosen));
+        assert_eq!(press("h", KeyPlace::KeyH, none), Some(Action::HideChosen));
         for (letter, code) in [
-            ("r", KeyCode::KeyR),
-            ("s", KeyCode::KeyS),
-            ("l", KeyCode::KeyL),
-            ("m", KeyCode::KeyM),
-            ("w", KeyCode::KeyW),
-            ("a", KeyCode::KeyA),
-            ("d", KeyCode::KeyD),
-            ("q", KeyCode::KeyQ),
-            ("e", KeyCode::KeyE),
-            ("x", KeyCode::KeyX),
+            ("r", KeyPlace::KeyR),
+            ("s", KeyPlace::KeyS),
+            ("l", KeyPlace::KeyL),
+            ("m", KeyPlace::KeyM),
+            ("w", KeyPlace::KeyW),
+            ("a", KeyPlace::KeyA),
+            ("d", KeyPlace::KeyD),
+            ("q", KeyPlace::KeyQ),
+            ("e", KeyPlace::KeyE),
+            ("x", KeyPlace::KeyX),
         ] {
             assert_eq!(press(letter, code, none), None, "{letter}");
         }
-        assert_eq!(press("F", KeyCode::KeyF, ModifiersState::SHIFT), None, "⇧F");
-        assert_eq!(press("G", KeyCode::KeyG, ModifiersState::SHIFT), None, "⇧G");
+        assert_eq!(press("F", KeyPlace::KeyF, KeyModifiers::SHIFT), None, "⇧F");
+        assert_eq!(press("G", KeyPlace::KeyG, KeyModifiers::SHIFT), None, "⇧G");
     }
 
     /// A step of the camera given a key moves it by the steps its settings give, as the session
@@ -6709,22 +6716,22 @@ mod tests {
             );
         }
         let press = |sign: &str, code| {
-            let logical = Key::Character(sign.into());
-            session.key_action(&logical, PhysicalKey::Code(code), ModifiersState::empty())
+            let logical = LogicalKey::Sign(sign);
+            session.key_action(&logical, Some(code), KeyModifiers::NONE)
         };
         assert_eq!(
-            press("j", KeyCode::KeyJ),
+            press("j", KeyPlace::KeyJ),
             Some(Action::Camera(0.25, 0.0, 0.0))
         );
         assert_eq!(
-            press("k", KeyCode::KeyK),
+            press("k", KeyPlace::KeyK),
             Some(Action::Camera(0.0, -0.25, 0.0))
         );
         assert_eq!(
-            press("u", KeyCode::KeyU),
+            press("u", KeyPlace::KeyU),
             Some(Action::Camera(0.0, 0.0, -2.0))
         );
-        assert_eq!(press("n", KeyCode::KeyN), Some(Action::CreateBox));
+        assert_eq!(press("n", KeyPlace::KeyN), Some(Action::CreateBox));
     }
 
     /// A shortcut changed by its command plays from the next press, as the window plays it after
@@ -6741,10 +6748,10 @@ mod tests {
         );
         let set = Action::Shortcut(undo, 0, Held::Given(Some(combination)));
         assert_eq!(played(&mut host, &mut session, set), Some(Status::Done));
-        let u = Key::Character("u".into());
-        let u_place = PhysicalKey::Code(KeyCode::KeyU);
+        let u = LogicalKey::Sign("u");
+        let u_place = Some(KeyPlace::KeyU);
         assert_eq!(
-            session.key_action(&u, u_place, ModifiersState::SUPER),
+            session.key_action(&u, u_place, KeyModifiers::SUPER),
             Some(Action::Undo)
         );
         assert_eq!(session.shortcuts.words(Action::Undo), Some("⌘U"));
@@ -6809,12 +6816,12 @@ mod tests {
         }
         assert_eq!(session.shortcuts.places(back), [Held::Default; SLOTS]);
         assert_eq!(shortcut_code((&mut host, &mut session), rank, "⌥↑"), None);
-        let up = Key::Named(NamedKey::ArrowUp);
-        let up_place = PhysicalKey::Code(KeyCode::ArrowUp);
+        let up = LogicalKey::Named(NamedKey::ArrowUp);
+        let up_place = Some(KeyPlace::ArrowUp);
         let shift = BoostKey::Shift;
         for held in [
-            ModifiersState::ALT,
-            ModifiersState::ALT | ModifiersState::SHIFT,
+            KeyModifiers::ALT,
+            KeyModifiers::ALT.with(KeyModifiers::SHIFT, true),
         ] {
             assert_eq!(
                 session.shortcuts.way_of((up_place, &up), held, shift),
@@ -6825,7 +6832,7 @@ mod tests {
         assert_eq!(
             session
                 .shortcuts
-                .way_of((up_place, &up), ModifiersState::empty(), shift),
+                .way_of((up_place, &up), KeyModifiers::NONE, shift),
             Some(Way::Forward),
             "↑ alone, its default"
         );
@@ -6886,10 +6893,10 @@ mod tests {
             );
         }
         assert_eq!(shortcut_code((&mut host, &mut session), pause, "␣"), None);
-        let space = Key::Named(NamedKey::Space);
-        let place = PhysicalKey::Code(KeyCode::Space);
+        let space = LogicalKey::Named(NamedKey::Space);
+        let place = Some(KeyPlace::Space);
         assert_eq!(
-            session.key_action(&space, place, ModifiersState::empty()),
+            session.key_action(&space, place, KeyModifiers::NONE),
             Some(Action::TogglePause)
         );
         for action in BOUND {
@@ -6912,27 +6919,27 @@ mod tests {
     /// Option it is another shortcut (the zoom of an application), never a world made again.
     #[test]
     fn a_sign_held_with_command_control_or_option_makes_no_world() {
-        let sign = |text: &str, code| (Key::Character(text.into()), PhysicalKey::Code(code));
-        let (minus, minus_place) = sign("-", KeyCode::Minus);
-        let (plus, plus_place) = sign("+", KeyCode::Equal);
-        let (equal, equal_place) = sign("=", KeyCode::Equal);
+        let sign = |text: &'static str, code| (LogicalKey::Sign(text), Some(code));
+        let (minus, minus_place) = sign("-", KeyPlace::Minus);
+        let (plus, plus_place) = sign("+", KeyPlace::Equal);
+        let (equal, equal_place) = sign("=", KeyPlace::Equal);
         assert_eq!(
-            key_action(&minus, minus_place, ModifiersState::empty()),
+            key_action(&minus, minus_place, KeyModifiers::NONE),
             Some(Action::FewerBoxes)
         );
         assert_eq!(
-            key_action(&plus, plus_place, ModifiersState::SHIFT),
+            key_action(&plus, plus_place, KeyModifiers::SHIFT),
             Some(Action::MoreBoxes)
         );
         for held in [
-            ModifiersState::SUPER,
-            ModifiersState::CONTROL,
-            ModifiersState::ALT,
+            KeyModifiers::SUPER,
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
         ] {
             assert_eq!(key_action(&minus, minus_place, held), None, "{held:?}");
             assert_eq!(key_action(&equal, equal_place, held), None, "{held:?}");
             assert_eq!(
-                key_action(&plus, plus_place, held | ModifiersState::SHIFT),
+                key_action(&plus, plus_place, held.with(KeyModifiers::SHIFT, true)),
                 None,
                 "{held:?}"
             );
@@ -6943,44 +6950,41 @@ mod tests {
     /// play them (F2 is the tree's own, read by its rows), those of its greyed lines play nothing.
     #[test]
     fn the_shortcuts_of_the_menu_of_a_row_play_its_live_lines_and_nothing_for_the_greyed() {
-        let none = ModifiersState::empty();
-        let place = |sign: &str, code| (Key::Character(sign.into()), PhysicalKey::Code(code));
-        let (f, f_place) = place("f", KeyCode::KeyF);
+        let none = KeyModifiers::NONE;
+        let place = |sign: &'static str, code| (LogicalKey::Sign(sign), Some(code));
+        let (f, f_place) = place("f", KeyPlace::KeyF);
         assert_eq!(key_action(&f, f_place, none), Some(Action::FrameChosen));
-        let delete = Key::Named(NamedKey::Delete);
+        let delete = LogicalKey::Named(NamedKey::Delete);
         assert_eq!(
-            key_action(&delete, PhysicalKey::Code(KeyCode::Delete), none),
+            key_action(&delete, Some(KeyPlace::Delete), none),
             Some(Action::Remove)
         );
-        let command = ModifiersState::SUPER;
-        let shift = ModifiersState::SHIFT;
+        let command = KeyModifiers::SUPER;
+        let shift = KeyModifiers::SHIFT;
         let greyed = [
-            ("x", KeyCode::KeyX, command),
-            ("c", KeyCode::KeyC, command),
-            ("v", KeyCode::KeyV, command),
-            ("d", KeyCode::KeyD, command),
-            ("g", KeyCode::KeyG, command),
-            ("g", KeyCode::KeyG, command | shift),
+            ("x", KeyPlace::KeyX, command),
+            ("c", KeyPlace::KeyC, command),
+            ("v", KeyPlace::KeyV, command),
+            ("d", KeyPlace::KeyD, command),
+            ("g", KeyPlace::KeyG, command),
+            ("g", KeyPlace::KeyG, command.with(shift, true)),
             (
                 "d",
-                KeyCode::KeyD,
-                ModifiersState::CONTROL | ModifiersState::ALT,
+                KeyPlace::KeyD,
+                KeyModifiers::CONTROL.with(KeyModifiers::ALT, true),
             ),
-            ("d", KeyCode::KeyD, command | shift),
-            ("a", KeyCode::KeyA, command | shift),
-            ("b", KeyCode::KeyB, command),
-            ("/", KeyCode::Slash, none),
-            ("p", KeyCode::KeyP, command | shift),
+            ("d", KeyPlace::KeyD, command.with(shift, true)),
+            ("a", KeyPlace::KeyA, command.with(shift, true)),
+            ("b", KeyPlace::KeyB, command),
+            ("/", KeyPlace::Slash, none),
+            ("p", KeyPlace::KeyP, command.with(shift, true)),
         ];
         for (sign, code, held) in greyed {
             let (key, at) = place(sign, code);
             assert_eq!(key_action(&key, at, held), None, "{sign} with {held:?}");
         }
-        let end = Key::Named(NamedKey::End);
-        assert_eq!(
-            key_action(&end, PhysicalKey::Code(KeyCode::End), none),
-            None
-        );
+        let end = LogicalKey::Named(NamedKey::End);
+        assert_eq!(key_action(&end, Some(KeyPlace::End), none), None);
     }
 
     #[test]
@@ -9162,10 +9166,10 @@ mod tests {
         play(Action::CreateBox, &mut session);
         let made = session.swarm.entities();
         let backspace = (
-            Key::Named(NamedKey::Backspace),
-            PhysicalKey::Code(KeyCode::Backspace),
+            LogicalKey::Named(NamedKey::Backspace),
+            Some(KeyPlace::Backspace),
         );
-        let pressed = session.key_action(&backspace.0, backspace.1, ModifiersState::empty());
+        let pressed = session.key_action(&backspace.0, backspace.1, KeyModifiers::NONE);
         assert_eq!(pressed, Some(Action::Remove));
         let browser = Hand::after_press(Pressed::Panel(Some(PanelId::Files)));
         assert!(!browser.hears(Action::Remove), "kept by the browser");
@@ -9572,15 +9576,12 @@ mod tests {
         assert!(!session.editor.maximized());
         assert_eq!(session.editor.kept().panels, before);
         // By its key, Shift and Space; Space alone is no shortcut of it.
-        let space = (
-            Key::Named(NamedKey::Space),
-            PhysicalKey::Code(KeyCode::Space),
-        );
+        let space = (LogicalKey::Named(NamedKey::Space), Some(KeyPlace::Space));
         assert_eq!(
-            key_action(&space.0, space.1, ModifiersState::SHIFT),
+            key_action(&space.0, space.1, KeyModifiers::SHIFT),
             Some(Action::ToggleMaximize)
         );
-        assert_eq!(key_action(&space.0, space.1, ModifiersState::empty()), None);
+        assert_eq!(key_action(&space.0, space.1, KeyModifiers::NONE), None);
         // The layout of the opening ends it.
         play(Action::ToggleMaximize, &mut session);
         play(Action::ResetLayout, &mut session);
@@ -9742,7 +9743,7 @@ mod capture_tests {
     };
     use crate::labels::Label;
     use t3dd_controls::widgets::{Key, Mods};
-    use winit::keyboard::{Key as Logical, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+    use t3dd_platform::{KeyModifiers, KeyPlace, LogicalKey as Logical, NamedKey};
 
     #[test]
     fn a_shortcut_is_read_as_the_capture_shows_it() {
@@ -9832,15 +9833,15 @@ mod capture_tests {
             panic!("⇧⌘U writes a combination");
         };
         assert!(shortcuts.set(Action::Undo, 0, Held::Given(Some(undo))));
-        let capital = Logical::Character("U".into());
-        let held = ModifiersState::SUPER | ModifiersState::SHIFT;
+        let capital = Logical::Sign("U");
+        let held = KeyModifiers::SUPER.with(KeyModifiers::SHIFT, true);
         assert_eq!(
-            shortcuts.action_of(&capital, PhysicalKey::Code(KeyCode::KeyU), held),
+            shortcuts.action_of(&capital, Some(KeyPlace::KeyU), held),
             Some(Action::Undo)
         );
         assert_eq!(control_key(&capital, mods_of(held)), Some(undo.0));
         // Redo, held by default with Command and Shift, is the one a capture of ⇧⌘Z meets.
-        let redo = control_key(&Logical::Character("Z".into()), mods_of(held));
+        let redo = control_key(&Logical::Sign("Z"), mods_of(held));
         assert_eq!(
             redo.map(|key| (key, mods_of(held))),
             defaults(Action::Redo)[0]
@@ -9853,13 +9854,10 @@ mod capture_tests {
     #[test]
     fn a_shortcut_given_plays_from_the_next_press_and_its_old_keys_no_longer() {
         let mut shortcuts = Shortcuts::new();
-        let u = Logical::Character("u".into());
-        let z = Logical::Character("z".into());
-        let (u_place, z_place) = (
-            PhysicalKey::Code(KeyCode::KeyU),
-            PhysicalKey::Code(KeyCode::KeyZ),
-        );
-        let command = ModifiersState::SUPER;
+        let u = Logical::Sign("u");
+        let z = Logical::Sign("z");
+        let (u_place, z_place) = (Some(KeyPlace::KeyU), Some(KeyPlace::KeyZ));
+        let command = KeyModifiers::SUPER;
         assert_eq!(
             shortcuts.action_of(&z, z_place, command),
             Some(Action::Undo)
@@ -9881,8 +9879,8 @@ mod capture_tests {
         // Backspace, the key a menu writes beside removing: emptied, neither its name nor its
         // place removes any more, and the menu writes Delete, its other place.
         let backspace = Logical::Named(NamedKey::Backspace);
-        let backspace_place = PhysicalKey::Code(KeyCode::Backspace);
-        let none = ModifiersState::empty();
+        let backspace_place = Some(KeyPlace::Backspace);
+        let none = KeyModifiers::NONE;
         assert_eq!(shortcuts.words(Action::Remove), Some("⌫"));
         assert!(shortcuts.set(Action::Remove, 0, Held::Given(None)));
         assert_eq!(shortcuts.action_of(&backspace, backspace_place, none), None);
@@ -9989,12 +9987,9 @@ mod capture_tests {
                 (letter('g'), Action::ToolMove, Label::ShortcutLeftOut)
             ]
         );
-        let g = (
-            Logical::Character("g".into()),
-            PhysicalKey::Code(KeyCode::KeyG),
-        );
+        let g = (Logical::Sign("g"), Some(KeyPlace::KeyG));
         assert_eq!(
-            read.action_of(&g.0, g.1, ModifiersState::empty()),
+            read.action_of(&g.0, g.1, KeyModifiers::NONE),
             Some(Action::Undo)
         );
     }
@@ -10068,9 +10063,9 @@ mod capture_tests {
         let back = super::FLY_WAYS[1].1;
         let option_up = (Key::Up, Mods::NONE.with_alt(true));
         assert!(shortcuts.set(back, 0, Held::Given(Some(option_up))));
-        let s_key = Logical::Character("s".into());
-        let s_place = PhysicalKey::Code(KeyCode::KeyS);
-        let none = ModifiersState::empty();
+        let s_key = Logical::Sign("s");
+        let s_place = Some(KeyPlace::KeyS);
+        let none = KeyModifiers::NONE;
         assert_eq!(
             shortcuts.way_of((s_place, &s_key), none, BoostKey::Shift),
             None
@@ -10081,9 +10076,9 @@ mod capture_tests {
             "its keys by default in its place"
         );
         let up = Logical::Named(NamedKey::ArrowUp);
-        let up_place = PhysicalKey::Code(KeyCode::ArrowUp);
+        let up_place = Some(KeyPlace::ArrowUp);
         assert_eq!(
-            shortcuts.way_of((up_place, &up), ModifiersState::ALT, BoostKey::Alt),
+            shortcuts.way_of((up_place, &up), KeyModifiers::ALT, BoostKey::Alt),
             Some(Way::Forward)
         );
     }
@@ -10100,11 +10095,11 @@ mod capture_tests {
         let back = super::FLY_WAYS[1].1;
         let z = (Key::Letter('z'), Mods::NONE);
         assert!(shortcuts.set(back, 0, Held::Given(Some(z))));
-        let none = ModifiersState::empty();
-        let typed_w = Logical::Character("w".into());
-        let typed_z = Logical::Character("z".into());
-        let z_place = PhysicalKey::Code(KeyCode::KeyZ);
-        let w_place = PhysicalKey::Code(KeyCode::KeyW);
+        let none = KeyModifiers::NONE;
+        let typed_w = Logical::Sign("w");
+        let typed_z = Logical::Sign("z");
+        let z_place = Some(KeyPlace::KeyZ);
+        let w_place = Some(KeyPlace::KeyW);
         let shift = BoostKey::Shift;
         assert_eq!(
             shortcuts.way_of((z_place, &typed_w), none, shift),
@@ -10114,8 +10109,8 @@ mod capture_tests {
             shortcuts.way_of((w_place, &typed_z), none, shift),
             Some(Way::Forward)
         );
-        let typed_omega = Logical::Character("Ω".into());
-        let alt = ModifiersState::ALT;
+        let typed_omega = Logical::Sign("Ω");
+        let alt = KeyModifiers::ALT;
         assert_eq!(
             shortcuts.way_of((z_place, &typed_omega), alt, shift),
             None,
@@ -10138,11 +10133,11 @@ mod capture_tests {
         use crate::navigation::Way;
         use crate::settings::BoostKey;
         let mut shortcuts = Shortcuts::new();
-        let w_key = Logical::Character("w".into());
+        let w_key = Logical::Sign("w");
         let up_key = Logical::Named(NamedKey::ArrowUp);
-        let w = ((&w_key, &w_key), PhysicalKey::Code(KeyCode::KeyW));
-        let up = ((&up_key, &up_key), PhysicalKey::Code(KeyCode::ArrowUp));
-        let none = ModifiersState::empty();
+        let w = ((&w_key, &w_key), Some(KeyPlace::KeyW));
+        let up = ((&up_key, &up_key), Some(KeyPlace::ArrowUp));
+        let none = KeyModifiers::NONE;
         let forward = super::FLY_WAYS[0].1;
         assert!(BOUND.contains(&forward), "on the page of the shortcuts");
         assert_eq!(
@@ -10152,7 +10147,7 @@ mod capture_tests {
                 Some((Key::Up, Mods::NONE))
             ]
         );
-        for held in [none, ModifiersState::SHIFT, ModifiersState::ALT] {
+        for held in [none, KeyModifiers::SHIFT, KeyModifiers::ALT] {
             assert_eq!(
                 shortcuts.way_of((w.1, w.0.0), held, BoostKey::Shift),
                 Some(Way::Forward)
@@ -10162,7 +10157,7 @@ mod capture_tests {
                 Some(Way::Forward)
             );
         }
-        for held in [ModifiersState::SUPER, ModifiersState::CONTROL] {
+        for held in [KeyModifiers::SUPER, KeyModifiers::CONTROL] {
             assert_eq!(
                 shortcuts.way_of((w.1, w.0.0), held, BoostKey::Shift),
                 None,
@@ -10180,10 +10175,10 @@ mod capture_tests {
             panic!("i is one key");
         };
         assert!(shortcuts.set(forward, 0, Held::Given(Some(i))));
-        let capital = Logical::Character("I".into());
-        let i_place = PhysicalKey::Code(KeyCode::KeyI);
+        let capital = Logical::Sign("I");
+        let i_place = Some(KeyPlace::KeyI);
         assert_eq!(
-            shortcuts.way_of((i_place, &capital), ModifiersState::SHIFT, BoostKey::Shift),
+            shortcuts.way_of((i_place, &capital), KeyModifiers::SHIFT, BoostKey::Shift),
             Some(Way::Forward)
         );
         assert_eq!(shortcuts.way_of((w.1, w.0.0), none, BoostKey::Shift), None);
@@ -10192,10 +10187,7 @@ mod capture_tests {
             panic!("s is one key");
         };
         assert!(shortcuts.set(Action::ToolMove, 0, Held::Given(Some(s))));
-        let s_key = (
-            Logical::Character("s".into()),
-            PhysicalKey::Code(KeyCode::KeyS),
-        );
+        let s_key = (Logical::Sign("s"), Some(KeyPlace::KeyS));
         assert_eq!(
             shortcuts.way_of((s_key.1, &s_key.0), none, BoostKey::Shift),
             Some(Way::Back)
@@ -10219,11 +10211,8 @@ mod capture_tests {
         assert!(shortcuts.set(Action::CreateBox, 0, Held::Given(Some(p))));
         assert_eq!(shortcuts.combinations(Action::TogglePause), [None, None]);
         assert_eq!(shortcuts.words(Action::TogglePause), None);
-        let press = (
-            Logical::Character("p".into()),
-            PhysicalKey::Code(KeyCode::KeyP),
-        );
-        let none = ModifiersState::empty();
+        let press = (Logical::Sign("p"), Some(KeyPlace::KeyP));
+        let none = KeyModifiers::NONE;
         assert_eq!(
             shortcuts.action_of(&press.0, press.1, none),
             Some(Action::CreateBox)
@@ -10250,21 +10239,15 @@ mod capture_tests {
         assert_eq!(Some(typed), defaults(Action::Quit)[0], "the same words");
         assert!(shortcuts.set(Action::Quit, 0, Held::Given(Some(typed))));
         assert_eq!(shortcuts.places(Action::Quit)[0], Held::Given(Some(typed)));
-        let command = ModifiersState::SUPER;
+        let command = KeyModifiers::SUPER;
         // The key marked Q, at the place of A, types q.
-        let marked_q = (
-            Logical::Character("q".into()),
-            PhysicalKey::Code(KeyCode::KeyA),
-        );
+        let marked_q = (Logical::Sign("q"), Some(KeyPlace::KeyA));
         assert_eq!(
             shortcuts.action_of(&marked_q.0, marked_q.1, command),
             Some(Action::Quit)
         );
         // The key marked A, at the place of Q, which quit by default: no longer.
-        let marked_a = (
-            Logical::Character("a".into()),
-            PhysicalKey::Code(KeyCode::KeyQ),
-        );
+        let marked_a = (Logical::Sign("a"), Some(KeyPlace::KeyQ));
         assert_eq!(shortcuts.action_of(&marked_a.0, marked_a.1, command), None);
     }
 

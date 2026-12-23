@@ -31,13 +31,13 @@ La règle est au §3.10 de l'architecture de l'éditeur et au §3.20 du rendu de
    Le repère des axes et la ligne de la caméra ont chacun leur fond serré : la vue se voit entre les deux.
 6. `render` éteint ou rallumé change le dessinateur tout de suite.
 7. Quand le moteur ne peut pas dessiner, le journal de l'éditeur dit la cause et quoi faire.
+8. Le moteur dessine la grille du sol, les axes, le contour de l'objet choisi et les poignées (lot `rendu-aides`,
+   402).
 
 ## Pas encore fait
 
 Ces promesses restent dues. Aucune n'est retirée.
 
-- **La grille du sol, le repère des axes dans la scène, le contour de l'objet choisi et les poignées** : lot
-  `rendu-aides` (402). D'ici là, la personne éteint `editor.view.drawn_by_engine` pour les avoir.
 - **Les lumières de la scène** : la vue prend la lumière simple des réglages du rendu.
 - **`--self-test` et `--snapshot`** : ils lisent l'image de l'interface, donc encore la vue du processeur.
 - **L'ombre et les coins arrondis des barres posées sur la vue** : une couverture est opaque (lot 359). L'ombre
@@ -47,7 +47,7 @@ Ces promesses restent dues. Aucune n'est retirée.
   `retry_most_ms`). C'est l'issue #242.
 - **L'image perdue par une faute** : la boucle d'image demande alors une publication complète sans le dire à
   personne. Sur une piste en pause, le dernier changement attend le suivant. C'est l'issue #250.
-- **Le retrait de la vue provisoire** (§3.10) : elle attend les trois points ci-dessus.
+- **Le retrait de la vue provisoire** (§3.10) : elle attend les lumières de la scène, `--self-test` et `--snapshot`.
 - **L'essai « aucune allocation » sur l'image complète de l'éditeur** : seuls ses morceaux ont leur essai (la
   caméra tenue et ses images, la liste des objets, leur suivi).
 

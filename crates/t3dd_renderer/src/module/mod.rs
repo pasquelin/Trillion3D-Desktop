@@ -11,6 +11,8 @@ mod output;
 mod scene;
 
 #[cfg(test)]
+mod helper_tests;
+#[cfg(test)]
 mod image_tests;
 #[cfg(test)]
 #[cfg_attr(
@@ -51,23 +53,25 @@ use t3dd_shader::ShaderState;
 use crate::commands;
 use crate::component::{RENDER_COMPONENTS, RenderedMesh};
 use crate::error::RenderError;
+use crate::helpers::card::{CardMaking, CardServed, HelperCard};
 use crate::module::builds::{Builds, Built};
 use crate::module::output::{
     BoundView, DrawnOutput, HeadParts, LeavingWorld, Making, OutputPlace, ShownBy,
 };
 use crate::module::scene::{Accounts, SceneMaking, WorldScene, array_names};
 use crate::pipelines::{OWNER, PipelineTable, Shaders};
+use crate::scene::array::ArrayTag;
 use crate::scene::card::ArrayName;
 use crate::scene::extract::{
     AddedPlacements, DrawDeltas, EXTRACT_RENDERED_MESHES, PublishedRows, RENDER_RESOURCES,
     placement_record,
 };
 use crate::scene::intake::{ImagesMade, SceneChannels, SceneRules};
-use crate::scene::retry::Retry;
+use crate::scene::retry::{Retry, RetryWaits};
 use crate::settings::{
-    RenderCullSettings, RenderMeshSettings, RenderMeshletSettings, RenderPlainLightSettings,
-    RenderSceneSettings, RenderStatsSettings, RenderViewSettings, RenderViewsSettings,
-    SETTING_SETS, build_params,
+    RenderCullSettings, RenderHelperSettings, RenderMeshSettings, RenderMeshletSettings,
+    RenderPlainLightSettings, RenderSceneSettings, RenderStatsSettings, RenderViewSettings,
+    RenderViewsSettings, SETTING_SETS, build_params,
 };
 use crate::shaders::generated::PlainLight;
 use crate::state::{ModuleReport, RenderModule, ViewCounts};
@@ -96,12 +100,13 @@ const RENDER_CHANNEL: &str = "render";
 pub const RENDER_CHANNEL_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::JournalLevel::Info;
 
 /// Fixed (format): the accounts of the memory of the scenes: the records and the sources on the
-/// processor, the arrays and the geometry on the card.
+/// processor, the arrays and the geometry on the card; and that of the aids on the card.
 mod accounts {
     pub(super) const RECORDS: &str = "render.scene.records";
     pub(super) const SOURCES: &str = "render.scene.mesh_sources";
     pub(super) const CARD: &str = "render.scene.card";
     pub(super) const GEOMETRY: &str = "render.scene.geometry";
+    pub(super) const HELPERS: &str = "render.helpers.card";
 }
 
 /// Fixed (structure): how soon the module comes back for what the card has not finished: the host
@@ -137,6 +142,7 @@ impl ModuleDefinition for RenderModuleDefinition {
             accounts::SOURCES,
             accounts::CARD,
             accounts::GEOMETRY,
+            accounts::HELPERS,
         ] {
             let _ = declared.memory_account(account)?;
         }
@@ -154,6 +160,7 @@ impl ModuleDefinition for RenderModuleDefinition {
             sources: account(accounts::SOURCES)?,
             card: account(accounts::CARD)?,
             geometry: account(accounts::GEOMETRY)?,
+            helpers: account(accounts::HELPERS)?,
         };
         let emitters = Emitters {
             view_opened: context.emitter(commands::VIEW_OPENED.name)?,
@@ -169,6 +176,9 @@ impl ModuleDefinition for RenderModuleDefinition {
             context.settings_or_default(RenderPlainLightSettings::DECL);
         let opener = context.opener().clone();
         let views = RenderViews::new(Arc::new(ViewBoard::new()), opener.service_requester());
+        let helpers: RenderHelperSettings = context.settings_or_default(RenderHelperSettings::DECL);
+        let rules = helpers.rules();
+        views.board().with(|table| table.set_helper_rules(rules));
         Ok(Box::new(Prepared {
             running: Running {
                 rules: Rules {
@@ -185,6 +195,8 @@ impl ModuleDefinition for RenderModuleDefinition {
                 clock: context.clock(),
                 accounts,
                 names: array_names().map_err(|error| refused(error.code()))?,
+                helper_tag: HelperCard::tag(accounts.helpers)
+                    .map_err(|error| refused(error.code()))?,
                 emitters,
                 facts: context.facts_out().clone(),
                 service: opener.service_requester(),
@@ -371,6 +383,7 @@ struct Running {
     clock: MonotonicClock,
     accounts: Accounts,
     names: [NameId; ArrayName::ALL.len()],
+    helper_tag: ArrayTag,
     emitters: Emitters,
     facts: FactOutbox,
     service: ServiceRequester,
@@ -846,6 +859,31 @@ impl Running {
         wants_image
     }
 
+    /// Makes the records on the card of the aids the views have, before their heads and their passes
+    /// name them. Whether one came or went.
+    fn serve_helpers(&mut self, device: &GpuDevice, board: &ViewBoard) -> bool {
+        let Some(served) = &mut self.device else {
+            return false;
+        };
+        let scene = &self.rules.scene;
+        let making = CardMaking {
+            device,
+            tag: &self.helper_tag,
+            capacity: board.with(|table| table.helper_capacity()),
+            now: self.clock.now(),
+            waits: &RetryWaits::new(scene.retry_least_ms, scene.retry_most_ms),
+        };
+        let feed_of = |view| board.with(|table| table.helper_feed(view).cloned());
+        let mut did = CardServed::default();
+        for output in &mut served.outputs {
+            did.add(output.serve_helpers(&feed_of, &making));
+        }
+        self.seen.due |= did.changed;
+        self.come_back |= did.again;
+        self.retry_at = self.retry_at.into_iter().chain(did.due).min();
+        did.changed
+    }
+
     /// Follows the cameras of the views `open`, each where `world` has it, or where it was last once
     /// it has it no more.
     fn follow_cameras(&mut self, world: &World, open: &[(ViewOutputId, ViewDesc)]) {
@@ -890,6 +928,7 @@ impl Running {
                         size: desc.extent,
                         values: parts.values,
                         extent: parts.extent,
+                        helpers: parts.helpers,
                         window: parts.window,
                     })
                 },
@@ -1086,6 +1125,10 @@ impl RunningModule for Running {
         } else if let Some(light) = value_as::<RenderPlainLightSettings>(values) {
             self.rules.light = plain_light(light);
             self.seen.due = true;
+        } else if let Some(helpers) = value_as::<RenderHelperSettings>(values) {
+            let rules = helpers.rules();
+            let board = self.views.board();
+            board.with(|table| table.set_helper_rules(rules));
         }
         self.opener.request_service();
     }
@@ -1143,15 +1186,19 @@ impl RunningModule for Running {
             let present = self.present.as_ref().map(|held| &*held.shared);
             self.seen.due |= served.follow_outputs(present, ctx.world, &board, &mut self.former);
         }
-        let (version, open) = board.with(|table| {
+        let now = self.clock.now();
+        let (version, open, (helpers_changed, next_leaves)) = board.with(|table| {
+            let helpers = table.serve_helpers(now);
             let open: Vec<(ViewOutputId, ViewDesc)> =
                 table.iter().map(|(view, desc)| (view, *desc)).collect();
-            (table.version(), open)
+            (table.version(), open, helpers)
         });
         self.say_views(&open);
         let changed = self.seen.views.replace(version) != Some(version);
 
-        let mut wants_image = changed || self.seen.due;
+        self.retry_at = next_leaves;
+
+        let mut wants_image = changed || self.seen.due || helpers_changed;
         if let Some(device) = &device {
             let (settings, accounts, names) = (&self.rules.scene, &self.accounts, self.names);
             if let Some(served) = &mut self.device {
@@ -1177,6 +1224,7 @@ impl RunningModule for Running {
                     &mut self.builds,
                 );
             }
+            wants_image |= self.serve_helpers(device, &board);
             // Before the scenes: what an image is done with is given to another at once.
             let mut state = ctx.world.resource_mut::<RenderModule>().ok();
             wants_image |= self.read_views(device, &board, state.as_deref_mut());

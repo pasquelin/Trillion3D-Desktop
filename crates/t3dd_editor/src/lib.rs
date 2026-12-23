@@ -50,6 +50,9 @@ mod config;
 mod densities;
 #[cfg(target_os = "macos")]
 mod editor;
+// The windows of the system the editor holds, and what a turn of its loop lends it.
+#[cfg(target_os = "macos")]
+mod desk;
 // The documents of the centre: their tabs, the editor of each, the welcome.
 #[cfg(target_os = "macos")]
 mod documents;

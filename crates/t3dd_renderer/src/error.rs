@@ -19,6 +19,13 @@ pub enum RenderError {
         /// `render.views.max_per_image`, or what its rule gives.
         most: u32,
     },
+    /// `render.helpers_full`, with the room there is.
+    HelpersFull {
+        /// `render.helpers.capacity`.
+        most: u32,
+    },
+    /// `render.unknown_helpers`.
+    UnknownHelpers,
     /// `render.view_over_capacity`.
     ViewOverCapacity,
     /// `render.view_invalid`.
@@ -41,6 +48,8 @@ impl HasErrorCode for RenderError {
             Self::UnknownView => codes::UNKNOWN_VIEW,
             Self::UnknownHook => codes::UNKNOWN_HOOK,
             Self::ViewsFull { .. } => codes::VIEWS_FULL,
+            Self::HelpersFull { .. } => codes::HELPERS_FULL,
+            Self::UnknownHelpers => codes::UNKNOWN_HELPERS,
             Self::ViewOverCapacity => codes::VIEW_OVER_CAPACITY,
             Self::ViewInvalid => codes::VIEW_INVALID,
             Self::CapabilityMissing { .. } => codes::CAPABILITY_MISSING,
@@ -55,6 +64,13 @@ impl fmt::Display for RenderError {
             Self::UnknownView => f.write_str("no view has this identifier, or it is closed"),
             Self::UnknownHook => f.write_str("no hook has this identifier, or it left"),
             Self::ViewsFull { most } => write!(f, "{most} views are open, the most there may be"),
+            Self::HelpersFull { most } => write!(
+                f,
+                "the aids of the view take more than {most} records, the room of render.helpers.capacity"
+            ),
+            Self::UnknownHelpers => {
+                f.write_str("no command showed a batch of this number in the view, or it left")
+            }
             Self::ViewOverCapacity => f.write_str("the view is larger than its output"),
             Self::ViewInvalid => {
                 f.write_str("no image can be made with this projection or this extent")

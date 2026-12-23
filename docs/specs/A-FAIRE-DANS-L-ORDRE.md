@@ -22,7 +22,6 @@
 | 288 | [Affichage : rythme et redessin à la demande](P2-fenetre-carte-graphique-et-affichage/292-affichage-rythme-et-redessin-a-la-demande) |
 | 289 | [Affichage : marqueurs et latence](P2-fenetre-carte-graphique-et-affichage/293-affichage-marqueurs-et-latence) |
 | 245 | [Éditeur : affichage](P3-rendu-3d-editeur-et-personnages/359-editeur-affichage) |
-| 404 | [Rendu : aides de dessin et grille](P3-rendu-3d-editeur-et-personnages/402-rendu-aides-de-dessin) |
 | 246 | [Éditeur : vue du rendu](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) |
 | 247 | [Éditeur : sélection et inspecteur](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) |
 | 249 | [Monde : retour en arrière, deuxième partie](P1-coeur-du-moteur/249-monde-retour-en-arriere-ordre-des-lots) |

@@ -11,12 +11,15 @@
 //! image ([`Pane::wants_drawing`]); at rest it asks nothing. Its images are presented by its own
 //! thread of presentation, by the rule of every window (`presenter.rs`).
 
-use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position};
-use winit::event_loop::ActiveEventLoop;
-use winit::platform::macos::WindowAttributesExtMacOS;
-use winit::window::{Theme, Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
+use std::num::NonZeroU32;
 
+use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
+use t3dd_platform::{
+    ChildRole, ChildWindow, NativeWindowId, WindowHeader, WindowId, WindowMode, WindowPlace,
+    WindowPlacement, WindowSpec,
+};
+
+use crate::desk::{LoopTurn, PixelSize, SystemWindow};
 use crate::presenter::{Gpu, Presenter, ScreenOf, screen_period_ms};
 use t3dd_controls::canvas::{Canvas, pixel_count};
 use t3dd_controls::widgets::{self, SystemLook};
@@ -28,11 +31,14 @@ pub(crate) enum PaneKind {
     /// points (the window of settings, a window of the editor); with none, of a size of its own
     /// that only closes (the picker of a colour): not resized, neither put away nor zoomed.
     /// Its content goes under the bar of the system, its buttons in its head, when `under`: what
-    /// the editor read of the system at the opening ([`SystemLook::buttons`]).
+    /// the editor read of the system at the opening ([`SystemLook::buttons`]). It is a window as
+    /// the main one, which it may lie behind, unless it is `over` the window it opens from: a
+    /// palette (the picker of a colour, a panel out of its zone), which the system keeps over it.
     Window {
         title: &'static str,
         least: Option<(f64, f64)>,
         under: bool,
+        over: bool,
     },
     /// A surface without a frame put at its place on the screen (a list, a menu, a tooltip), over
     /// the windows. It never becomes the active window: the window that opened it keeps the focus,
@@ -52,19 +58,69 @@ impl PaneKind {
     }
 }
 
-/// A window other than the main one: headed by the system's bar of title, its buttons where the
+/// The spec of a window other than the main one, of `kind`, put at `place`, its content `size` large
+/// at `scale` pixels to the point: headed by the system's bar of title, its buttons where the
 /// system puts them, dark; where the system puts them in its head (`under`), the bar lets the
 /// content under it show, so that the bar and the body are the one ground of the editor, and the
 /// system's title is hidden (kept for its list of windows and its reader of the screen):
 /// `WindowHead` lays the ground, its height the bar's (read by [`system_look`]), and draws the
-/// title centred on the line of the buttons, the same in every such window.
-fn head_of_the_system(attributes: WindowAttributes, under: bool) -> WindowAttributes {
-    attributes
-        .with_theme(Some(Theme::Dark))
-        .with_titlebar_transparent(under)
-        .with_title_hidden(under)
-        .with_fullsize_content_view(under)
+/// title centred on the line of the buttons, the same in every such window. A surface has no head,
+/// and takes neither the focus nor, when it only shows, the pointer.
+fn spec_of(
+    kind: PaneKind,
+    place: Option<WindowPlace>,
+    (size, scale): (PixelSize, f64),
+) -> WindowSpec {
+    let (title, least, under, role) = match kind {
+        PaneKind::Window {
+            title,
+            least,
+            under,
+            over,
+        } => (title, least, under, over.then_some(ChildRole::Palette)),
+        PaneKind::Surface { takes_pointer } => {
+            let role = if takes_pointer {
+                ChildRole::Menu
+            } else {
+                ChildRole::Tooltip
+            };
+            ("", None, false, Some(role))
+        }
+    };
+    let framed = kind.opaque();
+    WindowSpec {
+        title: title.into(),
+        size_px: Some([size.width, size.height]),
+        mode: WindowMode::Windowed,
+        decorations: framed,
+        header: if under {
+            WindowHeader::Own
+        } else {
+            WindowHeader::System
+        },
+        ime: false,
+        placement: WindowPlacement {
+            place,
+            child: role.map(|role| ChildWindow {
+                parent: GIVEN_BESIDE,
+                role,
+            }),
+            least_size_px: least.map(|least| {
+                let least = PixelSize::of_points(least, scale);
+                [least.width, least.height]
+            }),
+            resizable: least.is_some(),
+            visible: true,
+            transparent: !framed,
+            active: framed,
+            dark: framed.then_some(true),
+        },
+    }
 }
+
+/// The parent of a child window in its spec, which names the windows of the module `window` alone:
+/// the editor makes its windows itself, and gives their parent beside ([`LoopTurn::create`]).
+const GIVEN_BESIDE: WindowId = WindowId::from_raw(t3dd_base::RawHandle::new(0, NonZeroU32::MIN));
 
 /// Fixed (standard): the height, in points, of the bar of title macOS draws over a window with a
 /// title and no toolbar (its standard frame since macOS 11, as the system lays a titled window),
@@ -103,12 +159,19 @@ const PLATFORM_HEAD: SystemLook = if cfg!(target_os = "macos") {
 /// one, read from a window made hidden with that bar and its content not under it (the difference
 /// of its outer and inner heights), then let go ([`system_look_of`]). Off the images: it makes a
 /// window.
-pub(crate) fn system_look(event_loop: &ActiveEventLoop) -> SystemLook {
-    let attributes = Window::default_attributes().with_visible(false);
-    let read = event_loop.create_window(attributes).ok().map(|probe| {
-        let (outer, inner) = (probe.outer_size(), probe.inner_size());
-        f64::from(outer.height.saturating_sub(inner.height)) / probe.scale_factor()
-    });
+pub(crate) fn system_look(event_loop: &LoopTurn<'_>) -> SystemLook {
+    let kind = PaneKind::Window {
+        title: "",
+        least: None,
+        under: false,
+        over: false,
+    };
+    let mut spec = spec_of(kind, None, (PixelSize::default(), 1.0));
+    (spec.size_px, spec.placement.visible) = (None, false);
+    let read = event_loop
+        .create(&spec, None)
+        .ok()
+        .and_then(|probe| Some(f64::from(probe.bar_height()?) / probe.scale_factor()));
     system_look_of(PLATFORM_HEAD, read)
 }
 
@@ -130,16 +193,20 @@ pub(crate) fn system_look_of(platform: SystemLook, read: Option<f64>) -> SystemL
 /// a point of the screens, in points (its size in points of that window).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Place<'w> {
-    Centred(&'w Window),
-    At(&'w Window, (i64, i64)),
-    Screen(&'w Window, (f64, f64)),
+    Centred(&'w SystemWindow),
+    At(&'w SystemWindow, (i64, i64)),
+    Screen(&'w SystemWindow, (f64, f64)),
 }
 
 /// A window of the system and what draws into it.
 pub(crate) struct Pane {
     /// Before its window: its thread of presentation, and its surface with it, end first.
     presenter: Presenter,
-    pub(crate) window: Window,
+    pub(crate) window: SystemWindow,
+    /// The window it is a child of, before which it closes.
+    parent: Option<NativeWindowId>,
+    /// Whether it is hidden because its parent is put away.
+    put_away: bool,
     /// What it shows, composed on the processor at the size of its surface.
     pub(crate) canvas: Canvas,
     /// What it shows changed: it is drawn again at the next image it is asked.
@@ -252,7 +319,7 @@ impl Pane {
     /// points of the window it opens over). Off the images: it makes a window, a device and a
     /// surface.
     pub(crate) fn open(
-        (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
+        (event_loop, gpu): (&LoopTurn<'_>, &mut Gpu),
         kind: PaneKind,
         place: Place<'_>,
         size: (f64, f64),
@@ -262,15 +329,11 @@ impl Pane {
             Place::Centred(window) | Place::At(window, _) | Place::Screen(window, _) => window,
         };
         let scale = over.scale_factor();
-        let physical = PhysicalSize::new(
-            (size.0 * scale).round().max(1.0) as u32,
-            (size.1 * scale).round().max(1.0) as u32,
-        );
-        let origin = over
-            .inner_position()
-            .unwrap_or_else(|_| PhysicalPosition::new(0, 0));
+        let PixelSize { width, height } = PixelSize::of_points(size, scale);
+        let physical = PixelSize::new(width.max(1), height.max(1));
+        let origin = over.inner_position().unwrap_or_default();
         let inner = over.inner_size();
-        let at: Position = match place {
+        let at = match place {
             Place::Centred(_) => {
                 // Centred over the window, as every centring is, in wide numbers; a place past
                 // the numbers of the system stays at their end.
@@ -282,59 +345,20 @@ impl Pane {
                     );
                     i32::try_from(at).unwrap_or(if at < 0 { i32::MIN } else { i32::MAX })
                 };
-                PhysicalPosition::new(
+                WindowPlace::Desktop([
                     centred(origin.x, inner.width, physical.width),
                     centred(origin.y, inner.height, physical.height),
-                )
-                .into()
+                ])
             }
-            Place::At(_, (x, y)) => PhysicalPosition::new(
-                origin.x + i32::try_from(x).unwrap_or_default(),
-                origin.y + i32::try_from(y).unwrap_or_default(),
-            )
-            .into(),
-            Place::Screen(_, (x, y)) => LogicalPosition::new(x, y).into(),
+            Place::At(_, (x, y)) => WindowPlace::InParent([
+                i32::try_from(x).unwrap_or_default(),
+                i32::try_from(y).unwrap_or_default(),
+            ]),
+            Place::Screen(_, at) => over.place_at(at),
         };
-        let attributes = Window::default_attributes()
-            .with_inner_size(physical)
-            .with_position(at);
-        let attributes = match kind {
-            PaneKind::Window {
-                title,
-                least: Some(least),
-                under,
-            } => head_of_the_system(attributes, under)
-                .with_title(title)
-                .with_resizable(true)
-                .with_min_inner_size(LogicalSize::new(least.0, least.1)),
-            PaneKind::Window {
-                title,
-                least: None,
-                under,
-            } => head_of_the_system(attributes, under)
-                .with_title(title)
-                .with_resizable(false)
-                .with_enabled_buttons(WindowButtons::CLOSE),
-            PaneKind::Surface { .. } => attributes
-                .with_decorations(false)
-                .with_has_shadow(false)
-                .with_transparent(!kind.opaque())
-                .with_resizable(false)
-                .with_window_level(WindowLevel::AlwaysOnTop)
-                .with_active(false),
-        };
-        let window = event_loop
-            .create_window(attributes)
-            .map_err(|error| format!("a window of the system: {error}"))?;
-        if matches!(
-            kind,
-            PaneKind::Surface {
-                takes_pointer: false
-            }
-        ) {
-            // What only shows (a tooltip) lets the pointer through to what is under it.
-            let _ = window.set_cursor_hittest(false);
-        }
+        let spec = spec_of(kind, Some(at), (physical, scale));
+        let parent = spec.placement.child.map(|_| over);
+        let window = event_loop.create(&spec, parent)?;
         let extent = pane_extent(&window);
         let pixels = pixel_count(extent.width, extent.height);
         let layer = crate::presenter::layer(kind.opaque());
@@ -342,6 +366,8 @@ impl Pane {
         Ok(Self {
             screen: ScreenOf::of(&window, gpu.assumed_period_ms),
             window,
+            parent: parent.map(SystemWindow::id),
+            put_away: false,
             presenter,
             canvas: Canvas::with_capacity(pixels),
             stale: true,
@@ -374,8 +400,24 @@ impl Pane {
     }
 
     /// Its identity among the windows of the loop.
-    pub(crate) fn id(&self) -> WindowId {
+    pub(crate) fn id(&self) -> NativeWindowId {
         self.window.id()
+    }
+
+    /// Whether it is a child of the window `id`, before which it closes.
+    pub(crate) fn hangs_from(&self, id: NativeWindowId) -> bool {
+        self.parent == Some(id)
+    }
+
+    /// Hides it with its parent, put away (`away`), and shows it again with it: the window to give
+    /// the focus back to then, which showing it takes. The system keeps a palette on the screen.
+    pub(crate) fn follow_parent(&mut self, away: bool) -> Option<NativeWindowId> {
+        if away == self.put_away {
+            return None;
+        }
+        self.put_away = away;
+        self.window.set_visible(!away);
+        self.parent.filter(|_| !away)
     }
 
     /// The whole of its content, in pixels.
@@ -403,9 +445,14 @@ impl Pane {
     }
 
     /// Whether it is to be drawn now: what it shows changed, and its presenter can take an image,
-    /// the one before taken by the screen (else the loop is woken when it can).
+    /// the one before taken by the screen (else the loop is woken when it can). Put away or
+    /// minimised, it keeps its change for its return, whose event turns the loop.
     pub(crate) fn wants_drawing(&mut self, gpu: &Gpu) -> bool {
-        self.stale && !self.health.failed && self.presenter.ready(gpu, true)
+        self.stale
+            && !self.health.failed
+            && !self.put_away
+            && !self.window.is_minimized()
+            && self.presenter.ready(gpu, true)
     }
 
     /// Follows its thread of presentation, never waiting ([`Presenter::follow`]), at the size its
@@ -462,9 +509,9 @@ impl Pane {
 }
 
 /// The pointer of the system that shows `shape`: the one mapping of every window.
-pub(crate) fn system_pointer(shape: widgets::Cursor) -> winit::window::CursorIcon {
+pub(crate) fn system_pointer(shape: widgets::Cursor) -> t3dd_platform::CursorIcon {
     use t3dd_controls::widgets::Cursor;
-    use winit::window::CursorIcon;
+    use t3dd_platform::CursorIcon;
     match shape {
         Cursor::Default => CursorIcon::Default,
         Cursor::Pointer => CursorIcon::Pointer,
@@ -479,7 +526,7 @@ pub(crate) fn system_pointer(shape: widgets::Cursor) -> winit::window::CursorIco
 
 /// The extent of the layer of a pane at the size of `window`, a pixel at least each way: a
 /// pane's layer is never empty, even for a window the system shrinks to nothing.
-fn pane_extent(window: &Window) -> LayerExtent {
+fn pane_extent(window: &SystemWindow) -> LayerExtent {
     let size = window.inner_size();
     LayerExtent {
         width: size.width.max(1),
@@ -487,9 +534,25 @@ fn pane_extent(window: &Window) -> LayerExtent {
     }
 }
 
+/// Marks a window `stale`, to be drawn again: whether it was not yet.
+pub(crate) fn newly_stale(stale: &mut bool) -> bool {
+    !std::mem::replace(stale, true)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Grip, Health};
+    use super::{Grip, Health, newly_stale};
+
+    /// A window that keeps its change until its return asks an image once. Fault posed: asked each
+    /// time it is told → the log minimised alone has the main window drawn without end.
+    #[test]
+    fn a_window_that_waits_to_be_drawn_asks_no_other_image() {
+        let mut stale = false;
+        assert!(newly_stale(&mut stale));
+        assert!(stale);
+        assert!(!newly_stale(&mut stale), "kept until it is drawn");
+        assert!(stale);
+    }
 
     /// A window whose display fails is told once, and plays nothing more until it is closed. The
     /// fault: its failure ended the editor, or was told at each turn of the loop.

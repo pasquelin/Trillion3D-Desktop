@@ -37,12 +37,12 @@
 
 use std::time::{Duration, Instant};
 
-use winit::dpi::{LogicalSize, PhysicalSize, Size};
-use winit::keyboard::{KeyCode, ModifiersState};
+use t3dd_platform::{KeyModifiers, KeyPlace};
 
 use crate::app::OpenGesture;
 use crate::command::Action;
 use crate::config::CaptureSeen;
+use crate::desk::PixelSize;
 use crate::editor_windows::Part;
 use crate::labels::Language;
 use crate::navigation::ViewButton;
@@ -151,7 +151,7 @@ pub(crate) enum Order {
 /// What the loop of events asks of the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum WindowOrder {
-    Resize(Size),
+    Resize(PixelSize),
     Minimize(bool),
     Show(bool),
     /// Hides or shows every window of the editor that presents, all at once: as the screen put
@@ -171,7 +171,7 @@ pub(crate) enum Gesture {
     /// Moves the mouse to the middle of the button of this action, presses and releases there.
     Click(Action),
     /// Presses the key at this place of the keyboard, with Command held or not.
-    Key(KeyCode, bool),
+    Key(KeyPlace, bool),
     /// Moves the mouse to the middle of the view, away from any button, presses the button of
     /// this gesture of the camera with its keys held, moves by this many pixels, releases.
     Drag(CameraDrag, f64, f64),
@@ -180,7 +180,7 @@ pub(crate) enum Gesture {
     HandToView,
     /// Presses the right button in the middle of the view, away from any button, then this key
     /// of the flight (on), which it holds; or lets the key and the button go (off).
-    Fly(KeyCode, bool),
+    Fly(KeyPlace, bool),
     /// During a flight, holds Option, then presses and releases the left button where the
     /// pointer is: a press during a flight starts no gesture, and Option, the key of the boost,
     /// held on until the flight ends, makes it faster.
@@ -283,13 +283,13 @@ pub(crate) enum CameraDrag {
 
 impl CameraDrag {
     /// The button it presses and the keys it holds.
-    pub(crate) fn press(self) -> (ViewButton, ModifiersState) {
+    pub(crate) fn press(self) -> (ViewButton, KeyModifiers) {
         match self {
-            Self::Walk => (ViewButton::Left, ModifiersState::empty()),
-            Self::Orbit => (ViewButton::Left, ModifiersState::ALT),
-            Self::Pan => (ViewButton::Middle, ModifiersState::empty()),
-            Self::Dolly => (ViewButton::Right, ModifiersState::ALT),
-            Self::Look => (ViewButton::Right, ModifiersState::empty()),
+            Self::Walk => (ViewButton::Left, KeyModifiers::NONE),
+            Self::Orbit => (ViewButton::Left, KeyModifiers::ALT),
+            Self::Pan => (ViewButton::Middle, KeyModifiers::NONE),
+            Self::Dolly => (ViewButton::Right, KeyModifiers::ALT),
+            Self::Look => (ViewButton::Right, KeyModifiers::NONE),
         }
     }
 }
@@ -327,13 +327,13 @@ pub(crate) enum Target {
 pub(crate) struct Seen {
     /// What the essay of the calls log reads at this image ([`kept_without_command`]).
     pub(crate) kept: KeptSeen,
-    pub(crate) composed: PhysicalSize<u32>,
+    pub(crate) composed: PixelSize,
     /// The size the layer of the surface took, behind the one composed while it is lent for it.
-    pub(crate) surface: PhysicalSize<u32>,
+    pub(crate) surface: PixelSize,
     /// The most updates of the screen in a row that gave no image, as the thread of presentation
     /// measured them.
     pub(crate) no_image_run: u64,
-    pub(crate) window: PhysicalSize<u32>,
+    pub(crate) window: PixelSize,
     pub(crate) showing: bool,
     pub(crate) entities: u64,
     pub(crate) making: bool,
@@ -426,7 +426,7 @@ pub(crate) struct Seen {
 /// What a step waits for once its order is given.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Expect {
-    Size(PhysicalSize<u32>),
+    Size(PixelSize),
     Hidden,
     Shown,
     /// Images once every window shows again together, the window of settings among them, open
@@ -577,7 +577,7 @@ pub(crate) struct SelfTest {
     untaken: u32,
     woken: bool,
     sizes_reached: u32,
-    start: PhysicalSize<u32>,
+    start: PixelSize,
     failure: Option<String>,
     held_steps: Option<u64>,
     /// What the images showed before the order of the step under way: a calm image shows it.
@@ -590,19 +590,13 @@ pub(crate) struct SelfTest {
 impl SelfTest {
     /// The test of a window of `start` pixels at `scale` pixels to the point, its world of
     /// `entities` entities. Off the image: it allocates its list of steps once.
-    pub(crate) fn new(start: PhysicalSize<u32>, scale: f64, entities: u64, now: Instant) -> Self {
-        let pixels =
-            |(width, height): (f64, f64)| LogicalSize::new(width, height).to_physical::<u32>(scale);
-        let resize_points = |points: (f64, f64)| Step {
-            order: Order::Window(WindowOrder::Resize(Size::Logical(LogicalSize::new(
-                points.0, points.1,
-            )))),
-            expect: Expect::Size(pixels(points)),
+    pub(crate) fn new(start: PixelSize, scale: f64, entities: u64, now: Instant) -> Self {
+        let resize = |size: PixelSize| Step {
+            order: Order::Window(WindowOrder::Resize(size)),
+            expect: Expect::Size(size),
         };
-        let back = Step {
-            order: Order::Window(WindowOrder::Resize(Size::Physical(start))),
-            expect: Expect::Size(start),
-        };
+        let resize_points = |points: (f64, f64)| resize(PixelSize::of_points(points, scale));
+        let back = resize(start);
         let mut steps = Vec::new();
         for _ in 0..ROUNDS {
             steps.extend([
@@ -640,13 +634,13 @@ impl SelfTest {
         let pointed = Gesture::Point(Target::Over(log_open));
         steps.extend([
             // The swarm, by its keys: made, paused, played, paused, undone, refused at none.
-            step(key(KeyCode::NumpadAdd), Expect::Entities(entities + SWARM)),
-            step(key(KeyCode::KeyP), Expect::Paused(true)),
-            step(key(KeyCode::KeyP), Expect::Paused(false)),
-            step(key(KeyCode::KeyP), Expect::Paused(true)),
-            step(key(KeyCode::NumpadSubtract), Expect::Entities(entities)),
-            step(key(KeyCode::NumpadSubtract), Expect::Refused),
-            step(key(KeyCode::KeyP), Expect::Paused(false)),
+            step(key(KeyPlace::NumpadAdd), Expect::Entities(entities + SWARM)),
+            step(key(KeyPlace::KeyP), Expect::Paused(true)),
+            step(key(KeyPlace::KeyP), Expect::Paused(false)),
+            step(key(KeyPlace::KeyP), Expect::Paused(true)),
+            step(key(KeyPlace::NumpadSubtract), Expect::Entities(entities)),
+            step(key(KeyPlace::NumpadSubtract), Expect::Refused),
+            step(key(KeyPlace::KeyP), Expect::Paused(false)),
             // A button of a rail: pointed at, held, released; its panel opens, then closes.
             step(pointed, Expect::Look(log_open, Look::Hovered)),
             // What its tooltip says is ready for the system (the tooltips are the system's here:
@@ -724,19 +718,19 @@ impl SelfTest {
             step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(Gesture::Press, Expect::Calm),
             step(Gesture::Release, Expect::Calm),
-            step(key(KeyCode::KeyN), Expect::Calm),
+            step(key(KeyPlace::KeyN), Expect::Calm),
             step(Gesture::HandToView, Expect::Calm),
-            step(key(KeyCode::KeyN), Expect::Entities(entities + 1)),
-            step(command(KeyCode::KeyZ), Expect::Entities(entities)),
-            step(command(KeyCode::KeyZ), Expect::Refused),
-            step(key(KeyCode::KeyN), Expect::Entities(entities + 1)),
+            step(key(KeyPlace::KeyN), Expect::Entities(entities + 1)),
+            step(command(KeyPlace::KeyZ), Expect::Entities(entities)),
+            step(command(KeyPlace::KeyZ), Expect::Refused),
+            step(key(KeyPlace::KeyN), Expect::Entities(entities + 1)),
             // The same for Delete: nothing from the folders, removed once the view has the hand.
             step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(Gesture::Press, Expect::Calm),
             step(Gesture::Release, Expect::Calm),
-            step(key(KeyCode::Delete), Expect::Calm),
+            step(key(KeyPlace::Delete), Expect::Calm),
             step(Gesture::HandToView, Expect::Calm),
-            step(key(KeyCode::Delete), Expect::Entities(entities)),
+            step(key(KeyPlace::Delete), Expect::Entities(entities)),
             // Chosen by the tree, by the view; nothing chosen by Escape.
             step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
             step(Gesture::Open(OpenGesture::ChooseNearest), Expect::Chosen),
@@ -745,8 +739,8 @@ impl SelfTest {
             // the left button orbit, the middle slides, Option and the right bring closer, the
             // right looks around; held, the right button flies on W; the wheel brings closer.
             step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
-            step(key(KeyCode::KeyC), Expect::ViewNoted),
-            step(key(KeyCode::KeyS), Expect::ViewBack),
+            step(key(KeyPlace::KeyC), Expect::ViewNoted),
+            step(key(KeyPlace::KeyS), Expect::ViewBack),
             step(
                 Gesture::Drag(CameraDrag::Walk, 0.0, -DRAG_PIXELS.1),
                 Expect::ViewChanged,
@@ -767,17 +761,17 @@ impl SelfTest {
                 Gesture::Drag(CameraDrag::Look, DRAG_PIXELS.0, DRAG_PIXELS.1),
                 Expect::ViewChanged,
             ),
-            step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
-            step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
+            step(Gesture::Fly(KeyPlace::KeyW, true), Expect::ViewChanged),
+            step(Gesture::Fly(KeyPlace::KeyW, false), Expect::Calm),
             // Option the key of the boost: a press of the left button during a flight starts no
             // orbit (which would take the flight and end it at its release): the flight goes on.
             step(
                 Gesture::Setting(NavigationSettings::BOOST_KEY_NAME, Some(BOOST_KEY_OPTION)),
                 Expect::Boost(true),
             ),
-            step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
+            step(Gesture::Fly(KeyPlace::KeyW, true), Expect::ViewChanged),
             step(Gesture::PressInFlight, Expect::ViewChanged),
-            step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
+            step(Gesture::Fly(KeyPlace::KeyW, false), Expect::Calm),
             step(
                 Gesture::Setting(NavigationSettings::BOOST_KEY_NAME, None),
                 Expect::Boost(false),
@@ -787,7 +781,7 @@ impl SelfTest {
             // under it would be lit (charte: a handle lights under the pointer), not a change of
             // the camera.
             step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
-            step(key(KeyCode::KeyC), Expect::ViewBack),
+            step(key(KeyPlace::KeyC), Expect::ViewBack),
             // The tools; the box moved along an axis and coloured, each undone.
             step(
                 Gesture::Open(OpenGesture::ClickTool(Bar::Column, view_tools::CHOOSE)),
@@ -798,9 +792,9 @@ impl SelfTest {
                 Expect::Tool(true),
             ),
             // The bars over the view changed with the tool: the view noted again.
-            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(key(KeyPlace::KeyC), Expect::ViewNoted),
             step(Gesture::DragAxis, Expect::ViewChanged),
-            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(command(KeyPlace::KeyZ), Expect::ViewBack),
             // The bars of tools: a list of the bar opens in a window of its own, a line chosen in
             // it is kept, Escape closes it; the modes of the tool that adds: the box added, undone.
             step(
@@ -812,13 +806,13 @@ impl SelfTest {
                 Gesture::Open(OpenGesture::ClickTool(Bar::Row, view_tools::SPEED)),
                 Expect::Surface(Some(Owner::Tools(Bar::Row))),
             ),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(key(KeyPlace::Escape), Expect::Surface(None)),
             step(
                 Gesture::Open(OpenGesture::ClickTool(Bar::Column, view_tools::ADD_SHAPE)),
                 Expect::Surface(Some(Owner::Tools(Bar::Column))),
             ),
             step(Gesture::ChooseInSurface(0), Expect::Entities(entities + 1)),
-            step(command(KeyCode::KeyZ), Expect::Entities(entities)),
+            step(command(KeyPlace::KeyZ), Expect::Entities(entities)),
             step(Gesture::Open(OpenGesture::ChooseNearest), Expect::Chosen),
             // The colour typed in its field: the tree closed, for the properties to show it.
             step(
@@ -826,11 +820,11 @@ impl SelfTest {
                 Expect::Panel(PanelId::SceneTree, false),
             ),
             // The button pressed took the hand from the view: C waits for a press in it.
-            step(key(KeyCode::KeyC), Expect::Calm),
+            step(key(KeyPlace::KeyC), Expect::Calm),
             step(Gesture::HandToView, Expect::Calm),
-            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(key(KeyPlace::KeyC), Expect::ViewNoted),
             step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
-            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(command(KeyPlace::KeyZ), Expect::ViewBack),
             // Its picker opens in a window of the editor of its own, which a click elsewhere in
             // the editor leaves open; the box follows the colour as it is dragged; validated, the
             // colour is one step of undo, which Undo of the menu Edit takes back.
@@ -881,7 +875,7 @@ impl SelfTest {
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
             step(Gesture::ClosePickerBySystem, Expect::PickerClosed(1)),
-            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(command(KeyPlace::KeyZ), Expect::ViewBack),
             // What it sets goes away (nothing chosen): it closes, the colour kept in one step.
             step(
                 Gesture::Open(OpenGesture::Swatch),
@@ -895,7 +889,7 @@ impl SelfTest {
             step(Gesture::Open(OpenGesture::ChooseNearest), Expect::Chosen),
             // The pointer off the view, as when it was noted: the handle under it would be lit.
             step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
-            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(command(KeyPlace::KeyZ), Expect::ViewBack),
             // One picker at a time: the one of the accent of the settings opened closes the one
             // of the box, its colour kept; given up, the settings close with nothing waiting.
             step(
@@ -903,7 +897,7 @@ impl SelfTest {
                 Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
-            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(command(KeyPlace::Comma), Expect::Settings(true)),
             step(
                 Gesture::OpenList("appearance.accent"),
                 Expect::Picker(Some(PickerSeen::Settings)),
@@ -913,8 +907,8 @@ impl SelfTest {
                 Expect::Picker(Some(PickerSeen::Settings)),
             ),
             step(Gesture::PickerKey(Key::Escape), Expect::PickerClosed(0)),
-            step(key(KeyCode::Escape), Expect::Settings(false)),
-            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(key(KeyPlace::Escape), Expect::Settings(false)),
+            step(command(KeyPlace::KeyZ), Expect::ViewBack),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
                 Expect::Panel(PanelId::SceneTree, true),
@@ -922,15 +916,15 @@ impl SelfTest {
             // A field of the position typed in, the move undone; the tree searched.
             step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
             step(Gesture::HandToView, Expect::Calm),
-            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(key(KeyPlace::KeyC), Expect::ViewNoted),
             step(Gesture::Field(0, "2"), Expect::ViewChanged),
-            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(command(KeyPlace::KeyZ), Expect::ViewBack),
             // The name of the entity typed in the properties, by its command; undone.
             step(
                 Gesture::EntityName("Lampe"),
                 Expect::Played("editor.entity_name.set"),
             ),
-            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(command(KeyPlace::KeyZ), Expect::ViewBack),
             // The line of the position: moved, its reset puts it back to the origin in one step
             // of undo; unfolded, the padlock of X holds X (typed in, it does not move), and lets
             // it go.
@@ -939,8 +933,8 @@ impl SelfTest {
                 Gesture::PositionLine(LinePart::Reset),
                 Expect::Played("editor.entity.move"),
             ),
-            step(command(KeyCode::KeyZ), Expect::ViewChanged),
-            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(command(KeyPlace::KeyZ), Expect::ViewChanged),
+            step(command(KeyPlace::KeyZ), Expect::ViewBack),
             step(Gesture::PositionLine(LinePart::Name), Expect::Calm),
             step(
                 Gesture::Point(Target::PositionLine(LinePart::Hold(0))),
@@ -962,21 +956,21 @@ impl SelfTest {
                 Gesture::Open(OpenGesture::ClickPiece(Hit::Bar(BAR_SCENE))),
                 Expect::Focus(Hit::Bar(BAR_SCENE)),
             ),
-            step(command(KeyCode::KeyA), Expect::Rows(LIGHT_ROWS)),
-            step(command(KeyCode::KeyX), Expect::Rows(entities as usize)),
-            step(command(KeyCode::KeyV), Expect::Rows(LIGHT_ROWS)),
+            step(command(KeyPlace::KeyA), Expect::Rows(LIGHT_ROWS)),
+            step(command(KeyPlace::KeyX), Expect::Rows(entities as usize)),
+            step(command(KeyPlace::KeyV), Expect::Rows(LIGHT_ROWS)),
             // Tab passes to the next field typed in of the same panel: from the search of the
             // properties, to the name of the entity chosen, then to its position.
             step(
                 Gesture::Open(OpenGesture::ClickPiece(Hit::Search(properties_search))),
                 Expect::Focus(Hit::Search(properties_search)),
             ),
-            step(key(KeyCode::Tab), Expect::Focus(Hit::EntityName)),
+            step(key(KeyPlace::Tab), Expect::Focus(Hit::EntityName)),
             step(
-                key(KeyCode::Tab),
+                key(KeyPlace::Tab),
                 Expect::Focus(Hit::Vector(crate::panels::VECTOR_POSITION)),
             ),
-            step(key(KeyCode::Escape), Expect::Rows(LIGHT_ROWS)),
+            step(key(KeyPlace::Escape), Expect::Rows(LIGHT_ROWS)),
             step(
                 Gesture::BarSearch(BAR_SCENE, ""),
                 Expect::Rows(entities as usize),
@@ -985,7 +979,7 @@ impl SelfTest {
             // Escape. While it is open, the screen put to sleep and woken: every window hidden,
             // then shown again at once; they all send at the same update of the screen, and the
             // test goes on (`009-editeur`).
-            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(command(KeyPlace::Comma), Expect::Settings(true)),
             Step {
                 order: Order::Window(WindowOrder::ShowAll(false)),
                 expect: Expect::Hidden,
@@ -994,16 +988,16 @@ impl SelfTest {
                 order: Order::Window(WindowOrder::ShowAll(true)),
                 expect: Expect::Woken,
             },
-            step(key(KeyCode::Escape), Expect::Settings(false)),
+            step(key(KeyPlace::Escape), Expect::Settings(false)),
             // A list of the window opens in a window of its own, which may pass the edge of the
             // window of settings; Escape closes it and leaves the window open, a press away
             // closes it, a line clicked in it is chosen (a value waiting: closing asks first).
-            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(command(KeyPlace::Comma), Expect::Settings(true)),
             step(
                 Gesture::OpenList("general.language"),
                 Expect::Surface(Some(Owner::Settings)),
             ),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(key(KeyPlace::Escape), Expect::Surface(None)),
             step(Gesture::OpenList("audio.sfx.count"), Expect::SurfacePasses),
             step(Gesture::PressAway, Expect::Surface(None)),
             step(
@@ -1011,11 +1005,11 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::Settings)),
             ),
             step(Gesture::ChooseInSurface(1), Expect::Surface(None)),
-            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(key(KeyPlace::Escape), Expect::Dialog(true)),
             step(Gesture::DialogButton(0), Expect::Settings(false)),
             // A window of the system: asked twice, the one window comes to the front; its
             // button of the system closes it as Escape does, nothing waiting.
-            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(command(KeyPlace::Comma), Expect::Settings(true)),
             step(
                 Gesture::Click(Action::Settings(true)),
                 Expect::Played("editor.settings.open"),
@@ -1024,22 +1018,22 @@ impl SelfTest {
             // A value waiting for Apply: closing asks first, by an alert of the system; Enter
             // (its first button) and its button that keeps keep the window and the value, its
             // button that acts drops them. The test answers it: it cannot press the system's.
-            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(command(KeyPlace::Comma), Expect::Settings(true)),
             step(
                 Gesture::Stage("general.autosave", "true"),
                 Expect::Dialog(false),
             ),
-            step(key(KeyCode::Escape), Expect::Dialog(true)),
-            step(key(KeyCode::Enter), Expect::Dialog(false)),
-            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(key(KeyPlace::Escape), Expect::Dialog(true)),
+            step(key(KeyPlace::Enter), Expect::Dialog(false)),
+            step(key(KeyPlace::Escape), Expect::Dialog(true)),
             step(Gesture::DialogButton(1), Expect::Dialog(false)),
-            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(key(KeyPlace::Escape), Expect::Dialog(true)),
             step(Gesture::DialogButton(0), Expect::Settings(false)),
             step(
                 Gesture::Click(Action::Settings(true)),
                 Expect::Settings(true),
             ),
-            step(key(KeyCode::Escape), Expect::Settings(false)),
+            step(key(KeyPlace::Escape), Expect::Settings(false)),
             // The menus of the system: their rows play their commands.
             step(
                 Gesture::SystemMenu(Row::Act(Action::Settings(true))),
@@ -1054,11 +1048,11 @@ impl SelfTest {
                 Expect::Capture(Action::Undo, CaptureSeen::Waiting),
             ),
             step(
-                key(KeyCode::Escape),
+                key(KeyPlace::Escape),
                 Expect::Capture(Action::Undo, CaptureSeen::Conflict),
             ),
             step(
-                key(KeyCode::Escape),
+                key(KeyPlace::Escape),
                 Expect::Capture(Action::Undo, CaptureSeen::Shows([Some(UNDO_KEYS), None])),
             ),
             step(
@@ -1084,7 +1078,7 @@ impl SelfTest {
                 Expect::Capture(Action::TogglePause, CaptureSeen::Conflict),
             ),
             step(
-                key(KeyCode::Escape),
+                key(KeyPlace::Escape),
                 Expect::Capture(
                     Action::TogglePause,
                     CaptureSeen::Shows([Some(PAUSE_KEYS), None]),
@@ -1118,13 +1112,13 @@ impl SelfTest {
                     CaptureSeen::Shows([Some(BACKSPACE_KEYS), Some(DELETE_KEYS)]),
                 ),
             ),
-            step(key(KeyCode::Escape), Expect::Settings(false)),
+            step(key(KeyPlace::Escape), Expect::Settings(false)),
             // « Raccourcis clavier » of the menu Help opens the window on the page of shortcuts.
             step(
                 Gesture::SystemMenu(Row::Shortcuts),
                 Expect::Page(PageId::Shortcuts),
             ),
-            step(key(KeyCode::Escape), Expect::Settings(false)),
+            step(key(KeyPlace::Escape), Expect::Settings(false)),
             // The windows of the editor: each a window of the system, opened by its row of the
             // menus; what is pressed in it plays its command; its button of the system, Escape
             // and its button that cancels close it.
@@ -1250,9 +1244,9 @@ impl SelfTest {
                 Expect::Played("editor.sample.set"),
             ),
             // The list gives the keys back at Escape; then nothing chosen.
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(key(KeyPlace::Escape), Expect::Surface(None)),
             step(
-                key(KeyCode::Escape),
+                key(KeyPlace::Escape),
                 Expect::Played("editor.selection.clear"),
             ),
             // The quality took the place of the properties: they are given back.
@@ -1284,8 +1278,8 @@ impl SelfTest {
             ),
             step(Gesture::ChooseInSurface(1), Expect::List(GEN_FAMILY, 1)),
             // Closed with the focus, Down and Up change its value without opening it.
-            step(key(KeyCode::ArrowDown), Expect::List(GEN_FAMILY, THIRD)),
-            step(key(KeyCode::ArrowUp), Expect::List(GEN_FAMILY, 1)),
+            step(key(KeyPlace::ArrowDown), Expect::List(GEN_FAMILY, THIRD)),
+            step(key(KeyPlace::ArrowUp), Expect::List(GEN_FAMILY, 1)),
             // A list open is closed by a press away in the view, and when the application passes
             // to the background.
             step(
@@ -1317,7 +1311,7 @@ impl SelfTest {
                 Gesture::Open(OpenGesture::BarMenu(BAR_SCENE)),
                 Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
             ),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(key(KeyPlace::Escape), Expect::Surface(None)),
             // The prompt of the form of the panel of generation takes what is typed.
             step(
                 Gesture::Form(crate::panels::FORM_GENERATION, "rocher"),
@@ -1328,7 +1322,7 @@ impl SelfTest {
                 Gesture::Open(OpenGesture::ClickPiece(Hit::Model)),
                 Expect::Surface(Some(Owner::Model)),
             ),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(key(KeyPlace::Escape), Expect::Surface(None)),
             // A model is taken at the release of the press on its line, as in any list: pressed,
             // the list stays open on the model before.
             step(
@@ -1364,7 +1358,7 @@ impl SelfTest {
                 Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_OPERATION))),
                 Expect::Surface(Some(Owner::List(GEN_OPERATION))),
             ),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(key(KeyPlace::Escape), Expect::Surface(None)),
             step(
                 Gesture::Click(Action::Panel(PanelId::Palette, true)),
                 Expect::Panel(PanelId::Palette, true),
@@ -1392,7 +1386,7 @@ impl SelfTest {
             ),
             step(Gesture::Open(OpenGesture::ChooseNearest), Expect::Chosen),
             step(Gesture::HandToView, Expect::Calm),
-            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(key(KeyPlace::KeyC), Expect::ViewNoted),
             step(
                 Gesture::SystemMenu(Row::Act(Action::HideChosen)),
                 Expect::ViewChanged,
@@ -1444,7 +1438,7 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::Project)),
             ),
             step(Gesture::ChooseInSurface(SIXTH), Expect::Picking(false)),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(key(KeyPlace::Escape), Expect::Surface(None)),
             // The field of the sky is among the properties of the scene, which the properties panel
             // shows while nothing is chosen: the box of the history let go.
             step(
@@ -1477,7 +1471,7 @@ impl SelfTest {
                 Gesture::Open(OpenGesture::BarMenu(BAR_FILES)),
                 Expect::Surface(Some(Owner::Bar(BAR_FILES))),
             ),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(key(KeyPlace::Escape), Expect::Surface(None)),
             // The list of the categories of the panel of things to place: one chosen, then all.
             step(
                 Gesture::Open(OpenGesture::Categories),
@@ -1488,7 +1482,7 @@ impl SelfTest {
                 Gesture::Open(OpenGesture::Categories),
                 Expect::Surface(Some(Owner::Shelves)),
             ),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(key(KeyPlace::Escape), Expect::Surface(None)),
             step(
                 Gesture::Open(OpenGesture::Categories),
                 Expect::Surface(Some(Owner::Shelves)),
@@ -1500,7 +1494,7 @@ impl SelfTest {
                 Gesture::Place("Cube"),
                 Expect::Played("editor.entity.create"),
             ),
-            step(command(KeyCode::KeyZ), Expect::Played("editor.edit.undo")),
+            step(command(KeyPlace::KeyZ), Expect::Played("editor.edit.undo")),
             // A list open closes at a press on its own field, and does not open again; a press
             // elsewhere closes it and acts there (the drawer of the file browser). The list of
             // the family of the generation, its panel shown for it, then the things to place again.
@@ -1546,7 +1540,7 @@ impl SelfTest {
                 Gesture::Open(OpenGesture::ClickPiece(Hit::Status(crate::ui::STATUS_JOBS))),
                 Expect::Surface(Some(Owner::Status(crate::ui::STATUS_JOBS))),
             ),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(key(KeyPlace::Escape), Expect::Surface(None)),
             step(
                 Gesture::Open(OpenGesture::ClickPiece(Hit::Status(
                     crate::ui::STATUS_ACTIVITY,
@@ -1587,7 +1581,7 @@ impl SelfTest {
                 Gesture::Open(OpenGesture::OpenRecent(0)),
                 Expect::Document(Some(0), 1),
             ),
-            step(command(KeyCode::KeyQ), Expect::Quit),
+            step(command(KeyPlace::KeyQ), Expect::Quit),
         ]);
         Self {
             steps,
@@ -1655,7 +1649,7 @@ impl SelfTest {
         self.fail(reason);
     }
 
-    pub(crate) fn start_size(&self) -> PhysicalSize<u32> {
+    pub(crate) fn start_size(&self) -> PixelSize {
         self.start
     }
 
@@ -1938,7 +1932,7 @@ impl SelfTest {
     }
 
     /// The image composed at the end, `size` pixels: the starting size.
-    pub(crate) fn check_end(&self, size: PhysicalSize<u32>) -> Result<(), String> {
+    pub(crate) fn check_end(&self, size: PixelSize) -> Result<(), String> {
         if size == self.start {
             Ok(())
         } else {
@@ -1972,7 +1966,7 @@ impl SelfTest {
 mod tests {
     use super::*;
 
-    const START: PhysicalSize<u32> = PhysicalSize::new(2560, 1600);
+    const START: PixelSize = PixelSize::new(2560, 1600);
 
     /// The self-test of the tests, from the window at `START`, started `now`.
     fn self_test(now: Instant) -> SelfTest {
@@ -2034,7 +2028,7 @@ mod tests {
         );
     }
 
-    fn seen_at(window: PhysicalSize<u32>) -> Seen {
+    fn seen_at(window: PixelSize) -> Seen {
         Seen {
             kept: KeptSeen::default(),
             composed: START,
@@ -2138,7 +2132,7 @@ mod tests {
     #[test]
     fn an_image_of_the_wrong_size_fails() {
         let (mut test, now) = applied();
-        test.composed(&seen_at(PhysicalSize::new(2560, 1598)));
+        test.composed(&seen_at(PixelSize::new(2560, 1598)));
         assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
 
@@ -2148,7 +2142,7 @@ mod tests {
     fn images_composed_at_a_size_the_surface_never_takes_fail() {
         let (mut test, now) = applied();
         let behind = Seen {
-            surface: PhysicalSize::new(1280, 800),
+            surface: PixelSize::new(1280, 800),
             ..seen_at(START)
         };
         for _ in 0..MAX_IMAGES_BEFORE_THE_SIZE_IS_TAKEN {
@@ -2290,6 +2284,6 @@ mod tests {
     fn the_end_must_be_the_starting_size() {
         let test = self_test(Instant::now());
         assert!(test.check_end(START).is_ok());
-        assert!(test.check_end(PhysicalSize::new(1, 1)).is_err());
+        assert!(test.check_end(PixelSize::new(1, 1)).is_err());
     }
 }

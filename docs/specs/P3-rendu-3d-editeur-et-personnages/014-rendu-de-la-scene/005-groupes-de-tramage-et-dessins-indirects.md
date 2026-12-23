@@ -282,6 +282,36 @@ Deux cas, deux réponses :
 
 Un lot d'aide inchangé garde sa bande ; aucun lot : aucune passe.
 
+**Précision de réalisation** (`rendu-aides`) :
+
+- **Une passe pour tous les lots d'une vue**, un dessin par lot, dans l'ordre où le demandeur les donne.
+  L'ordre du mélange suit ainsi cet ordre. Une passe par sorte romprait l'ordre entre deux sortes.
+- **Chaque vue garde ses lots sur la carte** dans un tampon à plages. Un lot porte son origine en deux
+  parties, puis ses instances de 32 octets. Une grille prend trois fois 32 octets de plus.
+  La tête de l'image y écrit seulement les octets changés. Une image perdue les fait renvoyer.
+- **L'anticrénelage est calculé dans le fragment.** La vue a un échantillon par pixel. Chaque segment est
+  une bande de l'écran dont le fragment trouve la part du pixel couverte.
+- **La grille trouve l'empreinte du pixel par son rayon**, jamais par les pixels voisins : aucun
+  scintillement au bord d'un objet ni au loin. Techniques relues le 2026-12-23 : filtre par boîte et
+  largeur tirée des dérivées
+  (https://developer.nvidia.com/gpugems/gpugems/part-iv-image-processing/chapter-25-fast-filter-width-estimates-texture-maps),
+  lignes en largeur d'écran (https://madebyevan.com/shaders/grid), fondu des tailles par l'espacement
+  (https://discourse.threejs.org/t/three-infinitegridhelper-anti-aliased/8377).
+- **Les encres se mélangent en lumière linéaire**, dans la couleur de la vue, avant la tonalité finale.
+  La vue provisoire les mélange telles qu'elles sont écrites : la géométrie des lignes est égale, un
+  bord à demi couvert et une encre passée par la tonalité diffèrent un peu.
+- **Profondeur.** Le fragment lit la profondeur de la vue ; aucun lot ne l'écrit. Un lot testé gagne à
+  égalité, à cinq dix-millièmes de sa distance près ; sans perspective, à un pixel près.
+- **Place.** Les lots du module passent avant ceux des commandes. Un lot de commande sans place attend.
+- **Loin de l'origine.** La grille compte ses lignes depuis le croisement de ses plus grandes cellules le
+  plus proche de la caméra. Avec cinq tailles de cellules, ses lignes restent à leur place à des milliers
+  de kilomètres.
+- **Shader absent.** Une vue sans les pipelines des aides est dessinée sans elles, jamais retenue.
+- **Avant l'agrandissement.** L'agrandissement n'existe pas encore : la vue est dessinée à sa définition
+  finale. La section `Helpers` suit déjà la section `Resolve`.
+- **Essais.** `R/src/module/helper_tests.rs` porte les essais du processeur et
+  `R/src/module/sealed_tests/helpers.rs` ceux de la carte : leur banc est privé à la crate.
+
 **Le texte posé dans le monde** (une étiquette au-dessus d'un objet, un texte de diagnostic) n'est
 **pas** une sorte d'aide : il est dessiné par l'interface, par son chemin de courbes exactes (T-UI-4,
 `interface-de-jeu.md`), ancré sur le placement que l'interpolateur du processeur donne pour l'entité

@@ -47,13 +47,12 @@ use t3dd_present::{
     PaintedLayer, PresentShared, ViewPlace, painted_alone,
 };
 use t3dd_render_graph::{RenderGraphState, RenderOutputId};
-use t3dd_renderer::{RenderModule, RenderViews};
+use t3dd_renderer::{HelperBatch, RenderModule, RenderViews};
 use t3dd_settings::FactSet;
 use t3dd_shader::{ShaderError, ShaderState};
-use winit::event_loop::EventLoopProxy;
-use winit::window::Window;
 
 use crate::app::Wake;
+use crate::desk::{SystemWindow, WakeSender};
 use crate::handoff::PresentTimes;
 use crate::presenter::{Changed, Gpu, KeptTimes, Presenter, Sent, layer};
 use crate::swarm::Swarm;
@@ -87,7 +86,7 @@ struct MainOutput {
     /// Why the render draws no view, until the window writes it in its log.
     undrawn: ArcSwapOption<Undrawn>,
     /// What wakes the loop of the window.
-    wake: ArcSwapOption<EventLoopProxy<Wake>>,
+    wake: ArcSwapOption<WakeSender>,
     /// Raised when the window has an image to compose for the view; lowered by its loop.
     view_came: AtomicBool,
 }
@@ -145,7 +144,7 @@ impl MainOutput {
             && let Some(wake) = self.wake.load().as_ref()
         {
             // A loop already ended wakes for nothing.
-            let _ = wake.send_event(Wake::Presentation);
+            wake.send(Wake::Presentation);
         }
     }
 
@@ -206,7 +205,7 @@ impl MainOutput {
         if let Some(wake) = self.wake.load().as_ref() {
             self.view_came.store(true, Ordering::Release);
             // A loop already ended wakes for nothing.
-            let _ = wake.send_event(Wake::Presentation);
+            wake.send(Wake::Presentation);
         }
     }
 }
@@ -541,7 +540,6 @@ pub(crate) struct MainPresenter {
     /// Its own presenter: until the engine shows the window, and again once it no longer does.
     own: Option<Presenter>,
     engine: Option<EngineScreen>,
-    window: Arc<Window>,
     /// The pixels of the largest screen, for an own presenter made again.
     largest_pixels: usize,
     /// The size of the images asked last.
@@ -573,10 +571,10 @@ struct EngineScreen {
 
 impl EngineScreen {
     /// The painter of `shared`, waking the loop by `wake`; `None` while another holds it.
-    fn open(shared: Arc<OutputShared>, wake: EventLoopProxy<Wake>) -> Option<Self> {
+    fn open(shared: Arc<OutputShared>, wake: WakeSender) -> Option<Self> {
         let waker = Box::new(move || {
             // A loop already ended wakes for nothing.
-            let _ = wake.send_event(Wake::Presentation);
+            wake.send(Wake::Presentation);
         });
         let layer = PaintedLayer::open(&shared, waker)?;
         Some(Self {
@@ -682,19 +680,13 @@ pub(crate) fn area_of(rect: Rect) -> t3dd_present::Area {
 }
 
 impl MainPresenter {
-    /// The presenter of `window`, shown by `own` until the engine shows it.
-    pub(crate) fn new(
-        own: Presenter,
-        window: Arc<Window>,
-        largest_pixels: usize,
-        gpu: &Gpu,
-    ) -> Self {
+    /// The presenter of the main window, shown by `own` until the engine shows it.
+    pub(crate) fn new(own: Presenter, largest_pixels: usize, gpu: &Gpu) -> Self {
         MAIN.wake.store(Some(Arc::new(gpu.wake())));
         Self {
             extent: own.extent(),
             own: Some(own),
             engine: None,
-            window,
             largest_pixels,
             presented_before: 0,
             kept: KeptTimes::default(),
@@ -730,6 +722,13 @@ impl MainPresenter {
         place
     }
 
+    /// Lays `aids` over the view the engine draws, once [`Self::follow_view`] opened it.
+    pub(crate) fn lay_aids(&mut self, aids: &[HelperBatch]) {
+        if let Some(source) = MAIN.view.load().as_ref() {
+            self.view.lay(&source.views, aids);
+        }
+    }
+
     /// Gives the engine the entities `swarm` shows, when they changed since the last time: `again`
     /// for another world. Allocates nothing once warm.
     pub(crate) fn give_scene(&mut self, swarm: &mut Swarm, again: bool) -> Result<(), String> {
@@ -754,10 +753,15 @@ impl MainPresenter {
         Ok(())
     }
 
-    /// Follows the display of the window, never waiting but to end an own presenter: the output of
-    /// the engine taken once it is there, the own presenter ended once that output is shown, made
-    /// again once it is gone.
-    pub(crate) fn follow(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
+    /// Follows the display of `window`, the main one, never waiting but to end an own presenter: the
+    /// output of the engine taken once it is there, the own presenter ended once that output is
+    /// shown, made again once it is gone.
+    pub(crate) fn follow(
+        &mut self,
+        gpu: &mut Gpu,
+        window: &SystemWindow,
+        main: MainThreadMarker,
+    ) -> Result<(), String> {
         let output = MAIN.output.load();
         if !same(
             self.engine.as_ref().map(|engine| &engine.shared),
@@ -767,7 +771,7 @@ impl MainPresenter {
                 && self.own.is_none()
             {
                 self.presented_before += engine.presented_in_all() - engine.presented_at_first;
-                self.own = Some(self.own_again(gpu, main)?);
+                self.own = Some(self.own_again(gpu, window, main)?);
             }
             self.engine = output
                 .as_ref()
@@ -791,10 +795,15 @@ impl MainPresenter {
         Ok(())
     }
 
-    /// An own presenter of the window, whose first image is whole.
-    fn own_again(&self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<Presenter, String> {
+    /// An own presenter of `window`, whose first image is whole.
+    fn own_again(
+        &self,
+        gpu: &mut Gpu,
+        window: &SystemWindow,
+        main: MainThreadMarker,
+    ) -> Result<Presenter, String> {
         let size = (self.extent, self.largest_pixels);
-        Presenter::new(gpu, &self.window, size, &layer(true), main)
+        Presenter::new(gpu, window, size, &layer(true), main)
     }
 
     /// Whether an image is asked though nothing changed: the output of the engine holds none yet,
