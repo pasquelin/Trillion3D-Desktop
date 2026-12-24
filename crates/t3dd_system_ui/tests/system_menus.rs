@@ -198,11 +198,13 @@ mod apple {
                 greyed: true,
                 ..row(13, under, MenuRowKind::Action, "Print")
             },
+            // A shortcut the system has no sign for: the row shows none, and the menu is made.
             MenuRow {
                 picture: Some(MenuPicture {
                     side_px: 2,
                     rgba: Arc::from([255; 16]),
                 }),
+                keys: Some("Meta+CapsLock".into()),
                 ..row(14, under, MenuRowKind::Action, "Pictured")
             },
             row(15, under, MenuRowKind::Menu, "More"),
@@ -247,6 +249,7 @@ mod apple {
             && shown[2].separator
             && !shown[4].enabled
             && shown[5].pictured
+            && shown[5].keys.is_empty()
             && !shown[0].pictured
             && shown[6]
                 .under

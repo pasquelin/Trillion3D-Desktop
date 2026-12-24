@@ -119,7 +119,7 @@ enum Item {
 impl Item {
     fn new(from: MenuFrom, row: &MenuRow) -> Self {
         let (id, words, enabled) = (identity(from, row.id), words(row), !row.greyed);
-        let item = match row.kind {
+        match row.kind {
             MenuRowKind::Action => match &row.picture {
                 Some(picture) => Self::Pictured(IconMenuItem::with_id(
                     id,
@@ -138,11 +138,7 @@ impl Item {
             MenuRowKind::Menu | MenuRowKind::WindowMenu | MenuRowKind::HelpMenu => {
                 Self::Menu(Submenu::with_id(id, words, enabled))
             }
-        };
-        if row.keys.is_some() {
-            item.hold(row.keys.as_deref());
         }
-        item
     }
 
     fn item(&self) -> &dyn IsMenuItem {
@@ -155,22 +151,16 @@ impl Item {
         }
     }
 
-    /// Gives it the shortcut `keys`, or none. A key the system has no sign for shows no shortcut: the
+    /// Gives it the shortcut `keys`. A key the system has no sign for shows no shortcut: the
     /// row is chosen all the same.
-    fn hold(&self, keys: Option<&str>) {
-        let keys = keys.and_then(Keys::read);
-        let (place, sign) = match keys {
-            None => (None, None),
-            Some(Keys::Place(place)) => (Some(place), None),
-            Some(Keys::Sign(sign)) => (None, Some(sign)),
-        };
-        let _no_sign = match (self, sign) {
-            (Self::Plain(item), None) => item.set_accelerator(place),
-            (Self::Plain(item), sign) => item.set_key_accelerator(sign),
-            (Self::Pictured(item), None) => item.set_accelerator(place),
-            (Self::Pictured(item), sign) => item.set_key_accelerator(sign),
-            (Self::Tick(item), None) => item.set_accelerator(place),
-            (Self::Tick(item), sign) => item.set_key_accelerator(sign),
+    fn hold(&self, keys: Keys) {
+        let _no_sign = match (self, keys) {
+            (Self::Plain(item), Keys::Place(place)) => item.set_accelerator(Some(place)),
+            (Self::Plain(item), Keys::Sign(sign)) => item.set_key_accelerator(Some(sign)),
+            (Self::Pictured(item), Keys::Place(place)) => item.set_accelerator(Some(place)),
+            (Self::Pictured(item), Keys::Sign(sign)) => item.set_key_accelerator(Some(sign)),
+            (Self::Tick(item), Keys::Place(place)) => item.set_accelerator(Some(place)),
+            (Self::Tick(item), Keys::Sign(sign)) => item.set_key_accelerator(Some(sign)),
             (Self::Menu(_) | Self::Fixed(_), _) => Ok(()),
         };
     }
@@ -251,6 +241,11 @@ impl Built {
             match above {
                 Some(Item::Menu(above)) => above.append(item.item())?,
                 _ => menu.append(item.item())?,
+            }
+            // Once it is in its menu: `muda` refuses there a row that holds a key without a sign,
+            // and the whole menu with it.
+            if let Some(keys) = row.keys.as_deref().and_then(Keys::read) {
+                item.hold(keys);
             }
             if row.kind.holds_rows() {
                 menus.insert(row.id, items.len());
