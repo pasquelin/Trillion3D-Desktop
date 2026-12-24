@@ -63,6 +63,30 @@ Hidden, the panel costs nothing: it has no thread, no pass and no buffer, and it
 
 The page "Debug" of the settings of the editor shows them.
 
+## The Debug panel of the editor
+
+The editor has a panel of its own (Window › Show › Engine debugging), which reads the same figures and says in a
+sentence what limits the image. `editor.debug.get` gives a program all it says.
+
+- **In motion**, the line of the graphics card is the mean of the last images; the slowest step is that
+  of the last image measured.
+- **At rest**, both are of the last image. The card gives the time of an image a few images late: the
+  panel reads that time alone until the last image, `editor.debug.card_readings` times at most (8 by
+  default, 0 to 64; 0 reads none). It asks for no image. The sentence is written from the lines shown.
+- **Hidden**, the window draws nothing: the panel says "paused, window hidden", and `editor.debug.get`
+  answers `limited_by: "hidden"`. Shown again, it is at rest until the view moves.
+
+| `limited_by` | What it means |
+|--------------|---------------|
+| `gpu`, `cpu`, `both` | the graphics card, the processor or both take more than the time of an image |
+| `display` | both end in time, and the image waits for its turn on the screen |
+| `memory` | the memory of the graphics card is nearly full |
+| `nothing` | the image keeps the rate of the screen |
+| `still` | the view is at rest: the sentence then says what limited its last images |
+| `hidden` | the window is hidden: the editor draws nothing |
+| `stopped` | the engine stopped: nothing is measured |
+| `unknown` | not enough measures yet |
+
 ## What it does not change
 
 The panel is drawn over the output of a window. The texture of a view, and the file that

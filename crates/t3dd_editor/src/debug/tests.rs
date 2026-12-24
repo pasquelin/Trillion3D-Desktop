@@ -7,7 +7,7 @@ use serde_json::json;
 use t3dd_controls::canvas::{Canvas, rgb};
 use t3dd_controls::widgets::{MeasureState, Rect};
 
-use super::reader::{Pace, Reader, Said};
+use super::reader::{Ended, Pace, Reader, Said};
 use super::rows::{self, ROWS, Row, Section};
 use super::view::{DebugHit, Dropped, Pill, paint};
 use super::{Cause, Chart, Debug, Focus, Measures, NO_VALUE, Shown};
@@ -774,6 +774,7 @@ fn pace(period: Duration) -> Pace {
         period,
         figures: Duration::ZERO,
         steps: 8,
+        card: 8,
         waits: false,
     }
 }
@@ -904,6 +905,183 @@ fn a_still_view_is_read_no_more() {
         reader.image(now, period);
     }
     assert!(reader.due.is_some(), "the view moved");
+}
+
+/// The time of a last image timed late by the card, in the answer of `gpu.timing.get`: the image
+/// `number`, drawn in `gpu` milliseconds, its one step half of it.
+fn timed(number: u64, gpu: u64) -> serde_json::Value {
+    json!({"image": number, "gpu_ns": gpu * MILLI, "ranges": [
+        {"label": "render_shade_plain", "depth": 0, "begin_ns": 0, "end_ns": gpu * MILLI / 2}]})
+}
+
+/// A view stops at the image 92, the times of the card read up to the image 90.
+fn stopped_at_92(debug: &mut Debug, (period, cpu, gpu): (u64, u64, u64)) {
+    read(debug, (period, cpu, gpu));
+    debug.begin(true);
+    let last = [91, 92].map(|image| json!({"image": image, "period_ns": period * MILLI}));
+    debug.take(rows::HISTORY, &json!({"images": last, "last": 92}));
+    debug.end();
+}
+
+/// At rest, the line of the card and that of the slowest step are of the last image, never of the images
+/// the editor draws to show them. Fault to see failing: both left on the image 90, the last the card had
+/// timed when the view stopped.
+#[test]
+fn the_card_is_read_until_the_last_image() {
+    let mut debug = debug();
+    stopped_at_92(&mut debug, (24, 5, 22));
+    assert!(debug.awaits_card());
+    let late = json!({"images": [timed(91, 18), timed(92, 20), timed(93, 60)]});
+    debug.begin(true);
+    debug.take(rows::TIMING, &late);
+    debug.end();
+    assert_eq!(debug.text(Row::Card), "20,00\u{a0}ms");
+    assert!(debug.text(Row::SlowestStep).ends_with("10,00\u{a0}ms"));
+    assert!(!debug.awaits_card(), "read");
+    // In a movement, the card is the mean of its images.
+    debug.begin(false);
+    read(&mut debug, (24, 5, 22));
+    assert_eq!(debug.text(Row::Card), "22,00\u{a0}ms");
+    // A card that gives no time is waited for no more.
+    debug = self::debug();
+    stopped_at_92(&mut debug, (24, 5, 22));
+    assert!(debug.awaits_card());
+    debug.refused(rows::TIMING);
+    assert!(!debug.awaits_card());
+}
+
+/// The times of a last image that never come are asked a bounded number of times, alone, then never;
+/// they end as soon as they come, and an image of the view starts it all again. Fault to see failing: a
+/// view at rest that wakes for ever.
+#[test]
+fn a_card_that_says_nothing_leaves_the_view_at_rest() {
+    let (_turn, _host, _session, link) = crate::test_kit::opened_on_host(0);
+    let Ok(source) = link.source_beside() else {
+        panic!("the host gives a source");
+    };
+    let mut reader = Reader::new(source);
+    let mut debug = debug();
+    let period = Duration::from_millis(1);
+    let mut now = Instant::now();
+    let mut settle = |reader: &mut Reader, debug: &mut Debug, comes: Option<usize>| {
+        let mut alone = 0;
+        while reader.due.is_some() {
+            now += period * 2;
+            reader.read(debug, now, pace(period));
+            assert!(crate::test_kit::until(|| {
+                reader.answers(debug, |_| {});
+                reader.settled()
+            }));
+            alone += usize::from(reader.ended() == Some(Ended::Card));
+            // This host draws nothing: its images and what its card says are given here.
+            if debug.image_numbers.is_empty() {
+                debug.take(
+                    rows::HISTORY,
+                    &json!({"images": [{"image": 92, "period_ns": 24 * MILLI}], "last": 92}),
+                );
+            }
+            let came = comes.is_some_and(|comes| alone >= comes);
+            let images = if came {
+                vec![timed(92, 20)]
+            } else {
+                Vec::new()
+            };
+            debug.take(rows::TIMING, &json!({"images": images}));
+            debug.end();
+            reader.follow_card(debug, now, period);
+            assert!(alone <= 8, "it reads on by itself");
+        }
+        alone
+    };
+    assert_eq!(settle(&mut reader, &mut debug, None), 8);
+    reader.image(Instant::now(), period);
+    assert_eq!(settle(&mut reader, &mut debug, Some(2)), 2);
+    assert_eq!(debug.text(Row::Card), "20,00\u{a0}ms");
+}
+
+/// At rest, the sentence says what the lines say, numbers and cause. Fault to see failing: the sentence
+/// of the movement kept, « 22,00 ms » above a line that reads « 9,00 ms ».
+#[test]
+fn the_sentence_of_a_view_at_rest_is_that_of_its_lines() {
+    let late = |debug: &mut Debug, gpu: u64| {
+        debug.begin(true);
+        debug.take(rows::TIMING, &json!({"images": [timed(92, gpu)]}));
+        debug.end();
+    };
+    let mut debug = debug();
+    stopped_at_92(&mut debug, (24, 5, 22));
+    late(&mut debug, 20);
+    let step = debug.text(Row::SlowestStep).to_owned();
+    let said = debug.sentence();
+    assert!(
+        said.contains("20,00\u{a0}ms") && said.contains(&step),
+        "{said}"
+    );
+    assert_eq!(debug.section(), Section::Steps);
+    // The last image ended in time: the card is accused no more, the time of an image stands for the rate.
+    debug = self::debug();
+    stopped_at_92(&mut debug, (24, 5, 22));
+    late(&mut debug, 9);
+    let said = debug.sentence();
+    assert!(
+        said.contains("24,00\u{a0}ms") && !said.contains("22,00"),
+        "{said}"
+    );
+    assert_eq!(debug.section(), Section::Image);
+    // At the rate of the screen, that rate is said, never « at rest »; a last image late is said.
+    debug = self::debug();
+    stopped_at_92(&mut debug, (16, 5, 9));
+    let nothing = "elle suit le rythme de l’écran, 60\u{a0}Hz";
+    assert!(debug.sentence().contains(nothing), "{}", debug.sentence());
+    late(&mut debug, 30);
+    assert!(!debug.sentence().contains(nothing), "{}", debug.sentence());
+    assert!(debug.sentence().contains("30,00\u{a0}ms"));
+    // Another language: the same cause.
+    debug.speak(Language::English);
+    let said = debug.sentence();
+    assert!(
+        said.contains("The graphics card") && said.contains("30,00\u{a0}ms"),
+        "{said}"
+    );
+}
+
+/// A window hidden is said paused, by its line, its sentence and a command, whatever the last images
+/// were; seen again, it is at rest. Fault to see failing: « 42 FPS », and nothing that limits the image,
+/// before a window that draws nothing.
+#[test]
+fn a_window_hidden_is_said_paused() {
+    let mut bench = Bench::new();
+    let debug = &mut bench.session.debug;
+    read(debug, (24, 5, 22));
+    debug.hide(true);
+    let version = debug.version;
+    debug.hide(true);
+    assert_eq!(debug.version, version, "said once");
+    // An answer still on its way changes nothing of it.
+    debug.end();
+    assert_eq!(debug.text(Row::Rate), "en pause, fenêtre cachée");
+    for row in super::TIMES {
+        assert_eq!(debug.state(row), None, "{row:?}");
+        assert!(
+            debug
+                .why(row as u8)
+                .is_some_and(|why| why.contains("cachée"))
+        );
+    }
+    let state = bench.state();
+    assert_eq!(state.limited_by, "hidden");
+    assert!(state.sentence.starts_with("En pause, fenêtre cachée"));
+    assert_eq!(state.lines[Row::Rate.rank()].value, None);
+    let debug = &mut bench.session.debug;
+    debug.hide(false);
+    assert_eq!(
+        (debug.cause, debug.text(Row::Rate)),
+        (Cause::Still, "au repos")
+    );
+    // An engine stopped stays said so.
+    debug.stop();
+    debug.hide(true);
+    assert_eq!(debug.cause, Cause::Stopped);
 }
 
 /// The images of a window at rest, each after a rest, as the engine says it.

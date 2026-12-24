@@ -426,14 +426,14 @@ enum RescueAsked {
 }
 
 /// Begins to end the rescue copies as `session` closes, its savings ended
-/// ([`ClosingFiles::finish`]), on a thread started by `start`: `failed`, or with savings `refused`,
-/// the changes the scene still has are in no file, and their copy is written; else the copy it was
-/// restored from goes when the scene is saved, or when the person forgets its changes. The copies
-/// kept are let go. None when there is nothing to do; `Err` with what is told when the thread
-/// cannot do it.
+/// ([`ClosingFiles::finish`]), on a thread started by `start`: closed without its person being asked
+/// (`unasked`: the editor failed, the system asked its end), or with savings `refused`, the changes the
+/// scene still has are in no file, and their copy is written; else the copy it was restored from goes
+/// when the scene is saved, or when the person forgets its changes. The copies kept are let go. None
+/// when there is nothing to do; `Err` with what is told when the thread cannot do it.
 pub(crate) fn begin_rescue(
     session: &mut Session,
-    (failed, refused): (bool, &[SaveRefused]),
+    (unasked, refused): (bool, &[SaveRefused]),
     start: impl FnOnce() -> std::io::Result<SceneFiles>,
 ) -> Option<Result<RescueEnding, RescueEnd>> {
     let editor = &session.editor;
@@ -443,7 +443,7 @@ pub(crate) fn begin_rescue(
         .is_some_and(|call| !call.unwaited && call.forgets == Some(editor.history.point()));
     let mut jobs = Vec::new();
     let mut asked = RescueAsked::Nothing;
-    if unsaved && (failed || !refused.is_empty()) {
+    if unsaved && (unasked || !refused.is_empty()) {
         let key = session.ids.next();
         if let Some(copy) = session.editor.rescue.target(key) {
             match rescue_job(session, (&copy, key), refused) {

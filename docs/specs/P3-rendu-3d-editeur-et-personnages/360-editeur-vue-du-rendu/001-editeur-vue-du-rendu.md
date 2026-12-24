@@ -85,6 +85,15 @@ et une ligne en travers pour chacune. La pastille n'en a pas : son chiffre est �
   `editor.debug.follow_ms` après elle. Le temps que l'image a pris compte en entier : une vraie lenteur reste rouge.
 - Taper au clavier n'est pas un mouvement : l'usager se repose entre deux touches, et aucune image n'est lente.
 - Une fenêtre cachée est au repos, même si elle est cachée pendant un mouvement.
+- La carte graphique donne le temps d'une image quelques images plus tard. Au repos, le panneau relit donc ce temps
+  seul, jusqu'à la dernière image, `editor.debug.card_readings` fois au plus. Il ne demande aucune image pour cela.
+  L'éditeur ne redessine le panneau que si un chiffre affiché a changé.
+- Au repos, la ligne « carte graphique » et celle de l'étape la plus lente parlent de la même image : la dernière.
+  En mouvement, la première est une moyenne, la seconde dit la dernière image mesurée. Leurs infobulles le disent.
+- Au repos, la phrase est refaite à partir des lignes affichées : mêmes nombres, et une cause qui s'accorde avec eux.
+
+**Une fenêtre cachée** dit « en pause, fenêtre cachée », sur la ligne des images par seconde et dans la phrase. Rien
+n'y est rouge. `editor.debug.get` rend `limited_by: "hidden"`. Un moteur arrêté reste dit arrêté.
 - Le moteur en déduit ses mesures (`debug_panel.status`) et le publie image par image : `after_rest`, dans
   `frame.history.read`. Sans parole de qui peint, un rafraîchissement sans nouveauté reste un repos, comme avant.
 
