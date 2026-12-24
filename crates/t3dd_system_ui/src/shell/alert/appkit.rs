@@ -30,7 +30,7 @@ fn code_of(place: u32) -> NSModalResponse {
 /// an alert without any has a code of its own.
 fn place_of(code: NSModalResponse, count: u32) -> Option<u32> {
     if count == 0 {
-        return code.is_positive().then_some(0);
+        return (!code.is_negative()).then_some(0);
     }
     (0..count).find(|&place| code_of(place) == code)
 }
