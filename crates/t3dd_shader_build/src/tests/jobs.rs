@@ -101,6 +101,7 @@ pub(crate) fn request_of(folder: &Path, kept: &Path, apis: &[PackageApi]) -> Bui
             shared_cache_dir: None,
             max_processes: NonZeroU32::MIN.saturating_add(3),
             deadline: TEST_WAIT_LIMIT,
+            message_characters: settings.job.message_characters,
             tools: ToolPaths::default(),
             slang_version: settings.build.slang_version,
             root: kept.to_path_buf(),
@@ -417,6 +418,42 @@ fn compiler_crash_fails_one_job() -> Outcome {
     }
     let kept_results = JobCache::new(kept.join("cache"), None).size().entries;
     assert_eq!(kept_results, u64::from(VALUES), "the others are kept");
+    Ok(())
+}
+
+/// `shader_build.job.message_characters` says how much of what a compiler says is kept: a short
+/// one cuts the end of the same message. Fault: a length written in the code.
+#[test]
+fn a_message_is_kept_to_its_setting() -> Outcome {
+    let (_folder, folder, kept) = place("message", &["crash"])?;
+    let mut request = request(&folder, &kept);
+    let said_by = |request: &BuildRequest| -> Outcome<String> {
+        let report = built(request)?;
+        let failure = report.failures.first().ok_or("the compiler crashes")?;
+        Ok(failure.error.to_string())
+    };
+    let whole = said_by(&request)?;
+    request.options.message_characters = 1;
+    let cut = said_by(&request)?;
+    assert!(cut.len() < whole.len(), "{cut} is shorter than {whole}");
+    Ok(())
+}
+
+/// `shader_build.job_cache.work_keep_s` says when the folder a stopped build left is swept: kept
+/// before it, removed after. Fault: an age written in the code.
+#[test]
+fn a_left_folder_of_work_is_kept_as_long_as_its_setting() -> Outcome {
+    let kept = TestFolder::new("work-keep");
+    let cache = JobCache::new(kept.path().join("cache"), None);
+    let _left = cache.work_folder()?;
+    let settings = BuildSettings::default();
+    assert_eq!(cache.trim(0, settings.job_cache.work_keep()), 0);
+    assert_eq!(work_folders(kept.path()), 1, "it is kept for its time");
+    let swept = until_within(TEST_WAIT_LIMIT, PAUSE, &mut || {
+        cache.trim(0, Duration::ZERO);
+        work_folders(kept.path()) == 0
+    });
+    assert!(swept, "it is removed past its time");
     Ok(())
 }
 
