@@ -56,9 +56,26 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 
 ## Pas encore fait
 
-Le pas 8 n'est pas fini. Il reste, chacun sur sa branche :
+Le pas 8 n'est pas fini. Il reste, sur sa branche :
 
-1. Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
+- Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
+
+### Pourquoi le redémarrage de l'hôte demande son propre lot
+
+| Fait lu dans le code | Conséquence |
+|---|---|
+| `MainThreadEngine::run` garde le fil principal, du départ de la boucle du système à sa fin (`t3dd_engine/src/run/main_thread.rs`) | Un second moteur ne reçoit pas le fil principal tant que la boucle du premier tourne |
+| `WinitBackend::run` prend la boucle du système et la rend finie ; le système n'en permet qu'une par processus | L'éditeur ne peut ni refaire sa boucle, ni l'appeler dans elle-même |
+| `run_app_on_demand` de `winit` relance une boucle, mais sa documentation dit qu'aucun état de fenêtre ne passe d'un tour à l'autre | Les fenêtres ouvertes de l'éditeur seraient hors du contrat de `winit` |
+| Le premier moteur ferme le fichier du journal après sa boucle (`after_the_end`) | Il fermerait le fichier du second, s'ils se recouvraient |
+| La session, l'en-tête, le débogage, l'accord d'une IA et l'écran tiennent le registre du moteur | Chacun doit lâcher l'ancien registre et prendre le nouveau, sans perdre ce qui n'est pas enregistré |
+
+Voie proposée, à valider par le mainteneur :
+
+1. Le moteur donne sa boucle par pas : commencer, servir un tour, finir. Il ne garde plus le fil principal.
+2. L'éditeur fait tourner la boucle du système de son ouverture à sa fermeture. Il sert le moteur présent à chaque tour.
+3. À l'ouverture d'un projet, l'éditeur continue sur son propre registre, arrête l'ancien moteur hors de l'image, puis démarre l'autre.
+4. Quand le nouvel hôte sert, la session prend son registre. S'il ne démarre pas, l'éditeur continue seul et le dit.
 
 ## Rapport
 
