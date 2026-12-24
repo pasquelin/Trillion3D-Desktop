@@ -293,6 +293,9 @@ les faits de la vue à ceux de l'image d'avant. Ces faits sont des mots du proce
 - La gigue n'existe pas encore. Son fait viendra avec la passe qui la lit.
 - Une scène montrée par deux sorties : la sortie qui n'a pas porté le changement dessine aussi une image
   quand l'image de l'autre est partie.
+- Deux vues d'une sortie ont chacune leur interrupteur. L'élimination, commune, passe si l'une des deux dessine.
+- La dernière passe de la vue dit quelle texture porte son image. Elle s'éteint avec la vue : une passe commune
+  qui nommerait l'image d'une vue éteinte partirait d'une disposition fausse, sous une API qui la garde.
 - La section de la scène a son interrupteur : sans rien à porter, ni envoi ni application.
 - Un crochet d'un autre module peut lire ce que le rendu ignore. Il garde donc sa vue allumée, sauf s'il
   dit le contraire (`SectionHook::rests`).
