@@ -4,8 +4,9 @@
 //!
 //! It keeps no image going: only an image of a movement asks a reading ([`Reader::image`], told by
 //! [`crate::movement`]), never one of the editor for itself, whatever asked it. Once the movement
-//! stops, it reads one last time, then sleeps. A still view is thus never drawn again for it, but the
-//! once that shows its last measures.
+//! stops, it reads one last time, then only the times of the graphics card, which come a few images
+//! late, until that of the last image (`editor.debug.card_readings` times at most), then sleeps. A still
+//! view is thus never drawn again for it, but to show its last measures.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -45,6 +46,8 @@ pub(crate) struct Pace {
     pub(crate) figures: Duration,
     /// The last images whose steps are asked.
     pub(crate) steps: u32,
+    /// The most readings of the graphics card alone once the view stopped.
+    pub(crate) card: u32,
     /// Whether an image is wanted that did not leave yet: a view that waits for it is not still.
     pub(crate) waits: bool,
 }
@@ -95,6 +98,16 @@ impl Said {
     }
 }
 
+/// A reading that ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// Every command, and the time it took on the loop.
+    Whole(Duration),
+    /// The times of the graphics card alone: its cost is not said, as a line written again would draw
+    /// a view at rest again.
+    Card,
+}
+
 /// The reading of the engine by the debugging.
 pub(crate) struct Reader {
     commands: Arc<Registry>,
@@ -105,10 +118,15 @@ pub(crate) struct Reader {
     pub(crate) due: Option<Instant>,
     /// Whether an image of a movement was drawn since the last reading.
     moved: bool,
+    /// The readings of the graphics card alone still allowed since the view stopped; none while it
+    /// moves.
+    card_left: Option<u32>,
     /// The time its last reading took on the loop, its commands sent and its answers read.
     spent: Duration,
     /// Whether the time of the last reading was not given yet.
     untold: bool,
+    /// Whether the last reading is of the graphics card alone.
+    card_alone: bool,
     /// Whether it asked the engine to measure, its measures being hidden.
     measuring: bool,
     /// Whether that was asked since its measures were last seen shown.
@@ -124,8 +142,10 @@ impl Reader {
             awaited: Vec::with_capacity(READING + ASKED_MOST),
             due: Some(Instant::now()),
             moved: true,
+            card_left: None,
             spent: Duration::ZERO,
             untold: false,
+            card_alone: false,
             measuring: false,
             asked: false,
         }
@@ -178,9 +198,19 @@ impl Reader {
         let moved = std::mem::take(&mut self.moved) || pace.waits;
         self.due = moved.then(|| now + pace.period.max(pace.figures));
         debug.begin(!moved);
-        let began = Instant::now();
-        let history = history_args(debug);
         let steps = format!(r#"{{"images":{},"limit":{RANGES}}}"#, pace.steps);
+        if let Some(left) = self.card_left.filter(|_| !moved) {
+            // Read whole since the view stopped: only the times of the card are still to come.
+            self.card_left = Some(left.saturating_sub(1));
+            if let Some(envelope) = self.send(rows::TIMING, &steps, For::Reading) {
+                self.take(debug, rows::TIMING, &envelope);
+            }
+            (self.untold, self.card_alone) = (true, true);
+            return;
+        }
+        let began = Instant::now();
+        self.card_left = (!moved).then_some(pace.card);
+        let history = history_args(debug);
         let asked = [
             (rows::MEASURES, NO_ARGS),
             (rows::HISTORY, history.as_str()),
@@ -203,7 +233,7 @@ impl Reader {
             }
         }
         self.spent = began.elapsed();
-        self.untold = true;
+        (self.untold, self.card_alone) = (true, false);
     }
 
     /// Plays `command` with `args` for a person: its answer comes by [`Self::answers`]; at once when
@@ -338,10 +368,23 @@ impl Reader {
         !self.awaited.iter().any(|one| one.what == For::Reading)
     }
 
-    /// The time the last reading took on the loop, given once, when all its answers came: a line
-    /// written again at each image it shows would ask the next.
-    pub(crate) fn ended(&mut self) -> Option<Duration> {
-        (self.settled() && std::mem::take(&mut self.untold)).then_some(self.spent)
+    /// Reads the card again `wait` after `now` while the time of the last image of a view that stopped is
+    /// still to come in `debug`, a bounded number of times; it asks for no image.
+    pub(crate) fn follow_card(&mut self, debug: &Debug, now: Instant, wait: Duration) {
+        if self.due.is_none() && self.card_left.is_some_and(|left| left > 0) && debug.awaits_card()
+        {
+            self.due = Some(now + wait);
+        }
+    }
+
+    /// The last reading, given once, when all its answers came: a line written again at each image it
+    /// shows would ask the next.
+    pub(crate) fn ended(&mut self) -> Option<Ended> {
+        (self.settled() && std::mem::take(&mut self.untold)).then_some(if self.card_alone {
+            Ended::Card
+        } else {
+            Ended::Whole(self.spent)
+        })
     }
 }
 

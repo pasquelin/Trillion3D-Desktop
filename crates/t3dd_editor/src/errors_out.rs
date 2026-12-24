@@ -10,6 +10,7 @@ use t3dd_base::HeldErrors;
 const WRITER_THREAD: &str = "errors-out";
 
 /// The stream of errors held by the editor, until its close; or written as the lines are said.
+#[derive(Default)]
 pub(crate) struct ErrorsOut {
     held: Option<HeldErrors>,
 }

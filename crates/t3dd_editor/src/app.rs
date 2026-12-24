@@ -180,6 +180,8 @@ pub(crate) enum Wake {
     TestImage,
     /// The thread of the files of the scenes opened or saved a scene.
     SceneFile,
+    /// The system asks the program to stop.
+    SystemStop,
 }
 
 /// The answer of the box of the system held in `slot`, with what it holds besides, once it gave
@@ -9726,6 +9728,8 @@ struct App {
     #[cfg(feature = "self-test")]
     person: Option<self_test_loop::SelfTestFolders>,
     proxy: WakeSender,
+    /// What the system asks of the program, heard until its end.
+    system_stop: system_stop::SystemStop,
     running: Option<Running>,
     stats: Stats,
     /// What the self-test and `--spin` check at their end of the images they asked.
@@ -9753,6 +9757,7 @@ impl App {
         proxy: WakeSender,
         (events, errors): (EventsLog, crate::errors_out::ErrorsOut),
     ) -> Self {
+        let system_stop = system_stop::SystemStop::listening(proxy.clone());
         Self {
             events,
             errors,
@@ -9765,6 +9770,7 @@ impl App {
             end_bound: None,
             #[cfg(feature = "self-test")]
             person: None,
+            system_stop,
             proxy,
             running: None,
             stats: Stats::default(),
@@ -11912,9 +11918,10 @@ impl App {
                 .events
                 .fact(format_args!("the scene is not written: {path} {why}"));
         }
-        // The changes no file holds, the editor failed or a saving not finished, are kept in a
-        // rescue copy, written while the rest ends.
-        let lost = (self.failure.is_some(), refused.as_slice());
+        // The changes no file holds, the editor failed, the system asked its end or a saving not
+        // finished, are kept in a rescue copy, written while the rest ends.
+        let unasked = self.failure.is_some() || self.system_stop.asked();
+        let lost = (unasked, refused.as_slice());
         let rescue = begin_rescue(&mut running.session, lost, start);
         // The programs of the test images stopped, their folder removed meanwhile too.
         let images = running.children.take().map(crate::child::Children::end);
@@ -12819,6 +12826,11 @@ impl App {
 
     /// Takes what another thread woke the loop for.
     fn take_wake(&mut self, wake: Wake) {
+        // Before the window opens too: it then never does.
+        if matches!(wake, Wake::SystemStop) {
+            self.system_stop.ask();
+            return;
+        }
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -12850,11 +12862,13 @@ impl App {
             // What the host answered, the copies of the sets followed, the events of the topics
             // the window follows: read now, a turn of the loop asked only when something moved.
             Wake::EngineHost => running.read_host(),
+            // Taken above, with or without a window.
+            Wake::SystemStop => {}
         }
     }
 
     fn resumed(&mut self, turn: &LoopTurn<'_>) {
-        if self.running.is_some() || self.finished {
+        if self.running.is_some() || self.finished || self.system_stop.asked() {
             return;
         }
         match self.start(turn) {
@@ -13171,6 +13185,9 @@ impl App {
         let now = Instant::now();
         if self.deadline.is_some_and(|deadline| now >= deadline) {
             turn.exit();
+            return;
+        }
+        if self.follow_system_stop(turn) {
             return;
         }
         // The main window shows once its header is laid: nothing is played nor drawn before.
@@ -14347,6 +14364,7 @@ mod engine_window;
 pub(crate) mod hosted;
 // What each window other than the main one does of its events.
 mod pane_receiver;
+mod system_stop;
 
 use engine_window::EngineWindow;
 pub(crate) use hosted::WINDOW;

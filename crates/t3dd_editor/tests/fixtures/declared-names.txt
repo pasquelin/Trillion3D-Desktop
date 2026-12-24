@@ -575,6 +575,7 @@ setting editor.click.slop_px
 setting editor.collections_most
 setting editor.debug.answer_characters
 setting editor.debug.card_ink
+setting editor.debug.card_readings
 setting editor.debug.follow_ms
 setting editor.debug.image_unit
 setting editor.debug.images

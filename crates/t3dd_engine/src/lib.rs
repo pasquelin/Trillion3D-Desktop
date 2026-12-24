@@ -64,6 +64,7 @@ pub use host::{
 };
 pub use run::{Engine, EngineBuilder, ExitCause, ExitReport, MainThreadEngine};
 pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_its_way};
+pub use signals::ProgramStopWatch;
 #[cfg(unix)]
 pub use signals::stop_signals_listened;
 pub use stop::StopReport;

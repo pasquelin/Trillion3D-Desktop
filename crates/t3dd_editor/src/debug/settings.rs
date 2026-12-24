@@ -62,6 +62,14 @@ pub(crate) struct DebugSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) step_images: u32,
 
+    /// The most readings of the graphics card alone once the view stopped: the card gives the time of an
+    /// image a few images after it, and a card that never gives it is asked no more. 0: none.
+    #[reflect(range(0..=64), unit = "count(readings)", editor(title = "Last readings of the graphics card", category = "debug"))]
+    #[setting(default = 8, machine = none,
+              origin = "reasoning: four seconds at the default time between two readings, far past the few images a card is late by; bounded, so that a view at rest is left alone",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) card_readings: u32,
+
     /// The longest time without a want between two images of one movement: past it, the view rested, and
     /// the time between them is no time of an image.
     #[reflect(range(5.0..=250.0), unit = "ms", editor(title = "Longest pause within a movement", category = "debug"))]
