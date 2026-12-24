@@ -34,8 +34,10 @@ fn submitted(rig: &Rig, rank: usize, name: &str) -> usize {
 }
 
 /// Draws an image of the output `rank` that nothing new comes with.
+#[track_caller]
 fn still(rig: &mut Rig, rank: usize) {
-    assert!(rig.image(rank, &[]).is_some_and(ran));
+    let end = rig.image(rank, &[]);
+    assert!(end.is_some_and(ran), "the output {rank}: {end:?}");
 }
 
 /// Puts the camera of `view` `x` metres from the origin.
