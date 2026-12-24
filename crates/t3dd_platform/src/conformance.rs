@@ -1972,8 +1972,6 @@ mod tests {
                     })
                     .count()
             };
-                ops.iter().filter(visible).count()
-            };
             for on in [false, true, false] {
                 let change = [WindowChange::Visible(on)];
                 assert!(driven.client.request_changes(list, &change).is_ok());
