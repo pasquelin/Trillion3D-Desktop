@@ -67,7 +67,7 @@ pub(crate) use port::COMPLETION_PORT;
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
 pub use request::ImageRequestHandle;
 pub use service::{
-    NoServices, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
+    LotTrim, NoServices, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
 };
 pub use waiter::{
     ConductorWaiter, LatenessReader, LatenessWindow, ParkWaiter, WaitMethod, WaitPrecision,

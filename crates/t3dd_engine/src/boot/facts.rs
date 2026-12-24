@@ -4,7 +4,7 @@
 //! `setting.facts_override`) replace what is read, and the topology the scheduler starts on is
 //! then built from the levels given.
 
-use t3dd_alloc::{DeviceClass, MachineMemoryFacts, memory_returns_to_system, pressure};
+use t3dd_alloc::{DeviceClass, MachineMemoryFacts, memory_returns_to_system, pressure_parts};
 use t3dd_base::{HostKind, HostProfile, MonotonicClock, NameKey};
 use t3dd_settings::fact_names::{
     ARCH, CLOCK_RESOLUTION_NS, CPU_ALLOWED_UNITS, CPU_AVAILABLE_TOTAL, CPU_CACHE_LINE_BYTES,
@@ -270,7 +270,7 @@ pub fn machine_facts(
         .with(MEMORY_ALLOWED_BYTES, count(memory.allowed_bytes))
         .with(
             MEMORY_PRESSURE,
-            FactValue::Text(Box::from(pressure().as_str())),
+            FactValue::Text(Box::from(pressure_parts().0.as_str())),
         )
         .with(
             MEMORY_RETURNS_TO_SYSTEM,

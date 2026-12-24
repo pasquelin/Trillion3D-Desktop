@@ -574,8 +574,8 @@ static THE_GRAPH: [Step; 4] = [
 /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md`
 /// P1.18): the example starts with the module `render_graph`; `present.output.list` names the
 /// output of the graph of its window, and `render_graph.graph.get` says its pass, the copy of the
-/// image shown. Fault: the module left out of the list (the engine does not start, `present`
-/// requiring it).
+/// image shown. Fault seen failing: the module left out of the list (the engine does not start,
+/// `present` requiring it).
 #[test]
 fn the_example_takes_the_render_graph() {
     let seen = run(

@@ -1442,6 +1442,7 @@ pub(crate) fn apply(
     };
     let finished = ctx.job_outcome() == JobState::Finished && !ctx.dry_run();
     let call = ctx.site().invocation();
+    let commands = ctx.site().registry();
     let compiler = work.compiler.take();
     let held_users = core::mem::take(&mut work.held_users);
     let mut changed_during_read = false;
@@ -1494,7 +1495,7 @@ pub(crate) fn apply(
                 service.release_user_file(profile);
             }
             if finished {
-                pose(service, call, &mut work, result)
+                pose(service, call, commands, &mut work, result)
             } else {
                 Ok((Vec::new(), Said::default()))
             }
@@ -1548,6 +1549,7 @@ pub fn written_not_applied(refused: &[String]) -> CommandError {
 fn pose(
     service: &mut SettingsService,
     call: InvocationId,
+    commands: &t3dd_command::Registry,
     work: &mut AuthorWork,
     result: &mut FileWritten,
 ) -> Result<(Vec<String>, Said), CommandError> {
@@ -1561,7 +1563,7 @@ fn pose(
             .as_ref()
             .map_or_else(Box::default, |origin| origin.path.clone());
         let ReplyOutcome::Swapped(swapped) =
-            service.apply_call(call, SettingsEntry::SwapSource(prepared))
+            service.apply_call(call, commands, SettingsEntry::SwapSource(prepared))
         else {
             return Err(crate::commands::session::internal());
         };
@@ -1611,7 +1613,7 @@ fn pose(
         let name = Box::from(registry.name(key));
         // What its judgment refuses is the answer of the call, as the refusals of its swaps
         // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 51 (c)).
-        if let Some(cleared) = clear_one(service, call, name, Source::Session) {
+        if let Some(cleared) = clear_one(service, call, commands, name, Source::Session) {
             let index = service.registry().decl_index();
             result.refused.extend(
                 cleared

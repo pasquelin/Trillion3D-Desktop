@@ -152,17 +152,24 @@ impl Package {
         }
     }
 
-    /// Takes what `slot` holds that the consumer wants, for `image`: its index copied, the
+    /// Takes what `slot` holds that the consumer wants, for `image`: its index copied from its step
+    /// of rank `opening` on (0, but for the slot that opens a run of the consumer), the
     /// family of the transforms exchanged when `taking` wants it, each channel it wants
     /// exchanged; the slot marks its key took them, and had each of their steps. No allocation:
     /// the package holds the index of the slot, checked before.
     #[inline]
-    pub(crate) fn take(&mut self, slot: &mut FrameSlot, image: FrameIndex, taking: &Taking) {
+    pub(crate) fn take(
+        &mut self,
+        slot: &mut FrameSlot,
+        image: FrameIndex,
+        taking: &Taking,
+        opening: usize,
+    ) {
         self.image = image;
         self.track = slot.track();
-        TakenStep::copy_index(slot, &mut self.steps);
+        TakenStep::copy_index(slot, opening, &mut self.steps);
         // Before the taking marks them all.
-        for (rank, step) in self.steps.iter_mut().enumerate() {
+        for (rank, step) in (opening..).zip(&mut self.steps) {
             step.had = slot.had_at(rank, taking);
         }
         slot.mark_had(taking);

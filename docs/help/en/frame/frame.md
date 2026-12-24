@@ -622,6 +622,8 @@ allocating, and without copying a single record.
   made for others is refused (`frame.channel_type_mismatch`).
 - **A consumer added while the game runs** receives a complete publication of each track it
   follows at the next step of that track, as a display just added; an asleep track wakes for it.
+  That publication is the first step it is given of the track, whatever was published before it: it
+  never shows a part of a scene.
 - **The channel presented late** (`ImageInput::late_mut`) holds, at each image, a record per
   entity the stage presents late, reserved when the stage is added
   (`frame.consumers.late_reserve`, 16 records by default). Its version moves only when a record
@@ -717,10 +719,10 @@ the copy of the index of its steps (a few numbers, never a record).
 
 ## Giving memory back
 
-A track gives memory back only at a lot of service that trims. Today two things ask it: a trim of
-the modules that stopped before its end, taken again at the next lot of service, and a peak of
-publication gone (below), which trims what the publication keeps and nothing of the world. The
-command `memory.trim` will ask it too, once it is written. A trim never runs in a
+A track gives memory back only at a lot of service that trims. Four things ask it: the command
+`memory.trim`; a rise of the memory pressure, as the settings say; a trim of the modules that
+stopped before its end, taken again at the next lot of service; and a peak of publication gone
+(below), which trims what the publication keeps and nothing of the world. A trim never runs in a
 step or an image. What a track keeps is trimmed on a worker, never on the thread of the loop. Only the
 empty packages of the slot consumers and the lanes they share are brought down on that thread, between
 two images. A background worker frees their memory too, and that of the reserve of a consumer that

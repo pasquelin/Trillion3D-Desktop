@@ -750,6 +750,59 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
     assert!(service.user_saves().is_empty());
 }
 
+/// Who subscribes while a lot runs, then writes, hears of the write, applied in that lot: whether
+/// the pass is open already or not, the topics listened to are read at the call, never only as the
+/// lot began (issue #307: a read of `event.read` that waited for its own write was answered at its
+/// deadline, with nothing). Fault: the subscribers read by `begin_lot` alone.
+#[test]
+fn a_subscriber_come_during_the_lot_hears_the_call_made_after() {
+    for open_before in [false, true] {
+        let registry = registry(FactSet::new());
+        let count = setting_key(registry.decl_index(), "demo.count");
+        let mut service = test_settings_service(registry, SAVES);
+        let commands = command_registry();
+        let write = |value| {
+            SettingsEntry::Write(write_named(
+                "demo.count",
+                SettingValue::Unsigned(value),
+                Source::Session,
+            ))
+        };
+        service.begin_lot(Nanos(1), &commands);
+        if open_before {
+            let _ = service.apply(0, write(21));
+        }
+        let (_, mut sorter) = listen(
+            &commands,
+            &[SETTING_CHANGED.name],
+            CallSource::interface(3).id(),
+        )
+        .unwrap_or_else(|error| panic!("setting.changed heard: {error}"));
+        let call = t3dd_command::InvocationId {
+            source: t3dd_command::SourceId::live(3),
+            seq: 1,
+        };
+        let _ = service.apply_call(call, &commands, write(22));
+        assert!(service.close_pass(&commands).is_some());
+        commands.sort_events(&mut sorter);
+        let topic = commands
+            .topic(SETTING_CHANGED.name)
+            .unwrap_or_else(|| panic!("setting.changed is registered"));
+        let told: Vec<_> = commands
+            .read_events(&[topic], 0, 16)
+            .events
+            .iter()
+            .filter_map(|record| SettingChangedEvent::from_words(&record.payload))
+            .map(|event| (event.key, event.new))
+            .collect();
+        assert_eq!(
+            told,
+            [(count, Some(SettingValue::Unsigned(22)))],
+            "the write of the subscriber, alone; the pass open before: {open_before}"
+        );
+    }
+}
+
 /// `error` says that `path` is not there: not found, with no place in a text it does not have
 /// (red if it is refused as an invalid text, or its message says a line).
 fn assert_no_such_file(

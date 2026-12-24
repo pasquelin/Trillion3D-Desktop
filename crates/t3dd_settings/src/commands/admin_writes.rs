@@ -257,7 +257,11 @@ pub(crate) fn platform_clear_check(
 }
 
 /// `setting.fact.simulate`: facts in place of the machine's.
-pub(crate) fn fact_simulate_check(
+///
+/// # Errors
+///
+/// The refusal of the marks the caller must confirm.
+pub fn fact_simulate_check(
     commands: &Registry,
     args: &FactSimulateArgs,
     grants: Grants,
@@ -267,7 +271,11 @@ pub(crate) fn fact_simulate_check(
 }
 
 /// `setting.fact.clear`: facts given back to the machine.
-pub(crate) fn fact_clear_check(
+///
+/// # Errors
+///
+/// The refusal of the marks the caller must confirm.
+pub fn fact_clear_check(
     commands: &Registry,
     args: &FactClearArgs,
     grants: Grants,
