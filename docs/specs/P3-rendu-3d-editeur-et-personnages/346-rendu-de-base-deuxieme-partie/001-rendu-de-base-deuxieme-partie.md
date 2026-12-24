@@ -35,6 +35,18 @@
   trop ancienne pour `sealed-draw` : les essais sur la carte n'ont donc pas encore tourné.
 - Le banc compile, ses propres essais passent. Il n'a pas été lancé.
 
+### Ce que la relecture a corrigé
+
+| Défaut | Correction |
+|---|---|
+| au-delà de 32 bits, la somme des paquets candidats faisait lire des paquets hors du maillage | l'image ne dessine aucun paquet et le dit (partie 004, §3.10) |
+| un nom de maillage sans place demandait toujours plus de mémoire, à chaque service | un nom demande une place, et attend le délai d'un refus de mémoire |
+| un envoi demandé pendant une image pouvait faire rejouer les copies d'une image d'avant | la tête de l'image décide seule de ce qu'elle envoie |
+| `render.instance.get` répondait pour une entité détruite dont une autre a pris l'indice en attente | la génération est comparée |
+| `render.instance.list` gardait la scène longtemps : une image pouvait la manquer | des prêts courts ; l'écriture vient après |
+| `render.mesh.create` ne relançait pas un maillage en échec | la même forme demandée à nouveau se construit à nouveau |
+| le banc pouvait compter des images de chauffe | un seul fil écrit le compte des images |
+
 ### Ce qui reste
 
 - L'étape `sealed-draw` sur la vraie carte, avec les fautes des essais qui y tournent.
@@ -44,6 +56,9 @@
 - Les temps de la carte de `render.stats.read` et de `render.view.get` (#179).
 - La visibilité de chaque instance par vue : elle vient avec les bits de `rendu-occlusion`.
 - `render.policy.measure`, avec les bancs de chemins.
+- `render.mesh.create` accepte une forme impossible, un rayon nul par exemple. L'échec vient après, par
+  `render.mesh_failed` et par l'état du maillage.
+- L'élimination commune à deux vues traite aussi celle qui est immobile, quand l'autre dessine.
 - Sous une API qui garde la disposition des images (Vulkan, Direct3D 12) : une passe qui lit l'image d'une vue
   éteinte part d'une disposition fausse (`t3dd_render_graph`, `compile/cuts.rs`). Metal n'est pas touché. Le rendu
   l'évite dans ses passes ; la passe finale de `present` le demandera au graphe.
