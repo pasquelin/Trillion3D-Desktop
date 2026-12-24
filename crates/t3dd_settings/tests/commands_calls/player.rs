@@ -131,8 +131,8 @@ fn user_write_by_call_allocates_nothing_in_steady_state() {
         let mut version = None;
         let counted = allocations_of!(|| {
             service.begin_lot(Nanos(round), commands);
-            let _ = service.apply_call(live, first);
-            let _ = service.apply_call(replayed, second);
+            let _ = service.apply_call(live, commands, first);
+            let _ = service.apply_call(replayed, commands, second);
             version = service.close_pass(commands);
         });
         if let Some(version) = version {

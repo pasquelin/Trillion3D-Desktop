@@ -213,8 +213,15 @@ impl SettingsRegistry {
         version
     }
 
-    /// Whether `setting.origin.changed` has a subscriber, from the next pass opened on: its events
-    /// are made only then. The service says it at each batch; without it, none is made.
+    /// Whether `setting.changed` has a subscriber, in the pass open from now on: its events are made
+    /// only then. A pass opened later says it itself (`open_pass`). The service says it at each batch
+    /// and at each call.
+    pub fn follow_changes(&mut self, followed: bool) {
+        self.pass.subscribed = followed;
+    }
+
+    /// Whether `setting.origin.changed` has a subscriber, from now on: its events are made only
+    /// then. The service says it at each batch and at each call; without it, none is made.
     pub fn follow_origins(&mut self, followed: bool) {
         self.pass.origins_followed = followed;
     }

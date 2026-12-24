@@ -509,6 +509,7 @@ pub(crate) fn import_prepare(
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     let call = ctx.site().invocation();
+    let commands = ctx.site().registry();
     let dry_run = ctx.site().dry_run();
     if let Some(path) = &args.path {
         if !args.values.is_empty() {
@@ -541,7 +542,7 @@ pub(crate) fn import_prepare(
                 let outcome = if dry_run {
                     crate::commands::session::try_write(service.registry(), &set, Source::Session)
                 } else {
-                    crate::commands::session::write(service, call, &set, Source::Session)
+                    crate::commands::session::write(service, call, commands, &set, Source::Session)
                 };
                 match outcome {
                     Ok(outcome) => {
@@ -660,11 +661,12 @@ pub(crate) fn import_apply(
         return Ok(JobStep::Done);
     };
     let call = ctx.site().invocation();
+    let commands = ctx.site().registry();
     ctx.with_module_state::<SettingsService, _>(|service| {
         // The file swapped in: its answer gives what it posed, counted by the swap itself, and
         // every refusal, the reading's and the registry's, once each.
         let ReplyOutcome::Swapped(swapped) =
-            service.apply_call(call, SettingsEntry::SwapSource(prepared))
+            service.apply_call(call, commands, SettingsEntry::SwapSource(prepared))
         else {
             return Err(internal());
         };
