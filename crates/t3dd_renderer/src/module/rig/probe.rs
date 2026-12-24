@@ -44,7 +44,7 @@ pub(in crate::module) const DEPTH_GROUP_SIDE: u32 = 8;
 const ROW_ALIGN: u32 = 256;
 /// Fixed (test): the bytes of the largest texel read.
 const TEXEL_BYTES: u32 = 8;
-/// Fixed (test): the least bytes of a case: the lists of the tests are far under a mebibyte.
+/// Fixed (test): the least bytes of a case: the lists of most tests are far under a mebibyte.
 const CASE_BYTES: u64 = 1 << 20;
 /// Fixed (test): the bytes kept, so that the graph keeps the pass: those of a word.
 const KEPT_BYTES: u64 = 4;
@@ -133,7 +133,8 @@ pub(in crate::module) struct DepthCopyPush {
 
 /// What the hook and the test share.
 pub(in crate::module) struct Probe {
-    ring: ReadbackRing,
+    /// Its cases hold the lists of the last view asked.
+    ring: Mutex<ReadbackRing>,
     /// The most pixels of a view.
     extent: [u32; EXTENT_AXES],
     /// The view to read at its next image, as a word; zero for none.
@@ -142,6 +143,13 @@ pub(in crate::module) struct Probe {
     meshlets: AtomicU32,
     under_way: Mutex<Option<([u32; EXTENT_AXES], Tickets)>>,
     read: Mutex<[Option<Reading>; READINGS]>,
+}
+
+/// A ring whose cases, one for each reading of an image, hold `case` bytes.
+fn ring_of(device: &GpuDevice, case: u64) -> ReadbackRing {
+    device
+        .create_readback_ring(saturated_u32(READINGS), case)
+        .unwrap_or_else(|error| panic!("a ring of reading back: {error}"))
 }
 
 /// The bytes of `count` values of `T`.
@@ -154,11 +162,8 @@ impl Probe {
     pub(in crate::module) fn new(device: &GpuDevice, extent: [u32; EXTENT_AXES]) -> Self {
         let row = (extent[0] * TEXEL_BYTES).next_multiple_of(ROW_ALIGN);
         let case = (u64::from(row) * u64::from(extent[1])).max(CASE_BYTES);
-        let ring = device
-            .create_readback_ring(saturated_u32(READINGS), case)
-            .unwrap_or_else(|error| panic!("a ring of reading back: {error}"));
         Self {
-            ring,
+            ring: Mutex::new(ring_of(device, case)),
             extent,
             asked: AtomicU64::new(0),
             slots: AtomicU32::new(0),
@@ -168,8 +173,17 @@ impl Probe {
         }
     }
 
-    /// Asks what `view` shows at its next image; `room` is that of its instances and meshlets.
-    pub(super) fn ask(&self, view: ViewOutputId, [slots, meshlets]: [u32; 2]) {
+    /// Asks what `view` shows at its next image, given the room of its instances and meshlets. A list
+    /// larger than a case would be refused, and every image that reads it lost: the ring grows first.
+    pub(super) fn ask(&self, device: &GpuDevice, view: ViewOutputId, [slots, meshlets]: [u32; 2]) {
+        let lists = bytes_of::<[u32; INSTANCE_WORDS]>(slots)
+            .max(bytes_of::<[u32; MESHLET_WORDS]>(meshlets));
+        let mut ring = self.ring.locked();
+        if lists > ring.slot_bytes() {
+            assert!(!self.is_under_way(), "no reading is under way");
+            *ring = ring_of(device, lists);
+        }
+        drop(ring);
         self.slots.store(slots, Ordering::Relaxed);
         self.meshlets.store(meshlets, Ordering::Relaxed);
         self.asked.store(view.raw().to_word(), Ordering::Release);
@@ -186,10 +200,11 @@ impl Probe {
         let (extent, tickets) = under_way.as_mut()?;
         let extent = *extent;
         let mut read = self.read.locked();
+        let ring = self.ring.locked();
         for (ticket, read) in tickets.iter_mut().zip(read.iter_mut()) {
             let Some(taken) = ticket.take() else { continue };
             let row = usize::try_from(taken.row_bytes()).unwrap_or(usize::MAX);
-            let outcome = self.ring.try_take(device, taken, &mut |bytes| {
+            let outcome = ring.try_take(device, taken, &mut |bytes| {
                 *read = Some((row, bytes.to_vec()));
             });
             match outcome {
@@ -341,7 +356,7 @@ impl ProbePass {
         source: ReadSource,
     ) -> Result<Option<ReadTicket>, RecordFault> {
         ctx.recorder()
-            .read_back(&self.probe.ring, source)
+            .read_back(&self.probe.ring.locked(), source)
             .map(Some)
             .map_err(fault)
     }

@@ -31,7 +31,7 @@ use super::rig::{Object, Pipes, Rig, Rules, Step, named};
 use crate::component::{DrawFlags, MeshShape, MeshSource, RenderedMesh};
 use crate::cull::CullTests;
 use crate::pipelines::{PipelineTable, Pipelines, Supply};
-use crate::settings::RenderSceneSettings;
+use crate::settings::{RenderMeshletSettings, RenderSceneSettings};
 use crate::shaders::generated::{
     CullInstancesPush, CullMeshletsPush, HelperPush, RENDER_SHADE_PLAIN, RasterPush,
     SceneApplyPush, ShadePush, SortGroupsPush, ViewSetupPush,
@@ -1024,11 +1024,17 @@ fn visible_overflow_is_counted_and_said() {
 fn more_meshlets_than_a_sum_holds_are_refused() {
     within_limit(|| {
         const OBJECTS: u32 = 1 << 16;
-        // Past eight million triangles: more than 2^16 meshlets, of 124 triangles at most each.
-        const CELLS: u16 = 1 << 11;
+        // Two triangles a cell, each a meshlet by itself: a little more than 2^16 meshlets, of a mesh
+        // cut in an instant whatever the load of the machine.
+        const CELLS: u16 = 182;
         let Some(mut rig) = open(Rules {
             visible_meshlets: Some(1 << 16),
             scene: RenderSceneSettings::default(),
+            meshlet: RenderMeshletSettings {
+                max_triangles: 1,
+                max_vertices: 3,
+                ..RenderMeshletSettings::default()
+            },
             ..wide()
         }) else {
             return;

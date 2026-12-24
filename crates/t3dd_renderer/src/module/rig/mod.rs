@@ -181,6 +181,8 @@ pub(super) struct Rules {
     pub(super) visible_meshlets: Option<u32>,
     /// `render.cull.backface_cone` and `render.cull.small_meshlets`.
     pub(super) tests: CullTests,
+    /// `render.meshlet.*`: how the shapes are cut.
+    pub(super) meshlet: RenderMeshletSettings,
 }
 
 impl Default for Rules {
@@ -197,6 +199,7 @@ impl Default for Rules {
             unified: None,
             visible_meshlets: None,
             tests: RenderCullSettings::default().tests(),
+            meshlet: RenderMeshletSettings::default(),
         }
     }
 }
@@ -710,10 +713,7 @@ impl Rig {
     }
 
     fn serve_scenes(&mut self) {
-        let params = build_params(
-            &RenderMeshletSettings::default(),
-            &RenderMeshSettings::default(),
-        );
+        let params = build_params(&self.rules.meshlet, &RenderMeshSettings::default());
         self.comes_back = false;
         self.wants_image = false;
         for scene in &mut self.scenes {
@@ -764,7 +764,7 @@ impl Rig {
                 .rules
                 .unified
                 .unwrap_or_else(|| self.device.adapter_info().unified_memory),
-            max_triangles: RenderMeshletSettings::default().max_triangles,
+            max_triangles: self.rules.meshlet.max_triangles,
             tests: self.rules.tests,
         };
         for output in &mut self.outputs {
@@ -1106,19 +1106,24 @@ impl Rig {
     /// Draws an image of the output `rank` that changes nothing, and gives what `view` shows in it.
     pub(super) fn seen(&mut self, rank: usize, view: ViewOutputId) -> Seen {
         let (slots, meshlets) = self.view_room();
-        self.probe.ask(view, [slots, meshlets]);
+        self.probe.ask(&self.device, view, [slots, meshlets]);
         let mut taken = None;
         let mut asked = false;
+        let mut last = None;
         let came = until_within(TEST_WAIT_LIMIT, NO_PAUSE, &mut || {
             self.serve();
             if !asked {
                 let end = self.image(rank, &[]);
+                last = end;
                 asked = end.is_some_and(ran) && self.probe.is_under_way();
             }
             taken = self.probe.take(&self.device);
             taken.is_some()
         });
-        assert!(came, "the image of the view is read back");
+        assert!(
+            came,
+            "the image of the view is read back: asked {asked}, the last image {last:?}"
+        );
         taken.unwrap_or_else(|| panic!("the image of the view"))
     }
 }
