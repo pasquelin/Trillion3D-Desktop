@@ -2301,6 +2301,7 @@ dependencies = [
 name = "p2-fenetre"
 version = "0.0.0"
 dependencies = [
+ "libtest-mimic",
  "p2-image-d-essai",
  "serde_json",
  "t3dd_alloc",
@@ -2316,12 +2317,14 @@ dependencies = [
  "t3dd_input",
  "t3dd_journal",
  "t3dd_link",
+ "t3dd_math",
  "t3dd_module",
  "t3dd_platform",
  "t3dd_present",
  "t3dd_reflect",
  "t3dd_render_graph",
  "t3dd_settings",
+ "t3dd_system_ui",
  "t3dd_tasks",
 ]
 

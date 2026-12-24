@@ -28,10 +28,21 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | 14.4 | La barre de menus du système, faite par `muda`, sans `unsafe`. Les menus de l'application, « Fenêtre » et « Aide » vont aux places attendues du système. |
 | 14.6 | Le menu du clic droit du système. Son chemin se dit `system` ou `absent`. Le choix arrive avec son origine. |
 | 14.7 | Le menu ouvert tient le fil principal. Les images continuent. Ce temps est compté. |
-| 14.8 | Commandes `system_ui.context_menu.create`, `.wait` et `.destroy`. `system_ui.status` dit le chemin de chaque menu. Là où rien n'est servi, `create` répond `absent` et sa raison. |
-| 14.10 | L'ouverture d'un menu en un point d'une fenêtre passe par la crate de frontière. |
+| 14.8 | Commandes `system_ui.context_menu.create`, `.list`, `.wait` et `.destroy`. `system_ui.status` dit le chemin de chaque menu. Là où rien n'est servi, `create` répond `absent` et sa raison. |
+| 14.10 | L'ouverture d'un menu en un point d'une fenêtre passe par la crate de frontière (précision 19). |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/menu.rs`, `src/menu_commands.rs`, `src/shell/line.rs`, `src/shell/menu/`, `src/test_support.rs`, `tests/system_menus.rs`, `tests/context_menu.rs`) ; `crates/t3dd_metal_bridge/src/system_menu.rs` ; `docs/help/en/gpu-and-display/system-menus.md` ; `tools/crates.tsv` et la carte des crates ; dans l'éditeur, la section des réglages seulement (`src/engine_settings.rs` et les deux listes de `tests/fixtures/`).
+**Fichiers** :
+
+| Où | Fichiers |
+|----|----------|
+| `crates/t3dd_system_ui/`, au lot seul | `src/menu.rs`, `src/menu_commands.rs`, `src/shell/menu/`, `tests/system_menus.rs`, `tests/context_menu.rs` |
+| `crates/t3dd_system_ui/`, partagés avec les specs 403, 405 et 406 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` |
+| `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, sa ligne dans `src/lib.rs`, les options de `Cargo.toml` |
+| `examples/p2-fenetre/` | `tests/menu_keeps_presenting.rs`, `Cargo.toml` (dépendances d'essai) |
+| Éditeur, la section des réglages seulement | `src/engine_settings.rs`, `tests/fixtures/declared-names.txt`, `tests/fixtures/engine-sets.txt` |
+| Aide | `docs/help/en/README.md`, `gpu-and-display/system-menus.md`, `gpu-and-display/window-header.md`, `editor/editor.md` |
+| Outils | `tools/crates.tsv` et la carte des crates (`docs/regles/16-decoupage-en-crates.md`), `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/lot.yml` (précision 23) |
+| Specs | celle-ci ; l'audit de la carte graphique (spec 010, ligne F37) ; l'outillage de P1 (spec 008, contrôle d'une branche Windows) |
 
 **Dépend de** : `fenetre-en-tete` (spec 403), fusionné : le module, sa ligne sur le fil principal.
 
@@ -50,11 +61,11 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 
 1. **Les contrats vivent dans `t3dd_system_ui`**, et non dans `t3dd_platform` (14.1). La boucle des fenêtres n'en lit aucun. `t3dd_platform` ne change pas.
 2. **La table est plate.** Chaque ligne nomme le menu qui la porte (`under`). Elle sert la barre et le clic droit. Ses sortes : action, coche, trait, titre de groupe, menu, menu « Fenêtre », menu « Aide ».
-3. **La table est donnée entière à chaque changement.** Les mêmes lignes dans le même ordre s'écrivent sur place : un menu ouvert ne se ferme pas. Une autre forme, ou un autre raccourci, refait la barre : `muda` ne retire jamais un raccourci d'une ligne déjà faite.
+3. **La table est donnée entière à chaque changement.** Les mêmes lignes dans le même ordre, avec les mêmes raccourcis, s'écrivent sur place : un menu ouvert ne se ferme pas. Une autre forme, ou un autre raccourci, refait la barre : `muda` ne retire jamais un raccourci d'une ligne déjà faite.
 4. **La coche montrée est celle de la table.** Le système coche une ligne de lui-même au clic : le service remet la coche de la table.
 5. **La barre d'avant revient** quand la table est retirée ou le module éteint. Si un autre propriétaire a mis la sienne entre-temps, elle reste. Une nouvelle table remontre alors la nôtre, et rend plus tard celle de ce propriétaire. AppKit garde un menu « Fenêtre » inscrit, même sans barre qui le montre : aucune voie publique ne l'en retire (mesuré, macOS 26.7, passage 51589297590).
-6. **Un seul menu du clic droit à la fois.** Un nouveau ferme celui d'avant, dit « fermé sans choix ».
-7. **Le choix arrive par deux voies** : une file bornée que lit l'interface (`next_menu_choice`), et un événement. L'anneau d'entrée du fil principal (`entrees-porte`) n'existe pas encore : le choix y passera quand il existera.
+6. **Un seul menu du clic droit à la fois.** Un nouveau ferme celui d'avant, dit « fermé sans choix ». `system_ui.context_menu.list` dit celui qui attend : sa demande, sa fenêtre, ses lignes, et s'il est ouvert.
+7. **Le choix arrive par deux voies** : une file bornée que lit l'interface (`next_menu_choice`), et un événement. L'anneau d'entrée du fil principal (`entrees-porte`) n'existe pas encore : le choix y passera quand il existera. Un choix que personne ne lit à temps est perdu : `system_ui.status` le compte (`menu_choices_lost`).
 8. **L'origine** dit une personne ou une commande. Une commande choisit une ligne par `system_ui.menu.simulate`. Une ligne grisée est refusée, comme à une personne.
 9. **Les images des lignes** se donnent en Rust seulement. Une commande ne les porte pas. Une image dont les pixels ne remplissent pas le carré est refusée.
 10. **Le temps du fil principal** est dit par `system_ui.status` (`context_menu_held_ms`), et non par `window.main_busy_ms` (14.7) : cette mesure n'existe pas, et le module `window` appartient à un autre lot.
@@ -65,7 +76,12 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 15. **Après un menu, la boucle fait un tour de plus.** La bibliothèque des fenêtres perd les réveils envoyés pendant que le menu est ouvert.
 16. **Limite : un seul lecteur des clics par processus.** `muda` donne tous les clics à un seul endroit. L'éditeur pose le sien : dans l'éditeur, les clics de ces menus vont chez lui jusqu'à la spec 358.
 17. **Quatre réglages** : `system_ui.menu.rows_max`, `.answers_kept`, `.choices_max` et `.wait_max_ms`. L'éditeur les montre dans sa page « Général ».
-18. **`context_menu_keeps_presenting` ne présente pas d'image** : la crate est sous le module `present`. Un fil y lit la fenêtre au rythme des images, et mesure l'attente la plus longue pendant que le menu est ouvert. L'image à l'écran se vérifie à l'œil, dans l'essai à la main du rapport.
+18. **La promesse des images (14.7) a deux essais.** `context_menu_keeps_presenting` ne présente rien : sa crate est sous le module `present`. Un fil y lit la fenêtre au rythme des images. `an_open_menu_keeps_the_images_presented` présente vraiment, dans `examples/p2-fenetre`. Un jeu complet y dessine sur la carte graphique pendant que le menu est ouvert. L'essai compte les images présentées, et le plus long temps sans image.
+19. **La crate de frontière est `t3dd_metal_bridge`**, et non `t3dd_apple_bridge` que 14.10 et 14.12 nommaient. Cette crate n'existe pas. `t3dd_metal_bridge` tire déjà la vue d'AppKit de la poignée (F21) : le menu réemploie cette conversion, sans `unsafe` neuf. Les boutons (F35) et les feuilles (F38) y sont aussi.
+20. **L'attente d'un menu ne tient aucun fil.** `system_ui.context_menu.wait` regarde, puis rend son fil jusqu'au regard suivant (`system_ui.os_dialog.look_every_ms`). Les alertes et les boîtes de fichiers emploient le même code. Les demandes, elles, restent à part : un menu neuf remplace celui d'avant, une boîte neuve attend son tour.
+21. **Un menu demandé sur une fenêtre pas encore faite attend cette fenêtre.** Il ne se ferme plus à tort.
+22. **Au repos**, un tour du fil principal compare deux pointeurs. Tant qu'un menu à nous existe, il lit aussi la file des clics de `muda`, qui est vide. Il n'alloue rien et ne demande aucun réveil.
+23. **Le contrôle d'une branche Windows** (accepté par l'agent qui conduit). Une branche `lot/windows-<nom>` tourne seulement sous Windows. Avant, elle tournait aussi sous macOS et Linux, que la branche `lot/<nom>` contrôle déjà. Fichier : `.github/workflows/lot.yml`. La règle est écrite dans la spec 008.
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
 
@@ -79,7 +95,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | Date | Question | Ses mots | Ce que cela fixe |
 |------|----------|----------|------------------|
 | 2026-12-24 | 13 : où va le menu de l'application sous Windows et Linux | « Icône à gauche (Recommandé) » | Choix (a). Une icône, à gauche de notre en-tête, ouvre le menu de fenêtre de Windows. Fichier, Édition… y sont ajoutés en sous-menus. Sous Linux : la barre du haut de l'écran sur KDE, notre propre menu sur GNOME. |
-| 2026-12-24 | 19 : les surfaces du système sous Linux | « Les nôtres (Recommandé) » | Sous Linux, nous dessinons les menus du clic droit. |
+| 2026-12-24 | 19 : les surfaces du système sous Linux | « Les nôtres (Recommandé) » | Sous Linux, nous dessinons les menus du clic droit, les alertes et les bulles, chacun dans une petite fenêtre à part, jamais dans la fenêtre de l'éditeur. Nous dessinons aussi les boutons de fenêtre. Pour ce lot : les menus du clic droit. |
 
 Ce lot n'écrit aucun code pour Windows ni pour Linux. Sa ligne du plan reste ouverte pour cette part.
 

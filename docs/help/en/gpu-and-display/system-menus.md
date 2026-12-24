@@ -7,7 +7,8 @@ follow the keyboard, and a screen reader reads them.
 | System | State |
 |--------|-------|
 | macOS | served |
-| Windows, Linux and the others | not available yet: the interface shows its own menus. `system_ui.status` says `app_menu: absent` and `context_menu: absent` |
+| Windows | not available yet: the interface shows its own menus. `system_ui.status` says `app_menu: absent` and `context_menu: absent` |
+| Linux and the others | the same answers. Linux has no menu of the right click of its own: the interface of the engine will draw it |
 
 A new project does not take the module; it requires `window`. The editor does not use these menus yet:
 it writes its own bar.
@@ -58,10 +59,14 @@ t3dd call system_ui.context_menu.wait --args '{"request":"1","timeout_ms":5000}'
 
 - The place is in pixels from the top left corner of the window. With a width and a height, the menu
   opens under that rectangle: a button, a field. The menu stays on the screen.
-- One menu at a time: a new one closes the one before.
+- One menu at a time: a new one closes the one before. `system_ui.context_menu.list` says the one that
+  waits: its request, its window, its rows, and whether it is open.
+- Asked over a window that is not made yet, the menu waits for it. Over a window closed since, it is
+  `dismissed`.
 - `create` answers `path: system` and the number of the request, a text (`"1"`). Where the system has no such menu, it
   answers `path: absent` and the reason: show your own.
-- `wait` answers `chosen` and the row, `dismissed`, or `pending` when the delay passed: ask again.
+- `wait` answers `chosen` and the row, `dismissed`, or `pending` when the delay passed: ask again. It holds
+  no thread between two looks, `system_ui.os_dialog.look_every_ms` apart.
 
 **Open it at the release of the button.** The menu of the system takes every event of the mouse while
 it is open. Opened at the press, it swallows the release: your interface would think that the button is
@@ -91,7 +96,8 @@ none: `ui.context_menu(request)` says `Dismissed`.
 | `system_ui.app_menu.set`, `.get` | show rows in the bar; read them, and whether the system shows them. `set` answers the rows before |
 | `system_ui.context_menu.create`, `.wait`, `.destroy` | open a menu, await its answer, close it without a choice |
 | `system_ui.menu.simulate` | choose a row as a person does: `row`, and `request` for a menu of the right click. A greyed row is refused |
-| `system_ui.status` | the way of each menu, `system` or `absent` |
+| `system_ui.context_menu.list` | the menu of the right click that waits, if any: its request, its window, whether it is open, its rows |
+| `system_ui.status` | the way of each menu, `system` or `absent`; the time menus held the main thread (`context_menu_held_ms`); the choices nobody read in time (`menu_choices_lost`) |
 
 | Event | Its words |
 |-------|-----------|
@@ -111,7 +117,7 @@ none: `ui.context_menu(request)` says `Dismissed`.
 |---------|--------|---------|--------|
 | `system_ui.menu.rows_max` | 16 to 8192 | 1024 | the most rows of a menu |
 | `system_ui.menu.answers_kept` | 1 to 256 | 16 | the menus of the right click whose answer is kept |
-| `system_ui.menu.choices_max` | 8 to 1024 | 64 | the choices that wait for the interface; past it, the oldest goes. Taken at the next start of the module |
+| `system_ui.menu.choices_max` | 8 to 1024 | 64 | the choices that wait for the interface; past it, the oldest goes, and `system_ui.status` counts it (`menu_choices_lost`). Taken at the next start of the module |
 | `system_ui.menu.wait_max_ms` | 0 to 60000 | 5000 | the longest wait of `system_ui.context_menu.wait` |
 
 ## Limits
@@ -128,15 +134,18 @@ none: `ui.context_menu(request)` says `Dismissed`.
 
 ## Cost
 
-Nothing at rest: no thread, no timer, no allocation. A turn of the main thread compares two pointers.
+Almost nothing at rest: no thread, no timer, no allocation, no wake. A turn of the main thread compares
+two pointers and, while a menu of yours lives, looks at the queue of the clicks, which is empty.
 
 ## The test that opens a menu
 
-One test opens a menu over a real window, closes it, then opens another. It never runs in the daily
-check. Leave the mouse and the keyboard alone meanwhile. On a Mac with a screen:
+Two tests open a menu over a real window and close it. The second one runs a game that presents its
+images on the graphics card, and measures that they go on while the menu is open. They never run in the
+daily check. Leave the mouse and the keyboard alone meanwhile. On a Mac with a screen:
 
 ```
 T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test context_menu
+T3DD_WINDOW_LOOP_TESTS=1 cargo test -p p2-fenetre --test menu_keeps_presenting
 ```
 
 ## For the developers of the engine
