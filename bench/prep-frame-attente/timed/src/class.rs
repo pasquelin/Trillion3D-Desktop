@@ -30,13 +30,14 @@ pub fn pose_at_birth(asked: &str) -> Result<Value, String> {
         CRITICAL => {
             let applied = gdt_cpus::set_thread_priority(HIGHEST)
                 .map_err(|e| format!("the class {CRITICAL}: {e}"))?;
+            let read_after = bench_runner::thread_class();
             Ok(json!({
                 fields::ASKED: CRITICAL,
                 "posed_by": "gdt-cpus, set_thread_priority(Highest)",
                 "applied": format!("{applied:?}"),
-                fields::DEGRADED: applied.degraded(),
+                fields::DEGRADED: applied.degraded() || !reads_as_the_highest(read_after),
                 "read_at_birth": read_at_birth,
-                "read_after": bench_runner::thread_class(),
+                "read_after": read_after,
             }))
         }
         FIFO | ROUND_ROBIN => fixed_priority(asked, read_at_birth),
@@ -46,6 +47,12 @@ pub fn pose_at_birth(asked: &str) -> Result<Value, String> {
             &format!("{UNSET}, {CRITICAL}, {FIFO}, {ROUND_ROBIN}"),
         )),
     }
+}
+
+/// Whether the class `read` back is the highest, the one posed; a system where the class is not read
+/// says nothing against the pose.
+fn reads_as_the_highest(read: &str) -> bool {
+    read == bench_runner::CLASS_NAMES[0] || read == bench_runner::CLASS_NOT_READ
 }
 
 /// Poses the POSIX policy `asked` (`fifo` or `round-robin`) at the highest priority of that policy
@@ -133,6 +140,14 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(posed["read_after"], "interactive", "{posed}");
         }
+    }
+
+    /// A class read back other than the highest is a degraded pose, whatever the library says.
+    #[test]
+    fn a_pose_read_back_lower_is_degraded() {
+        assert!(reads_as_the_highest("interactive"));
+        assert!(reads_as_the_highest(bench_runner::CLASS_NOT_READ));
+        assert!(!reads_as_the_highest("default"));
     }
 
     #[test]

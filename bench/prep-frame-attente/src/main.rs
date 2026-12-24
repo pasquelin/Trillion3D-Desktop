@@ -133,9 +133,11 @@ impl PrepFrame {
                 .collect();
         };
         let mut done = Vec::with_capacity(launches.len());
+        // Read once, then after each piece: the reading after a piece is the one before the next.
+        let mut before = context.machine.conditions();
         for (rank, launch) in launches.iter().enumerate() {
             let name = &launch.name;
-            let identity = self.identity(context, &launch.params)?;
+            let identity = self.identity(context, &launch.params, &before)?;
             if let Some(piece) = kept.read(name, &identity)? {
                 eprintln!("{name}: kept from a command before");
                 done.push(piece);
@@ -143,16 +145,18 @@ impl PrepFrame {
             }
             kept.stop_when_over(name, launches.len() - rank)?;
             eprintln!("{name}: piece {} of {}", rank + 1, launches.len());
-            let before = context.machine.conditions();
             let mut piece = self.run_part(context, fields::WAITS, name, &launch.params)?;
             piece[pieces::NOT_AT_REST] =
                 json!(context.not_at_rest_around(name, &before, &piece["conditions_after"]));
-            piece["conditions_before"] = before;
+            let after = piece["conditions_after"].clone();
+            piece["conditions_before"] = std::mem::replace(&mut before, after);
             piece["raw_folder"] = json!(context.raw.file_name().map(|f| f.to_string_lossy()));
-            // The commit is read again: one that moved under the launch keeps no piece.
-            if self.identity(context, &launch.params)? != identity {
+            // Read again: a commit or a power that changed under the launch keeps no piece.
+            let identity_after = self.identity(context, &launch.params, &before)?;
+            if identity_after != identity {
                 return Err(Stop::Failed(format!(
-                    "the commit changed while the piece {name} ran: it is not kept"
+                    "its {} changed while the piece {name} ran: it is not kept",
+                    pieces::differing(&identity, &identity_after).join(", ")
                 )));
             }
             kept.keep(name, &identity, &piece)?;
@@ -162,9 +166,20 @@ impl PrepFrame {
     }
 
     /// What a kept piece must share with the measure that reads it: the commit, a trial or not,
-    /// what the timed program was compiled for, the noise rule it reads, and its settings.
-    fn identity(&self, context: &Context, params: &Value) -> Result<Value, Stop> {
+    /// what the timed program was compiled for, the noise rule it reads, its settings, and the state
+    /// of the machine that moves every delay: the system, and in `conditions`, the source of the
+    /// power and the energy mode.
+    fn identity(
+        &self,
+        context: &Context,
+        params: &Value,
+        conditions: &Value,
+    ) -> Result<Value, Stop> {
         Ok(json!({
+            "system": bench_runner::machine_facts()["os"],
+            // The first line names the source; the next ones, the charge of the battery, which moves.
+            "power": conditions["power"][0],
+            "energy_mode": conditions["energy_mode"],
             "commit": bench_runner::git(&context.root, &["rev-parse", "HEAD"]).map_err(Stop::Failed)?,
             "trial": context.trial,
             "compiled": self.built.compiled,
@@ -191,6 +206,9 @@ impl PrepFrame {
         let way = rules::chosen_way(&holding).filter(|_| runs);
         let launched = match way {
             Some(way) => {
+                if let Some(kept) = kept {
+                    kept.pause_before_the_second_pass(way, a)?;
+                }
                 eprintln!("A, second pass: {} in {}", way.form, way.class);
                 let launches = second_pass::launches(&s.a, &s.loads, way, s.a_second_pass_waits);
                 self.run_waits(context, kept, &launches)?
@@ -201,7 +219,9 @@ impl PrepFrame {
             (false, _) => {
                 "not run: the second pass runs only under the load of the same class (every load thread in critical, command 2)"
             }
-            (true, None) => "no way holds the budget on the first pass: no second pass",
+            (true, None) => {
+                "no way is known to hold the budget on the first pass (missed, or not measured: see budget_by_form): no second pass"
+            }
             (true, Some(_)) => "the way chosen on the first pass, read again on the second pass",
         };
         let classes: Vec<&str> = way.iter().map(|w| w.class.as_str()).collect();

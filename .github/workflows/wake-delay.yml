@@ -8,7 +8,8 @@ name: wake delay
 
 on:
   push:
-    branches: ["lot/frame-attente-**"]
+    # The lot of this bench only: a later lot of the wait (spec 381) changes the engine, not it.
+    branches: ["lot/frame-attente-mesure**"]
   workflow_dispatch:
 
 concurrency:

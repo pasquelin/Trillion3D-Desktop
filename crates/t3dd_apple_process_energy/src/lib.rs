@@ -44,7 +44,7 @@
 //! workspace) declares `proc_pid_rusage` and the versions 0 to 4 of the structure, not the version
 //! 6: the crate writes that structure itself.
 //!
-//! **What the `unsafe` wraps.** One call, `libc::proc_pid_rusage`, in [`process_energy_nj`]; its
+//! **What the `unsafe` wraps.** One call, `libc::proc_pid_rusage`, in `read_usage`; its
 //! `// SAFETY:` says what holds each of its conditions: a buffer of the whole size of the version
 //! 6, aligned as the system writes it, owned by the frame for the time of the call, and the
 //! version asked being the one of the buffer.

@@ -6,8 +6,10 @@
 //! every piece is there. A kept piece serves only the measure that made it ([`Kept::read`]).
 
 use crate::fields;
+use crate::second_pass::Way;
 use bench_runner::{SECONDS_PER_MINUTE, Stop};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -97,6 +99,8 @@ pub struct Kept {
     folder: PathBuf,
     limit: Option<Duration>,
     started: Instant,
+    /// Whether this command ran a piece itself, and did not only read those kept.
+    ran: Cell<bool>,
 }
 
 impl Kept {
@@ -112,6 +116,7 @@ impl Kept {
                 .minutes
                 .map(|minutes| Duration::from_secs(minutes.saturating_mul(SECONDS_PER_MINUTE))),
             started: Instant::now(),
+            ran: Cell::new(false),
         })
     }
 
@@ -120,7 +125,8 @@ impl Kept {
     }
 
     /// The piece `name` when it is kept. One kept for another measure (another commit, another
-    /// setting, another build, a trial) stops the command: two measures never mix in a result.
+    /// setting, another build, a trial, another system or power) stops the command: two measures
+    /// never mix in a result.
     pub fn read(&self, name: &str, identity: &Value) -> Result<Option<Value>, Stop> {
         let file = self.file(name);
         if !file.exists() {
@@ -129,8 +135,8 @@ impl Kept {
         let mut kept = bench_runner::read_json(&file).map_err(Stop::Failed)?;
         if kept[IDENTITY] != *identity {
             return Err(Stop::Refused(format!(
-                "the piece {name} kept in {} is of another measure (its {} differ): give the \
-                 resumption another name, or remove that folder",
+                "the piece {name} kept in {} is of another measure (its {} differ): put it back, \
+                 give the resumption another name, or remove that folder",
                 self.folder.display(),
                 differing(&kept[IDENTITY], identity).join(", ")
             )));
@@ -144,7 +150,38 @@ impl Kept {
         let (file, beside) = (self.file(name), self.folder.join(format!("{name}.part")));
         bench_runner::write_json(&beside, &json!({ IDENTITY: identity, PIECE: piece }))
             .map_err(Stop::Failed)?;
-        std::fs::rename(&beside, &file).map_err(bench_runner::failed_on(&file))
+        std::fs::rename(&beside, &file).map_err(bench_runner::failed_on(&file))?;
+        self.ran.set(true);
+        Ok(())
+    }
+
+    /// Stops the command (3: it does not go on) once between the two passes, when it ran a piece of
+    /// the first one, `first`, itself: the second pass takes hours on the one `way` chosen, so its
+    /// choice is read before them, with the pieces to run again. The same command run again reads
+    /// every piece kept, and goes on.
+    pub fn pause_before_the_second_pass(&self, way: &Way, first: &[Value]) -> Result<(), Stop> {
+        if !self.ran.get() {
+            return Ok(());
+        }
+        let not_at_rest: Vec<&str> = around_which_not_at_rest(first)
+            .filter_map(|launch| launch["launch"].as_str())
+            .collect();
+        let rest = if not_at_rest.is_empty() {
+            "the machine was at rest around every piece of the first pass".to_owned()
+        } else {
+            format!(
+                "the machine was not at rest around {}: remove their files to run them again, the \
+                 choice may change",
+                not_at_rest.join(", ")
+            )
+        };
+        Err(Stop::Refused(format!(
+            "paused before the second pass, no fault: the way chosen is {} in {}; {rest}; the \
+             pieces are kept in {}; run the same command again to go on",
+            way.form,
+            way.class,
+            self.folder.display()
+        )))
     }
 
     /// Stops the command (3: it does not go on) when its time is over, before the piece `name`,
@@ -165,8 +202,17 @@ impl Kept {
     }
 }
 
+/// The launches of `launches` around which the machine was not at rest.
+fn around_which_not_at_rest<'a>(
+    launches: impl IntoIterator<Item = &'a Value>,
+) -> impl Iterator<Item = &'a Value> {
+    launches
+        .into_iter()
+        .filter(|launch| launch[NOT_AT_REST] != json!([]))
+}
+
 /// The fields by which two identities differ.
-fn differing(kept: &Value, asked: &Value) -> Vec<String> {
+pub fn differing(kept: &Value, asked: &Value) -> Vec<String> {
     asked
         .as_object()
         .into_iter()
@@ -179,9 +225,7 @@ fn differing(kept: &Value, asked: &Value) -> Vec<String> {
 /// What the result says of its pieces: the resumption asked, and each launch around which the
 /// machine was not at rest (the envelope of the result speaks of the last command only).
 pub fn published(resume: &Resume, launches: &[&Value]) -> Value {
-    let not_at_rest: Vec<Value> = launches
-        .iter()
-        .filter(|launch| launch[NOT_AT_REST] != json!([]))
+    let not_at_rest: Vec<Value> = around_which_not_at_rest(launches.iter().copied())
         .map(|launch| json!({ "launch": launch["launch"], NOT_AT_REST: launch[NOT_AT_REST] }))
         .collect();
     json!({
@@ -321,6 +365,33 @@ mod tests {
             over,
             Err(Stop::Refused(m)) if m.contains("before the piece p") && m.contains("3 pieces")
         ));
+    }
+
+    /// The command that ran a piece of the first pass stops before the second, and names the way and
+    /// the pieces to run again; the next one, which only reads them, goes on.
+    #[test]
+    fn the_choice_of_the_second_pass_is_read_before_it_runs() {
+        let scratch = Scratch::new("choice");
+        let way = Way {
+            class: "fifo".into(),
+            form: "W5".into(),
+            cost: 0.001,
+            worst_p99_9_ns: 900_000.0,
+            worst_p99_ns: 100_000.0,
+        };
+        let calm = json!({ "launch": "calm", "not_at_rest": [] });
+        let busy = json!({ "launch": "busy", "not_at_rest": ["load"] });
+        let first = [calm, busy];
+        let ran = scratch.open(None);
+        assert!(ran.pause_before_the_second_pass(&way, &first).is_ok());
+        assert!(ran.keep("busy", &json!({}), &first[1]).is_ok());
+        assert!(matches!(
+            ran.pause_before_the_second_pass(&way, &first),
+            Err(Stop::Refused(m))
+                if m.contains("W5 in fifo") && m.contains("not at rest around busy:")
+        ));
+        let again = scratch.open(None);
+        assert!(again.pause_before_the_second_pass(&way, &first).is_ok());
     }
 
     /// The result names each launch around which the machine was not at rest.

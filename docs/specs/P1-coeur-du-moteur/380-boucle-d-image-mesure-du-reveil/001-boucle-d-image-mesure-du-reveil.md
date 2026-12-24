@@ -43,6 +43,10 @@ moyen, repos par repos.
   s'écrit quand tous les morceaux d'un même commit sont là. Il nomme chaque morceau autour duquel le Mac
   n'était pas au calme. Les commandes, l'état du Mac et la lecture du résultat sont dans la fiche du banc,
   « La lancer en morceaux ».
+- *Précision (même lot, 2026-12-24)* : la commande 2 passe la dernière. Elle s'arrête une fois avant la
+  deuxième passe, et nomme la voie choisie et les morceaux pris hors du calme. La personne vérifie la voie
+  dans les résultats des commandes 1 et 3, puis relance la même ligne. Deux morceaux pris sous une autre
+  version du système, une autre source de courant ou un autre mode d'énergie ne se mêlent pas.
 - *Précision (même lot)* : sur la machine virtuelle, le banc rejoue W1 et W2, avec et sans la classe du
   conducteur, sous les trois sortes de charge. Il ajoute l'échéance de 20 ms de la trace de #143. Ces
   chiffres disent d'où vient le retard ; ils ne choisissent aucune voie.

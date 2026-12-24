@@ -976,7 +976,8 @@ La mesure dure plus d'une nuit. Elle se coupe donc en morceaux, gardés d'une co
   travaille ; la charge des autres programmes sous la limite de `bench/shared/` ;
 - un arbre de travail git à part, propre, sur le commit à mesurer ; ne change ni son commit ni ses
   fichiers avant la fin des trois commandes ;
-- un terminal au premier plan ; la commande `caffeinate -i` empêche la veille du système.
+- un terminal au premier plan ; `caffeinate -d -i -s` empêche la veille de l'écran et du système :
+  un écran qui s'éteint au milieu d'un morceau change l'état mesuré.
 
 **Les lignes à lancer**, depuis la racine de cet arbre :
 
@@ -989,22 +990,29 @@ reveil() { # $1 : le nom de la reprise ; $2 : les classes des threads de charge
   T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
   T3DD_PREP_FRAME_A_GRID_HZ=30,60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=34 \
   T3DD_PREP_FRAME_A_RESUME="$1" T3DD_PREP_FRAME_A_MINUTES="${MINUTES:-60}" \
-    caffeinate -i cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml \
+    caffeinate -d -i -s cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml \
     --target-dir target/bench/prep-frame-attente -- \
     --output "bench/resultats/brut/prep-frame-attente-$1.json"
 }
 reveil commande-1 unset
-reveil commande-2 critical
 reveil commande-3 unset,critical
+reveil commande-2 critical
 ```
+
+La commande 2 passe la dernière : sa deuxième passe dure environ 12 h 30 sur une seule voie. Les
+résultats des commandes 1 et 3 disent avant elle si cette voie tient aussi sous leurs charges.
 
 1. Lance la première ligne `reveil commande-1 unset`.
 2. Elle finit par « paused before the piece … » (sortie 3) : relance la même ligne, tout de suite ou
    un autre jour. Les morceaux faits ne se refont pas.
-3. Elle finit par `result …` (sortie 0) : passe à la ligne suivante.
-4. Un autre message est un refus ou une faute : lis-le et corrige sa cause, puis relance.
-5. Les trois résultats écrits : déplace-les sous leurs noms de « Résultats », puis committe-les.
-6. Efface alors les dossiers `resume-commande-1` à `resume-commande-3` et les dossiers bruts (DEC-131).
+3. La commande 2 finit une fois par « paused before the second pass … » (sortie 3). Le message nomme la
+   voie choisie et chaque morceau pris hors du calme. Efface d'abord les fichiers de ces morceaux, s'il y
+   en a. Cherche ensuite la voie dans les résultats des commandes 1 et 3, `budget_by_form[]`. `holds` y vaut
+   `true` : relance la même ligne. Sinon, arrête-toi : la question va au mainteneur.
+4. Elle finit par `result …` (sortie 0) : passe à la ligne suivante.
+5. Un autre message est un refus ou une faute : lis-le et corrige sa cause, puis relance.
+6. Les trois résultats écrits : déplace-les sous leurs noms de « Résultats », puis committe-les.
+7. Efface alors les dossiers `resume-commande-1` à `resume-commande-3` et les dossiers bruts (DEC-131).
 
 Le résultat s'écrit d'abord sous `bench/resultats/brut/`, que git ignore. Sous `P1/`, il rendrait
 l'arbre sale, et la commande suivante serait refusée.
@@ -1025,7 +1033,8 @@ Le morceau le plus long dure environ 28 min à la première passe et 1 h 10 à l
 
 **Ce qu'un morceau garde.** Chaque morceau fini est écrit dans
 `bench/resultats/brut/prep-frame-attente/resume-<nom>/`, avec l'état de la machine avant et après lui.
-Il porte le commit, les réglages et le build qui l'ont fait. Un morceau d'une autre mesure arrête la
+Il porte le commit, les réglages et le build qui l'ont fait, la version du système, la source du
+courant et le mode d'énergie. Un morceau d'une autre mesure arrête la
 commande : deux mesures ne se mêlent jamais. Une grille seule garde l'ordre des formes et la première
 classe qu'elle aurait dans un lancement entier (`grid_rates_before`).
 
@@ -1071,7 +1080,7 @@ git push origin --delete lot/frame-attente-mesure-virtuelle
 - Ses chiffres disent si le retard vient aussi de la machine virtuelle. Ils ne valent pas mesure de
   performance (`docs/regles/08-machine-de-reference.md`) et ne choisissent aucune voie.
 
-À chaque envoi d'une branche `lot/frame-attente-…`, le même contrôle vérifie le format, les lints et les
+À chaque envoi d'une branche `lot/frame-attente-mesure…`, le même contrôle vérifie le format, les lints et les
 essais du banc sur les trois systèmes. Sous macOS, il joue aussi un essai à blanc en morceaux. Un essai à
 blanc n'est pas une mesure.
 
@@ -1373,7 +1382,7 @@ temps ») sont hors du banc, comme la demande le dit (DEC-083). Depuis le lot
 `frame-attente-mesure`, les politiques `fifo` et `round-robin` sont posées et relues par
 `thread-priority`, et W5 attend par `dispatch2` : deux interfaces sûres, aucun `unsafe` chez nous
 (l'`unsafe` est dans ces deux bibliothèques). Le sémaphore de W5 vit dans une variable propre au
-thread qui attend (`thread_local!`), faite à sa première attente, hors des attentes chronométrées.
+thread qui attend (`thread_local!`), faite à la naissance de ce thread, hors des attentes chronométrées.
 La classe de qualité de service
 de la remesure est posée par `gdt-cpus` et relue par `objc2-foundation`, deux interfaces sûres :
 aucun `unsafe` chez nous (le chemin de `bench/prep-ecs/loops/src/class.rs`). Les threads qui

@@ -256,17 +256,13 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
     let w1_missing = missing(&all, fields::W1, &Q_W1_LOADS);
     // A load, a deadline or a grid missing, or a figure unknown (a 99.9th percentile under a
     // thousand waits, a grid with no drift verdict): not measured, unless a figure misses.
-    let w1_holds = all_known(
-        w1.iter()
-            .flat_map(|(_, s)| {
-                [
-                    at_most(s, fields::P99, W1_P99_NS),
-                    at_most(s, fields::P99_9, W1_P99_9_NS),
-                    no_accumulation(s),
-                ]
-            })
-            .chain([w1_missing.is_empty().then_some(true)]),
-    );
+    let w1_holds = on_every_series(&w1, &w1_missing, |s| {
+        all_known([
+            at_most(s, fields::P99, W1_P99_NS),
+            at_most(s, fields::P99_9, W1_P99_9_NS),
+            no_accumulation(s),
+        ])
+    });
     let grids_by = |verdict: Option<&str>| {
         w1.iter()
             .filter(|(_, s)| {
@@ -937,27 +933,27 @@ fn of_class(a: &[Value], class: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Q-W1, Q-W2 and Q-W6, each read for each class of the waiting threads of part A, on the series
-/// of that class only (the launches cut once per class).
+/// `read` on the launches of part A for each class of `classes`, on the series of that class only;
+/// a class that is not read says why ([`not_read`]).
+fn by_class(classes: &[&str], a: &[Value], read: impl Fn(&[Value]) -> Value) -> Value {
+    classes
+        .iter()
+        .map(|&class| {
+            let said = not_read(a, class).unwrap_or_else(|| read(&of_class(a, class)));
+            (class.to_owned(), said)
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// Q-W1, Q-W2 and Q-W6, each read for each class of the waiting threads of part A.
 fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
-    let (mut w1, mut w2, mut w6) = (
-        serde_json::Map::new(),
-        serde_json::Map::new(),
-        serde_json::Map::new(),
-    );
-    for class in &s.conductor_classes {
-        if let Some(said) = not_read(a, class) {
-            for question in [&mut w1, &mut w2, &mut w6] {
-                question.insert((*class).to_owned(), said.clone());
-            }
-            continue;
-        }
-        let launches = of_class(a, class);
-        w1.insert((*class).to_owned(), q_w1(s, &launches));
-        w2.insert((*class).to_owned(), q_w2(&launches));
-        w6.insert((*class).to_owned(), q_w6(&launches));
-    }
-    [w1.into(), w2.into(), w6.into()]
+    let classes = &s.conductor_classes;
+    [
+        q_w1_by_class(s, classes, a),
+        by_class(classes, a, q_w2),
+        by_class(classes, a, q_w6),
+    ]
 }
 
 /// Why the questions of part A are not read for `class`, as the result says it; `None` when they
@@ -977,17 +973,10 @@ fn not_read(a: &[Value], class: &str) -> Option<Value> {
     }
 }
 
-/// Q-W1 read for each class of `classes`, on the series of that class only, as
-/// [`part_a_by_class`] reads it: what picks the ways of the second pass, and what reads it.
+/// Q-W1 read for each class of `classes` ([`by_class`]): what picks the ways of the second pass, and
+/// what reads it.
 pub fn q_w1_by_class(s: &Settings, classes: &[&str], a: &[Value]) -> Value {
-    classes
-        .iter()
-        .map(|&class| {
-            let read = not_read(a, class).unwrap_or_else(|| q_w1(s, &of_class(a, class)));
-            (class.to_owned(), read)
-        })
-        .collect::<serde_json::Map<_, _>>()
-        .into()
+    by_class(classes, a, |launches| q_w1(s, launches))
 }
 
 /// Whether the system degraded the pose of a load thread of a launch of part A, whatever its class.

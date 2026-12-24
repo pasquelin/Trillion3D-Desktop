@@ -43,7 +43,7 @@ enum Form {
     Semaphore,
 }
 
-/// A form by its name: `W1`, `W2`, `W3-<margin in µs>`, `W4-default`, `W4-spin-hint`.
+/// A form by its name: `W1`, `W2`, `W3-<margin in µs>`, `W4-default`, `W4-spin-hint`, `W5`.
 fn form(id: &str) -> Result<Form, String> {
     match id {
         fields::W1 => Ok(Form::Park),
@@ -211,6 +211,19 @@ impl Series {
             wall: Duration::ZERO,
             energy_nj: Some(0),
         }
+    }
+
+    /// Runs `waits`, given the instant it starts, on the calling thread (a waiting thread), and adds
+    /// the elapsed time, the CPU time of the thread and the energy of the process around it.
+    fn metered(mut self, waits: impl FnOnce(&mut Self, Instant)) -> Result<Self, String> {
+        let energy_before = energy::process_nj();
+        let cpu = thread_cpu()?;
+        let start = Instant::now();
+        waits(&mut self, start);
+        self.wall += start.elapsed();
+        self.cpu += thread_cpu()?.saturating_sub(cpu);
+        self.energy_nj = energy::added(self.energy_nj, energy_before, energy::process_nj());
+        Ok(self)
     }
 
     /// The summary, the raw delays taken out for the raw file. Below `least` waits, the 99.9th
@@ -497,27 +510,22 @@ fn first_grid_draw(
 }
 
 /// Runs `waits` waits of `form` until `deadline` after each start, on the calling thread (a
-/// waiting thread), into `s`, with the CPU time and the elapsed time around them.
+/// waiting thread), into `s`, metered ([`Series::metered`]).
 fn relative_chunk(
-    mut s: Series,
+    s: Series,
     form: Form,
     d: Duration,
     waits: usize,
     woken: &AtomicBool,
 ) -> Result<Series, String> {
-    let energy_before = energy::process_nj();
-    let cpu = thread_cpu()?;
-    let start = Instant::now();
-    for _ in 0..waits {
-        let deadline = Instant::now() + d;
-        let back = wait(form, deadline, woken, &mut s.tally);
-        s.lateness
-            .push(whole_nanos(back.saturating_duration_since(deadline)));
-    }
-    s.wall += start.elapsed();
-    s.cpu += thread_cpu()?.saturating_sub(cpu);
-    s.energy_nj = energy::added(s.energy_nj, energy_before, energy::process_nj());
-    Ok(s)
+    s.metered(|s, _| {
+        for _ in 0..waits {
+            let deadline = Instant::now() + d;
+            let back = wait(form, deadline, woken, &mut s.tally);
+            s.lateness
+                .push(whole_nanos(back.saturating_duration_since(deadline)));
+        }
+    })
 }
 
 /// Warms `form` up on the calling thread: `waits` waits of `d`, not kept.
@@ -540,20 +548,14 @@ fn grid_series(
     let capacity = usize::try_from(steps).map_err(|e| e.to_string())?;
     let step = Duration::from_nanos(grid_offset_ns(1, hz));
     warm_up(form, step, warmup_waits, woken)?;
-    let mut s = Series::new(capacity);
-    let energy_before = energy::process_nj();
-    let cpu = thread_cpu()?;
-    let t0 = Instant::now();
-    for n in 1..=steps {
-        let deadline = t0 + Duration::from_nanos(grid_offset_ns(n, hz));
-        let back = wait(form, deadline, woken, &mut s.tally);
-        s.lateness
-            .push(whole_nanos(back.saturating_duration_since(deadline)));
-    }
-    s.wall = t0.elapsed();
-    s.cpu = thread_cpu()?.saturating_sub(cpu);
-    s.energy_nj = energy::added(s.energy_nj, energy_before, energy::process_nj());
-    Ok(s)
+    Series::new(capacity).metered(|s, t0| {
+        for n in 1..=steps {
+            let deadline = t0 + Duration::from_nanos(grid_offset_ns(n, hz));
+            let back = wait(form, deadline, woken, &mut s.tally);
+            s.lateness
+                .push(whole_nanos(back.saturating_duration_since(deadline)));
+        }
+    })
 }
 
 fn measure<'a>(
