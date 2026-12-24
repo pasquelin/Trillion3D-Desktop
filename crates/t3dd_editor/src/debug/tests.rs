@@ -1335,7 +1335,7 @@ const ASKED: [(&str, &str); 10] = [
 fn window_answers() -> [serde_json::Value; 10] {
     let image = |number: u64, period: u64, after_rest: bool| {
         json!({"image": number, "period_ns": period, "delay_ns": null, "starved": true,
-            "cpu_ns": 2_100_000, "gpu_ns": 1_300_000, "after_rest": after_rest})
+            "cpu_ns": 2_100_000, "gpu_ns": 1_300_000, "after_rest": after_rest, "aside": false})
     };
     let range = |label: &str, begin: u64, end: u64| json!({"label": label, "depth": 1, "begin_ns": begin, "end_ns": end, "gpu_ns": end - begin});
     [

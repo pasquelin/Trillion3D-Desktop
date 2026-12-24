@@ -102,6 +102,16 @@ impl Lead {
         self as u8
     }
 
+    /// This lead once `said` is said of the same image: the first holds, but an image aside that
+    /// shows something measured after all is one after a rest.
+    pub(crate) const fn then(self, said: Self) -> Self {
+        match (self, said) {
+            (Self::Unsaid, said) => said,
+            (Self::Aside, Self::Rest | Self::Work) => Self::Rest,
+            (held, _) => held,
+        }
+    }
+
     /// Whether its painter said a rest.
     pub(crate) const fn is_rest(self) -> bool {
         matches!(self, Self::Rest | Self::Aside)
@@ -139,7 +149,7 @@ pub struct ImageEvents {
     /// The last instant noted, `NO_INSTANT` before one: what the surface kept from before the follow
     /// is not told. Written by the thread of presentation, cleared by the follow.
     last: AtomicU64,
-    /// The rest since the last image submitted (`NO_REST`, `SEEN`, `SAID`): written by the stage as it
+    /// The rest since the last image submitted (`NO_REST`, `SEEN`, `SAID`, `ASIDE`): written by the stage as it
     /// asks an image, taken by the notice of the first that leaves. An image lost before its notice
     /// ends no rest.
     rest: AtomicU8,
@@ -496,6 +506,18 @@ mod tests {
             taken(&events),
             [after(10, true, false), after(11, true, true)]
         );
+    }
+
+    /// The image of the return of a window hidden is aside unless its painter says otherwise. Fault to
+    /// see failing: the interface painted alone at the return counted in the figures.
+    #[test]
+    fn a_rest_of_the_window_lets_its_painter_say_more() {
+        assert_eq!(Lead::Aside.then(Lead::Aside), Lead::Aside);
+        assert_eq!(Lead::Aside.then(Lead::Unsaid), Lead::Aside);
+        assert_eq!(Lead::Aside.then(Lead::Rest), Lead::Rest);
+        assert_eq!(Lead::Aside.then(Lead::Work), Lead::Rest, "it was hidden");
+        assert_eq!(Lead::Unsaid.then(Lead::Work), Lead::Work);
+        assert_eq!(Lead::Work.then(Lead::Rest), Lead::Work, "the first holds");
     }
 
     /// A queue full says so, once.

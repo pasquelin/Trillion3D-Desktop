@@ -10544,7 +10544,8 @@ impl App {
         // of this image is handed.
         let changes = running.view_kept.changes(key, (scene, moving));
         running.movement.compose(changes);
-        if on_screen {
+        // Only when it changes: the first lead said is kept, and the view may still be drawn again.
+        if on_screen && changes {
             running.say_lead(began);
         }
         let mut placed = running

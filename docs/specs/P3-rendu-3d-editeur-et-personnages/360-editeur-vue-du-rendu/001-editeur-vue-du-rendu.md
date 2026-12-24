@@ -95,7 +95,7 @@ et une ligne en travers pour chacune. La pastille n'en a pas : son chiffre est �
 **Une fenêtre cachée** dit « en pause, fenêtre cachée », sur la ligne des images par seconde et dans la phrase. Rien
 n'y est rouge. `editor.debug.get` rend `limited_by: "hidden"`. Un moteur arrêté reste dit arrêté.
 - Le moteur en déduit ses mesures (`debug_panel.status`) et le publie image par image : `after_rest`, dans
-  `frame.history.read`. Une image de l'interface seule porte aussi `aside` : ses temps ne comptent dans aucun
+  `frame.history.read`. Après un repos, une image de l'interface seule porte aussi `aside` : ses temps ne comptent dans aucun
   chiffre. Une vue redessinée une seule fois, par une commande, compte pour le processeur et la carte.
   Sans parole de qui peint, un rafraîchissement sans nouveauté reste un repos, comme avant.
 
