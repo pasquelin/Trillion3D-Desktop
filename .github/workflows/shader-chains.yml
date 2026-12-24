@@ -84,9 +84,9 @@ jobs:
           export T3DD_PREP_SHADERS_METAL_SLANGC="$PWD/target/tools/slang/bin/slangc"
           export T3DD_PREP_SHADERS_METAL_SPIRV_CROSS="$PWD/target/tools/spirv-cross/build/spirv-cross"
           cargo run --locked --manifest-path "$BENCH/Cargo.toml" \
-            --target-dir target/bench/prep-shaders-metal -- --trial
+            --target-dir target/bench/prep-shaders-metal -- --trial --output target/trial.json
           jq '{commit, tools: .result.tools, exact: .result.exact}' \
-            bench/resultats/brut/prep-shaders-metal/trial.json > exact.json
+            target/trial.json > exact.json
           jq -r '
             "| Chain | Metal | Level | Refused functions | Bytes | Instructions | Same bytes |",
             "|---|---|---|---|---:|---:|---|",
