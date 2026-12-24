@@ -1,0 +1,133 @@
+//! Surfaces raised over a real window, without the harness: they live on the main thread
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces/001-fenetre-surfaces.md`).
+//!
+//! **Run only when asked**: it opens a window, and surfaces it closes itself, transparent and empty.
+//! Leave the mouse and the keyboard alone meanwhile. To run it, on a machine with a screen:
+//!
+//! ```text
+//! T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_popup
+//! ```
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+#[cfg(all(debug_assertions, target_os = "macos"))]
+#[path = "common/hosted.rs"]
+mod hosted;
+
+/// The name of the one test of the binary.
+const NAME: &str = "window_popup";
+
+#[cfg(all(debug_assertions, target_os = "macos"))]
+mod apple {
+    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::{HostKind, HostSet};
+    use t3dd_math::Rect;
+    use t3dd_module::PresentModule;
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
+    use t3dd_platform::winit_backend::WinitBackend;
+    use t3dd_platform::{WindowClient, WindowHeader, WindowId, WindowView};
+    use t3dd_system_ui::{RaisedWindowPlaced, RaisedWindowRequest, SystemUi, system_ui};
+
+    use crate::hosted::{Hosted, client, run_loop};
+
+    static SYSTEM_UI: PresentModule = PresentModule::new(
+        t3dd_system_ui::MODULE_NAME,
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &t3dd_system_ui::MODULE,
+    );
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) -> Result<(), String> {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || done())
+            .then_some(())
+            .ok_or_else(|| what.to_owned())
+    }
+
+    /// Whether the system put the window `view` where `placed` says, to one pixel.
+    fn is_there(view: &WindowView, placed: &RaisedWindowPlaced) -> bool {
+        let [left, top] = view.position_px.map(f64::from);
+        let [width, height] = view.size_px.map(f64::from);
+        view.visible && Rect::of([left, top, width, height]).near(&placed.rect_px, 1.0)
+    }
+
+    /// Raises a list of 200 by 300 under `anchor_px` in `owner`, and waits until it is where it says.
+    fn raised(
+        ui: &SystemUi,
+        client: &WindowClient,
+        owner: WindowId,
+        anchor_px: Rect,
+    ) -> Result<(u64, RaisedWindowPlaced), String> {
+        let request = RaisedWindowRequest::new(owner, anchor_px, [200, 300]);
+        let mut opened = None;
+        until("the surface is raised", || {
+            opened = ui.open_popup(request).ok();
+            opened.is_some()
+        })?;
+        let (id, placed) = opened.ok_or("a surface")?;
+        let seen = || client.window(placed.window);
+        until("the surface is in its place", || {
+            seen().is_ok_and(|view| is_there(&view, &placed))
+        })
+        .map_err(|error| format!("{error}: {placed:?}, {:?}", seen()))?;
+        Ok((id, placed))
+    }
+
+    fn drive(client: WindowClient) -> Result<(), String> {
+        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
+        let ui = system_ui(&hosted.world).ok_or("the module runs")?;
+        let owner = hosted.window(WindowHeader::System);
+        until("the window has the focus", || {
+            client.window(owner).is_ok_and(|view| view.focused)
+        })?;
+        let button = Rect::of([20.0, 20.0, 100.0, 20.0]);
+        let (list, first) = raised(&ui, &client, owner, button)?;
+        until("the keyboard is back to the owner", || {
+            client.window(owner).is_ok_and(|view| view.focused)
+        })?;
+        if ui.popup(list).is_none() {
+            return Err("the surface closed as it opened".to_owned());
+        }
+        ui.close_popup(list).map_err(|error| format!("{error:?}"))?;
+        until("the window is hidden", || {
+            client.window(first.window).is_ok_and(|view| !view.visible)
+        })?;
+
+        // The same window again, at another place; then with its owner, which goes.
+        let below = Rect::of([200.0, 100.0, 100.0, 20.0]);
+        let (list, second) = raised(&ui, &client, owner, below)?;
+        if second.window != first.window {
+            return Err("the window did not come from the pool".to_owned());
+        }
+        client
+            .request_destroy(owner)
+            .map_err(|error| format!("{error:?}"))?;
+        until("the surface closes with its owner", || {
+            ui.popup(list).is_none() && client.window(second.window).is_err()
+        })?;
+        eprintln!("{}", hosted.call("system_ui.popup.list", "{}"));
+        Ok(())
+    }
+
+    pub(crate) fn run() -> Ran {
+        if !window_loop_tests_asked() {
+            return Ok(Some(WINDOW_LOOP_NOT_ASKED));
+        }
+        let backend = WinitBackend::new()
+            .map_err(|refused| format!("the loop of winit is refused: {refused}"))?;
+        let client = client();
+        let driven = client.clone();
+        // `Hosted` asks the loop to leave as it drops, a panic included.
+        let driver = std::thread::spawn(move || drive(driven));
+        run_loop(&client, Box::new(backend));
+        driver
+            .join()
+            .unwrap_or_else(|_| Err("the driver panicked".to_owned()))
+            .map(|()| None)
+    }
+}
+
+one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);

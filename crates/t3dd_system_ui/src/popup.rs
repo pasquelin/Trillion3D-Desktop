@@ -119,7 +119,7 @@ pub enum CloseCause {
 }
 
 impl CloseCause {
-    /// Every cause, in the order of its number in the event.
+    /// Fixed (structure): every cause, in the order of its number in the event.
     pub const ALL: [Self; 9] = [
         Self::Escape,
         Self::ClickOutside,
@@ -732,7 +732,7 @@ fn placement(area: &Rect, screen: &Screen) -> [WindowChange; PAIR_PARTS] {
 /// A window of the pool raised as `raise` says, `visible` or not.
 fn spec(raise: &WindowRaise, visible: bool) -> WindowSpec {
     WindowSpec {
-        title: String::new(),
+        title: "".into(),
         size_px: Some(raise.size_px),
         mode: WindowMode::Windowed,
         decorations: false,
@@ -893,7 +893,7 @@ pub(crate) mod tests {
         let ids = (0..count)
             .map(|_| {
                 let spec = WindowSpec {
-                    title: String::new(),
+                    title: "".into(),
                     size_px: None,
                     mode: WindowMode::Windowed,
                     decorations: true,

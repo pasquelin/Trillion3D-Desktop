@@ -2,7 +2,7 @@
 //! is in use, and the bars of scrolling the person chose. Main thread only, no `unsafe`.
 
 use objc2_app_kit::{NSApplication, NSScreen, NSScroller, NSScrollerStyle};
-use t3dd_math::Rect;
+use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_metal_bridge::main_thread;
 use t3dd_module::FactOutbox;
 use t3dd_platform::{DisplayInfo, WindowClient, WindowId};
@@ -38,7 +38,7 @@ impl AppKitDesk {
 
 /// The rectangle of the frame and the one of the work area of each screen, in points from the top left
 /// corner of the first: AppKit counts from its bottom left corner.
-fn areas() -> Vec<[Rect; 2]> {
+fn areas() -> Vec<[Rect; PAIR_PARTS]> {
     let Ok(main) = main_thread() else {
         return Vec::new();
     };
@@ -60,7 +60,7 @@ fn areas() -> Vec<[Rect; 2]> {
 }
 
 /// The screen `display`, its work area read in `areas`; the whole of it for one AppKit does not give.
-fn screen_of(display: &DisplayInfo, areas: &[[Rect; 2]]) -> Screen {
+fn screen_of(display: &DisplayInfo, areas: &[[Rect; PAIR_PARTS]]) -> Screen {
     let scale = display.scale;
     let [left, top] = display.position_px.map(|at| f64::from(at) / scale);
     let [width, height] = display.size_px.map(|side| f64::from(side) / scale);

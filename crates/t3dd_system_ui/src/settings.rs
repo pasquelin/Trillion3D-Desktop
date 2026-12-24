@@ -2,7 +2,6 @@
 //! `system_ui.full_screen.*`, `system_ui.os_dialog.*`, `system_ui.notification.*` and
 //! `system_ui.popup.*`.
 
-use t3dd_base::NanoDuration;
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingChoice, Settings};
 
@@ -311,13 +310,13 @@ impl PopupSettings {
 #[cfg(any(target_os = "macos", test))]
 impl PopupSettings {
     /// [`Self::keep_ms`], as a duration.
-    pub(crate) const fn keep(&self) -> NanoDuration {
-        NanoDuration::from_millis(self.keep_ms)
+    pub(crate) const fn keep(&self) -> t3dd_base::NanoDuration {
+        t3dd_base::NanoDuration::from_millis(self.keep_ms)
     }
 
     /// [`Self::focus_settle_ms`], as a duration.
-    pub(crate) const fn focus_settle(&self) -> NanoDuration {
-        NanoDuration::from_millis(self.focus_settle_ms)
+    pub(crate) const fn focus_settle(&self) -> t3dd_base::NanoDuration {
+        t3dd_base::NanoDuration::from_millis(self.focus_settle_ms)
     }
 }
 

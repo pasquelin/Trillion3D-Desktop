@@ -20,7 +20,7 @@ pub enum RaisedSide {
 }
 
 impl RaisedSide {
-    /// Every side.
+    /// Fixed (structure): every side.
     pub const ALL: [Self; 4] = [Self::Below, Self::Above, Self::Right, Self::Left];
 
     /// Fixed (format): its name in a command.
@@ -67,7 +67,7 @@ pub enum RaisedAlign {
 }
 
 impl RaisedAlign {
-    /// Every alignment.
+    /// Fixed (structure): every alignment.
     pub const ALL: [Self; 3] = [Self::Start, Self::Centre, Self::End];
 
     /// Fixed (format): its name in a command.

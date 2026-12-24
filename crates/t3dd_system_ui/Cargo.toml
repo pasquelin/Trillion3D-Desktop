@@ -117,5 +117,11 @@ name = "window_file_dialog"
 path = "tests/window_file_dialog.rs"
 harness = false
 
+# The surfaces raised over a real window; run only when asked.
+[[test]]
+name = "window_popup"
+path = "tests/window_popup.rs"
+harness = false
+
 [lints]
 workspace = true
