@@ -135,10 +135,20 @@ t3dd_base::define_choice_table! {
         /// `critical`: at the critical level only.
         Critical,
     }
-    read docs
+    read byte docs
 }
 
 impl TrimOnPressure {
+    /// Whether the pressure `level` sets off a trim.
+    fn set_off_by(self, level: crate::pressure::MemoryPressure) -> bool {
+        use crate::pressure::MemoryPressure;
+        match self {
+            Self::Never => false,
+            Self::Warning => level >= MemoryPressure::Warning,
+            Self::Critical => level >= MemoryPressure::Critical,
+        }
+    }
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -408,13 +418,9 @@ impl MemorySettingsValues {
 
     /// The trim the pressure `level` sets off with these values, if any.
     pub fn trim_for_pressure(&self, level: crate::pressure::MemoryPressure) -> Option<TrimScope> {
-        use crate::pressure::MemoryPressure;
-        let from = match self.trim_on_pressure {
-            TrimOnPressure::Never => return None,
-            TrimOnPressure::Warning => MemoryPressure::Warning,
-            TrimOnPressure::Critical => MemoryPressure::Critical,
-        };
-        (level >= from).then_some(self.trim_scope_on_pressure)
+        self.trim_on_pressure
+            .set_off_by(level)
+            .then_some(self.trim_scope_on_pressure)
     }
 
     /// Whether a trim of `scope` is followed by the release nudge of the global allocator:
@@ -468,7 +474,8 @@ pub struct DirectBufferPolicy {
 mod in_force {
     use super::{
         ArenaRetention, AtomicBool, AtomicU8, AtomicU64, DEFAULT_ARENA_HIGH_WATER_WINDOW,
-        DEFAULT_ARENA_RETENTION, DEFAULT_HUGE_PAGES, DirectMinBytes, HugePages, Prefault, rules,
+        DEFAULT_ARENA_RETENTION, DEFAULT_HUGE_PAGES, DEFAULT_TRIM_ON_PRESSURE,
+        DEFAULT_TRIM_SCOPE_ON_PRESSURE, DirectMinBytes, HugePages, Prefault, rules,
     };
     use crate::machine::FALLBACK_PAGE_BYTES;
 
@@ -491,6 +498,11 @@ mod in_force {
     /// `memory.huge_pages` is `on`.
     pub(super) static HUGE_PAGES: AtomicBool =
         AtomicBool::new(matches!(DEFAULT_HUGE_PAGES, HugePages::On));
+    /// `memory.trim.on_pressure`, by its rank.
+    pub(super) static TRIM_ON_PRESSURE: AtomicU8 = AtomicU8::new(DEFAULT_TRIM_ON_PRESSURE.byte());
+    /// `memory.trim.scope_on_pressure`, by its rank.
+    pub(super) static TRIM_SCOPE_ON_PRESSURE: AtomicU8 =
+        AtomicU8::new(DEFAULT_TRIM_SCOPE_ON_PRESSURE.byte());
     /// `memory.page_bytes`, for the policies that round to it.
     pub(super) static PAGE_BYTES: AtomicU64 = AtomicU64::new(FALLBACK_PAGE_BYTES as u64);
 
@@ -560,6 +572,8 @@ pub fn apply_memory_settings(values: &MemorySettingsValues) {
         matches!(values.huge_pages, HugePages::On),
         Ordering::Relaxed,
     );
+    in_force::TRIM_ON_PRESSURE.store(values.trim_on_pressure.byte(), Ordering::Relaxed);
+    in_force::TRIM_SCOPE_ON_PRESSURE.store(values.trim_scope_on_pressure.byte(), Ordering::Relaxed);
     in_force::PAGE_BYTES.store(u64::from(values.facts.page_bytes), Ordering::Relaxed);
 }
 
@@ -580,6 +594,14 @@ pub fn arena_policy_in_force() -> ArenaPolicy {
         prefault: prefault_in_force().covers_arenas(),
         page_bytes: page_in_force(),
     }
+}
+
+/// The trim the pressure `level` sets off with the values in force (`memory.trim.on_pressure`,
+/// `memory.trim.scope_on_pressure`), if any: two relaxed reads, no lock, no allocation.
+pub fn pressure_trim_in_force(level: crate::pressure::MemoryPressure) -> Option<TrimScope> {
+    let on = TrimOnPressure::from_byte(in_force::TRIM_ON_PRESSURE.load(Ordering::Relaxed))?;
+    let scope = TrimScope::from_byte(in_force::TRIM_SCOPE_ON_PRESSURE.load(Ordering::Relaxed))?;
+    on.set_off_by(level).then_some(scope)
 }
 
 /// The page in force.

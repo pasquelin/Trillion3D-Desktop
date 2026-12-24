@@ -94,8 +94,8 @@ pub use participant::{
     LoopSleep, NoPerfHint, NodeRank, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState,
     ProbeValue, PumpReport, ReserveRule, RunWait, Scheduler, SchedulerConfig, SchedulerControl,
     SchedulerStatus, SettingNumber, SpinCalibration, StopReport, TaskContext, TaskError,
-    TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerCounts,
-    calling_thread, codes, on_conductor_thread, probe_age_rule_ms,
+    TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerArenaCounts,
+    WorkerCounts, calling_thread, codes, on_conductor_thread, probe_age_rule_ms,
 };
 pub use preparation::{
     GuardConfig, GuardStage, HelperSet, InPlayMode, PreparationConfig, PreparationWindow,

@@ -19,6 +19,7 @@ use t3dd_settings::{SettingSetDecl, SettingsRegistry};
 use t3dd_tasks::SchedulerConfig;
 
 use super::pressure::PressureOut;
+use crate::engine_commands::memory::TrimAsks;
 use crate::host::HostState;
 use crate::settings::apply::{ChangedParts, FoundationInForce};
 use crate::settings::foundation::EngineSettings;
@@ -226,7 +227,11 @@ impl CoreSettingsSink for CoreSink {
         self.socle.memory_facts.allowed_bytes = self.pressure.allowed_bytes();
         let memory = (parts.memory || parts.scheduler).then(|| memory_sets(registry));
         if let Some(memory) = memory.as_ref().filter(|_| parts.memory) {
-            self.pressure.deposit(self.socle.apply_memory(memory));
+            let values = self.socle.apply_memory(memory);
+            self.pressure.deposit(values);
+            if let Some(trims) = t3dd_command::published::<Arc<TrimAsks>>(&self.commands) {
+                trims.put_values(values);
+            }
         }
         self.socle.apply_journal_and_names(registry, parts);
         // Relaxed: read by the stop, once every lot is back.

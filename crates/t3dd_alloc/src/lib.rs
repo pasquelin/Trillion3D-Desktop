@@ -64,6 +64,7 @@ pub use machine::{
 };
 pub use pool::{
     Pool, PoolFull, PoolLayout, PoolLimits, PoolLimitsError, PoolOverflow, PoolSizing, PoolStats,
+    pools,
 };
 pub use pressure::{
     MemoryPressure, PressurePoll, PressureReading, PressureSettingRefused, PressureSource,
@@ -73,6 +74,7 @@ pub use pressure::{
 pub use settings::{
     ArenaPolicy, ArenaRetention, DirectBufferPolicy, DirectMinBytes, HugePages, MemoryRuleFacts,
     MemorySettingsValues, Prefault, ReleaseOn, TrimOnPressure, apply_memory_settings,
+    pressure_trim_in_force,
 };
 pub use status::{FOOTPRINT_UNAVAILABLE, MemoryStatus, memory_status, resident_bytes};
 pub use trim::{

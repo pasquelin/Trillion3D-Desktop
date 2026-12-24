@@ -25,8 +25,9 @@ web-target = true
 # t3dd_reflect through the sets of settings `frame.*`, each a reflected value (levee-frame,
 # docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 11 points 38 and 49).
 # t3dd_math through the positions, rotations and scales of the records a step publishes and of
-# the states the interpolation gives.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_ecs", "t3dd_settings", "t3dd_tasks", "t3dd_command", "t3dd_reflect", "t3dd_math"]
+# the states the interpolation gives. t3dd_alloc through the trim asked of a service lot
+# (`LotTrim`): its scope and what each owner gave back.
+public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_collections", "t3dd_ecs", "t3dd_settings", "t3dd_tasks", "t3dd_command", "t3dd_reflect", "t3dd_math"]
 
 # The two options of the crate for multiplayer (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.2, §3.15; DEC-136),
 # off by default: a solo game does not take them, and without them their code is not

@@ -28,7 +28,7 @@ use std::thread::Thread;
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::settings::ArenaPolicy;
-use t3dd_alloc::{CacheAligned, MemoryAccount};
+use t3dd_alloc::{CacheAligned, MemoryAccount, WorkerArena};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::BoundedQueue;
@@ -51,7 +51,7 @@ pub use loop_player::{LoopPlayer, LoopSleep};
 pub use perf_hint::{NoPerfHint, OsThreadId, PerfHintSink, PerfHintState};
 pub use scheduler::{
     ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerControl,
-    SchedulerStatus, SpinCalibration, StopReport, TaskHandle, WorkerCounts,
+    SchedulerStatus, SpinCalibration, StopReport, TaskHandle, WorkerArenaCounts, WorkerCounts,
 };
 pub use throttle::{Hysteresis, ThrottleReading};
 
@@ -339,6 +339,13 @@ pub(crate) struct SlotState {
     pub(crate) thread_place: AtomicU64,
     /// Its rank in its family: which units `task.pin_workers` gives it.
     pub(crate) rank: AtomicU32,
+    /// The bytes of the chunks of its arena, as its thread published them at the end of its last
+    /// stage (`SlotState::publish_arena`).
+    pub(crate) arena_capacity: AtomicU64,
+    /// The most a recent stage of its arena used, published with it.
+    pub(crate) arena_high_water: AtomicU64,
+    /// The resets of its arena since its creation, published with it.
+    pub(crate) arena_resets: AtomicU64,
 }
 
 /// Fixed (structure): a worker that stays, in the word of its departure.
@@ -467,6 +474,29 @@ impl SlotState {
     /// The worker leaves at once (`leave_at_once_in`): the departure it held before.
     pub(crate) fn leave_at_once(&self) -> u32 {
         leave_at_once_in::<Hardware>(&self.departure)
+    }
+
+    /// Publishes what `arena`, the one of the thread of this place, counts: at its creation and
+    /// at the end of a stage, by its own thread, never per task. Each count is written only when
+    /// it changed, so that a stage that used nothing dirties no line.
+    pub(crate) fn publish_arena(&self, arena: &WorkerArena) {
+        let stats = arena.stats();
+        let counts = [
+            (
+                &self.arena_capacity,
+                t3dd_base::saturated_u64(stats.capacity_bytes),
+            ),
+            (
+                &self.arena_high_water,
+                t3dd_base::saturated_u64(stats.high_water_bytes),
+            ),
+            (&self.arena_resets, stats.resets),
+        ];
+        for (published, count) in counts {
+            if published.load(Ordering::Relaxed) != count {
+                published.store(count, Ordering::Relaxed);
+            }
+        }
     }
 
     /// The band of the task it runs, its mark `running` read with `order`: none when it runs
@@ -601,6 +631,9 @@ impl ParticipantSlot {
                 held_giving_back: AtomicBool::new(false),
                 thread_place: AtomicU64::new(0),
                 rank: AtomicU32::new(0),
+                arena_capacity: AtomicU64::new(0),
+                arena_high_water: AtomicU64::new(0),
+                arena_resets: AtomicU64::new(0),
             }),
             thread: AtomicRefCell::new(None),
             counters: Counters::new(),

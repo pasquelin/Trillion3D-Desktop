@@ -5,7 +5,8 @@ use t3dd_alloc::settings::{arena_policy_in_force, direct_buffer_policy_in_force}
 use t3dd_alloc::test_support::desktop_values;
 use t3dd_alloc::{
     ArenaPolicy, ArenaRetention, DirectBufferPolicy, DirectMinBytes, HugePages,
-    MemorySettingsValues, Prefault, apply_memory_settings,
+    MemorySettingsValues, Prefault, TrimOnPressure, TrimScope, apply_memory_settings,
+    pressure_trim_in_force,
 };
 use t3dd_base::{GIB, MIB, NanoDuration};
 
@@ -48,6 +49,23 @@ fn every_value_applied_is_the_one_in_force() {
             },
             "{prefault:?}"
         );
+    }
+    // The trim on pressure, each choice of its level under each level.
+    use t3dd_alloc::MemoryPressure::{Critical, Normal, Warning};
+    for (on, warned, critical) in [
+        (TrimOnPressure::Never, false, false),
+        (TrimOnPressure::Warning, true, true),
+        (TrimOnPressure::Critical, false, true),
+    ] {
+        let mut given = values(4096);
+        given.trim_on_pressure = on;
+        given.trim_scope_on_pressure = TrimScope::Pools;
+        apply_memory_settings(&given);
+        for (level, asked) in [(Normal, false), (Warning, warned), (Critical, critical)] {
+            let scope = pressure_trim_in_force(level);
+            assert_eq!(scope, asked.then_some(TrimScope::Pools), "{on:?} {level:?}");
+            assert_eq!(scope, given.trim_for_pressure(level));
+        }
     }
     // And back.
     let mut given = values(4096);
