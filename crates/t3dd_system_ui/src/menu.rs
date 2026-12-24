@@ -406,7 +406,7 @@ impl MenuShared {
         // Nobody reads them when the menus are driven by commands alone: the oldest goes.
         let mut next = choice;
         while let Err(back) = self.choices.push(next) {
-            drop(self.choices.pop());
+            let _oldest = self.choices.pop();
             next = back;
         }
         (self.tell)(MenuTold::Chosen(choice));
