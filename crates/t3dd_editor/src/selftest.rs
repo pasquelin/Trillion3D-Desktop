@@ -100,6 +100,10 @@ const WORLD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Fixed (structure): how long the window stays hidden.
 const HIDDEN_HOLD: Duration = Duration::from_millis(1500);
 
+/// Fixed (structure): the step of the clock the bubbles of help read, in whole milliseconds: one
+/// that rested its delay by that clock may have rested up to a step less.
+const BUBBLE_CLOCK: Duration = Duration::from_millis(1);
+
 /// Fixed (structure): the updates of the screen in a row that may give no image to present into.
 const MAX_NO_IMAGES_IN_A_ROW: u64 = 3;
 
@@ -218,6 +222,8 @@ pub(crate) enum Gesture {
     /// Presses the button of this place of the question open (0 its default, 1 the one that
     /// cancels).
     DialogButton(usize),
+    /// Answers the question of a close with changes not saved, as its buttons would.
+    AnswerClose(crate::asks::Keep),
     /// Applies this value to the setting of this name (none: its default), as OK in the window
     /// of settings does.
     Setting(&'static str, Option<&'static str>),
@@ -356,6 +362,8 @@ pub(crate) struct Seen {
     pub(crate) rows: usize,
     /// Whether a question is open in its window.
     pub(crate) dialog: bool,
+    /// Whether the question of a close with changes not saved is asked.
+    pub(crate) close_asked: bool,
     /// Whether the window of settings is open.
     pub(crate) settings: bool,
     /// Whether the window of the system of the settings is shown (not hidden).
@@ -451,6 +459,8 @@ enum Expect {
     Settings(bool),
     /// Images where a question is open in its window, or not.
     Dialog(bool),
+    /// Images where the question of a close with changes not saved is asked, or not.
+    CloseAsked(bool),
     /// Images where this window of the editor is open, or not.
     Window(WindowKind, bool),
     /// Images where the module of this place is on, or off.
@@ -526,7 +536,8 @@ enum Expect {
 /// before; how many calls the boundaries applied meanwhile, which the calls log of the session
 /// holds; whether a gesture given up at the start of the making of a world was put back; and
 /// whether a world asked by a command came from its thread (the end of that command: its
-/// entities carried over, the entity chosen following its new handle).
+/// entities carried over, the entity chosen following its new handle; or the scene opened, or read
+/// again once its changes are forgotten).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct KeptSeen {
     pub(crate) moved: bool,
@@ -570,6 +581,8 @@ pub(crate) struct SelfTest {
     held: u32,
     images: u32,
     idle_turns: u32,
+    /// When the window of a step that hides it stopped showing.
+    hidden_since: Option<Instant>,
     /// The images composed in a row at a size the layer has not taken yet.
     untaken: u32,
     woken: bool,
@@ -1536,11 +1549,25 @@ impl SelfTest {
                 Gesture::DragEdge(Edge::Low, 0.0, -EDGE_DRAG),
                 Expect::EdgeMoved(Edge::Low),
             ),
-            // The documents: the tab of the scene closed shows the welcome; a recent material
-            // opened from the family of the recent documents of its library shows its editor,
-            // closed shows the welcome again, whose scene opened the same way shows the view.
+            // The documents: the tab of the scene, changed and not saved, asks before it closes:
+            // cancelled, the scene stays; its changes not saved, it closes and shows the welcome;
+            // a recent material opened from the family of the recent documents of its library shows
+            // its editor, closed shows the welcome again, whose scene opened the same way shows the
+            // view.
             step(
                 Gesture::Open(OpenGesture::CloseTab),
+                Expect::CloseAsked(true),
+            ),
+            step(
+                Gesture::AnswerClose(crate::asks::Keep::Stay),
+                Expect::CloseAsked(false),
+            ),
+            step(
+                Gesture::Open(OpenGesture::CloseTab),
+                Expect::CloseAsked(true),
+            ),
+            step(
+                Gesture::AnswerClose(crate::asks::Keep::Discard),
                 Expect::Document(None, 0),
             ),
             step(
@@ -1565,6 +1592,7 @@ impl SelfTest {
             held: 0,
             images: 0,
             idle_turns: 0,
+            hidden_since: None,
             untaken: 0,
             woken: false,
             sizes_reached: 0,
@@ -1660,6 +1688,7 @@ impl SelfTest {
             self.images = 0;
             self.held_steps = None;
             self.idle_turns = 0;
+            self.hidden_since = None;
             self.before = self.latest.clone();
             self.to_choose = None;
             if step.expect == Expect::ViewNoted {
@@ -1673,26 +1702,32 @@ impl SelfTest {
             _ => SETTLE_TIMEOUT,
         };
         match step.expect {
+            // The system hides the window at the end of its animation, later on a machine loaded: the
+            // hold starts there.
+            Expect::Hidden if showing => {
+                self.hidden_since = None;
+                if elapsed >= timeout {
+                    return Next::Failed("the window still shows after it was hidden".to_owned());
+                }
+                Next::WaitUntil(self.since + timeout)
+            }
             Expect::Hidden => {
-                if !showing && !woken {
+                let from = *self.hidden_since.get_or_insert(now);
+                if !woken {
                     self.idle_turns += 1;
                 }
-                if elapsed >= HIDDEN_HOLD {
-                    let rate = f64::from(self.idle_turns) / elapsed.as_secs_f64();
+                let hidden = now - from;
+                if hidden >= HIDDEN_HOLD {
+                    let rate = f64::from(self.idle_turns) / hidden.as_secs_f64();
                     if rate > MAX_IDLE_TURNS_PER_SECOND {
                         return Next::Failed(format!(
                             "the loop turned {rate:.0} times a second with nothing to show"
                         ));
                     }
-                    if showing {
-                        return Next::Failed(
-                            "the window still shows after it was hidden".to_owned(),
-                        );
-                    }
                     self.advance();
                     return self.next(now, showing);
                 }
-                Next::WaitUntil(self.since + HIDDEN_HOLD)
+                Next::WaitUntil(from + HIDDEN_HOLD)
             }
             // The end, or the images back once shown, waited for the same way: the time past and
             // as many turns of the loop without them as a step holds for images.
@@ -1818,6 +1853,7 @@ impl SelfTest {
             Expect::Rows(rows) => seen.rows == rows,
             Expect::Settings(open) => seen.settings == open,
             Expect::Dialog(open) => seen.dialog == open,
+            Expect::CloseAsked(asked) => seen.close_asked == asked,
             Expect::Window(kind, open) => seen.windows[kind.rank()] == open,
             Expect::Module(place, on) => seen.modules.get(place) == Some(&on),
             Expect::Kind(kind) => seen.kind == Some(kind),
@@ -1827,10 +1863,13 @@ impl SelfTest {
             Expect::SurfacePasses => seen.opened.is_some() && seen.opened_passes,
             Expect::Tip(shown) => seen.tip == shown,
             Expect::BubbleWhy => {
+                let rested = self.since.elapsed();
                 if seen.bubble.is_some()
-                    && self.since.elapsed() < Duration::from_millis(seen.tip_delay)
+                    && rested + BUBBLE_CLOCK < Duration::from_millis(seen.tip_delay)
                 {
-                    self.fail("the bubble of help showed before its delay".to_owned());
+                    self.fail(format!(
+                        "the bubble of help showed before its delay: after {rested:?}"
+                    ));
                     return;
                 }
                 seen.bubble == Some(true)
@@ -2030,6 +2069,7 @@ mod tests {
             settings_shown: false,
             busy: crate::handoff::BusyCounts::default(),
             dialog: false,
+            close_asked: false,
             windows: [false; crate::session::WINDOW_KINDS],
             modules: [true; crate::sample_data::MODULE_COUNT],
             kind: None,
@@ -2180,6 +2220,34 @@ mod tests {
             }
             assert_eq!(matches!(last, Next::Failed(_)), !woken, "woken: {woken}");
         }
+    }
+
+    /// A window the system hides late (its animation, on a machine loaded) is waited for, then held
+    /// hidden for its whole time; one never hidden fails. Fault posed: the hold counted from the
+    /// order, and a late one fails.
+    #[test]
+    fn a_window_hidden_late_is_held_from_then_and_one_never_hidden_fails() {
+        let mut now = Instant::now();
+        let mut test = self_test(now);
+        test.step = test
+            .steps
+            .iter()
+            .position(|step| step.expect == Expect::Hidden)
+            .unwrap_or_default();
+        let hide = test.step;
+        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        now += HIDDEN_HOLD + Duration::from_millis(200);
+        assert!(matches!(test.next(now, true), Next::WaitUntil(_)));
+        assert!(matches!(test.next(now, false), Next::WaitUntil(_)));
+        assert_eq!(test.step, hide, "hidden, not held yet");
+        now += HIDDEN_HOLD;
+        assert!(matches!(test.next(now, false), Next::Apply(_)));
+        assert_eq!(test.step, hide + 1);
+        test.step = hide;
+        test.applied = false;
+        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        now += SETTLE_TIMEOUT;
+        assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
 
     /// Every window shown again together, as the screen woken: the step holds only once the

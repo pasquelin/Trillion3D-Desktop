@@ -4760,6 +4760,11 @@ impl Running {
                 return;
             }
         };
+        // The end of the command that opened it, or that forgot the changes of the one before.
+        #[cfg(feature = "self-test")]
+        {
+            self.world_made = true;
+        }
         if rescued {
             let editor = &mut self.session.editor;
             editor.history.mark_unsaved();

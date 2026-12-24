@@ -1031,11 +1031,17 @@ fn the_sentence_of_a_view_at_rest_is_that_of_its_lines() {
     // At the rate of the screen, that rate is said, never « at rest »; a last image late is said.
     debug = self::debug();
     stopped_at_92(&mut debug, (16, 5, 9));
-    let nothing = "elle suit le rythme de l’écran, 60\u{a0}Hz";
-    assert!(debug.sentence().contains(nothing), "{}", debug.sentence());
+    let said = debug.sentence();
+    assert!(
+        said.contains("elle suit le rythme de l’écran, 60\u{a0}Hz"),
+        "{said}"
+    );
     late(&mut debug, 30);
-    assert!(!debug.sentence().contains(nothing), "{}", debug.sentence());
-    assert!(debug.sentence().contains("30,00\u{a0}ms"));
+    let said = debug.sentence();
+    assert!(
+        said.contains("30,00\u{a0}ms") && !said.contains("elle suit le rythme"),
+        "{said}"
+    );
     // Another language: the same cause.
     debug.speak(Language::English);
     let said = debug.sentence();

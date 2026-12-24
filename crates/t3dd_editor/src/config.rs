@@ -2605,6 +2605,8 @@ impl Config {
             replace: ActionLine::default(),
         });
         self.show(text, look);
+        // Under the last line of the view, the warning and its button would open out of sight.
+        self.show_whole(Item::Conflict, look);
     }
 
     /// `event` to the two captures of the shortcut of the line `index`, whose control lies at
@@ -3364,29 +3366,32 @@ impl Config {
     /// Scrolls the view the least for the line `index` to show whole: the rectangle of its
     /// control; none when the view does not hold the line.
     fn bring_into_view(&mut self, index: usize, look: &Look) -> Option<Rect> {
-        self.place(look);
-        if let Some(rect) = self.control_of(index) {
-            return Some(rect);
-        }
+        self.show_whole(Item::Row(index), look);
+        self.control_of(index)
+    }
+
+    /// Scrolls the view the least for `shown` to show whole; nothing when it does already, or when
+    /// the view does not hold it.
+    fn show_whole(&mut self, shown: Item, look: &Look) {
         let mut top = 0;
         let mut line = None;
         for (item, height) in self.items.iter().zip(&self.heights) {
-            if *item == Item::Row(index) {
+            if *item == shown {
                 line = Some((top as f64, *height as f64));
                 break;
             }
             top += height;
         }
-        let (top, height) = line?;
         let room = self.layout.view.h as f64;
-        let offset = if top < self.offset {
-            top
-        } else {
-            top + height - room
-        };
-        self.offset = offset.clamp(0.0, (self.content - room).max(0.0));
+        if let Some((top, height)) = line {
+            let offset = if top < self.offset {
+                top
+            } else {
+                self.offset.max(top + height - room)
+            };
+            self.offset = offset.clamp(0.0, (self.content - room).max(0.0));
+        }
         self.place(look);
-        self.control_of(index)
     }
 
     /// The control that had the focus loses it (what was typed stays, waiting).
@@ -6676,6 +6681,54 @@ mod tests {
         assert_eq!(config.capture_seen(Action::Remove), remove);
         let _ = config.event(Event::Key(Key::Escape, Mods::default()), setup, &session);
         assert_eq!(config.capture_seen(Action::Undo), undo);
+    }
+
+    /// The warning of a combination held, born under the last line the view shows, is scrolled whole
+    /// into it: its button can be pressed. Fault posed: the view left where it was, and the warning
+    /// opens under its end.
+    #[test]
+    fn the_warning_of_a_shortcut_held_under_the_last_line_is_shown_whole() {
+        let (_host, session, _on) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let config = window(&session, setup, PageId::Shortcuts);
+        let Some(index) = config.shortcut_row(Action::Undo) else {
+            panic!("the undo has a line");
+        };
+        // The window as low as its view ends where the line of the undo does.
+        let mut end = 0;
+        for (item, height) in config.items.iter().zip(&config.heights) {
+            end += height;
+            if *item == Item::Row(index) {
+                break;
+            }
+        }
+        let whole = Rect::new(0, 0, 3000, 2000);
+        let around = whole.h - config.layout.view.h;
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, whole.w, around + end),
+            Some(PageId::Shortcuts),
+        );
+        assert_eq!((config.layout.view.h, config.offset), (end, 0.0));
+        assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
+        let pause = Key::Letter('p');
+        let _ = config.event(Event::Key(pause, Mods::default()), setup, &session);
+        let view = config.layout.view;
+        let Some(button) = config.conflict_button(&text, &look) else {
+            panic!("the warning has its button");
+        };
+        assert!(
+            button.y >= view.y && button.bottom() <= view.bottom(),
+            "{button:?} in {view:?}"
+        );
+        assert!(config.press_replace(setup, &session));
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Shows([Some((pause, Mods::default())), None]))
+        );
     }
 
     #[test]
