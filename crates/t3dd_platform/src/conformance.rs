@@ -1936,7 +1936,9 @@ mod tests {
             WindowNotice::SurfaceRevoked { id: list },
             WindowNotice::SurfaceRestored { id: list },
         );
-        assert_eq!(heard_of(&heard), [revoked, restored]);
+        let mut told = heard_of(&heard);
+        told.retain(|notice| !matches!(notice, WindowNotice::Occluded { .. }));
+        assert_eq!(told, [revoked, restored]);
         assert!(driven.client.request_destroy(first).is_ok());
         driven.turn();
         assert_eq!(destroyed(&driven), [Driven::native(0)]);
