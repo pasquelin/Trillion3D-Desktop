@@ -601,7 +601,7 @@ fn not_measured_here() -> Vec<Value> {
 
 /// Compiles every case once per round, in an order drawn from the seed, under `work_root`. A case
 /// whose chain fails is recorded so and leaves the rounds after it: the others go on. A library
-/// written and not read stops the run: it says nothing of the chain.
+/// written and not read stops the run: the fault may be of the reader, not of the chain.
 fn compile_rounds(
     s: &Settings,
     tools: &tools::Tools,
