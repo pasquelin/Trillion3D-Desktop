@@ -41,7 +41,7 @@ mod apple {
         system_ui,
     };
 
-    use crate::hosted::{Hosted, client, run_loop};
+    use crate::hosted::{Hosted, args, client, run_loop};
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -84,9 +84,10 @@ mod apple {
             .find_map(|window| window.attachedSheet())
     }
 
-    /// Presses `key` in the alert on the screen: whether there was one.
-    fn press((typed, place): (&'static str, u16)) -> Result<bool, String> {
-        on_main(move |main| {
+    /// Presses a key in the alert on the screen, which hands it to its buttons: the application of the
+    /// test is not in front, and only the window in front takes what the keyboard types.
+    fn press((typed, place): (&'static str, u16)) -> Result<(), String> {
+        let taken = on_main(move |main| {
             let Some(sheet) = sheet(main) else {
                 return false;
             };
@@ -103,11 +104,11 @@ mod apple {
                 false,
                 place,
             );
-            if let Some(event) = &event {
-                sheet.sendEvent(event);
-            }
-            event.is_some()
-        })
+            event.is_some_and(|event| sheet.performKeyEquivalent(&event))
+        })?;
+        taken
+            .then_some(())
+            .ok_or_else(|| format!("no button of the alert takes the key {place}"))
     }
 
     fn button(words: &str, role: AlertRole) -> AlertButton {
@@ -150,7 +151,7 @@ mod apple {
         (button, origin): (u32, AlertOrigin),
     ) -> Result<(), String> {
         let answer = || ui.alert(request).and_then(AlertState::answer);
-        until(what, || answer().is_some())?;
+        until(&format!("{what}: an answer"), || answer().is_some())?;
         if answer() != Some(AlertAnswer { button, origin }) {
             return Err(format!("{what}: {:?}", answer()));
         }
@@ -166,10 +167,15 @@ mod apple {
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         let window = hosted.window(WindowHeader::System);
 
-        // Enter keeps the work; the loop opens another window meanwhile, which a box that holds the
-        // main thread would not let it do.
+        // Enter keeps the work; the loop opens another window and answers for it meanwhile, which a
+        // box that holds the main thread would not let it do.
         let request = shown(&ui, delete(window))?;
         let other = hosted.window(WindowHeader::Own);
+        let row = ",\"top_pt\":8.0,\"height_pt\":24.0,\"left_pt\":12.0";
+        let placed = hosted.call("system_ui.buttons.set", &args(other, row));
+        if placed.contains("\"failed\"") {
+            return Err(format!("the buttons of the other window: {placed}"));
+        }
         if ui.alert(request) != Some(AlertState::Open) {
             return Err("the alert did not stay open".to_owned());
         }
