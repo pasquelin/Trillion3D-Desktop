@@ -28,6 +28,7 @@ mod graph;
 mod job;
 mod lane;
 mod local;
+mod node_catch;
 mod opener;
 mod output;
 mod participant;
@@ -76,33 +77,34 @@ pub use graph::{
     GraphConfig, GraphError, GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS,
     MOST_NODES, MOST_ROWS, MilestoneRef, ModulePresence, NodeActivity, NodeId, NodeKind,
     NodeOrigin, NodeReading, NodeSpec, OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput,
-    RunOutcome, RunRefused, RunReport, RunTicket, SuspendedSystem, TaskFault, VersionBase,
-    WorkPlan, codes as graph_codes,
+    RunOutcome, RunRefused, RunReport, RunTicket, SuspendedSystem, SuspensionMark, TaskFault,
+    VersionBase, WorkPlan, codes as graph_codes,
 };
 pub use job::{
     JobConfig, JobHandle, JobRunner, JobSpawner, JobStatus, JobTraits, SteppedJob, SteppedJobState,
 };
 pub use lane::{Lane, LaneActivity, LaneClosed, LaneConfig, LaneReading, LaneSpec};
 pub use local::WorkerLocal;
+pub use node_catch::NodeCatch;
 pub use opener::{OwnedReport, TaskOpener};
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, CallingThread,
-    Choice, Count, Family, FrameHelpsBackground, Hysteresis, LevelMeasureReport, NoPerfHint,
-    NodeRank, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState, ProbeValue, PumpReport,
-    ReserveRule, RunWait, Scheduler, SchedulerConfig, SchedulerControl, SchedulerStatus,
-    SettingNumber, SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
-    ThrottleReading, WaitReport, WakePolicy, WorkerCounts, calling_thread, codes,
-    on_conductor_thread, probe_age_rule_ms,
+    Choice, Count, Family, FrameHelpsBackground, Hysteresis, LevelMeasureReport, LoopPlayer,
+    LoopSleep, NoPerfHint, NodeRank, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState,
+    ProbeValue, PumpReport, ReserveRule, RunWait, Scheduler, SchedulerConfig, SchedulerControl,
+    SchedulerStatus, SettingNumber, SpinCalibration, StopReport, TaskContext, TaskError,
+    TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerCounts,
+    calling_thread, codes, on_conductor_thread, probe_age_rule_ms,
 };
 pub use preparation::{
     GuardConfig, GuardStage, HelperSet, InPlayMode, PreparationConfig, PreparationWindow,
     WindowKind,
 };
 pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, PrimingState};
-#[cfg(feature = "allocation-probe")]
-pub use probe::install_allocation_probe;
 pub use probe::{ProbeStatus, ProbedTask};
+#[cfg(feature = "allocation-probe")]
+pub use probe::{ThreadMeasure, install_allocation_probe};
 pub use queue::Band;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use sleep::WAKE_CALIBRATION_THREADS;

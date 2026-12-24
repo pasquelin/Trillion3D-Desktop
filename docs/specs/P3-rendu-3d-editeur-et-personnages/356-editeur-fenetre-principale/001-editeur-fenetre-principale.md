@@ -1,10 +1,70 @@
 # 356 — `editeur-fenetre`
 
 - **Famille** : P3b
-- **État** : PAS FAIT
+- **État** : EN PARTIE FAIT (fusionné le 2026-12-23) ; le reste est sous « Pas encore fait »
 - **Ce que c'est** : pas 8
 
+## Ce que la spec 357 laisse à celle-ci
+
+La spec 357 servait l'en-tête par `t3dd_system_ui::SoleHeader`, dans la boucle de l'éditeur. Ce pas doit :
+
+1. Donner l'en-tête à la boucle du module `window`, et retirer `SoleHeader`. **Fait.**
+2. Inscrire dans l'éditeur les commandes `system_ui.status`, `system_ui.buttons.*` et `system_ui.header.get`, promises par la spec 403. **Fait.**
+
+
+## Précision : l'éditeur et le conducteur dans le même hôte
+
+L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui présentent peuvent ainsi afficher dans la fenêtre de l'éditeur.
+
+| Ce que l'éditeur demande à la fenêtre | Ce que `t3dd_platform` donne | Ce qui manque |
+|---|---|---|
+| Une boucle sur le fil principal, à côté du conducteur | Le module `window` et sa réalisation, à choisir (`WindowModule::new`) | Rien : l'éditeur donne sa boucle |
+| Sa fenêtre principale connue des modules | `window.create`, l'identité de la fenêtre, sa tenue partagée | Rien : l'éditeur prête sa fenêtre |
+| L'en-tête et ses boutons | `system_ui` sur la boucle du module | Rien : la boucle dit à l'en-tête les moments, le pointeur et les pressions |
+| Le signe d'une touche, la place du pointeur, les fenêtres filles | Les événements de la boucle (`PlatformEvent`), les fenêtres du système (`NativeWindows`) et leurs filles | Les filles dans le module `window` (« Pas encore fait », point 1) |
+
+- L'hôte démarre sur son fil. Le fil principal reçoit ensuite le moteur (`Engine::given_to_main`) et fait tourner la boucle.
+- Les commandes de l'éditeur ont leur piste, à côté de celle du conducteur (spec des commandes, §3.5.1).
+- Le monde du moteur commence en pause (`EngineBuilder::paused`). Raison : l'éditeur au repos ne calcule rien.
+- Les modules `input`, `window` et `system_ui` tournent. Les autres sont seulement déclarés, jusqu'à la présentation par le moteur (pas 9).
+- Si le module `window` est éteint au démarrage, l'hôte sert seulement les réglages. L'éditeur fait alors tourner sa boucle seul.
+- Si le moteur s'arrête, l'éditeur reste ouvert et le dit dans son journal. Le registre du moteur refuse alors tout appel : l'éditeur continue sur son propre registre, comme sans hôte. La personne peut donc enregistrer sa scène et fermer la fenêtre.
+- La fenêtre principale se montre quand ses boutons sont sur la ligne de l'en-tête. L'attente de l'hôte et celle des boutons, ensemble, ne dépassent pas `editor.engine_host.start_wait_ms`. Après ce délai, la fenêtre se montre et le journal des événements le dit.
+- Le module `system_ui` donne son service à l'éditeur (`SystemUiModule::new`). Raison : l'éditeur dessine hors du monde du moteur.
+- Sans le module `window` ou sans `system_ui`, les boutons restent là où le système les met. L'en-tête déplace quand même la fenêtre. Si `system_ui` s'allume après le départ, il sert l'en-tête à l'ouverture suivante de l'éditeur.
+- Le module `window` reçoit la fenêtre principale par la seule demande de l'éditeur. S'il la lâche, l'éditeur la redemande aussitôt.
+- Les panneaux détachés s'ouvrent après la fenêtre principale.
+- Le travail qui fait un monde, celui qui lâche l'ancien, la lecture d'un projet et la lecture d'un dossier sont des tâches de l'ordonnanceur de l'hôte. Sans hôte, si l'ordonnanceur refuse, ou si la tâche d'avant travaille encore, un fil nommé fait le travail. Raison : un disque muet ne retient pas l'ouverture d'une scène.
+- À la fermeture, l'éditeur attend la fin du moteur au plus le délai d'arrêt de l'hôte (`engine.stop.user_files_budget_ms` et `editor.engine_host.stop_margin_ms`). Après ce délai, le programme finit et le dit : un disque muet ne le garde pas ouvert sans fenêtre.
+- Un hôte démarré sur un autre projet que celui de l'éditeur s'arrête avant le suivant. Son moteur ne tourne pas encore : l'éditeur ne lui demande rien et n'attend aucune réponse.
+- L'éditeur entend chaque événement de sa boucle avant le module `window`. Il ne donne au module que l'état de la fenêtre prêtée : taille, échelle, place, focus, visibilité.
+- L'éditeur ne lit pas ses événements par la ligne du module (`EventLine`). Raison : cette ligne se ferme avec le moteur, et l'éditeur reste ouvert sans lui. Choix du mainteneur, 2026-12-23 : « Oui, par la boucle ».
+- Une fenêtre se fait ou se ferme à la fin d'un tour de la boucle, jamais pendant un événement.
+- Ses listes et ses menus sont des filles « menu ». Ses bulles sont des filles « bulle ». Le choix d'une couleur et un panneau sorti de sa zone sont des filles « palette ».
+- Les réglages et les autres fenêtres de l'éditeur restent des fenêtres ordinaires : la fenêtre principale peut passer devant.
+- Une fille se ferme avant la fenêtre d'où elle s'ouvre.
+- Un champ lit le signe d'une touche avec la touche. Avec Commande ou Contrôle, une touche n'écrit rien. La saisie composée du système reste au pas 5.
+- Une palette se cache avec la fenêtre d'où elle s'ouvre, quand la personne la réduit. Elle revient avec elle.
+- Une palette qui ne change pas de taille n'a que le bouton qui ferme.
+- Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
+
+## Pas encore fait
+
+Le pas 8 n'est pas fini. Il reste, chacun sur sa branche :
+
+1. Ouvrir les fenêtres filles par le module `window`. L'éditeur les demande aujourd'hui à la boucle de `t3dd_platform`. `window.list` et les commandes `window.*` ne connaissent donc que la fenêtre principale.
+2. Mettre les bandes de la vue et les autres fils dédiés du §5 sur l'ordonnanceur.
+3. Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Événements et fenêtres filles, 2026-12-23.** L'éditeur lit ses événements par la boucle de `t3dd_platform`. Ses
+menus, ses bulles, le choix d'une couleur et ses panneaux sortis sont des fenêtres filles.
+
+- **Relecture complète** : faite par un agent neuf, sur le lot et sur ses réunions avec la vue 3D et le repos.
+- **Défauts trouvés et corrigés** : la fenêtre principale figée après une réduction ; une fille cachée qui
+  dessinait encore ; le journal sorti et réduit qui faisait dessiner la fenêtre principale sans fin.
+- **GitHub** : macOS, Linux et Windows verts sur la tête relue ; macOS et Linux verts sur la réunion avec
+  `develop`.
+- **Pas essayé** : aucune fenêtre n'a été ouverte. Les trois défauts corrigés sont établis par lecture.
+- **Défauts connus, suivis** : #256 (une fenêtre couverte puis réduite) et #261 (quatre défauts mineurs).

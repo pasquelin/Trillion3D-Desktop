@@ -29,13 +29,14 @@
 //! sources of every crate of the engine (but their tests and their comments) for the sets they
 //! declare, and fails, naming the set, when one is neither carried nor left out in that file, and
 //! when a set left out is declared nowhere: a set added to the engine shows in the editor, or is
-//! said not to. It runs on every change of a crate without building the editor (the step
-//! `tooling-tests` of `tools/check.sh`); this half runs whenever the editor or a crate it builds
-//! on changes, which is whenever what it carries can change.
+//! said not to. It runs with the tests of the tooling, in the full check, without building the
+//! editor; this half runs with the tests of the editor.
 
 use std::path::Path;
 
-use t3dd_base::test_support::{bare_code as read, module_end};
+use t3dd_base::test_support::{
+    TEST_MODULE_START, bare_code as read, comment_end, literal_at, without_items,
+};
 
 use crate::test_kit::text_of;
 
@@ -79,7 +80,8 @@ const PRIMITIVES: [&str; 16] = [
 
 /// The primitives `source` calls, outside its comments and its tests.
 fn found(source: &str) -> Vec<&'static str> {
-    let read = read(source);
+    // The borrow of a cell of the standard library draws nothing: `row_mut(` ends its name.
+    let read = read(source).replace("borrow_mut(", "");
     PRIMITIVES
         .iter()
         .copied()
@@ -262,6 +264,41 @@ fn no_component_is_written_twice() {
     }
 }
 
+/// Fixed (structure): the calls of the bridge and the plans that place the buttons of the system:
+/// the module `system_ui` writes their following, once.
+const BUTTONS_SERVICE: [&str; 9] = [
+    "place_system_buttons",
+    "restore_system_buttons",
+    "hold_full_screen_head",
+    "release_full_screen_head",
+    "show_full_screen_signs",
+    "read_menu_band",
+    "reserved_menu_band",
+    "ButtonsOnRow",
+    "HeadOnRow",
+];
+
+/// The buttons of the system in the header are followed by the module `system_ui` alone
+/// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/013-editeur-decoupage-en-lots.md,
+/// step 8a). Fault caught: a call of the bridge that moves or holds them, written in the editor.
+#[test]
+fn no_second_writing_of_a_service_of_the_system() {
+    let written: Vec<String> = read_sources(|named| named == "guard.rs")
+        .iter()
+        .flat_map(|(name, source)| {
+            let read = read(source);
+            BUTTONS_SERVICE
+                .iter()
+                .filter(move |call| read.contains(**call))
+                .map(move |call| format!("{name}: {call}"))
+        })
+        .collect();
+    assert!(
+        written.is_empty(),
+        "asked of the module system_ui: {written:?}"
+    );
+}
+
 #[test]
 fn the_second_guard_sees_a_list_an_edit_and_a_filter_written_again() {
     let list = read("paint::surface_frame(canvas, look, frame);\nfor place in rows.seen() {}");
@@ -310,6 +347,11 @@ fn the_guard_sees_a_drawing_cut_over_lines_and_not_a_comment_nor_a_test() {
         found("paint.text.icon(canvas, icon, x, y, side, ink);"),
         ["text.icon("]
     );
+    assert_eq!(
+        found("cell.borrow_mut().push(1); canvas.row_mut(2);"),
+        ["row_mut("]
+    );
+    assert_eq!(found("cell.borrow_mut().push(1);"), Vec::<&str>::new());
     assert_eq!(
         found("// canvas.fill(0, 0, 1, 1, ink);"),
         Vec::<&str>::new()
@@ -467,10 +509,14 @@ fn the_guard_reads_whether_the_editor_asks_for_the_federation() {
 
 /// The files whose texts are not the words of the window, each with its reason: the guard of the
 /// texts shown reads every other source of the editor.
-const TEXTS_ASIDE: [(&str, &str); 12] = [
+const TEXTS_ASIDE: [(&str, &str); 14] = [
     (
         "command/scene_tests.rs",
         "the tests of the commands of the scene: what they look for in the world",
+    ),
+    (
+        "engine_settings/profile_tests.rs",
+        "the tests of a value a profile gives: the file of the project and the words of the host",
     ),
     (
         "settings_target/tests.rs",
@@ -513,21 +559,33 @@ const TEXTS_ASIDE: [(&str, &str); 12] = [
         "scene_file/tests.rs",
         "the tests of the files of the scenes: the texts of the files they write and read",
     ),
+    (
+        "space/floor_noise_tests.rs",
+        "the tests of the noise of the floor: the measures they print in the terminal",
+    ),
 ];
 
 /// How a module of tests starts: its code is no text of the window.
-const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
+const TEST_MODULES: [&str; 2] = [TEST_MODULE_START, "#[cfg(all(test"];
 
 /// The texts that go to the terminal or to the journal of the events by a name a function gives
 /// them, never to the window, each with where it goes.
-const TEXTS_NOT_SHOWN: [(&str, &str); 30] = [
+const TEXTS_NOT_SHOWN: [(&str, &str); 32] = [
     (
         "trillion3d-editor-recent-projects 1",
         "a file: the first line of the file of the projects opened, what it is and its version",
     ),
     (
+        "trillion3d-editor-shortcuts 3",
+        "a file: the first line of the file of the shortcuts, what it is and its version",
+    ),
+    (
         "trillion3d-editor-shortcuts 2",
         "a file: the first line of the file of the shortcuts, what it is and its version",
+    ),
+    (
+        "taken ",
+        "a file: before the keys a shortcut lost, in the file of the shortcuts",
     ),
     (
         "the swarm moves",
@@ -640,8 +698,8 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 30] = [
 /// The calls whose texts go to the terminal, to a journal, to a file or to an error, never to the
 /// window: a text inside one of them, at any depth, is not read as shown; `#[` is an attribute.
 const NOT_SHOWN: [&str; 25] = [
-    "eprintln!",
-    "println!",
+    "say_error!",
+    "say!",
     "format!",
     "format_args!",
     "message!",
@@ -675,14 +733,7 @@ const TEST_ATTRIBUTE: &str = "[cfg(test)]";
 /// places for values (`{…}`) and a space or a letter beyond ASCII. The signs of the keys of macOS
 /// before a letter (`⌘X`, `⇧⌘G`) are no words.
 fn texts_shown(source: &str) -> Vec<String> {
-    let mut code = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(at) = TEST_MODULES.iter().filter_map(|head| rest.find(head)).min() {
-        code.push_str(&rest[..at]);
-        rest = &rest[at..];
-        rest = &rest[module_end(rest)..];
-    }
-    code.push_str(rest);
+    let code = without_items(source, &TEST_MODULES);
     literals(&code)
         .into_iter()
         .filter(|(_, aside)| !aside)
@@ -726,26 +777,19 @@ fn literals(code: &str) -> Vec<(&str, bool)> {
     let mut test_item: Option<usize> = None;
     let mut at = 0;
     while let Some(&one) = bytes.get(at) {
-        let next = bytes.get(at + 1).copied();
+        if let Some(end) = comment_end(code, at) {
+            at = end;
+            continue;
+        }
+        if let Some(literal) = literal_at(code, at) {
+            if let Some(text) = literal.text {
+                let aside = test_item.is_some() || open.contains(&true);
+                found.push((code.get(text).unwrap_or_default(), aside));
+            }
+            at = literal.end;
+            continue;
+        }
         match one {
-            b'/' if next == Some(b'/') => {
-                at = code[at..].find('\n').map_or(bytes.len(), |end| at + end);
-            }
-            b'/' if next == Some(b'*') => {
-                at = code[at..]
-                    .find("*/")
-                    .map_or(bytes.len(), |end| at + end + "*/".len());
-            }
-            b'\'' => at = past_quote(bytes, at),
-            b'"' | b'r' | b'b' => match string_start(bytes, at) {
-                Some((from, hashes)) => {
-                    let end = string_end(bytes, from, hashes);
-                    let aside = test_item.is_some() || open.contains(&true);
-                    found.push((code.get(from..end).unwrap_or_default(), aside));
-                    at = end + 1 + hashes.unwrap_or(0);
-                }
-                None => at += 1,
-            },
             b'(' | b'[' | b'{' => {
                 let callee = callee_before(code, at);
                 if callee == "#[" && code[at..].starts_with(TEST_ATTRIBUTE) && test_item.is_none() {
@@ -777,77 +821,6 @@ fn literals(code: &str) -> Vec<(&str, bool)> {
         }
     }
     found
-}
-
-/// Past the quote at `at`: a character (`'"'`, `'\''`, `'\u{2318}'`) is skipped whole, a lifetime
-/// (`'a`) by its quote alone.
-fn past_quote(bytes: &[u8], at: usize) -> usize {
-    if bytes.get(at + 1) == Some(&b'\\') {
-        let mut end = at + 3;
-        while bytes.get(end).is_some_and(|one| *one != b'\'') {
-            end += 1;
-        }
-        return end + 1;
-    }
-    // One character, of one to four bytes, then a quote.
-    let width = bytes
-        .get(at + 1)
-        .map_or(1, |lead| match lead.leading_ones() {
-            0 => 1,
-            ones => ones as usize,
-        });
-    if bytes.get(at + 1 + width) == Some(&b'\'') {
-        at + width + 2
-    } else {
-        at + 1
-    }
-}
-
-/// A text that starts at `at` (`"`, `b"`, `r"`, `r#"`, `br"`): where its content starts, and for
-/// a raw text its hashes; none when no text starts there (a name that holds an `r` or a `b`).
-fn string_start(bytes: &[u8], at: usize) -> Option<(usize, Option<usize>)> {
-    let named = at
-        .checked_sub(1)
-        .and_then(|before| bytes.get(before))
-        .is_some_and(|before| before.is_ascii_alphanumeric() || *before == b'_');
-    let mut from = at;
-    if bytes.get(from) != Some(&b'"') {
-        if named {
-            return None;
-        }
-        if bytes.get(from) == Some(&b'b') {
-            from += 1;
-        }
-    }
-    let raw = bytes.get(from) == Some(&b'r');
-    if raw {
-        from += 1;
-    }
-    let mut hashes = 0;
-    while raw && bytes.get(from) == Some(&b'#') {
-        hashes += 1;
-        from += 1;
-    }
-    (bytes.get(from) == Some(&b'"')).then_some((from + 1, raw.then_some(hashes)))
-}
-
-/// The end of the content of a text whose content starts at `from`: its closing quote, past the
-/// escaped ones; for a raw text of `hashes` hashes, the quote they follow.
-fn string_end(bytes: &[u8], from: usize, hashes: Option<usize>) -> usize {
-    let mut at = from;
-    while let Some(&one) = bytes.get(at) {
-        match hashes {
-            None if one == b'\\' => at += 2,
-            None if one == b'"' => return at,
-            Some(count)
-                if one == b'"' && (1..=count).all(|more| bytes.get(at + more) == Some(&b'#')) =>
-            {
-                return at;
-            }
-            _ => at += 1,
-        }
-    }
-    bytes.len()
 }
 
 /// The name of the call or the macro whose bracket opens at `at` (`format!`, `map_err`), or `#[`
@@ -888,7 +861,7 @@ fn no_text_shown_is_written_in_the_code() {
 fn the_guard_of_the_texts_sees_a_word_and_not_a_log_a_comment_a_key_nor_a_test() {
     let source = "let a = \"Bonjour le monde\";\n\
                   // let b = \"a comment\";\n\
-                  eprintln!(\"to the terminal\");\n\
+                  t3dd_base::say_error!(\"to the terminal\");\n\
                   let c = \"⇧⌘G\";\n\
                   let d = \"{shown} / {}\";\n\
                   let e = \"plain_name\";\n\

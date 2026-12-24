@@ -154,7 +154,7 @@ a person, never from the engine itself.
 | Settings | In this host |
 |----------|--------------|
 | the settings of `memory.*`, `journal.*`, `name.*`, of the commands and `setting.*` that take effect at once (`setting.describe` says it of each) | at the lot of the loop that applies the write: the call wakes the loop, which runs that lot at once; `name.max_bytes` holds for the names interned after it |
-| `engine.service_only.lot_budget_us`, `event.sort_interval_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.undo_wait_permille`, `command.play.*` | at the same lot: the budget of a lot, the interval between two numberings of events at rest, the budget of the boundary and the bounds of the main track of this host |
+| `engine.service_only.lot_budget_us`, `event.sort_interval_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.undo_wait_permille`, `command.play.*` | at the same lot: the budget of a lot — and, with `task.service_workers = 0` or `task.frame_workers = 0`, of each slice of the tasks the loop plays for them —, the interval between two numberings of events at rest, the budget of the boundary and the bounds of the main track of this host |
 | `engine.post_retry_us` (formerly `engine.service_only.drain_retry_us`, a name still read: a value written under it, in a file, a session or a `setting.set`, goes to the new one) | at the next refusal: the delay after which work the scheduler refused is posted again — in this host, a drain of the journal, read the next time the loop goes to sleep; in a host with a simulation, a compilation of the graphs of the modules or an application of `task.*`. By default it follows the budget of a lot, never under 100 µs |
 | `memory.pressure.*` | at the same lot; turning the reading on (`memory.pressure.poll_interval_ms` from 0) reads the pressure at once. A critical threshold above the threshold of the warning, however it comes (written, or by a rule that follows a share, a ceiling or the memory allowed), is refused at the write |
 | `task.*` that take effect at once | at the same lot, by the scheduler |
@@ -231,7 +231,9 @@ lets its registry go.
   host (`ProgramCommands::NONE`), whereas a program that brings its own commands and holds that
   track on a thread of its own (`MainTrackHolder::Program`, as the editor will once it serves its
   own commands through the host) opens it before any server and has its calls applied there,
-  without waking this loop.
+  without waking this loop. In a host that runs a simulation, the main track belongs to its
+  conductor: the program asks for a track of its own beside it (`MainTrackHolder::Beside`), where
+  the calls of its commands go by default; no step and no image waits for it.
 - **The workers of the service** of this host take the class `economy` where the machine has
   slower cores: a host that draws no image has no image to keep fast. Under Windows they take
   `prompt`, where a thread below the normal priority waits while other programs fill the cores.
@@ -251,12 +253,12 @@ lets its registry go.
 ## Its stop
 
 When the input ends, the server answers the calls on their way and its threads are asked to
-stop; then the player's files that wait are written. The stop waits for them no longer than
+stop; then the player's files that wait are written, and the jobs that go on are ended. The stop waits for them no longer than
 `engine.stop.user_files_budget_ms`: past it — a frozen network folder, a disk that no longer
 answers — each file not written is named in the journal, its former file stays whole, and the
 stop goes on. The scheduler stops. The stacks of panics that still wait are then written to
 the journal: a thread stuck in the middle of a panic holds them no longer than what the
-player's files left of `engine.stop.user_files_budget_ms`, the limit of the two waits together,
+player's files and the jobs left of `engine.stop.user_files_budget_ms`, the limit of these waits together,
 and the journal says how many were not written. The registry of the commands ends (its folder
 of checkpoints, locked while the program runs, is let go: nothing is left behind), and the
 file of the journal the host opened is closed.
@@ -267,6 +269,13 @@ asked before it are served first; it goes ahead of them only when they stay stuc
 moving on, for `command.stop_wait_max_ms` (one second by default; 0 lets it pass at once). The host
 sleeps meanwhile: it wakes when an answer is read, or when that time is up, never to look in a
 loop. The frame loop page, [frame.md](../frame/frame.md), says more.
+
+The stop tells the end of every job, once, by `job.finished`. A job already done is told
+finished, one that failed is told failed. When its end can no longer be applied — a track other
+than the main one, closed by the stop — a job done is told failed, its track closed; past the time
+of the stop, it is told cancelled. A job still going on is cancelled: the stop waits for it within what the files of the
+player left of `engine.stop.user_files_budget_ms`, and past that time it is told cancelled all
+the same. The checkpoints of a cancelled job stay, to resume it.
 
 What ended the host decides its exit code: stopped by `engine.stop`, it ends in success,
 whatever its server says as it stops; stopped on a panic, in failure; ended by its input, in
@@ -290,9 +299,9 @@ has begun — means "now": if the stop has not ended `engine.stop.second_signal_
 (2000 ms by default; at 0, at once), the journal says so and the process ends, its stop not done,
 with the code a terminal gives a process ended by that signal (143 for `SIGTERM`, 130 for
 `SIGINT`; `0xC000013A` under Windows). Before it ends, it waits up to `engine.stop.last_drain_ms`
-(200 ms by default) for the last lines of the journal to be written and its file closed; at 0, it
-does not wait, and the lines not yet written are lost. `engine.stop.system_signals` off (on by
-default) leaves the signals to the program that holds the engine: the system's default then
+(200 ms by default) for the last lines of the journal and of the stream of errors to be written and
+the file of the journal closed; at 0, it does not wait, and the lines not yet written are lost.
+`engine.stop.system_signals` off (on by default) leaves the signals to the program that holds the engine: the system's default then
 ends the process. All three are read when the host starts.
 
 ```sh

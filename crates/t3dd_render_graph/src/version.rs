@@ -12,8 +12,9 @@ pub(crate) const LOST: u64 = u64::MAX;
 static CELLS_MADE: AtomicU64 = AtomicU64::new(0);
 
 /// The content version of an import, shared between its owner, who publishes it, and the graph,
-/// which reads it at each image. Equal versions, same content: the passes that read only
-/// unchanged content are not recorded again.
+/// which reads it at each image. Equal versions, same content: a pass that keeps its output
+/// and reads only unchanged content does not run again. Another version runs it again, with the
+/// commands it kept: they name the import, not its content.
 #[derive(Clone, Debug)]
 pub struct VersionCell {
     word: Arc<AtomicU64>,

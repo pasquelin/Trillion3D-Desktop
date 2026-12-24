@@ -30,6 +30,8 @@
 //!   there (`clippy::print_stdout` refused); what the start says goes to the standard error.
 
 #![deny(clippy::print_stdout)]
+// A line for the person goes by `t3dd_base::say!` and `say_error!`, which no closed stream stops.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
 
 mod boot;
 mod engine_commands;
@@ -60,7 +62,7 @@ pub use host::{
     HostState, HostStatus, LaunchGrants, ProgramBoundaryReport, ProgramStep, ProgramTrack,
     ProgramTrackOpener, ProgramTrackRefused, Serve, ServedBy, ServerCounters, SetFollower,
 };
-pub use run::{Engine, EngineBuilder, ExitCause, ExitReport};
+pub use run::{Engine, EngineBuilder, ExitCause, ExitReport, MainThreadEngine};
 pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_its_way};
 #[cfg(unix)]
 pub use signals::stop_signals_listened;

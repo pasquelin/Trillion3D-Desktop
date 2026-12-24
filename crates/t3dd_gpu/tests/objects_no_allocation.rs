@@ -58,6 +58,8 @@ const DESTROYED: u32 = 8;
 /// the head and the neutral values of the views, then the views and the heap they put back,
 /// then the texture and the buffer the views put back, then the trim of the block they emptied.
 const SERVICE_POINTS: u32 = 4;
+/// The uses of the sampler of a round past its first one.
+const SHARED_USES: u32 = 100;
 /// The service points of a round before the GPU reached it: one, which finds the head waiting.
 const SERVICE_POINTS_BEFORE: u32 = 1;
 /// The budget of a critical round: one byte, which any byte in use passes, whatever the
@@ -72,8 +74,6 @@ struct Setup {
     name: NameId,
     /// The budget the device listed, which a round that is not critical gives back.
     listed_budget: u64,
-    /// The bytes of a block.
-    block_bytes: u64,
 }
 
 /// One round: everything made, used, destroyed and released, under a critical pressure every
@@ -147,6 +147,13 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     let sampler = device
         .create_sampler(&SamplerDesc::default())
         .unwrap_or_else(|error| panic!("a sampler: {error}"));
+    // The same description asked again: one more use of the same sampler, given back at once.
+    for _ in 0..SHARED_USES {
+        assert_eq!(device.create_sampler(&SamplerDesc::default()), Ok(sampler));
+    }
+    for _ in 0..SHARED_USES {
+        assert_eq!(device.destroy(DeviceObject::Sampler(sampler)), Ok(()));
+    }
     // Each path the round counts is taken: a size the rule of the device moves would leave
     // one out loudly, never in silence. Reading a placement allocates nothing.
     let placement = |object| device.placement(object);
@@ -340,6 +347,7 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     let early = device.serve_objects();
     assert_eq!((early.released, early.waiting), (0, DESTROYED - 1));
     realization.simulate_progress(main, value);
+    let open = device.memory_report().block_open_bytes;
     let first = device.serve_objects();
     assert_eq!(
         device.waiting_on_views(),
@@ -362,7 +370,12 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     );
     assert_eq!(
         trimmed,
-        u64::from(given_back) * setup.block_bytes,
+        open - device.memory_report().block_open_bytes,
+        "the bytes of the blocks closed"
+    );
+    assert_eq!(
+        trimmed != 0,
+        critical,
         "the block emptied, given back under a critical pressure only"
     );
     assert_eq!(
@@ -407,7 +420,6 @@ fn retire_without_allocation() {
         account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),
         name: intern("test").unwrap_or_else(|_| panic!("a name")),
         listed_budget: report.budget_bytes,
-        block_bytes: report.block_bytes,
     };
     let mut ranges = device
         .create_range_buffer(

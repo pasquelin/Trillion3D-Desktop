@@ -8,7 +8,7 @@
 //! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 
 use core::any::Any;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -19,7 +19,7 @@ use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, handle_at
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
 use t3dd_command::JobPriority;
 use t3dd_command::JobStep;
-use t3dd_gpu::{GpuDevice, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased};
+use t3dd_gpu::{GpuDevice, OwnerKey, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased};
 use t3dd_module::test_support::SilentLoadingRelay;
 use t3dd_module::{
     LoadingDepot, LoadingHold, LoadingPhase, ModuleDeclarations, ModuleDefinition, ModuleHost,
@@ -34,14 +34,16 @@ use super::TestShaders;
 use super::load::{GPU, host_of_modules, package_of, serve};
 use super::system::{failing_none_shipped, triangle_of};
 use crate::module::ShaderState;
-use crate::module::tests::SHADER;
-use crate::recipe::{AxisValues, Need, OwnerKey};
+use crate::module::tests::{PackageFollower, SHADER, follower_module};
+use crate::recipe::{AxisValues, Need, owner_key};
 use crate::settings::ShaderPackageSettings;
 
 /// What a test of the window holds: its scheduler, its host, its world.
 pub(crate) struct Loading {
     pub(crate) scheduler: Scheduler,
     pub(crate) host: ModuleHost,
+    /// The commands and the events of its modules.
+    pub(crate) commands: Arc<t3dd_command::Registry>,
     pub(crate) world: t3dd_ecs::World,
 }
 
@@ -60,7 +62,7 @@ impl Loading {
         let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
             panic!("the scheduler of the test");
         };
-        let mut host = host_of_modules(&scheduler, modules, extra);
+        let (mut host, commands) = host_of_modules(&scheduler, modules, extra);
         host.open_first_loading(Box::new(SilentLoadingRelay));
         let Ok(world) =
             t3dd_ecs::test_support::test_world(t3dd_module::test_support::types_of(&host))
@@ -70,6 +72,7 @@ impl Loading {
         Self {
             scheduler,
             host,
+            commands,
             world,
         }
     }
@@ -143,7 +146,7 @@ fn package_folder(shaders: &TestShaders, name: &str) -> (TestFolder, Box<dyn Set
 
 /// A folder of the test that holds `package`, and the settings that name it as the folder of the
 /// packages of the module.
-fn folder_of(
+pub(crate) fn folder_of(
     package: &t3dd_shader_package::PackageBytes,
     name: &str,
 ) -> (TestFolder, Box<dyn SettingSetValue>) {
@@ -309,8 +312,8 @@ fn shape_lists_reach_admit_shape() {
     loading.end();
 }
 
-/// Fixed (test): the owner of the shape of the test, under the prefix of no module.
-const SHAPE_OWNER: u64 = 0xff << 56;
+/// Fixed (test): the owner of the shape of the test, numbered as no other of the tests.
+const SHAPE_OWNER: OwnerKey = owner_key(0xff);
 
 static REFUSED: Shapes = Shapes::new();
 static REFUSED_POSTER: ShapePoster = ShapePoster {
@@ -388,8 +391,8 @@ static P_AFTER_POSTER: PresentModule = PresentModule::new(
     &AFTER_POSTER,
 );
 
-/// Fixed (test): the owner of the request of the test, under the prefix of no module.
-const REQUEST_OWNER: u64 = 0xfe << 56;
+/// Fixed (test): the owner of the request of the test, numbered as no other of the tests.
+const REQUEST_OWNER: OwnerKey = owner_key(0xfe);
 
 /// `shape_taken_after_the_loading_stays_out_of_the_gate` (spec 334, point 1; shaders and
 /// pipelines §3.8): a shape taken at the point of service where the module first reads the end of
@@ -420,7 +423,7 @@ fn shape_taken_after_the_loading_stays_out_of_the_gate() {
             recipe,
             AxisValues(0),
             Need::OnDemand,
-            OwnerKey(REQUEST_OWNER),
+            REQUEST_OWNER,
         );
         let Ok(asked) = asked else {
             panic!("the recipe is asked");
@@ -616,3 +619,65 @@ fn shader_holds_while_a_package_is_read_slowly() {
 
 /// Fixed (test): the service points a test plays while a reading is held.
 const HELD_POINTS: usize = 32;
+
+static WOKEN: AtomicU32 = AtomicU32::new(0);
+static P_WOKEN: PresentModule = follower_module(&PackageFollower { served: &WOKEN });
+/// Fixed (test): the points of service after which every service asked before is given.
+const SETTLED_SERVICES: u32 = 8;
+
+/// A package loaded once the loading ended serves the modules that follow the packages, which have
+/// nothing else to wake them. Fault to be seen: the followers not asked as a package is loaded.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_package_loaded_later_wakes_its_followers() {
+    let Some(shaders) = TestShaders::read() else {
+        return;
+    };
+    let (folder, _) = package_folder(&shaders, "shader_followers");
+    let mut loading = Loading::hosted(&[&GPU, &SHADER, &P_WOKEN], Vec::new());
+    assert!(loading.serve_until_first_closed(), "the window closes");
+    for _ in 0..SETTLED_SERVICES {
+        loading.serve();
+    }
+    let before = WOKEN.load(Ordering::Relaxed);
+    {
+        let Ok(mut state) = loading.world.resource_mut::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        state.ask_load(folder.path().join(format!("test.{PACKAGE_EXTENSION}")));
+    }
+    assert!(
+        loading.serve_until(|_| WOKEN.load(Ordering::Relaxed) > before),
+        "the follower is served"
+    );
+    loading.end();
+}
+
+/// The folder of a package loaded, read again: its reading refused as before and counted, the
+/// package kept among no refusal, since nothing is to mend. Fault seen failing: a package that
+/// draws listed as refused.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_loaded_package_read_again_is_not_kept_refused() {
+    let Some(shaders) = TestShaders::read() else {
+        return;
+    };
+    let (folder, package) = package_folder(&shaders, "shader_read_again");
+    let mut loading = Loading::hosted(&[&GPU, &SHADER], vec![package]);
+    assert!(loading.serve_until_first_closed(), "the window closes");
+    assert_eq!(loading.state(|state| state.system.package_count()), 1);
+    {
+        let Ok(mut state) = loading.world.resource_mut::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        state.ask_load(folder.path().to_path_buf());
+    }
+    assert!(
+        loading.serve_until(|loading| {
+            loading.state(|state| state.system.counts().packages_refused) == 1
+        }),
+        "read again, and refused as loaded already"
+    );
+    assert!(loading.state(|state| state.refusals.last().is_none()));
+    loading.end();
+}

@@ -72,6 +72,9 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 t3dd_topology = { path = "../t3dd_topology" }
 # The handles of a native window its shared hold gives a surface (`WindowKeepAlive`).
 raw-window-handle = { workspace = true }
+# The map of the parts of a header, exchanged whole between its writer and the main thread
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md).
+arc-swap = { workspace = true }
 
 # The loop of the system's events and its windows (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.20, §10):
 # winit, under the condition of the target. Not under tvOS nor visionOS, where winit 0.30.13 has

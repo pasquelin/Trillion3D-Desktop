@@ -682,3 +682,7 @@ Ce design dit la règle actuelle, sans récit : chaque ancien amendement est éc
 - Statut : VALIDÉ
 - Date : 2026-11-19
 - Décision et remarques : validé par le mainteneur, questionnaire du 2026-11-19 (DEC-225) ; lignes écrites à sa demande par l'agent qui conduit. Les points « à trancher par la mesure » gardent leur défaut jusqu'à leur mesure (DEC-223).
+
+## Choix du mainteneur
+
+- Quand les pas manquent, le retard d'affichage D augmente au plus une fois par pas reçu, jamais à chaque image. L'image repart aussitôt après une longue pause (2026-12-22, par questionnaire : « Une fois par pas » ; §3.9 et 343, point 24).

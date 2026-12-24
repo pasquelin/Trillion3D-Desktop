@@ -1,11 +1,10 @@
 # CI of the workspace, on GitHub Actions (DEC-043).
 #
-# When it runs (DEC-089): development happens on `develop`, and `main` is the branch of
-# the CI. The CI runs on a push to `main` and on a pull request, nowhere else. `main`
-# moves once per work package: at its end, before the STOP gate, the agent leading it
-# merges `develop` into `main` and pushes, and the result of this run goes into the
-# report. Between two gates nobody watches the CI. A lot branch never goes through it:
-# it passes `tools/check.sh` in its worktree before its merge.
+# When it runs: on a push to `develop` or to `main`, and on a pull request (maintainer, 2026-12-22).
+# It carries the complete check, so that it holds no machine of the work. A lot enters `develop`
+# once reviewed and compiled with the others, without waiting for this run; each failure here gets
+# an issue. A lot branch never goes through it: it passes `tools/check.sh --lot` before its merge.
+# What needs a real card (`gpu-metal`, the benches) stays on the machine of the work.
 #
 # What it checks: the steps of `tools/check.sh` it names below, each called by one job
 # only, so that the command lines live in the script.
@@ -22,12 +21,14 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A push to a branch lets the run under way end and keeps the newest one waiting: pushes close to
+  # each other would otherwise cancel every run before its result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The workflow only reads the repository; artifacts and the cache need no permission.
 permissions:
@@ -45,6 +46,9 @@ env:
   # The machines of the CI run nothing else: Cargo and the tests take every core, where
   # tools/check.sh takes half of them by default to leave a machine of development usable.
   T3DD_CHECK_JOBS_DIVISOR: "1"
+  # For the same reason, at the priority of any program: the tests that wait for a thread are not
+  # put behind the services of the machine.
+  T3DD_CHECK_NICE: "0"
 
 # One shell on the three systems. On Windows the default would be PowerShell, where a
 # step of several lines only fails on its last command; bash stops at the first failure.
@@ -154,6 +158,12 @@ jobs:
     steps:
       - *checkout
       - *toolchain
+      # The text of the editor finds the fonts of the system through fontconfig, whose headers
+      # the machines of GitHub leave out under Linux.
+      - &fontconfig
+        name: Headers of fontconfig (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libfontconfig-dev
       - *cache
       # The release profile of cargo-nextest lowered for its build, as for cargo-deny; the cache
       # keeps the binary.
@@ -210,7 +220,7 @@ jobs:
         run: tools/check.sh bridge-alloc
       # The sealed tests of drawing, which read the package of the test shaders the tooling seals
       # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6): macOS only, the one system with Metal.
-      # The hosted machines have no slangc nor graphics card: the step says why and passes; the
+      # The hosted machines have no slangc nor graphics card: the step says why and is skipped; the
       # proof is held by the full check on the machine of measure.
       - name: Sealed tests of drawing
         if: runner.os == 'macOS'
@@ -241,6 +251,7 @@ jobs:
     steps:
       - *checkout
       - *toolchain
+      - *fontconfig
       - *cache
       - name: Build settings at their bounds
         run: tools/check.sh build-settings
@@ -278,6 +289,7 @@ jobs:
     steps:
       - *checkout
       - *toolchain
+      - *fontconfig
       - *cache
       - name: Install the targets
         id: install
@@ -339,6 +351,7 @@ jobs:
     steps:
       - *checkout
       - *toolchain
+      - *fontconfig
       # Its own job, in parallel with the dev build, without a cache: the release profile
       # shares no artifact with the other jobs, and a rerun is rare enough. Proves that
       # the release profile Cargo.toml imposes compiles. Its duration is not a measure.
@@ -367,6 +380,7 @@ jobs:
     steps:
       - *checkout
       - *toolchain
+      - *fontconfig
       # No build cache in this job: each measure builds a copy of the workspace in its
       # own directory, so there is nothing to reuse.
       #

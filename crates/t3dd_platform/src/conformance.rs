@@ -26,9 +26,14 @@ use crate::backend::{
     LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost,
     WindowBackend, WindowError,
 };
-use crate::client::{LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowSpec};
+use crate::client::{
+    LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowMode, WindowPlace, WindowSpec,
+};
 use crate::display::{DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable};
+use crate::event_line::WindowFrame;
+use crate::header::HeaderWindow;
 use crate::keepalive::WindowKeepAlive;
+use crate::keys::LogicalKey;
 
 /// A client of a loop of the tests: `windows` slots, `requests` places, `displays` displays,
 /// `title_bytes` bytes of title, on a link of its own.
@@ -92,10 +97,14 @@ pub fn ask_close_all(client: &WindowClient) {
 pub enum NativeOp {
     /// Created.
     Created(NativeWindowId),
+    /// Created as a child of the second.
+    CreatedOver(NativeWindowId, NativeWindowId),
     /// Changed.
     Changed(NativeWindowId, WindowChange),
     /// Destroyed.
     Destroyed(NativeWindowId),
+    /// Dragged by the pointer.
+    Dragged(NativeWindowId),
     /// The holders of the window as it was destroyed: the realisation's alone when every surface
     /// gave its hold back first.
     HeldAtDestruction(NativeWindowId, u32),
@@ -161,6 +170,31 @@ struct Place {
     hold: WindowKeepAlive,
     position_px: [i32; PAIR_PARTS],
     size_px: [u32; PAIR_PARTS],
+    maximized: bool,
+    full_screen: bool,
+}
+
+/// The window as the service of the headers reads it: no handle, at the scale of one.
+impl HeaderWindow for Place {
+    fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
+        None
+    }
+
+    fn scale(&self) -> f64 {
+        1.0
+    }
+
+    fn full_screen(&self) -> bool {
+        self.full_screen
+    }
+
+    fn maximized(&self) -> bool {
+        self.maximized
+    }
+
+    fn display(&self) -> Option<DisplayKey> {
+        None
+    }
 }
 
 impl ReferenceNatives {
@@ -193,15 +227,24 @@ impl ReferenceNatives {
 }
 
 impl NativeWindows for ReferenceNatives {
-    fn create(&mut self, spec: &WindowSpec) -> Result<NativeCreated, WindowError> {
+    fn create(
+        &mut self,
+        spec: &WindowSpec,
+        parent: Option<NativeWindowId>,
+    ) -> Result<NativeCreated, WindowError> {
         let id = NativeWindowId(self.next);
         self.next += 1;
-        self.log.write(NativeOp::Created(id));
+        self.log.write(match parent {
+            Some(parent) => NativeOp::CreatedOver(id, parent),
+            None => NativeOp::Created(id),
+        });
         self.places.push(Place {
             id,
             hold: WindowKeepAlive::new(Arc::new(NoHandles)),
             position_px: [0, 0],
             size_px: spec.size_px.unwrap_or_default(),
+            maximized: false,
+            full_screen: spec.mode != WindowMode::Windowed,
         });
         Ok(NativeCreated {
             id,
@@ -223,6 +266,10 @@ impl NativeWindows for ReferenceNatives {
             match change {
                 WindowChange::Position(position_px) => place.position_px = *position_px,
                 WindowChange::Size(size_px) => place.size_px = *size_px,
+                WindowChange::Maximized(on) => place.maximized = *on,
+                WindowChange::Mode(mode) => {
+                    place.full_screen = *mode != WindowMode::Windowed;
+                }
                 _ => {}
             }
         }
@@ -256,6 +303,44 @@ impl NativeWindows for ReferenceNatives {
             .iter()
             .find(|display| crate::window::DisplayBounds::of(display).holds(centre))
             .map(|display| display.key)
+    }
+
+    fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow> {
+        self.places
+            .iter()
+            .find(|place| place.id == id)
+            .map(|place| place as &dyn HeaderWindow)
+    }
+
+    /// A window without a frame: its two corners are one.
+    fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
+        self.places
+            .iter()
+            .find(|place| place.id == id)
+            .map(|place| WindowFrame {
+                inner_px: place.position_px,
+                outer_px: place.position_px,
+                outer_size_px: place.size_px,
+            })
+    }
+
+    fn place_of(&mut self, id: NativeWindowId) -> Option<WindowPlace> {
+        let display = self.display_of(id)?;
+        let [left, top] = self
+            .displays
+            .iter()
+            .find(|known| known.key == display)?
+            .position_px;
+        let [x, y] = self.places.iter().find(|place| place.id == id)?.position_px;
+        Some(WindowPlace::OnDisplay {
+            display,
+            at_px: [x - left, y - top],
+        })
+    }
+
+    fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
+        self.log.write(NativeOp::Dragged(id));
+        Ok(())
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {
@@ -405,7 +490,8 @@ impl ReferenceBackend {
                 } => host.on_event(
                     &PlatformEvent::Key {
                         window,
-                        code,
+                        code: Some(code),
+                        logical: LogicalKey::Unknown,
                         down,
                         repeat: false,
                         synthetic,
@@ -413,7 +499,14 @@ impl ReferenceBackend {
                     now,
                 ),
                 OwnedEvent::Focus { window, focused } => {
-                    host.on_event(&PlatformEvent::Focus { window, focused }, now);
+                    host.on_event(
+                        &PlatformEvent::Focus {
+                            window,
+                            focused,
+                            minimized: None,
+                        },
+                        now,
+                    );
                 }
                 OwnedEvent::Resized { window, size_px } => host.on_event(
                     &PlatformEvent::Resized {
@@ -452,6 +545,10 @@ impl ReferenceBackend {
 impl WindowBackend for ReferenceBackend {
     fn waker(&self) -> Arc<dyn LoopWaker> {
         Arc::clone(&self.waker) as Arc<dyn LoopWaker>
+    }
+
+    fn floats_children(&self) -> bool {
+        true
     }
 
     fn run(mut self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
@@ -540,9 +637,17 @@ mod tests {
     use crate::backend::{
         LoopWaker, NativeWindowId, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
     };
-    use crate::client::{PumpShared, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
+    use crate::client::{
+        ChildRole, ChildWindow, PumpShared, WindowChange, WindowClient, WindowId, WindowMode,
+        WindowPlace, WindowPlacement, WindowSpec,
+    };
     use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey};
+    use crate::event_line::{EventLine, EventWindows, WindowFrame};
+    use crate::header::{
+        HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowHeader,
+    };
+    use crate::keys::{KeyModifiers, LogicalKey, NamedKey};
     use crate::line::{LineWindows, SurfaceLine, SurfaceState, WindowNotice};
     use crate::pump::{
         LifeState, PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump, WindowSettings,
@@ -751,7 +856,8 @@ mod tests {
         fn key(&mut self, window: usize, code: u16, down: bool, synthetic: bool) {
             self.event(&PlatformEvent::Key {
                 window: Self::native(window),
-                code,
+                code: Some(code),
+                logical: LogicalKey::Unknown,
                 down,
                 repeat: false,
                 synthetic,
@@ -762,6 +868,7 @@ mod tests {
             self.event(&PlatformEvent::Focus {
                 window: Self::native(window),
                 focused,
+                minimized: None,
             });
         }
 
@@ -798,6 +905,737 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// What the line of the headers of the tests was told, and what it answers to a press.
+    #[derive(Default)]
+    struct Told {
+        moments: Vec<(WindowId, HeaderMoment)>,
+        pointer: Option<[f64; 2]>,
+        press: Option<HeaderPress>,
+        served: u32,
+        leaves: bool,
+        due: Option<Nanos>,
+        ends: bool,
+    }
+
+    /// The line of the headers of the tests: writes what it is told.
+    struct TellingLine(Arc<Mutex<Told>>);
+
+    impl HeaderLine for TellingLine {
+        fn moment(&mut self, id: WindowId, moment: HeaderMoment, _: &dyn HeaderWindow, _: Nanos) {
+            self.0.locked().moments.push((id, moment));
+        }
+        fn pointer(&mut self, _: WindowId, at_px: Option<[f64; 2]>, _: &dyn HeaderWindow) {
+            self.0.locked().pointer = at_px;
+        }
+        fn pressed(&mut self, _: WindowId, _: &dyn HeaderWindow) -> HeaderPress {
+            self.0.locked().press.unwrap_or(HeaderPress::Passed)
+        }
+        fn leave_full_screen(&mut self, _: WindowId, _: &dyn HeaderWindow, _: Nanos) -> bool {
+            self.0.locked().leaves
+        }
+        fn serve(&mut self, _: &mut dyn HeaderWindows, _: Nanos) {
+            self.0.locked().served += 1;
+        }
+        fn due(&self) -> Option<Nanos> {
+            self.0.locked().due
+        }
+        fn ended(&self) -> bool {
+            self.0.locked().ends
+        }
+    }
+
+    /// A loop with a window of the system's header, then one of ours, the headers served.
+    fn with_headers() -> (Driven, WindowId, Arc<Mutex<Told>>) {
+        let mut driven = Driven::new(1);
+        let told = Arc::new(Mutex::new(Told::default()));
+        let line = Arc::clone(&told);
+        let served = driven
+            .client
+            .serve_headers(Box::new(move || Box::new(TellingLine(line))));
+        assert!(served.is_ok());
+        let Ok(own) = driven.client.request_create(&WindowSpec {
+            header: WindowHeader::Own,
+            decorations: false,
+            ..spec()
+        }) else {
+            panic!("a window whose header is ours is asked");
+        };
+        driven.turn();
+        (driven, own, told)
+    }
+
+    /// The moments told since the last look.
+    fn moments(told: &Mutex<Told>) -> Vec<(WindowId, HeaderMoment)> {
+        core::mem::take(&mut told.locked().moments)
+    }
+
+    #[test]
+    fn a_header_of_ours_is_refused_until_it_is_served() {
+        let driven = Driven::new(0);
+        let own = WindowSpec {
+            header: WindowHeader::Own,
+            ..spec()
+        };
+        let code = || {
+            driven
+                .client
+                .request_create(&own)
+                .map_err(|error| error.code())
+        };
+        assert_eq!(code(), Err(crate::codes::HEADER_NEEDS_SYSTEM_UI));
+        driven.client.headers_unavailable();
+        assert_eq!(code(), Err(crate::codes::HEADER_UNAVAILABLE));
+        driven.client.headers_absent();
+        assert_eq!(code(), Err(crate::codes::HEADER_NEEDS_SYSTEM_UI));
+        assert!(driven.client.request_create(&spec()).is_ok());
+    }
+
+    #[test]
+    fn the_line_of_the_headers_is_told_the_windows_of_ours_alone() {
+        let (mut driven, own, told) = with_headers();
+        assert_eq!(moments(&told), [(own, HeaderMoment::Opened)]);
+        let view = driven.client.window(own).map(|view| view.header);
+        assert_eq!(view, Ok(WindowHeader::Own));
+        let mut host = RunningHost {
+            core: &mut driven.core,
+            end: &driven.end,
+        };
+        // The window 0 has the header of the system: nothing of it is told.
+        for window in [Driven::native(0), Driven::native(1)] {
+            host.header_moment(&mut driven.natives, window, HeaderMoment::Changed);
+        }
+        host.header_pointer(&mut driven.natives, Driven::native(0), Some([1.0, 2.0]));
+        assert_eq!(told.locked().pointer, None);
+        host.header_pointer(&mut driven.natives, Driven::native(1), Some([1.0, 2.0]));
+        assert_eq!(told.locked().pointer, Some([1.0, 2.0]));
+        assert_eq!(moments(&told), [(own, HeaderMoment::Changed)]);
+        assert!(driven.client.request_destroy(own).is_ok());
+        driven.turn();
+        assert_eq!(moments(&told), [(own, HeaderMoment::Closing)]);
+    }
+
+    #[test]
+    fn a_press_a_header_takes_drags_maximises_or_minimises() {
+        let (mut driven, own, told) = with_headers();
+        let press = |driven: &mut Driven, asked| {
+            told.locked().press = Some(asked);
+            let mut host = RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            };
+            host.header_pressed(&mut driven.natives, Driven::native(1))
+        };
+        assert!(!press(&mut driven, HeaderPress::Passed));
+        assert!(press(&mut driven, HeaderPress::Taken));
+        assert!(press(&mut driven, HeaderPress::Drag));
+        // A pointer held in place is not over the header.
+        let hold = |driven: &mut Driven, mode| {
+            let asked = driven
+                .client
+                .request_changes(own, &[WindowChange::Cursor(mode)]);
+            assert!(asked.is_ok());
+            driven.turn();
+        };
+        hold(&mut driven, CursorMode::Locked);
+        assert!(!press(&mut driven, HeaderPress::Taken));
+        hold(&mut driven, CursorMode::Visible);
+        let dragged = NativeOp::Dragged(Driven::native(1));
+        assert!(driven.log.ops().iter().any(|(op, _)| *op == dragged));
+        let maximized = |driven: &Driven| driven.client.window(own).map(|view| view.maximized).ok();
+        assert!(press(&mut driven, HeaderPress::ToggleMaximized));
+        assert_eq!(maximized(&driven), Some(true));
+        assert!(press(&mut driven, HeaderPress::ToggleMaximized));
+        assert_eq!(maximized(&driven), Some(false));
+        assert!(press(&mut driven, HeaderPress::Minimize));
+        let minimized = driven.client.window(own).map(|view| view.minimized);
+        assert_eq!(minimized, Ok(true));
+    }
+
+    #[test]
+    fn the_line_of_the_headers_leaves_the_full_screen_itself() {
+        let (mut driven, own, told) = with_headers();
+        let mut ask = |mode| {
+            assert!(
+                driven
+                    .client
+                    .request_changes(own, &[WindowChange::Mode(mode)])
+                    .is_ok()
+            );
+            driven.turn();
+            let change = NativeOp::Changed(Driven::native(1), WindowChange::Mode(mode));
+            driven
+                .log
+                .ops()
+                .iter()
+                .filter(|(op, _)| *op == change)
+                .count()
+        };
+        let _ = moments(&told);
+        assert_eq!(ask(WindowMode::Borderless { display: None }), 1);
+        assert_eq!(
+            moments(&told),
+            [
+                (own, HeaderMoment::FullScreenAsked),
+                (own, HeaderMoment::Changed)
+            ]
+        );
+        told.locked().leaves = true;
+        assert_eq!(ask(WindowMode::Windowed), 0);
+        told.locked().leaves = false;
+        assert_eq!(ask(WindowMode::Windowed), 1);
+        // The system layer alone gives the display of an exclusive full screen back.
+        told.locked().leaves = true;
+        assert_eq!(ask(WindowMode::Exclusive { display: None }), 1);
+        let _ = moments(&told);
+        assert_eq!(ask(WindowMode::Windowed), 2);
+        assert_eq!(
+            moments(&told),
+            [
+                (own, HeaderMoment::FullScreenLeft),
+                (own, HeaderMoment::Changed)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_header_of_ours_never_reaches_the_frame_of_the_system() {
+        let (mut driven, own, _) = with_headers();
+        for on in [true, false] {
+            let change = WindowChange::Decorations(on);
+            let asked = driven
+                .client
+                .request_changes(own, core::slice::from_ref(&change));
+            assert!(asked.is_ok());
+            driven.turn();
+            let sent = NativeOp::Changed(Driven::native(1), change);
+            assert!(driven.log.ops().iter().all(|(op, _)| *op != sent));
+            let framed = driven.client.window(own).map(|view| view.decorations);
+            assert_eq!(framed.ok(), Some(false));
+        }
+    }
+
+    #[test]
+    fn the_line_of_the_headers_wakes_the_loop_and_is_let_go_once_ended() {
+        let (mut driven, _, told) = with_headers();
+        let due = |driven: &mut Driven| {
+            RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            }
+            .next_turn_due()
+        };
+        assert_eq!(due(&mut driven), None);
+        told.locked().due = Some(Nanos(7));
+        assert_eq!(due(&mut driven), Some(Nanos(7)));
+        told.locked().ends = true;
+        driven.turn();
+        assert_eq!(due(&mut driven), None);
+        let served = told.locked().served;
+        driven.turn();
+        assert_eq!(told.locked().served, served);
+    }
+
+    /// What the line of the events of the tests was told, by words, and what it answers.
+    #[derive(Default)]
+    struct Received {
+        said: Vec<String>,
+        frame: Option<WindowFrame>,
+        frame_at_event: Option<WindowFrame>,
+        place: Option<WindowPlace>,
+        moves: u32,
+        due: Option<Nanos>,
+        ends: bool,
+        /// Whether an event is only counted, so that the path of the loop is measured alone.
+        counts: bool,
+        counted: u32,
+        /// What the line does at its next `serve`, as another thread would then.
+        at_serve: Option<Box<dyn FnOnce(WindowClient) + Send>>,
+    }
+
+    /// The line of the events of the tests: writes what it is told; a move only counted.
+    struct ReceivingLine {
+        received: Arc<Mutex<Received>>,
+        ids: Vec<WindowId>,
+    }
+
+    impl ReceivingLine {
+        /// The rank `id` opened at, in words.
+        fn rank(&self, id: WindowId) -> String {
+            self.ids
+                .iter()
+                .position(|known| *known == id)
+                .map_or("unknown".to_owned(), |rank| rank.to_string())
+        }
+    }
+
+    impl EventLine for ReceivingLine {
+        fn opened(&mut self, window: WindowId, windows: &mut dyn EventWindows) {
+            self.ids.push(window);
+            assert!(windows.size_of(window).is_some(), "the table holds it");
+            let said = format!("opened {}", self.rank(window));
+            self.received.locked().said.push(said);
+        }
+        fn event(
+            &mut self,
+            window: Option<WindowId>,
+            event: &PlatformEvent<'_>,
+            _: Nanos,
+            windows: &mut dyn EventWindows,
+        ) {
+            let mut received = self.received.locked();
+            if received.counts {
+                received.counted += 1;
+                return;
+            }
+            let said = match *event {
+                PlatformEvent::PointerMoved { .. } => {
+                    received.moves += 1;
+                    received.frame_at_event = window.and_then(|id| windows.frame_of(id));
+                    return;
+                }
+                PlatformEvent::Key {
+                    code,
+                    logical,
+                    synthetic,
+                    ..
+                } => format!("key {code:?} {logical:?} {synthetic}"),
+                PlatformEvent::Text { text, .. } => format!("text {text}"),
+                PlatformEvent::Composition { text, cursor, .. } => {
+                    format!("composes {text} {cursor:?}")
+                }
+                PlatformEvent::Modifiers { held, .. } => {
+                    format!("held {}", held.holds(KeyModifiers::SHIFT))
+                }
+                PlatformEvent::Resized { size_px, .. } => {
+                    let kept = window.and_then(|id| windows.size_of(id));
+                    format!("resized {}", kept.is_some_and(|(kept, _)| kept == size_px))
+                }
+                _ => "another".to_owned(),
+            };
+            received.said.push(said);
+        }
+        fn closed(&mut self, window: WindowId) {
+            let said = format!("closed {}", self.rank(window));
+            self.received.locked().said.push(said);
+        }
+        fn serve(&mut self, windows: &mut dyn EventWindows, _: Nanos) {
+            let first = self.ids.first().copied();
+            let mut received = self.received.locked();
+            received.frame = first.and_then(|id| windows.frame_of(id));
+            received.place = first.and_then(|id| windows.place_of(id));
+            if let Some(act) = received.at_serve.take() {
+                act(windows.client());
+            }
+        }
+        fn due(&self) -> Option<Nanos> {
+            self.received.locked().due
+        }
+        fn ended(&self) -> bool {
+            self.received.locked().ends
+        }
+    }
+
+    /// A loop of `count` windows, its events handed to a line of the tests.
+    fn with_events(count: usize) -> (Driven, Arc<Mutex<Received>>) {
+        let mut driven = Driven::new(count);
+        let received = Arc::new(Mutex::new(Received::default()));
+        let given = Arc::clone(&received);
+        let served = driven.client.serve_events(Box::new(move || {
+            Box::new(ReceivingLine {
+                received: given,
+                ids: Vec::with_capacity(4),
+            })
+        }));
+        assert!(served.is_ok());
+        driven.turn();
+        (driven, received)
+    }
+
+    /// What the line was told since the last look.
+    fn said(received: &Mutex<Received>) -> Vec<String> {
+        core::mem::take(&mut received.locked().said)
+    }
+
+    /// The spec of a child of `parent` of the role `role`.
+    fn child_spec(parent: WindowId, role: ChildRole) -> WindowSpec {
+        WindowSpec {
+            placement: WindowPlacement {
+                child: Some(ChildWindow { parent, role }),
+                ..WindowPlacement::default()
+            },
+            ..spec()
+        }
+    }
+
+    /// The client of a next life of the module, on the link of `driven`, at the settings of the tests.
+    fn next_client(driven: &Driven) -> WindowClient {
+        let link = Arc::clone(&driven.client.shared.link);
+        let next = WindowClient {
+            shared: Arc::new(PumpShared::new(settings().sizes(), link)),
+        };
+        apply_settings(&next.shared, &settings());
+        next
+    }
+
+    /// A child of `parent` of the role `role`, asked and created.
+    #[track_caller]
+    fn child_of(driven: &mut Driven, parent: WindowId, role: ChildRole) -> WindowId {
+        let asked = driven.client.request_create(&child_spec(parent, role));
+        let Ok(child) = asked else {
+            panic!("a child is asked");
+        };
+        driven.turn();
+        child
+    }
+
+    /// The windows of the system destroyed, in their order.
+    fn destroyed(driven: &Driven) -> Vec<NativeWindowId> {
+        let ops = driven.log.ops();
+        ops.iter()
+            .filter_map(|(op, _)| match op {
+                NativeOp::Destroyed(id) => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The meaning of a key, the text composed and the keys held reach the line, in their order,
+    /// the table written before it is told; the rings receive the same key by its place.
+    #[test]
+    fn the_line_of_the_events_receives_what_the_system_gives() {
+        let (mut driven, received) = with_events(1);
+        assert_eq!(said(&received), ["opened 0"]);
+        let window = Driven::native(0);
+        driven.focus(0, true);
+        let _ = said(&received);
+        driven.event(&PlatformEvent::Modifiers {
+            window,
+            held: KeyModifiers::SHIFT,
+        });
+        // The key right of the tabulation of a French keyboard, with Shift.
+        driven.event(&PlatformEvent::Key {
+            window,
+            code: Some(0x14),
+            logical: LogicalKey::Sign("A"),
+            down: true,
+            repeat: false,
+            synthetic: false,
+        });
+        driven.event(&PlatformEvent::Text { window, text: "A" });
+        driven.event(&PlatformEvent::Composition {
+            window,
+            text: "^",
+            cursor: Some([0, 1]),
+        });
+        driven.event(&PlatformEvent::Resized {
+            window,
+            size_px: [800, 600],
+            minimized: None,
+        });
+        assert_eq!(
+            said(&received),
+            [
+                "held true",
+                "key Some(20) Sign(\"A\") false",
+                "text A",
+                "composes ^ Some([0, 1])",
+                "resized true",
+            ]
+        );
+        assert_eq!(fronts(&drained(&mut driven.rings)).len(), 1);
+    }
+
+    /// A key without a place reaches the interface by its name, and no ring.
+    #[test]
+    fn a_key_without_a_place_reaches_the_line_alone() {
+        let (mut driven, received) = with_events(1);
+        driven.focus(0, true);
+        let _ = said(&received);
+        driven.event(&PlatformEvent::Key {
+            window: Driven::native(0),
+            code: None,
+            logical: LogicalKey::Named(NamedKey::Enter),
+            down: true,
+            repeat: false,
+            synthetic: false,
+        });
+        assert_eq!(said(&received), ["key None Named(Enter) false"]);
+        assert!(fronts(&drained(&mut driven.rings)).is_empty());
+    }
+
+    #[test]
+    fn the_place_of_the_pointer_is_told_unless_the_cursor_is_locked() {
+        let (mut driven, received) = with_events(1);
+        let moved = PlatformEvent::PointerMoved {
+            window: Driven::native(0),
+            position_px: [-3.0, 20.5],
+        };
+        let counted = allocations_of!(|| {
+            for _ in 0..100 {
+                driven.event(&moved);
+            }
+        });
+        assert_eq!(counted, 0, "a move of the pointer allocates nothing");
+        assert_eq!(received.locked().moves, 100);
+        assert!(
+            drained(&mut driven.rings).is_empty(),
+            "no record of the input"
+        );
+        let id = driven.ids[0];
+        let locked = [WindowChange::Cursor(CursorMode::Locked)];
+        assert!(driven.client.request_changes(id, &locked).is_ok());
+        driven.turn();
+        driven.event(&moved);
+        assert_eq!(received.locked().moves, 100, "locked, it is nowhere");
+    }
+
+    /// Every event of the keyboard: a key held and repeated, one without a place, the keys held, the
+    /// text typed and the text composed.
+    #[test]
+    fn a_key_handed_to_the_line_allocates_nothing() {
+        const ROUNDS: u32 = 20;
+        let (mut driven, received) = with_events(1);
+        driven.focus(0, true);
+        received.locked().counts = true;
+        let window = Driven::native(0);
+        let key = |code, down, repeat| PlatformEvent::Key {
+            window,
+            code,
+            logical: LogicalKey::Sign("a"),
+            down,
+            repeat,
+            synthetic: false,
+        };
+        let held = |held| PlatformEvent::Modifiers { window, held };
+        let events = [
+            held(KeyModifiers::SHIFT),
+            key(Some(0x14), true, false),
+            key(Some(0x14), true, true),
+            key(Some(0x14), false, false),
+            key(None, true, false),
+            key(None, false, false),
+            PlatformEvent::Text { window, text: "a" },
+            PlatformEvent::Composition {
+                window,
+                text: "^",
+                cursor: Some([0, 1]),
+            },
+            held(KeyModifiers::NONE),
+        ];
+        let counted = allocations_of!(|| {
+            for _ in 0..ROUNDS {
+                for event in &events {
+                    driven.event(event);
+                }
+            }
+        });
+        assert_eq!(counted, 0, "an event of the keyboard allocates nothing");
+        let given = u32::try_from(events.len()).unwrap_or(0) * ROUNDS;
+        assert_eq!(received.locked().counted, given, "each reached the line");
+    }
+
+    /// What another thread hands the line while it is served, the loop awake already, wakes the loop
+    /// again: else it would sleep on it.
+    #[test]
+    fn a_wake_asked_while_the_line_is_served_is_kept() {
+        let (mut driven, received) = with_events(1);
+        driven.turn();
+        let raised = |driven: &Driven| driven.client.shared.wake_posted.load(Ordering::SeqCst);
+        assert!(!raised(&driven));
+        driven.client.wake_loop();
+        received.locked().at_serve = Some(Box::new(|client| client.wake_loop()));
+        driven.turn();
+        assert!(
+            raised(&driven),
+            "the second wake is not taken for the first"
+        );
+        driven.turn();
+        assert!(!raised(&driven));
+    }
+
+    /// The line outlives a life of the module: the client lent to it is the one of the life served.
+    #[test]
+    fn the_line_of_the_events_asks_its_windows_of_the_life_served() {
+        let (mut driven, received) = with_events(1);
+        let next = next_client(&driven);
+        let handed = Box::new(life(&next, PumpProducers::none()));
+        driven.client.shared.link.hand_next(handed);
+        let _ = said(&received);
+        received.locked().at_serve = Some(Box::new(|client| {
+            assert!(client.request_create(&spec()).is_ok());
+        }));
+        driven.turn();
+        // Each life numbers its handles from the start: the window opened has the handle of the one
+        // closed, and the board of the next life holds it.
+        assert_eq!(said(&received), ["closed 0", "opened 0"]);
+        assert!(next.window(driven.ids[0]).is_ok_and(|view| view.created));
+    }
+
+    /// The line outlives a life that ended: a window it asks then would open without a module to
+    /// close it.
+    #[test]
+    fn a_window_the_line_asks_of_a_life_ended_is_refused() {
+        let (mut driven, received) = with_events(1);
+        driven.client.shared.ask_close_all();
+        driven.turn();
+        let _ = said(&received);
+        received.locked().at_serve = Some(Box::new(|client| {
+            assert!(client.request_create(&spec()).is_ok(), "not known yet");
+        }));
+        driven.turn();
+        assert_eq!(said(&received), ["closed unknown"]);
+    }
+
+    /// A menu asked before the loop runs, on a system that floats none: refused as the loop takes it.
+    #[test]
+    fn a_menu_asked_before_the_loop_knows_its_system_is_refused_by_it() {
+        let (mut driven, received) = with_events(1);
+        let _ = said(&received);
+        let menu = child_spec(driven.ids[0], ChildRole::Menu);
+        let asked = driven.client.request_create(&menu);
+        assert!(asked.is_ok(), "nothing said the system yet");
+        let link = &driven.client.shared.link;
+        link.no_floating.store(true, Ordering::Release);
+        driven.turn();
+        assert_eq!(said(&received), ["closed unknown"]);
+    }
+
+    /// The place of a window on the desktop is read of the system at the end of a passage, never at
+    /// an event.
+    #[test]
+    fn the_frame_of_a_window_is_lent_at_the_end_of_a_passage() {
+        let (mut driven, received) = with_events(1);
+        driven.natives.moved(Driven::native(0), [30, 40]);
+        driven.event(&PlatformEvent::PointerMoved {
+            window: Driven::native(0),
+            position_px: [1.0, 1.0],
+        });
+        assert_eq!(received.locked().frame_at_event, None);
+        driven.turn();
+        let frame = received.locked().frame;
+        assert_eq!(frame.map(|frame| frame.inner_px), Some([30, 40]));
+        let on_display = WindowPlace::OnDisplay {
+            display: display().key,
+            at_px: [30, 40],
+        };
+        assert_eq!(received.locked().place, Some(on_display));
+    }
+
+    #[test]
+    fn the_line_of_the_events_wakes_the_loop_and_is_let_go_once_ended() {
+        let (mut driven, received) = with_events(1);
+        let due = |driven: &mut Driven| {
+            RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            }
+            .next_turn_due()
+        };
+        assert_eq!(due(&mut driven), None);
+        received.locked().due = Some(Nanos(7));
+        assert_eq!(due(&mut driven), Some(Nanos(7)));
+        received.locked().ends = true;
+        driven.turn();
+        assert_eq!(due(&mut driven), None);
+        let _ = said(&received);
+        driven.focus(0, true);
+        assert!(said(&received).is_empty());
+    }
+
+    /// A child goes before its parent, a child of that child before it, whatever their slots.
+    #[test]
+    fn a_child_closes_before_its_parent() {
+        let (mut driven, received) = with_events(1);
+        let parent = driven.ids[0];
+        let palette = child_of(&mut driven, parent, ChildRole::Palette);
+        let _menu = child_of(&mut driven, palette, ChildRole::Menu);
+        let native = Driven::native;
+        for (child, over) in [(1, 0), (2, 1)] {
+            let op = NativeOp::CreatedOver(native(child), native(over));
+            assert!(driven.log.ops().iter().any(|(done, _)| *done == op));
+        }
+        let framed = driven.client.window(palette).map(|view| view.decorations);
+        assert_eq!(framed, Ok(true));
+        let _ = said(&received);
+        assert!(driven.client.request_destroy(parent).is_ok());
+        driven.turn();
+        assert_eq!(destroyed(&driven), [native(2), native(1), native(0)]);
+        assert_eq!(said(&received), ["closed 2", "closed 1", "closed 0"]);
+    }
+
+    /// A surface that holds a child keeps its parent too, until it is gone.
+    #[test]
+    fn a_parent_waits_for_the_surface_of_its_child() {
+        let mut driven = Driven::new(1);
+        let parent = driven.ids[0];
+        let child = child_of(&mut driven, parent, ChildRole::Palette);
+        let held = Arc::new(Mutex::new(Some(child)));
+        let line = HoldsOne(Arc::clone(&held));
+        assert!(driven.client.register_line(Box::new(line)).is_ok());
+        driven.turn();
+        assert!(driven.client.request_destroy(parent).is_ok());
+        driven.turn();
+        assert!(destroyed(&driven).is_empty(), "both wait");
+        *held.locked() = None;
+        driven.turn();
+        assert_eq!(destroyed(&driven), [Driven::native(1), Driven::native(0)]);
+    }
+
+    /// A line whose surface holds the window named, until it is taken out.
+    struct HoldsOne(Arc<Mutex<Option<WindowId>>>);
+
+    impl SurfaceLine for HoldsOne {
+        fn serve(&mut self, _: &mut dyn LineWindows) {}
+        fn notice(&mut self, _: WindowNotice, _: &mut dyn LineWindows) {}
+        fn displays_changed(&mut self, _: &mut dyn LineWindows) {}
+        fn release(
+            &mut self,
+            window: WindowId,
+            _: &mut dyn LineWindows,
+            _: crate::line::ReleaseWait,
+        ) -> bool {
+            *self.0.locked() != Some(window)
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_child_is_refused_without_its_parent_or_where_the_system_floats_none() {
+        let (mut driven, received) = with_events(1);
+        let parent = driven.ids[0];
+        let asked = |driven: &Driven, role| {
+            driven
+                .client
+                .request_create(&child_spec(parent, role))
+                .map_err(|error| error.code())
+        };
+        driven
+            .client
+            .shared
+            .link
+            .no_floating
+            .store(true, Ordering::Release);
+        for role in [ChildRole::Menu, ChildRole::Tooltip] {
+            assert_eq!(
+                asked(&driven, role),
+                Err(crate::codes::CHILD_UNAVAILABLE),
+                "{role:?}"
+            );
+        }
+        // A palette is a window as another there; its parent gone in the same turn, it never opens.
+        assert!(driven.client.request_destroy(parent).is_ok());
+        assert!(asked(&driven, ChildRole::Palette).is_ok());
+        let _ = said(&received);
+        driven.turn();
+        assert_eq!(said(&received), ["closed 0", "closed unknown"]);
+        assert_eq!(
+            asked(&driven, ChildRole::Palette),
+            Err(crate::codes::STALE_HANDLE)
+        );
     }
 
     #[test]
@@ -914,9 +1752,9 @@ mod tests {
         assert_eq!(restored.load(Ordering::Relaxed), 1, "given back once");
     }
 
-    /// A line that keeps the notices of creation and of a surface taken back or given back it is
-    /// told, and,
-    /// when `holds`, says a surface of its own still holds each window it is asked to release.
+    /// A line that keeps the notices it is told of a creation, of a hiding and of a surface taken
+    /// back or given back, and, when `holds`, says a surface of its own still holds each window it
+    /// is asked to release.
     struct HearsWindows {
         heard: Arc<Mutex<Vec<WindowNotice>>>,
         holds: bool,
@@ -940,6 +1778,7 @@ mod tests {
             if matches!(
                 notice,
                 WindowNotice::Created { .. }
+                    | WindowNotice::Occluded { .. }
                     | WindowNotice::SurfaceRevoked { .. }
                     | WindowNotice::SurfaceRestored { .. }
             ) {
@@ -1145,6 +1984,131 @@ mod tests {
             panic!("the window is read");
         };
         assert!(view.visible && view.minimized && view.maximized);
+    }
+
+    /// A window the engine hides or minimises is hidden from sight at once, and its lines are told,
+    /// the system saying nothing: a window made behind a locked screen is out of sight for the
+    /// system from its start, which then has no change to say. Shown again, its lines are told too.
+    /// Fault seen failing: the hiding read from the events of the system alone (the lines hear
+    /// nothing, the window is said in sight, and its output goes on drawing every image).
+    #[test]
+    fn a_window_hidden_by_a_command_is_out_of_sight_without_the_system() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let _created = heard_of(&heard);
+        let mut asks = |change: WindowChange, hidden: bool, told: bool| {
+            let asked = format!("{change:?}");
+            assert!(driven.client.request_changes(id, &[change]).is_ok());
+            driven.turn();
+            assert!(
+                driven
+                    .client
+                    .window(id)
+                    .is_ok_and(|view| view.occluded == hidden),
+                "{asked}"
+            );
+            let notices = told.then_some(WindowNotice::Occluded {
+                id,
+                occluded: hidden,
+            });
+            assert_eq!(heard_of(&heard), Vec::from_iter(notices), "{asked}");
+        };
+        asks(WindowChange::Visible(false), true, true);
+        // Out of sight already: nothing more to say, and still hidden while one reason holds.
+        asks(WindowChange::Minimized(true), true, false);
+        asks(WindowChange::Visible(true), true, false);
+        asks(WindowChange::Minimized(false), false, true);
+    }
+
+    /// A window minimised by a command, then given back by the person where the system does not say
+    /// it (Wayland, or X11 late): the focus it takes says it back in sight, once; not where the system
+    /// still says it minimised. Faults to see failing: the focus changing nothing of it (its output
+    /// never draws again); every focus told as a return (an image drawn at each).
+    #[test]
+    fn a_window_that_takes_the_focus_is_not_minimised() {
+        for minimized in [None, Some(false)] {
+            let mut driven = Driven::new(1);
+            let (id, window) = (driven.ids[0], Driven::native(0));
+            let (line, heard) = HearsWindows::new();
+            registered(&mut driven, line);
+            let minimize = [WindowChange::Minimized(true)];
+            assert!(driven.client.request_changes(id, &minimize).is_ok());
+            driven.turn();
+            let _hidden = heard_of(&heard);
+            let shown = WindowNotice::Occluded {
+                id,
+                occluded: false,
+            };
+            for (focused, minimized, told) in [
+                (false, minimized, vec![]),
+                (true, Some(true), vec![]),
+                (true, minimized, vec![shown]),
+                (true, minimized, vec![]),
+            ] {
+                driven.event(&PlatformEvent::Focus {
+                    window,
+                    focused,
+                    minimized,
+                });
+                assert_eq!(heard_of(&heard), told, "{focused}, {minimized:?}");
+            }
+            assert!(
+                driven
+                    .client
+                    .window(id)
+                    .is_ok_and(|view| !view.minimized && !view.occluded)
+            );
+        }
+    }
+
+    /// Windows says a window minimised by a size of nothing, then given back by its size: its lines
+    /// are told both times, once each. Fault to see failing: only the size told.
+    #[test]
+    fn a_window_minimised_by_its_size_alone_is_told_hidden() {
+        let mut driven = Driven::new(1);
+        let (id, window) = (driven.ids[0], Driven::native(0));
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let _created = heard_of(&heard);
+        for (size_px, occluded) in [([0, 0], true), ([640, 480], false)] {
+            for _ in 0..2 {
+                driven.event(&PlatformEvent::Resized {
+                    window,
+                    size_px,
+                    minimized: None,
+                });
+            }
+            assert_eq!(
+                heard_of(&heard),
+                vec![WindowNotice::Occluded { id, occluded }]
+            );
+        }
+    }
+
+    /// Where the system hides no window (Wayland), one that a request hides stays on the screen: it
+    /// is said shown, and goes on drawing. Fault to see failing: the request alone believed (the
+    /// window stays on the screen, still).
+    #[test]
+    fn a_window_the_system_cannot_hide_stays_in_sight() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        driven
+            .client
+            .shared
+            .link
+            .no_hiding
+            .store(true, Ordering::Release);
+        let hide = [WindowChange::Visible(false)];
+        assert!(driven.client.request_changes(id, &hide).is_ok());
+        driven.turn();
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| view.visible && !view.occluded)
+        );
     }
 
     #[test]
@@ -1360,13 +2324,47 @@ mod tests {
             minimized: Some(true),
         });
         assert!(minimized(&driven));
-        // An occlusion that ends says nothing of the state: still minimised.
+        // An occlusion that ends where the system does not say the state: still minimised.
+        driven.event(&PlatformEvent::Occluded {
+            window,
+            occluded: false,
+            minimized: None,
+        });
+        assert!(minimized(&driven));
+        // Given back by the person, its size kept: the system says it in sight and not minimised.
+        // Fault seen failing: minimised never cleared by an occlusion (the window stays said
+        // hidden, and its output draws nothing until its size changes).
         driven.event(&PlatformEvent::Occluded {
             window,
             occluded: false,
             minimized: Some(false),
         });
-        assert!(minimized(&driven));
+        assert!(!minimized(&driven));
+    }
+
+    /// Fault seen by reading, not run: the flag kept, the output of the window waits for ever.
+    #[test]
+    fn a_window_in_sight_is_not_minimised_though_the_system_still_says_it() {
+        let mut driven = Driven::new(1);
+        let window = Driven::native(0);
+        let mut told = |occluded, minimized| {
+            driven.event(&PlatformEvent::Occluded {
+                window,
+                occluded,
+                minimized,
+            });
+            driven
+                .client
+                .window(driven.ids[0])
+                .is_ok_and(|view| view.minimized)
+        };
+        assert!(told(true, Some(true)));
+        // A system that says nothing changes nothing.
+        assert!(told(false, None));
+        // As it opens again.
+        assert!(!told(false, Some(true)));
+        // Covered by another window, never minimised.
+        assert!(!told(true, Some(false)));
     }
 
     #[test]
@@ -1398,12 +2396,8 @@ mod tests {
     #[test]
     fn a_life_taken_late_keeps_the_settings_changed_since_its_preparation() {
         let mut driven = Driven::new(0);
-        let link = Arc::clone(&driven.client.shared.link);
-        let next = WindowClient {
-            shared: Arc::new(PumpShared::new(settings().sizes(), link)),
-        };
         // Prepared at the settings of the tests, then changed before the loop takes it.
-        apply_settings(&next.shared, &settings());
+        let next = next_client(&driven);
         next.shared.set_pixels_per_line(8.0);
         driven
             .client
@@ -1937,6 +2931,10 @@ mod tests {
             Arc::new(NoWake)
         }
 
+        fn floats_children(&self) -> bool {
+            true
+        }
+
         fn run(self: Box<Self>, _host: &mut dyn PumpHost) -> Result<(), WindowError> {
             Err(crate::client::loop_failed())
         }
@@ -2161,10 +3159,15 @@ mod tests {
         };
         // A class other than the one the role takes by default: the one posed is the one listed.
         assert_eq!(record.requested, t3dd_topology::ThreadClass::Prompt);
-        assert_eq!(
-            crate::client::class_read(record.read_back),
-            read_on_loop.recv()?
-        );
+        // Elsewhere the system gives no class of a thread (`t3dd_topology::current_thread_class`):
+        // the scheduler lists what it posed, and the loop, which asks the system alone, says none.
+        let read_on_loop = read_on_loop.recv()?;
+        if cfg!(any(target_vendor = "apple", target_os = "android")) {
+            assert_eq!(crate::client::class_read(record.read_back), read_on_loop);
+        } else {
+            assert!(crate::client::class_read(record.read_back).is_some());
+            assert_eq!(read_on_loop, None);
+        }
         for at in 0..u64::from(POSTED_TASKS) {
             scheduler.spawn_fixed(
                 &COUNTED,

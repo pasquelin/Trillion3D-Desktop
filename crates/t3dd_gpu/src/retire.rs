@@ -94,7 +94,8 @@ const RETIRING: u64 = 2;
 const AWAITING_DEPENDANTS: u64 = 3;
 
 // The count of a word never overflows: an object is named at most by every view of the
-// resource table, or by every buffer and texture placed in a heap, all at their highest bounds.
+// resource table, or by every buffer and texture placed in a heap, all at their highest bounds. No
+// table bounds the uses of a sampler: `take_dependant` refuses the one past the end.
 const _: () = assert!(
     RESOURCE_SLOTS_HIGHEST as u64 <= COUNT_MAX
         && OBJECTS_HIGHEST as u64 + OBJECTS_HIGHEST as u64 <= COUNT_MAX
@@ -587,13 +588,40 @@ impl<I: Copy> ObjectSlots<I> {
         object: &'static str,
     ) -> Result<NativeSlot, GpuError> {
         let generation = handle.generation().get();
-        match self.update(handle, |word| {
+        self.update(handle, |word| {
             (state_of(word) == LIVE).then(|| word_of(generation, RETIRING, count_of(word)))
-        }) {
-            Ok(_) => Ok(self.native(widen(handle.index()))),
-            Err(Some(word)) if generation_of(word) == generation => Err(GpuError::AlreadyRetiring),
-            Err(_) => Err(GpuError::StaleHandle { object }),
+        })
+        .map(|_| self.native(widen(handle.index())))
+        .map_err(|word| Self::not_marked(word, generation, object))
+    }
+
+    /// The refusal of a mark at `generation`, for the word found: `gpu.already_retiring` for an
+    /// object destroyed already, `gpu.stale_handle` for one gone.
+    fn not_marked(word: Option<u64>, generation: u32, object: &'static str) -> GpuError {
+        match word {
+            Some(word) if generation_of(word) == generation => GpuError::AlreadyRetiring,
+            _ => GpuError::StaleHandle { object },
         }
+    }
+
+    /// Gives back one use of the object of `handle`, whose dependants are the uses past its first
+    /// one (`share`): `None` while another use is left, the object live; its native slot once this
+    /// was the last one, the object marked retiring in the same exchange, so that no use is ever
+    /// taken on an object that leaves. Refused as `mark` is.
+    pub(crate) fn leave(
+        &self,
+        handle: RawHandle,
+        object: &'static str,
+    ) -> Result<Option<NativeSlot>, GpuError> {
+        let generation = handle.generation().get();
+        self.update(handle, |word| {
+            (state_of(word) == LIVE).then(|| match count_of(word).checked_sub(1) {
+                Some(left) => word_of(generation, LIVE, left),
+                None => word_of(generation, RETIRING, 0),
+            })
+        })
+        .map(|before| (count_of(before) == 0).then(|| self.native(widen(handle.index()))))
+        .map_err(|word| Self::not_marked(word, generation, object))
     }
 
     /// Undoes the mark of the object of `handle`, refused by the realization before its
@@ -616,7 +644,9 @@ impl<I: Copy> ObjectSlots<I> {
     ) -> Result<(u32, NativeSlot), GpuError> {
         let generation = handle.generation().get();
         match self.update(handle, |word| {
-            (state_of(word) == LIVE).then(|| word_of(generation, LIVE, count_of(word) + 1))
+            // The count at its end is refused, never carried out of the word.
+            (state_of(word) == LIVE && count_of(word) < COUNT_MAX)
+                .then(|| word_of(generation, LIVE, count_of(word) + 1))
         }) {
             Ok(_) => Ok((handle.index(), self.native(widen(handle.index())))),
             Err(word) => Err(Self::not_live(
@@ -751,6 +781,27 @@ impl<I: Copy> ObjectSlots<I> {
     }
 }
 
+impl<I: Copy + PartialEq> ObjectSlots<I> {
+    /// The live object made with `info`, one more use taken on it (its count of dependants);
+    /// `None` when no live object has it: one that retires is never taken again. The caller lets
+    /// one creation at a time run, so that two equal ones never both find none. Off the frame:
+    /// the information walked under its lock, up to the highest slot ever taken. No allocation.
+    pub(crate) fn share(&self, info: &I, object: &'static str) -> Option<RawHandle> {
+        self.info()
+            .iter()
+            .zip(&self.words)
+            .zip(0..)
+            .filter(|((held, _), _)| held.as_ref() == Some(info))
+            .find_map(|((_, word), index)| {
+                // Acquire: a word read live shows what its publication wrote. A slot that changes
+                // meanwhile is refused below, by its generation or its state.
+                let generation = generation_of(word.load(Ordering::Acquire));
+                let handle = RawHandle::new(index, NonZeroU32::new(generation)?);
+                self.take_dependant(handle, object).ok().map(|_| handle)
+            })
+    }
+}
+
 /// What a slot holds, as the commands read it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Held<I> {
@@ -848,10 +899,15 @@ pub(crate) struct DeviceObjects {
     pub(crate) textures: ObjectSlots<TextureInfo>,
     /// Its heaps, the blocks of its own included.
     pub(crate) heaps: ObjectSlots<HeapInfo>,
-    /// Its views, by their case in the resource table.
+    /// Its views, by their case in the resource table; the cases of the views of the upload ring are
+    /// taken there at the opening and never published.
     pub(crate) views: ObjectSlots<ViewInfo>,
-    /// Its samplers, by their case in the sampler table.
+    /// Its samplers, by their case in the sampler table: one live object per description, whose
+    /// dependants are its uses past the first.
     pub(crate) samplers: ObjectSlots<SamplerDesc>,
+    /// Held by the creation of a sampler, one at a time, off the frame: two equal descriptions
+    /// asked together take one case. A destruction never takes it.
+    pub(crate) sampler_creation: Mutex<()>,
     /// The blocks it makes itself.
     pub(crate) blocks: HeapBlocks,
     /// Its budget and its pressure.
@@ -914,7 +970,14 @@ impl DeviceObjects {
             name,
         };
         let requests = NonZeroUsize::new(widen(sizes.retire_capacity)).unwrap_or(NonZeroUsize::MIN);
-        let upload = UploadRing::new(backend, &sizes, ring)?;
+        let views = ObjectSlots::new(
+            "views",
+            GpuTableSettings::RESOURCE_SLOTS_NAME,
+            sizes.resource_slots,
+        )?;
+        // The cases of its views first: a table too small for them refuses the opening.
+        let limits = &capabilities.profile().limits;
+        let upload = UploadRing::new(backend, (&sizes, limits), ring, &views)?;
         let budget = MemoryBudget::new(
             capabilities.profile().memory.budget_bytes,
             &options.objects.memory,
@@ -933,16 +996,13 @@ impl DeviceObjects {
                 sizes.max_textures,
             )?,
             heaps: ObjectSlots::new("heaps", GpuHandleSettings::MAX_HEAPS_NAME, sizes.max_heaps)?,
-            views: ObjectSlots::new(
-                "views",
-                GpuTableSettings::RESOURCE_SLOTS_NAME,
-                sizes.resource_slots,
-            )?,
+            views,
             samplers: ObjectSlots::new(
                 "samplers",
                 GpuTableSettings::SAMPLER_SLOTS_NAME,
                 sizes.sampler_slots,
             )?,
+            sampler_creation: Mutex::new(()),
             blocks: HeapBlocks::new(&sizes)?,
             budget,
             upload,
@@ -1216,9 +1276,11 @@ impl GpuDevice {
     /// place is taken, its word marked, the realization told (`retire`), and only then its
     /// request enters the queue of retirements, so that no service point asks the release of
     /// an object the realization has not marked. Accepted, it asks the service of the module of
-    /// the device, when it is one's. No lock, no allocation: one compare-exchange for its place,
-    /// one on the word of its handle, one indirect call, one push, and the three atomic
-    /// operations of the ask, with a wake only when nothing was asked yet.
+    /// the device, when it is one's. A sampler asked several times leaves at the last of its
+    /// destructions: each one before gives a use back and nothing else, its handle still live.
+    /// No lock, no allocation: one compare-exchange for its place, one on the word of its handle,
+    /// one indirect call, one push, and the three atomic operations of the ask, with a wake only
+    /// when nothing was asked yet.
     ///
     /// # Errors
     ///
@@ -1253,15 +1315,17 @@ impl GpuDevice {
                 }
             }
         }
-        self.retire_object(object)?;
-        // Accepted: the service of the module gives it back once every queue passed it.
-        self.objects.ask_service();
+        if self.retire_object(object)? {
+            // Accepted: the service of the module gives it back once every queue passed it.
+            self.objects.ask_service();
+        }
         Ok(())
     }
 
     /// Destroys `object` as `destroy` does, a block of the device's own heaps included: what
-    /// the device calls itself when it gives a block back.
-    pub(crate) fn retire_object(&self, object: DeviceObject) -> Result<(), GpuError> {
+    /// the device calls itself when it gives a block back. True when the object leaves; false for
+    /// a sampler another use still holds, which stays live, nothing queued.
+    pub(crate) fn retire_object(&self, object: DeviceObject) -> Result<bool, GpuError> {
         let objects = &self.objects;
         objects.take_place()?;
         let (kind, handle, marked) = match object {
@@ -1285,18 +1349,21 @@ impl GpuDevice {
                 id.raw(),
                 objects.views.mark(id.raw(), "view"),
             ),
-            DeviceObject::Sampler(id) => (
-                RetiredKind::Sampler,
-                id.raw(),
-                objects.samplers.mark(id.raw(), "sampler"),
-            ),
+            DeviceObject::Sampler(id) => {
+                let left = objects.samplers.leave(id.raw(), "sampler").transpose();
+                let Some(marked) = left else {
+                    objects.give_place_back();
+                    return Ok(false);
+                };
+                (RetiredKind::Sampler, id.raw(), marked)
+            }
         };
         let refused = match marked {
             Ok(native) => match self.backend_ref().retire(native) {
                 Ok(()) => {
                     // It holds a place: the queue holds every place, it never refuses.
                     let _ = objects.retiring.push(Retired { kind, handle });
-                    return Ok(());
+                    return Ok(true);
                 }
                 Err(error) => {
                     match object {
@@ -1406,6 +1473,8 @@ impl GpuDevice {
         // one, or one was left open: one exchange otherwise.
         if objects.budget.pressure() == MemoryPressure::Critical && objects.blocks.take_emptied() {
             report.trim = self.trim(false);
+        } else if objects.blocks.take_surplus() {
+            self.trim_surplus();
         }
         for _ in 0..objects.aside.len() {
             let Some(request) = objects.aside.pop() else {
@@ -1451,6 +1520,10 @@ impl GpuDevice {
         // nulled at most once and released once, so at most two asks per request. What only
         // waits for the card asks nothing here, so that no service point turns in a loop.
         if report.released.saturating_add(report.nulled) != 0 && report.waiting != 0 {
+            objects.ask_service();
+        } else if report.released != 0 && objects.blocks.has_surplus() {
+            // A block these releases emptied goes back at the next service point, asked here: at
+            // rest, no other comes.
             objects.ask_service();
         }
         // Pipelines given back since the last service point: the watchers of the ends woken once.

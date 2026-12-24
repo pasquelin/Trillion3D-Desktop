@@ -166,7 +166,8 @@ fn family_name(family: Option<bridge::AppleFamily>) -> &'static str {
 /// lacks: the 64-bit atomics, whole from Apple9 on (§3.5, table of paths); the session of a
 /// headset, whose option the realization does not take; the copies into and out of a texture of
 /// depth, which the boundary does not carry before its states of depth (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
-/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 6), until `metal-L2` opens them.
+/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 6), until `metal-L2` opens them;
+/// and the samples of the times of the card at the borders of the stages, the path of Metal 3.
 fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
     Technique::ALL.map(|technique| {
         let lacks = match technique {
@@ -187,6 +188,8 @@ fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
             .iter()
             .enumerate()
             .filter(|(_, link)| read.metal4 || !link.metal4_only)
+            // The samples at the borders of the stages, the path of Metal 3, are not carried yet.
+            .filter(|(_, link)| technique != Technique::Timing || link.metal4_only)
             .fold(LinkSet::NONE, |links, (rank, _)| links.with(rank))
     })
 }
@@ -235,6 +238,9 @@ fn profile_of(read: &bridge::AdapterInfo) -> CapabilityProfile {
             texture_to_buffer_align_bytes: TEXTURE_TO_BUFFER_STEP,
             buffer_to_texture_align_bytes: TEXEL_STEP_ALONE,
             copy_row_pitch_align_bytes: TEXEL_STEP_ALONE,
+            // A view of a buffer is its address: it names as much as a buffer holds.
+            buffer_view_bytes: read.max_buffer_bytes,
+            buffer_view_align_bytes: bridge::APPLE_BUFFER_VIEW_ALIGNMENT,
             color_targets: COLOR_TARGETS,
             // The encoder of a pass sets the depth, the faces and the bias, but no command of a
             // tape carries them yet: none is folded out of the key of a pipeline
@@ -373,6 +379,13 @@ mod tests {
             assert!(metal4[binding].carries(rank));
             assert_eq!(metal3[binding].carries(rank), !link.metal4_only);
         }
+        let timing = Technique::Timing.rank();
+        assert_ne!(metal4[timing], LinkSet::NONE);
+        assert_eq!(
+            metal3[timing],
+            LinkSet::NONE,
+            "no time of the card under Metal 3"
+        );
         let atomic = Technique::Atomic64.rank();
         assert_eq!(
             metal4[atomic],

@@ -27,6 +27,7 @@ mod local;
 mod local_source;
 mod lot;
 mod play;
+mod play_sink;
 mod replay_confirmation;
 mod replay_ends;
 mod replay_hold;
@@ -231,6 +232,8 @@ pub(crate) struct TestDocument {
 }
 
 impl DocumentAccess for TestDocument {
+    // Its entries hold their own redo.
+    fn follow_batch(&mut self, _moment: crate::BatchMoment) {}
     fn revision(&self) -> Revision {
         Revision(self.revision)
     }

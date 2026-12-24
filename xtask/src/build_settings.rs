@@ -1421,7 +1421,7 @@ mod tests {
                 "--package",
                 "t3dd_reflect",
                 "--target-dir",
-                &format!("/repository/{BUILD_SETTINGS_TARGET}"),
+                &root.join(BUILD_SETTINGS_TARGET).display().to_string(),
                 "--features=t3dd_reflect/fast",
             ]
         );

@@ -23,6 +23,7 @@ pub mod effects;
 pub mod family;
 mod history;
 pub mod idle;
+pub mod input;
 pub mod interp;
 pub mod pacing;
 #[cfg(feature = "paired-tracks")]

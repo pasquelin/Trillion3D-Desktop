@@ -506,6 +506,13 @@ impl ConsumerEntry {
         report.steps_given = report.steps_given.saturating_add(steps);
     }
 
+    /// Whether it takes channels, and not the placements: its key marks a slot that holds no lane
+    /// of them apart (`FrameSlot::mark_had`).
+    #[inline]
+    pub(crate) fn takes_channels_alone(&self) -> bool {
+        !self.taking.placements
+    }
+
     /// Whether its reserve was found short since it last grew.
     #[inline]
     pub(crate) fn short_now(&mut self) -> bool {
@@ -1536,6 +1543,119 @@ mod tests {
         );
     }
 
+    /// What a consumer reads again of one image: for each slot, whether its key had it already,
+    /// the count of its steps, and the instance and the address of each record it still holds.
+    type KeptSeen = Vec<(bool, usize, Vec<(u32, usize)>)>;
+
+    /// What the one consumer of `input` reads again of the image `image`.
+    fn kept_of(input: &mut ImageInput, image: u64) -> Option<KeptSeen> {
+        let reserve = input.consumers.first_mut()?.consumer.reserve();
+        let slots = reserve.kept(FrameIndex(image))?;
+        let seen = slots.map(|slot| {
+            let records = slot
+                .steps()
+                .iter()
+                .flat_map(|step| slot.placements(step))
+                .flat_map(|lane| lane.iter())
+                .map(|record| (record.instance, core::ptr::from_ref(record).addr()));
+            (slot.already_taken(), slot.steps().len(), records.collect())
+        });
+        Some(seen.collect())
+    }
+
+    /// Feeds the consumer of `input`, at the image `image`, a slot that holds a record of the
+    /// instance `instance`: the address the step wrote it at.
+    fn feed_instance(input: &mut ImageInput, image: u64, instance: u32) -> usize {
+        let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+        let mut case = FrameBuffer::new(account(), 1);
+        case.push(TransformRecord::new(
+            instance,
+            0,
+            t3dd_math::WorldPosition::from_array([0.0; 3]),
+            t3dd_math::Quat::IDENTITY,
+            t3dd_math::Vec3::ONE,
+        ));
+        let written = case.as_ptr().addr();
+        slot.publication_mut().transforms_mut().exchange(&mut case);
+        assert!(slot.close_tick(SimClock::default()).is_ok());
+        input.taken.clear();
+        input.taken.push(slot);
+        input.image = FrameIndex(image);
+        assert_eq!(input.feed_consumers(SHOWN).slots_taken, 1);
+        written
+    }
+
+    /// A package held is read again at the images after its own: the records its step wrote, where
+    /// it wrote them, nothing copied nor allocated. Given back, it is read no more, its lanes taken
+    /// again by another image included. Faults: the packages of every image given for the one asked;
+    /// a package given back still found by its image.
+    #[test]
+    fn a_package_kept_is_read_again_until_given_back() {
+        let (mut input, _) = counting_input();
+        let first = feed_instance(&mut input, 7, 42);
+        assert_eq!(
+            kept_of(&mut input, 7),
+            Some(vec![(false, 1, vec![(42, first)])])
+        );
+        let second = feed_instance(&mut input, 8, 43);
+        assert_eq!(
+            kept_of(&mut input, 7),
+            Some(vec![(false, 1, vec![(42, first)])]),
+            "the same bytes at the next image"
+        );
+        assert_eq!(
+            kept_of(&mut input, 8),
+            Some(vec![(false, 1, vec![(43, second)])])
+        );
+        assert_eq!(kept_of(&mut input, 9), None, "an image that took nothing");
+        let Some(entry) = input.consumers.first_mut() else {
+            panic!("the consumer");
+        };
+        let reserve = entry.consumer.reserve();
+        let allocated = t3dd_base::test_support::allocations_of!(|| {
+            let kept = reserve.kept(FrameIndex(7)).into_iter().flatten();
+            assert_eq!(kept.map(|slot| slot.steps().len()).sum::<usize>(), 1);
+        });
+        assert_eq!(allocated, 0, "a borrow");
+        assert_eq!(reserve.release_through(FrameIndex(7)), 1);
+        assert_eq!(kept_of(&mut input, 7), None, "given back");
+        assert_eq!(
+            kept_of(&mut input, 8),
+            Some(vec![(false, 1, vec![(43, second)])])
+        );
+        // Its place and its lanes taken again, by another image.
+        let _ = feed_instance(&mut input, 9, 44);
+        assert_eq!(
+            kept_of(&mut input, 7),
+            None,
+            "never what another image took"
+        );
+    }
+
+    /// A slot whose key had some of its steps already is read again as it was given: those steps by
+    /// their numbers alone, the others with their lanes. Fault: every step of a package given again
+    /// as taken here.
+    #[test]
+    fn a_package_kept_says_the_steps_its_key_had() {
+        let mut ring = two_views();
+        let (mut input, _) = counting_input();
+        publish_read(&mut ring, 0, true);
+        publish_read(&mut ring, 1, false);
+        ring.take_for_image(1, false, |slot| {
+            input.taken.push(slot);
+            Ok(())
+        });
+        input.image = FrameIndex(3);
+        input.feed_consumers(SHOWN);
+        let kept: Option<Vec<_>> = kept_of(&mut input, 3).map(|slots| {
+            slots
+                .iter()
+                .map(|(had, steps, records)| (*had, *steps, records.len()))
+                .collect()
+        });
+        assert_eq!(kept, Some(vec![(true, 1, 0), (false, 1, 1)]));
+    }
+
     /// A slot joined after its key stopped taking, fed once its reserve is warm: the steps the key
     /// took already, then the others, held or lent, nothing allocated in the image
     /// (`FeedScratch::push_runs`, two runs for the slot, read in the package or in the steps
@@ -1600,7 +1720,7 @@ mod tests {
         };
         let mut ring = two_views();
         for step in 0..STEPS {
-            publish_step(&mut ring, step, channel);
+            publish_step(&mut ring, step, Some(channel));
             let mut out = Vec::new();
             ring.take_for_image(0, false, |mut slot| {
                 if step % 2 == 0 {
@@ -1675,16 +1795,19 @@ mod tests {
         }
     }
 
-    /// The input of an image of stage `stage` of one consumer of the key of the tests, which wants
-    /// the placements and `channel`, its reserve grown.
-    fn noting_input(channel: crate::publish::PublishChannel<u32>) -> (ImageInput, Given) {
+    /// The input of an image of one consumer of the key of the tests, which wants `channel`, and
+    /// the placements when `placements`, its reserve grown.
+    fn noting_input(
+        channel: crate::publish::PublishChannel<u32>,
+        placements: bool,
+    ) -> (ImageInput, Given) {
         let mut channels = ChannelRanks::new();
         assert!(channels.push(channel).is_ok());
         let wants = ConsumerWants {
             key: ConsumerKey(name_key("scene")),
             module: ModuleName("consumers_unit"),
             tracks: ConsumerTracks::All,
-            placements: true,
+            placements,
             channels,
         };
         let (Some(images), Some(slots)) = (NonZeroU32::new(4), NonZeroU32::new(1)) else {
@@ -1716,7 +1839,7 @@ mod tests {
             tracks: ConsumerTracks::All,
             taking: Taking {
                 key: JOINED_TAKING.key,
-                placements: true,
+                placements,
                 channels,
             },
             images: 0,
@@ -1727,15 +1850,30 @@ mod tests {
         (input, given)
     }
 
-    /// The step `tick`, one record and the value `tick` of `channel`, published in `ring`.
-    fn publish_step(ring: &mut FrameRing, tick: u64, channel: crate::publish::PublishChannel<u32>) {
+    /// What `given` noted since the last read.
+    fn given_by(given: &Given) -> Vec<(u64, bool, Vec<u32>)> {
+        core::mem::take(
+            &mut *given
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// The step `tick`, one record and the value `tick` of `channel`, if any, published in `ring`.
+    fn publish_step(
+        ring: &mut FrameRing,
+        tick: u64,
+        channel: Option<crate::publish::PublishChannel<u32>>,
+    ) {
         let Some(mut slot) = ring.take_for_steps(t3dd_base::TickIndex(tick)) else {
             panic!("a slot for steps");
         };
         let mut case = FrameBuffer::new(account(), 1);
         case.push(TransformRecord::default());
         slot.publication_mut().transforms_mut().exchange(&mut case);
-        if let Some(lane) = slot.publication_mut().channels_mut().lane_mut(channel) {
+        if let Some(channel) = channel
+            && let Some(lane) = slot.publication_mut().channels_mut().lane_mut(channel)
+        {
             lane.push(u32::try_from(tick).unwrap_or(u32::MAX));
         }
         let clock = SimClock {
@@ -1752,6 +1890,7 @@ mod tests {
             input.taken.push(slot);
             Ok(())
         });
+        input.ready_feed();
         input.feed_consumers(SHOWN);
         for slot in input.taken.drain(..) {
             ring.read_by(slot, stage, &[]);
@@ -1767,26 +1906,82 @@ mod tests {
     fn a_value_passed_while_the_view_before_was_hidden_reaches_the_late_view() {
         let channel = crate::test_support::test_channel("test.frame.consumers_passed");
         let mut ring = two_views();
-        let (mut before, _) = noting_input(channel);
-        let (mut behind, given) = noting_input(channel);
-        publish_step(&mut ring, 0, channel);
+        let (mut before, _) = noting_input(channel, true);
+        let (mut behind, given) = noting_input(channel, true);
+        publish_step(&mut ring, 0, Some(channel));
         show(&mut ring, 0, &mut before);
         ring.pass_stage(0, &[]);
-        publish_step(&mut ring, 1, channel);
+        publish_step(&mut ring, 1, Some(channel));
         ring.unpass_stage(0);
-        publish_step(&mut ring, 2, channel);
+        publish_step(&mut ring, 2, Some(channel));
         show(&mut ring, 0, &mut before);
         show(&mut ring, 1, &mut behind);
-        let given = given
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
         assert_eq!(
-            given,
+            given_by(&given),
             [(1, false, vec![1]), (2, true, Vec::new())],
             "the step that passed the hidden view reaches the key once, the third taken already; \
              the first, whose lanes the key took, folded"
         );
+    }
+
+    /// A key that takes channels alone, on two views, of a slot that holds no lane of them: the
+    /// second view is given its steps as taken already, whether the first took the slot or had it
+    /// lent. Then a step the first view passed joins one it had: the second is given it once, and
+    /// the other as taken already (issue #83).
+    #[test]
+    fn a_key_of_channels_alone_is_given_once_the_steps_that_wrote_none() {
+        let channel = crate::test_support::test_channel("test.frame.consumers_channels_alone");
+        for lent in [false, true] {
+            let mut ring = two_views();
+            let (mut before, first) = noting_input(channel, false);
+            let (mut behind, second) = noting_input(channel, false);
+            if lent && let Some(entry) = before.consumers.first_mut() {
+                // No empty package left: the reserve is short.
+                while entry
+                    .consumer
+                    .reserve()
+                    .take_empty(TrackId::MAIN, 4, None)
+                    .is_some()
+                {}
+            }
+            publish_step(&mut ring, 0, None);
+            show(&mut ring, 0, &mut before);
+            show(&mut ring, 1, &mut behind);
+            assert_eq!(given_by(&first), [(0, false, Vec::new())], "lent: {lent}");
+            assert_eq!(given_by(&second), [(0, true, Vec::new())], "lent: {lent}");
+            publish_step(&mut ring, 1, None);
+            show(&mut ring, 0, &mut before);
+            ring.pass_stage(0, &[]);
+            publish_step(&mut ring, 2, None);
+            ring.unpass_stage(0);
+            show(&mut ring, 1, &mut behind);
+            assert_eq!(
+                given_by(&second),
+                [(1, true, Vec::new()), (2, false, Vec::new())],
+                "each step its own mark, lent: {lent}"
+            );
+        }
+    }
+
+    /// The mark of a key that takes no placements, of a slot that holds no lane of what it takes,
+    /// has its room before the image leaves (`ImageInput::ready_feed`): the image that takes the
+    /// slot allocates nothing, the first time included, and the next is given its step as taken
+    /// already (issue #83).
+    #[test]
+    fn the_mark_of_a_key_without_placements_allocates_nothing_in_the_image() {
+        let (mut input, counts) = counting_input();
+        if let Some(entry) = input.consumers.first_mut() {
+            entry.taking.placements = false;
+        }
+        input.taken.push(published_slot());
+        input.ready_feed();
+        let allocated = t3dd_base::test_support::allocations_of!(|| {
+            input.feed_consumers(SHOWN);
+        });
+        assert_eq!(counted(&counts), [0, 1, 0], "the step taken");
+        assert_eq!(allocated, 0, "nothing allocated in the image");
+        input.feed_consumers(SHOWN);
+        assert_eq!(counted(&counts), [1, 0, 0], "the step taken already");
     }
 
     /// A consumer that does not take the placements is given no shape of their family: its

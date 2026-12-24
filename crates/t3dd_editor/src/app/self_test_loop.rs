@@ -6,7 +6,6 @@
 use super::*;
 use crate::selftest::{Gesture, KeptSeen, LinePart, Next, Order, Seen, Target, WindowOrder};
 use crate::ui::Look;
-use winit::keyboard::NativeKey;
 
 /// Fixed (structure): the script of the self-test: where it points away from any button and from
 /// the box of the scene: these shares of the view across and down.
@@ -78,16 +77,14 @@ fn look_in(ui: &Ui, frame: &Canvas, hit: Hit) -> Option<Look> {
 fn apply(running: &mut Running, order: WindowOrder) {
     let window = &running.window;
     match order {
-        WindowOrder::Resize(size) => {
-            let _ = window.request_inner_size(size);
-        }
+        WindowOrder::Resize(size) => window.resize(size),
         WindowOrder::Minimize(minimized) => window.set_minimized(minimized),
         WindowOrder::Show(visible) => window.set_visible(visible),
         WindowOrder::ShowAll(false) => {
             let mut hidden = std::mem::take(&mut running.hidden_together);
             hidden.clear();
             for window in running.presenting_windows() {
-                if window.is_visible() != Some(false) {
+                if window.is_visible() {
                     window.set_visible(false);
                     hidden.push(window.id());
                 }
@@ -106,16 +103,14 @@ fn apply(running: &mut Running, order: WindowOrder) {
 }
 
 /// Enter, as the keyboard gives it: a line of text typed by the self-test is left by it.
-const ENTER: (winit::keyboard::NamedKey, winit::keyboard::KeyCode) = (
-    winit::keyboard::NamedKey::Enter,
-    winit::keyboard::KeyCode::Enter,
+const ENTER: (t3dd_platform::NamedKey, t3dd_platform::KeyPlace) = (
+    t3dd_platform::NamedKey::Enter,
+    t3dd_platform::KeyPlace::Enter,
 );
 
 /// Tab, as the keyboard gives it: a box where Enter breaks a line is left by it.
-const TAB: (winit::keyboard::NamedKey, winit::keyboard::KeyCode) = (
-    winit::keyboard::NamedKey::Tab,
-    winit::keyboard::KeyCode::Tab,
-);
+const TAB: (t3dd_platform::NamedKey, t3dd_platform::KeyPlace) =
+    (t3dd_platform::NamedKey::Tab, t3dd_platform::KeyPlace::Tab);
 
 /// Tells the self-test what the image just composed showed (`shown`: handed over, refused, or
 /// composed while the window is covered), the window at `window_size` and its layer at `extent`,
@@ -124,7 +119,7 @@ pub(super) fn report_image(
     test: &mut SelfTest,
     running: &mut Running,
     shown: Option<bool>,
-    (window_size, extent): (PhysicalSize<u32>, LayerExtent),
+    (window_size, extent): (PixelSize, LayerExtent),
     fingerprint: Option<u64>,
 ) {
     match shown {
@@ -151,8 +146,8 @@ pub(super) fn report_image(
                 .speed_line(running.session.editor.camera.speed(), running.language);
             test.composed(&Seen {
                 kept: running.kept_seen(),
-                composed: PhysicalSize::new(running.frame.width(), running.frame.height()),
-                surface: PhysicalSize::new(surface.width, surface.height),
+                composed: PixelSize::new(running.frame.width(), running.frame.height()),
+                surface: PixelSize::new(surface.width, surface.height),
                 no_image_run,
                 window: window_size,
                 showing: running.open(),
@@ -177,7 +172,7 @@ pub(super) fn report_image(
                 settings_shown: running
                     .settings_pane
                     .as_ref()
-                    .is_some_and(|pane| pane.window.is_visible() != Some(false)),
+                    .is_some_and(|pane| pane.window.is_visible()),
                 busy: running.busy_counts(),
                 dialog: running.question.is_some(),
                 windows: WindowKind::ALL
@@ -275,25 +270,22 @@ impl App {
 
     /// Whether `event` is one of a person at the machine (the mouse, the keys) while the self-test
     /// runs: it plays them itself, and a person's meanwhile would change what it checks.
-    pub(super) fn ignores_a_person(&self, event: &WindowEvent) -> bool {
+    pub(super) fn ignores_a_person(&self, event: &PlatformEvent<'_>) -> bool {
         self.self_test.is_some()
             && matches!(
                 event,
-                WindowEvent::KeyboardInput { .. }
-                    | WindowEvent::CursorMoved { .. }
-                    | WindowEvent::CursorLeft { .. }
-                    | WindowEvent::MouseInput { .. }
-                    | WindowEvent::MouseWheel { .. }
+                PlatformEvent::Key { .. }
+                    | PlatformEvent::Text { .. }
+                    | PlatformEvent::PointerMoved { .. }
+                    | PlatformEvent::PointerLeft { .. }
+                    | PlatformEvent::MouseButton { .. }
+                    | PlatformEvent::Wheel { .. }
             )
     }
 
     /// A turn of the self-test, if one runs: its order given to the window, its end, or its
     /// failure. Gives the instant it waits for, if any.
-    pub(super) fn self_test_turn(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        now: Instant,
-    ) -> Option<Instant> {
+    pub(super) fn self_test_turn(&mut self, turn: &LoopTurn<'_>, now: Instant) -> Option<Instant> {
         if self.self_test_passed || self.failure.is_some() {
             return None;
         }
@@ -317,13 +309,13 @@ impl App {
             }
             Next::WaitUntil(until) => Some(until),
             Next::Passed => {
-                self.conclude_self_test(event_loop);
+                self.conclude_self_test(turn);
                 None
             }
             Next::Failed(reason) => {
                 let (step, steps) = test.progress();
                 self.fail(
-                    event_loop,
+                    turn,
                     format!("self-test failed at step {} of {steps}: {reason}", step + 1),
                 );
                 None
@@ -337,11 +329,11 @@ impl App {
         match gesture {
             Gesture::Point(target) => self.point_at(target),
             Gesture::Press => {
-                self.left_button(ElementState::Pressed);
+                self.left_button(true);
                 Ok(())
             }
             Gesture::Release => {
-                self.left_button(ElementState::Released);
+                self.left_button(false);
                 Ok(())
             }
             Gesture::Drag(gesture, across, down) => {
@@ -350,7 +342,7 @@ impl App {
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = held;
                 }
-                self.view_button(button, ElementState::Pressed);
+                self.view_button(button, true);
                 let start = self
                     .running
                     .as_ref()
@@ -358,34 +350,29 @@ impl App {
                 if let Some((x, y)) = start {
                     self.cursor_moved(Some((x + across, y + down)));
                 }
-                self.view_button(button, ElementState::Released);
+                self.view_button(button, false);
                 if let Some(running) = self.running.as_mut() {
-                    running.modifiers = ModifiersState::empty();
+                    running.modifiers = KeyModifiers::NONE;
                 }
                 Ok(())
             }
             Gesture::HandToView => {
                 self.point_at(Target::Away)?;
-                self.view_button(ViewButton::Middle, ElementState::Pressed);
-                self.view_button(ViewButton::Middle, ElementState::Released);
+                self.view_button(ViewButton::Middle, true);
+                self.view_button(ViewButton::Middle, false);
                 Ok(())
             }
             Gesture::Fly(code, true) => {
                 self.point_at(Target::Away)?;
-                self.view_button(ViewButton::Right, ElementState::Pressed);
-                self.key(
-                    &Key::Unidentified(NativeKey::Unidentified),
-                    PhysicalKey::Code(code),
-                    None,
-                    KeysTo::Main,
-                );
+                self.view_button(ViewButton::Right, true);
+                self.key(&LogicalKey::Unknown, Some(code), None);
                 Ok(())
             }
             Gesture::Fly(code, false) => {
-                self.key_up(PhysicalKey::Code(code));
-                self.view_button(ViewButton::Right, ElementState::Released);
+                self.key_up(Some(code));
+                self.view_button(ViewButton::Right, false);
                 if let Some(running) = self.running.as_mut() {
-                    running.modifiers = ModifiersState::empty();
+                    running.modifiers = KeyModifiers::NONE;
                 }
                 Ok(())
             }
@@ -394,26 +381,26 @@ impl App {
                 if !running.flight.flies() {
                     return Err("no flight under way".to_owned());
                 }
-                running.modifiers = ModifiersState::ALT;
-                self.view_button(ViewButton::Left, ElementState::Pressed);
-                self.view_button(ViewButton::Left, ElementState::Released);
+                running.modifiers = KeyModifiers::ALT;
+                self.view_button(ViewButton::Left, true);
+                self.view_button(ViewButton::Left, false);
                 Ok(())
             }
             Gesture::Wheel(lines) => {
                 self.point_at(Target::View)?;
-                self.wheel(MouseScrollDelta::LineDelta(0.0, lines));
+                self.wheel((f64::from(lines), WheelUnit::Lines));
                 Ok(())
             }
             Gesture::Click(action) => {
                 self.point_at(Target::Button(action))?;
-                self.left_button(ElementState::Pressed);
+                self.left_button(true);
                 let (held, button) = self.running.as_ref().map_or((None, None), |running| {
                     (running.ui.pressed, button_of(running, action))
                 });
                 if held.is_none() || held != button {
                     return Err(format!("{action:?} not held once pressed ({held:?} held)"));
                 }
-                self.left_button(ElementState::Released);
+                self.left_button(false);
                 Ok(())
             }
             Gesture::ChooseRow(rank) => {
@@ -490,10 +477,9 @@ impl App {
                 let mods = widgets::Mods::default();
                 running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
                 self.key(
-                    &Key::Named(winit::keyboard::NamedKey::Enter),
-                    PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
+                    &LogicalKey::Named(t3dd_platform::NamedKey::Enter),
+                    Some(t3dd_platform::KeyPlace::Enter),
                     None,
-                    KeysTo::Main,
                 );
                 Ok(())
             }
@@ -535,8 +521,8 @@ impl App {
             }
             Gesture::PositionLine(part) => {
                 self.point_at(Target::PositionLine(part))?;
-                self.left_button(ElementState::Pressed);
-                self.left_button(ElementState::Released);
+                self.left_button(true);
+                self.left_button(false);
                 Ok(())
             }
             Gesture::Colour(words) => self.type_into(Hit::Colour(0), words, true),
@@ -571,9 +557,9 @@ impl App {
                     .map(|rect| rect.centre())
                     .ok_or_else(|| format!("no handle of the edge {edge:?} drawn"))?;
                 self.cursor_moved(Some((x, y)));
-                self.left_button(ElementState::Pressed);
+                self.left_button(true);
                 self.cursor_moved(Some((x + across, y + down)));
-                self.left_button(ElementState::Released);
+                self.left_button(false);
                 Ok(())
             }
             Gesture::DragPicker => {
@@ -713,9 +699,9 @@ impl App {
             Gesture::Key(code, command_held) => {
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = if command_held {
-                        ModifiersState::SUPER
+                        KeyModifiers::SUPER
                     } else {
-                        ModifiersState::empty()
+                        KeyModifiers::NONE
                     };
                 }
                 // Escape, the arrows up and down and the letters are read by their meaning, as a
@@ -726,21 +712,21 @@ impl App {
                     .strip_prefix("Key")
                     .filter(|letter| letter.len() == 1)
                     .map(str::to_lowercase);
-                let logical = match (code, letter) {
-                    (_, Some(letter)) => Key::Character(letter.into()),
-                    (winit::keyboard::KeyCode::Escape, None) => {
-                        Key::Named(winit::keyboard::NamedKey::Escape)
+                let logical = match (code, letter.as_deref()) {
+                    (_, Some(letter)) => LogicalKey::Sign(letter),
+                    (t3dd_platform::KeyPlace::Escape, None) => {
+                        LogicalKey::Named(t3dd_platform::NamedKey::Escape)
                     }
-                    (winit::keyboard::KeyCode::ArrowDown, None) => {
-                        Key::Named(winit::keyboard::NamedKey::ArrowDown)
+                    (t3dd_platform::KeyPlace::ArrowDown, None) => {
+                        LogicalKey::Named(t3dd_platform::NamedKey::ArrowDown)
                     }
-                    (winit::keyboard::KeyCode::ArrowUp, None) => {
-                        Key::Named(winit::keyboard::NamedKey::ArrowUp)
+                    (t3dd_platform::KeyPlace::ArrowUp, None) => {
+                        LogicalKey::Named(t3dd_platform::NamedKey::ArrowUp)
                     }
-                    (winit::keyboard::KeyCode::Tab, None) => {
-                        Key::Named(winit::keyboard::NamedKey::Tab)
+                    (t3dd_platform::KeyPlace::Tab, None) => {
+                        LogicalKey::Named(t3dd_platform::NamedKey::Tab)
                     }
-                    _ => Key::Unidentified(NativeKey::Unidentified),
+                    _ => LogicalKey::Unknown,
                 };
                 // The question open is the system's alert, which takes the keys alone: Enter plays
                 // its first button, the one that keeps (as the system does); any other key does
@@ -751,21 +737,22 @@ impl App {
                     .is_some_and(|running| running.question.is_some());
                 if to_question {
                     let running = self.running.as_mut().ok_or("no window")?;
-                    if code == winit::keyboard::KeyCode::Enter {
+                    if code == t3dd_platform::KeyPlace::Enter {
                         running.answer_question(false);
                     }
-                    running.modifiers = ModifiersState::empty();
+                    running.modifiers = KeyModifiers::NONE;
                     return Ok(());
                 }
                 // The window of settings, open, is the one the system gave the keys when it
                 // opened: a key of the test goes to it then.
-                let to = match self.running.as_ref() {
-                    Some(running) if running.settings_pane.is_some() => KeysTo::Settings,
-                    _ => KeysTo::Main,
-                };
-                self.key(&logical, PhysicalKey::Code(code), None, to);
+                match self.running.as_mut() {
+                    Some(running) if running.settings_pane.is_some() => {
+                        running.settings_key(&logical, Some(code), None);
+                    }
+                    _ => self.key(&logical, Some(code), None),
+                }
                 if let Some(running) = self.running.as_mut() {
-                    running.modifiers = ModifiersState::empty();
+                    running.modifiers = KeyModifiers::NONE;
                 }
                 Ok(())
             }
@@ -922,7 +909,7 @@ impl App {
         &mut self,
         (hit, point): (Hit, (f64, f64)),
         (words, replace): (&str, bool),
-        leave: (winit::keyboard::NamedKey, winit::keyboard::KeyCode),
+        leave: (t3dd_platform::NamedKey, t3dd_platform::KeyPlace),
     ) -> Result<(), String> {
         self.click_at(point);
         let Some(running) = self.running.as_mut() else {
@@ -940,12 +927,7 @@ impl App {
             ));
         }
         running.type_letters(words);
-        self.key(
-            &Key::Named(leave.0),
-            PhysicalKey::Code(leave.1),
-            None,
-            KeysTo::Main,
-        );
+        self.key(&LogicalKey::Named(leave.0), Some(leave.1), None);
         Ok(())
     }
 
@@ -969,7 +951,7 @@ impl App {
             centre.1 + along.1 * TWO_THIRDS,
         );
         self.cursor_moved(Some(start));
-        self.left_button(ElementState::Pressed);
+        self.left_button(true);
         if !self
             .running
             .as_ref()
@@ -981,23 +963,23 @@ impl App {
             start.0 + along.0 * crate::numbers::HALF_WIDE,
             start.1 + along.1 * crate::numbers::HALF_WIDE,
         )));
-        self.left_button(ElementState::Released);
+        self.left_button(false);
         Ok(())
     }
 
-    pub(super) fn conclude_self_test(&mut self, event_loop: &ActiveEventLoop) {
+    pub(super) fn conclude_self_test(&mut self, turn: &LoopTurn<'_>) {
         if self.self_test_passed || self.failure.is_some() {
             return;
         }
         let (Some(test), Some(running)) = (self.self_test.as_ref(), self.running.as_ref()) else {
             return;
         };
-        let size = PhysicalSize::new(running.frame.width(), running.frame.height());
+        let size = PixelSize::new(running.frame.width(), running.frame.height());
         match test.check_end(size) {
             Ok(()) => {
                 let (_, steps) = test.progress();
                 let busy = test.busy();
-                println!(
+                t3dd_base::say!(
                     "t3dd-editor: self-test passed: {steps} steps, {} sizes shown and checked \
                      image by image, minimized and restored, hidden and shown, the swarm made and \
                      undone, the panels opened and closed by their rails, a button held and \
@@ -1018,9 +1000,9 @@ impl App {
                     busy.let_go,
                 );
                 self.self_test_passed = true;
-                event_loop.exit();
+                turn.exit();
             }
-            Err(reason) => self.fail(event_loop, format!("self-test: {reason}")),
+            Err(reason) => self.fail(turn, format!("self-test: {reason}")),
         }
     }
 }
@@ -1060,7 +1042,7 @@ impl Running {
 
     /// The windows of the system that present while they show, the floating ones left out: the
     /// main one and [`Self::presenting_panes`].
-    fn presenting_windows(&self) -> impl Iterator<Item = &Window> {
+    fn presenting_windows(&self) -> impl Iterator<Item = &SystemWindow> {
         std::iter::once(&self.window).chain(self.presenting_panes().map(|pane| &pane.window))
     }
 

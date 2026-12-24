@@ -534,7 +534,8 @@ pub struct LoadingSettings {
 #[reflect(name = "engine.service_only_settings", version = 1, default)]
 #[settings(domain = "engine.service_only", group = none)]
 pub struct ServiceOnlySettings {
-    /// The budget of one lot of a host without a track, and the step its commands read.
+    /// The budget of one lot of a host without a track, and the step its commands read; without a
+    /// worker of service, that of a slice of the service its loop plays.
     #[reflect(range(LOT_BUDGET_US_LOWEST..=LOT_BUDGET_US_HIGHEST), unit = "us")]
     #[setting(default = derived(lot_budget_us, reads = [FrameSimSettings::RATE_HZ_NAME]),
               origin = "reasoning: a host without a track serves its commands at the rhythm of a host that has one",
@@ -580,8 +581,8 @@ pub struct StopSettings {
     pub second_signal_exit_ms: u32,
 
     /// How long a process forced out by a signal during a stop waits for the last records of its
-    /// journal to be written and its file closed, before it ends all the same. At 0, it ends at
-    /// once: the records not yet written are lost.
+    /// journal, and the last lines of its stream of errors, to be written, before it ends all the
+    /// same. At 0, it ends at once: what is not yet written is lost.
     #[reflect(range(STOP_LAST_DRAIN_MS_LOWEST..=STOP_LAST_DRAIN_MS_HIGHEST), unit = "ms")]
     #[setting(default = DEFAULT_STOP_LAST_DRAIN_MS, machine = none,
               origin = "reasoning: the last records say why the process was forced out; a drain that hangs must not hold the exit",

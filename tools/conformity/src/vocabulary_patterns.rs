@@ -10,6 +10,16 @@
 /// vocabulary check does not read.
 pub const PATTERNS_FILE: &str = "tools/conformity/src/vocabulary_patterns.rs";
 
+/// The one line of the repository, out of this file, that may hold a refused name: the name shown
+/// for one profile of the navigation of the editor, granted by the maintainer on 2026-12-23
+/// (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`,
+/// « Choix du mainteneur »): the path of its file, and the whole line. It passes once in that
+/// file; the same line elsewhere, or any other line there, is refused.
+pub const SHOWN_NAME_LINE: (&str, &str) = (
+    "crates/t3dd_editor/src/navigation_profile.rs",
+    "pub(crate) const SHOWN_NAME_OF_WALK_AND_FLY: &str = \"Unreal\";",
+);
+
 /// The roots refused wherever they stand in a word: Unreal's own name, its object model
 /// (`UObject`, `UClass`, `UStruct`, `UProperty`, `UFunction`), its visual scripting
 /// (Blueprint, Kismet), its systems (Nanite, Niagara, MegaLights, the task graph, the I/O

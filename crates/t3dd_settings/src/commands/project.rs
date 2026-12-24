@@ -487,12 +487,14 @@ pub(crate) fn platform_set(
         written.push(key);
     }
     let registry = service.registry();
+    let mut limited = None;
     if let Some(limit) = &args.limit {
         // The checks of a value first: the source of a platform admits it, the build does
         // not fix it, the game is not shipped for a setting of the author.
         let key = writable_key(registry, &args.name, Source::Platform)?;
         let (min, max) = limit_values(registry, &args.name, limit)?;
         change.push(FileEdit::SetLimit { key, min, max });
+        limited = Some((key, platform));
     }
     if change.is_empty() {
         return Err(failure(
@@ -502,7 +504,9 @@ pub(crate) fn platform_set(
     }
     let file = platform_file(registry, platform, edits(change, false))?;
     // Placed when the write ends: a platform whose conditions do not hold then fills no place.
-    Ok(AuthorWork::new(service, vec![file]).writes(written, Aim::Platform(platform)))
+    Ok(AuthorWork::new(service, vec![file])
+        .writes(written, Aim::Platform(platform))
+        .limiting(limited))
 }
 
 /// `setting.platform.clear`: values and limits removed from a platform file.
@@ -1459,7 +1463,7 @@ pub(crate) fn save_to_file(
     };
     Ok(AuthorWork::new(service, vec![file])
         .writes(keys, aim)
-        .then_clear_session(moved))
+        .saving_session(moved))
 }
 
 #[cfg(test)]

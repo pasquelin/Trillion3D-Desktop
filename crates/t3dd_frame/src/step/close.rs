@@ -58,9 +58,13 @@ impl ExclusiveTask for ClosingNode {
         // What node 9 wrote, exchanged against the lanes of the slot, in the order of its parts.
         hold_publication(lot, self.publication.as_ref());
         if let Some(publication) = &self.publication {
-            publication
+            let sheared = publication
                 .hand_over(lot.slot.as_mut(), lot.world.step(), &mut lot.reserves)
                 .map_err(|error| TaskFault { code: error.code() })?;
+            // Written only when a part counted: nothing more on a step without a sheared row.
+            if sheared != 0 {
+                lot.sheared_rows = lot.sheared_rows.saturating_add(sheared);
+            }
         }
         // The end of the step's segment in the lanes the publication filled: the room was
         // checked above.
@@ -93,6 +97,7 @@ impl ExclusiveTask for ClosingNode {
             }
             let graph = self.executed.graph();
             let last = lot.plan.ticks <= 1;
+            self.sleep.follow_suspensions(ctx, lot, graph);
             if let Some(sleep) = self.sleep.after_step(lot, wrote, last, graph) {
                 lot.sleep = sleep;
             }

@@ -11,7 +11,7 @@ Index : [009-editeur-sommaire-et-validation.md](009-editeur-sommaire-et-validati
 | Essais des composants | `widgets/*tests*.rs`, `test_kit.rs` | 10 775 | valeurs de la charte, comportements, dessin au pixel, absence d'allocation |
 | Texte | `text.rs`, `text/*` | 3 134 | Parley, Fontique, HarfRust, Skrifa ; cache des lignes et des glyphes ; ligne directe des chiffres |
 | Vue 3D et image | `space.rs`, `bands.rs`, `swarm.rs`, `view_tools.rs`, `canvas.rs`, `presenter.rs` | 8 104 | le dessinateur provisoire de la vue, ses bandes sur plusieurs cœurs, le monde ECS de la scène, la présentation par le pont vers Metal |
-| En-tête et cadre | `shell.rs`, `readout.rs`, `system_buttons.rs`, `sysmenu.rs` | 5 447 | l'en-tête, le compteur, les boutons du système, la table des menus et la barre du système |
+| En-tête et cadre | `shell.rs`, `readout.rs`, `system_buttons.rs` (remplacé depuis par `own_header.rs`, spec 357), `sysmenu.rs` | 5 447 | l'en-tête, le compteur, les boutons du système, la table des menus et la barre du système |
 | Panneaux et fenêtres | `panels.rs`, `panel_menu.rs`, `panes.rs`, `editor_windows.rs`, `layout.rs`, `surfaces.rs`, `scene_menu.rs`, `documents.rs` | 11 789 | les panneaux, leur place, les fenêtres du système, les surfaces flottantes, les documents et l'accueil |
 | Réglages | `config.rs`, `engine_settings.rs`, `sample_data.rs` | 5 191 | la fenêtre Réglages sur le registre du moteur ; les données d'exemple |
 | Commandes | `command.rs`, `session.rs`, `history.rs` | 4 050 | les commandes `preview.*`, la session, l'historique |
@@ -97,6 +97,15 @@ liés à macOS, chacun marqué avec cette raison, et la liste en est publiée au
 passe par le pont (pas 9) ; ailleurs, le programme dit qu'il n'a pas encore d'affichage et s'arrête
 (E2), puis propose le mode sans fenêtre (pas 4).
 
+**Quand une police manque** (issue #138). Un Linux sans police ajoutée peut n'avoir ni le hindi, ni
+le japonais, ni le coréen, ni le chinois ; le français reste lisible. Le texte dessine alors une
+case à la place de chaque lettre absente des polices essayées. Il l'écrit une fois par écriture sur
+la sortie d'erreur : l'écriture qui manque, la lettre, et ce qu'il faut installer. Il l'écrit à la
+première ligne qui contient la lettre : l'ouverture ne coûte rien de plus. Le jeu minimal de polices
+livré (T-UI-3) reste dû : lui seul rend les quinze langues lisibles partout. Le mainteneur valide
+d'abord la licence de chaque police. Les essais fabriquent leur propre police (`text/test_font.rs`)
+: ils ne dépendent pas des polices de la machine.
+
 **Le nom du programme** reste `Trillion3D Editor` (`labels::PROGRAM_NAME`, une seule écriture). La crate
 `t3dd_editor` est un module de l'éditeur seulement : jamais dans un jeu livré (T-EDI-2, §3.14).
 
@@ -112,7 +121,7 @@ composants. La validation du design arrête le nom.
 | Fenêtre | Ce qu'elle est | Spec |
 |---------|----------------|------|
 | La fenêtre principale | une fenêtre du système à barre de titre transparente, contenu sous la barre, titre caché ; nos rails et panneaux ; s'ouvre agrandie à l'écran ; plein écran du système (bouton vert), sans bouton à nous (écart voulu 1) | §17.1 |
-| Les trois boutons du système | posés par le pont (`place_system_buttons`, F35, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15) sur la ligne de notre en-tête, la marge gauche égale à celle du haut ; en plein écran, la tête tenue entière (F36, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 16) | EX-15, EX-16 |
+| Les trois boutons du système | posés par le module `system_ui`, que l'éditeur sert sur sa boucle (`own_header.rs`, spec 357 ; F35, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15) sur la ligne de notre en-tête, la marge gauche égale à celle du haut ; en plein écran, la tête tenue entière (F36, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 16) | EX-15, EX-16 |
 | Les menus | la barre de menus du système (`muda`, `sysmenu.rs`), construite d'une seule table (`shell::MENUS`) ; chaque ligne joue une commande ; une ligne inerte se grise et dit pourquoi ; au pas 8b, la même table donnée au service `system_ui` (`fenetre-menu-natif`, `NativeMenuRows`) et `sysmenu.rs` réduit à cet appel | EX-17, DEC-272 |
 | Réglages, Modules, Nouveau document, Licences, À propos, sélecteur de couleur | chacune une fenêtre du système à elle (`Pane::open`), barre du système de la couleur du corps, centrée sur la principale, une seule à la fois de chaque sorte, ramenée devant si redemandée | §17.2, INV-11 |
 | Un panneau détaché | « Détacher dans une fenêtre » : le panneau part dans une fenêtre du système, « Rattacher » le ramène | §17.2 |
@@ -284,9 +293,29 @@ composition se fait **sur la carte** :
    la vue ne passe par le processeur** ;
 4. les barres d'outils et le repère des axes, posés par-dessus la vue, sont des rectangles de l'interface.
 
+**Précision** (`editeur-affichage`) : la composition se fait dans le graphe de la fenêtre, avant la
+présentation. Deux passes de copie posent la vue et l'interface autour. La passe finale du rendu mélange à la
+vue ce que l'interface peint par-dessus, avec l'opacité de chaque pixel : ombres, coins ronds et texte lissé. La sortie de la fenêtre est l'image gardée de l'interface. La couture
+est dans `docs/specs/P3-rendu-3d-editeur-et-personnages/359-editeur-affichage/001-editeur-affichage.md`.
+
 Le trou de la vue, que la couche respecte déjà (`take_layer`), est la forme exacte de cette composition :
 rien de l'interface ne change à ce branchement. Le dessinateur provisoire, la nuée et leurs essais **sont
 retirés** dans le même lot (DEC-131), la grille passant au rendu du moteur avec ses règles (écart voulu 8).
+
+**Précision de réalisation (`editeur-vue-rendu`).** `view.rs` tient la vue du rendu et porte la scène de
+l'éditeur dans le monde que le rendu lit. Le module `editor_display` donne à la
+fenêtre les vues du rendu, porte les objets dans le monde du moteur et lui fait jouer un pas, car la
+piste principale est en pause. Le rendu dessine la vue par défaut. La vue provisoire se montre dans
+ces cas : le rendu n'a pas encore d'image avec tous les objets, le rendu ne peut pas dessiner, le module
+`render` est éteint, la machine n'a pas de carte, la scène dépasse `editor.chart.view_boxes_at_most` objets,
+ou la personne éteint `editor.view.drawn_by_engine`. Quand un paquet de shaders manque ou qu'une étape est
+refusée, le journal de l'éditeur le dit une fois : le paquet ou l'étape, la cause, et quoi faire.
+`editor_display` lit le fait `render.working_color_space` : il suit ainsi l'arrêt et le départ du rendu.
+
+**Précision de réalisation (`rendu-aides`).** Le rendu dessine aussi la grille et les axes du sol, le contour
+de l'objet choisi et les poignées. `space.rs` écrit la géométrie des poignées et des arêtes une seule fois :
+les deux vues la dessinent, et la souris prend les poignées par elle. L'éditeur donne au rendu trois lots
+d'aide à chaque image composée ; le rendu ne refait rien quand ils n'ont pas changé.
 
 ### 3.11 Le rapport entre ses composants et `t3dd_ui` : tranché
 

@@ -1094,15 +1094,8 @@ pub(crate) fn paint(paint: &mut Paint<'_>, rect: Rect, kept: &CalibratorKept) {
                 paint_list(paint, *pane);
             }
             None => {
-                let words = paint.word(Label::PaneFree);
                 t3dd_controls::widgets::Ground::flat(paint.canvas, *pane, look.panel);
-                t3dd_controls::widgets::EmptyState::draw(
-                    paint.canvas,
-                    paint.text,
-                    &look,
-                    *pane,
-                    (Icon::Square, words, None),
-                );
+                paint.empty(*pane, (Icon::Square, Label::PaneFree), None);
             }
         }
     }
@@ -1186,7 +1179,7 @@ fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
         // Greyed while the four panes are taken, its bubble saying why; its command refuses too.
         let full = kept.room_for(Some(Place::Pane)).is_err();
         let hit = if full {
-            Hit::Refused(Label::PanesTakenHint)
+            Hit::Refused(0, Label::PanesTakenHint)
         } else {
             Hit::Act(Action::CalibratorToPane(first))
         };

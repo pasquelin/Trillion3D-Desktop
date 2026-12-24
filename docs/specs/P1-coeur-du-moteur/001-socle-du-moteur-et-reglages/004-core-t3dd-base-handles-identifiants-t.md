@@ -134,6 +134,10 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   (`errors(...)`), vérifiée au gel du registre. `t3dd_base` fournit le type et le test de
   grammaire. Les fonctions chaudes rendent de petites énumérations
   `Copy` qui donnent leur `ErrorCode` sans allocation (`fn code(&self) -> ErrorCode`).
+  **Le numéro d'un code dans un événement** (`CodeList::number_of`, écrit une seule fois) : son rang
+  dans sa liste plus un, 0 pour un code d'une autre liste. Un code neuf va à la fin de sa liste.
+  Chaque liste dont un événement porte les numéros a un essai qui écrit ses codes dans l'ordre publié
+  (`codes_keep_their_numbers`) : un code déplacé, retiré ou inséré le rend rouge.
   **L'erreur du moteur** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md), qui remplace la première forme : elle nommait un
   `FieldPath` que `t3dd_base` ne peut pas voir, un `ErrorDetails` défini nulle part, et logeait
   des textes statiques dans des valeurs de 8 octets). `EngineError` porte l'enveloppe de
@@ -226,6 +230,18 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   Ailleurs, il répond oui : sous Windows, un verrou ouvert ainsi ne peut pas être supprimé. Un
   chemin qui ne nomme rien répond non ; une autre erreur du système revient à l'appelant. La
   création d'un projet et le verrou du dossier d'images de l'éditeur l'emploient.
+  L'éditeur l'emploie aussi pour le verrou d'une copie de secours et pour le reste de l'ancienne
+  écriture des préférences (précision du lot `windows-essais-et-fichiers`, issue #77).
+  `let_go_lock_file` rend un verrou, et dit une seule fois dans quel ordre son fichier part. Hors de
+  Windows, le fichier est supprimé d'abord, encore tenu : le suivant trouve un fichier neuf. Sous
+  Windows, le fichier est fermé d'abord, car aucun descripteur ne laisse supprimer un verrou ouvert.
+  Si un autre le tient à ce moment, le système refuse la suppression et le fichier lui reste. Choix
+  fait d'après l'app de référence : elle ne partage pas non plus la suppression d'un fichier qu'elle
+  tient ouvert pour écrire. Comparer deux numéros de fichier sous Windows demanderait un appel au
+  système sans voie stable dans la bibliothèque standard.
+  Sur le web, le module `lock_file` et ses fonctions sont absents (précision du lot
+  `issues-controle-github`, issue #116). Une page n'a pas de fichier : elle passe par le stockage
+  des commandes, dont l'écriture sur fichier est absente du web elle aussi.
 
   **Le disque sans verrou** (précision du lot `issues-fichiers-editeur`, issue #63). Le module
   `lock_file` dit aussi, une seule fois pour toute crate qui verrouille un fichier, si un verrou
@@ -237,6 +253,24 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   les autres, qui sont définitives. L'appelant choisit alors de redemander. Ce que fait une écriture sur ce disque : règle « Disque sans verrou »
   de la spec des commandes
   (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
+
+- **Ce qu'un programme dit à la personne qui l'a lancé** (issue #150) : `say!` écrit une ligne sur la
+  sortie standard, `say_error!` sur la sortie d'erreur. Les programmes livrés n'emploient ni
+  `println!` ni `eprintln!`, qui arrêtent le programme quand le lecteur est parti ; clippy les
+  refuse dans l'éditeur, ses composants, la façade et l'outil `t3dd`. Une ligne qui ne peut pas
+  s'écrire est perdue. Le journal du moteur (§3.5) reste à part : il se lit par `journal.read`.
+  - **Un programme qui dessine tient sa sortie d'erreur** (`hold_errors`). Ses lignes attendent alors
+    dans une file de 256 places (constante, pas un réglage : des lignes sont dites avant la lecture des
+    réglages). Un fil que le programme crée les écrit (`ErrorsWriter::run`).
+  - Celui qui écrit n'attend jamais. File pleine, la ligne est perdue et comptée, et le compte est
+    dit ensuite.
+  - `HeldErrors::close` attend la fin de l'écriture, pendant un temps borné. Après ce temps, les
+    lignes sont perdues et le programme finit.
+  - Les dernières lignes ont toujours une seconde pour s'écrire, même quand la fermeture n'a plus de
+    temps. Une panique attend de même avant son message. C'est une constante : une panique n'a pas de
+    réglage à lire, et seul un lecteur arrêté fait attendre.
+  - Une sortie forcée attend les lignes par `settle_errors`, dans le temps de son réglage
+    (`engine.stop.last_drain_ms`).
 
 ### 3.4 `t3dd_collections` : tables, noms, files, anneaux, petits conteneurs
 
@@ -282,6 +316,14 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   ne se libère jamais (INV-6 de la spec) ; sa longueur est bornée par `name.max_bytes` (§9).
   Comparaison : égalité d'entiers. Le texte d'un identifiant et l'identifiant d'un texte se
   lisent par la requête `name.get` (§9), sans rien interner.
+  **Borne des noms neufs.** Une source qui peut donner des noms sans fin borne ceux qu'elle
+  ajoute à la table. Ce compteur a une seule écriture, `NewNames`, dans `t3dd_collections`. Un
+  nom déjà connu est rendu sans être compté. Un texte que la table refuse n'est pas compté non
+  plus. Passé la borne, un texte neuf n'est pas interné. Chaque source tient son propre compteur,
+  avec son réglage, son message et son code : `engine.track_names` pour les pistes nées,
+  `frame.output.names_limit` pour les étages. Un compteur n'a qu'un propriétaire (`&mut`), hors
+  de la frame. Si un autre thread interne le même texte pendant l'appel, la source donne moins
+  de noms neufs que sa borne, jamais plus.
 - **Trois formes d'échange entre threads, toutes de capacité fixée à la création, sans
   nœud par message (EX-14)** :
 

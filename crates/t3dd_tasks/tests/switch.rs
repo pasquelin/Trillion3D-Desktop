@@ -7,15 +7,18 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 use t3dd_base::test_support::{Lift, TEST_MODULE, TEST_WAIT_LIMIT, until_within, within_limit};
 
 use t3dd_base::HasErrorCode;
-use t3dd_tasks::test_support::KeptRuns;
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_tasks::test_support::{KeptRuns, exclusive_node};
 use t3dd_tasks::{
-    AttachedId, AttachedThread, Band, FrameTask, GraphError, GraphSlot, GraphSpec, ModulePresence,
-    NodeActivity, NodeId, NodeKind, NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, RunWait,
-    Scheduler, TaskContext, TaskFault, VersionBase, WorkPlan, graph_codes,
+    AttachedId, AttachedThread, Band, ExclusiveOutcome, FrameTask, GraphError, GraphSlot,
+    GraphSpec, HostWake, ModulePresence, NodeActivity, NodeId, NodeKind, NodeOrigin, NodeRank,
+    NodeSpec, PlanInput, RunInput, RunOutcome, RunWait, Scheduler, SuspensionMark, TaskContext,
+    TaskFault, VersionBase, WorkPlan, graph_codes,
 };
 
 mod l5_graphs;
@@ -162,6 +165,181 @@ fn a_switch_on_keeps_a_suspension() {
         assert_eq!(scheduler.resume_system(slot, node), Ok(()));
         play(&mut me, slot, 1);
         assert_eq!(system.ran(), steps(1) * u64::from(BLOCKS));
+    });
+}
+
+/// A system of two passes, both suspended, resumed while a step stands between them: neither runs
+/// in that step, both run from the next one. The later pass alone would read what the first never
+/// wrote.
+#[test]
+fn a_resume_during_a_step_reaches_every_pass_from_the_next() {
+    within_limit(|| {
+        let (scheduler, mut me) = start(false);
+        let passes = [System::new(), System::new()];
+        let (stands, stood) = mpsc::channel();
+        let (go_on, resumed) = mpsc::channel();
+        let resumed = Mutex::new(resumed);
+        // Whether the node between the two passes waits, once, for the resume.
+        let waits = Arc::new(AtomicBool::new(false));
+        let waiting = Arc::clone(&waits);
+        let between = exclusive_node("between", TEST_MODULE, move |_, _| {
+            if waiting.swap(false, Ordering::AcqRel) {
+                let _told = stands.send(());
+                let _resumed = resumed.locked().recv_timeout(TEST_WAIT_LIMIT);
+            }
+            Ok(ExclusiveOutcome::Continue)
+        });
+        // What the last node of each step reads of the first pass: the mark a track goes to sleep
+        // with, and whether the pass is suspended.
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&reads);
+        let reader = exclusive_node("reader", TEST_MODULE, move |ctx, _| {
+            let mark = ctx.suspensions();
+            kept.locked().push((mark, ctx.is_suspended(NodeRank(0))));
+            Ok(ExclusiveOutcome::Continue)
+        });
+        let slot = install(
+            &scheduler,
+            vec![
+                system_node("system", &passes[0]),
+                between,
+                system_node("system", &passes[1]),
+                reader,
+            ],
+        );
+        for pass in &passes {
+            pass.panics.store(true, Ordering::Release);
+        }
+        play(&mut me, slot, 1);
+        assert_eq!(scheduler.suspended_systems().len(), passes.len());
+        for pass in &passes {
+            pass.panics.store(false, Ordering::Release);
+        }
+        reads.locked().clear();
+        waits.store(true, Ordering::Release);
+        let resumer = &scheduler;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                assert_eq!(stood.recv_timeout(TEST_WAIT_LIMIT), Ok(()));
+                for system in resumer.suspended_systems() {
+                    // The first resume takes both passes: the second finds nothing suspended.
+                    let _resumed = resumer.resume_system(system.slot, system.node);
+                }
+                assert!(resumer.suspended_systems().is_empty());
+                assert_eq!(go_on.send(()), Ok(()));
+            });
+            play(&mut me, slot, 1);
+        });
+        // The step the resume crossed leaves its track told of it: what it read is not of now.
+        let read = core::mem::take(&mut *reads.locked());
+        let crossed = read[0];
+        let last = read[read.len() - 1];
+        let moved = |mark: Option<SuspensionMark>| {
+            mark.is_some_and(|mark| scheduler.suspensions_moved(mark))
+        };
+        assert!(crossed.1 && moved(crossed.0), "{read:?}");
+        assert!(!last.1 && !moved(last.0), "{read:?}");
+        let from_the_next = (steps(1) - 1) * u64::from(BLOCKS);
+        assert_eq!(
+            passes.each_ref().map(System::ran),
+            [from_the_next, from_the_next]
+        );
+        play(&mut me, slot, 1);
+        let after = from_the_next + steps(1) * u64::from(BLOCKS);
+        assert_eq!(passes.each_ref().map(System::ran), [after, after]);
+    });
+}
+
+/// What `suspension_reader` read at its last run: the mark of its slot, and whether the node of
+/// rank 0 is suspended.
+type SuspensionRead = Arc<Mutex<Option<(SuspensionMark, bool)>>>;
+
+/// A node that reads what is suspended in its graph, and where it leaves it.
+fn suspension_reader() -> (NodeSpec, SuspensionRead) {
+    let read = SuspensionRead::default();
+    let kept = Arc::clone(&read);
+    let node = exclusive_node("reader", TEST_MODULE, move |ctx, _| {
+        let mark = ctx.suspensions();
+        *kept.locked() = mark.map(|mark| (mark, ctx.is_suspended(NodeRank(0))));
+        Ok(ExclusiveOutcome::Continue)
+    });
+    (node, read)
+}
+
+/// What the last node of a step reads of the systems suspended, and what it kept of it that a
+/// change since moves: a panic, a resume, which also tells the host, and a graph that takes the
+/// place of the one a system is suspended in; never another graph, nor a slot given back.
+#[test]
+fn a_change_of_what_is_suspended_moves_what_a_node_read() {
+    within_limit(|| {
+        let (scheduler, mut me) = start(false);
+        let told = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&told);
+        assert!(scheduler.set_host_waker(Box::new(move |why| {
+            if why == HostWake::SystemResumed {
+                counted.fetch_add(1, Ordering::AcqRel);
+            }
+        })));
+        let system = System::new();
+        let (reader, read) = suspension_reader();
+        let slot = install(&scheduler, vec![system_node("system", &system), reader]);
+        let node = rank(&scheduler, slot, "system");
+        assert_eq!(node, NodeRank(0));
+        let mut played = |panics: bool| {
+            system.panics.store(panics, Ordering::Release);
+            play(&mut me, slot, 1);
+            match *read.locked() {
+                Some(read) => read,
+                None => panic!("the node read its graph"),
+            }
+        };
+        let (at_first, suspended) = played(false);
+        assert!(!suspended && !scheduler.suspensions_moved(at_first));
+        let (panicked, suspended) = played(true);
+        assert!(suspended && !scheduler.suspensions_moved(panicked));
+        assert!(scheduler.suspensions_moved(at_first));
+        assert_eq!(told.load(Ordering::Acquire), 0);
+        assert_eq!(scheduler.resume_system(slot, node), Ok(()));
+        assert_eq!(told.load(Ordering::Acquire), 1);
+        assert!(scheduler.suspensions_moved(panicked));
+        let (resumed, suspended) = played(false);
+        assert!(!suspended && !scheduler.suspensions_moved(resumed));
+        // Another graph in the slot: nothing moves while nothing was suspended.
+        l5_graphs::install(
+            &scheduler,
+            slot,
+            GraphSpec::new("other", vec![always("first")]),
+        );
+        assert!(!scheduler.suspensions_moved(resumed));
+        let again = install(&scheduler, vec![system_node("system", &system)]);
+        system.panics.store(true, Ordering::Release);
+        play(&mut me, again, 1);
+        assert!(!scheduler.suspensions_moved(resumed));
+        assert_eq!(scheduler.release_graph_slot(slot), Ok(()));
+        assert!(!scheduler.suspensions_moved(at_first));
+    });
+}
+
+/// The graph a system is suspended in goes: what is suspended changed.
+#[test]
+fn a_graph_replaced_takes_its_suspension_with_it() {
+    within_limit(|| {
+        let (scheduler, mut me) = start(false);
+        let system = System::new();
+        let (reader, read) = suspension_reader();
+        let slot = install(&scheduler, vec![system_node("system", &system), reader]);
+        system.panics.store(true, Ordering::Release);
+        play(&mut me, slot, 1);
+        let Some((mark, _)) = *read.locked() else {
+            panic!("the node read its graph");
+        };
+        assert!(!scheduler.suspensions_moved(mark));
+        l5_graphs::install(
+            &scheduler,
+            slot,
+            GraphSpec::new("other", vec![always("first")]),
+        );
+        assert!(scheduler.suspensions_moved(mark));
     });
 }
 
@@ -442,11 +620,11 @@ fn skips_never_read_below_zero() {
         let slot = install(&scheduler, nodes);
         let node = rank(&scheduler, slot, "system");
         let (started, ended, done) = (AtomicU64::new(0), AtomicU64::new(0), AtomicBool::new(false));
-        let readings = std::thread::scope(|scope| {
+        let readings = AtomicU64::new(0);
+        std::thread::scope(|scope| {
             // The reader stops as the guard falls, whatever way the test ends.
             let stopped = Lift::releasing(&done);
             let reader = scope.spawn(|| {
-                let mut readings = 0_u64;
                 while !done.load(Ordering::Acquire) {
                     let least = steps(1) * ended.load(Ordering::Acquire);
                     let Ok(nodes) = scheduler.graph_runs_and_steps(slot) else {
@@ -463,22 +641,31 @@ fn skips_never_read_below_zero() {
                             "node {rank}: {steps_read} steps out of {least}..={most}"
                         );
                     }
-                    readings += 1;
+                    readings.fetch_add(1, Ordering::AcqRel);
                 }
-                readings
             });
-            for run in 0..READ_RUNS {
+            // Past its runs, the test plays on until the reader read or fell, at most the bound of
+            // a wait: workers of a high class may keep it off the cores of a loaded machine
+            // meanwhile.
+            let begun = Instant::now();
+            let unread = || {
+                readings.load(Ordering::Acquire) == 0
+                    && !reader.is_finished()
+                    && begun.elapsed() < TEST_WAIT_LIMIT
+            };
+            for run in (0_u32..).take_while(|run| *run < READ_RUNS || unread()) {
                 assert!(scheduler.switch_system(slot, node, run % 3 != 0).is_ok());
                 started.fetch_add(1, Ordering::AcqRel);
                 play(&mut me, slot, 1);
                 ended.fetch_add(1, Ordering::AcqRel);
             }
             drop(stopped);
-            reader
-                .join()
-                .unwrap_or_else(|_| panic!("the reader failed"))
+            assert!(reader.join().is_ok(), "the reader failed");
         });
-        assert!(readings > 0, "the reader read");
+        assert!(
+            readings.load(Ordering::Acquire) > 0,
+            "the reader never read"
+        );
     });
 }
 

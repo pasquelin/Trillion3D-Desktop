@@ -228,6 +228,24 @@ pub enum SyncCut {
     },
 }
 
+impl SyncCut {
+    /// The cut of stages that gives the order this one asks, for a card whose barriers name no
+    /// resource: itself, or everything before everything after for a range of a heap that changes
+    /// of resource, whose uses before are unknown. `None` for a cut that orders nothing there.
+    pub const fn by_stages(self) -> Option<Self> {
+        match self {
+            Self::Stages { .. } => Some(self),
+            Self::Alias { .. } => Some(Self::Stages {
+                before: StageMask::ALL,
+                after: StageMask::ALL,
+                before_access: AccessMask::ALL,
+                after_access: AccessMask::ALL,
+            }),
+            Self::Layout { .. } | Self::Handoff { .. } | Self::Discard { .. } => None,
+        }
+    }
+}
+
 /// The kinds of cut, as their first word, their rank.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum CutKind {
@@ -472,6 +490,21 @@ pub fn draws(opcode: Opcode, words: CommandWords<'_>) -> bool {
     opcode.draws() && command_kinds(opcode, words).0.contains(PassKinds::RENDER)
 }
 
+/// Whether a command `opcode` that serves `serves` ends the border of its tape: the cuts before it
+/// order the whole pass, those after it do not. The opening of a render pass ends none, even when
+/// it clears; a `Cuts` serves nothing.
+#[inline]
+pub(crate) fn ends_border(opcode: Opcode, serves: PassKinds) -> bool {
+    opcode != Opcode::BeginRender && serves != PassKinds::NONE
+}
+
+impl SyncCut {
+    /// Whether it changes what a texture holds, its layout or its content, whatever it orders.
+    pub(crate) const fn changes_texture(&self) -> bool {
+        matches!(self, Self::Layout { .. } | Self::Discard { .. })
+    }
+}
+
 impl RenderCuts {
     /// Fixed (format): the stages that reach the attachments alone, in the order of the draws.
     const ATTACHMENTS: StageMask = StageMask::COLOR_OUTPUT.with(StageMask::DEPTH);
@@ -490,7 +523,7 @@ impl RenderCuts {
 
     /// Notes `cut`, recorded inside the pass.
     pub fn cut(&mut self, cut: &SyncCut) {
-        let SyncCut::Stages { before, after, .. } = *cut else {
+        let Some(SyncCut::Stages { before, after, .. }) = cut.by_stages() else {
             return;
         };
         let waited = PassKinds::of_stages(before);
@@ -538,12 +571,21 @@ impl RenderCuts {
 }
 
 impl PassRecorder<'_> {
+    /// Records `cuts` as those of the exit of the pass, in their order: what the pass leaves its
+    /// resources in, its last commands. Said by whoever records them, never read from the commands
+    /// before: a pass that does nothing has its exit all the same, and what it leaves is not what
+    /// it enters with. No command of the pass comes after.
+    pub fn exit_cuts(&mut self, cuts: &[SyncCut]) {
+        self.note_exit();
+        self.cuts(cuts);
+    }
+
     /// Records `cuts`, in their order: one command per group that fits a chunk. Inside a render
     /// pass: before its first draw, they order the whole pass; after a draw, a cut that holds back
     /// the draws that follow may end the pass and open it again ([`RenderCuts`]), which costs the
     /// store and the load of its targets on a card by tiles.
     pub fn cuts(&mut self, cuts: &[SyncCut]) {
-        self.note_cuts_inside(cuts);
+        self.note_cuts(cuts);
         let limit = self.command_words_limit();
         let mut rest = cuts;
         while !rest.is_empty() {
@@ -674,5 +716,13 @@ mod tests {
         resumed.cut(&sampled);
         assert!(!resumed.left_to_next_tape());
         assert_eq!(resumed.draw(), DrawStart::Splits);
+        // A range of a heap that changes of resource waits for everything before.
+        let mut taken = RenderCuts::opened(false, false);
+        taken.cut(&SyncCut::Alias {
+            before: None,
+            after: DeviceObject::Buffer(BufferId::from_raw(RawHandle::new(1, NonZeroU32::MIN))),
+        });
+        assert_eq!(taken.entry(), PassKinds::ALL);
+        assert_eq!(taken.draw(), DrawStart::First);
     }
 }

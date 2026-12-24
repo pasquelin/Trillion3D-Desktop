@@ -59,8 +59,9 @@ const ONE_PLACE: NonZeroUsize = NonZeroUsize::MIN;
 /// How a compilation in the background ended: always one of these, which the facade reads at
 /// the next lot (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3 (d)).
 pub(crate) enum CompileEnd {
-    /// The graphs of the recipe.
-    Graphs(CompiledTrackGraphs),
+    /// The graphs of the recipe, boxed where they were compiled, off the frame: the facade carries
+    /// the box as it is.
+    Graphs(Box<CompiledTrackGraphs>),
     /// The compilation was refused, or panicked (`task.job_panicked`): the generation is said
     /// failed to the host.
     Refused(ErrorCode),
@@ -318,7 +319,7 @@ fn compile_body(job: CompileJob) {
         return;
     }
     let end = match job.recipes.compile(recipe) {
-        Ok(graphs) => CompileEnd::Graphs(graphs),
+        Ok(graphs) => CompileEnd::Graphs(Box::new(graphs)),
         Err(refused) => CompileEnd::Refused(refused.code),
     };
     hold.end = Some(end);
@@ -916,7 +917,7 @@ impl FacadeServices {
                     recipe,
                     again: false,
                     lots: 0,
-                    graphs: Some(Box::new(graphs)),
+                    graphs: Some(graphs),
                 };
                 // Graphs kept or waiting are let go: the newer replace them.
                 match self.graphs.iter_mut().find(|held| held.waits_on(track)) {
@@ -1556,7 +1557,7 @@ mod tests {
     use t3dd_base::test_support::{
         Lift, TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, held_until, until_within,
     };
-    use t3dd_base::{HostKind, NanoDuration, TrackId};
+    use t3dd_base::{HostKind, NanoDuration, Nanos, TrackId};
     use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
     use t3dd_frame::conductor::{
@@ -1996,6 +1997,7 @@ mod tests {
                 },
                 Arc::clone(&wait_out),
             ),
+            followed: None,
         };
         let mut services = FacadeServices::new(
             host,
@@ -2493,7 +2495,7 @@ mod tests {
         /// the service. Its report.
         fn settings_lot(&mut self, at: u64, write: Option<SettingsEntry>) -> ServeReport {
             let commands = Arc::clone(&self.sink.commands);
-            self.settings.begin_lot(t3dd_base::Nanos(at), &commands);
+            self.settings.begin_lot(Nanos(at), &commands);
             self.settings.apply_waiting();
             if let Some(write) = write {
                 let _written = self.settings.apply(0, write);
@@ -3840,7 +3842,7 @@ mod tests {
         assert!(emit(), "the event is emitted");
         harness.services.sort_events();
         assert_eq!(heard.all(&commands, 1).len(), 1, "the first event sorted");
-        let mut now = t3dd_base::Nanos::default();
+        let mut now = Nanos::default();
         let passes = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..SORTING_PASSES {
                 let _emitted = emit();
@@ -5204,22 +5206,57 @@ mod tests {
             what: &str,
             mut done: impl FnMut(&t3dd_frame::conductor::FrameConductor) -> Option<T>,
         ) -> T {
-            let running = self.running();
+            self.cycle_until_running(what, |running| done(&running.conductor))
+        }
+
+        /// Cycles until `done` gives something of the engine that runs, looked at after each.
+        fn cycle_until_running<T>(
+            &mut self,
+            what: &str,
+            mut done: impl FnMut(&super::super::Running) -> Option<T>,
+        ) -> T {
+            let clock = self.running().scheduler.clock();
             let mut found = None;
             wait_until(
                 || {
-                    let now = running.scheduler.clock().now();
-                    let _report = running
-                        .conductor
-                        .cycle(&running.scheduler, &mut running.services, now)
-                        .unwrap_or_else(|error| panic!("a cycle: {}", crate::error_text(&error)));
-                    found = done(&running.conductor);
+                    let _report = self.cycle_at(clock.now());
+                    found = done(self.running());
                     found.is_some()
                 },
                 what,
-                t3dd_base::test_support::TEST_WAIT_LIMIT,
+                TEST_WAIT_LIMIT,
             );
             found.unwrap_or_else(|| panic!("{what}"))
+        }
+
+        /// One cycle at `now`, an instant the test gives: what it did.
+        fn cycle_at(&mut self, now: Nanos) -> t3dd_frame::conductor::CycleReport {
+            let running = self.running();
+            running
+                .conductor
+                .cycle(&running.scheduler, &mut running.services, now)
+                .unwrap_or_else(|error| panic!("a cycle: {}", crate::error_text(&error)))
+        }
+
+        /// Cycles at `now`, an instant the test gives, until every lot is home and the loop sleeps
+        /// to the due the host of the modules holds, after `served` services of the module that
+        /// gives dues: that due.
+        fn sleeps_to_its_due(&mut self, now: Nanos, served: u32) -> Nanos {
+            let (mut deadline, mut due) = (None, None);
+            let sleeps = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                deadline = self.cycle_at(now).deadline;
+                let host = self.running().services.host.as_deref();
+                due = host.and_then(|host| host.service_due());
+                DUES_SERVED.load(Ordering::Acquire) == served && due.is_some() && deadline == due
+            });
+            let seen = DUES_SERVED.load(Ordering::Acquire);
+            match due {
+                Some(due) if sleeps => due,
+                _ => panic!(
+                    "after the service {served}, led at {now:?}: the loop sleeps to {deadline:?}, \
+                     the due of the modules is {due:?}, {seen} services came"
+                ),
+            }
         }
 
         /// Cycles until `track` lives (`lives`), or is gone.
@@ -5367,6 +5404,149 @@ mod tests {
             }
         }
         let Driven { engine, .. } = driven;
+        drop(commands);
+        let _report = engine.stop();
+    }
+
+    /// Fixed (test): the time from the end of a service of the module that gives dues to its next
+    /// due.
+    const DUE_EVERY: NanoDuration = NanoDuration(20_000_000);
+
+    /// Fixed (test): the dues served in a row.
+    const DUES: u32 = 5;
+
+    /// The services of the module that gives dues.
+    static DUES_SERVED: AtomicU32 = AtomicU32::new(0);
+
+    /// The requester of the service of the module that gives dues.
+    static DUES_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
+
+    /// A module of the tests that gives, at the end of each service, a due `DUE_EVERY` later.
+    struct GivesDues;
+
+    /// The module that gives dues, running: its clock, and the due it gave last.
+    struct GivesDuesRunning {
+        clock: t3dd_base::MonotonicClock,
+        due: Option<Nanos>,
+    }
+
+    impl t3dd_module::ModuleDefinition for GivesDues {
+        t3dd_module::declares_nothing!();
+
+        fn prepare(
+            &self,
+            context: &mut t3dd_module::PrepareContext<'_>,
+        ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+            *DUES_REQUESTER.locked() = Some(context.opener().service_requester());
+            Ok(Box::new(GivesDuesRunning {
+                clock: context.clock(),
+                due: None,
+            }))
+        }
+    }
+
+    impl t3dd_module::PreparedModule for GivesDuesRunning {
+        t3dd_module::installs_as_is!();
+    }
+
+    impl t3dd_module::RunningModule for GivesDuesRunning {
+        t3dd_module::trims_nothing!();
+
+        fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
+            self.due = Some(self.clock.now().saturating_add(DUE_EVERY));
+            DUES_SERVED.fetch_add(1, Ordering::Release);
+        }
+
+        fn service_due(&self) -> Option<Nanos> {
+            self.due
+        }
+
+        t3dd_module::stops_nothing!();
+    }
+
+    static GIVES_DUES: t3dd_module::PresentModule = t3dd_module::PresentModule::new(
+        t3dd_base::ModuleName("gives_dues"),
+        &[],
+        t3dd_base::HostSet::of(&[HostKind::Game]),
+        &GivesDues,
+    );
+    static WITH_DUES: [&t3dd_module::PresentModule; 1] = [&GIVES_DUES];
+
+    /// The settings that put out the facts the machine gives by itself, the pressure of the memory
+    /// and the speed probe: each asks a lot of service, whose host reads the real clock and would
+    /// serve a due the loop is not led to yet.
+    const NO_FACT_BY_ITSELF: [&str; 2] = [
+        "--set=memory.pressure.poll_interval_ms=0",
+        "--set=task.throttle.probe=off",
+    ];
+
+    /// A due at rest is served at its instant, in simulated time: the loop is led cycle by cycle
+    /// at instants the test gives, so that no load of the machine makes it late or hides a fault;
+    /// the host of the modules alone reads the real clock, in the lots of service, and once at
+    /// rest no lot leaves but for the request of the test and the dues (`NO_FACT_BY_ITSELF`).
+    /// The main track asleep, each service of the module gives a due; the loop sleeps to that due
+    /// exactly, a cycle one nanosecond before it serves nothing, and the first cycle at it
+    /// launches the lot that serves the module. The lateness of a real wait is not looked at
+    /// here: it is measured (`bench/prep-frame-attente`), never a bound of a test.
+    ///
+    /// Faults caught: a loop that sleeps past the due of the modules, or without it; a lot of
+    /// service that leaves before the due, or a cycle after it.
+    #[test]
+    fn a_due_at_rest_is_served_at_its_instant() {
+        let _alone = ONE_AT_A_TIME.locked();
+        DUES_SERVED.store(0, Ordering::Release);
+        let folder = TestFolder::new("t3dd-due-at-rest");
+        let conductor = ConductorLaunch {
+            present: &WITH_DUES,
+            ..super::super::conductor_without_modules()
+        };
+        let mut launch = launch_in(folder.path(), None);
+        launch.arguments.extend(NO_FACT_BY_ITSELF.map(String::from));
+        let parts = started_parts(&launch, &conductor);
+        let engine = super::super::start::with_conductor(parts)
+            .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+        let commands = commands_of(&engine);
+        let mut driven = Driven { engine, commands };
+        let clock = driven.running().scheduler.clock();
+        driven.cycle_until_running("the main track sleeps, no due held", |running| {
+            let host = running.services.host.as_deref()?;
+            let main = running.conductor.tracks().find(TrackId::MAIN).ok()?;
+            (main.state != t3dd_frame::track::TrackState::Awake
+                && host.service_due().is_none()
+                && DUES_REQUESTER.locked().is_some())
+            .then_some(())
+        });
+        let mut now = clock.now();
+        let served_before = DUES_SERVED.load(Ordering::Acquire);
+        // Taken, so that no static keeps the board of the engine once it stopped.
+        if let Some(requester) = DUES_REQUESTER.locked().take() {
+            requester.request();
+        }
+        for served in served_before + 1..=served_before + DUES {
+            let due = driven.sleeps_to_its_due(now, served);
+            let just_before = Nanos(due.0 - 1);
+            let _report = driven.cycle_at(just_before);
+            assert_eq!(
+                driven.sleeps_to_its_due(just_before, served),
+                due,
+                "served before its due"
+            );
+            // The module gave its due on the clock of the engine: that clock reaches it, however
+            // late, before the loop is led there.
+            wait_until(
+                || clock.now() >= due,
+                "the clock of the engine reaches the due",
+                TEST_WAIT_LIMIT,
+            );
+            let report = driven.cycle_at(due);
+            assert!(
+                report.launched > 0,
+                "the first cycle at the due launches the lot that serves it: {report:?}"
+            );
+            now = due;
+        }
+        let _due = driven.sleeps_to_its_due(now, served_before + DUES + 1);
+        let Driven { engine, commands } = driven;
         drop(commands);
         let _report = engine.stop();
     }

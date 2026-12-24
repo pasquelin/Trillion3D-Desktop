@@ -1846,6 +1846,14 @@ pub(crate) mod tests {
         t3dd_base::test_support::until_within(TEST_DEVICE_WAIT_LIMIT, TEST_PAUSE, &mut done)
     }
 
+    /// Waits until the watcher of `device`, nothing armed, went to sleep without a deadline once.
+    fn wait_for_idle_watcher(device: &GpuDevice) {
+        assert!(
+            until(|| device.watch.shared.idle_parks.load(Ordering::SeqCst) > 0),
+            "the watcher sleeps without a deadline"
+        );
+    }
+
     /// A thread of a test and the failure it names if it panicked.
     struct OwnThread<T> {
         /// The thread.
@@ -2337,10 +2345,7 @@ pub(crate) mod tests {
         let value = reference(&device).simulate_submission(main);
         // Noted as submitted without arming the watcher, once it sleeps without a deadline,
         // past its last look: it sleeps until the wait arms it.
-        assert!(
-            until(|| device.watch.shared.idle_parks.load(Ordering::SeqCst) > 0),
-            "the watcher sleeps without a deadline"
-        );
+        wait_for_idle_watcher(&device);
         if let Some(noted) = device.watch.shared.submitted.get(widen(main.0)) {
             noted.store(value, Ordering::SeqCst);
         }
@@ -2985,11 +2990,13 @@ pub(crate) mod tests {
     /// test reads its trace: `REST_STALLS` delays of the test, in which a fault that keeps setting
     /// the deadline at rest steps again.
     const REST: Duration = Duration::from_millis(IMAGE_STALL_MS as u64 * REST_STALLS);
-    /// Fixed (test): the time between two images.
-    const IMAGE_STEP: Duration = Duration::from_millis(2);
-    /// Fixed (test): a turn of the watcher on a loaded machine, which a test lets pass before it
-    /// holds the watcher.
-    const TURN: Duration = Duration::from_millis(25);
+    /// Fixed (test): the time between two images, in milliseconds.
+    const IMAGE_STEP_MS: u32 = 2;
+    /// Fixed (test): the most images a right watcher takes to bring `IMAGE_SERVICE_POINTS`, however
+    /// slow the machine: from a service point to the next, one image seen, those whose steps last
+    /// the delay (each at least `IMAGE_STEP_MS`), one whose turn begins past it, and two spare.
+    const IMAGES_AT_MOST: u64 =
+        IMAGE_SERVICE_POINTS * (IMAGE_STALL_MS.div_ceil(IMAGE_STEP_MS) as u64 + 4);
     /// Fixed (test): how late after its deadline a service point may come on a machine loaded by
     /// the whole suite. Far under `gpu.watch.hang_ms` by default, two seconds, the delay after
     /// which a watcher waiting for a value turns anyway: a service point that comes by that way,
@@ -3053,17 +3060,20 @@ pub(crate) mod tests {
 
     /// A deadline of service asked between the watcher's read of it and its sleep, the watcher
     /// not idle yet, so not nudged, is served at its time: the watcher reads it again once it says
-    /// itself idle. Fault seen failing: the watcher asleep without a deadline, no service point.
+    /// itself idle. Nothing is asked before the hold: a deadline asked while the watcher starts
+    /// may find it past its read already, held with that deadline still set. Fault seen failing:
+    /// the watcher asleep without a deadline, no service point.
     #[test]
     fn a_deadline_asked_as_the_watcher_goes_idle_is_served() -> Outcome {
         let scheduler = scheduler()?;
         let device = watched(&DeviceOptions::default(), &scheduler)?;
         let shared = &device.watch.shared;
+        wait_for_idle_watcher(&device);
         let holding = Lift::holding(&shared.hold_before_idle);
-        // A service at once: the watcher serves it, then stops before it goes idle, nothing due.
-        device
-            .watch
-            .ask_service_at(Instant::now(), device.backend_ref());
+        // Asleep or about to be, the watcher takes one more turn, which finds the hold: the wake
+        // is kept when it comes just before the sleep, which takes it.
+        let watcher = shared.watcher.get().ok_or("a watcher that sleeps")?;
+        watcher.unpark();
         assert!(
             until(|| shared.held_before_idle.load(Ordering::SeqCst)),
             "the watcher stops before it goes idle"
@@ -3085,56 +3095,39 @@ pub(crate) mod tests {
     }
 
     /// A deadline of service asked while a wait is armed, between the watcher's read of it and its
-    /// publication, by a caller that reads the deadline published the turn before (one passed and
-    /// served, not later than the one asked) so does not wake the watcher, is served at its time:
-    /// the watcher reads it again after its publication. Fault seen failing: no reading again, the
-    /// watcher waits until its deadline of a hang, the service point comes late.
+    /// publication, by a caller that reads the deadline published the turn before (one passed, not
+    /// later than the one asked) so does not wake the watcher, is served: the watcher reads it
+    /// again after its publication. Its deadline of a hang lies past every wait of the test. Fault
+    /// seen failing: no reading again, the watcher waits until its deadline of a hang.
     #[test]
     fn a_deadline_asked_as_the_watcher_publishes_is_served() -> Outcome {
         let scheduler = scheduler()?;
-        let device = watched(&stall_options(STALL_MS), &scheduler)?;
+        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
         let shared = &device.watch.shared;
-        // A value never reached: a wait stays armed.
-        let never = submitted(&device);
-        let asks = device.watch.service_asks();
-        // A first deadline, published, then served after the hold is set: the turn that serves it
-        // stops before it publishes its deadline of a hang.
-        let first = Instant::now() + TURN * 4;
-        device.watch.ask_service_at(first, device.backend_ref());
-        let published = shared.since_origin(first);
-        assert!(
-            until(|| shared.awaited_until.load(Ordering::SeqCst) == published),
-            "the first deadline is published"
-        );
-        // A turn left by the wake of the ask passes first.
-        thread::sleep(TURN);
+        // Asleep without a deadline, the watcher is woken by the submission through its thread: a
+        // watcher that starts would be woken through the realization, which keeps that wake for
+        // its next wait, and one turn more would serve the deadline without the reading again.
+        wait_for_idle_watcher(&device);
         let holding = Lift::holding(&shared.hold_before_publish);
+        // A value never reached: a wait stays armed, and the turn that takes it stops there.
+        let never = submitted(&device);
         assert!(
             until(|| shared.held_before_publish.load(Ordering::SeqCst)),
             "the watcher stops before it publishes"
         );
-        assert_eq!(
-            device.watch.service_asks(),
-            asks + 1,
-            "the hold is at the turn that served the first deadline"
-        );
-        let asked = Instant::now();
-        let second = asked + Duration::from_millis(u64::from(STALL_MS));
+        let asks = device.watch.service_asks();
+        // The deadline a turn before left published, in the place of the watcher, held.
+        shared.publish(&[], Instant::now());
+        let asked = Instant::now() + Duration::from_millis(u64::from(STALL_MS));
         assert!(
-            shared.since_origin(second) > shared.awaited_until.load(Ordering::SeqCst),
+            shared.since_origin(asked) > shared.awaited_until.load(Ordering::SeqCst),
             "the deadline published before is not later: the ask wakes nothing"
         );
-        device.watch.ask_service_at(second, device.backend_ref());
+        device.watch.ask_service_at(asked, device.backend_ref());
         drop(holding);
         assert!(
-            until(|| device.watch.service_asks() > asks + 1),
-            "the second deadline is served"
-        );
-        let after = asked.elapsed();
-        let latest = late_bound();
-        assert!(
-            after <= latest,
-            "the service point came {after:?} after the ask"
+            until(|| device.watch.service_asks() > asks),
+            "the deadline asked as the watcher published is served"
         );
         reach(&device, never);
         drop(device);
@@ -3148,7 +3141,8 @@ pub(crate) mod tests {
     /// points, then none; each image is reached once the watcher took a turn that began after its
     /// value was armed and waited, a turn without an image new to it between images. The rule is
     /// checked on the trace of the watcher's own instants, not on a count in a window of the
-    /// test's clock, so a loaded machine only makes the test longer:
+    /// test's clock, so a loaded machine only makes the test longer (a watcher that brings none
+    /// is found by the count of the images, `IMAGES_AT_MOST`):
     /// - each deadline an image brings lies `stall_ms` ahead of the turn that saw it, and is never
     ///   brought again before it is served; the turns of the watcher follow one another on its one
     ///   thread, so a deadline is brought no sooner than the service point before it, and served
@@ -3214,10 +3208,11 @@ pub(crate) mod tests {
                 break reach_began;
             }
             assert!(
-                began.elapsed() < TEST_DEVICE_WAIT_LIMIT,
-                "{served} service points while images passed for {TEST_DEVICE_WAIT_LIMIT:?}"
+                (reaches.len() as u64) < IMAGES_AT_MOST,
+                "{served} service points for {IMAGES_AT_MOST} images, in {:?}",
+                began.elapsed()
             );
-            thread::sleep(IMAGE_STEP);
+            thread::sleep(Duration::from_millis(u64::from(IMAGE_STEP_MS)));
         };
         // Then the watcher serves what is due and stays quiet for `REST`: its last service point
         // after the last image, then asleep without a deadline, nothing armed nor due.

@@ -18,6 +18,7 @@ use t3dd_command::{
 
 use crate::address::{Address, TrackName, UserProfileId, split_address};
 use crate::commands::declared::FileSettings;
+use crate::commands::observe::Aim;
 use crate::commands::topics::{
     CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, ORIGIN_CHANGED, PENDING_CHANGED,
     PendingState, SETTING_CHANGED, fact_words, file_words, pending_words, setting_changed_words,
@@ -170,6 +171,15 @@ pub struct UserSave {
     pub generation: u64,
     /// Whether its write runs: one at a time.
     pub writing: bool,
+    /// The count of changes the stop of the host last tried to write; 0 before it.
+    tried_at_the_stop: u64,
+}
+
+impl UserSave {
+    /// Whether the stop has still to start its write: a change it tried no write of, none running.
+    pub fn waits_for_the_stop(&self) -> bool {
+        !self.writing && self.generation != 0 && self.tried_at_the_stop != self.generation
+    }
 }
 
 /// The topics the service emits, found once per service batch in the registry of commands:
@@ -210,6 +220,8 @@ pub struct SettingsService {
     /// lent to S2 to every thread, holds nothing that cannot be shared.
     saves: SourceId,
     users: Vec<UserSave>,
+    /// Whether no file of them is due by its delay any more: the host stops (`hold_user_saves`).
+    users_held: bool,
     /// The profiles the registry posed itself, taken from it at the end of each entry.
     posed: Vec<UserProfileId>,
     /// The values that began to wait, changed while they wait, or ended to wait, taken from the
@@ -253,6 +265,7 @@ impl SettingsService {
             compiler: Some(compiler),
             saves,
             users: Vec::new(),
+            users_held: false,
             posed: Vec::new(),
             waits: Vec::new(),
             reloads: ReloadWaits::new(),
@@ -624,7 +637,7 @@ impl SettingsService {
         let save = self
             .users
             .iter()
-            .filter(|save| !save.writing && save.due < STALLED)
+            .filter(|save| !self.users_held && !save.writing && save.due < STALLED)
             .map(|save| save.due)
             .min();
         match (self.registry.next_fact_due(), save) {
@@ -643,6 +656,41 @@ impl SettingsService {
         source: &mut CallSource,
         now: Nanos,
     ) -> u32 {
+        if self.users_held {
+            return 0;
+        }
+        self.start_saves(commands, source, now, false)
+    }
+
+    /// The stop of the host: from now on no file of the player is due by its delay; only
+    /// `start_saves_at_the_stop` starts a write.
+    pub fn hold_user_saves(&mut self) {
+        self.users_held = true;
+    }
+
+    /// The stop of the host ended the jobs: each file of the player left is tried once more, its
+    /// write refused before for want of a place among the jobs, maybe.
+    pub fn try_user_saves_again(&mut self) {
+        for save in &mut self.users {
+            save.tried_at_the_stop = 0;
+        }
+    }
+
+    /// `start_due_saves` at the stop of the host: each change of a file of the player is tried
+    /// once, whatever its delay. The writes started.
+    pub fn start_saves_at_the_stop(&mut self, commands: &Registry, source: &mut CallSource) -> u32 {
+        self.start_saves(commands, source, self.now, true)
+    }
+
+    /// Starts the write of each file of the player that is due at `now` or, `at_the_stop`, whose
+    /// last change the stop has not tried yet.
+    fn start_saves(
+        &mut self,
+        commands: &Registry,
+        source: &mut CallSource,
+        now: Nanos,
+        at_the_stop: bool,
+    ) -> u32 {
         debug_assert_eq!(
             source.id(),
             self.saves,
@@ -658,7 +706,12 @@ impl SettingsService {
         let mut started = 0_u32;
         for at in 0..self.users.len() {
             let save = self.users[at];
-            if save.writing || save.due > now {
+            let starts = if at_the_stop {
+                save.waits_for_the_stop()
+            } else {
+                !save.writing && save.due <= now
+            };
+            if !starts {
                 continue;
             }
             let args = match save.profile {
@@ -669,11 +722,19 @@ impl SettingsService {
                 source,
                 CallRequest::json(super::commands::UserSaveCommand::NAME, &args),
             );
-            let refused = match ticket {
-                CallTicket::Ready(envelope) => envelope.status == Status::Failed,
-                CallTicket::Queued(_) => false,
+            let (refused, busy) = match ticket {
+                CallTicket::Ready(envelope) => (
+                    envelope.status == Status::Failed,
+                    envelope.error_code() == Some(t3dd_command::codes::BUSY),
+                ),
+                CallTicket::Queued(_) => (false, false),
             };
             if let Some(held) = self.users.get_mut(at) {
+                // The queue of the calls full: nothing was tried, the next pass, which empties it,
+                // tries.
+                if at_the_stop && !busy {
+                    held.tried_at_the_stop = save.generation;
+                }
                 if refused {
                     held.due = now.saturating_add(delay);
                 } else {
@@ -704,6 +765,7 @@ impl SettingsService {
                 due,
                 generation: 1,
                 writing: false,
+                tried_at_the_stop: 0,
             }),
         }
     }
@@ -756,6 +818,7 @@ impl SettingsService {
                     due: STALLED,
                     generation: 0,
                     writing: true,
+                    tried_at_the_stop: 0,
                 });
                 true
             }
@@ -1005,22 +1068,57 @@ impl SettingsService {
         self.posed.clear();
     }
 
-    /// A call `call` wrote the common entry of `key` in the file of the author of `source`
-    /// (`setting.project.set`): when the value it resolves to still waits for the reload of its
-    /// target, its wait is said again for `pending_common_reloads` (and `pending_reloads` for
-    /// each world that follows it), so that what reloads the target tries once more, a reload
-    /// it refused first of all. A file written the same is not swapped, so its write alone asks
-    /// it; a value the swap changed was said already, the same, and a value in force asks
-    /// nothing. The wait is said with the others, by the close of the next pass
-    /// (`close_pass`, at node S2), even when no pass is open now. A walk of the waits; the list of
-    /// the waits of the pass keeps its room from one pass to the next.
+    /// A call `call` wrote the common entry of `key` in `source`: its wait is said again
+    /// (`say_written_waits_again`).
     pub fn say_waits_again(&mut self, call: InvocationId, key: SettingKey, source: Source) {
+        self.say_written_waits_again(call, key, Aim::Direct(Position::direct(source, false)));
+    }
+
+    /// A call `call` wrote `key` in what `aim` fills — an entry of a file of the author, of a
+    /// platform, of a profile, of the player —: when a value it gives, itself or by the profile
+    /// it chooses, still waits for the reload of its target, its wait is said again for
+    /// `pending_common_reloads` (and `pending_reloads` for each world that follows it), so that
+    /// what reloads the target tries once more, a reload it refused first of all. A file written
+    /// the same is not swapped, so its write alone asks it; a value the swap changed was said
+    /// already, the same, and a value in force asks nothing. The wait is said with the others, by
+    /// the close of the next pass (`close_pass`, at node S2), even when no pass is open now. A walk
+    /// of the waits; the list of the waits of the pass keeps its room from one pass to the next.
+    pub(crate) fn say_written_waits_again(
+        &mut self,
+        call: InvocationId,
+        key: SettingKey,
+        aim: Aim,
+    ) {
         self.registry.say_waits_again(
-            key,
-            Ctx::Common,
-            Position::direct(source, false),
+            (key, Ctx::Common),
+            |registry, ctx, position| {
+                registry.address_of(ctx).is_some_and(|address| {
+                    aim.resolved(registry, (key, address))
+                        .is_filled_by(position)
+                })
+            },
             invocation_word(call),
         );
+    }
+
+    /// A call `call` wrote a limit of the platform `platform` on `key`: the wait of the value it
+    /// bounds is said again, as `say_written_waits_again`.
+    #[cfg(feature = "author-files")]
+    pub(crate) fn say_bounded_waits_again(
+        &mut self,
+        call: InvocationId,
+        limited: (SettingKey, t3dd_base::NameKey),
+    ) {
+        self.registry
+            .say_bounded_waits_again(limited, invocation_word(call));
+    }
+
+    /// A call `call` saved the session value of `key` in what `aim` fills (`setting.save`): the
+    /// value that waits comes from there once the session gave it up, from the session while it
+    /// holds it. The wait of either is said again, as `say_written_waits_again`.
+    pub(crate) fn say_saved_waits_again(&mut self, call: InvocationId, key: SettingKey, aim: Aim) {
+        self.say_written_waits_again(call, key, aim);
+        self.say_waits_again(call, key, Source::Session);
     }
 
     /// The values that began to wait, changed while they wait, or ended to wait: each followed

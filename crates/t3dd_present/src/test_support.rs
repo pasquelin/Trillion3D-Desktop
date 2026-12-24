@@ -1,11 +1,16 @@
-//! The aids of the tests of the programs of the crate (`tests/stale_layer_image.rs`), under the
-//! two barriers of the rule of the test aids (`docs/regles/07-conventions-rust.md`): a shipped
-//! build, without debug assertions, has none of them.
+//! The aids of the tests of the programs of the crate (`tests/stale_layer_image.rs`) and of the
+//! module that draws into its outputs (`t3dd_screen_pass`), under the two barriers of the rule of
+//! the test aids (`docs/regles/07-conventions-rust.md`): a shipped build, without debug assertions,
+//! has none of them.
 
 use t3dd_base::{FrameIndex, NanoDuration};
-use t3dd_gpu::{GpuDevice, GpuSurface, TextureFormat, TextureId};
+use t3dd_gpu::{GpuDevice, GpuSurface, OutputLastWrite, TextureFormat, TextureId};
 
 use crate::counters::{LostReason, OutputCounters};
+use crate::painted::Area;
+use crate::settings::{PresentFinalSettings, ToneCurve};
+use crate::stage::{DrawnOutput, OutputShared};
+use crate::thread::PresentBounds;
 
 /// Fixed (structure): the format of the standard range an output prefers, which a test makes its
 /// surface and its output with.
@@ -18,8 +23,9 @@ pub struct OutputPresenter {
 }
 
 impl OutputPresenter {
-    /// Presents `output` on `surface` of `device` for the image `frame`, an acquisition bounded
-    /// by `timeout`: the value of the main queue its presentation signals, or `None`, counted.
+    /// Presents `output`, last written by a copy into it, on `surface` of `device` for the image
+    /// `frame`, an acquisition bounded by `timeout`: the value of the main queue its presentation
+    /// signals, or `None`, counted.
     pub fn present(
         &self,
         surface: &mut GpuSurface,
@@ -28,7 +34,15 @@ impl OutputPresenter {
         output: TextureId,
         timeout: NanoDuration,
     ) -> Option<u64> {
-        crate::thread::present_output(surface, device, frame, output, timeout, &self.counters)
+        let output = DrawnOutput {
+            texture: output,
+            left: OutputLastWrite::COPY_WRITE,
+        };
+        let bounds = PresentBounds {
+            acquire: timeout,
+            queue: NanoDuration(0),
+        };
+        crate::thread::present_output(surface, device, frame, output, bounds, &self.counters)
     }
 
     /// The images of the layer let go as no longer fitting it.
@@ -40,4 +54,16 @@ impl OutputPresenter {
     pub fn lost_recreating(&self) -> u64 {
         self.counters.lost(LostReason::Recreating)
     }
+}
+
+/// Gives `output` the settings of its final pass, as the module gives them at its point of service:
+/// for the tests of the module that draws it.
+pub fn set_final(output: &OutputShared, tone_curve: ToneCurve, dither: bool) {
+    output.apply_final(&PresentFinalSettings { tone_curve, dither });
+}
+
+/// Makes the image being made of `output` hold a view at `area`, as the head of an image takes it from
+/// a painter: for the tests of the module that draws the view.
+pub fn place_view(output: &OutputShared, area: Area) {
+    output.painted.place_view(area);
 }

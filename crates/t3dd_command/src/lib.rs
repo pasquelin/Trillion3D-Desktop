@@ -97,6 +97,7 @@ mod ids;
 mod jobs;
 pub mod persist;
 mod play;
+mod play_sink;
 mod record;
 mod registry;
 mod schema;
@@ -169,9 +170,10 @@ pub use federation::{
 };
 pub use gate::{CallArgs, CallRequest, CallTicket, REQUEST_KEY_MAX_BYTES, RecordedStamp};
 pub use history::{
-    ChangeKey, DocumentAccess, EditExpectations, HistoryBounds, HistoryFailed, HistoryOutcome,
-    HistoryStore, NoDocuments, OpenDocuments, RecordedStep, Step, StepSink, TileDiff, TileTarget,
-    UndoCall, UndoCtx, UndoEntry, UndoProgress, UndoRequest, write_tiles_all_or_none,
+    BatchMoment, ChangeKey, DocumentAccess, EditExpectations, HistoryBounds, HistoryFailed,
+    HistoryOutcome, HistoryStore, NoDocuments, OpenDocuments, RecordedStep, Step, StepSink,
+    TileDiff, TileTarget, UndoCall, UndoCtx, UndoEntry, UndoProgress, UndoRequest,
+    write_tiles_all_or_none,
 };
 pub use ids::{
     AppliedAt, Author, AuthorId, AuthorKind, BatchId, CallOrigin, DocumentId, GestureId,
@@ -198,6 +200,10 @@ pub use play::{
 };
 #[cfg(feature = "rollback")]
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};
+pub use play_sink::{
+    ActionSources, InputMotion, InputPlanar, InputPress, InputScalar, PlayActionSink, PlayRefusal,
+    StepActions,
+};
 pub use record::{
     CallRecordEntry, CallsPage, LineResult, SCRIPT_FORMAT, Script, ScriptCall, ScriptCheckpoint,
     ScriptHeader, ScriptJobEnd, ScriptLine, ScriptRun,

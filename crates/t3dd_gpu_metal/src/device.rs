@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
+use t3dd_base::MonotonicClock;
 use t3dd_gpu::{
-    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, GpuPoolSettings,
-    NativeQueue, ObjectSizes, QueueMap, QueueRole,
+    ClockSample, DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError,
+    GpuPoolSettings, GpuTimestamp, NativeQueue, ObjectSizes, QueueMap, QueueRole,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -19,6 +20,7 @@ use crate::encode_base::{Batches, ReadRings};
 use crate::image_cases::ImageCases;
 use crate::memory::ServiceSleep;
 use crate::table::{HeldUpload, ObjectTable, widen};
+use crate::timing::CardTimes;
 use crate::watch::Watch;
 
 /// The tag the next device opened carries in its slots: two devices never share one.
@@ -104,6 +106,8 @@ pub(crate) struct MetalDevice {
     /// Whether its boundary judges the declared accesses of each submission
     /// (`gpu.validate.declared_accesses`), its records reserved at the opening.
     pub(crate) access_check: bool,
+    /// The times of the card (§3.21), or why this device gives none, which its calibration says.
+    pub(crate) timing: Result<CardTimes, GpuError>,
     /// The states of depth its pipelines share (spec `331-carte-graphique-metal-dessin-et-calcul`
     /// point 5).
     pub(crate) pipeline_states: crate::pipeline::DepthStates,
@@ -195,6 +199,20 @@ impl DeviceBackend for MetalDevice {
         self.verify_sealed(table, signature)
     }
 
+    fn calibrate_clocks(&self, clock: &MonotonicClock) -> Result<ClockSample, GpuError> {
+        self.sample_clocks(clock)
+    }
+
+    fn take_timestamps(&self, out: &mut [GpuTimestamp]) -> usize {
+        self.timing
+            .as_ref()
+            .map_or(0, |times| times.take(self.bridge(), &self.queues, out))
+    }
+
+    fn timestamps_lost(&self) -> u64 {
+        self.timing.as_ref().map_or(0, CardTimes::lost)
+    }
+
     fn create_pipeline(
         &self,
         desc: &t3dd_gpu::PipelineDesc<'_>,
@@ -247,6 +265,7 @@ pub(crate) fn open(
         close_step: Duration::from_micros(u64::from(options.watch.metal_close_step_us()?)),
         snapshots: NonZeroUsize::new(widen(snapshots)).unwrap_or(NonZeroUsize::MIN),
         table_cases: widen(sizes.resource_slots),
+        sampler_cases: widen(sizes.sampler_slots),
         neutral_buffer_bytes: u64::from(sizes.neutral_buffer_bytes),
         readback_slots: OPENING_RING_SLOTS,
         // The ring of the opening takes the rank 0 of the boundary: the layer's rings come after.
@@ -311,15 +330,24 @@ pub(crate) fn open(
         },
         other => refusal(other),
     })?;
+    let timestamp_slots = options.watch.readback_slots()?;
+    let timing = CardTimes::open(
+        &device,
+        capabilities,
+        natives,
+        images,
+        timestamp_slots.get(),
+    );
     let regions = images.saturating_add(sizes.upload_background_regions);
     // One cell per object the boundary counts, and one per case of the table of resources for
-    // the views, which the boundary counts with their resource; one per pipeline (spec
-    // `331-carte-graphique-metal-dessin-et-calcul` point 4).
+    // the views, which the boundary counts with their resource; one per case of the table of
+    // samplers; one per pipeline (spec `331-carte-graphique-metal-dessin-et-calcul` point 4).
     let capacity = [
         sizes.max_buffers,
         sizes.max_textures,
         sizes.max_heaps,
         sizes.resource_slots,
+        sizes.sampler_slots,
         sizes.max_pipelines,
     ]
     .into_iter()
@@ -375,6 +403,7 @@ pub(crate) fn open(
         registry,
         api_validation: metal_validation_in_force(),
         access_check: options.validate.declared_accesses,
+        timing,
         pipeline_states: crate::pipeline::DepthStates::default(),
         pipelines_alive: crate::pipeline::PipelineCount::default(),
     })

@@ -14,7 +14,7 @@ use t3dd_controls::canvas::Pixel;
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Style;
 use t3dd_controls::widgets::WindowHead;
-use t3dd_controls::widgets::{MenuEntry, MenuItem, ToolHost};
+use t3dd_controls::widgets::{MenuEntry, MenuItem, StatusItem, ToolHost};
 
 /// What a row of a menu does.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,6 +51,9 @@ pub(crate) enum Row {
     /// recent first (`editor.recent_projects_most` of them, kept from one opening to the next); a
     /// click on one opens it again by `editor.project.open`.
     RecentProjects,
+    /// Window › Show › Engine statistics: shows or hides the panel of measures over the view, by its
+    /// setting (`debug_panel.visible`); ticked while it is shown.
+    Measures,
     /// Tools › Debug: a row whose rows hang to its right, the calibrator and every test scene of
     /// the catalogue (`crate::calibrator::MENU`, `011-affichage-a-l-ecran-et-latence`, A1.2 A).
     Debug,
@@ -148,7 +151,7 @@ const SHOW: &[Line] = &[
     switch(Label::MenuImmersive, false, "Ctrl+F11"),
     act(Action::ToggleMaximize, Label::MenuMaximize),
     switch(Label::MenuGrid, true, ""),
-    switch(Label::RowStats, false, ""),
+    does(Row::Measures, Label::RowStats, ""),
     switch(Label::ViewIcons, true, ""),
     switch(Label::GroupVolumes, true, ""),
     switch(Label::MenuFlagBounds, false, ""),
@@ -306,6 +309,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             panel(PanelId::SceneTree),
             panel(PanelId::Quality),
             panel(PanelId::GameSetup),
+            panel(PanelId::Debug),
             panel(PanelId::Files),
             panel(PanelId::Library),
             panel(PanelId::Log),
@@ -389,6 +393,7 @@ impl Row {
             | Self::Save
             | Self::SaveAs
             | Self::RecentProjects
+            | Self::Measures
             | Self::Debug => None,
         }
     }
@@ -675,13 +680,12 @@ pub(crate) fn draw_readout(
         t3dd_controls::widgets::ToolButton::labelled_width(text, look, (READOUT_STYLE, ""), false)
             + wide;
     let rect = Rect::new(header.right - width, header.y, width, header.height);
-    let state = t3dd_controls::widgets::ButtonState::hovering(shown != crate::ui::Look::Resting);
     t3dd_controls::widgets::ToolButton::draw_labelled(
         canvas,
         (text, look),
         (None, rect),
         (READOUT_STYLE, ""),
-        &state,
+        &shown.button(),
         (shown == crate::ui::Look::Pressed, Some(ink)),
     );
     // Each figure at the end of its room, inside the button's margins, the rule before it.
@@ -758,6 +762,7 @@ pub(crate) const fn panel_icon(panel: PanelId) -> Icon {
         PanelId::Log => Icon::Log,
         PanelId::Problems => Icon::Alert,
         PanelId::History => Icon::History,
+        PanelId::Debug => Icon::Effects,
     }
 }
 
@@ -1137,34 +1142,31 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     let (sides, under, between, glyph_gap) = theme::chart().status_spaces;
     let (sides, between, glyph_gap) = (paint.p(sides), paint.p(between), paint.p(glyph_gap));
     let line = status_line(rect, paint.p(under));
-    let control = paint.p(theme::chart().control);
+    let look = paint.inputs.look;
     let small = paint.p(theme::chart().icon_tiny);
-    let icon_y = line.centred(small, small).y;
+    let sizes = (small, glyph_gap);
     let mut x = rect.x + sides;
     for panel in [PanelId::Files, PanelId::Log] {
         let open = state.editor.open(panel);
-        let words = paint.word(command::panel_title(panel));
-        let width = small + glyph_gap + paint.width(Style::Label, words);
-        let cell = status_button(line, (x, width), control);
         let hit = Hit::Act(Action::Panel(panel, !open));
-        paint.note(cell, hit);
-        let ink = if open || paint.ui.hovered == Some(hit) {
-            theme::chart().text
-        } else {
-            theme::chart().muted
+        let lit = open || paint.ui.hovered == Some(hit);
+        let item = StatusItem {
+            icon: if panel == PanelId::Files {
+                Icon::Files
+            } else {
+                Icon::Log
+            },
+            words: Some(paint.word(command::panel_title(panel))),
+            ink: if lit {
+                theme::chart().text
+            } else {
+                theme::chart().muted
+            },
+            sizes,
         };
-        let icon = if panel == PanelId::Files {
-            Icon::Files
-        } else {
-            Icon::Log
-        };
-        let tagged = t3dd_controls::widgets::Tagged {
-            glyph: (icon, ink),
-            words: (words, Style::Label, ink),
-            sizes: (small, glyph_gap),
-        };
-        paint.tagged(&tagged, (x, line.y, line.h), width);
-        x += width + between;
+        let button = item.draw(paint.canvas, (paint.text, &look), line, x);
+        paint.note(button, hit);
+        x = button.right() + between;
     }
     for words in status_place(paint.language, &state.editor.scene.file_words) {
         paint.write(
@@ -1181,29 +1183,26 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     // over the bar; the list of the tasks waits for the engine's.
     let mut right = rect.right() - sides;
     // The activity: the journal, never silent; a button a control wide, its glyph in the middle.
-    let history = status_button(line, (right - control, control), control);
-    paint.note(history, Hit::Status(crate::ui::STATUS_ACTIVITY));
-    paint.icon(
-        Icon::History,
-        (history.centred_x(small), icon_y),
-        theme::chart().icon_tiny,
-        theme::chart().muted,
-    );
-    right = history.x - between;
+    let activity = StatusItem {
+        icon: Icon::History,
+        words: None,
+        ink: theme::chart().muted,
+        sizes,
+    };
+    let button = activity.draw_ending(paint.canvas, (paint.text, &look), line, right);
+    paint.note(button, Hit::Status(crate::ui::STATUS_ACTIVITY));
+    right = button.x - between;
     // The tasks under way, shown only while one runs (a world being made).
     if state.editor.making.is_some() {
-        let tagged = t3dd_controls::widgets::Tagged {
-            glyph: (Icon::Gauge, theme::chart().text),
-            words: (
-                paint.word(Label::TaskOne),
-                Style::Label,
-                theme::chart().text,
-            ),
-            sizes: (small, glyph_gap),
+        let task = StatusItem {
+            icon: Icon::Gauge,
+            words: Some(paint.word(Label::TaskOne)),
+            ink: theme::chart().text,
+            sizes,
         };
-        let icon_x = paint.tagged_right(&tagged, (right, line.y, line.h));
-        paint.note_inert(status_button(line, (icon_x, right - icon_x), control));
-        right = icon_x - between;
+        let button = task.draw_ending(paint.canvas, (paint.text, &look), line, right);
+        paint.note_inert(button);
+        right = button.x - between;
     }
     // The generations under way, shown only while one runs: the one of example of the panel of
     // generation, while a key is in use; its words, its bar and its share, then the chevron.
@@ -1212,11 +1211,10 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         .any(|account| account.active)
     {
         let words = paint.word(Label::JobsOne);
-        let look = paint.inputs.look;
         let chevron_x = right - small;
         paint.icon(
             Icon::ChevronUp,
-            (chevron_x, icon_y),
+            (chevron_x, line.centred_y(small)),
             theme::chart().icon_tiny,
             theme::chart().muted,
         );
@@ -1231,19 +1229,20 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             (words, crate::sample_data::GENERATION_DONE),
         );
         paint.note(
-            status_button(line, (face.x, right - face.x), control),
+            StatusItem::button(&look, line, (face.x, right - face.x)),
             Hit::Status(crate::ui::STATUS_JOBS),
         );
         right = face.x - between;
     }
     let (said, ink) = bridge_words(state.link_open);
-    let bridge = t3dd_controls::widgets::Tagged {
-        glyph: (BRIDGE_GLYPH, ink),
-        words: (paint.word(said), Style::Label, ink),
-        sizes: (small, glyph_gap),
+    let bridge = StatusItem {
+        icon: BRIDGE_GLYPH,
+        words: Some(paint.word(said)),
+        ink,
+        sizes,
     };
-    let icon_x = paint.tagged_right(&bridge, (right, line.y, line.h));
-    right = icon_x - between;
+    let place = bridge.draw_ending(paint.canvas, (paint.text, &look), line, right);
+    right = place.x - between;
     paint.write_right(
         (right, line.y, line.h),
         Style::Figures,
@@ -1271,15 +1270,6 @@ fn status_place(language: Language, file: &str) -> [&str; STATUS_PLACE_WORDS] {
 /// height of its own, no gutter over it).
 fn status_line(rect: Rect, under: i64) -> Rect {
     rect.split_bottom(under).0
-}
-
-/// A button of the status bar on `line`, from `x`, `width` wide: a control high, centred on the
-/// line, over the gutters above and under it, so that the bar does not grow for it.
-fn status_button(line: Rect, (x, width): (i64, i64), control: i64) -> Rect {
-    Rect {
-        x,
-        ..line.centred(width, control)
-    }
 }
 
 #[cfg(test)]
@@ -1367,7 +1357,7 @@ mod tests {
     fn the_buttons_of_the_system_are_centred_on_the_line_of_the_content_of_the_header() {
         for scale in [1.0, 2.0] {
             let (zones, readout, settings, _) = painted_header(scale);
-            let row = crate::system_buttons::row(scale, None);
+            let row = crate::own_header::row(scale, None);
             let middle = (row.top_pt + row.height_pt / 2.0) * scale;
             let content = settings.centre().1;
             assert_eq!(middle, content, "the middle of the row at {scale}");
@@ -1399,7 +1389,8 @@ mod tests {
         assert_eq!((line.y, line.h), (855, 33), "the bar less its gutter");
         // A button: a control high, centred on the line, over the gutters above and under it.
         let control = theme::px(theme::chart().control, scale);
-        let button = status_button(line, (28, 100), control);
+        let look = crate::test_kit::look(scale);
+        let button = StatusItem::button(&look, line, (28, 100));
         assert_eq!((button.x, button.w, button.h), (28, 100, control));
         let middle = |top: i64, height: i64| 2 * top + height;
         assert!((middle(button.y, button.h) - middle(line.y, line.h)).abs() <= 1);
@@ -1437,12 +1428,12 @@ mod tests {
         let rail = Rect::new(0, 40, 48, 832);
         let layout = Layout::opening();
         let places: Vec<(RailItem, Rect)> = rail_places(lay, (rail, true), &layout, None).collect();
-        let tops: Vec<(i64, i64)> = places[..5]
+        let tops: Vec<(i64, i64)> = places[..6]
             .iter()
             .filter(|(item, _)| *item != RailItem::Rule)
             .map(|(_, button)| (button.x, button.y))
             .collect();
-        assert_eq!(tops, [(6, 40), (6, 101), (6, 145), (6, 189)]);
+        assert_eq!(tops, [(6, 40), (6, 101), (6, 145), (6, 189), (6, 233)]);
         assert_eq!(
             places[0],
             (
@@ -1451,7 +1442,7 @@ mod tests {
             )
         );
         assert_eq!(places[1], (RailItem::Rule, Rect::new(9, 88, 29, 1)));
-        let bottoms: Vec<i64> = places[5..].iter().map(|(_, button)| button.y).collect();
+        let bottoms: Vec<i64> = places[6..].iter().map(|(_, button)| button.y).collect();
         assert_eq!(
             bottoms,
             [
@@ -1716,7 +1707,7 @@ mod tests {
             &layout,
             (right, true),
             None,
-            RailItem::Panel(PanelId::GameSetup),
+            RailItem::Panel(PanelId::Debug),
         );
         let log = middle_of(&layout, (right, true), None, RailItem::Panel(PanelId::Log));
         assert!(
@@ -1726,11 +1717,11 @@ mod tests {
         // Halfway between, on the rail, far from every place: nothing is aimed at.
         let between = (properties.0, (properties.1 + log.1) / 2.0);
         assert_eq!(rail_aim(&layout, rails, PanelId::Palette, between), None);
-        // Just within the reach of the place after the game setup: aimed at.
+        // Just within the reach of the place after the last icon: aimed at.
         let near = (properties.0, properties.1 + reach);
         assert_eq!(
             rail_aim(&layout, rails, PanelId::Palette, near),
-            Some((PanelZone::RightBottom, 3))
+            Some((PanelZone::RightBottom, 4))
         );
         // The left column's second half holds nothing: an empty place shows while an icon is
         // carried, never at rest, and never in a column holding nothing but the icon carried,
@@ -1916,6 +1907,7 @@ mod tests {
                             | Row::Save
                             | Row::SaveAs
                             | Row::RecentProjects
+                            | Row::Measures
                     ),
                     "the row {place} of the menu {menu} plays nothing"
                 );

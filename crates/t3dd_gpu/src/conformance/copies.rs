@@ -4,6 +4,7 @@ use t3dd_math::integer::steps_multiple;
 
 use crate::backend::objects::RegionOutcome;
 use crate::backend::submit::{EncodeReport, SkipReason};
+use crate::conformance::card::uploaded;
 use crate::conformance::cuts::{AFTER_COLOUR, AFTER_COPY, layout};
 use crate::conformance::{
     CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, tight_rows, whole,
@@ -84,11 +85,7 @@ pub(super) fn upload(
     pass: &mut PassRecorder<'_>,
     bytes: &[u8],
 ) -> Result<BufferRange, CaseFailure> {
-    pass.upload(bytes.len(), &mut |slice| {
-        // The slice holds exactly the bytes asked: the write is never refused.
-        let _ = slice.write(0, bytes);
-    })
-    .map_err(|error| CaseFailure::refused("an upload is taken", error))
+    uploaded(pass, bytes).map_err(|error| CaseFailure::refused("an upload is taken", error))
 }
 
 /// `read` cut at `MIDDLE`: the bytes before the range, the range, the bytes after it.
@@ -992,12 +989,35 @@ pub(super) fn upload_slices(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
     })
 }
 
+/// Changes the buffer of the upload ring of the device of `stage` to a new one of the same size, by
+/// the steps of a growth (`GpuDevice::renew_upload_buffer`), a service point between two steps: a
+/// realization makes a buffer resident there. Whether the ring changed: not when the realization
+/// refused a step, or past the deadline of the case.
+fn take_new_ring(stage: &Stage<'_>) -> Result<bool, CaseFailure> {
+    let device = stage.device;
+    let ring = device.upload_ring();
+    let (switched, refused) = (ring.switched(), ring.switch_refused());
+    loop {
+        // A service point may have made the last step itself.
+        if ring.switched() != switched || device.renew_upload_buffer() {
+            return Ok(true);
+        }
+        if ring.switch_refused() != refused || stage.late() {
+            return Ok(false);
+        }
+        super::service_point(device).map_err(|error| {
+            CaseFailure::refused("a service point outside the module is played", error)
+        })?;
+        std::thread::yield_now();
+    }
+}
+
 /// A ring of the case's own, switched to (`Opened`), the first slice of it at its start; then
 /// the ring in use switched to while a slice of it is taken: refused by its name
 /// (`gpu.usage_mismatch`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3), the region left open at its
 /// position, so that the slice after the refusal lies past the one before it, both counted and
 /// both arriving. The layer makes the ring of the case as a growth makes one
-/// (`GpuDevice::renew_upload_buffer`), so that it names the buffer the realization serves; a
+/// (`take_new_ring`), so that it names the buffer the realization serves; a
 /// switch the realization did not refuse is undone by another new ring, so that no case after it
 /// plays on regions the layer does not hold; that new ring refused, the case says so by name.
 /// Faults seen failing: the ring switched to never kept as the one in use, the switch
@@ -1009,7 +1029,7 @@ pub(super) fn switch_to_the_ring_in_use(stage: &mut Stage<'_>) -> Result<CaseOut
     stage.serve_made()?;
     let before_ring = device.upload_ring().native();
     holds(
-        device.renew_upload_buffer() && device.upload_ring().native() != before_ring,
+        take_new_ring(stage)? && device.upload_ring().native() != before_ring,
         "a switch to a new ring opens it",
     )?;
     stage.open_uploads()?;
@@ -1068,7 +1088,7 @@ pub(super) fn switch_to_the_ring_in_use(stage: &mut Stage<'_>) -> Result<CaseOut
     // first new ring, so that a refusal of the new ring says its own cause.
     if answer == Ok(RegionOutcome::Opened) {
         stage.serve_made()?;
-        if !device.renew_upload_buffer() {
+        if !take_new_ring(stage)? {
             return Err(CaseFailure::because(
                 "a switch to the ring in use is refused by its name; accepted, it is not undone by a new ring of the layer",
             ));

@@ -298,10 +298,11 @@ fn no_child_outlives_the_editor() {
     let folder = TestFolder::new("calibrator-outlive");
     let pid = folder.path().join("pid");
     let args = folder.path().join("args");
+    // Its number written whole beside, then named: the file named is never seen empty.
     let body = format!(
-        "echo \"$@\" > '{}'\necho $$ > '{}'\nexec sleep 30",
+        "echo \"$@\" > '{}'\necho $$ > '{pid}.part'\nmv '{pid}.part' '{pid}'\nexec sleep 30",
         args.display(),
-        pid.display()
+        pid = pid.display()
     );
     let program = script(folder.path(), "long", &body);
     let (mut children, _) = children(program, folder.path());
@@ -646,21 +647,30 @@ fn a_lock_not_taken_by_the_first_launch_is_taken_by_the_next() {
 }
 
 /// A taking of the lock at a path of `folder` whose check of the path answers `answers` at each
-/// call, counted; the test fails past the bound of the takings (`editor.lock_tries_most`), so that
-/// a taking without end stops there. The answer, and the calls of the check.
+/// call, counted; answered false, the lock was removed: its file is, as a sweep does. A copy of
+/// each lock taken stays held until the taking ends, as a program another test spawns at that
+/// moment holds it an instant more: the lock made again is a file of its own, which no such copy
+/// holds. The test fails past the bound of the takings (`editor.lock_tries_most`), so that a
+/// taking without end stops there. The answer, and the calls of the check.
 fn taken_with(
     folder: &TestFolder,
     answers: impl Fn(u32) -> std::io::Result<bool>,
 ) -> (std::io::Result<Option<std::fs::File>>, u32) {
     let lock = folder.path().join("held");
     let asked = std::cell::Cell::new(0_u32);
-    let taken = take_lock_by(&lock, lock_tries(), |_, _| {
+    let copies = Mutex::new(Vec::new());
+    let taken = take_lock_by(&lock, lock_tries(), |held, path| {
         asked.set(asked.get() + 1);
         assert!(
             asked.get() <= lock_tries(),
             "the lock is taken again past the bound of its takings"
         );
-        answers(asked.get())
+        copies.locked().push(held.try_clone()?);
+        let named = answers(asked.get())?;
+        if !named {
+            std::fs::remove_file(path)?;
+        }
+        Ok(named)
     });
     (taken, asked.get())
 }
@@ -701,6 +711,30 @@ fn a_lock_removed_under_a_few_takings_is_taken_after_them() {
     let (taken, asked) = taken_with(&folder, |asked| Ok(asked > 2));
     assert!(matches!(taken, Ok(Some(_))), "the lock is taken: {taken:?}");
     assert_eq!(asked, 3);
+}
+
+/// A lock another program tries to remove as it is taken is, once taken, the file its path names:
+/// on Unix the removal is seen and the lock taken again; on Windows the removal is refused. The
+/// fault (issue #77): on Windows the removal passed unseen, and the lock taken was of no place.
+#[test]
+fn a_lock_removed_during_its_taking_is_never_believed_held() {
+    let folder = TestFolder::new("lock-removed-as-taken");
+    let lock = folder.path().join("held");
+    let asked = std::cell::Cell::new(0_u32);
+    let taken = take_lock_by(&lock, lock_tries(), |held, path| {
+        if asked.replace(asked.get() + 1) == 0 {
+            // Refused or not, the path is asked next.
+            let _ = std::fs::remove_file(path);
+        }
+        t3dd_base::still_names(held, path)
+    });
+    let Ok(Some(held)) = taken else {
+        panic!("the lock is taken: {taken:?}");
+    };
+    assert!(lock.exists(), "the lock taken is of no place");
+    assert!(matches!(take_lock(&lock, lock_tries()), Ok(None)), "held");
+    let_go(held, &lock);
+    assert!(!lock.exists(), "let go, its file is removed");
 }
 
 /// A lock that the disk does not keep (a network share without its service of locks) is told by

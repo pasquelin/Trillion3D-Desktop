@@ -13,13 +13,13 @@ pub use t3dd_gpu_words::BatchKind;
 
 use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
 use crate::handle_table::HandleTable;
-use crate::memory::kinds::DeviceObject;
+use crate::memory::kinds::{DeviceObject, TextureFormat};
 use crate::model::error::{GpuError, codes};
 use crate::queue::{QueueMap, QueueRole};
 use crate::retire::widen;
 use crate::tape::cut::PassKinds;
 use crate::tape::cut::{AccessMask, StageMask, SyncCut};
-use crate::tape::format::{EXTENT_AXES, FILL_ALIGN};
+use crate::tape::format::{EXTENT_AXES, FILL_ALIGN, LoadAction};
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
 
@@ -149,8 +149,11 @@ pub struct DeclaredPass {
     pub queue: QueueRole,
     /// Its accesses, taken in order from `DeclaredView::uses`.
     pub accesses: u32,
-    /// Its cuts, taken in order from `DeclaredView::cuts`.
+    /// The cuts of its border, taken in order from `DeclaredView::cuts`.
     pub cuts: u32,
+    /// The cuts recorded after its commands that change what a texture holds, taken in order from
+    /// `DeclaredView::cuts` after those of its border.
+    pub changes: u32,
 }
 
 /// An access a pass declares, resolved: the handle, to name it and for the verifier; the word of
@@ -210,6 +213,8 @@ pub(crate) struct DeclaredEntry {
     uses: Vec<DeclaredUse>,
     cuts: Vec<SyncCut>,
     waits: Vec<DeclaredWait>,
+    /// Whether it is that of a kept tape that goes on with the pass of the tape before it.
+    part: bool,
 }
 
 /// The places of a declared entry, reserved once.
@@ -230,24 +235,34 @@ pub struct DeclaredView<'a> {
     pub passes: &'a [DeclaredPass],
     /// Their accesses, pass after pass.
     pub uses: &'a [DeclaredUse],
-    /// Their cuts at their borders, pass after pass.
+    /// Pass after pass, the cuts of its border, then those after its commands that change what a
+    /// texture holds.
     pub cuts: &'a [SyncCut],
     /// Its waits.
     pub waits: &'a [DeclaredWait],
 }
 
 impl<'a> DeclaredView<'a> {
-    /// Each pass, with its accesses and its cuts.
+    /// Each pass, with its accesses, the cuts of its border and its changes of textures after its
+    /// commands.
     pub fn each_pass(
         &self,
-    ) -> impl Iterator<Item = (DeclaredPass, &'a [DeclaredUse], &'a [SyncCut])> + 'a {
+    ) -> impl Iterator<
+        Item = (
+            DeclaredPass,
+            &'a [DeclaredUse],
+            &'a [SyncCut],
+            &'a [SyncCut],
+        ),
+    > + 'a {
         let (mut uses, mut cuts) = (self.uses, self.cuts);
         self.passes.iter().map(move |pass| {
             let (own_uses, rest) = uses.split_at(widen(pass.accesses).min(uses.len()));
             uses = rest;
             let (own_cuts, rest) = cuts.split_at(widen(pass.cuts).min(cuts.len()));
+            let (changes, rest) = rest.split_at(widen(pass.changes).min(rest.len()));
             cuts = rest;
-            (*pass, own_uses, own_cuts)
+            (*pass, own_uses, own_cuts, changes)
         })
     }
 
@@ -277,7 +292,15 @@ impl DeclaredEntry {
             uses: Vec::with_capacity(places.uses),
             cuts: Vec::with_capacity(places.cuts),
             waits: Vec::with_capacity(DECLARED_WAITS),
+            part: false,
         }
+    }
+
+    /// The entry of a kept tape, said to go on with the pass of the tape before it when `part`:
+    /// `append` then joins it to that pass.
+    pub(crate) fn with_part(mut self, part: bool) -> Self {
+        self.part = part;
+        self
     }
 
     /// Empties it, its places kept.
@@ -307,8 +330,26 @@ impl DeclaredEntry {
             queue,
             accesses: 0,
             cuts: 0,
+            changes: 0,
         });
         Ok(())
+    }
+
+    /// Whether a tape of `pass` on `queue` can go on with the pass opened last: the same one.
+    pub(crate) fn goes_on(&self, pass: u32, queue: QueueRole) -> bool {
+        self.passes
+            .last()
+            .is_some_and(|open| open.pass == pass && open.queue == queue)
+    }
+
+    /// Whether the pass opened last declares `used` at the rank `rank` of its accesses: what each
+    /// tape of one pass declares again.
+    pub(crate) fn declares(&self, rank: usize, used: &DeclaredUse) -> bool {
+        self.passes.last().is_some_and(|open| {
+            let own = widen(open.accesses).min(self.uses.len());
+            let own = self.uses.len() - own..;
+            self.uses.get(own).and_then(|uses| uses.get(rank)) == Some(used)
+        })
     }
 
     /// Adds `used` to the pass opened last.
@@ -328,12 +369,27 @@ impl DeclaredEntry {
         Ok(())
     }
 
-    /// Adds `cut` to the border of the pass opened last.
+    /// Adds `cut` to the border of the pass opened last, before any of its changes.
     ///
     /// # Errors
     ///
     /// `EntryFull` when its cuts are full, or no pass is open.
     pub(crate) fn add_cut(&mut self, cut: SyncCut) -> Result<(), EntryFull> {
+        self.push_cut(cut).map(|pass| pass.cuts += 1)
+    }
+
+    /// Adds `cut`, recorded after the commands of the pass opened last, to its changes of
+    /// textures: after the last cut of its border.
+    ///
+    /// # Errors
+    ///
+    /// As `add_cut`.
+    pub(crate) fn add_change(&mut self, cut: SyncCut) -> Result<(), EntryFull> {
+        self.push_cut(cut).map(|pass| pass.changes += 1)
+    }
+
+    /// Writes `cut` after the others: the pass opened last, which counts it.
+    fn push_cut(&mut self, cut: SyncCut) -> Result<&mut DeclaredPass, EntryFull> {
         let Some(pass) = self.passes.last_mut() else {
             return Err(EntryFull::Passes);
         };
@@ -341,8 +397,7 @@ impl DeclaredEntry {
             return Err(EntryFull::Cuts);
         }
         self.cuts.push(cut);
-        pass.cuts += 1;
-        Ok(())
+        Ok(pass)
     }
 
     /// Adds `wait`, once: a second wait of the same two queues keeps the higher value.
@@ -358,12 +413,30 @@ impl DeclaredEntry {
         }
     }
 
-    /// Adds the passes of `other`, their accesses and their cuts, after its own.
+    /// Adds the passes of `other`, their accesses and their cuts, after its own. The entry of a
+    /// tape that goes on with the pass opened last joins that pass, as the tape itself does: only
+    /// the accesses that pass does not declare yet and its changes of textures are added.
     ///
     /// # Errors
     ///
-    /// `EntryFull` when they do not hold whole: nothing added.
+    /// `EntryFull` when they do not hold whole: nothing added, but for an entry that joins a pass,
+    /// whose first accesses may be in: its caller refuses the image.
     pub(crate) fn append(&mut self, other: &Self) -> Result<(), EntryFull> {
+        if other.part
+            && let [joined] = other.passes.as_slice()
+            && self.goes_on(joined.pass, joined.queue)
+        {
+            for (rank, used) in other.uses.iter().enumerate() {
+                if !self.declares(rank, used) {
+                    self.add_use(*used)?;
+                }
+            }
+            // It has no border of its own: those of its cuts that change a texture are changes.
+            for cut in other.cuts.iter().filter(|cut| cut.changes_texture()) {
+                self.add_change(*cut)?;
+            }
+            return Ok(());
+        }
         if self.passes.len() + other.passes.len() > self.passes.capacity() {
             return Err(EntryFull::Passes);
         }
@@ -684,6 +757,12 @@ pub const ATTACHMENT_WITHOUT_TARGET_USE: GpuError = GpuError::UsageMismatch {
     what: "an attachment without render_target",
 };
 
+/// The refusal of a clear of an integer target to a colour other than zero, the same on every
+/// realization: the colour of a clear is told in floats, which do not hold every integer of 32 bits.
+pub const INTEGER_CLEAR_PAST_ZERO: GpuError = GpuError::InvalidDescription {
+    reason: "an integer target is cleared to zero alone",
+};
+
 /// The refusal of a command inside a render pass whose opening was refused.
 pub const PASS_COMMAND_REFUSED: GpuError = GpuError::UsageMismatch {
     what: "a command of a render pass refused",
@@ -723,6 +802,20 @@ pub fn check_copy_destination(copies_into: bool) -> Result<(), SkippedCommand> {
         Ok(())
     } else {
         Err(faulty_command(COPY_WITHOUT_DESTINATION_USE))
+    }
+}
+
+/// The load of a target of `format`: an integer target takes no clear past zero. A comparison for
+/// every other format.
+#[inline]
+pub fn check_clear(format: TextureFormat, load: LoadAction) -> Result<(), SkippedCommand> {
+    match load {
+        LoadAction::Clear(colour)
+            if format.is_integer() && colour.iter().any(|channel| *channel != 0.0) =>
+        {
+            Err(faulty_command(INTEGER_CLEAR_PAST_ZERO))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1119,7 +1212,8 @@ pub trait SubmitBackend: Send + Sync {
     ///
     /// `gpu.pool_exhausted` when the kept reservoir is empty (the tape is then encoded at each
     /// image); `gpu.path_blocked` where the realization does not carry kept forms; the refusal
-    /// of the first command its encoding would skip, for any reason, its case given back.
+    /// of the first command its encoding would skip, for any reason, its case given back; so the layer
+    /// refuses each `PushData` of it (`HandleTable::take_pushed_slice`).
     fn encode_kept(
         &self,
         tape: &CommandTape,

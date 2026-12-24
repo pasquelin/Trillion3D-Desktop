@@ -38,6 +38,6 @@ Chantier demandé : $ARGUMENTS
    avec ce qui est fait, ce qui ne l'est pas, le compte rendu de chaque relecture
    complète, et ce que le mainteneur doit valider.
 
-Tu ne franchis aucune porte. Tu n'écris `Statut : VALIDÉ` que pour une spec RELUE, par la délégation de `CLAUDE.md` (DEC-323, DEC-366). Aucun code dans une
+Tu ne franchis aucune porte. Tu n'écris `Statut : VALIDÉ` que pour une spec RELUE, par la délégation de `docs/regles/19-conduire-le-travail.md` (DEC-323, DEC-366). Aucun code dans une
 crate dont le design n'est pas validé. C'est toi, et non les
 implémenteurs, qui portes leurs mises à jour dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.

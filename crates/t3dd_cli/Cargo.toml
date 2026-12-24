@@ -41,6 +41,9 @@ t3dd_process_transport = { path = "../t3dd_process_transport" }
 t3dd_project_settings = { path = "../t3dd_project_settings" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
+# The commands and the settings `shader_build.*`, which this tool serves, with the key of the
+# machine that seals a package.
+t3dd_shader_build = { path = "../t3dd_shader_build", features = ["signing"] }
 # The folder of the engine in the folders of the person (its cache, the announcements it reads).
 t3dd_user_folders = { path = "../t3dd_user_folders" }
 t3dd_utcp = { path = "../t3dd_utcp" }
@@ -58,6 +61,8 @@ t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_engine = { path = "../t3dd_engine", features = ["federation", "test-support"] }
 # The modules of the tests of the surfaces and their three compositions (C-8).
 t3dd_command = { path = "../t3dd_command", features = ["federation", "test-support"] }
+# What the journal holds, read by the test of the connections cut at the stop.
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 
 # The stop signals of the system, read beside those the facade reads, so that the tool closes its
 # gates and stops the trees of its federated calls before it ends (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 14).
@@ -67,6 +72,10 @@ signal-hook = { workspace = true }
 # (`getpgid`), and stopped whole (`kill_process_group`); `t3dd_process_transport` holds the tree
 # of a call and kills it when the call ends, while a host launched outlives the tool.
 rustix = { workspace = true, features = ["process"] }
+
+# The standard streams of the tool, replaced by copies that a host launched does not receive.
+[target.'cfg(windows)'.dependencies]
+filedescriptor = { workspace = true }
 
 [lints]
 workspace = true

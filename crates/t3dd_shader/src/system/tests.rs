@@ -11,6 +11,7 @@ use t3dd_shader_package::format::*;
 use t3dd_shader_package::write_package;
 
 use super::*;
+use crate::recipe::owner_key;
 use crate::variants::UnforeseenQueue;
 
 /// The structure the tests say compiled in the game.
@@ -42,13 +43,14 @@ pub(crate) fn system_of(config: ShaderConfig) -> ShaderSystem {
     let Ok(account) = t3dd_alloc::declare_account("shader.test") else {
         panic!("an account of the tests");
     };
-    ShaderSystem::new(
+    let mut system = ShaderSystem::new(
         config,
-        &LAYOUTS,
         account,
         UnforeseenQueue::new(NonZeroUsize::MIN.saturating_add(15)),
         t3dd_base::MonotonicClock::start(),
-    )
+    );
+    system.note_layouts(&LAYOUTS);
+    system
 }
 
 /// A package whose one interface reads [`DRAW_PUSH`] with the layout `hash`, and whose signature
@@ -142,10 +144,12 @@ fn unknown_pipeline_in_a_shape_is_refused() {
     let mut system = system();
     let foreign = PipelineId::from_raw(handle_at(7));
     assert_eq!(
-        system.admit_shape(DeviceId(0), &[foreign], OwnerKey(42)),
-        Err(ShaderError::UnknownPipeline { owner: 42 })
+        system.admit_shape(DeviceId(0), &[foreign], owner_key(42)),
+        Err(ShaderError::UnknownPipeline {
+            owner: owner_key(42).word()
+        })
     );
-    assert_eq!(system.admit_shape(DeviceId(0), &[], OwnerKey(42)), Ok(()));
+    assert_eq!(system.admit_shape(DeviceId(0), &[], owner_key(42)), Ok(()));
     assert_eq!(system.gate().pending(), 0);
 }
 
@@ -187,10 +191,10 @@ fn a_device_not_served_is_refused_and_holds_nothing() {
     system.serve_device(served.id());
     let recipe = RecipeId::from_raw(handle_at(0));
     assert_eq!(
-        system.request(&other, recipe, AxisValues(0), Need::ForLoad, OwnerKey(1)),
+        system.request(&other, recipe, AxisValues(0), Need::ForLoad, owner_key(1)),
         Err(ShaderError::NoDevice)
     );
-    assert_eq!(system.release(other.id(), OwnerKey(1)), 0);
+    assert_eq!(system.release(other.id(), owner_key(1)), 0);
     system.gate().enter();
     assert_eq!(system.load_gate(served.id()).pending(), 1);
     let idle = system.load_gate(other.id());
@@ -207,7 +211,7 @@ fn unknown_recipe_and_package_are_refused() {
     let mut system = system();
     let recipe = RecipeId::from_raw(handle_at(0));
     assert_eq!(
-        system.request(&device, recipe, AxisValues(0), Need::ForLoad, OwnerKey(1)),
+        system.request(&device, recipe, AxisValues(0), Need::ForLoad, owner_key(1)),
         Err(ShaderError::UnknownRecipe)
     );
     assert_eq!(
@@ -273,7 +277,6 @@ fn wait_offline_refused_from_the_start() {
             policy: AfterLoadPolicy::WaitOffline,
             ..config()
         },
-        &LAYOUTS,
         account,
         UnforeseenQueue::new(NonZeroUsize::MIN),
         t3dd_base::MonotonicClock::start(),
@@ -400,4 +403,47 @@ fn one_rule_creates_after_the_loading() {
         assert_eq!(system.prepare_run_allowed(), expected, "{policy:?}");
         assert_eq!(system.prepare_run().map(|_| ()), expected, "{policy:?}");
     }
+}
+
+/// A structure a recipe of the code reads is known from its declaration on, even before any
+/// package holds the recipe: a package read later with another layout is refused at its loading.
+/// Fault: the structures of the declarations left out of the check of a package, whose mismatch is
+/// found by none until its recipe is declared again.
+#[test]
+fn a_declared_structure_checks_the_packages_read_later() {
+    let Ok(account) = t3dd_alloc::declare_account("shader.test") else {
+        panic!("an account of the tests");
+    };
+    let mut system = ShaderSystem::new(
+        config(),
+        account,
+        UnforeseenQueue::new(NonZeroUsize::MIN),
+        t3dd_base::MonotonicClock::start(),
+    );
+    let of = |system: &ShaderSystem, hash: [u8; 32]| {
+        prepare_package(Path::new("test.package"), package(hash), system.layouts()).is_ok()
+    };
+    assert!(of(&system, [4; 32]), "nothing is compiled in the game yet");
+    let declared = system.declare(&RecipeDecl {
+        name: "test.later",
+        entries: &[],
+        axes: &[],
+        fixed: t3dd_gpu::FixedState {
+            raster: t3dd_gpu::RasterState::default(),
+            depth: None,
+            stencil: None,
+            blend: [t3dd_gpu::TargetBlend {
+                blend: None,
+                write_mask: t3dd_gpu::WRITE_ALL,
+            }; t3dd_gpu::TARGET_SHAPE_COLORS],
+            topology: t3dd_gpu::PrimitiveKind::Triangles,
+            samples: 1,
+            alpha_to_coverage: false,
+        },
+        targets: TargetShape::Flexible,
+        structures: &LAYOUTS,
+    });
+    assert_eq!(declared, Err(ShaderError::UnknownRecipe));
+    assert!(!of(&system, [4; 32]));
+    assert!(of(&system, [3; 32]));
 }

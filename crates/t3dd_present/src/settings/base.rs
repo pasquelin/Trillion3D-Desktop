@@ -173,6 +173,14 @@ pub struct PresentBaseSettings {
               sources = "project, platform, user, session", writer = author)]
     pub acquire_timeout_periods: u32,
 
+    /// The periods of the display a presentation is tried again for at most, while another thread
+    /// submits on the queue of the images; past them its image is lost and another one asked.
+    #[reflect(range(1..=1_000), unit = "count(periods)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: as an acquisition, never more than two images late; a queue is held for the time of one submission",
+              sources = "project, platform, user, session", writer = author)]
+    pub queue_retry_periods: u32,
+
     /// What an output whose window is hidden or minimised does.
     #[setting(default = OccludedPolicy::Pause, machine = none,
               origin = "reasoning: nothing is drawn that nobody sees (D16)",
@@ -192,10 +200,12 @@ pub struct PresentBaseSettings {
     /// submitted, a notice of its window, a surface given back, a stop); this bound only catches a
     /// wake missed. Also the least time between two tries of a read of the capabilities of its
     /// surface that a change of the displays caused and that the system refused, or that found
-    /// the device out of reach: tried again sooner only at the next change of the displays.
+    /// the device out of reach: tried again sooner only at the next change of the displays. And the
+    /// least time between two images asked in place of lost ones, once the losses in a row lasted
+    /// as long.
     #[reflect(range(10..=60_000), unit = "ms")]
     #[setting(default = 1_000, machine = none,
-              origin = "reasoning: a net under the wakes, never on the path of an image: one turn a second at rest costs nothing measurable, and a wake missed is caught within a second; the same second spaces the tries of a refused read of the displays, never one try per image",
+              origin = "reasoning: a net under the wakes, never on the path of an image: one turn a second at rest costs nothing measurable, and a wake missed is caught within a second; the same second spaces the tries of a refused read of the displays, never one try per image, and the images asked of a card that refuses every one",
               sources = "project, platform, user, session", writer = author)]
     pub rest_wake_ms: u32,
 }

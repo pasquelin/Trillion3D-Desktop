@@ -13,20 +13,20 @@ use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_collections::{NameId, intern};
-use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter};
+use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter, distinct_samplers};
 use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
     AccessMask, BackgroundRegion, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId,
     BufferRange, BufferRef, BufferTexels, BufferUsage, COPY_OVERLAPPING,
     COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape,
     CreateRequest, DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError,
-    GpuHandleSettings, GpuPoolSettings, HandleKind, HandleWord, HeapDesc, LoadAction, MemoryKind,
-    MetalApi, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE,
-    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
-    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, ResourceDesc, ResourceState,
-    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut,
-    Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    WaitOutcome,
+    GpuHandleSettings, GpuPoolSettings, GpuTableSettings, HandleKind, HandleWord, HeapDesc,
+    LoadAction, MemoryKind, MetalApi, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
+    OUTSIDE_ITS_RESOURCE, ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState,
+    QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released,
+    ResourceDesc, ResourceState, SAMPLER_SLOTS_LOWEST, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
+    StageMask, StoreAction, SubmitBackend, SyncCut, Technique, TextureCopy, TextureDesc,
+    TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -46,6 +46,8 @@ mod draw;
 use draw::{cleared, copies_tape, render_tape};
 // The tests that need the sealed test shaders, run by the step `sealed-draw`.
 mod sealed_tests;
+// The times of the card: the ranges of timing written, read back and calibrated.
+mod timing;
 
 /// The texels of the textures: a row of 16 bytes in `rgba8_unorm`.
 const EXTENT: [u32; 2] = [4, 4];
@@ -1057,9 +1059,9 @@ fn a_read_of_a_buffer_without_copy_source_is_skipped_as_on_the_reference() {
 /// `331-carte-graphique-metal-dessin-et-calcul` point 10), as the reference marks it: a ring of one
 /// case; a read encoded into a batch not yet thrown away, then given up, its case back to the layer
 /// while its writer still holds it at the boundary; the next read of that case, skipped by its own
-/// checks, encoded meanwhile. Once the old writer lets the case go, its ticket is refused as never
-/// asked (`gpu.readback_not_requested`), as on the reference, never read `Unwritten`. Fault seen
-/// failing: the mark set whatever holds the case, the ticket read `Unwritten`.
+/// checks, encoded meanwhile. Once the old writer lets the case go, its ticket waits for the end of
+/// its tape, as on the reference, and reads `Unwritten` only then. Fault seen failing: the mark set
+/// whatever holds the case, the ticket read `Unwritten` at once.
 #[test]
 fn a_skipped_read_leaves_a_case_its_old_writer_holds_unmarked() {
     // One batch of the background more, open with the first, and its places on each queue.
@@ -1126,11 +1128,15 @@ fn a_skipped_read_leaves_a_case_its_old_writer_holds_unmarked() {
         Some(COPY_WITHOUT_SOURCE_USE),
         "{report:?}"
     );
-    let answer = ring
-        .try_take(&card.device, ticket, &mut |_| {})
-        .map_err(|refused| refused.error);
-    assert_eq!(answer, Err(GpuError::ReadbackNotRequested));
+    // Not marked: the ticket waits for the end of its tape, then reads as never written.
+    let Ok(ReadOutcome::NotYet(ticket)) = ring.try_take(&card.device, ticket, &mut |_| {}) else {
+        panic!("a case without a mark waits for the end of its tape");
+    };
     drop(second);
+    assert_eq!(
+        ring.try_take(&card.device, ticket, &mut |_| {}),
+        Ok(ReadOutcome::Unwritten)
+    );
 }
 
 /// A copy between buffers is checked before the boundary, by the checks of the reference and in
@@ -1833,6 +1839,26 @@ fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
         matches!(refused, GpuError::InvalidDescription { .. }),
         "{refused:?}"
     );
+}
+
+/// A panic of the submission of Metal gives the place of its queue back: the next submissions leave
+/// and the card reaches them, round after round. Fault seen failing: the scratch of the queue lost
+/// with the panic, the queue busy for ever (issue 111).
+#[test]
+fn a_panic_of_a_submission_gives_its_queue_back() {
+    // More rounds than the pools of a queue.
+    const ROUNDS: u32 = 40;
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let submit = || submit_in_background(&device, QueueRole::Main, &[], &[], None);
+    for _ in 0..ROUNDS {
+        let panics = &metal(&device).batches().panics_next;
+        panics.store(true, core::sync::atomic::Ordering::Release);
+        assert!(std::panic::catch_unwind(core::panic::AssertUnwindSafe(submit)).is_err());
+        reach(&device, QueueRole::Main, submit());
+        let _ = device.serve_objects();
+    }
 }
 
 /// A value reached is said at once, even with no time left; a value never submitted lets the
@@ -3022,7 +3048,8 @@ fn submitted_on_main(device: &GpuDevice) -> u64 {
 /// `default_metal_device_refuses_a_missing_cut` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (a),
 /// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7): a device opened with the defaults, Metal 4 and Metal 3, refuses an image
 /// whose second pass reads on the main queue a buffer the first wrote without the cut of the
-/// copies at its border: nothing submitted. The same image with the cut is submitted. The refusal
+/// copies at its border: nothing submitted. The same image with the cut is submitted, as with the
+/// cut of a range of a heap that changes of resource, which waits for everything before. The refusal
 /// comes from the boundary, through `submit_declared` and the translation of the entry. Fault
 /// seen failing: the entry not translated, the image without its cut is submitted.
 #[test]
@@ -3067,33 +3094,34 @@ fn default_metal_device_refuses_a_missing_cut() {
             },
             writes,
         };
-        let pass = |rank: u32, accesses: &[t3dd_gpu::DeclaredAccess], cut: bool, copy: bool| {
-            let header = PassHeader {
-                accesses,
-                ..PassHeader::main(rank, PassRegion::without())
+        let pass =
+            |rank: u32, accesses: &[t3dd_gpu::DeclaredAccess], cut: Option<SyncCut>, copy: bool| {
+                let header = PassHeader {
+                    accesses,
+                    ..PassHeader::main(rank, PassRegion::without())
+                };
+                let mut recorder = device
+                    .begin_copy(&header)
+                    .unwrap_or_else(|error| panic!("a pass: {error:?}"));
+                if let Some(cut) = cut {
+                    recorder.cuts(&[cut]);
+                }
+                if copy {
+                    recorder.copy_buffer(&BufferCopy {
+                        from: whole(written),
+                        to: copied,
+                        to_offset: 0,
+                    });
+                } else {
+                    recorder.fill_buffer(whole(written), rank);
+                }
+                recorder
+                    .finish()
+                    .unwrap_or_else(|error| panic!("a tape: {error:?}"))
             };
-            let mut recorder = device
-                .begin_copy(&header)
-                .unwrap_or_else(|error| panic!("a pass: {error:?}"));
-            if cut {
-                recorder.cuts(&[AFTER_COPY]);
-            }
-            if copy {
-                recorder.copy_buffer(&BufferCopy {
-                    from: whole(written),
-                    to: copied,
-                    to_offset: 0,
-                });
-            } else {
-                recorder.fill_buffer(whole(written), rank);
-            }
-            recorder
-                .finish()
-                .unwrap_or_else(|error| panic!("a tape: {error:?}"))
-        };
         let mut images = images(&device);
-        let mut run = |cut: bool| {
-            let fill = pass(1, &[access(written, true)], false, false);
+        let mut run = |cut: Option<SyncCut>| {
+            let fill = pass(1, &[access(written, true)], cut, false);
             let read = pass(
                 2,
                 &[access(written, false), access(copied, true)],
@@ -3111,8 +3139,17 @@ fn default_metal_device_refuses_a_missing_cut() {
             let _ = device.serve_objects();
             submitted_on_main(&device) > before
         };
-        assert!(!run(false), "{api:?}: the image without its cut is refused");
-        assert!(run(true), "{api:?}: the image with its cut is submitted");
+        assert!(!run(None), "{api:?}: the image without its cut is refused");
+        let taken = SyncCut::Alias {
+            before: None,
+            after: DeviceObject::Buffer(written),
+        };
+        for cut in [AFTER_COPY, taken, taken] {
+            assert!(
+                run(Some(cut)),
+                "{api:?}: the image with {cut:?} is submitted"
+            );
+        }
     }
 }
 
@@ -3350,5 +3387,62 @@ fn metal_verifier_refuses_a_wrong_layout() {
             run(2, t3dd_gpu::Layout::Undefined),
             "{api:?}: from the layout it has, submitted"
         );
+    }
+}
+
+/// `a_full_table_of_samplers_names_its_setting` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` §3.7),
+/// on the card: a table of the fewest cases gives each description its case, and an equal one the
+/// same case, the table full or not; the next description is refused by the size of the table and its
+/// setting, nothing grown. One destroyed as often as it was asked gives its case back, and one alone,
+/// once the card is past it. On each path. Faults to be seen: the case of a sampler never given back
+/// by the boundary; a case per request.
+#[test]
+fn a_full_table_of_samplers_names_its_setting() {
+    for api in paths() {
+        let mut options = draw::path_options(api);
+        options.objects.table.sampler_slots = Some(SAMPLER_SLOTS_LOWEST);
+        let Some(device) = open(&options) else {
+            continue;
+        };
+        let descriptions: Vec<_> = distinct_samplers().collect();
+        let (held, left) = descriptions.split_at(SAMPLER_SLOTS_LOWEST as usize);
+        let make = |rank: usize| device.create_sampler(&left[rank]);
+        let full = Err(GpuError::TableFull {
+            table: "samplers",
+            capacity: SAMPLER_SLOTS_LOWEST,
+            setting: GpuTableSettings::SAMPLER_SLOTS_NAME,
+        });
+        let every = || -> Vec<_> {
+            held.iter()
+                .map(|desc| device.create_sampler(desc))
+                .map(|made| made.unwrap_or_else(|error| panic!("{api:?}: a sampler: {error:?}")))
+                .collect()
+        };
+        let made = every();
+        assert_eq!(make(0), full, "{api:?}");
+        assert_eq!(every(), made, "{api:?}: the same samplers, in a full table");
+        assert_eq!(
+            device.destroy(DeviceObject::Sampler(made[0])),
+            Ok(()),
+            "{api:?}: a use left"
+        );
+        assert_eq!(
+            device.destroy(DeviceObject::Sampler(made[0])),
+            Ok(()),
+            "{api:?}"
+        );
+        let mut again = make(0);
+        served_until(
+            || device.serve_objects(),
+            "the case of a sampler destroyed is given back",
+            || {
+                if again.is_err() {
+                    again = make(0);
+                }
+                again.is_ok()
+            },
+        );
+        assert_eq!(again.map(|sampler| sampler.index()), Ok(made[0].index()));
+        assert_eq!(make(1), full, "{api:?}: one case was given back");
     }
 }

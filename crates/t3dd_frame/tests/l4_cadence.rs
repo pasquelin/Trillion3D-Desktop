@@ -11,6 +11,11 @@
 mod l2_common;
 mod l4_common;
 
+#[path = "l4_cadence/display_change.rs"]
+mod display_change;
+#[path = "l4_cadence/never_back.rs"]
+mod never_back;
+
 use core::num::NonZeroU32;
 use t3dd_base::test_support::allocations_of;
 
@@ -142,7 +147,7 @@ fn interpolation_follow_sim_when_allowed() {
     assert_eq!(choose_cadence(&forced_here), Ok(choice));
     let mut cadence = cadence_of(&variable, StageRules::default().delay);
     let newest = step_clock(7);
-    let shown = cadence.instant(Nanos(1_000), anchor(), newest, false);
+    let shown = cadence.instant(Nanos(1_000), Some(anchor()), newest, false);
     assert_eq!(shown.tau, newest.end);
     assert_eq!(shown.fraction, 1.0);
     // Forced on a display that does not allow it: refused, with its reason.
@@ -304,7 +309,7 @@ const TAKEN_NS: u64 = 1_500_000;
 fn slot_of_step(tick: u64, case: &mut FrameBuffer<TransformRecord>) -> FrameSlot {
     let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     slot.restart(TickIndex(tick));
-    slot.publication_mut().set_real_anchor(anchor());
+    slot.publication_mut().set_real_anchor(Some(anchor()));
     let record = member_record(0, 0, [0.0; 3], Quat::IDENTITY);
     close_step(&mut slot, case, step_clock(tick), [record]);
     slot
@@ -345,7 +350,7 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
     );
     let newest = step_clock(15);
     let start = Nanos(16 * step);
-    let shown = cadence.instant(start, anchor(), newest, false);
+    let shown = cadence.instant(start, Some(anchor()), newest, false);
     assert_eq!(shown.tau, SimInstant(start.0 - target));
     assert!(shown.fraction > 0.0 && shown.fraction < 1.0);
     assert_eq!(cadence.mode(), InterpolationMode::Interpolate);
@@ -361,7 +366,7 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
     assert_eq!(cadence.changes(), 1);
     let next = start.saturating_add(NanoDuration(step));
     let newer = step_clock(16);
-    let blended = cadence.instant(next, anchor(), newer, false);
+    let blended = cadence.instant(next, Some(anchor()), newer, false);
     assert!(
         blended.tau < newer.end,
         "the blend starts from the former rule"
@@ -371,7 +376,7 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
     let after = start.saturating_add(NanoDuration(9 * step));
     let newest = step_clock(24);
     assert_eq!(
-        cadence.instant(after, anchor(), newest, false).tau,
+        cadence.instant(after, Some(anchor()), newest, false).tau,
         newest.end
     );
     assert_eq!(cadence.mode(), InterpolationMode::Latest);
@@ -385,7 +390,9 @@ fn interpolation_blend_never_plays_backwards() {
         cadence.meter_mut().record(3 * STEP_NS);
     }
     let start = Nanos(100 * STEP_NS);
-    let mut before = cadence.instant(start, anchor(), step_clock(99), false).tau;
+    let mut before = cadence
+        .instant(start, Some(anchor()), step_clock(99), false)
+        .tau;
     assert_eq!(before, step_clock(99).end);
     // To a display without a ratio, over a blend of one step: the former rule is ahead by D,
     // more than the blend takes back; the instant is held, never sent back.
@@ -395,7 +402,9 @@ fn interpolation_blend_never_plays_backwards() {
     let mut ended = None;
     for at in 1..=12_u64 {
         let start = start.saturating_add(NanoDuration(at * image));
-        let tau = cadence.instant(start, anchor(), step_clock(99), false).tau;
+        let tau = cadence
+            .instant(start, Some(anchor()), step_clock(99), false)
+            .tau;
         assert!(tau >= before, "image {at}: {} after {}", tau.0, before.0);
         before = tau;
         if ended.is_none() && tau > step_clock(99).end {
@@ -407,7 +416,9 @@ fn interpolation_blend_never_plays_backwards() {
     // D, taken whole at the return to the measure, nothing of the former rule left.
     let target = cadence.meter().target().unwrap_or(0);
     let after = start.saturating_add(NanoDuration(13 * image));
-    let tau = cadence.instant(after, anchor(), step_clock(99), false).tau;
+    let tau = cadence
+        .instant(after, Some(anchor()), step_clock(99), false)
+        .tau;
     assert_eq!(tau, SimInstant(after.0 - target));
 }
 
@@ -470,7 +481,7 @@ impl Stage {
         self.next = newest + 1;
         let at = self
             .cadence
-            .instant(Nanos(start), anchor(), step_clock(newest), false);
+            .instant(Nanos(start), Some(anchor()), step_clock(newest), false);
         self.interpolation
             .sample(at, self.cadence.mode(), &mut self.out);
         assert_eq!(self.interpolation.starved(), 0, "{what}: starved");
@@ -541,7 +552,7 @@ fn a_case_chosen_before_the_first_image_starts_no_blend() {
     let measured = inputs(144.0, InterpolationMode::Auto);
     assert!(cadence.choose(&measured, 8, Nanos(16 * STEP_NS)).is_ok());
     assert_eq!(cadence.changes(), 1);
-    let shown = cadence.instant(start, anchor(), step_clock(15), false);
+    let shown = cadence.instant(start, Some(anchor()), step_clock(15), false);
     assert_eq!(shown.tau, SimInstant(start.0));
 }
 
@@ -549,12 +560,12 @@ fn a_case_chosen_before_the_first_image_starts_no_blend() {
 fn interpolation_fraction_starts_at_zero() {
     // D not measured yet: the instant is the start of the image itself.
     let mut cadence = cadence_of(&inputs(144.0, InterpolationMode::Auto), rules(16));
-    let at_start = cadence.instant(Nanos(16 * STEP_NS), anchor(), step_clock(16), false);
+    let at_start = cadence.instant(Nanos(16 * STEP_NS), Some(anchor()), step_clock(16), false);
     assert_eq!(at_start.tau, step_clock(16).start);
     assert_eq!(at_start.fraction, 0.0);
     let half = cadence.instant(
         Nanos(16 * STEP_NS + STEP_NS / 2),
-        anchor(),
+        Some(anchor()),
         step_clock(16),
         false,
     );
@@ -567,7 +578,7 @@ fn interpolation_delay_is_taken_again_after_the_latest_is_shown() {
     for _ in 0..16 {
         cadence.meter_mut().record(1_000_000);
     }
-    let _ = cadence.instant(Nanos(10 * STEP_NS), anchor(), step_clock(9), false);
+    let _ = cadence.instant(Nanos(10 * STEP_NS), Some(anchor()), step_clock(9), false);
     // Locked a while, the delays grow, though no image measures D.
     let locked = inputs(120.0, InterpolationMode::Auto);
     assert!(cadence.choose(&locked, 1, Nanos(10 * STEP_NS)).is_ok());
@@ -575,7 +586,12 @@ fn interpolation_delay_is_taken_again_after_the_latest_is_shown() {
         cadence.meter_mut().record(3_000_000);
     }
     for tick in 11..60_u64 {
-        let _ = cadence.instant(Nanos(tick * STEP_NS), anchor(), step_clock(tick - 1), false);
+        let _ = cadence.instant(
+            Nanos(tick * STEP_NS),
+            Some(anchor()),
+            step_clock(tick - 1),
+            false,
+        );
     }
     // Back to the measure, over a blend of one step: from the image after it, the instant is
     // the start less the D aimed at now, never one that slides from the D of before.
@@ -583,9 +599,14 @@ fn interpolation_delay_is_taken_again_after_the_latest_is_shown() {
     assert!(cadence.choose(&measured, 1, Nanos(60 * STEP_NS)).is_ok());
     let target = cadence.meter().target().unwrap_or(0);
     for tick in 60..62_u64 {
-        let _ = cadence.instant(Nanos(tick * STEP_NS), anchor(), step_clock(tick - 1), false);
+        let _ = cadence.instant(
+            Nanos(tick * STEP_NS),
+            Some(anchor()),
+            step_clock(tick - 1),
+            false,
+        );
     }
-    let shown = cadence.instant(Nanos(62 * STEP_NS), anchor(), step_clock(61), false);
+    let shown = cadence.instant(Nanos(62 * STEP_NS), Some(anchor()), step_clock(61), false);
     assert_eq!(shown.tau, SimInstant(62 * STEP_NS - target));
 }
 
@@ -604,9 +625,9 @@ fn each_step_keeps_the_anchor_of_its_lot() {
         real: Nanos(5_000_000),
         ..anchor()
     };
-    slot.publication_mut().set_real_anchor(first);
+    slot.publication_mut().set_real_anchor(Some(first));
     assert!(slot.close_tick(step_clock(0)).is_ok());
-    slot.publication_mut().set_real_anchor(second);
+    slot.publication_mut().set_real_anchor(Some(second));
     assert!(slot.close_tick(step_clock(1)).is_ok());
     let anchors: Vec<_> = slot.steps().map(|step| step.real).collect();
     assert_eq!(anchors, [Some(first), Some(second)]);
@@ -648,7 +669,7 @@ fn cadence_allocates_nothing_once_warm() {
     let alloc = allocations_of!(|| {
         for image in 0..1_000_u64 {
             slot.restart(TickIndex(tick));
-            slot.publication_mut().set_real_anchor(anchor());
+            slot.publication_mut().set_real_anchor(Some(anchor()));
             for _ in 0..2 {
                 assert!(slot.close_tick(step_clock(tick)).is_ok());
                 tick += 1;
@@ -659,7 +680,8 @@ fn cadence_allocates_nothing_once_warm() {
             let display = &displays[usize::from(image % 100 == 0)];
             assert!(choose_cadence(display).is_ok());
             assert!(cadence.choose(display, 8, start).is_ok());
-            let shown = cadence.instant(start, anchor(), step_clock(tick - 1), image % 7 == 0);
+            let shown =
+                cadence.instant(start, Some(anchor()), step_clock(tick - 1), image % 7 == 0);
             assert!(shown.fraction >= 0.0);
             assert!(stage.read_changed(&changed).is_some());
             assert!(stage.read_changed(&still).is_none());

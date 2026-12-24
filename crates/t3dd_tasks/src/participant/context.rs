@@ -12,6 +12,7 @@ use super::post::{Placed, Poster, post};
 use super::worker::run_inline;
 use super::{ParticipantIndex, Shared, TaskError};
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
+use crate::graph::SuspensionMark;
 use crate::queue::Band;
 use crate::timer::{TimerHandle, TimerSpec};
 
@@ -68,6 +69,25 @@ impl<'t> TaskContext<'t> {
     #[inline]
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// What the slot of the graph the task runs for says of its systems suspended after a panic,
+    /// as its step sees them, read before `is_suspended`: a change that crosses the two is found by
+    /// the next reading, and by `Scheduler::suspensions_moved`; so is a resume asked since the step
+    /// began, which only the next one obeys. None outside a graph. Four atomic loads.
+    #[inline]
+    pub fn suspensions(&self) -> Option<SuspensionMark> {
+        self.node.map(|of| {
+            let now = of.state.suspension_mark(of.slot);
+            now.before(of.body.resumes_past(&of.state.run.resumes))
+        })
+    }
+
+    /// Whether the node `node` of the graph the task runs for is suspended after a panic in its
+    /// step: a resume asked since the step began is one of the next. Three atomic loads at most.
+    pub fn is_suspended(&self, node: NodeRank) -> bool {
+        self.node
+            .is_some_and(|of| of.body.is_suspended_in(node.0, &of.state.run.resumes))
     }
 
     /// Whether the task was cancelled by its handle: one relaxed read; a task reads it

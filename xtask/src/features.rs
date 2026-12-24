@@ -71,7 +71,11 @@ pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_gpu_module"),
     AppleMobileCrate::plain("t3dd_link"),
     AppleMobileCrate::plain("t3dd_metal_bridge"),
-    AppleMobileCrate::plain("t3dd_platform"),
+    // The conformance suite of the loop names Apple's systems: it sits behind an option.
+    AppleMobileCrate {
+        name: "t3dd_platform",
+        options: &["conformance"],
+    },
     AppleMobileCrate::plain("t3dd_present"),
     // The Tracy client and the module that feeds it exist only under this option.
     AppleMobileCrate {
@@ -731,9 +735,10 @@ mod tests {
     use super::*;
     use crate::crate_graph::read::ENGINE_DIRECTORY;
     use crate::crate_graph::test_support::TEST_SUPPORT;
-    use crate::rust_text::{INNER_ATTRIBUTE, LINE_COMMENT, Strings};
+    use crate::rust_text::{INNER_ATTRIBUTE, Strings};
     use crate::test_support::{TemporaryDirectory, package_manifest};
     use crate::workspace::MANIFEST;
+    use t3dd_base::test_support::without_comments;
 
     /// The list on a workspace written for the test: a feature tied to macOS is in the
     /// list of macOS only, and a workspace without features gives no argument.
@@ -1235,10 +1240,14 @@ mod tests {
             crates.iter().any(|name| name == "t3dd_metal_bridge"),
             "{crates:?}"
         );
+        let conformance: &[&str] = &["conformance"];
         let instrumentation: &[&str] = &["instrumentation"];
         assert_eq!(
             Selection::AppleMobile.options(&crates),
-            [("t3dd_profiling", instrumentation)]
+            [
+                ("t3dd_platform", conformance),
+                ("t3dd_profiling", instrumentation)
+            ]
         );
         assert!(Selection::Foundation.options(&crates).is_empty());
         assert_eq!(Selection::AppleMobile.targets(), ["aarch64-apple-ios"]);
@@ -1273,9 +1282,6 @@ mod tests {
 
     /// The keyword that declares a module.
     const MODULE_KEYWORD: &str = "mod";
-
-    /// What opens a block comment, and what closes it.
-    const BLOCK_COMMENT: (&str, &str) = ("/*", "*/");
 
     /// The files whose module is the folder that holds them, or the root of their crate: no
     /// declaration `mod <name>` names them.
@@ -1363,93 +1369,6 @@ mod tests {
             }
         }
         false
-    }
-
-    /// `text`, a source of Rust, without its comments, each a space: what a comment holds (a
-    /// parenthesis left open, a `;`) is no part of a condition. A string, raw or not, and a
-    /// character between apostrophes are kept whole, whatever they hold.
-    fn without_comments(text: &str) -> String {
-        let mut kept = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(first) = rest.chars().next() {
-            let after_word = kept
-                .chars()
-                .next_back()
-                .is_some_and(|before| before.is_alphanumeric() || before == '_');
-            let length = if rest.starts_with(LINE_COMMENT) {
-                rest = rest.find('\n').map_or("", |end| &rest[end..]);
-                continue;
-            } else if rest.starts_with(BLOCK_COMMENT.0) {
-                rest = &rest[block_comment_length(rest)..];
-                kept.push(' ');
-                continue;
-            } else if let Some(length) = raw_string_length(rest).filter(|_| !after_word) {
-                length
-            } else if first == '"' {
-                let mut strings = Strings::default();
-                rest.char_indices()
-                    .find(|&(_, character)| !strings.holds(character))
-                    .map_or(rest.len(), |(end, _)| end)
-            } else if first == '\'' {
-                character_length(rest)
-            } else {
-                first.len_utf8()
-            };
-            kept.push_str(&rest[..length]);
-            rest = &rest[length..];
-        }
-        kept
-    }
-
-    /// The length of the block comment `text` starts with, those it holds included; the whole
-    /// text when it is not closed.
-    fn block_comment_length(text: &str) -> usize {
-        let (opening, closing) = BLOCK_COMMENT;
-        let mut depth = 0_usize;
-        let mut at = 0;
-        while let Some(rest) = text.get(at..).filter(|rest| !rest.is_empty()) {
-            if rest.starts_with(opening) {
-                depth += 1;
-                at += opening.len();
-            } else if rest.starts_with(closing) {
-                depth -= 1;
-                at += closing.len();
-                if depth == 0 {
-                    return at;
-                }
-            } else {
-                at += rest.chars().next().map_or(1, char::len_utf8);
-            }
-        }
-        text.len()
-    }
-
-    /// The length of the raw string `text` starts with (`r"…"`, `r#"…"#`), if it starts with
-    /// one.
-    fn raw_string_length(text: &str) -> Option<usize> {
-        let after = text.strip_prefix('r')?;
-        let content = after.trim_start_matches('#');
-        let marks = &after[..after.len() - content.len()];
-        let content = content.strip_prefix('"')?;
-        let closing = format!("\"{marks}");
-        let end = content
-            .find(&closing)
-            .map_or(content.len(), |end| end + closing.len());
-        Some(text.len() - content.len() + end)
-    }
-
-    /// The length of the character between apostrophes `text` starts with, or of the lone
-    /// apostrophe of a lifetime.
-    fn character_length(text: &str) -> usize {
-        let mut characters = text.char_indices().skip(1);
-        match (characters.next(), characters.next()) {
-            // An escape: to the apostrophe after the character escaped.
-            (Some((_, '\\')), Some(_)) => characters
-                .find(|&(_, character)| character == '\'')
-                .map_or(text.len(), |(end, _)| end + 1),
-            (Some(_), Some((end, '\''))) => end + 1,
-            _ => 1,
-        }
     }
 
     /// The inner attributes at the head of `text`, a source without its comments: those that
@@ -1942,23 +1861,6 @@ mod tests {
         assert!(guard.unlisted.is_empty(), "{guard:?}");
         assert!(guard.unmarked.is_empty(), "{guard:?}");
         Ok(())
-    }
-
-    #[test]
-    fn a_source_loses_its_comments_and_nothing_else() {
-        for (text, kept) in [
-            ("a // b\nc", "a \nc"),
-            ("a /* b /* c */ d */ e", "a   e"),
-            ("\"// not\" // one", "\"// not\" "),
-            ("r#\"a\" // \"# // b", "r#\"a\" // \"# "),
-            ("'\"' // a", "'\"' "),
-            ("'\\'' // a", "'\\'' "),
-            ("&'a str // b", "&'a str "),
-            ("for\"/*\" /* a", "for\"/*\"  "),
-            ("é // à\né", "é \né"),
-        ] {
-            assert_eq!(without_comments(text), kept, "{text}");
-        }
     }
 
     /// A selection that holds no crate compiles nothing, and says it.

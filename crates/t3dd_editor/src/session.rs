@@ -14,10 +14,10 @@ use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex, TrackId,
 };
 use t3dd_command::{
-    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallTicket,
-    Capabilities, CommandSettingsValues, Envelope, Grants, HostFacts, LocalSource, NoDocuments,
-    OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
-    TrackCommands, WorldAccess, WorldRead,
+    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallTicket, Capabilities,
+    CommandSettingsValues, Envelope, Grants, HostFacts, LocalSource, NoDocuments, OpenDocuments,
+    PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput, TrackCommands, WorldAccess,
+    WorldRead,
 };
 use t3dd_ecs::EntityHandle;
 use t3dd_engine::ProgramStep;
@@ -81,6 +81,8 @@ pub(crate) enum PanelId {
     Problems,
     /// The steps of undo, in turn with the log.
     History,
+    /// The debugging of the engine, in turn with the properties.
+    Debug,
 }
 
 /// Fixed (structure): the count of the panels.
@@ -101,7 +103,8 @@ t3dd_base::define_choice_table!(pub(crate) PanelId {
     Quality,
     GameSetup,
     Problems,
-    History
+    History,
+    Debug
 } read);
 
 impl PanelId {
@@ -118,6 +121,7 @@ impl PanelId {
         "game_setup",
         "problems",
         "history",
+        "debug",
     ];
 
     /// The panel named `name` on the command line.
@@ -132,7 +136,9 @@ impl PanelId {
         match self {
             Self::Palette | Self::Generation => PanelZone::Left,
             Self::SceneTree => PanelZone::RightTop,
-            Self::Properties | Self::Quality | Self::GameSetup => PanelZone::RightBottom,
+            Self::Properties | Self::Quality | Self::GameSetup | Self::Debug => {
+                PanelZone::RightBottom
+            }
             Self::Files | Self::Library => PanelZone::LowStart,
             Self::Log | Self::Problems | Self::History => PanelZone::LowEnd,
         }
@@ -671,14 +677,14 @@ pub(crate) const WELCOME_SCROLL: usize = PANEL_COUNT + 1;
 /// The panels open at the opening, by [`PanelId::rank`]: the palette, the tree, the properties
 /// and the files; not the log.
 pub(crate) const OPENING_PANELS: [bool; PANEL_COUNT] = [
-    true, true, true, true, false, false, false, false, false, false, false,
+    true, true, true, true, false, false, false, false, false, false, false, false,
 ];
 
 /// Fixed (structure): the first room of the words of a search, in bytes: it grows past it.
 const FILTER_BYTES: usize = 64;
 
 /// Fixed (structure): the count of the panels that have a search.
-pub(crate) const SEARCH_COUNT: usize = 6;
+pub(crate) const SEARCH_COUNT: usize = 7;
 
 impl Editor {
     /// Why what edits the world is refused for now, if it is: a world being made, or one asked
@@ -1020,6 +1026,8 @@ pub(crate) struct Session {
     pub(crate) samples: Samples,
     /// The keys of each action a key plays, as the person set them.
     pub(crate) shortcuts: command::Shortcuts,
+    /// What the debugging read of the engine, and how it shows.
+    pub(crate) debug: crate::debug::Debug,
     /// The reads of the main track of the registry the editor made without a host; none on the
     /// host, whose track owns its reads and lends them at its boundary.
     reads: Option<BoundaryReads>,
@@ -1038,6 +1046,15 @@ fn drawn_ids() -> Result<t3dd_base::IdSource, String> {
 }
 
 impl Session {
+    /// The size the debugging of the engine shows at: its panel open, else its pill while the
+    /// switch of the measures is on.
+    pub(crate) fn debug_shown(&self) -> crate::debug::Shown {
+        crate::debug::Shown::of(
+            self.settings.measures_shown(),
+            self.editor.open(PanelId::Debug),
+        )
+    }
+
     /// How many projects opened are kept (`editor.recent_projects_most`), as a count: the one
     /// reading of it.
     pub(crate) fn recent_projects_most(&self) -> usize {
@@ -1058,9 +1075,9 @@ impl Session {
     /// the shortcuts of the session; a step of the camera as its settings make it.
     pub(crate) fn key_action(
         &self,
-        logical: &winit::keyboard::Key,
-        physical: winit::keyboard::PhysicalKey,
-        modifiers: winit::keyboard::ModifiersState,
+        logical: &t3dd_platform::LogicalKey<'_>,
+        physical: Option<t3dd_platform::KeyPlace>,
+        modifiers: t3dd_platform::KeyModifiers,
     ) -> Option<command::Action> {
         let action = self.shortcuts.action_of(logical, physical, modifiers)?;
         Some(action.stepped(self.settings.editor()))
@@ -1227,6 +1244,14 @@ pub(crate) struct Host {
     reads_left: bool,
 }
 
+/// The editor's own registry, made as its engine stopped ([`Host::leave_engine`]), and the source
+/// and the reads of the window on it.
+pub(crate) struct Alone {
+    registry: Arc<Registry>,
+    source: LocalSource,
+    reads: BoundaryReads,
+}
+
 /// The main track the window plays.
 enum MainTrack {
     /// The main track of the host of the engine, held by the window: its guard owns its reads
@@ -1295,12 +1320,8 @@ impl Host {
                 (registry, MainTrack::Held(Box::new(held)), None)
             }
             None => {
-                let registry = own_registry(rate_hz)?;
-                let track = registry
-                    .open_track(TrackId::MAIN, &sized)
-                    .map_err(|error| failed("the main track", &error))?;
-                let reads = BoundaryReads::new(&track);
-                (registry, MainTrack::Own(Box::new(track)), Some(reads))
+                let (registry, track, reads) = own_track(rate_hz, &sized)?;
+                (registry, track, Some(reads))
             }
         };
         let players = PlayerTable::new(&sized).map_err(|error| failed("the players", &error))?;
@@ -1316,6 +1337,10 @@ impl Host {
         // The lines that write a setting show what it holds from the opening.
         let mut samples = Samples::new();
         samples.mirror(&engine_settings);
+        let debug = {
+            let settings = engine_settings.followed().debug.now();
+            crate::debug::Debug::new(settings.images, settings.readings)
+        };
         let session = Session {
             swarm,
             names: crate::swarm::GivenNames::default(),
@@ -1324,23 +1349,12 @@ impl Host {
             settings: engine_settings,
             samples,
             shortcuts: command::Shortcuts::new(),
+            debug,
             reads,
             players,
             documents: OpenDocuments::default(),
         };
-        let mut source = registry
-            .open_local_source(
-                CallOrigin::Local,
-                Grants::NONE.grant_all(),
-                (AuthorKind::Person, 0),
-                Box::new(crate::engine_host::WindowWaker(Arc::clone(wake))),
-            )
-            .map_err(|error| failed("the source of the window", &error))?;
-        // The window gives back what it reads: its reserve and its journal of arguments made now,
-        // before any call (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
-        source
-            .reserve_envelopes(&registry)
-            .map_err(|error| failed("the reserve of the window", &error))?;
+        let source = window_source(&registry, wake)?;
         let mut host = Self {
             registry,
             source,
@@ -1589,6 +1603,49 @@ impl Host {
         waited
     }
 
+    /// Whether the track of the commands of the editor is one its engine closed as it stops: every
+    /// call is refused from then on, before the engine is done stopping. One atomic read.
+    pub(crate) fn left_by_engine(&self) -> bool {
+        matches!(self.track, MainTrack::Held(_))
+            && self
+                .registry
+                .program_track()
+                .is_some_and(|track| !self.registry.track_ready(track))
+    }
+
+    /// Lets go of the track of an engine that stopped, which refuses every call from then on (a
+    /// saving and the closing among them): the calls it still held are answered. What the window
+    /// goes on with ([`Self::go_on_alone`]), once those answers are read; nothing when the registry
+    /// is the editor's own already. Off the image: it allocates.
+    pub(crate) fn leave_engine(
+        &mut self,
+        wake: &Arc<crate::engine_host::HostWake>,
+    ) -> Result<Option<Alone>, String> {
+        if matches!(self.track, MainTrack::Own(_)) {
+            return Ok(None);
+        }
+        let (registry, track, reads) = own_track(self.rate.hz, &track_limits(self.rate)?)?;
+        let source = window_source(&registry, wake)?;
+        if let MainTrack::Held(held) = std::mem::replace(&mut self.track, track) {
+            held.close();
+        }
+        Ok(Some(Alone {
+            registry,
+            source,
+            reads,
+        }))
+    }
+
+    /// Goes on with the editor's own registry `alone`, as without a host: the session, its world and
+    /// what is not saved stay as they are.
+    pub(crate) fn go_on_alone(&mut self, session: &mut Session, alone: Alone) {
+        let left = std::mem::replace(&mut self.registry, alone.registry);
+        let source = std::mem::replace(&mut self.source, alone.source);
+        let _closed = source.close(&left);
+        session.reads = Some(alone.reads);
+        self.reads_left = false;
+    }
+
     /// Whether a read was left by the deadline of the last boundary, to be played at the next.
     pub(crate) fn reads_left(&self) -> bool {
         self.reads_left
@@ -1597,7 +1654,8 @@ impl Host {
     /// Whether calls wait on the main track: deposited by the window without an image, or come
     /// from a terminal, an agent or the service, which woke the loop. One atomic read.
     pub(crate) fn calls_waiting(&self) -> bool {
-        self.registry.calls_waiting(TrackId::MAIN)
+        self.registry
+            .calls_waiting(self.registry.program_track().unwrap_or(TrackId::MAIN))
     }
 
     /// The next answer of a command the window called, if any: given back once read
@@ -1635,9 +1693,37 @@ pub(crate) fn step_budget(hz: u32) -> BoundaryBudget {
     BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / u64::from(hz))
 }
 
+/// The registry the editor makes without a host, its main track opened with `limits`, and the reads
+/// of its boundary.
+fn own_track(
+    rate_hz: u32,
+    limits: &PlayLimits,
+) -> Result<(Arc<Registry>, MainTrack, BoundaryReads), String> {
+    let registry = own_registry(rate_hz)?;
+    let track = registry
+        .open_track(TrackId::MAIN, limits)
+        .map_err(|error| failed("the main track", &error))?;
+    let reads = BoundaryReads::new(&track);
+    Ok((registry, MainTrack::Own(Box::new(track)), reads))
+}
+
+/// The source of the calls of the window on `registry`, whose answers wake its loop by `wake`.
+fn window_source(
+    registry: &Registry,
+    wake: &Arc<crate::engine_host::HostWake>,
+) -> Result<LocalSource, String> {
+    let mut source = crate::engine_host::local_source(registry, Grants::NONE.grant_all(), wake)?;
+    // The window gives back what it reads: its reserve and its journal of arguments made now,
+    // before any call (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
+    source
+        .reserve_envelopes(registry)
+        .map_err(|error| failed("the reserve of the window", &error))?;
+    Ok(source)
+}
+
 /// The registry the editor makes without a host (D11): the engine's own commands and the editor's,
 /// its codes, frozen; the window alone calls it.
-fn own_registry(rate_hz: u32) -> Result<Arc<Registry>, String> {
+pub(crate) fn own_registry(rate_hz: u32) -> Result<Arc<Registry>, String> {
     let settings = CommandSettingsValues::with_rules(None, SETTINGS_MEMORY_BYTES);
     let mut builder = RegistryBuilder::new(
         DIRECTORY,

@@ -804,8 +804,9 @@ impl<'w> SystemNeed for Random<'w> {
 /// world plays (`StepTime::tick`), given at each step it opens: a track that slept over some
 /// steps opens the next with its own number, and a deadline among the steps skipped is due at
 /// once. A system run alone reads the step of the last step its track opened. A run that does
-/// not ask again has no deadline; the earliest asked in a run holds. A step and a duration
-/// asked in one run are both kept, and the system runs at the first of the two that comes.
+/// not ask again has no deadline; a run left by a panic gives back the one it had; the earliest
+/// asked in a run holds. A step and a duration asked in one run are both kept, and the system runs
+/// at the first of the two that comes.
 pub struct WakeAt<'w> {
     cell: &'w DeadlineCell,
     versions: &'w RunVersions,
@@ -816,6 +817,14 @@ impl WakeAt<'_> {
     /// The step of the track now.
     pub fn now(&self) -> TickIndex {
         self.now
+    }
+
+    /// The instant of simulated time the step of the track starts at, in every step mode; 0 for a
+    /// world no track ever stepped. Read here, it keeps nothing awake, unlike the clock of the
+    /// steps, whose readers run at each step: a system that moves something for a while asks its
+    /// next step (`after(1)`) while it moves, and lets its track sleep after.
+    pub fn start(&self) -> SimInstant {
+        self.versions.instant_of(self.now).unwrap_or(SimInstant(0))
     }
 
     /// Calls the system back at the step `tick`, whatever the rate or the step mode after.
@@ -881,7 +890,9 @@ const COMPARE_INSTANT: u64 = 0;
 /// (`after_duration`); and the step due, the one word a plan and `World::next_deadline` read at
 /// a fixed step: the earlier of the step asked and of the step the instant falls on, or
 /// `COMPARE_INSTANT` while an instant is compared under a variable step. `NO_DEADLINE` for none.
-/// And two flags, out of the words: whether the words are the step a gate shut by a cadence
+/// And four flags, out of the words: whether its system is switched off (`off`), and whether it is
+/// suspended after a panic (`suspended`), so that nothing waits for it while either holds;
+/// whether the words are the step a gate shut by a cadence
 /// reopens at (`reopen`), found under the anchor and the step mode of the world, so found again
 /// when either changes; and whether its node waits for its gate in a world no track stepped
 /// yet, which has no anchor to make a step of the reopening (`held`), seen by
@@ -895,10 +906,12 @@ pub struct DeadlineCell {
     instant: AtomicU64,
     held: AtomicBool,
     reopen: AtomicBool,
+    off: AtomicBool,
+    suspended: AtomicBool,
 }
 
 /// Fixed (structure): the alignment of `DeadlineCell`, in bytes: the least power of two that
-/// holds its three words of 8 bytes and its two flags. A block of a power of two of bytes,
+/// holds its three words of 8 bytes and its four flags. A block of a power of two of bytes,
 /// aligned on its size, lies within one line of cache of any size from it up; every line of
 /// cache known is at least this long. The shared block of the cell of a system that asks to be called back takes
 /// 64 bytes: its two counts, then the cell on its own alignment.
@@ -991,7 +1004,28 @@ impl DeadlineCell {
             instant: AtomicU64::new(NO_DEADLINE),
             held: AtomicBool::new(false),
             reopen: AtomicBool::new(false),
+            off: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
         }
+    }
+
+    /// Its system is switched off (`off`) or on again: its words are kept, so that a system
+    /// switched on finds its deadline where it left it, due at once when its step has passed.
+    /// One store, out of a step or at its first node, when no task of it runs.
+    pub(crate) fn set_off(&self, off: bool) {
+        self.off.store(off, Ordering::Release);
+    }
+
+    /// Its system is suspended after a panic (`suspended`) or runs again: its words are kept, as
+    /// for a switch. One store, at the last node of a step, when no task of it runs.
+    pub(crate) fn set_suspended(&self, suspended: bool) {
+        self.suspended.store(suspended, Ordering::Release);
+    }
+
+    /// Whether its system does not run, switched off or suspended: nothing waits for its
+    /// deadline. Two reads.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.off.load(Ordering::Acquire) || self.suspended.load(Ordering::Acquire)
     }
 
     /// Its node waits for its gate in a world without an anchor (`held`), or no longer does:
@@ -1001,8 +1035,8 @@ impl DeadlineCell {
     }
 
     /// Its words are the step a gate shut by a cadence reopens at (`reopen`), or no longer
-    /// are: one store, made by the plan of the node, or as a step abandoned gives its words
-    /// back.
+    /// are: one store, made by the plan of the node, or as a step abandoned or a run that
+    /// panicked gives its words back.
     pub(crate) fn set_reopen(&self, reopen: bool) {
         self.reopen.store(reopen, Ordering::Release);
     }
@@ -1012,7 +1046,8 @@ impl DeadlineCell {
         self.reopen.load(Ordering::Acquire)
     }
 
-    /// It holds no deadline and no flag, as the plan of its node leaves it: five stores.
+    /// It holds no deadline and neither flag of its gate, as the plan of its node leaves it: five
+    /// stores. Whether its system is switched off or suspended stays.
     pub(crate) fn clear(&self) {
         self.store(DeadlineWords::NONE);
         self.set_held(false);
@@ -1033,6 +1068,13 @@ impl DeadlineCell {
         self.due.store(words.due, Ordering::Release);
         self.tick.store(words.tick, Ordering::Release);
         self.instant.store(words.instant, Ordering::Release);
+    }
+
+    /// It holds the earliest of what it holds and of `words`, each in its word.
+    pub(crate) fn keep_earliest(&self, words: DeadlineWords) {
+        self.tick.fetch_min(words.tick, Ordering::AcqRel);
+        self.instant.fetch_min(words.instant, Ordering::AcqRel);
+        self.due.fetch_min(words.due, Ordering::AcqRel);
     }
 
     /// A run asks the step `tick`: kept as a step, whatever the rate or the step mode after.

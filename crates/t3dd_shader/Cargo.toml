@@ -44,6 +44,8 @@ t3dd_gpu_module = { path = "../t3dd_gpu_module" }
 t3dd_gpu = { path = "../t3dd_gpu" }
 # The words of the fixed state the description names (blending, primitives).
 t3dd_gpu_words = { path = "../t3dd_gpu_words" }
+# The journal: a package refused is said there, with what to do.
+t3dd_journal = { path = "../t3dd_journal" }
 # The module it is: its contract, its works of the background.
 t3dd_module = { path = "../t3dd_module" }
 # The reflection of its settings and its state.
@@ -75,6 +77,8 @@ t3dd_shader_package = { path = "../t3dd_shader_package", features = ["write"] }
 # on a machine given rather than read.
 t3dd_gpu_module = { path = "../t3dd_gpu_module", features = ["reference-backend"] }
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The lines of the journal the tests read.
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 # The context of a service of the main track without a board of the outputs.
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }

@@ -23,7 +23,7 @@ fois, dans `t3dd_process_transport` (`core.md` amendement [`072-le-transport-d-u
   avec tout son arbre à son échéance, le travail échoue en le disant (`shader_build.job_timed_out`,
   avec le réglage qui l'a fixée), les autres travaux continuent. Essai
   `hung_compiler_tree_stopped_at_deadline` : un faux compilateur qui lance un enfant puis dort ; à
-  l'échéance, ni lui ni son enfant ne vivent, l'issue est `TimedOut`, aucun worker n'a été tenu.
+  l'échéance, que l'essai fait passer lui-même quand les compilateurs dorment (issue 121), ni lui ni son enfant ne vivent, l'issue est `TimedOut`, aucun worker n'a été tenu.
 
 **Ce que la surface publique de la crate n'offre pas encore, et qui se demande à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.**
 L'amendement 74 n'ouvre que deux choses : le transport d'un **fournisseur de commandes**
@@ -36,7 +36,11 @@ reprend **les mêmes** modules privés de l'arbre et de l'attente (aucune second
 programme quelconque avec ses arguments, dans un dossier, ses deux sorties dans deux fichiers ; au plus
 `max_in_flight` à la fois (au-delà, refus `Busy`, aussitôt, sans attente) ; un fil d'attente par
 lancement en vol, né à la demande et gardé endormi ensuite ; échéance, annulation, arrêt de l'arbre et
-récolte comme pour un appel ; la fin remise par `ServiceWaker`, lue par `take_ended`. Rien n'est
+récolte comme pour un appel ; la fin remise par `ServiceWaker`, lue par `take_ended`. Un réveil peut
+lâcher la dernière référence de `ToolRuns` : la destruction, jouée alors sur le fil des fins, ne
+l'attend pas, et ce fil finit seul après le réveil. Sous Unix, la destruction arrête et récolte d'abord elle-même
+les lancements en vol ; sous Windows, elle demande leur arrêt et ce fil attend leur fin (issue 122, essai
+`a_wake_may_let_go_of_the_last_handle`). Rien n'est
 retiré de l'amendement 74. Le nombre de lancements vivants est borné par `shader_build.max_processes`
 (défaut au §9). C'est aussi la réponse de DEC-083 : aucune bibliothèque C++ liée, aucun `unsafe` chez
 nous (la crate n'en a pas : `rustix` et `process-wrap` offrent des fonctions sûres), et un compilateur
@@ -270,3 +274,11 @@ Chaque règle porte un identifiant stable `Rk.n`, cité par les autres parties.
 **R3.14** **Les compteurs** (`ShaderCounts`, `shader.stats.read`) : paquets chargés et refusés, pipelines créés, prêts, échoués, demandes servies par un pipeline fait, demandes imprévues, créations refusées après le chargement, tables construites, dépôts perdus. Le manuel est écrit dans `docs/help/en/rendering/shaders.md` (DEC-309) ; sa ligne dans `docs/help/en/README.md` est écrite, accordée (R3.16). Les compteurs du §3.13 au complet sont au R3.28 (c).
 
 **R4.3** **Ce que `shader.trim` rend** (décision de l'agent qui conduit, relecture complète, tour 1) : les seules variantes spécialisées sans propriétaire, leur création finie, qu'aucune entrée de l'inventaire d'un paquet chargé ne nomme ; un pipeline préparé pour une recette chargée est « demandé par un contenu » même sans propriétaire, et les replis d'une recette chargée (sa variante à branchements, sa matière neutre) restent. **Un pipeline oublié** (trim, déchargement d'un paquet) n'est rendu à la couche qu'après la publication d'une table des variantes qui ne le nomme plus (chaque construction porte un numéro ; un oubli note celui de la construction suivante) : aucune table qu'une passe lit ne nomme un pipeline rendu ; un pipeline encore en création l'est à sa fin. `shader.trim` dit donc combien il en **oublie** (`forgotten`), non combien la couche en a repris. Un pipeline oublié encore tenu comme repli attend, sans échéance, que la couche reprenne un pipeline : elle réveille alors les veilleurs des fins (§15.79 de `gpu.md`), et le point de service suivant le rend.
+
+**R6.6** **Le choix de la chaîne vers Metal** (§3.3) tient dans un seul fichier, `metal_chain.rs` : `MetalRoute` nomme les trois chaînes admises. Le banc `bench/shaders-chaines-metal` mesure leur vitesse sur la carte et applique la règle écrite dans son `README.md`. Après le choix, les chaînes perdantes, leurs arguments, leurs outils et `MetalRoute` quittent la crate, et le banc aussi. La chaîne par SPIR-V refuse un shader qui lit une texture : la table de Metal n'a pas de forme en SPIR-V.
+
+**R6.7** **La clé d'un travail** porte : le texte de la source et de tout ce qu'elle inclut, les outils et leur version, les arguments sans chemin de la machine. Un fichier inclus se nomme entre guillemets, un module importé finit par `;` : une macro à leur place est refusée, avec sa ligne. Un `slangc` d'une autre version que `shader_build.slang_version` est refusé. Un programme de développement garde des chemins absolus pour le débogueur : ses octets ne se comparent pas entre deux arbres.
+
+**R6.8** **Le scellé des essais** (`dev.test_shaders`) donne à `slangc` le dossier de `t3dd_binding.slang`. Son empreinte couvre la source et tout ce qu'elle inclut : un fichier inclus qui change refait le paquet. Il suit le mode que le `manifest.toml` posé à côté de la source demande : une seule entrée `precise` rend toute la source `precise`. Sans manifeste, le mode est `fast`. Le mode entre dans l'empreinte du paquet.
+
+**R6.9** **Dépendances de `t3dd_shader_build`** (§10) : `toml_edit` lit les manifestes, `t3dd_gpu` juge le nom d'une capacité, `t3dd_user_folders` donne le dossier du cache et celui de la clé. Les trois sont déjà dans l'espace de travail.

@@ -19,7 +19,9 @@ use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::pipeline::tests::render_pipeline;
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
-use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, reference, texture_desc};
+use crate::retire::tests::{
+    buffer_desc, buffer_with, device, heap_desc, reference, serve_ring_steps, texture_desc,
+};
 use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::cut::{AccessMask, StageMask};
 use crate::tape::format::{
@@ -1590,7 +1592,8 @@ fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
         (objects.buffers.capacity(), objects.buffers.held_count()),
         (objects.textures.capacity(), objects.textures.held_count()),
         (objects.heaps.capacity(), objects.heaps.held_count()),
-        (objects.views.capacity(), objects.views.held_count()),
+        // The cases of the upload ring hold no native view before the first service point.
+        (objects.views.capacity(), 0),
         (objects.samplers.capacity(), objects.samplers.held_count()),
         (objects.sizes.max_pipelines, 0),
     ]
@@ -2084,7 +2087,7 @@ fn full_upload_grows_at_the_service_point() {
     // Work in flight on the main queue when the ring changes: the old buffer waits for it.
     let in_flight = reference.simulate_submission(MAIN);
     device.serve_objects();
-    device.serve_upload_ring(false);
+    serve_ring_steps(&device, false);
     let wanted = wanted_region_bytes(half, region, 1, align, UPLOAD_BYTES_HIGHEST);
     assert!(wanted > region);
     assert_eq!(
@@ -2098,9 +2101,9 @@ fn full_upload_grows_at_the_service_point() {
     assert!(reference.read_content(opening, &mut |_| {}));
     device.serve_upload_ring(false);
     assert!(reference.read_content(opening, &mut |_| {}));
-    // Every queue passed it: the next service point gives it back.
+    // Every queue passed it: the next service points give it back, after its views.
     reference.simulate_progress(MAIN, in_flight);
-    device.serve_upload_ring(false);
+    serve_ring_steps(&device, false);
     assert!(!reference.read_content(opening, &mut |_| {}));
     // The upload of a whole region goes through at the next image, read from the new buffer.
     assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
@@ -2176,8 +2179,7 @@ fn full_upload_grows_at_the_service_point() {
     assert!(waiting > quarter, "more than the span refused waits");
     let switched = ring.switched();
     device.serve_objects();
-    device.serve_upload_ring(false);
-    device.serve_upload_ring(false);
+    serve_ring_steps(&device, false);
     assert_eq!(ring.switched(), switched + 1, "one new ring");
     assert!(ring.region_bytes() >= 4 * quarter, "of the size missing");
     send(&mut ranges);
@@ -2743,6 +2745,74 @@ fn a_command_at_fault_is_refused_by_its_own_fault_first() {
     let report = run(&device, &[&overlapping]);
     assert_eq!(report.commands, 0);
     assert_eq!(report.first_skip, Some(crate::COPY_OVERLAPPING));
+}
+
+/// A pass that declares its target alone copies what it uploaded there: the upload ring is never
+/// declared (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md`
+/// §3.9). Fault to see failing: the ring tested as the other resources, the copy skipped.
+#[test]
+fn a_pass_reads_its_own_uploads_undeclared() {
+    let device = device(&DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    let target = buffer(&device, 16);
+    let accesses = [DeclaredAccess {
+        resource: DeviceObject::Buffer(target),
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+        writes: true,
+    }];
+    let header = PassHeader {
+        accesses: &accesses,
+        ..HEADER
+    };
+    let copy = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        let from = pass
+            .upload(16, &mut |bytes| assert!(bytes.write(0, &[7; 16]).is_ok()))
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        pass.copy_buffer(&BufferCopy {
+            from,
+            to: target,
+            to_offset: 0,
+        });
+    });
+    let report = run(&device, &[&copy]);
+    assert_eq!((report.commands, report.first_skip), (1, None));
+    assert_eq!(content(&device, target), [7; 16]);
+}
+
+/// The upload ring alone is read without being declared: the same copy, from a buffer the pass
+/// does not declare, is refused and names that buffer
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md`
+/// §3.9). Fault to see failing: every read let through as those of the ring, the copy runs.
+#[test]
+fn only_the_upload_ring_is_read_undeclared() {
+    let device = device(&DeviceOptions::default());
+    let (source, target) = (buffer(&device, 16), buffer(&device, 16));
+    let accesses = [DeclaredAccess {
+        resource: DeviceObject::Buffer(target),
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+        writes: true,
+    }];
+    let header = PassHeader {
+        accesses: &accesses,
+        ..HEADER
+    };
+    let copy = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(source, 16),
+            to: target,
+            to_offset: 0,
+        });
+    });
+    let report = run(&device, &[&copy]);
+    assert_eq!(report.commands, 0);
+    assert_eq!(
+        report.first_skip,
+        Some(GpuError::AccessUndeclared {
+            resource: Some(DeviceObject::Buffer(source))
+        })
+    );
 }
 
 /// `undeclared_direct_access_is_skipped` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9, "Ce que l'encodage vérifie

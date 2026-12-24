@@ -7,7 +7,7 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; choix de `commandes.md` §3.12.2 et §12 : liste MCP servie par `rmcp` ou pages pré-sérialisées (plan B) ; coût de `tools/call` publié pour le budget de latence |
+| **Critères couverts** | aucun critère chiffré ; choix de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.2, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §12 : liste MCP servie par `rmcp` ou pages pré-sérialisées (plan B) ; coût de `tools/call` publié pour le budget de latence |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
 | **Sortie** | `bench/resultats/P1/prep-commandes-mcp-liste.json` ; sorties brutes (logs des deux builds, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-mcp-liste/<date>/`, ignoré par git |
@@ -268,7 +268,7 @@ ce peut être moins. La durée de la remesure sera dans `seconds` et `runs[].sec
 
 `cargo deny` avec le `deny.toml` de la racine, sans exclusion (`tools/check.sh bench`).
 `rmcp` 3.10.0 (Apache-2.0), `tokio` 1.54.1 (MIT), `hyper` 1.12.0 (MIT), `hyper-util`
-0.1.21 (MIT), `serde` 1.0.229 et `serde_json` 1.0.154 (MIT OR Apache-2.0), `stats_alloc`
+0.1.21 (MIT), `serde` 1.0.229 et `serde_json` 1.0.157 (MIT OR Apache-2.0), `stats_alloc`
 0.1.10 (MIT) ; pour la liaison, `http` 1.5.0 (MIT OR Apache-2.0), `http-body` 1.1.0,
 `http-body-util` 0.1.5, `bytes` 1.12.1 et `tower-service` 0.3.3 (MIT) ; par la partie
 commune (`prep-commandes-probe`), `gdt-cpus` 0.2606.1 (MIT OR Apache-2.0) et `nix` 0.32.0

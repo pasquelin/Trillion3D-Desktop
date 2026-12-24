@@ -38,13 +38,13 @@ pub use submit::{
     BatchList, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, COPY_ACROSS_FORMATS, COPY_INSIDE_RENDER_PASS,
     COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE,
     DECLARED_ACCESSES_TABLE, DECLARED_WAITS, DRAW_WITHOUT_PIPELINE, DeclaredPass, DeclaredUse,
-    DeclaredView, DeclaredWait, EncodeReport, EntryPlaces, HeadCuts, INDIRECT_ALIGN, KeptBatch,
-    KeptEntry, KeptStale, NativeBatch, OUTSIDE_ITS_RESOURCE, PASS_COMMAND_REFUSED,
-    PIPELINE_ON_ANOTHER_OBJECT, READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS,
-    ReadRingId, SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
-    SkippedCommand, SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination,
-    check_copy_source, check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command,
-    misused_command,
+    DeclaredView, DeclaredWait, EncodeReport, EntryPlaces, HeadCuts, INDIRECT_ALIGN,
+    INTEGER_CLEAR_PAST_ZERO, KeptBatch, KeptEntry, KeptStale, NativeBatch, OUTSIDE_ITS_RESOURCE,
+    PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT, READ_OF_ANOTHER_FORMAT,
+    RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId, SKIPPED_CUT_BEFORE_NEXT_TAPE,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend, WaitOutcome,
+    check_apart, check_clear, check_copy_destination, check_copy_source, check_fill, check_inside,
+    check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
 pub use surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
@@ -311,7 +311,8 @@ pub trait DeviceBackend:
     /// Moves into `out` the timestamps the card wrote at the `begin_timing` and `end_timing`
     /// of the batches that ended, oldest first on each native queue, never one of a batch not
     /// ended: their count. At the service point of the module, off the image, called again while
-    /// it fills `out`. No wait, no allocation. By default, none.
+    /// it fills `out`. No wait, no allocation but what the native interface gives for the reading,
+    /// released before the return. By default, none.
     ///
     /// **A submission whole.** Once a submission ended, every timestamp of it is handed back
     /// within the calls of one service point, never some at one and the rest at a later one:

@@ -9,6 +9,7 @@
 //! stop), the acquisition by its own bound. Nothing allocates in its loop once its output is made;
 //! a read of the capabilities, asked by a command, is off the image.
 
+use core::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,9 +17,9 @@ use std::time::{Duration, Instant};
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
 use t3dd_gpu::{
-    DeviceObject, FinalStep, GpuDevice, GpuError, GpuSurface, ImageAccess, OutputLastWrite,
-    PresentMode, SurfaceColorSpace, SurfaceDesc, SurfaceFormat, TextureDesc, TextureFormat,
-    TextureId, TextureUsage,
+    DeviceObject, FinalStep, GpuDevice, GpuError, GpuSurface, ImageAccess, PresentMode,
+    SurfaceColorSpace, SurfaceDesc, SurfaceFormat, TextureDesc, TextureFormat, TextureId,
+    TextureUsage,
 };
 use t3dd_module::{ServiceRequester, TopicEmitter};
 use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
@@ -28,7 +29,7 @@ use crate::counters::{LostReason, OutputCounters};
 use crate::handoff::{CaseTake, DisplayCard, Handoff, SurfaceThread, WindowEntry};
 use crate::loan::{LoanState, SurfaceLoan, Waiter};
 use crate::settings::{ModeChoice, ModeReason, ResolvedMode};
-use crate::stage::{ImageSubmitted, OutputShared, OutputState};
+use crate::stage::{DrawnOutput, ImageSubmitted, OutputShared, OutputState};
 
 /// Fixed (structure): the formats of the standard range an output asks of the surface of its
 /// window, in the order it prefers them (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.13): 8-bit BGRA in
@@ -101,6 +102,8 @@ pub(crate) fn apply_mode(
 pub struct PresentThreadParts {
     /// The output.
     pub shared: Arc<OutputShared>,
+    /// The clock of the engine: when an image was handed over, for who follows the images.
+    pub clock: t3dd_base::MonotonicClock,
     /// The case of the loan of its window.
     pub loan: Arc<SurfaceLoan>,
     /// The gate of its device.
@@ -129,17 +132,81 @@ impl PresentThreadParts {
     /// The bound of one acquisition: `present.acquire_timeout_periods` periods of the display, at
     /// least one, both read at each use.
     pub(crate) fn acquire_bound(&self) -> NanoDuration {
-        NanoDuration(
-            self.shared
-                .period()
-                .0
-                .saturating_mul(u64::from(self.shared.acquire_periods())),
-        )
+        self.periods(self.shared.acquire_periods())
+    }
+
+    /// The time of `count` periods of the display, read at each use.
+    fn periods(&self, count: u32) -> NanoDuration {
+        NanoDuration(self.shared.period().0.saturating_mul(u64::from(count)))
+    }
+
+    /// What a presentation waits at most: its acquisition (`acquire_bound`), and a queue held
+    /// (`present.queue_retry_periods` periods of the display), read at each use.
+    fn bounds(&self) -> PresentBounds {
+        PresentBounds {
+            acquire: self.acquire_bound(),
+            queue: self.periods(self.shared.queue_retry_periods()),
+        }
     }
 
     /// The longest the thread sleeps: `present.rest_wake_ms`, read at each turn.
     fn rest_bound(&self) -> Duration {
         Duration::from_millis(u64::from(self.shared.rest_wake_ms()))
+    }
+}
+
+/// Fixed (structure): the pause between two tries on a queue held, short before the time a
+/// submission holds it: nothing says the queue free, and a turn without a pause would take a core.
+const QUEUE_RETRY_PAUSE: Duration = Duration::from_micros(100);
+
+/// What a presentation waits at most.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PresentBounds {
+    /// Its acquisition of an image of the layer.
+    pub acquire: NanoDuration,
+    /// A queue another thread submits on, tried again.
+    pub queue: NanoDuration,
+}
+
+/// When another image is asked for one lost on its way to the screen: at once at first, so that a
+/// window at rest shows its change at its next refresh; once the losses in a row lasted the longest
+/// sleep of the thread (`present.rest_wake_ms`), one per such sleep. A card that refuses every image
+/// never has a scene at rest drawn at each refresh for nothing.
+#[derive(Default, Debug)]
+pub(crate) struct LostImages {
+    /// When the first and the last of the losses in a row came; `None` once an image is presented.
+    row: Option<(Instant, Instant)>,
+    /// When the next image is asked, the losses having lasted.
+    ask_at: Option<Instant>,
+}
+
+/// Fixed (structure): the sleeps without a loss that end a row of losses. The next image of a row put
+/// off comes within two: the one it waits, and the one the thread may be in as it ends.
+const QUIET_RESTS: u32 = 3;
+
+impl LostImages {
+    /// An image lost at `now`: whether another is asked at once, else at the end of `rest`.
+    pub(crate) fn lost(&mut self, now: Instant, rest: Duration) -> bool {
+        let since = match self.row {
+            Some((since, last)) if now.duration_since(last) < rest * QUIET_RESTS => since,
+            _ => now,
+        };
+        self.row = Some((since, now));
+        if now.duration_since(since) < rest {
+            return true;
+        }
+        self.ask_at = Some(now + rest);
+        false
+    }
+
+    /// An image presented: the losses are over.
+    pub(crate) fn presented(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether the image put off is asked now, once; `now` read only when one is.
+    pub(crate) fn due(&mut self, now: impl FnOnce() -> Instant) -> bool {
+        self.ask_at.take_if(|at| *at <= now()).is_some()
     }
 }
 
@@ -227,12 +294,11 @@ pub fn run(
     // The mode `present.mode` named when it was last set on the surface: set again when the
     // setting changes, and on each surface taken.
     let mut mode_set: Option<ModeChoice> = None;
+    let mut lost = LostImages::default();
     shared.set_alive(true);
     let end = loop {
         #[cfg(test)]
-        shared
-            .turns
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        shared.turns.fetch_add(1, Ordering::Relaxed);
         if stop() || parts.loan.wanted_back() {
             break ThreadEnd::Asked;
         }
@@ -262,8 +328,8 @@ pub fn run(
                     kept.size = Some(asked);
                     match on {
                         SurfaceThread::Main => {
-                            // The notices waiting stay in their ring: presented at the return,
-                            // late.
+                            // The notices waiting stay in their ring, answered at the return:
+                            // presented late, or lost when their output was made again.
                             lent_while_waiting = shared.in_flight.waiting() > 0;
                             parts.loan.lend_for_resize(surface, asked);
                             parts.client.wake_loop();
@@ -346,12 +412,18 @@ pub fn run(
                 }
             }
             while let Some(notice) = shared.next_notice() {
-                let presented = present_one(parts, surface, notice);
-                if lent_while_waiting && presented.is_some() {
-                    OutputCounters::count(&shared.counters.loan_delayed);
+                let image = notice.image.0;
+                let presented = present_one(parts, surface, notice, &mut lost);
+                if presented.is_some() {
+                    shared.events.note_presented(image, &parts.clock);
+                    if lent_while_waiting {
+                        OutputCounters::count(&shared.counters.loan_delayed);
+                    }
                 }
                 shared.in_flight.notice_handled(presented);
+                shared.wake_held_stage();
             }
+            shared.events.note_shown(surface.presented_times());
             lent_while_waiting = false;
             // While it presents, the displays are read again only where no notice of the
             // system says a display plugged (`window.display.poll_ms`, §3.8 point 4); never at
@@ -371,6 +443,9 @@ pub fn run(
             continue;
         }
         class_due(parts, pose_class);
+        if lost.due(Instant::now) {
+            shared.ask_image();
+        }
         thread::park_timeout(parts.rest_bound());
     };
     ending.end = end;
@@ -663,6 +738,8 @@ fn settle(
             }
         }
     }
+    // Made, or made again: it shows nothing drawn for it, and at rest nothing else asks an image.
+    shared.ask_image();
     shared.set_state(OutputState::Running);
     Ok(())
 }
@@ -909,10 +986,7 @@ pub(crate) fn reread(
         return Ok(ReadEnd::DeviceAway);
     };
     #[cfg(test)]
-    parts
-        .shared
-        .read_attempts
-        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    parts.shared.read_attempts.fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     let fault = parts.shared.read_fault();
     #[cfg(test)]
@@ -952,10 +1026,7 @@ pub(crate) fn reread(
         ..parts.handoff.surface_desc(extent, format)
     };
     #[cfg(test)]
-    parts
-        .shared
-        .configures
-        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    parts.shared.configures.fetch_add(1, Ordering::Relaxed);
     surface
         .configure(&device, &desc)
         .map_err(|error| error.code())?;
@@ -964,6 +1035,8 @@ pub(crate) fn reread(
     }
     reference.take_from(scratch);
     say_hdr_changed(parts, reference);
+    // Configured again, it shows nothing drawn for it (`settle`).
+    parts.shared.ask_image();
     Ok(ReadEnd::Configured)
 }
 
@@ -990,7 +1063,10 @@ fn make_output(
         &TextureDesc::one_level(
             extent,
             format,
-            TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+            // Filled by the copy of the image shown, or drawn by a final pass.
+            TextureUsage::COPY_SOURCE
+                .with(TextureUsage::COPY_DESTINATION)
+                .with(TextureUsage::RENDER_TARGET),
             parts.account,
             parts.name,
         ),
@@ -1014,56 +1090,86 @@ pub(crate) fn make_output_for_tests(
 }
 
 /// Presents the image of `notice` on `surface`: the value of the main queue its presentation
-/// signals, or `None` when it was not presented, counted.
+/// signals, or `None` when it was not presented, counted; another image is then asked in its place,
+/// as `lost` says.
 pub(crate) fn present_one(
     parts: &PresentThreadParts,
     surface: &mut GpuSurface,
     notice: ImageSubmitted,
+    lost: &mut LostImages,
 ) -> Option<u64> {
     let counters = &parts.shared.counters;
     #[cfg(test)]
     assert!(!parts.shared.take_panic(), "a panic asked by a test");
-    if !notice.shown {
+    let Some(drawn) = notice.shown else {
         OutputCounters::count(&counters.empty);
         return None;
-    }
+    };
     let Some(device) = parts.access.enter() else {
         counters.lose(LostReason::DeviceEnded);
         return None;
     };
-    let Some((output, _)) = parts.shared.output() else {
+    // Made again since (a resize, another format): the output there now has received nothing, and
+    // the one drawn into does not have the size of the surface.
+    let presented = if parts.shared.output().map(|(output, _)| output) != Some(drawn.texture) {
         counters.lose(LostReason::Recreating);
-        return None;
+        None
+    } else {
+        present_output(
+            surface,
+            &device,
+            notice.image,
+            drawn,
+            parts.bounds(),
+            counters,
+        )
     };
-    present_output(
-        surface,
-        &device,
-        notice.image,
-        output,
-        parts.acquire_bound(),
-        counters,
-    )
+    let shared = &parts.shared;
+    let again = if presented.is_some() {
+        counters.note_presented(notice.stage, notice.image.0);
+        lost.presented();
+        // The stage first: a new one never comes with a number of the one before.
+        let stage = shared.stage.load(Ordering::Acquire);
+        let begun = (stage, shared.image.load(Ordering::Relaxed));
+        shared
+            .painted
+            .presented(drawn.texture, (notice.stage, notice.image.0), begun)
+    } else {
+        // At rest nothing else would, and the window would keep what it showed. The one place an
+        // image lost here is asked again, whether a pass or the painter of the window drew it.
+        lost.lost(Instant::now(), parts.rest_bound())
+    };
+    if again {
+        shared.ask_image();
+    }
+    presented
 }
 
 /// Presents `output` on `surface` of `device` for the image `frame`, by a copy at the last
-/// moment, an acquisition bounded by `timeout`: the value of the main queue its presentation
-/// signals, or `None` when it was not presented, counted in `counters`
-/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7, `stale_layer_image_is_replaced_once`). An image of the
-/// layer that no longer fits it (held from before a change of the layer, or made before it and
-/// delivered after it) is let go by the card, counted `stale_images`, and replaced once in the
-/// same turn, by one bounded acquisition: never twice; a replacement that does not fit either is
-/// the image lost `Recreating`, the turn after the surface made again presenting. No allocation.
+/// moment that starts from what its graph left it in, its waits bounded by `bounds`: the
+/// value of the main queue its presentation signals, or `None` when it was not presented, counted
+/// in `counters`
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md`
+/// §3.7, `stale_layer_image_is_replaced_once`). An image of the layer that no longer fits it (held
+/// from before a change of the layer, or made before it and delivered after it) is let go by the
+/// card, counted `stale_images`, and replaced once in the same turn, by one bounded acquisition:
+/// never twice; a replacement that does not fit either is the image lost `Recreating`, the turn
+/// after the surface made again presenting. A queue another thread submits on refuses the
+/// presentation, and the surface keeps the image: acquired again at once and tried again, until
+/// the bound of the queue. No allocation.
 pub fn present_output(
     surface: &mut GpuSurface,
     device: &GpuDevice,
     frame: FrameIndex,
-    output: TextureId,
-    timeout: NanoDuration,
+    output: DrawnOutput,
+    bounds: PresentBounds,
     counters: &OutputCounters,
 ) -> Option<u64> {
     let mut replaced = false;
+    let mut held_since: Option<Instant> = None;
+    let queue_bound = Duration::from_nanos(bounds.queue.0);
     loop {
-        let image = match surface.acquire(device, timeout) {
+        let image = match surface.acquire(device, bounds.acquire) {
             Ok(Some(image)) => image,
             Ok(None) => {
                 counters.lose(LostReason::AcquireTimeout);
@@ -1077,15 +1183,14 @@ pub fn present_output(
         match surface.present(
             device,
             frame,
-            output,
+            output.texture,
             image,
             FinalStep::Copy {
-                last_write: OutputLastWrite::COPY_WRITE,
+                last_write: output.left,
             },
             None,
         ) {
             Ok(ticket) => {
-                OutputCounters::count(&counters.presented);
                 return Some(ticket.point.value);
             }
             Err(error) if error.code() == t3dd_gpu::codes::SURFACE_IMAGE_STALE => {
@@ -1095,6 +1200,12 @@ pub fn present_output(
                     return None;
                 }
                 replaced = true;
+            }
+            Err(GpuError::QueueBusy)
+                if held_since.get_or_insert_with(Instant::now).elapsed() < queue_bound =>
+            {
+                // A sleep, never a park: a park would take the wake of a stop or of a notice.
+                thread::sleep(QUEUE_RETRY_PAUSE);
             }
             Err(_) => {
                 counters.lose(LostReason::RejectedByApi);

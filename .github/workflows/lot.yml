@@ -1,0 +1,73 @@
+# The check of a lot, on the machines of GitHub: each time the branch of a lot moves, the crates
+# it touches are linted and tested, and those that depend on them are compiled
+# (`tools/check.sh --lot`). It keeps the machine of work for what needs a real graphics card: the
+# sealed tests of drawing and the benches. The complete check, on every system, runs when develop
+# moves (ci.yml).
+name: lot
+
+on:
+  push:
+    branches: ["lot/**"]
+
+# Only the head of a lot counts.
+concurrency:
+  group: lot-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # The version of ci.yml.
+  CARGO_NEXTEST_VERSION: 0.9.154
+  T3DD_CHECK_JOBS_DIVISOR: "1"
+  # See ci.yml.
+  T3DD_CHECK_NICE: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lot:
+    name: Check of the lot (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # A branch `lot/<name>-faute` holds a fault on purpose, to see its test fail: Linux alone,
+        # which has no queue. Such a branch is never merged, and it is deleted once read. A branch
+        # `lot/windows-<name>` corrects Windows: Windows, beside the systems of every lot; its branch
+        # of a fault, Windows alone, where the test must fail.
+        os: ${{ startsWith(github.ref_name, 'lot/windows-') && (endsWith(github.ref_name, '-faute') && fromJSON('["windows-latest"]') || fromJSON('["windows-latest", "macos-latest", "ubuntu-latest"]')) || endsWith(github.ref_name, '-faute') && fromJSON('["ubuntu-latest"]') || fromJSON('["macos-latest", "ubuntu-latest"]') }}
+    steps:
+      # The whole history: the check compares the lot with the commit of develop it left from.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update --profile minimal
+      # The text of the editor finds the fonts of the system through fontconfig, whose headers
+      # the machines of GitHub leave out under Linux.
+      - name: Headers of fontconfig (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libfontconfig-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install cargo-nextest
+        run: cargo install cargo-nextest --version "$CARGO_NEXTEST_VERSION" --locked
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # Windows leaves the steps that read the text of the repository, the same on every system, to
+      # Linux, as ci.yml does; `hardcoded` never ends there (issue #146).
+      - name: Check of the lot
+        run: >-
+          tools/check.sh --lot --base "$(git merge-base origin/develop HEAD)"
+          ${{ runner.os == 'Windows' && 'clippy clippy-all-features test test-all-features settings-no-default profiling-full command-parity math-api bridge-alloc' || '' }}
+        env:
+          # See ci.yml: the virtual machines may hide the time-stamp counter of the processor.
+          TRACY_NO_INVARIANT_CHECK: "1"

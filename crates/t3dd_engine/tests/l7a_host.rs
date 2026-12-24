@@ -481,7 +481,10 @@ fn file_value_out_of_bounds_reported_with_its_range() {
 fn foundation_settings_take_effect_at_the_next_lot() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = project.launch(&[], &[]);
+    // Two workers of frame at the start, whatever the machine gives: the one written at the end is
+    // a change on a machine of few cores too.
+    let frame_workers = format!("{}=2", t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME);
+    let mut host = project.launch(&["--set", &frame_workers], &[]);
     // Memory: the retention of the arenas in force for the arenas made after.
     set_done(
         &mut host,
@@ -1079,14 +1082,18 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
     drop(served.end());
 }
 
-/// The values of `--set` that read the pressure of the memory at its longest interval, at rest as
-/// in play.
-fn slowest_pressure() -> (String, String) {
-    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
+/// The values of `--set` that read the pressure of the memory every `interval_ms`, at rest as in
+/// play.
+fn pressure_every(interval_ms: u32) -> (String, String) {
     (
-        format!("memory.pressure.poll_interval_ms={longest}"),
-        format!("memory.pressure.idle_poll_max_ms={longest}"),
+        format!("memory.pressure.poll_interval_ms={interval_ms}"),
+        format!("memory.pressure.idle_poll_max_ms={interval_ms}"),
     )
+}
+
+/// `pressure_every` at the longest interval.
+fn slowest_pressure() -> (String, String) {
+    pressure_every(t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST)
 }
 
 #[test]
@@ -1156,6 +1163,62 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
         rounds += 1;
         assert!(rounds < SETTLE_ROUNDS, "the pressure never stays");
     }
+}
+
+/// Without a worker of service, the loop plays the work of the service itself: attached once in a
+/// run, its rounds at rest allocate nothing but the reading of the pressure. Fault posed: the
+/// player attached anew at each slice → an arena made at each round.
+#[test]
+fn service_only_rest_without_a_worker_allocates_nothing() {
+    // Fixed (test): the rounds of the longer run, past the one of the shorter.
+    const MORE_ROUNDS: u64 = 3;
+    let _alone = alone();
+    let project = Project::new(None);
+    let (interval, ceiling) =
+        pressure_every(t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_LOWEST);
+    let mut host = project.launch(
+        &[
+            "--set",
+            &interval,
+            "--set",
+            &ceiling,
+            "--set",
+            "task.service_workers=0",
+        ],
+        &[],
+    );
+    let reading = probe_allocations();
+    let lot = host.service_loop();
+    // A run of the loop until its pressure was read `rounds` times.
+    let mut run = |rounds: u64| {
+        let due = core::cell::Cell::new(lot.next_pressure_reading());
+        let read = core::cell::Cell::new(0);
+        allocations_of!(|| {
+            lot.run_until(&|lot| {
+                let next = lot.next_pressure_reading();
+                if due.replace(next) != next {
+                    read.set(read.get() + 1);
+                }
+                read.get() >= rounds
+            });
+        })
+    };
+    // What the start left is played, and every ring made.
+    let _settled = run(SETTLE_ROUNDS);
+    for _ in 0..SETTLE_ROUNDS {
+        let level = t3dd_alloc::pressure();
+        let (one, more) = (run(1), run(1 + MORE_ROUNDS));
+        // A change of the pressure gives a fact to push: the runs are taken again.
+        if t3dd_alloc::pressure() == level {
+            assert_eq!(
+                more,
+                one + MORE_ROUNDS * reading,
+                "a round at rest without a worker of service allocates more than the reading"
+            );
+            return;
+        }
+    }
+    panic!("the pressure never stays");
 }
 
 /// The allocations one reading of the pressure of the system makes, in the allocator.

@@ -170,6 +170,16 @@ la montée en charge suit le travail. Politique `chain` (celle-ci) ou `burst` (r
 d'un coup autant de dormeurs que de tâches posées, jusqu'à `task.wake_burst_ratio` des workers de la famille) :
 mesuré (partie B, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : 20,5 contre 16,3 µs, dans le bruit (15,9 µs), donc le repli `chain`.
 
+**Réveiller tout le monde, chacun une fois** (issue #140). Un changement de classe ou de placement, une mesure de
+tous les cœurs et l'arrêt réveillent chaque dormeur des deux familles une seule fois. Celui qui réveille écrit le
+changement, passe une barrière, puis parcourt le masque des dormeurs une fois. Un worker qui s'endort derrière ce
+parcours lit le changement dans la dernière vérification de son sommeil, après sa propre barrière : la classe et le
+placement en font partie. Coût : deux lectures par sommeil, rien par tâche. Un bit déjà pris par un autre rend le compte
+des chercheurs par la règle de celui qui part, donc un réveil laissé à ce compte est transmis. Essais :
+`a_change_of_class_or_placement_wakes_each_worker_once`,
+`a_worker_about_to_sleep_takes_the_class_changed_meanwhile`, `wake_protocol_targeted_wake_all_passes_a_wake_on`,
+`wake_protocol_targeted_wake_all_leaves_no_change_unseen`.
+
 **Réveil d'avance.** Le conducteur peut appeler `prewake(n)` un peu avant le début d'une frame
 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` connaît l'échéance) : n workers sortent du sommeil et tournent pendant leur
 rotation, prêts quand les racines arrivent. Sans appel, rien ne change. Délai : la
@@ -180,6 +190,32 @@ dernier worker de service qui s'endort, s'il reste un minuteur armé, dort avec 
 échéance (`park_timeout`) jusqu'au plus proche ; armer un minuteur plus proche le réveille
 pour qu'il recalcule. **Sans minuteur armé, tous les workers dorment sans échéance : zéro
 réveil par seconde.**
+
+**Sans worker d'une famille, la boucle qui joue ce travail dort parmi les dormeurs de cette famille** (issues #161 et #166 ;
+`LoopPlayer::falls_asleep`, API : [`009`](009-ordonnanceur-api-publique.md)). C'est le protocole d'un worker : elle pose son bit
+dans chaque famille sans worker, passe une seule barrière, puis regarde une dernière fois s'il reste du travail de l'une
+d'elles. S'il en reste, elle joue au lieu de dormir. Celui qui pose une tâche d'une de ces familles, ou un minuteur sans
+worker de service, prend son bit et la réveille par le réveil de sa propre attente. À son réveil, elle retire ses bits et rend
+le compte de chercheur de chaque famille où un autre l'a pris. Trois règles la distinguent d'un worker :
+
+- Elle ne prend pas le rôle de gardien du temps. Elle lit l'échéance après avoir posé son bit, et dort jusqu'à elle au plus.
+- Un fil attaché qui gardait le temps pendant son attente, ou qu'une échéance vient de réveiller, puis joue ou finit son
+  attente, passe l'échéance à un dormeur du service. Une échéance plus proche posée entre-temps n'avait été dite qu'à lui.
+  Le dernier worker de service fait de même quand il part, et aussi quand il prend une tâche avant de partir.
+- Une tâche d'une famille qui a des workers ne la réveille pas : ils la jouent. `task.service_helps_frame` vaut « non » tant
+  qu'il n'y a aucun worker de service : il ne la fait pas réveiller par une tâche de frame.
+
+Le réglage qui retire le dernier worker d'une famille réveille chaque boucle, une fois les comptes écrits : une boucle endormie
+sur les comptes d'avant les relit. Avec un worker dans chaque famille, rien ne s'ajoute au post d'une tâche. Preuves : quatre scénarios
+du modèle `loom` (`wake_protocol_targeted_a_loop_misses_no_post_nor_deadline`,
+`wake_protocol_targeted_a_loop_of_two_families_misses_no_post`,
+`wake_protocol_targeted_a_keeper_hands_the_time_to_the_loop`,
+`wake_protocol_targeted_a_participant_woken_for_a_deadline_passes_it_on`) ; essais `a_loop_asleep_is_woken_by_each_family_without_a_worker`,
+`a_loop_asleep_beside_workers_is_among_no_sleeper`,
+`a_loop_asleep_follows_the_deadline_of_the_timers`, `the_last_worker_of_service_passes_the_time_to_the_loop`,
+`the_last_worker_that_takes_work_hands_the_time_to_an_attached_sleeper` et
+`a_wait_that_ends_as_a_deadline_wakes_it_passes_the_deadline_on` (`t3dd_tasks`). La boucle réveillée au départ du dernier
+worker : `the_workers_of_service_taken_away_in_a_sleep_wake_the_loop` (`t3dd_frame`).
 
 **Au repos, avec les modules par défaut, ce n'est pas zéro, et le design le dit.** Les
 réveils au repos sont exactement ceux des minuteurs que les modules actifs déclarent. Dans

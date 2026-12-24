@@ -661,7 +661,7 @@ impl Verifier {
     }
 
     /// Whether it judges now.
-    fn tracks(&self) -> bool {
+    pub(crate) fn tracks(&self) -> bool {
         // Acquire: a judgement that reads it on reads the state the service point reserved.
         self.tracking.load(Ordering::Acquire)
     }
@@ -963,6 +963,27 @@ impl Verifier {
         self.state.try_borrow_mut().ok()
     }
 
+    /// For the tests: the layout of the first level of `texture`, seen in a list judged.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn layout_of(&self, texture: TextureId) -> Option<Layout> {
+        // A judgement of another thread holds it for the time of a send.
+        let state = loop {
+            if let Ok(state) = self.state.try_borrow() {
+                break state;
+            }
+            std::thread::yield_now();
+        };
+        let raw = texture.raw();
+        let tracked = state.held(Seat {
+            texture: true,
+            index: raw.index(),
+        })?;
+        (tracked.generation == raw.generation().get())
+            .then(|| state.cases.get(widen(tracked.first)))
+            .flatten()
+            .map(|case| case.layout)
+    }
+
     /// Whether the queues must be reread: called by whoever gave the state back, after it did.
     /// `true` when a judgement was refused while the state was taken, and also when one that
     /// found it taken is still trying again (it may be refused yet). Only the refusals are taken
@@ -1186,23 +1207,8 @@ impl Judged<'_> {
 
     /// Replays the passes of `view`, each access against the state before its pass.
     fn replay(&mut self, queues: &QueueMap, view: DeclaredView<'_>) -> Result<(), GpuError> {
-        for (pass, uses, cuts) in view.each_pass() {
-            for cut in cuts {
-                match *cut {
-                    SyncCut::Layout {
-                        texture,
-                        range,
-                        from,
-                        to,
-                    } => self.change_layout(pass.pass, texture, range, (from, to))?,
-                    SyncCut::Discard { texture } => {
-                        if let Some(seat) = self.seat(DeviceObject::Texture(texture)) {
-                            self.change(seat, |tracked| tracked.produced = false);
-                        }
-                    }
-                    SyncCut::Stages { .. } | SyncCut::Alias { .. } | SyncCut::Handoff { .. } => {}
-                }
-            }
+        for (pass, uses, cuts, changes) in view.each_pass() {
+            self.change_textures(pass.pass, cuts)?;
             // Its cuts read once for the pass, every access judged against what they join.
             let border = Border::of(queues, view.waits, cuts, (pass.pass, pass.queue));
             for (rank, used) in (0_u32..).zip(uses) {
@@ -1210,6 +1216,29 @@ impl Judged<'_> {
             }
             for used in uses {
                 self.apply(pass.queue, used);
+            }
+            // What the pass leaves its textures in, after its accesses: what the next one finds.
+            self.change_textures(pass.pass, changes)?;
+        }
+        Ok(())
+    }
+
+    /// Replays the cuts of `cuts`, of the pass `pass`, that change what a texture holds.
+    fn change_textures(&mut self, pass: u32, cuts: &[SyncCut]) -> Result<(), GpuError> {
+        for cut in cuts {
+            match *cut {
+                SyncCut::Layout {
+                    texture,
+                    range,
+                    from,
+                    to,
+                } => self.change_layout(pass, texture, range, (from, to))?,
+                SyncCut::Discard { texture } => {
+                    if let Some(seat) = self.seat(DeviceObject::Texture(texture)) {
+                        self.change(seat, |tracked| tracked.produced = false);
+                    }
+                }
+                SyncCut::Stages { .. } | SyncCut::Alias { .. } | SyncCut::Handoff { .. } => {}
             }
         }
         Ok(())

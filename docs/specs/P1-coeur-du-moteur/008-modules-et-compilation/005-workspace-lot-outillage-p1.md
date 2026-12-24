@@ -390,6 +390,11 @@ d'un essai.
   `the_end_of_a_tree_reaches_a_program_whose_parent_ended`, `a_tree_taken_back_gets_no_signal`,
   `a_launcher_stopped_by_a_signal_ends_its_tree`,
   `a_launcher_frozen_freezes_its_tree_and_resumed_resumes_it`. Chacun tombe sans sa correction.
+  L'horloge de la limite d'un essai est donnée au build. `a_build_past_its_limit_is_stopped_with_what_it_started`
+  et `a_trial_past_its_longest_time_is_stopped_and_gives_no_figure` la font passer eux-mêmes, quand
+  le programme a dit ce que l'essai regarde. La vitesse de la machine n'y change rien : la limite
+  qui double de 2 à 32 s n'existe plus (issue 121). `the_limit_passes_only_while_the_build_runs`
+  prouve l'horloge de la machine.
 
 **Tests.** Les tests de `bench-runner` passent dans le workspace ; une série d'essai de bout
 en bout sur un workspace d'essai, avec un faux `cargo` qui enregistre ce qu'il reçoit
@@ -535,6 +540,26 @@ demande D5.
 | le suffixe `_unchecked` sur une fonction sûre d'une bibliothèque, **tranché** (A6 (a), DEC-224) | refusé seulement sur une fonction **définie chez nous** ; l'appel d'une fonction tierce admis (un appel `unsafe` reste refusé par `unsafe_code = "forbid"`) |
 | `&'static mut` pris pour un `static mut`, **tranché** (A6 (a), DEC-224) | `syn` distingue l'élément `static mut` (refusé) du type `&'static mut` (admis, le compilateur en tient la sûreté) ; l'alias de `prep-ecs` peut partir |
 | `[lints.cargo] unused_dependencies = "deny"` dans les bancs | §15.6 |
+
+**Le contrôle d'un lot qui corrige Windows** (précision du 2026-12-22, issue #134). GitHub contrôle
+une branche `lot/windows-…` sous Windows, macOS et Linux : une partie de l'éditeur ne compile que sous
+macOS, et un lot Windows peut y toucher. Sa branche de faute, `lot/windows-…-faute`, est contrôlée sous Windows seul : c'est là que l'essai doit échouer.
+Sous Windows, les étapes `fmt`, `conformity`, `hardcoded` et `sealed-draw` ne tournent pas. Les trois
+premières lisent des textes et tournent sous Linux ; la dernière demande Metal.
+
+**La durée limite d'un essai** (précision du 2026-12-22, issue #160). Sur tous les systèmes,
+`cargo-nextest` arrête un essai après dix minutes et le dit en échec, par son nom. Sans cela, un essai
+qui attend sans fin cache le résultat de tous les autres. La limite est dans `.config/nextest.toml`.
+
+**Les renvois vers un fichier absent** (précision du 2026-12-22, issues #41, #76, #102 et #107).
+Un renvoi mort ne dit plus où lire la raison. Le contrôle le refuse à trois endroits. Il
+compare les chemins à la liste des fichiers qu'il a déjà : il n'ouvre pas le fichier visé.
+
+| Refus | Section | Ce qui est refusé |
+|-------|:-:|-------------------|
+| `table-design-missing` | 5 | une ligne de `tools/crates.tsv` nomme un design qui n'existe pas, que la crate ait du code ou non ; dit une fois par design, à la première ligne qui le nomme |
+| `dead-link` | 3 | un lien relatif d'un fichier `.md` de `docs/specs/` vise un fichier ou un dossier absent du dépôt. **Limites** : seule la forme `[texte](cible)` est lue, hors du code ; ni la partie après `#`, ni une adresse de site, ni un chemin qui commence par `/` ne sont vérifiés |
+| `origin-document-missing` | 7 | le texte `origin` d'un réglage nomme un fichier `docs/….md` absent du dépôt, dans toutes les crates, crates-frontière comprises. **Limite** : la section ou le numéro qui suit le chemin n'est pas vérifié |
 
 **Preuve qu'il ne laisse rien passer de ce que le script refusait.** Avant de retirer le
 script, LT4 écrit un **corpus de cas**, reconstruit depuis les cas rejoués par les lots du
@@ -1064,3 +1089,23 @@ ceux qui étaient en cours à la validation, `prep-pistes` et `prep-commandes-re
 2026-11-19 (`002c127`, `cd6f691`) ; un banc préparatoire écrit après LT2 prend `bench-runner` comme
 membre du workspace et demande à LT ce qu'il lui faut (§14, §15.5).
 
+**Les lecteurs d'une source Rust** (précision du 2026-12-22, issue #81). Un outil ou un essai
+qui lit une source prend un lecteur de ce tableau. Il n'écrit jamais le sien :
+
+| Lecture | Son écriture | Qui s'en sert |
+|---|---|---|
+| en arbre (`syn`) | `with_rust_text` et `with_rust_file`, dans `xtask` | `hardcoded`, `math_api`, les réglages de compilation, le graphe des crates |
+| en jetons (`proc-macro2`) | `with_tokens`, dans `conformity-check` | `conformity`, l'emploi des maths dans `xtask` |
+| signe par signe, pour les essais | `comment_end` et `literal_at`, dans `t3dd_base::test_support` ; `without_comments`, `without_items`, `texts_in` et `code_files` en sortent | les essais qui lisent des sources : `xtask`, `t3dd_editor`, `t3dd_ecs`, `t3dd_frame`, `t3dd_engine`, `t3dd_settings`, `t3dd_mcp`, `t3dd_link` |
+
+- `hardcoded` et `math_api` ne prennent pas le lecteur des essais. Elles ont besoin des positions, de
+  la documentation et des attributs, que ce lecteur retire.
+- `rust_text::Strings`, dans `xtask`, suit les chaînes d'un attribut. L'outil livré s'en sert, et une
+  aide d'essai n'entre pas dans un outil livré.
+- `t3dd_command::test_support` ne lit aucune source elle-même (issue #154). Son option
+  `test-support` n'allume aucune option de `t3dd_base`. L'essai qui appelle `refusals_written_once`
+  lui donne donc le code, lu par `code_files`.
+
+**Un saut dans l'étape `bridge-alloc`** (précision du 2026-12-22, issue #142). L'étape lit la raison
+depuis le premier `skipped:` de la ligne jusqu'à sa fin. Seule la raison « aucune carte au
+plancher » passe.

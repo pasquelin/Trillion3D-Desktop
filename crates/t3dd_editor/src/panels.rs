@@ -26,8 +26,8 @@ use t3dd_controls::widgets::holds;
 use t3dd_controls::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
     ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
-    FormValue, Intent, LogWords, Look, Models, Order, ScrolledTree, Small, TileIntent, TileLay,
-    TileSpec, ToolHost, TreeSpec,
+    FormValue, Intent, LogWords, Look, Models, Order, Rows, ScrolledTree, Scroller, Small,
+    TileIntent, TileLay, TileSpec, ToolHost, TreeSpec,
 };
 
 /// What a library keeps: the kind it looks at, or, for the welcome, its recent documents in front;
@@ -402,6 +402,13 @@ const GAME_SETUP_FOLDED: u32 = {
     folded
 };
 
+/// The sections of the debugging folded at the opening: the scene, the threads, the device, read
+/// less often than what moves.
+const DEBUG_FOLDED: u32 = {
+    use crate::debug::rows::Section;
+    1 << Section::Scene as u32 | 1 << Section::Threads as u32 | 1 << Section::Device as u32
+};
+
 impl Folds {
     pub(crate) const OPENING: Self = Self {
         folded: {
@@ -409,6 +416,7 @@ impl Folds {
             folded[PanelId::Properties.rank()] = PROPERTIES_FOLDED;
             folded[PanelId::GameSetup.rank()] = GAME_SETUP_FOLDED;
             folded[PanelId::Quality.rank()] = 1 << QUALITY_DIAGNOSTIC;
+            folded[PanelId::Debug.rank()] = DEBUG_FOLDED;
             folded
         },
     };
@@ -453,7 +461,7 @@ impl Folds {
 
     /// What the sections `shown` (a bit each) of `panel` show as a whole: folded when none is
     /// open, none shown included (the button of a panel of sections is never greyed).
-    fn shown(&self, panel: PanelId, shown: u32) -> FoldShown {
+    pub(crate) fn shown(&self, panel: PanelId, shown: u32) -> FoldShown {
         if self.folded[panel.rank()] & shown == shown {
             FoldShown::Folded
         } else {
@@ -485,10 +493,11 @@ const fn sections(first: u8, count: usize) -> u32 {
 
 /// The sections `panel` shows, a bit each, `chosen` when an entity is chosen: those the button of
 /// its head folds and opens; none for a panel with no sections.
-fn sections_of(panel: PanelId, chosen: bool) -> u32 {
+pub(crate) fn sections_of(panel: PanelId, chosen: bool) -> u32 {
     match panel {
         PanelId::Quality => sections(0, QUALITY_SECTIONS.len()),
         PanelId::Generation => sections(0, GENERATION_SECTIONS.len()),
+        PanelId::Debug => sections(0, crate::debug::rows::Section::ALL.len()),
         // The project, this scene, the groups of the character, the sequence the game starts with
         // and its groups.
         PanelId::GameSetup => sections(
@@ -820,21 +829,31 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
     ),
 ];
 
-/// The search of the properties (§3.1): a line under the title, the search across it; a rule under
-/// it. The body under it.
-fn properties_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
+/// The search of the panel `panel` (§3.1): a line under the title, the search across it, the places
+/// of its `N` buttons after it; a rule under it. The body under it, then those places.
+pub(crate) fn search_band<const N: usize>(
+    paint: &mut Paint<'_>,
+    panel: PanelId,
+    body: Rect,
+) -> (Rect, [Rect; N]) {
     let chart = theme::chart();
     let (inset, control) = (paint.p(chart.inset), paint.p(chart.control));
     let (bar, rest) = body.split_top(control + crate::numbers::TWICE * inset);
-    if let Some(index) = crate::ui::search_of(PanelId::Properties) {
-        let search = Rect {
-            h: control,
-            ..bar.inset(inset)
-        };
+    let mut search = Rect {
+        h: control,
+        ..bar.inset(inset)
+    };
+    let gap = paint.inputs.look.gap;
+    let mut buttons = [Rect::default(); N];
+    for button in buttons.iter_mut().rev() {
+        *button = search.square_at_end(control);
+        search.w -= control + gap;
+    }
+    if let Some(index) = crate::ui::search_of(panel) {
         paint.search(search, index);
     }
     paint.rule(body.x, bar.bottom() - paint.edge(), body.w);
-    rest
+    (rest, buttons)
 }
 
 /// Paints the panel `panel` at `rect` titled `title`, holding only its empty state: `icon` and
@@ -845,8 +864,8 @@ pub(crate) fn empty_panel(
     (panel, title): (PanelId, Label),
     (icon, sentence): (Icon, Label),
 ) {
-    let body = paint.panel(rect, (panel, title), None, None);
-    empty(paint, body, icon, sentence);
+    let (body, _) = paint.panel(rect, (panel, title), None, None);
+    paint.empty(body, (icon, sentence), None);
 }
 
 /// Fixed (structure): the sections of the quality of the rendering, in the order of the editor of
@@ -892,10 +911,9 @@ pub(crate) fn quality(
 ) {
     let panel = PanelId::Quality;
     let shown = folds.shown(panel, sections_of(panel, false));
-    let body = paint.panel(rect, (panel, Label::PanelQuality), Some(shown), None);
+    let (body, _) = paint.panel(rect, (panel, Label::PanelQuality), Some(shown), None);
     let area = lines_area(paint, body);
     let QualityTexts { scroll, value } = texts;
-    scroll.end_seen = false;
     let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
     for (section, title) in (0..).zip(QUALITY_SECTIONS) {
         let open = folds.open(panel, section);
@@ -948,7 +966,7 @@ pub(crate) fn quality(
             return;
         }
     }
-    lines.finish(scroll, &mut paint.inputs.scroll_ends);
+    lines.finish(&mut paint.inputs.scroll_ends);
 }
 
 /// Writes in `out` what the field of the mode of the resolution reads: the mode chosen and its
@@ -1010,11 +1028,14 @@ fn write_mode_words(
     }
 }
 
+/// Fixed (structure): the button that folds all of a panel of the low band, waiting for the engine.
+const FOLD_WAITS: (Icon, Hit) = (Icon::Collapse, Hit::Inert(0));
+
 /// The tool of the head of the history, `empty` or not: it clears it, or, with nothing to clear,
 /// is greyed and says so.
 fn history_clear(empty: bool) -> (Icon, Hit) {
     let hit = if empty {
-        Hit::Refused(Label::HistoryClearNone)
+        Hit::Refused(0, Label::HistoryClearNone)
     } else {
         Hit::Act(Action::ClearHistory)
     };
@@ -1029,21 +1050,20 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     let history = &editor.history;
     let (done, undone) = history.depths();
     let tool = history_clear(done + undone == 0);
-    let (_, body, _) = band_card(
-        paint,
+    let (body, _) = paint.panel(
         rect,
         (PanelId::History, Label::PanelHistory),
+        None,
         Some(tool),
     );
     if done + undone == 0 {
         // Nothing to scroll: its end is its top.
         paint.inputs.scroll_ends[PanelId::History.rank()] = 0.0;
-        empty(paint, body, Icon::History, Label::HistoryEmpty);
+        paint.empty(body, (Icon::History, Label::HistoryEmpty), None);
         return;
     }
     let row = paint.p(theme::chart().control);
     let area = lines_area(paint, body);
-    let shown = usize::try_from((area.h / row).max(0)).unwrap_or(0);
     // The first row, before every edit: the scene as it opened, or, once older steps were
     // forgotten, the oldest step kept, as the web editor says it.
     let first = if history.trimmed() {
@@ -1065,13 +1085,14 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     // Scrolled back from its end by the lines kept (`editor.scroll.move`), no further than its
     // first row.
     let back = editor.kept().scrolls[PanelId::History.rank()].round() as usize;
-    let most = (done + undone + 1).saturating_sub(shown);
+    let lines = lines_of(area, row, done + undone + 1);
+    let most = lines.last_first();
     paint.inputs.scroll_ends[PanelId::History.rank()] = most as f32;
-    let skip = most.saturating_sub(back);
+    let lines = lines.whole_from(most.saturating_sub(back));
+    let seen = lines.seen();
     let look = paint.inputs.look;
-    for (rank, (label, is_done)) in (0..).zip(rows.skip(skip)) {
-        // The row of the edits done that many: the scene stands on the row of all of them.
-        let step = skip + usize::try_from(rank).unwrap_or(0);
+    // The row of the edits done that many: the scene stands on the row of all of them.
+    for (step, (label, is_done)) in seen.clone().zip(rows.skip(seen.start)) {
         let spec = TreeSpec {
             depth: 0,
             branch: None,
@@ -1082,11 +1103,11 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
             shown: None,
             greyed: !is_done,
         };
-        let line = Rect::new(area.x, area.y + rank * row, area.w, row);
+        let line = lines.place(step);
         // A click on a row brings the scene back, or forward, to it; not while a world is being
         // made, which its command refuses.
         if let Some(why) = editor.edits_refused() {
-            paint.note(line, Hit::Refused(why));
+            paint.ui.note_refused(line, why);
         } else if let Ok(step) = u32::try_from(step) {
             paint.note(line, Hit::Act(Action::HistoryGo(step)));
         }
@@ -1097,6 +1118,16 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
             (&spec, None),
             None,
         );
+    }
+}
+
+/// The `count` lines of a panel laid in `area`, each `pitch` high, from their top.
+fn lines_of(area: Rect, pitch: i64, count: usize) -> Rows {
+    Rows {
+        view: area,
+        pitch,
+        count,
+        offset: 0,
     }
 }
 
@@ -2251,7 +2282,7 @@ const GENERATION_SECTIONS: [Label; 2] = [Label::GenModel, Label::GenParameters];
 /// schema declares, here of example), the generation launched from the panel and how far it has
 /// got; at the foot, the button that generates. The engine generates nothing yet: the lists, the
 /// model and the button do nothing, and their tooltips say so.
-pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
+pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &Scroller) {
     let panel = PanelId::Generation;
     // Without a key in use, what stands in the way is said first, and nothing else is drawn.
     if !crate::sample_data::ACCOUNTS
@@ -2267,14 +2298,13 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
         return;
     }
     let shown = folds.shown(panel, sections_of(panel, false));
-    let body = paint.panel(rect, (panel, Label::PanelGeneration), Some(shown), None);
+    let (body, _) = paint.panel(rect, (panel, Label::PanelGeneration), Some(shown), None);
     let control = paint.p(theme::chart().control);
     let inset = paint.p(theme::chart().inset);
     let look = paint.inputs.look;
     // The foot keeps the button in view under the sections (§3.1, rule 7).
     let foot_height = control + crate::numbers::TWICE * inset;
     let (area, foot) = body.split_bottom(foot_height);
-    scroll.end_seen = false;
     let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
     for (section, title) in (0..).zip(GENERATION_SECTIONS) {
         let open = folds.open(panel, section);
@@ -2314,23 +2344,14 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
             );
         }
     }
-    lines.finish(scroll, &mut paint.inputs.scroll_ends);
+    lines.finish(&mut paint.inputs.scroll_ends);
     // The button that generates fills the foot, as the web editor's.
     let words = paint.word(Label::Generate);
     let button = Rect {
         h: control,
         ..foot.inset(inset)
     };
-    paint.note_inert(button);
-    let state = greyed();
-    Button::draw(
-        paint.canvas,
-        paint.text,
-        &look,
-        button,
-        (words, ButtonKind::Primary),
-        &state,
-    );
+    paint.button(button, Hit::Inert(0), (words, ButtonKind::Primary));
 }
 
 /// `offset`, the pixels `count` tiles `side` large laid in `rect` are scrolled down, kept within
@@ -2401,42 +2422,13 @@ fn library_scroll(place: LibraryPlace) -> usize {
     }
 }
 
-/// The state of a button the engine cannot play yet: greyed, its bubble saying why.
-fn greyed() -> ButtonState {
-    let mut state = ButtonState::default();
-    state.set_disabled(true);
-    state
-}
-
-/// How far a panel that scrolls is scrolled down, in pixels, and whether its end was in view when
-/// it was last painted (it scrolls no further down).
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Scroll {
-    pub(crate) offset: i64,
-    pub(crate) end_seen: bool,
-}
-
 /// What the quality keeps from one painting to the next: how far it is scrolled, and the room of
 /// the words of a value it writes (the mode of the resolution, the size drawn), written again at
 /// each painting without an allocation once grown.
 #[derive(Debug, Default)]
 pub(crate) struct QualityTexts {
-    pub(crate) scroll: Scroll,
+    pub(crate) scroll: Scroller,
     value: String,
-}
-
-impl Scroll {
-    /// Scrolls by `step` pixels (up when positive), no further down than its end; whether it
-    /// moved.
-    pub(crate) fn by(&mut self, step: i64) -> bool {
-        if step > 0 || !self.end_seen {
-            let offset = (self.offset - step).max(0);
-            let moved = offset != self.offset;
-            self.offset = offset;
-            return moved;
-        }
-        false
-    }
 }
 
 /// Paints the panel of the game setup at `rect` (§7.5): what every scene of the project plays
@@ -2450,13 +2442,12 @@ pub(crate) fn game_setup(
     paint: &mut Paint<'_>,
     rect: Rect,
     (folds, scene): (&Folds, &str),
-    scroll: &mut Scroll,
+    scroll: &Scroller,
 ) {
     let panel = PanelId::GameSetup;
     let shown = folds.shown(panel, sections_of(panel, false));
-    let body = paint.panel(rect, (panel, Label::PanelGameSetup), Some(shown), None);
+    let (body, _) = paint.panel(rect, (panel, Label::PanelGameSetup), Some(shown), None);
     let area = lines_area(paint, body);
-    scroll.end_seen = false;
     let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
     if !lines.head(
         paint,
@@ -2538,7 +2529,7 @@ pub(crate) fn game_setup(
         lines.asset(paint, Label::SetupInterface, ASSET_SCENE_INTERFACE);
         lines.asset(paint, Label::SetupControls, ASSET_SCENE_CONTROLS);
     }
-    lines.finish(scroll, &mut paint.inputs.scroll_ends);
+    lines.finish(&mut paint.inputs.scroll_ends);
 }
 
 /// The section of the panel of the game setup that names the sequence the game starts with: after
@@ -2563,41 +2554,6 @@ const CHARACTER_HEADS: [(Label, Label); CHARACTER_GROUPS.len()] = {
     }
     heads
 };
-
-/// The card of the panel `panel` of the low band at `rect`, titled `title` (§3.1 rule 2: its bar
-/// in the line of its title), its head the component of a head, with its one tool `tool` playing
-/// `hit` (fold all, waiting for the engine, when `None`): the head, the body, and the room of its
-/// bar, from after its title to before its tools.
-fn band_card(
-    paint: &mut Paint<'_>,
-    rect: Rect,
-    (panel, title): (PanelId, Label),
-    tool: Option<(Icon, Hit)>,
-) -> (Rect, Rect, (i64, i64)) {
-    paint.card(rect);
-    let look = paint.inputs.look;
-    let (head, body) = rect.split_top(t3dd_controls::widgets::PanelHead::height(&look));
-    let (tool, hit) = match tool {
-        // A tool refused for now is greyed; its bubble says why.
-        Some((icon, hit)) => (
-            t3dd_controls::widgets::Tool {
-                disabled: matches!(hit, Hit::Refused(_)),
-                ..t3dd_controls::widgets::Tool::new(icon)
-            },
-            hit,
-        ),
-        None => (
-            t3dd_controls::widgets::Tool {
-                disabled: true,
-                ..t3dd_controls::widgets::Tool::new(Icon::Collapse)
-            },
-            Hit::Inert(0),
-        ),
-    };
-    let (title_end, tools) = paint.head(head, (panel, title), (&[tool], &[hit]));
-    let inset = paint.p(theme::chart().inset);
-    (head, body, (title_end + inset, tools - inset))
-}
 
 /// The kinds of document the library offers templates of: those of a new document but the
 /// project, in its order.
@@ -2871,10 +2827,13 @@ pub(crate) fn library_searched(session: &Session, place: LibraryPlace) -> &str {
 /// search of the templates alone), the button that closes; under it, the library itself
 /// ([`library_browser`]).
 pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
-    let (head, body, (x, right)) =
-        band_card(paint, rect, (PanelId::Library, Label::PanelLibrary), None);
+    let (body, bar) = paint.panel(
+        rect,
+        (PanelId::Library, Label::PanelLibrary),
+        None,
+        Some(FOLD_WAITS),
+    );
     let inset = paint.p(theme::chart().inset);
-    let bar = Rect::new(x, head.y, (right - x).max(0), head.h);
     draw_bar(paint, bar, BAR_LIBRARY, false);
     let (area, _) = body.split_bottom(inset);
     let place = LibraryPlace::Band;
@@ -2977,7 +2936,7 @@ pub(crate) fn library_browser(
             library_tiles(paint, place, (tiles, side), &specs[..shown]);
         }
     } else if count == 0 {
-        empty(paint, tiles, Icon::Search, Label::LibraryNoMatch);
+        paint.empty(tiles, (Icon::Search, Label::LibraryNoMatch), None);
     } else {
         paint.note(tiles, Hit::LibraryTiles(place));
         let view = paint.inputs.library_at_mut(place);
@@ -2997,14 +2956,14 @@ pub(crate) fn library_browser(
             .filter(|document| recent[..recent_count].contains(document));
         match picked {
             Some(document) => recent_card(paint, inner, document),
-            None => empty(paint, inner, Icon::History, Label::RecentPick),
+            None => paint.empty(inner, (Icon::History, Label::RecentPick), None),
         }
         return;
     }
     let chosen = library_tile(paint.inputs.library_at(place), searched, language)
         .and_then(|index| specs[..count].get(index));
     let Some(chosen) = chosen else {
-        empty(paint, inner, Icon::Library, Label::LibraryPick);
+        paint.empty(inner, (Icon::Library, Label::LibraryPick), None);
         return;
     };
     // Its card: its picture, its name, its kind; the button that creates it, greyed.
@@ -3015,7 +2974,7 @@ pub(crate) fn library_browser(
         (paint.text, &look),
         inner,
         (chosen, kind_name, ""),
-        (words, ButtonKind::Primary, &greyed()),
+        (words, ButtonKind::Primary, &ButtonState::GREYED),
     );
     if let Some(button) = button {
         paint.note_inert(button);
@@ -3032,7 +2991,7 @@ fn recent_card(paint: &mut Paint<'_>, rect: Rect, document: usize) {
     let look = paint.inputs.look;
     let note = paint.word(Label::RecentReopen);
     let words = paint.word(Label::FileToolOpen);
-    let state = ButtonState::hovering(paint.ui.look(Hit::RecentOpen) != crate::ui::Look::Resting);
+    let state = paint.button_state(Hit::RecentOpen);
     let button = t3dd_controls::widgets::TileCard::draw(
         paint.canvas,
         (paint.text, &look),
@@ -3123,7 +3082,7 @@ pub(crate) const PALETTE_CATEGORIES: usize = PALETTE.len();
 /// stands: what places a thing greyed while a world is being made.
 pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session::Editor) {
     let shown = paint.inputs.shelves.fold_shown();
-    let body = paint.panel(
+    let (body, _) = paint.panel(
         rect,
         (PanelId::Palette, Label::PanelPlace),
         Some(shown),
@@ -3405,11 +3364,11 @@ pub(crate) fn tree(
     rows: &mut TreeRows,
 ) -> Result<(), String> {
     let shown = scene_folds(&session.editor, session.swarm.entities() > 0);
-    let body = paint.panel(
+    let (body, _) = paint.panel(
         rect,
         (PanelId::SceneTree, Label::PanelOutline),
         Some(shown),
-        Some(Icon::FolderPlus),
+        Some((Icon::FolderPlus, Hit::Inert(0))),
     );
     let body = inline_bar(paint, body, BAR_SCENE, Icon::Filter);
     let list = tree_list(paint, body);
@@ -3449,7 +3408,7 @@ pub(crate) fn tree(
         Some(why) => {
             let ui = &mut *paint.ui;
             let mut tell = |eye: Rect| {
-                ui.note(eye, Hit::Refused(why));
+                ui.note_refused(eye, why);
             };
             let source: (_, &dyn t3dd_controls::widgets::Branches) = (list, &branches);
             inputs
@@ -3512,7 +3471,7 @@ pub(crate) struct PropertyTexts {
     /// entity chosen.
     values: [String; ENTITY_TEXTS],
     /// How far the properties are scrolled down.
-    pub(crate) scroll: Scroll,
+    pub(crate) scroll: Scroller,
 }
 
 /// Fixed (structure): the room of a value, in bytes.
@@ -3522,10 +3481,7 @@ impl PropertyTexts {
     pub(crate) fn new() -> Self {
         Self {
             values: std::array::from_fn(|_| String::with_capacity(VALUE_BYTES)),
-            scroll: Scroll {
-                offset: 0,
-                end_seen: true,
-            },
+            scroll: Scroller::default(),
         }
     }
 }
@@ -3637,15 +3593,14 @@ pub(crate) fn properties(
     texts: &mut PropertyTexts,
 ) {
     let shown = section_folds(folds, PanelId::Properties, &session.editor);
-    let body = paint.panel(
+    let (body, _) = paint.panel(
         rect,
         (PanelId::Properties, Label::PanelProperties),
         Some(shown),
         None,
     );
-    let body = properties_search(paint, body);
+    let (body, []) = search_band(paint, PanelId::Properties, body);
     let area = lines_area(paint, body);
-    texts.scroll.end_seen = false;
     let mut lines = Lines::new(
         paint,
         (PanelId::Properties, area),
@@ -3659,7 +3614,7 @@ pub(crate) fn properties(
     {
         let open = folds.open(PanelId::Properties, TEST_SCENE_SECTION);
         test_scene_details(paint, &mut lines, view.subject, open);
-        lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
+        lines.finish(&mut paint.inputs.scroll_ends);
         return;
     }
     let chosen = session
@@ -3675,29 +3630,35 @@ pub(crate) fn properties(
         }
         for (section, (title, switch, form, about)) in (0..).zip(SCENE_SECTIONS) {
             let open = folds.open(PanelId::Properties, section);
-            // A part of the scene is on or off as its command left it; its switch plays it.
+            // A part of the scene the engine does not draw yet: its switch is greyed, saying why, as
+            // its command refuses (`editor.scene_part.set`).
             let switch = switch.map(|_| {
                 let on = session.editor.kept().parts & (1 << section) != 0;
-                (on, Hit::Act(Action::Part(u32::from(section), !on)))
+                (
+                    on,
+                    Hit::Refused(u32::from(section), Label::RefusedPartAbsent),
+                )
             });
             if !lines.head(paint, (section, title, ""), open, switch) {
                 return;
             }
-            let switch = switch.map(|(on, _)| on);
             if !open {
                 continue;
             }
-            // Open while off, a part says what to turn on; what it does, when it says so.
-            let ended = match (switch, about) {
-                (Some(false), _) => lines.note(paint, Label::SectionOffHelp),
-                (_, Some(about)) => lines.note(paint, about),
-                _ => true,
+            // Open while off, a part says why it cannot be turned on; what it does, when it says so.
+            let off = switch.is_some_and(|(on, _)| !on);
+            let said = if off {
+                Some(Label::RefusedPartAbsent)
+            } else {
+                about
             };
-            if !ended {
+            if let Some(said) = said
+                && !lines.note(paint, said)
+            {
                 return;
             }
-            // A part switched off shows no line: the sentence says how to see them.
-            if switch == Some(false) {
+            // A part switched off shows no line.
+            if off {
                 continue;
             }
             if let Some(form) = form {
@@ -3735,7 +3696,7 @@ pub(crate) fn properties(
                 _ => {}
             }
         }
-        lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
+        lines.finish(&mut paint.inputs.scroll_ends);
         return;
     };
     let [name, hex] = &mut texts.values;
@@ -3802,7 +3763,7 @@ pub(crate) fn properties(
             }
         }
     }
-    lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
+    lines.finish(&mut paint.inputs.scroll_ends);
 }
 
 /// Fixed (structure): the places of the vectors of the entity chosen in
@@ -3943,12 +3904,14 @@ fn hold_axes_of(paint: &mut Paint<'_>, entity: Option<EntityHandle>, live: bool)
 
 /// The lines of the properties, laid one under the other; with words searched, a line whose
 /// name does not hold them is not drawn, unless the title of its section does (§3.4).
-struct Lines<'f> {
+pub(crate) struct Lines<'f> {
     /// The panel whose sections fold.
     panel: PanelId,
     area: Rect,
-    y: i64,
-    control: i64,
+    /// The pixels the panel is scrolled down.
+    offset: i64,
+    pub(crate) y: i64,
+    pub(crate) control: i64,
     inset: i64,
     gap: i64,
     filter: &'f str,
@@ -3978,7 +3941,7 @@ const GLYPH_SECTIONS: [Label; 4] = [
 
 /// The room of the lines of a panel in its body `body`: all of it but the round of its bottom
 /// corners.
-fn lines_area(paint: &Paint<'_>, body: Rect) -> Rect {
+pub(crate) fn lines_area(paint: &Paint<'_>, body: Rect) -> Rect {
     Rect::new(
         body.x,
         body.y,
@@ -3993,7 +3956,7 @@ impl<'f> Lines<'f> {
     /// the title and the columns of its section. The end of the panel is not known until the lines
     /// are laid whole ([`Self::finish`]): a panel whose lines stop at one that does not fit keeps
     /// none.
-    fn new(
+    pub(crate) fn new(
         paint: &mut Paint<'_>,
         (panel, area): (PanelId, Rect),
         offset: i64,
@@ -4003,6 +3966,7 @@ impl<'f> Lines<'f> {
         Self {
             panel,
             area,
+            offset,
             y: area.y + paint.p(theme::chart().lines_top) - offset,
             control: paint.p(theme::chart().control),
             inset: paint.p(theme::chart().inset),
@@ -4032,15 +3996,11 @@ impl Lines<'_> {
     /// The end is where the last line stands at the foot of the area, above the offset when the
     /// lines laid end higher than that foot (a section folded): the window then shows the panel at
     /// its end ([`crate::session::scroll_shown`]).
-    fn finish(&self, scroll: &mut Scroll, ends: &mut [f32; crate::session::SCROLL_PLACES]) {
-        scroll.end_seen = !self.cut;
+    pub(crate) fn finish(&self, ends: &mut [f32; crate::session::SCROLL_PLACES]) {
         ends[self.panel.rank()] = if self.cut {
             f32::INFINITY
         } else {
-            crate::session::pixels_to_lines(
-                scroll.offset + self.y - self.area.bottom(),
-                self.control,
-            )
+            crate::session::pixels_to_lines(self.offset + self.y - self.area.bottom(), self.control)
         };
     }
 
@@ -4051,7 +4011,7 @@ impl Lines<'_> {
 
     /// The room of a line of property at `y`, `height` pixels high: across the section, inside
     /// its insets.
-    fn row_at(&self, y: i64, height: i64) -> Rect {
+    pub(crate) fn row_at(&self, y: i64, height: i64) -> Rect {
         Rect {
             y,
             h: height,
@@ -4061,7 +4021,7 @@ impl Lines<'_> {
 
     /// The head of a section, `aside` its short value at its end, its switch on or off and what
     /// it plays if it has one, a rule above it but for the first; whether there was room.
-    fn head(
+    pub(crate) fn head(
         &mut self,
         paint: &mut Paint<'_>,
         (section, title, aside): (u8, Label, &str),
@@ -4120,13 +4080,29 @@ impl Lines<'_> {
 
     /// The room of a block `height` pixels high, as wide as the lines, if it fits whole; passed
     /// when scrolled above the top of the panel.
-    fn block(&mut self, height: i64) -> Option<Rect> {
+    pub(crate) fn block(&mut self, height: i64) -> Option<Rect> {
         if !self.fits(height) {
             return None;
         }
         let block = self.row_at(self.y, height);
         self.y += height;
         (block.y >= self.area.y).then_some(block)
+    }
+
+    /// The room of a piece `height` pixels high laid next, and the part of it in view: a tall one
+    /// passes under the edges of the panel instead of coming and going whole. What follows is laid
+    /// under it.
+    pub(crate) fn part(&mut self, height: i64) -> Option<(Rect, Rect)> {
+        self.fits(height);
+        let whole = self.row_at(self.y, height);
+        self.y += height;
+        let top = whole.y.max(self.area.y);
+        let seen = Rect {
+            y: top,
+            h: whole.bottom().min(self.area.bottom()) - top,
+            ..whole
+        };
+        (seen.h > 0).then_some((whole, seen))
     }
 
     /// The form of place `place`, a line per field: the part of it within the panel is drawn,
@@ -4316,16 +4292,7 @@ impl Lines<'_> {
         let look = paint.inputs.look;
         let width = Button::width(paint.text, &look, words).min(row.w);
         let button = Rect::new(row.x, row.y, width, row.h);
-        paint.note_inert(button);
-        let state = greyed();
-        Button::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            button,
-            (words, ButtonKind::Neutral),
-            &state,
-        );
+        paint.button(button, Hit::Inert(0), (words, ButtonKind::Neutral));
         // Listed as not developed yet, the line says so, then what the button does.
         self.grey_unbuilt(paint, row, name);
     }
@@ -4333,13 +4300,13 @@ impl Lines<'_> {
     /// A quiet note across the panel, muted, wrapped on as many lines as it needs: what a section
     /// says of itself, the gap of a line under it wherever it lies. Scrolled partly above the top
     /// of the panel, what is left of it is drawn. Whether it ended within the panel.
-    fn note(&mut self, paint: &mut Paint<'_>, words: Label) -> bool {
+    pub(crate) fn note(&mut self, paint: &mut Paint<'_>, words: Label) -> bool {
         let words = paint.word(words);
         self.sentence(paint, words)
     }
 
     /// A text of a few lines, wrapped, under the lines: `words`. Whether the next line fits.
-    fn sentence(&mut self, paint: &mut Paint<'_>, words: &str) -> bool {
+    pub(crate) fn sentence(&mut self, paint: &mut Paint<'_>, words: &str) -> bool {
         let height = t3dd_controls::widgets::about_height(paint.text, self.row_width(), words);
         if !self.fits(height) {
             return false;
@@ -4470,7 +4437,7 @@ impl Lines<'_> {
         let controls = Rect::new(control, block.y, block.right() - control, block.h);
         match (live, refused) {
             (false, _) => paint.note_inert(controls),
-            (true, Some(why)) => paint.note(controls, Hit::Refused(why)),
+            (true, Some(why)) => paint.ui.note_refused(controls, why),
             (true, None) => {}
         }
         let spec = position_spec(decimals);
@@ -5323,8 +5290,12 @@ pub(crate) fn files(
     session: &Session,
     count: &mut String,
 ) {
-    let (head, body, (x, right)) =
-        band_card(paint, rect, (PanelId::Files, Label::PanelFiles), None);
+    let (body, bar) = paint.panel(
+        rect,
+        (PanelId::Files, Label::PanelFiles),
+        None,
+        Some(FOLD_WAITS),
+    );
     let control = paint.p(theme::chart().control);
     let inset = paint.p(theme::chart().inset);
     let inert = Tool {
@@ -5334,7 +5305,6 @@ pub(crate) fn files(
     // Before the tools of the head (fold, close): the bar of the collection (the tools of the
     // browser, its search, its order, the switch between icons and list, the sizes of the tiles;
     // what does not fit folds into its menu « ⋯ », rank after rank).
-    let bar = Rect::new(x, head.y, (right - x).max(0), head.h);
     let descending = session.editor.kept().descending;
     let setup = draw_bar(paint, bar, BAR_FILES, descending);
     // Its own tools, where the bar keeps their places, over it.
@@ -5570,11 +5540,9 @@ fn level_ink(look: &t3dd_controls::widgets::Look, level: LogLevel) -> t3dd_contr
 /// button that shows every line again.
 pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::session::Editor) {
     let clear = (Icon::Sweep, Hit::Act(Action::ClearLog));
-    let (head, body, (start, end)) =
-        band_card(paint, rect, (PanelId::Log, Label::PanelLog), Some(clear));
+    let (body, bar) = paint.panel(rect, (PanelId::Log, Label::PanelLog), None, Some(clear));
     let look = paint.inputs.look;
     let gap = paint.p(theme::chart().gap);
-    let bar = Rect::new(start, head.y, (end - start).max(0), head.h);
     paint.note(bar, Hit::LogBar);
     let values = log_values(paint.language);
     let facets = log_facets(paint.language, &values, editor);
@@ -5591,47 +5559,28 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     // Empty, or nothing kept by its filter: nothing to scroll, its end is its top.
     paint.inputs.scroll_ends[PanelId::Log.rank()] = 0.0;
     if log.last().is_none() {
-        empty(paint, area, Icon::History, Label::LogEmpty);
+        paint.empty(area, (Icon::History, Label::LogEmpty), None);
         return;
     }
     // The lines kept, counted again only once the log, its filter or its search changed.
     let kept = log.kept_count(filter, search);
     if kept == 0 {
-        let words = paint.word(Label::LogNoMatch);
-        let under = t3dd_controls::widgets::EmptyState::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            area,
-            (Icon::History, words, None),
-        );
-        let words = paint.word(Label::LogShowAll);
-        let width = Button::width(paint.text, &look, words);
-        let button = Rect::new(area.centred_x(width), under, width, row);
-        paint.note(button, Hit::LogShowAll);
-        let state =
-            ButtonState::hovering(paint.ui.look(Hit::LogShowAll) != crate::ui::Look::Resting);
-        Button::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            button,
-            (words, ButtonKind::Neutral),
-            &state,
-        );
+        let all = (Label::LogShowAll, Hit::LogShowAll);
+        paint.empty(area, (Icon::History, Label::LogNoMatch), Some(all));
         return;
     }
     // The newest first, as many as the panel holds.
-    let shown = usize::try_from((area.h / row).max(0)).unwrap_or(0);
     let glyph = look.glyph_row;
     let newest = log.lines().rev().filter(|line| line.shown(filter, search));
     // Scrolled down to older lines by the lines kept (`editor.scroll.move`), the oldest last,
     // no further than its end (the oldest at the foot).
-    let most = kept.saturating_sub(shown);
-    paint.inputs.scroll_ends[PanelId::Log.rank()] = most as f32;
-    let down = (editor.kept().scrolls[PanelId::Log.rank()].round() as usize).min(most);
-    for (rank, line) in (0..).zip(newest.skip(down).take(shown)) {
-        let y = area.y + rank * row;
+    let lines = lines_of(area, row, kept);
+    paint.inputs.scroll_ends[PanelId::Log.rank()] = lines.last_first() as f32;
+    let down = editor.kept().scrolls[PanelId::Log.rank()].round() as usize;
+    let lines = lines.whole_from(down);
+    let seen = lines.seen();
+    for (index, line) in seen.clone().zip(newest.skip(seen.start)) {
+        let y = lines.place(index).y;
         let x = area.x + inset;
         let tagged = t3dd_controls::widgets::Tagged {
             glyph: (level_glyph(line.level), level_ink(&look, line.level)),
@@ -5640,19 +5589,6 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         };
         paint.tagged(&tagged, (x, y, row), area.right() - inset - x);
     }
-}
-
-/// An empty panel (§3.1 rule 6): its icon of 32 points in `muted` at 40 %, its phrase under it.
-fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
-    let look = paint.inputs.look;
-    let words = paint.word(phrase);
-    t3dd_controls::widgets::EmptyState::draw(
-        paint.canvas,
-        paint.text,
-        &look,
-        area,
-        (icon, words, None),
-    );
 }
 
 #[cfg(test)]
@@ -5772,7 +5708,7 @@ mod tests {
         );
         assert_eq!(
             history_clear(true),
-            (Icon::Sweep, Hit::Refused(Label::HistoryClearNone))
+            (Icon::Sweep, Hit::Refused(0, Label::HistoryClearNone))
         );
         assert_eq!(
             Action::ClearHistory.label().text(Language::French),
@@ -6445,7 +6381,7 @@ mod tests {
         drawn: Option<(i64, i64)>,
         /// The project the file browser shows, its rows, and the words of its count.
         files: (Project, FileRows, String),
-        scroll: Scroll,
+        scroll: Scroller,
         rows: TreeRows,
         /// The width of the panel, in pixels (the room's, unless a test narrows it).
         width: i64,
@@ -6485,7 +6421,7 @@ mod tests {
                     FileRows::default(),
                     String::new(),
                 ),
-                scroll: Scroll::default(),
+                scroll: Scroller::default(),
                 rows: TreeRows::new(),
                 width: i64::from(BENCH.0),
                 height: i64::from(BENCH.1),
@@ -6493,7 +6429,7 @@ mod tests {
         }
 
         /// How far `panel` is scrolled.
-        fn scroll_of(&mut self, panel: PanelId) -> &mut Scroll {
+        fn scroll_of(&mut self, panel: PanelId) -> &mut Scroller {
             match panel {
                 PanelId::Properties => &mut self.texts.scroll,
                 PanelId::Quality => &mut self.quality.scroll,
@@ -6559,18 +6495,18 @@ mod tests {
                     let state = (&self.session.samples, &self.folds, &mut self.quality);
                     quality(&mut paint, rect, state, self.drawn);
                 }
-                PanelId::Generation => generation(&mut paint, rect, &self.folds, &mut self.scroll),
+                PanelId::Generation => generation(&mut paint, rect, &self.folds, &self.scroll),
                 PanelId::Files => {
                     let (project, rows, count) = &mut self.files;
                     files(&mut paint, rect, (project, rows), &self.session, count);
                 }
-                PanelId::GameSetup => game_setup(
-                    &mut paint,
-                    rect,
-                    (&self.folds, SCENE_NAME),
-                    &mut self.scroll,
-                ),
+                PanelId::GameSetup => {
+                    game_setup(&mut paint, rect, (&self.folds, SCENE_NAME), &self.scroll)
+                }
                 PanelId::History => history(&mut paint, rect, &self.session.editor),
+                PanelId::Debug => {
+                    crate::debug::view::paint(&mut paint, rect, &mut self.session, &self.folds);
+                }
                 _ => properties(
                     &mut paint,
                     rect,
@@ -7028,18 +6964,6 @@ mod tests {
         assert!(!folds.open(PanelId::Properties, 2));
     }
 
-    #[test]
-    fn a_panel_scrolls_no_higher_than_its_top_and_no_lower_than_its_end() {
-        let mut scroll = Scroll::default();
-        assert!(scroll.by(-30));
-        assert_eq!(scroll.offset, 30);
-        scroll.end_seen = true;
-        assert!(!scroll.by(-30));
-        assert!(scroll.by(100));
-        assert_eq!(scroll.offset, 0);
-        assert!(!scroll.by(10));
-    }
-
     /// In every panel with lists, each list starts and ends where the others do and, in a panel
     /// where a line holds a file, starts where the field of each file does; there, every list shows
     /// a glyph in the box the files show theirs in: no hole. A list has no tools: it ends where
@@ -7200,11 +7124,12 @@ mod tests {
         assert_eq!(counted.count_total, 0, "{counted:?}");
     }
 
-    /// A click on the switch of a part of the scene (its sun, its light of the sky, its fog…)
-    /// plays the command that switches it, never the fold of its section; the rest of its head
-    /// folds or unfolds it.
+    /// The switch of a part of the scene (its sun, its light of the sky, its fog…) says why it
+    /// turns nothing yet, never folding its section; the rest of its head folds or unfolds it.
+    /// Faults posed: the switch noted as its action → it seems to play; the five noted alike → the
+    /// bubble of the last lies beside the first.
     #[test]
-    fn the_switch_of_a_part_plays_its_command_and_the_rest_of_its_head_folds_it() {
+    fn the_switch_of_a_part_says_why_it_waits_and_the_rest_of_its_head_folds_it() {
         let mut bench = FoldBench::new();
         let mut parts = 0;
         for sun_on in [false, true] {
@@ -7231,10 +7156,14 @@ mod tests {
                     continue;
                 }
                 parts += 1;
-                let on = bench.session.editor.kept().parts & (1 << section) != 0;
                 let at = t3dd_controls::widgets::SectionHead::switch(&bench.inputs.look, head);
-                let plays = Hit::Act(Action::Part(u32::from(section), !on));
-                assert_eq!(bench.ui.at(at.centre()), Some(plays), "{title:?}");
+                let why = Hit::Refused(u32::from(section), Label::RefusedPartAbsent);
+                assert_eq!(bench.ui.at(at.centre()), Some(why), "{title:?}");
+                assert_eq!(
+                    bench.ui.rect_of(why),
+                    Some(at),
+                    "its bubble beside {title:?}"
+                );
             }
         }
         assert_eq!(parts, 2 * 5, "the five parts of the sky, twice");
@@ -8165,7 +8094,7 @@ mod tests {
             .editor
             .history
             .record(crate::history::Edit::Shown(entity, true));
-        let refused = Hit::Refused(Label::RefusedMaking);
+        let refused = Label::RefusedMaking;
         for making in [Some(1), None] {
             bench.session.editor.making = making;
             bench.paint(PanelId::Properties);
@@ -8175,17 +8104,17 @@ mod tests {
                 bench.ui.rect_of(Hit::Colour(ENTITY_COLOUR)).is_none(),
                 waits
             );
-            assert_eq!(bench.ui.rect_of(refused).is_some(), waits);
+            assert_eq!(bench.ui.refuses(refused), waits);
             assert_eq!(bench.inputs.can_type(Hit::EntityName), !waits);
             assert_eq!(bench.inputs.can_type(Hit::Colour(ENTITY_COLOUR)), !waits);
             assert_eq!(bench.inputs.vector_live(VECTOR_POSITION), !waits);
             bench.paint(PanelId::History);
             let go = Hit::Act(Action::HistoryGo(0));
             assert_eq!(bench.ui.rect_of(go).is_none(), waits, "{making:?}");
-            assert_eq!(bench.ui.rect_of(refused).is_some(), waits);
+            assert_eq!(bench.ui.refuses(refused), waits);
             // The eyes of the tree say why over them.
             bench.paint(PanelId::SceneTree);
-            assert_eq!(bench.ui.rect_of(refused).is_some(), waits, "an eye");
+            assert_eq!(bench.ui.refuses(refused), waits, "an eye");
         }
     }
 
@@ -8234,7 +8163,11 @@ mod tests {
             let mut steps = 0;
             loop {
                 bench.paint(panel);
-                if !bench.scroll_of(panel).by(-step) {
+                let most = crate::session::lines_to_pixels(
+                    bench.inputs.scroll_ends[panel.rank()],
+                    bench.inputs.look.control,
+                );
+                if !bench.scroll_of(panel).by(-step, most) {
                     break;
                 }
                 steps += 1;

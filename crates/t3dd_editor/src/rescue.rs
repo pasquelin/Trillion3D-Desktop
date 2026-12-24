@@ -292,11 +292,12 @@ fn remove_copy(copy: &Path) -> Result<(), String> {
     }
 }
 
-/// The lock of a copy, taken: its file is removed as it is let go, while it is still held.
+/// The lock of a copy, taken: its file is removed as it is let go (`crate::child::let_go`).
 #[derive(Debug)]
 struct Held {
     lock: PathBuf,
-    _file: std::fs::File,
+    /// There until the drop, which lets it go.
+    file: Option<std::fs::File>,
 }
 
 impl Held {
@@ -305,13 +306,18 @@ impl Held {
     fn take(copy: &Path, take_lock: &mut TakeLock<'_>) -> std::io::Result<Option<Self>> {
         let lock = with_end(copy, LOCK_AFTER);
         let file = take_lock(&lock)?;
-        Ok(file.map(|file| Self { lock, _file: file }))
+        Ok(file.map(|file| Self {
+            lock,
+            file: Some(file),
+        }))
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.lock);
+        if let Some(file) = self.file.take() {
+            crate::child::let_go(file, &self.lock);
+        }
     }
 }
 

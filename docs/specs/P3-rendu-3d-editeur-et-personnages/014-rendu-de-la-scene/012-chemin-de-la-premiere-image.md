@@ -59,7 +59,7 @@ shaders) et `shader-build-L1` (la chaîne Slang vers trois API) ; les autres son
 | 2 | `frame-graphe-remplace`, `graphe-sortie` | `render-graph.md` | la fenêtre rendue par le graphe | `graphe-L1` ; F1 et P1 écrits et validés | oui |
 | 2 | `gpu-besoins-du-rendu` | `gpu.md` (G-R3) | la caméra et les placements lus par les shaders ; la cible du tampon de visibilité ; la capture | G-R3 validée ; `metal-dessin` (fusionné) ; jamais en même temps que `graphe-sortie` | oui |
 | 3 | `gpu-empreinte` | `gpu.md` (G6) | la profondeur transitoire acceptée par le graphe | G6 validée ; `graphe-sortie` | oui |
-| 2 | `gpu-L6` | `gpu.md` | les types d'un pipeline, sa création en fond, le sceau vérifié par le moteur de référence | `gpu-L3` (fusionné) ; **G-S2, G-S3, G-S8 (a) et G-S9 validés** (`gpu.md` amendement [`066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md)) ; **`core-travail-de-fond`** (chaque création est un travail indivisible, amendement 67 ligne 7) ; **`metal-pont-dessin`** (il touche `src/lib.rs` et emploie `gpu.push_data_bytes`, amendement 65) | oui |
+| 2 | `gpu-L6` | `gpu.md` | les types d'un pipeline, sa création en fond, le sceau vérifié par le moteur de référence | `gpu-L3` (fusionné) ; **G-S2, G-S3, G-S8 (a) et G-S9 validés** (`gpu.md` amendement `066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1`) ; **`core-travail-de-fond`** (chaque création est un travail indivisible, amendement 67 ligne 7) ; **`metal-pont-dessin`** (il touche `src/lib.rs` et emploie `gpu.push_data_bytes`, amendement 65) | oui |
 | 3 | `shader-L1` | `shaders-et-pipelines.md` | les pipelines demandés au chargement, jamais pendant le jeu | `gpu-L6`, `core-travail-de-fond` ; il **n'attend plus** l'amendement d'`ordonnanceur.md` | oui |
 | 3 | `metal-dessin` | `gpu.md` (G-R2) | les dessins et lancements encodés sous Metal | `metal-L1` (fusionné), `metal-pont-dessin`, `gpu-L6`, `gpu-L5`, `gpu-L7` | oui |
 | 3 | `present-consommateurs` | `presentation.md` (F-R3) | les mouvements pris à la tête de l'image | `frame-consommateurs`, `graphe-sortie` ; son temps 1 (la boucle d'image) dès `frame-graphe-remplace` | oui |
@@ -94,7 +94,7 @@ sol et une vingtaine de formes de base (boîtes, sphères, cylindres, cônes, ca
 différentes, à leur place, en perspective, éclairées par un soleil et la lumière d'un ciel (ombrées sur
 la face opposée au soleil, sans ombre portée, sans reflet, sans matière : P3c et `eclairage.md`). On
 tourne autour par une commande ; on déplace, ajoute ou retire un objet par les commandes du monde, et
-l'image le suit à l'image suivante. Les comptes (`render.scene.get`, `render.cull.stats`) disent combien
+l'image le suit à l'image suivante. Les comptes (`render.scene.get`, `render.cull.read`) disent combien
 d'objets et de paquets sont dessinés, en **un seul ordre de dessin**. À la fin du temps 2b de `calibreur-apercu`,
 la même fenêtre s'ouvre depuis l'éditeur ; au pas 10, la scène de l'éditeur elle-même est dessinée par le
 moteur dans sa vue 3D.

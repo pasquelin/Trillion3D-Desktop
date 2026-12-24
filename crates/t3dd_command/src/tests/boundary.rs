@@ -445,7 +445,12 @@ fn boundary_allocates_nothing() -> Outcome {
 
 /// Opens a document of test on `track`, at the value 0.
 fn open_document(track: &mut Track) -> Outcome<crate::ids::DocumentId> {
-    let document = crate::ids::DocumentId::from_raw(t3dd_base::test_support::handle_at(0));
+    open_document_at(track, 0)
+}
+
+/// Opens the document of test of rank `rank` on `track`, at the value 0.
+fn open_document_at(track: &mut Track, rank: u32) -> Outcome<crate::ids::DocumentId> {
+    let document = crate::ids::DocumentId::from_raw(t3dd_base::test_support::handle_at(rank));
     track
         .world
         .resource::<OpenDocuments>()
@@ -1000,17 +1005,21 @@ fn objects_done(past: impl Fn() -> bool) -> i64 {
         .fold(0, |done, _| done + 1)
 }
 
+/// The document the arguments of an edit name.
+fn document_named(raw: &dyn t3dd_reflect::Reflect) -> Result<crate::ids::DocumentId, CommandError> {
+    let named = &value_as::<EditArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .document;
+    crate::ids::DocumentId::parse(named).map_err(|_| crate::history::unknown_document())
+}
+
 /// Writes `value` in the document the arguments `raw` name, a revision later.
 fn write_in_document(
     raw: &dyn t3dd_reflect::Reflect,
     ctx: &mut EditCtx<'_>,
     value: impl FnOnce(i64) -> i64,
 ) -> HandlerResult {
-    let named = &value_as::<EditArgs>(raw)
-        .ok_or_else(crate::gate::internal)?
-        .document;
-    let document =
-        crate::ids::DocumentId::parse(named).map_err(|_| crate::history::unknown_document())?;
+    let document = document_named(raw)?;
     ctx.with_module_state::<OpenDocuments, _>(|documents| {
         let written = test_document(
             documents
@@ -1104,6 +1113,18 @@ static UNSAID_AGAIN_EDIT: CommandDecl =
 static UNSAID_FOREVER_EDIT: CommandDecl =
     edit_of_document("demo.forever.set", forever_edit).takes_several_boundaries(false);
 
+/// An edit whose undo fails.
+static STUCK_EDIT: CommandDecl =
+    edit_of_document("demo.stuck.set", stuck_edit).takes_several_boundaries(false);
+
+/// An edit whose step announces the KiB it is given.
+static WEIGHTED_EDIT: CommandDecl =
+    edit_of_document("demo.weighted.set", weighted_edit).takes_several_boundaries(false);
+
+/// The same edit, whose handler panics once its step is recorded.
+static BROKEN_EDIT: CommandDecl =
+    edit_of_document("demo.broken.set", broken_edit).takes_several_boundaries(false);
+
 static LONG_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("demo")),
     commands: &[
@@ -1111,6 +1132,9 @@ static LONG_SET_OF: CommandSet = CommandSet {
         &UNSAID_LONG_EDIT,
         &UNSAID_AGAIN_EDIT,
         &UNSAID_FOREVER_EDIT,
+        &STUCK_EDIT,
+        &WEIGHTED_EDIT,
+        &BROKEN_EDIT,
     ],
     topics: &[],
 };
@@ -1152,6 +1176,386 @@ impl crate::history::UndoEntry for LongStep {
     fn as_any(&self) -> &dyn core::any::Any {
         self
     }
+}
+
+/// Fixed (test): why the undo of `StuckStep` fails.
+const STUCK: &str = "the undo is stuck";
+
+/// Adds one to its document, in a step whose undo fails.
+fn stuck_edit(
+    raw: &dyn t3dd_reflect::Reflect,
+    _out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    let applied = write_in_document(raw, ctx, |value| value + 1)?;
+    ctx.record_step(document_named(raw)?, Box::new(StuckStep))?;
+    Ok(applied)
+}
+
+/// A step whose undo and redo fail.
+struct StuckStep;
+
+impl crate::history::UndoEntry for StuckStep {
+    fn label(&self) -> &'static str {
+        "demo.stuck.set"
+    }
+    fn bytes(&self) -> usize {
+        0
+    }
+    fn keys(&self) -> &[crate::history::ChangeKey] {
+        &[]
+    }
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
+    fn revert(
+        &self,
+        _target: &mut dyn crate::history::DocumentAccess,
+        _ctx: &mut crate::history::UndoCtx<'_>,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        Err(crate::error::built(codes::STEP_FAILED, STUCK.to_owned()))
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn crate::history::DocumentAccess,
+        ctx: &mut crate::history::UndoCtx<'_>,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        self.revert(target, ctx)
+    }
+    fn absorb(&mut self, _next: &dyn crate::history::UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+}
+
+/// An atomic batch whose rollback stops at a document it cannot put back says the step of the
+/// batch at fault and why, why the rollback stopped, and each document it leaves with steps of
+/// the batch: the one that failed and those after it, never one put back; then to undo them by
+/// hand. Faults caught: the documents left not named, so that a person does not know what to undo;
+/// the step at fault not said.
+#[test]
+fn a_batch_not_put_back_whole_names_its_step_and_the_documents_left() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let documents: Vec<crate::ids::DocumentId> = (0..3)
+        .map(|index| crate::ids::DocumentId::from_raw(t3dd_base::test_support::handle_at(index)))
+        .collect();
+    for document in &documents {
+        let open = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+        open.open(
+            *document,
+            Box::new(TestDocument {
+                value: 0,
+                revision: 0,
+            }),
+        );
+    }
+    let [first, stuck, last] = documents[..] else {
+        return Err("three documents".into());
+    };
+    let set = |document: &str| {
+        format!(r#"{{"name":"demo.set_value","args":{{"document":"{document}","value":5}}}}"#)
+    };
+    let steps = format!(
+        r#"{{"atomic":true,"steps":[{},{{"name":"demo.stuck.set","args":{{"document":"{stuck}"}}}},{},{}]}}"#,
+        set(&first.to_string()),
+        set(&last.to_string()),
+        // A document that is not open: the step at fault.
+        set("9v9"),
+    );
+    let request = CallRequest::json(crate::RUN_BATCH, &steps);
+    let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    let said = answer.error_text().ok_or("a reason")?;
+    assert!(
+        said.starts_with("step 3: ") && said.contains("no open document of that handle"),
+        "the step at fault and why: {said}"
+    );
+    assert!(said.contains(STUCK), "why the rollback stopped: {said}");
+    let (_, left) = said
+        .split_once("steps of the batch still applied:")
+        .ok_or_else(|| format!("the documents left: {said}"))?;
+    for document in [stuck, last] {
+        assert!(
+            left.contains(&format!("document {document} down to step 1")),
+            "{document} is left: {said}"
+        );
+    }
+    assert!(
+        !said.contains(&format!("document {first}")),
+        "{first} is put back: {said}"
+    );
+    // What it says is what the documents hold.
+    let open = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    for (document, value) in [(first, 0), (stuck, 1), (last, 5)] {
+        let access = open.get_mut(document).ok_or("the document")?;
+        assert_eq!(test_document(access)?.value, value, "{document}");
+    }
+    Ok(())
+}
+
+/// Adds one to its document, in a step of its own that announces as many KiB as the value given.
+fn weighted_edit(
+    raw: &dyn t3dd_reflect::Reflect,
+    _out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    let applied = write_in_document(raw, ctx, |value| value + 1)?;
+    let args = value_as::<EditArgs>(raw).ok_or_else(crate::gate::internal)?;
+    let kib = usize::try_from(args.value).map_err(|_| crate::gate::internal())?;
+    let bytes = kib * 1024;
+    ctx.record_step(document_named(raw)?, Box::new(WeightedStep { bytes }))?;
+    Ok(applied)
+}
+
+/// Records its step as `weighted_edit` does, then panics.
+fn broken_edit(
+    raw: &dyn t3dd_reflect::Reflect,
+    out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    weighted_edit(raw, out, ctx)?;
+    panic!("a handler of the test panics")
+}
+
+/// A step that added one to its document, `bytes` announced; it absorbs no other.
+struct WeightedStep {
+    bytes: usize,
+}
+
+impl crate::history::UndoEntry for WeightedStep {
+    fn label(&self) -> &'static str {
+        "demo.weighted.set"
+    }
+    fn bytes(&self) -> usize {
+        self.bytes
+    }
+    fn keys(&self) -> &[crate::history::ChangeKey] {
+        &[]
+    }
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
+    fn revert(
+        &self,
+        target: &mut dyn crate::history::DocumentAccess,
+        _ctx: &mut crate::history::UndoCtx<'_>,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        test_document(target)?.value -= 1;
+        Ok(crate::history::UndoProgress::Done)
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn crate::history::DocumentAccess,
+        _ctx: &mut crate::history::UndoCtx<'_>,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        test_document(target)?.value += 1;
+        Ok(crate::history::UndoProgress::Done)
+    }
+    fn absorb(&mut self, _next: &dyn crate::history::UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+}
+
+/// Fixed (test): the most steps the history keeps in the tests of a batch past its bounds.
+const FEW_STEPS: u32 = 2;
+
+/// What a batch past the bounds of the history left.
+struct PastBounds {
+    answer: Box<Envelope>,
+    /// The value of the document.
+    value: i64,
+    /// The numbers of the steps its history holds.
+    held: Vec<u64>,
+    /// How many steps each `history.trimmed` said left.
+    left: Vec<u64>,
+}
+
+/// A document at `FEW_STEPS`, its history full; then a batch all or nothing of one step per
+/// weight of `weights`, in KiB, and of a step at fault when `fails`.
+fn batch_past_the_bounds(weights: &[u64], fails: bool) -> Outcome<PastBounds> {
+    let mut values = settings();
+    values.history_max_steps = FEW_STEPS;
+    values.history_max_bytes = crate::settings::bounds::HISTORY_MAX_BYTES_LEAST;
+    let registry = registry_with(&values, host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let document = open_document(&mut track)?;
+    let set = |document: &str, kib: u64| {
+        format!(
+            r#"{{"name":"demo.weighted.set","args":{{"document":"{document}","value":{kib}}}}}"#
+        )
+    };
+    // One caller: each of its calls has its own number, which the rollback knows it by.
+    let mut source = interface();
+    for _ in 0..FEW_STEPS {
+        let args = format!(r#"{{"document":"{document}","value":1}}"#);
+        let request = CallRequest::json("demo.weighted.set", &args);
+        let done = call_on_track(&registry, &mut track, &mut source, request)?;
+        assert_eq!(done.status, Status::Done, "{done:?}");
+    }
+    let topic = registry.topic("history.trimmed").ok_or("a topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &[topic])
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut steps: Vec<String> = weights
+        .iter()
+        .map(|kib| set(&document.to_string(), *kib))
+        .collect();
+    if fails {
+        // A document that is not open: the step at fault.
+        steps.push(set("9v9", 1));
+    }
+    let batch = format!(r#"{{"atomic":true,"steps":[{}]}}"#, steps.join(","));
+    let request = CallRequest::json(crate::RUN_BATCH, &batch);
+    let answer = call_on_track(&registry, &mut track, &mut source, request)?;
+    let open = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    let value = test_document(open.get_mut(document).ok_or("the document")?)?.value;
+    let (held, _) = track.history.steps(document).ok_or("a history")?;
+    let held = held.iter().map(|step| step.number.0).collect();
+    registry.sort_events(&mut sorter);
+    let left = registry
+        .read_events(&[topic], 0, 16)
+        .events
+        .iter()
+        .map(|event| event.payload[1])
+        .collect();
+    Ok(PastBounds {
+        answer,
+        value,
+        held,
+        left,
+    })
+}
+
+/// A batch all or nothing of more steps than the history keeps, whose last step fails, is put
+/// back whole, and the steps before it are all still there: nothing leaves the history while the
+/// batch runs. Fault seen failing: its first steps left under `history.max_steps`, so the
+/// rollback left their values in the document and answered as if all were back.
+#[test]
+fn a_batch_past_the_bound_of_steps_is_put_back_whole() -> Outcome {
+    let PastBounds {
+        answer,
+        value,
+        held,
+        left,
+    } = batch_past_the_bounds(&[1; 5], true)?;
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    let said = answer.error_text().ok_or("a reason")?;
+    assert!(said.starts_with("step 5: "), "the step at fault: {said}");
+    assert_eq!(value, 2, "every step of the batch is undone: {said}");
+    assert_eq!(held, [1, 2], "the steps before the batch stay");
+    assert!(left.is_empty(), "nothing left: {left:?}");
+    Ok(())
+}
+
+/// A batch all or nothing that ends well brings its history back under its bound, and says once
+/// what left. Faults it would catch: the steps kept for the rollback never let go; their leaving
+/// not said.
+#[test]
+fn a_batch_past_the_bound_of_steps_is_trimmed_at_its_end() -> Outcome {
+    let PastBounds {
+        answer,
+        value,
+        held,
+        left,
+    } = batch_past_the_bounds(&[1; 5], false)?;
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+    assert_eq!(value, 7);
+    assert_eq!(held, [6, 7], "the newest steps stay");
+    assert_eq!(left, [5], "said once, with every step that left");
+    Ok(())
+}
+
+/// The steps of a batch all or nothing pass `history.max_bytes` in one document: the memory stays
+/// bounded, so the batch fails at the step that passes it, is put back whole, and names the
+/// setting. A step heavier than the bound by itself is kept alone, as out of a batch. Faults seen
+/// failing: the first steps left under the bound, and the batch done; it would also catch the
+/// step that passes the bound left in the document.
+#[test]
+fn a_batch_past_the_bound_of_bytes_fails_and_is_put_back_whole() -> Outcome {
+    let bound = crate::settings::bounds::HISTORY_MAX_BYTES_LEAST / 1024;
+    let PastBounds {
+        answer,
+        value,
+        held,
+        left,
+    } = batch_past_the_bounds(&[bound / 2, bound / 2, 1, 1], false)?;
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    assert_eq!(answer.error_code(), Some(codes::LIMIT_EXCEEDED));
+    let said = answer.error_text().ok_or("a reason")?;
+    assert!(
+        said.starts_with("step 2: ") && said.contains("history.max_bytes"),
+        "the step that passes the bound, and the setting: {said}"
+    );
+    assert_eq!(value, 2, "every step of the batch is undone: {said}");
+    assert_eq!(held, [1, 2], "the steps before the batch stay");
+    assert!(left.is_empty(), "nothing left: {left:?}");
+    let PastBounds {
+        answer,
+        value,
+        held,
+        ..
+    } = batch_past_the_bounds(&[bound + 1], false)?;
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+    assert_eq!(value, 3);
+    assert_eq!(held, [3], "a step heavier than the bound is kept alone");
+    Ok(())
+}
+
+/// A batch all or nothing whose handler panicked past `history.max_bytes` leaves nothing to the
+/// next batch, not all or nothing: that one ends well, and the next step recorded brings the
+/// history back under its bound. Fault caught: the next batch judged by the bytes of the one that
+/// panicked, so refused though it edits another document.
+#[test]
+fn a_batch_that_panicked_does_not_fail_the_next_one() -> Outcome {
+    let mut values = settings();
+    values.history_max_bytes = crate::settings::bounds::HISTORY_MAX_BYTES_LEAST;
+    let registry = registry_with(&values, host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let document = open_document(&mut track)?;
+    let mut source = interface();
+    let half = values.history_max_bytes / 1024 / 2;
+    let set = |name: &str, kib: u64| {
+        format!(r#"{{"name":"{name}","args":{{"document":"{document}","value":{kib}}}}}"#)
+    };
+    let steps = [
+        set("demo.weighted.set", half),
+        set("demo.broken.set", half + 1),
+    ];
+    let batch = format!(r#"{{"atomic":true,"steps":[{}]}}"#, steps.join(","));
+    let played = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        let request = CallRequest::json(crate::RUN_BATCH, &batch);
+        call_on_track(&registry, &mut track, &mut source, request)
+    }));
+    assert!(played.is_err(), "the handler panics");
+    let other = open_document_at(&mut track, 1)?;
+    let batch = format!(
+        r#"{{"steps":[{{"name":"demo.weighted.set","args":{{"document":"{other}","value":1}}}}]}}"#
+    );
+    let request = CallRequest::json(crate::RUN_BATCH, &batch);
+    let next = call_on_track(&registry, &mut track, &mut source, request)?;
+    assert_eq!(next.status, Status::Done, "{next:?}");
+    assert_eq!(next.result_text("status"), Some("done"), "{next:?}");
+    let args = format!(r#"{{"document":"{document}","value":1}}"#);
+    let request = CallRequest::json("demo.weighted.set", &args);
+    let done = call_on_track(&registry, &mut track, &mut source, request)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    let (held, _) = track.history.steps(document).ok_or("a history")?;
+    let held: Vec<u64> = held.iter().map(|step| step.number.0).collect();
+    assert_eq!(held, [2, 3], "back under the bound");
+    Ok(())
 }
 
 /// Plays `call` on a track at a budget of a few reads of the clock, each read a step later, then

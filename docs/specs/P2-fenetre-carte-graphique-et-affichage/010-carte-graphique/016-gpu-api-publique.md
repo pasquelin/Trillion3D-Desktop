@@ -61,7 +61,7 @@ impl GpuDevice {
     pub fn create_buffer(&self, desc: &BufferDesc, at: Option<Placement>) -> Result<BufferId, GpuError>;  // placed: nameable at once; own allocation under Metal: nameable once buffer_state (texture_state) says Ready (after the next service point); a command naming it earlier is skipped and counted (gpu.not_resident_yet), a buffer view on it is refused (see create_view), and the next image is requested (ImageRequestHandle::request_all of `002-boucle-d-image` A2 line 11, `002-boucle-d-image` A3 line 5)
     pub fn create_texture(&self, desc: &TextureDesc, at: Option<Placement>) -> Result<TextureId, GpuError>;  // same residency rule as create_buffer; a view on it reserves its case, which holds the neutral texture until the service point
     pub fn create_view(&self, view: &ViewDesc) -> Result<ViewId, GpuError>;          // gpu.table_full when full; a buffer view on a buffer whose buffer_state is AwaitingResidency: GpuError::NotResidentYet (gpu.not_resident_yet), nothing taken; make the view again once buffer_state says Ready, an image later (`002-boucle-d-image` A8 line 9, its touch-ups line 18)
-    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<SamplerId, GpuError>;
+    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<SamplerId, GpuError>;   // the live sampler of an equal description, one more use taken; one destroy per use (§3.7)
     pub fn create_heap(&self, desc: &HeapDesc) -> Result<HeapId, GpuError>;
     pub fn buffer_state(&self, id: BufferId) -> ResourceState;    // one atomic read through DeviceBackend::is_ready (`002-boucle-d-image` A2 line 11)
     pub fn texture_state(&self, id: TextureId) -> ResourceState;  // same
@@ -105,7 +105,7 @@ impl PassRecorder<'_> {
     pub fn build_accel(&mut self, build: &AccelBuild);
     pub fn begin_timing(&mut self, label: TimingLabel);  pub fn end_timing(&mut self);
     pub fn read_back(&mut self, ring: &ReadbackRing, from: ReadSource) -> Result<ReadTicket, GpuError>;
-    pub fn finish(self) -> Result<CommandTape, GpuError>;      // GpuError::TapeFull { dropped, chunks }: never half a pass
+    pub fn finish(self) -> Result<CommandTape, GpuError>;      // GpuError::TapeFull { dropped, chunks }: never half a pass; UsageMismatch: the tape names the upload ring without a region of it, or in an image off the main queue (issue #144)
 }
 impl CommandTape { pub fn keep(self) -> Result<KeptTape, GpuError>; }  // reused while unchanged (D16); refused if it writes a readback slot or if it names the upload ring (gpu.kept_tape_names_upload_ring); takes a part of the kept table by one atomic operation, none free: kept without a form (`002-boucle-d-image` A10 line 220, 2026-12-02); KeptTape::form is withdrawn
 pub struct IndirectBatch { pub args: BufferRange, pub count: BufferRange, pub max_count: u32, pub stride: u32 }
@@ -311,7 +311,7 @@ La table pleine refuse l'ouverture par `gpu.table_full`.
 
 **G-R3.5** **La croissance se fait en deux points de service.** Point N : la couche fait le tampon neuf, sous le
 budget. Point N+1 : le tampon est résident ; la couche écrit ses vues, puis change d'anneau, aucune région d'image
-ouverte. Une vue refusée laisse l'ancien anneau en service (`upload.switch_refused`). À l'ouverture, les vues sont
+prise par son image (G-R3.19). Une vue refusée laisse l'ancien anneau en service (`upload.switch_refused`). À l'ouverture, les vues sont
 écrites au premier point de service qui trouve l'anneau résident.
 
 **G-R3.6** **Les erreurs de `upload_span`.** `gpu.not_resident_yet` avant les vues ; `gpu.usage_mismatch` pour une plage
@@ -335,6 +335,8 @@ tampon de visibilité n'a pas besoin d'une autre valeur : la profondeur dit si u
 **G-R3.10** **L'export d'une couleur en demi-flottants.** `gpu.texture.export` prend `Rgba16Float` : valeurs linéaires
 bornées entre 0 et 1, puis fonction sRGB, 8 bits. La réponse gagne `clamped`, le nombre de texels bornés : l'image dit
 ce qu'elle a perdu. Aucune tonalité : celle de l'écran est à la passe finale, exportée par `gpu.surface.export`.
+**Précision** : `region` (facultatif) écrit une partie du niveau. Une vue est dessinée dans un coin de sa texture,
+qui garde une marge : `render.view.get` dit la partie dessinée (`drawn_px`).
 
 **G-R3.11** **Réglages, commandes, événements.** Aucun réglage neuf. `gpu.memory.status` gagne `upload.readable` (les
 vues sont écrites) et `upload.view_bytes` (la borne lue). Aucun événement, aucun code neuf.
@@ -399,8 +401,94 @@ que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part d
 | `a_half_float_image_is_exported_and_says_what_it_clamped` | le PNG et le compte | la fonction sRGB oubliée |
 
 **G-R3.17** **Critère de fin** : ces essais ; les étapes `sealed-draw`, `gpu-metal` et `bridge-alloc` ;
-`tools/check.sh --changed` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
+`tools/check.sh --lot` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
 `UploadView`, les deux limites et le format à leur lot de dessin ; d'ici là, chaque essai s'y dit « non joué ».
+
+**G-R3.18** **Précisions écrites par le lot, là où le texte est muet.**
+
+- **La taille d'une région** est arrondie au plus petit multiple commun de `buffer_view_align_bytes` et de
+  `upload_align_bytes` : la couche et la réalisation comptent alors les mêmes régions.
+- **L'effacement d'une cible entière** est refusé à l'encodage, par `check_clear` (`backend/submit.rs`), une seule
+  écriture pour toute réalisation. L'enregistrement ne lit pas le format d'une texture : il prendrait un verrou.
+  La passe est sautée et comptée.
+- **Le graphe de rendu.** Une image dont la tranche de blocs n'a pas encore de vue est perdue, comme celle dont la
+  région n'est pas ouverte. `PassContext::image_block` prend `&mut self`. Un bloc refusé à une passe met la passe
+  en faute, même si son code l'oublie.
+- **`gpu.surface.export`** partage le chemin de `gpu.texture.export` : sa réponse gagne aussi `clamped`.
+- **Le bloc récrit.** La fonction promise (`rewrite_before_submit`, §3.20 demande 7 (a), P166) n'est pas encore écrite.
+  L'essai récrit donc le bloc pendant que sa tranche est prêtée. Ce lot ne l'ajoute pas : le tableau des lots la donne
+  à `metal-pont-L2` pour Metal.
+- **Un pipeline à cibles souples** (`TargetShape::Flexible`) ne dit pas ses formats : le refus du mélange (G-R3.9) ne
+  peut pas les lire. Metal refuse aujourd'hui tout pipeline de rendu de cette forme. Le lot qui l'acceptera contrôle le
+  mélange à l'encodage, sur le format des cibles de la passe.
+- **L'alignement d'un `UploadSpan` sous Metal** est de 16 octets. Un shader n'y lit donc pas directement un vecteur de
+  trois ou quatre valeurs de 64 bits, aligné sur 32.
+- **Les fichiers en plus de G-R3.15**, chacun par nécessité : `crates/t3dd_gpu/src/{backend,backend/submit}.rs` et
+  `crates/t3dd_gpu_metal/src/encode_draw.rs` (`check_clear`) ; `crates/t3dd_gpu/src/commands/surface.rs` (`clamped`) ;
+  `crates/t3dd_metal_bridge/src/lib.rs` (la plage d'une vue) ; `crates/t3dd_gpu_kernels/src/kernel/tests.rs` (les deux
+  limites) ; `crates/t3dd_shader/src/sealed_tests/{load,mod}.rs` (les deux shaders d'essai) ;
+  `docs/help/en/gpu-and-display/gpu-readback.md`.
+
+**G-R3.19** **Une région ouverte et inutilisée ne retient pas l'anneau** (précision du 2026-12-22, issue 103). Le
+graphe de rendu ouvre d'avance toutes les régions libres (R1.12 du graphe). Une région ouverte retenait tout
+changement : l'anneau ne grandissait jamais et `gpu.memory.trim` ne le réduisait jamais.
+
+- **Deux états.** Une région d'image est ouverte, puis prise. La réservation de l'image (`claim_image_cases`) la marque
+  par un échange atomique, sinon la première tranche ; les tranches suivantes paient une lecture. Une image tient ainsi
+  l'anneau avant son encodage, où ses données poussées prennent leurs tranches. Seule une région prise retient le
+  changement, jusqu'à son sceau.
+- **Le changement.** Au point de service, la couche met de côté chaque région ouverte et inutilisée, par un échange
+  atomique, puis change d'anneau. Elle rouvre ces régions dans le tampon neuf, au même point. Si une région est prise,
+  la couche rouvre les autres dans l'ancien tampon et réessaie au point suivant.
+- **La course.** La prise et la mise de côté échangent le même mot : une seule gagne. Une tranche prise reste donc dans
+  le tampon servi jusqu'à la soumission de son image.
+- **Le choix.** Une image qui réserve pendant la mise de côté est refusée en entier (`gpu.usage_mismatch`), avant tout
+  enregistrement, sans attente. Le graphe perd alors cette image et la compte. Cela arrive au plus à un changement de
+  tampon, jamais en régime établi.
+- **L'image perdue avant sa soumission.** `GpuDevice::abandon_upload_region` rend sa région, scellée à son sceau
+  d'avant. Le point de service lit alors ce qu'elle a refusé. Le graphe l'appelle quand il perd
+  une image déjà réservée : ses blocs refusés, son plan interrompu, une passe en faute. Sans cela, un envoi refusé à chaque image
+  tiendrait toutes les régions, et l'anneau ne grandirait jamais.
+- **Une image arrêtée par une panique** rend aussi sa région (#111, 2026-12-22). Une région que la carte
+  lit peut-être attend d'abord la preuve de sa fin (« Une panique d'un nœud de la carte », §3.10).
+- **Écarté : n'ouvrir que la région de l'image suivante.** Cette région serait encore ouverte à chaque point de
+  service, et un point de service manqué perdrait une image.
+
+**G-R3.20** **Une image ouvre elle-même sa région** (précision du 2026-12-22, issue 162). Avant, seul le point de
+service ouvrait une région d'image. Passé avant la fin de l'image d'avant, il la laissait fermée. L'image suivante
+s'enregistrait quand même, la carte sautait ses commandes, et la fenêtre montrait du noir.
+
+- **L'appel.** `GpuDevice::hold_image_region(region) -> bool`, sur le fil de l'image, juste après `claim_image_cases`.
+  Il ouvre la région si la carte a atteint son sceau, puis la marque prise. Il n'attend pas et n'alloue pas.
+- **Le refus.** `false` : la carte lit encore la région, sa fin n'est pas prouvée, le point de service l'ouvre ou
+  l'anneau change à cet instant, ou la réalisation refuse de l'ouvrir. L'appel demande le service. L'appelant
+  n'enregistre rien et perd l'image. Une région qui n'est pas d'une image rend `false` sans demander le service.
+- **Une seule ouverture.** L'image et le point de service peuvent venir ensemble. Un échange atomique donne la région à
+  un seul (état « en ouverture »). Sans lui, le second remettrait à zéro la position d'une région déjà écrite.
+- **La course perdue.** Une image qui arrive pendant l'ouverture par le point de service est refusée. Le point de
+  service lit donc d'abord la fin de la carte : il ne tient l'état que le temps d'ouvrir. L'image suivante passe.
+- **Le changement d'anneau.** Il attend une région en ouverture. Il met de côté toute région qu'aucune image ne tient,
+  ouverte, scellée ou jamais ouverte (G-R3.19 : seulement les ouvertes). Une image n'ouvre donc rien pendant le
+  changement. Seules les régions ouvertes avant lui rouvrent aussitôt.
+- **Écarté : attendre la carte** au début de l'image. Aucun fil n'attend la carte (T-LAT-6).
+
+**G-R3.21** **Une bande gardée pousse ses données dans la région de l'image qui l'encode** (précision du 2026-12-22,
+issue 162). L'en-tête d'une bande garde la région de l'image qui l'a enregistrée. Une image suivante qui encode encore
+cette bande prenait sa tranche dans cette ancienne région. Avec deux images en vol, la carte la lit encore : les
+commandes de la bande étaient sautées, une image sur deux. Avec une seule, la région était souvent rouverte : la tranche
+passait, mais dans la région d'une autre image.
+
+- **La règle.** Pendant l'encodage d'une image, `HandleTable` porte la région tenue par cette image.
+  `take_pushed_slice` y prend les données poussées de toute bande d'image. Chaque réalisation l'obtient sans rien faire.
+- **Inchangé.** Une bande d'un bail garde la région de son bail. Une bande sans région reste refusée.
+- **L'état de l'art**, vérifié le 2026-12-22 : un anneau d'envoi range les données par image et rend leur place quand
+  la barrière de cette image est atteinte (<https://learn.microsoft.com/en-us/windows/win32/direct3d12/fence-based-resource-management>).
+  L'anneau fait de même : une région par image, rendue par la fin prouvée sur la carte.
+- **Écarté : récrire l'en-tête** de la bande à chaque emploi. La bande gardée est partagée et ne change plus.
+- **La forme native.** Le §3.10 la promet à toute bande gardée, ses données poussées copiées une fois dans une plage
+  durable. Cette promesse reste due : la copie manque encore (issue 214). D'ici là, la couche refuse la tranche d'une
+  forme native (`HandleTable::of_native_form`), et une bande gardée qui pousse des données s'encode à chaque image. Sa
+  tranche serait dans une région qui rouvre pour une autre image, alors que la forme part encore.
 
 #### G6 : l'empreinte mémoire d'une ressource
 
@@ -483,4 +571,49 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
 | `a_refused_description_names_its_resource` | `render_graph.footprint_refused`, la ressource nommée | l'erreur avalée |
 
 **G6.12** **Critère de fin** : ces essais ; `a_form_with_a_transient_compiles_off_the_image` joué aussi sur Metal ;
-`tools/check.sh --changed` ; le manuel ; relecture complète et conformité.
+`tools/check.sh --lot` ; le manuel ; relecture complète et conformité.
+
+**G6.13** **Précisions du lot `gpu-empreinte`** (2026-12-21).
+
+1. **Une texture qu'aucun shader ne lit ni n'écrit n'a pas de vue.** Le graphe faisait une vue pour chaque texture.
+   Metal refuse la vue d'une texture sans usage de shader (`crates/t3dd_metal_bridge/src/memory.rs`). Une profondeur
+   seulement testée était donc refusée, même avec sa vraie taille. L'indice d'une telle texture est celui de la texture
+   neutre, comme pour une importation courante. Aucun usage n'est ajouté à la description.
+2. **La description est une seule fonction**, `CardDesc::of` (`graphs.rs`), pour la texture et pour le tampon. Elle tient
+   la place de `texture_desc` et de `buffer_desc` (G6.5) : la question et la création l'appellent toutes les deux.
+3. **Une question par ressource que la forme crée.** Une transitoire qu'aucune passe gardée ne touche n'est pas créée :
+   elle n'est pas demandée et ne pèse rien. Les couches d'un historique ont une seule description : une question.
+   Essai : `a_transient_of_a_culled_pass_is_not_asked` ; sa faute : chaque ressource demandée.
+4. **La compilation nomme la ressource.** La source rend le code de la carte ; la compilation, qui connaît le nom, en
+   fait `render_graph.footprint_refused`.
+5. **La fonction qui fait les sources** a un type public, `FootprintsOf`. `RenderGraphs::new` la reçoit.
+6. **Fichiers ajoutés à G6.10** : `crates/t3dd_render_graph/Cargo.toml` et `Cargo.lock` (`t3dd_gpu_metal`, dépendance
+   des essais seulement, sur macOS, pour jouer l'essai de G6.12 sur la carte) ; un commentaire de
+   `crates/t3dd_render_graph/src/bind.rs`.
+7. **`two_outputs_ask_their_own_device`** donne une taille de page à chaque appareil par la fonction de l'essai : la
+   référence rend la même empreinte sur tous ses appareils.
+8. **`neighbours_placed_by_their_footprint_keep_their_bytes`** est un cas de la suite de conformité : la référence et
+   chaque réalisation le jouent. Sa faute se voit sur la carte seulement : la référence garde chaque ressource dans des
+   octets à elle.
+9. **Une texture importée suit la règle du point 1** (issue #97), fixe ou une par image en vol. Ses usages sont ceux
+   que ses passes déclarent, avec l'usage de sortie, comme pour une texture du graphe (`card_usages`). Sans lecture
+   ni écriture par un shader : pas de vue, l'indice de la texture neutre. Écrite par un shader : une vue qui écrit. La
+   règle est une seule fonction, `index_for_shaders` (`graphs.rs`). Une passe qui lit une texture créée sans usage de
+   lecture reste refusée par la carte : la faute se voit, elle ne lit pas la texture neutre en silence. Une importation
+   courante n'a jamais de vue : rien ne change pour elle. Essais : `an_import_no_shader_touches_has_no_view`, sur la
+   référence et sur Metal. Fichiers : `compile/memory.rs`, `compile/form.rs`, `graphs.rs`, `graphs_tests.rs`.
+10. **Un tampon importé suit la même règle** (issue #104), par la même fonction. Lu par un shader, ou déclaré comme
+    sommets ou indices (un shader les lit) : une vue. Écrit par un shader : une vue qui écrit. Seulement copié, ou lu
+    comme arguments indirects : pas de vue, l'indice du tampon neutre. Les usages d'un tampon se lisent dans les mots de
+    ceux d'une texture (`Use::card_usage`). Essai : `an_imported_buffer_no_shader_touches_has_no_view`, sur la
+    référence et sur Metal. Une passe qui demande quand même l'indice d'une ressource sans vue reçoit celui
+    de l'objet neutre, et ce refus est compté (`tokens_refused`), comme un jeton étranger. Essai :
+    `an_index_asked_without_a_use_of_the_shaders_is_counted`.
+11. **La carte refuse toujours une importation fausse**, avec ou sans vue (`index_of_import`). Lue et écrite par des
+    shaders : la vue qui écrit ne vérifie que l'écriture. Une vue qui lit est donc demandée aussi, puis rendue aussitôt.
+    Sans vue : une ressource détruite est refusée avec le même code qu'une vue. Un tampon pas encore résident est
+    accepté : la carte saute les commandes qui le nomment. Une passe écartée ne demande rien à une importation. Essais :
+    `an_import_asks_nothing_for_a_culled_pass`,
+    `an_import_gone_is_refused_without_a_view` et, sur Metal, `an_import_read_without_its_use_is_refused_on_metal`.
+    Fichiers ajoutés : `declare.rs`, `bind.rs`, `record.rs`, et
+    `docs/help/en/rendering/render-graph.md`.

@@ -563,6 +563,47 @@ fn suspended_system_listed_and_resumed() {
     });
 }
 
+/// A system of two passes, both suspended, is one system: a call resumes it whole, once.
+#[test]
+fn a_system_of_two_passes_is_resumed_once() {
+    within(|| {
+        let scheduler = start(&test_config(), &one_level(4));
+        let registry = registry(Some(&scheduler));
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
+        let pass = || {
+            NodeSpec::new(
+                "test.failing",
+                TEST_MODULE,
+                NodeKind::Parallel(Box::new(Panics(ONE_BLOCK))),
+            )
+        };
+        install(
+            &scheduler,
+            slot,
+            GraphSpec::new("test.systems", vec![pass(), pass()]),
+        );
+        run_once(&mut me, slot);
+        assert_eq!(scheduler.suspended_systems().len(), 2);
+        let resume = r#"{"system":"test.failing"}"#;
+        let plan = call_admin(
+            &registry,
+            CallRequest::json(TaskSystemResumeCommand::NAME, resume).dry_run(),
+        );
+        let Some(plan) = plan.result_as::<Plan>() else {
+            panic!("a plan: {:?}", plan.error);
+        };
+        assert_eq!(plan.changes.len(), 1, "{:?}", plan.changes);
+        let resumed = call_admin(
+            &registry,
+            CallRequest::json(TaskSystemResumeCommand::NAME, resume),
+        );
+        assert_eq!(resumed.status, Status::Done, "{:?}", resumed.error);
+        assert!(scheduler.suspended_systems().is_empty());
+        drop(me);
+    });
+}
+
 #[test]
 fn worker_list_tells_asleep_from_awake() {
     within(|| {

@@ -12,10 +12,11 @@ use core::num::{NonZeroU64, NonZeroUsize};
 use core::sync::atomic::Ordering;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::Waker;
 
 use t3dd_alloc::WorkerArena;
-use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::{NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{ReadBack, ThreadClass, current_thread_class};
 
@@ -24,7 +25,9 @@ use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
 use super::take::{Found, Seeker, has_work};
 use super::worker::{Stage, hand_over_queues, run_due, run_found};
-use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, put_cell};
+use super::{
+    Family, LoopSleep, Occupant, ParticipantIndex, PlacedThread, Shared, TaskError, put_cell,
+};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::fixed::{TaskOutcome, WaitFor};
@@ -33,7 +36,7 @@ use crate::graph::{
     VersionBase,
 };
 use crate::queue::{Band, TaskRef};
-use crate::sleep::{StopSearch, park, spin, stop_searching, wake_one_after_write};
+use crate::sleep::{StopSearch, park, pass_time_on, spin, stop_searching, wake_one_after_write};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 use crate::wait::Awaited;
 
@@ -116,8 +119,12 @@ pub struct AttachedThread {
     seeker: Option<Seeker>,
     /// The class it posed on itself: compared with `task.conductor_class`, one read; refused,
     /// posed again at a change of the frame, service or waited class (`class_epoch`,
-    /// amendment 55), or of its own.
+    /// amendment 55), or of its own. A `Participant` without one is the player of a loop: the
+    /// class of its thread is not its own to pose; or the timekeeper, which keeps its own and
+    /// never comes through `refresh_class`.
     class: Option<super::PosedClass>,
+    /// The class posed on the thread as the listing of the player of a loop says it.
+    listed_class: Option<ThreadClass>,
     /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
     /// posed when one stays at the end of `run_here`, `wait_for` or `pump`, lowered when none
     /// does, and without reading the queues at a pump that ends at rest or a wait whose last
@@ -169,22 +176,20 @@ pub(crate) fn attach_main(
     )
 }
 
-/// Attaches the calling thread as the conductor's player (`Scheduler::attach_conductor_player`):
+/// Attaches the calling thread as the player of a loop (`Scheduler::attach_conductor_player`):
 /// a `Participant` named `name`, on the place kept for it first, out of the count of
-/// `task.attached_participants_max`; that place taken, on a place of the attached threads.
+/// `task.attached_participants_max`; that place taken, on a place of the attached threads. No class
+/// is posed: the conductor has its own already, and the thread of a host without a track keeps
+/// the one it came with.
 pub(crate) fn attach_player(
     shared: &Arc<Shared>,
     name: &'static str,
     occupancy: CoreOccupancy,
 ) -> Result<AttachedThread, TaskError> {
     let role = AttachedRole::Participant(name);
-    attach_on(
-        shared,
-        role,
-        occupancy,
-        attached_class(shared, role),
-        PlacesAsked::PlayerFirst,
-    )
+    let mut attached = attach_on(shared, role, occupancy, None, PlacesAsked::PlayerFirst)?;
+    attached.list_kept_class();
+    Ok(attached)
 }
 
 /// The places of participant an attachment looks for, in this order.
@@ -357,6 +362,7 @@ fn attach_enlisted(
         stage: Stage::now(shared),
         seeker: None,
         class,
+        listed_class: None,
         bits_left: false,
         spins,
         spins_name,
@@ -408,7 +414,7 @@ fn attach_enlisted(
                 .collect(),
         ),
     );
-    put_cell(&slot.thread, Some(std::thread::current()));
+    put_cell(&slot.thread, Some(PlacedThread::current()));
     slot.state
         .os_id
         .store(u64::try_from(place).unwrap_or(u64::MAX), Ordering::Release);
@@ -488,7 +494,7 @@ impl AttachedThread {
             let Err(payload) = turned else {
                 break;
             };
-            if let Err(payload) = frontier.caught(
+            if let Err((_, payload)) = frontier.caught(
                 &shared,
                 place,
                 Some(Family::Service),
@@ -497,6 +503,40 @@ impl AttachedThread {
             ) {
                 std::panic::resume_unwind(payload);
             }
+        }
+    }
+
+    /// Lists the class the thread of a player has: the one posed on it, or, never posed, the one
+    /// the system gave it. Where the system does not read a class back, a class never posed stays
+    /// listed `Critical`, as that of any attachment without one.
+    fn list_kept_class(&mut self) {
+        let read_back = current_thread_class();
+        self.listed_class = super::posed_class_here();
+        let requested = self.listed_class.or(match read_back {
+            ReadBack::Exact(class) | ReadBack::Differs(class) => Some(class),
+            ReadBack::NotReadable => None,
+        });
+        self.shared.threads.update(self.thread_place, |record| {
+            record.read_back = read_back;
+            if let Some(class) = requested {
+                record.requested = class;
+            }
+        });
+    }
+
+    /// A panic of what this thread ran, caught by `frontier` on the thread of a loop
+    /// (`LoopPlayer`): told as one of `family`, under `role`. `Ok` when taken up.
+    pub(super) fn caught(
+        &self,
+        frontier: &mut super::worker::Frontier,
+        family: Family,
+        role: &str,
+        payload: Box<dyn core::any::Any + Send>,
+    ) -> Result<(), super::worker::NotTakenUp> {
+        match self.place {
+            Some(place) => frontier.caught(&self.shared, place, Some(family), role, payload),
+            // Without a place it runs no task: nothing of the application to take up.
+            None => Err((crate::diagnostics::PanicSource::Engine, payload)),
         }
     }
 
@@ -631,9 +671,13 @@ impl AttachedThread {
         let wanted = attached_class(&self.shared, self.role);
         match (wanted, self.class.as_mut()) {
             (Some(wanted), Some(posed)) => posed.refresh(&self.shared, self.thread_place, wanted),
-            (Some(wanted), None) => {
-                self.class =
-                    Some(super::PosedClass::take(&self.shared, self.thread_place, wanted).0);
+            // The player of a loop: another attachment of its thread — the conductor's — may have
+            // posed a new class. One read local to the thread, the listing written after a change
+            // only.
+            (Some(_), None) => {
+                if super::posed_class_here() != self.listed_class {
+                    self.list_kept_class();
+                }
             }
             (None, Some(posed)) => posed.retry(&self.shared, self.thread_place),
             (None, None) => {}
@@ -751,6 +795,35 @@ impl AttachedThread {
             self.run_here(TaskRef::pooled(posted.slot), band);
         }
         Ok(())
+    }
+
+    /// The loop of this thread sleeps by a wait of its own that `waker` ends: whoever wakes this
+    /// participant ends that wait too. Said once, before the first `falls_asleep`; nothing without
+    /// a place of participant.
+    pub fn woken_by(&self, waker: Waker) {
+        if let Some(place) = self.participant_place() {
+            let slot = &self.shared.slots[place];
+            put_cell(&slot.thread, Some(PlacedThread::of_loop(waker)));
+        }
+    }
+
+    /// Its place, when it runs tasks as a `Participant`.
+    fn participant_place(&self) -> Option<usize> {
+        self.place
+            .filter(|_| matches!(self.role, AttachedRole::Participant(_)))
+    }
+
+    /// The loop of this thread is about to sleep, until `until` at most, by a wait of its own
+    /// (`woken_by`), nothing left for it to play: a `Participant` sleeps among the sleepers of
+    /// each family without a worker, so that a task of that family posted meanwhile, or, without a
+    /// worker of service, a deadline of the timers posed nearer, ends the sleep. The sleep to make,
+    /// held for as long as it lasts; `None` when work came meanwhile: the loop plays it instead of
+    /// sleeping.
+    pub fn falls_asleep(&self, until: Option<Nanos>) -> Option<LoopSleep<'_>> {
+        match self.participant_place() {
+            Some(place) => LoopSleep::among_the_sleepers(&self.shared, place, until),
+            None => Some(LoopSleep::alone(until)),
+        }
     }
 
     /// Waits for the task of `handle` (§3.10): a `Participant` runs work while it waits,
@@ -905,7 +978,7 @@ impl AttachedThread {
     /// Between two tasks, when it launches a run (amendment 14 point 4): its cache of the
     /// graphs drops the bodies replaced, so that a thread that launches without ever pumping
     /// nor waiting never holds a retirement back.
-    fn at_rest(&mut self) {
+    pub(super) fn at_rest(&mut self) {
         if let Some(place) = self.place {
             self.shared
                 .graphs
@@ -994,6 +1067,9 @@ impl AttachedThread {
         // search found its own queues empty and took their bits out (amendment 25 point 20).
         // True after each empty search, false again as soon as a task runs.
         let mut emptied = false;
+        // Whether a deadline may have been told to it alone in its last sleep, and it has not slept
+        // since: it kept time, or was woken among the sleepers of the service.
+        let mut told_time = false;
         let answer = loop {
             let shared = &self.shared;
             if awaited.finished(shared) {
@@ -1013,6 +1089,9 @@ impl AttachedThread {
             }
             if let Some(found) = seeker.find(shared) {
                 searching.stop(StopSearch::Found);
+                if core::mem::take(&mut told_time) {
+                    pass_time_on(shared);
+                }
                 run_found(shared, place, arena, &mut self.stage, found);
                 emptied = false;
                 continue;
@@ -1062,12 +1141,14 @@ impl AttachedThread {
                 }
                 // The keeper of time sleeps until its deadline at most.
                 kept_time = park(shared, place, keeper);
+                told_time = kept_time;
                 parked = true;
             }
             for family in families.iter().flatten() {
                 if !shared.sleep.sleepers[family.rank()].remove(place, Ordering::SeqCst) {
                     // A poster took its bit and counted it as searching.
                     searching.woken(*family);
+                    told_time |= *family == Family::Service;
                 } else if !parked {
                     // It declined to sleep — work seen, its task ended: it counts again as
                     // searching, so that leaving from here passes the wake on.
@@ -1089,8 +1170,11 @@ impl AttachedThread {
                 }
             }
         };
-        // It leaves its search.
+        // It leaves its search, and the time told to it.
         drop(searching);
+        if told_time {
+            pass_time_on(&self.shared);
+        }
         if self.place.is_some() {
             if emptied {
                 // `find` found its own queues empty and took their bits out.

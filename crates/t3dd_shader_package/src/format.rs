@@ -511,7 +511,8 @@ pub struct Recipe {
     /// package has one form only. The variant with branches is sorted with the others, by its own
     /// values: it is not taken out of the order.
     pub variants: Vec<Variant>,
-    /// The rank of its variant with branches in `variants`, once they are sorted.
+    /// The rank in `variants`, once they are sorted, of the variant the others fall back on: the
+    /// first the shipped game draws, among those with branches when there are some.
     pub branching: u32,
     /// The family and the pass it draws for, if any.
     pub slot: Option<DrawSlot>,

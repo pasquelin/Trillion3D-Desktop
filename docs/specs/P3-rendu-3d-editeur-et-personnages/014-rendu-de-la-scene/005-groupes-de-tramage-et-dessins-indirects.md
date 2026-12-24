@@ -32,7 +32,7 @@ n'y a rien à trier : la passe des paquets ajoute chaque paquet gardé à la lis
 atomique, et **écrit elle-même l'enregistrement du dessin indirect** (sommets, instances, premier
 sommet, première instance : la même forme sous Metal, Vulkan et Direct3D 12, §8) ; le processeur
 enregistre **un** dessin indirect par vue. Une surface marquée « deux faces » se trame à une face, le
-compte le dit (`render.cull.stats`, `double_sided_as_one`). `rendu-L2` apporte le groupe à deux faces,
+compte le dit (`render.cull.read`, `double_sided_as_one`). `rendu-L2` apporte le groupe à deux faces,
 le tri par comptage et l'encodage par le noyau commun, et retire l'écriture directe (aucun code gardé
 pour rien).
 
@@ -74,7 +74,9 @@ d'un réglage, dit à la compilation de la vue.
 
 - **Borne** : `B = 2^(32 − b)`, où `b` est le nombre de bits du numéro de triangle (7 jusqu'à 128
   triangles par paquet, donc `B = 2²⁵` au défaut de 124 ; 6 jusqu'à 64, donc `B = 2²⁶`). C'est un
-  invariant de structure, dit à la compilation de la vue.
+  invariant de structure, dit à la compilation de la vue. **Ce qui reste** : `rendu-L1` fixe `b` à 7, dans le
+  code et dans les shaders. `B` vaut donc `2²⁵` à tout réglage. `rendu-chemins`, qui mesure les tailles de paquet,
+  déduira `b` de `render.meshlet.max_triangles`.
 - **Capacité** (`render.cull.visible_capacity`, de 2¹⁰ à `B`) : **avant `rendu-niveaux`**, le nombre
   de paquets de toutes les instances de la scène, borné par `B` ; **à partir de `rendu-niveaux`**, un
   paquet pour 8 pixels de la plus grande vue, borné par `B`, plus la réserve grossière (§3.10). Dans
@@ -82,7 +84,7 @@ d'un réglage, dit à la compilation de la vue.
 - **Écriture bornée** : la passe des paquets prend sa case par un compteur atomique et n'écrit que
   sous la capacité.
 - **Débordement compté et dit** : chaque paquet refusé ajoute un au compteur de débordement de la vue,
-  lu en différé (`render.cull.stats`, `overflow`) ; l'événement `render.cull_overflow` part au point de
+  lu en différé (`render.cull.read`, `overflow`) ; l'événement `render.cull_overflow` part au point de
   service (regroupé, jamais un par image) ; `render.status` le dit.
 - **Ce qui se passe au-delà, honnêtement** : **avant `rendu-niveaux`, le débordement est possible** et
   un paquet refusé n'est pas dessiné (un trou, compté et dit, jamais silencieux). Il suffit pour cela
@@ -175,6 +177,12 @@ chemin :
 La matière neutre de son pipeline est un gris uniforme (§3.13). L'essai
 `plain_light_is_declared_only_without_the_lighting_module` garde la règle.
 
+**Précisions de réalisation (`rendu-L1`).** Les couleurs du soleil, du ciel et du sol sont des
+éclairements. Un pixel vide (profondeur 0) montre le ciel ou le sol dans la direction de son rayon, sous
+la même exposition. Le soleil par défaut a la direction de la vue provisoire de l'éditeur. Une instance
+en miroir (échelle négative) échange deux sommets par triangle : sa face avant reste dehors. `view_setup`
+met aussi à zéro les comptes de la vue.
+
 ### 3.17 Ce qui ne coûte rien quand rien ne change (D16, EX-1, C-5)
 
 **Quel lot.** Les faits et les interrupteurs de cette section arrivent au **second lot**
@@ -246,6 +254,14 @@ mouvement avec un τ d'avant au-delà de lui.
 change pour une vue montrée. Sinon `frame.md` ne demande rien, et le rendu ne contredit jamais son
 redessin à la demande.
 
+#### Précision de réalisation des empreintes (`rendu-L1`)
+
+Trois passes s'enregistrent à chaque image : `render_view_setup`, `render_shade_plain` et
+`render_read_counts`. Les deux premières lisent la caméra ou la lumière ; la troisième copie les comptes.
+`render.status` les nomme (`always_recorded`). Chaque autre passe donne une empreinte de ce qu'elle
+enregistre. Quand seule la caméra bouge, ces empreintes ne changent pas. Les interrupteurs de cette
+section viennent avec `rendu-L2`.
+
 ### 3.18 Les dessins d'aide, hors de la scène, et l'interface (brief de P3)
 
 Le brief demande comment « un dessin en peu de lots, hors de la scène 3D, passe par le renderer ».
@@ -265,6 +281,36 @@ Deux cas, deux réponses :
   exportée, pour qu'une ligne reste fine ; ils lisent la profondeur agrandie pour le test.
 
 Un lot d'aide inchangé garde sa bande ; aucun lot : aucune passe.
+
+**Précision de réalisation** (`rendu-aides`) :
+
+- **Une passe pour tous les lots d'une vue**, un dessin par lot, dans l'ordre où le demandeur les donne.
+  L'ordre du mélange suit ainsi cet ordre. Une passe par sorte romprait l'ordre entre deux sortes.
+- **Chaque vue garde ses lots sur la carte** dans un tampon à plages. Un lot porte son origine en deux
+  parties, puis ses instances de 32 octets. Une grille prend trois fois 32 octets de plus.
+  La tête de l'image y écrit seulement les octets changés. Une image perdue les fait renvoyer.
+- **L'anticrénelage est calculé dans le fragment.** La vue a un échantillon par pixel. Chaque segment est
+  une bande de l'écran dont le fragment trouve la part du pixel couverte.
+- **La grille trouve l'empreinte du pixel par son rayon**, jamais par les pixels voisins : aucun
+  scintillement au bord d'un objet ni au loin. Techniques relues le 2026-12-23 : filtre par boîte et
+  largeur tirée des dérivées
+  (https://developer.nvidia.com/gpugems/gpugems/part-iv-image-processing/chapter-25-fast-filter-width-estimates-texture-maps),
+  lignes en largeur d'écran (https://madebyevan.com/shaders/grid), fondu des tailles par l'espacement
+  (https://discourse.threejs.org/t/three-infinitegridhelper-anti-aliased/8377).
+- **Les encres se mélangent en lumière linéaire**, dans la couleur de la vue, avant la tonalité finale.
+  La vue provisoire les mélange telles qu'elles sont écrites : la géométrie des lignes est égale, un
+  bord à demi couvert et une encre passée par la tonalité diffèrent un peu.
+- **Profondeur.** Le fragment lit la profondeur de la vue ; aucun lot ne l'écrit. Un lot testé gagne à
+  égalité, à cinq dix-millièmes de sa distance près ; sans perspective, à un pixel près.
+- **Place.** Les lots du module passent avant ceux des commandes. Un lot de commande sans place attend.
+- **Loin de l'origine.** La grille compte ses lignes depuis le croisement de ses plus grandes cellules le
+  plus proche de la caméra. Avec cinq tailles de cellules, ses lignes restent à leur place à des milliers
+  de kilomètres.
+- **Shader absent.** Une vue sans les pipelines des aides est dessinée sans elles, jamais retenue.
+- **Avant l'agrandissement.** L'agrandissement n'existe pas encore : la vue est dessinée à sa définition
+  finale. La section `Helpers` suit déjà la section `Resolve`.
+- **Essais.** `R/src/module/helper_tests.rs` porte les essais du processeur et
+  `R/src/module/sealed_tests/helpers.rs` ceux de la carte : leur banc est privé à la crate.
 
 **Le texte posé dans le monde** (une étiquette au-dessus d'un objet, un texte de diagnostic) n'est
 **pas** une sorte d'aide : il est dessiné par l'interface, par son chemin de courbes exactes (T-UI-4,
@@ -306,7 +352,7 @@ face au soleil vaut environ 0,95, le ciel s'ajoute, et tout ce qui dépasse 1 se
 virage des teintes. Ce design demande donc à `presentation.md` (**P-R3**, §13.6) un **premier contenu
 définitif** de cette passe, au lot **`present-passe-finale`**.
 
-**Deux temps, selon le chemin de la surface** (`presentation.md` amendement [`018-l-accord-a-la-forme-de-la-surface-de-gpu`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/018-l-accord-a-la-forme-de-la-surface-de-gpu.md), ligne 7 : « `compose`
+**Deux temps, selon le chemin de la surface** (`presentation.md` amendement `018-l-accord-a-la-forme-de-la-surface-de-gpu`, ligne 7 : « `compose`
 vaut dès qu'une passe finale existe et que le chemin `compose` est écrit sous la réalisation de la
 surface » ; sous Metal, ce chemin vient avec `metal-L2`, et « la première fenêtre est donc en `copy` ») :
 
@@ -314,7 +360,7 @@ surface » ; sous Metal, ce chemin vient avec `metal-L2`, et « la première fen
    une passe du graphe de la sortie (`graphe-sortie`), après les sections des vues ; elle lit la couleur
    linéaire de la vue, applique la tonalité, le passage de gamut et la fonction de transfert, et écrit
    **l'image de sortie au format de la couche** ; `present` la **copie** ensuite dans l'image de la couche
-   par le chemin `copy` (`gpu.md` amendement [`016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md)), comme il copie la mire aujourd'hui. **Le profil est
+   par le chemin `copy` (`gpu.md` amendement `016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation`), comme il copie la mire aujourd'hui. **Le profil est
    alors `sdr` (sRGB)** : avant `presentation-L4`, aucun profil d'écran n'est lu (`presentation.md` §14),
    et l'image est en SDR. C'est ce que livre `present-passe-finale`, sur le chemin de la première image
    (§14.1). **Cette part, « la passe jouée dans l'image et copiée », et son essai
@@ -406,6 +452,37 @@ tampon de visibilité, par rectangle sur le GPU » ; aucun rayon lancé sur la s
 - une demande de désignation **allume** la vue pour une image (elle ne réveille rien d'autre) ; la
   passe n'existe dans la contribution que si le module `render_diag` ou l'hôte éditeur l'a demandée
   (le jeu livré ne la porte pas sans raison).
+
+#### Précision de réalisation de la vue d'un panneau (`editeur-vue-rendu`)
+
+`present` ne donne pas encore de bloc de caméra verrouillé au dernier instant. D'ici là, la caméra d'une
+vue peut être tenue à la main (`RenderViews::hold_camera`, `CameraSource::Held`). Celui qui a demandé la
+vue écrit la place ; la tête de chaque image lit la dernière place écrite. Une place neuve demande une
+image ; la même place n'en demande pas. L'écriture ne prend ni verrou ni mémoire. Cette caméra n'est pas
+une entité : le monde montré ne contient rien d'elle, et elle n'attend aucun pas.
+
+`PaneView` tient la vue d'un panneau. Elle ouvre la vue quand le panneau se montre et la ferme quand il se
+cache. Elle suit sa taille sans rien recompiler. L'image se lit depuis le premier coin de sa texture, sur
+la taille donnée par `PaneImage`. La vue est refusée tant que la sortie est plus petite que le panneau :
+l'appel suivant redemande.
+
+Sous une interface peinte, la tête de chaque image dessine la vue de la fenêtre à la taille que donne
+`OutputShared::view_area`. La vue et sa place ont donc la même taille dans la même image, même pendant un
+changement de taille. Sans place, la vue garde la taille demandée. Sous une interface peinte, la fenêtre
+montre la vue de genre `Editor`, avant une vue `Main` ouverte par une commande. La copie ne dépasse jamais
+l'image dessinée : une fenêtre très agrandie garde ses textures jusqu'à son nouveau graphe.
+
+`RenderViews::follow_images` réveille celui qui montre les vues dans quatre cas : une vue a sa première image,
+les objets ou les maillages d'une scène changent sur la carte, le rendu ne peut plus dessiner, le rendu
+s'arrête. `RenderModule::holds_scene` dit si la scène a tous ses objets sur la carte. `RenderModule::undrawn`
+dit quelle étape manque ou est refusée. Le rendu suit les paquets de `shader` et la fin du chargement : un
+paquet chargé plus tard est pris, et une étape que rien ne donne devient absente.
+
+Dans une fenêtre dont l'interface est peinte par le processeur (`OutputShared::is_painted`), la passe
+finale n'écrit pas la sortie. Elle écrit une texture du graphe, au format de la sortie
+(`ScreenPassPlan::declare_under_interface`). `declare_painted` la copie sous l'interface. Le rendu retire
+alors la contribution de l'interface seule (`PAINTED_CONTRIBUTION`) et dépose les deux ensemble. Quand la
+dernière vue se ferme, il la redépose : une seule passe remplit la fenêtre, et jamais aucune.
 
 ### 3.21 Réserves pour la suite (DEC-065 : ce que P3 prépare)
 

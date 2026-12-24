@@ -273,7 +273,7 @@ Performance: Async Compute and Overlap*) : la mesure d'une paire le voit.
 **Pas de recouvrement d'une image à l'autre** (un écart voulu, §13.1). NVIDIA cite le recouvrement
 du post-traitement de l'image N avec le début de l'image N+1 comme un gain possible fort, quand on peut
 présenter depuis la file de calcul. Ce design l'écarte : le graphe finit joint, parce que la mémoire
-commune d'un appareil (§3.10) et la reprise des bandes par image (`gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md)) en dépendent.
+commune d'un appareil (§3.10) et la reprise des bandes par image (`gpu.md` amendement `046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`) en dépendent.
 Sous Metal, l'asynchrone est replié de toute façon (B-GPU-3). Le gain perdu n'est pas chiffré ; la
 question se rouvre si B-GPU-3, ou une machine de mesure à file de calcul réelle, montre un gain.
 
@@ -338,6 +338,20 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     la dernière écriture qui la couvre entière, comme l'entrée d'une passe ; une ressource seulement
     lue, qui sort dans la même disposition vers une lecture, n'en porte aucune.
 
+**R1.55** **La première disposition d'une texture gardée** (exportée, gardée par `keeps_output`, historique)
+    se pose à la tête de la première image de sa forme, depuis l'indéfini, jamais au point de service.
+    Le moteur sert ses modules sur un fil de l'image : une soumission hors image y est refusée
+    (`gpu.background_in_frame`), et la forme l'était avec elle. La tête attend tout ce qui précède. Elle
+    déclare chaque texture écrite aux étapes de son usage d'entrée, que la première passe attend déjà.
+    Une image perdue laisse cette pose à la suivante. Une image à qui il manque une commande (une ressource
+    pas encore résidente) l'a faite (`an_image_short_of_a_draw_laid_its_textures_out`) ; dès qu'une image est partie, la tête n'en porte
+    plus. Une image refaite sur les mêmes textures (code neuf, anneau des temps d'une autre taille, forme
+    reprise) ne les pose pas de nouveau : l'indéfini jetterait leur contenu. Sous une interface sans
+    dispositions (Metal), rien n'est posé (`a_texture_exported_is_laid_out_by_the_first_image`,
+    `a_texture_exported_is_laid_out_until_an_image_ran`,
+    `an_image_made_again_keeps_what_its_textures_hold`,
+    `the_layers_of_a_new_history_are_laid_out_once`).
+
 **R1.26** **Un changement de disposition compte comme une écriture** pour les étapes, entre deux lectures
     comme vers `Present` (une coupure vers un usage sans étage, la présentation, ordonne quand même le
     changement après la passe) ; le rejeu strict le vérifie, ainsi que la sortie de chaque ressource.
@@ -359,12 +373,14 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     son tour `n mod cases` dans le cycle (au lieu du plus grand des deux).
 
 **R1.29** **Les couches d'un historique neuf, et toute texture gardée ou exportée** faite avec sa forme,
-    passent une fois, hors de l'image, de l'indéfini à la disposition que leur première image suppose
-    (une bande de fond, `submit_background`, au point de service qui les crée), sous Direct3D 12, Vulkan
-    et une console ; sous Metal, rien.
+    passent une fois de l'indéfini à la disposition que leur première image suppose, à la tête de cette
+    image (R1.55), sous Direct3D 12, Vulkan et une console ; sous Metal, rien.
 
-**R1.35** **Les objets d'une forme remplacée** sont rendus quand son propriétaire prend le nouveau graphe ;
-    les tas d'un réservoir remplacé, quand toutes les sorties de l'appareil ont pris un graphe lié aux
+**R1.35** **Les objets d'une forme remplacée** sont rendus quand la forme neuve est éprouvée, c'est-à-dire quand
+    une image d'elle est rendue (R5.6) ; ceux d'une forme dont aucun graphe n'a été pris sont rendus dès son
+    remplacement. Un code neuf pris seul garde les objets de la forme en place : le graphe qui tourne s'en
+    sert encore, même si une autre forme arrive avant que le propriétaire prenne un graphe.
+    Les tas d'un réservoir remplacé sont rendus quand toutes les sorties de l'appareil ont pris un graphe lié aux
     tas en place. Avec la portée `image`, chaque sortie a ses tas, grandis seulement au besoin. Un refus
     rend tout ce que l'essai avait fait ; l'essai (clé et génération du réservoir) est noté, réussi ou
     non. La fin du module rend tout (sorties, tas, texture neutre). Une pression de mémoire

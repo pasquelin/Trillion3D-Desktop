@@ -9,16 +9,14 @@
 //! A window draws only when what it shows changed; at rest it asks nothing. What it holds of
 //! words (its captions) is written when it opens, never at an image.
 
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::thread::JoinHandle;
+use std::sync::mpsc::Receiver;
 
 use t3dd_metal_bridge::MainThreadMarker;
-use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
-use winit::window::Window;
 
 use crate::app::Wake;
 use crate::asks::Question;
 use crate::command::Action;
+use crate::desk::{LoopTurn, SystemWindow, WakeSender};
 use crate::labels::{self, Label, Language};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
@@ -35,7 +33,7 @@ use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
     self, AboutCard, AboutWords, Button, ButtonKind, ButtonState, Cells, Column, Cursor,
     EmptyState, Event, FieldFace, FieldKind, FileNameField, FolderColumns, FolderTree, Intent, Key,
-    Look, NavList, Order, RadioList, Round, ScrollBar, Table, TableIntent, TextField, TileIntent,
+    Look, NavList, Order, RadioList, Round, Scroller, Table, TableIntent, TextField, TileIntent,
     TileLay, TileSpec, Tiles, Toggle, WindowHead,
 };
 
@@ -51,90 +49,21 @@ const PROJECT_BUTTON: ButtonKind = ButtonKind::Project;
 /// the web editor's.
 const NEW_GLYPH: Icon = Icon::FolderPlus;
 
-/// What reads the folders in a folder off the loop: on the thread of the window that reads
-/// ([`ReaderThread`]), the disk may be slow or far; then it wakes the loop, which takes what it
-/// read.
+/// What reads the folders in a folder off the loop, where the disk may be slow or far, one at a
+/// time; then it wakes the loop, which takes what it read. A window closed never waits for it.
 #[derive(Debug, Clone)]
 struct Reader {
     /// What reads the folders in a folder: the disk's.
     read: fn(&std::path::Path) -> Vec<String>,
     /// What wakes the loop once a folder is read (none where no loop runs).
-    wake: Option<EventLoopProxy<Wake>>,
+    wake: Option<WakeSender>,
 }
 
-/// The name of the thread that reads the folders in a folder.
-const READER_THREAD: &str = "folder-reader";
+/// Fixed (format): the name of the work that reads the folders in a folder.
+const FOLDER_READER: &str = "folder-reader";
 
-/// A folder asked to the thread that reads: the number of the ask, and the folder's path.
+/// A folder asked: the number of the ask, and the folder's path.
 type Ask = (u64, std::path::PathBuf);
-
-/// The thread of a window that reads the folders in a folder, started at the first folder it
-/// asks: where folders are asked, numbered, and where their folders come back with the number of
-/// the ask. While it reads, only the last folder asked is read next, those before it skipped. It
-/// ends once the window lets go of it, at the end of the folder it reads, without the window
-/// waiting for it.
-#[derive(Debug)]
-struct ReaderThread {
-    asks: Option<Sender<Ask>>,
-    got: Receiver<(u64, Vec<String>)>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl ReaderThread {
-    /// Starts the thread that reads as `reader` says.
-    fn start(reader: &Reader) -> std::io::Result<Self> {
-        let (asks, asked) = channel::<Ask>();
-        let (answers, got) = channel();
-        let Reader { read, wake } = reader.clone();
-        let thread = std::thread::Builder::new()
-            .name(READER_THREAD.to_owned())
-            .spawn(move || {
-                // Until the window lets go of where folders are asked.
-                while let Ok(mut ask) = asked.recv() {
-                    // Only the last folder asked meanwhile: those before it were left already.
-                    while let Ok(newer) = asked.try_recv() {
-                        ask = newer;
-                    }
-                    let (number, path) = ask;
-                    if answers.send((number, read(&path))).is_err() {
-                        return;
-                    }
-                    if let Some(wake) = &wake {
-                        let _ = wake.send_event(Wake::FoldersRead);
-                    }
-                }
-            })?;
-        Ok(Self {
-            asks: Some(asks),
-            got,
-            thread: Some(thread),
-        })
-    }
-
-    /// Asks it the folders of `ask`: whether it still reads.
-    fn ask(&self, ask: Ask) -> bool {
-        self.asks
-            .as_ref()
-            .is_some_and(|asks| asks.send(ask).is_ok())
-    }
-}
-
-impl Drop for ReaderThread {
-    /// Lets go of where folders are asked, and never waits for the thread: a folder on a slow or
-    /// silent disk would hold the loop as long. The thread already ended is joined; the one still
-    /// reading is let go, and ends alone at the end of its folder: where its folders come back is
-    /// gone once this is, so it then reads no other folder asked and does not wake the loop; it
-    /// holds nothing of the window.
-    fn drop(&mut self) {
-        self.asks = None;
-        if let Some(thread) = self.thread.take()
-            && thread.is_finished()
-            && thread.join().is_err()
-        {
-            eprintln!("t3dd-editor: the reader of the folders stopped on an error");
-        }
-    }
-}
 
 /// A reading of the folders in a folder under way: the column it fills, and the number of its ask.
 #[derive(Debug, Clone, Copy)]
@@ -146,9 +75,9 @@ struct Reading {
 /// The folders of the project a new document goes to, walked as a browser in columns: the name of
 /// the project and where it lies; the folders of each column (the project's, then those of each
 /// folder chosen, read from the disk off the loop when it is chosen, at any depth); the folder
-/// chosen in each column, the walk down to where the document goes; the thread that reads them,
-/// one for the window, and the count of the folders asked to it; the reading under way, the last
-/// column's, if its folders are not read yet.
+/// chosen in each column, the walk down to where the document goes; what reads them, one at a time,
+/// and the count of the folders asked; the reading waited for, the last column's, if its folders are
+/// not read yet.
 #[derive(Debug)]
 struct Places {
     project: String,
@@ -158,7 +87,10 @@ struct Places {
     /// Where a document goes, written when the walk changes: drawn as it is.
     path: String,
     reader: Reader,
-    thread: Option<ReaderThread>,
+    /// The reading that answers, and the number of its ask.
+    under_way: Option<(Receiver<Vec<String>>, u64)>,
+    /// The last folder asked while another is read.
+    next: Option<Ask>,
     asked: u64,
     reading: Option<Reading>,
 }
@@ -166,7 +98,7 @@ struct Places {
 impl Places {
     /// The folders of `project`, read from the disk, the loop woken through `wake` once a folder
     /// is read; the folder named `home` chosen if it has one.
-    fn new(project: &crate::panels::Project, home: &str, wake: &EventLoopProxy<Wake>) -> Self {
+    fn new(project: &crate::panels::Project, home: &str, wake: &WakeSender) -> Self {
         let reader = Reader {
             read: crate::panels::folders_in,
             wake: Some(wake.clone()),
@@ -183,7 +115,8 @@ impl Places {
             walk: Vec::new(),
             path: String::new(),
             reader,
-            thread: None,
+            under_way: None,
+            next: None,
             asked: 0,
             reading: None,
         };
@@ -191,63 +124,58 @@ impl Places {
         places
     }
 
-    /// Asks the folders in `path` for `column` to the thread of the window that reads, started at
-    /// the first folder asked. The reading under way before is forgotten: what it reads is never
-    /// taken, and not even read if it was not started yet.
+    /// Asks the folders in `path` for `column`. The reading under way before is forgotten: what it
+    /// reads is never taken, and only the last folder asked meanwhile is read next.
     fn read(&mut self, column: usize, path: std::path::PathBuf) {
-        self.reading = None;
-        if self.thread.is_none() {
-            match ReaderThread::start(&self.reader) {
-                Ok(thread) => self.thread = Some(thread),
-                Err(error) => {
-                    eprintln!("t3dd-editor: the folders of a folder: {error}");
-                    return;
-                }
-            }
-        }
         self.asked += 1;
         let number = self.asked;
-        if self
-            .thread
-            .as_ref()
-            .is_some_and(|thread| thread.ask((number, path)))
-        {
-            self.reading = Some(Reading { column, number });
+        self.reading = Some(Reading { column, number });
+        if self.under_way.is_some() {
+            self.next = Some((number, path));
         } else {
-            // The thread stopped: let go, and started again at the next folder asked.
-            self.thread = None;
+            self.start((number, path));
+        }
+    }
+
+    /// Reads the folder of `ask` off the loop, which is woken once it is read.
+    fn start(&mut self, (number, path): Ask) {
+        let Reader { read, wake } = self.reader.clone();
+        let wake = move || {
+            if let Some(wake) = &wake {
+                wake.send(Wake::FoldersRead);
+            }
+        };
+        match crate::answering::start(FOLDER_READER, wake, move || read(&path)) {
+            Ok(answered) => self.under_way = Some((answered, number)),
+            Err(error) => {
+                t3dd_base::say_error!("t3dd-editor: the folders of a folder: {error}");
+                self.reading = None;
+            }
         }
     }
 
     /// Takes the folders of the reading under way, if they are read: whether the columns changed.
-    /// The folders of a reading forgotten since are dropped.
+    /// The folders of a reading forgotten since are dropped; one that ended on an error leaves its
+    /// column empty. The last folder asked meanwhile is then read.
     fn take_read(&mut self) -> bool {
-        let Some(thread) = &self.thread else {
+        let Some((read, number)) = crate::answering::taken(&mut self.under_way) else {
             return false;
         };
-        let mut taken = false;
-        loop {
-            match thread.got.try_recv() {
-                Ok((number, read)) => {
-                    if let Some(reading) = self.reading
-                        && reading.number == number
-                    {
-                        if let Some(column) = self.columns.get_mut(reading.column) {
-                            *column = read;
-                        }
-                        self.reading = None;
-                        taken = true;
-                    }
-                }
-                Err(TryRecvError::Empty) => return taken,
-                // The thread stopped: the column under way says it is empty.
-                Err(TryRecvError::Disconnected) => {
-                    let stopped = self.reading.take().is_some();
-                    self.thread = None;
-                    return taken || stopped;
+        let reading = self.reading.filter(|reading| reading.number == number);
+        if let Some(reading) = reading {
+            match (read, self.columns.get_mut(reading.column)) {
+                (Ok(read), Some(column)) => *column = read,
+                (Ok(_), None) => {}
+                (Err(()), _) => {
+                    t3dd_base::say_error!("t3dd-editor: the reader of the folders stopped");
                 }
             }
+            self.reading = None;
         }
+        if let Some(next) = self.next.take() {
+            self.start(next);
+        }
+        reading.is_some()
     }
 
     /// Chooses the folder named `home` of the first column, if it has one.
@@ -255,6 +183,7 @@ impl Places {
         self.walk.clear();
         self.columns.truncate(1);
         self.reading = None;
+        self.next = None;
         let home = self
             .columns
             .first()
@@ -455,8 +384,8 @@ enum Content {
         switches: Vec<Toggle>,
         /// What each module requires and what requires it, in words.
         captions: Vec<(String, String)>,
-        offset: i64,
-        bar: ScrollBar,
+        /// How far its list is scrolled, and its bar.
+        scroll: Scroller,
     },
     NewDocument {
         nav: NavList,
@@ -499,8 +428,7 @@ enum Face {
         search: FieldFace,
         switches: [Toggle; MODULE_COUNT],
         /// The scroll of the list: a thumb dragged moves it, the bar's face unchanged.
-        offset: i64,
-        bar: ScrollBar,
+        scroll: Scroller,
     },
     NewDocument {
         nav: NavList,
@@ -528,16 +456,14 @@ impl Content {
             Self::Modules {
                 search,
                 switches,
-                offset,
-                bar,
+                scroll,
                 ..
             } => Face::Modules {
                 search: search.face(),
                 switches: std::array::from_fn(|place| {
                     switches.get(place).copied().unwrap_or_default()
                 }),
-                offset: *offset,
-                bar: *bar,
+                scroll: *scroll,
             },
             Self::NewDocument {
                 nav,
@@ -582,13 +508,13 @@ impl Content {
                 captions: kept,
                 search,
                 shown,
-                offset,
+                scroll,
                 ..
             } => {
                 *kept = captions(language);
                 // Other modules found: the list back at its top, as when the search is typed.
                 find_modules(shown, search.text(), language);
-                *offset = 0;
+                scroll.offset = 0;
             }
             Self::NewDocument { .. } => {
                 self.scene_named(language, scene);
@@ -868,6 +794,14 @@ fn foot_states() -> [ButtonState; FOOT_BUTTONS] {
     [waiting(), ButtonState::default(), waiting()]
 }
 
+/// The switches of the modules, all greyed: the engine has not the modules listed yet, and the
+/// command that switches one refuses (`editor.module.set`).
+fn waiting_switches() -> Vec<Toggle> {
+    let mut switch = Toggle::default();
+    switch.set_disabled(true);
+    vec![switch; MODULES.len()]
+}
+
 /// The greyed button of the foot of a new document on the page `kind` at `point`, among those
 /// at `rects` in `states`: the one whose bubble says why it waits. A project has no folder to
 /// make: its button is not drawn then.
@@ -962,16 +896,17 @@ impl EditorWindow {
     /// wakes once a folder is read. Its content goes under the bar of the system when `under`
     /// (what the editor read of the system).
     pub(crate) fn open(
-        (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
-        (over, main): (&Window, MainThreadMarker),
+        (event_loop, gpu): (&LoopTurn<'_>, &mut Gpu),
+        (over, main): (&SystemWindow, MainThreadMarker),
         (kind, language, zoom): (WindowKind, Language, f64),
-        (project, scene, wake, under): (&crate::panels::Project, &str, &EventLoopProxy<Wake>, bool),
+        (project, scene, wake, under): (&crate::panels::Project, &str, &WakeSender, bool),
     ) -> Result<Self, String> {
         let (size, least) = sizes(kind, zoom);
         let pane_kind = PaneKind::Window {
             title: title(kind).text(language),
             least: Some(least),
             under,
+            over: false,
         };
         let pane = Pane::open(
             (event_loop, gpu),
@@ -984,10 +919,9 @@ impl EditorWindow {
             WindowKind::Modules => Content::Modules {
                 search: TextField::new(FieldKind::Search, "", FIELD_BYTES),
                 shown: (0..MODULES.len()).collect(),
-                switches: vec![Toggle::default(); MODULES.len()],
+                switches: waiting_switches(),
                 captions: captions(language),
-                offset: 0,
-                bar: ScrollBar::default(),
+                scroll: Scroller::default(),
             },
             WindowKind::NewDocument => {
                 // It lands on the first kind, its first template chosen.
@@ -1029,20 +963,30 @@ impl EditorWindow {
     }
 
     /// The bubble of what the pointer is over in it that waits for the engine, and where that
-    /// lies: a greyed button of the foot of a new document says the engine has it not yet.
+    /// lies: a greyed button of the foot of a new document says the engine has it not yet, a
+    /// greyed switch of a module that the engine has not the module.
     pub(crate) fn tip(
         &self,
         (text, look): (&Text, &Look),
     ) -> Option<(Rect, widgets::Tip<'static>)> {
-        let Content::NewDocument { kind, buttons, .. } = &self.content else {
-            return None;
-        };
         let (x, y) = self.pane.cursor?;
         let point = (x as f32, y as f32);
-        let (layout, _) = self.laid(text, look);
-        let rect = waiting_at(*kind, (&layout.buttons, buttons), point)?;
+        let (layout, heights) = self.laid(text, look);
+        let (rect, why) = match &self.content {
+            Content::NewDocument { kind, buttons, .. } => (
+                waiting_at(*kind, (&layout.buttons, buttons), point)?,
+                Label::NotYet,
+            ),
+            Content::Modules { shown, scroll, .. } if layout.list.contains(point) => {
+                let switch = module_rows(layout.list, scroll.offset, shown, &heights)
+                    .map(|(_, row)| Toggle::at_end(look, row, look.scroll_room))
+                    .find(|switch| switch.contains(point))?;
+                (switch, Label::RefusedModuleAbsent)
+            }
+            _ => return None,
+        };
         let tip = widgets::Tip {
-            name: Label::NotYet.text(self.language),
+            name: why.text(self.language),
             shortcut: "",
             explains: "",
         };
@@ -1060,7 +1004,7 @@ impl EditorWindow {
     /// hiding.
     pub(crate) fn bars_linger(&self) -> bool {
         match &self.content {
-            Content::Modules { bar, .. } => bar.lingers(),
+            Content::Modules { scroll, .. } => scroll.lingers(),
             Content::NewDocument { nav, .. } => nav.lingers(),
             Content::Licences { table, .. } => table.lingers(),
             Content::About { .. } => false,
@@ -1322,20 +1266,19 @@ impl EditorWindow {
                 search,
                 shown,
                 switches,
-                offset,
-                bar,
+                scroll,
                 ..
             } => {
                 if field_takes(event)
                     && search.event(event, layout.field, look, text) == Intent::Edited
                 {
                     find_modules(shown, search.text(), language);
-                    *offset = 0;
+                    scroll.offset = 0;
                 }
                 let content: i64 = shown.iter().map(|place| heights[*place]).sum();
                 let view = layout.list;
-                scroll_list(event, look, (view, content), (offset, bar));
-                for (place, row) in module_rows(view, *offset, shown, &heights) {
+                scroll.event(event, look, view, content);
+                for (place, row) in module_rows(view, scroll.offset, shown, &heights) {
                     let rect = Toggle::at_end(look, row, look.scroll_room);
                     let on = modules.get(place).copied().unwrap_or_default();
                     let Some(switch) = switches.get_mut(place) else {
@@ -1461,16 +1404,11 @@ impl EditorWindow {
         };
         let (layout, heights) = self.laid(text, look);
         let view = layout.list;
-        if let Content::Modules { shown, offset, .. } = &mut self.content {
+        if let Content::Modules { shown, scroll, .. } = &mut self.content {
             let mut top = 0;
             for one in shown.iter().copied() {
                 if one == place {
-                    let bottom = top + heights[one];
-                    if top < *offset {
-                        *offset = top;
-                    } else if bottom > *offset + view.h {
-                        *offset = bottom - view.h;
-                    }
+                    scroll.offset = widgets::revealed((top, heights[one]), scroll.offset, view.h);
                     self.pane.stale = true;
                     return;
                 }
@@ -1484,8 +1422,8 @@ impl EditorWindow {
     pub(crate) fn middle_of(&self, (text, look): (&Text, &Look), part: Part) -> Option<(f32, f32)> {
         let (layout, heights) = self.laid(text, look);
         let rect = match (part, &self.content) {
-            (Part::Switch(place), Content::Modules { shown, offset, .. }) => {
-                let (_, row) = module_rows(layout.list, *offset, shown, &heights)
+            (Part::Switch(place), Content::Modules { shown, scroll, .. }) => {
+                let (_, row) = module_rows(layout.list, scroll.offset, shown, &heights)
                     .find(|(one, _)| *one == place)?;
                 Toggle::at_end(look, row, look.scroll_room)
             }
@@ -1514,7 +1452,7 @@ impl EditorWindow {
                 search,
                 shown,
                 switches,
-                offset,
+                scroll,
                 ..
             } => {
                 if layout.field.contains(point) {
@@ -1523,7 +1461,7 @@ impl EditorWindow {
                 if !layout.list.contains(point) {
                     return Cursor::Default;
                 }
-                for (place, row) in module_rows(layout.list, *offset, shown, &heights) {
+                for (place, row) in module_rows(layout.list, scroll.offset, shown, &heights) {
                     if Toggle::at_end(look, row, look.scroll_room).contains(point) {
                         return switches.get(place).map_or(Cursor::Default, Toggle::cursor);
                     }
@@ -1641,8 +1579,7 @@ impl EditorWindow {
                 shown,
                 switches,
                 captions,
-                offset,
-                bar,
+                scroll,
             } => {
                 let mut y = layout.body.y;
                 for words in [Label::ModulesIntro, Label::ModulesKeeps] {
@@ -1675,7 +1612,7 @@ impl EditorWindow {
                 }
                 let before = canvas.clip_to((view.x, view.y, view.w, view.h));
                 // The rows go down: those over the view are passed, the first under it ends.
-                for (place, row) in module_rows(view, *offset, shown, &heights) {
+                for (place, row) in module_rows(view, scroll.offset, shown, &heights) {
                     if row.y > view.bottom() {
                         break;
                     }
@@ -1690,7 +1627,7 @@ impl EditorWindow {
                 }
                 canvas.restore(before);
                 let content: i64 = shown.iter().map(|place| heights[*place]).sum();
-                bar.draw(canvas, look, view, (content as f64, *offset as f64));
+                scroll.draw(canvas, look, view, content);
             }
             Content::NewDocument {
                 nav,
@@ -1932,21 +1869,6 @@ fn module_rows<'a>(
     })
 }
 
-/// Takes `event` for a list at `view` of `content` pixels, scrolled by `offset` and its `bar`: the
-/// wheel over it and the thumb of its bar, pressed or dragged, move `offset`.
-fn scroll_list(
-    event: Event<'_>,
-    look: &Look,
-    (view, content): (Rect, i64),
-    (offset, bar): (&mut i64, &mut ScrollBar),
-) {
-    // The wheel too goes through the bar, which bounds the place and shows a moment after.
-    if let Intent::Scrolled(place) = bar.event(event, look, view, (content as f64, *offset as f64))
-    {
-        *offset = place as i64;
-    }
-}
-
 /// The words of the line of the module at `place` in `language`: its name, its sentence, what it
 /// requires and what requires it (`captions`); `None` past the modules.
 fn module_words(
@@ -1975,30 +1897,31 @@ mod tests {
     /// The window of the modules, its `search` and the places it shows, scrolled by `offset`: one
     /// switch, no caption.
     fn modules_window(search: super::TextField, shown: Vec<usize>, offset: i64) -> super::Content {
+        let mut scroll = super::Scroller::default();
+        scroll.offset = offset;
         super::Content::Modules {
             search,
             shown,
             switches: vec![super::Toggle::default(); 1],
             captions: Vec::new(),
-            offset,
-            bar: super::ScrollBar::default(),
+            scroll,
         }
     }
 
     #[test]
     fn the_wheel_over_the_list_of_the_modules_shows_its_bar() {
-        use super::{Event, Rect, ScrollBar, scroll_list};
+        use super::{Event, Rect, Scroller};
         let look = crate::test_kit::look(1.0);
         let view = Rect::new(0, 0, 300, 100);
-        let (mut offset, mut bar) = (0, ScrollBar::default());
-        scroll_list(Event::Tick(0), &look, (view, 1000), (&mut offset, &mut bar));
+        let mut scroll = Scroller::default();
+        scroll.event(Event::Tick(0), &look, view, 1000);
         let wheel = Event::Wheel((50.0, 50.0), 30.0);
-        scroll_list(wheel, &look, (view, 1000), (&mut offset, &mut bar));
-        assert_eq!(offset, 30);
-        assert!(bar.lingers(), "its bar shows a moment after the wheel");
+        scroll.event(wheel, &look, view, 1000);
+        assert_eq!(scroll.offset, 30);
+        assert!(scroll.lingers(), "its bar shows a moment after the wheel");
         let far = Event::Wheel((50.0, 50.0), 1_000_000.0);
-        scroll_list(far, &look, (view, 1000), (&mut offset, &mut bar));
-        assert_eq!(offset, 900, "kept within its content");
+        scroll.event(far, &look, view, 1000);
+        assert_eq!(scroll.offset, 900, "kept within its content");
     }
 
     #[test]
@@ -2148,7 +2071,7 @@ mod tests {
     /// The folders of a project of example, by the path of their folder: read only on the thread
     /// of the reader, never on the loop's.
     fn inside(path: &std::path::Path) -> Vec<String> {
-        if std::thread::current().name() != Some(super::READER_THREAD) {
+        if std::thread::current().name() != Some(super::FOLDER_READER) {
             return vec!["read on the loop".to_owned()];
         }
         let folders: &[&str] = match path.to_string_lossy().as_ref() {
@@ -2238,11 +2161,11 @@ mod tests {
         );
     }
 
-    /// The folders of a window are read by one thread of its own, off the loop; while it reads,
-    /// only the last folder chosen is read next; the window closed, the thread ends its reading
-    /// alone, and reads nothing more.
+    /// The folders of a window are read one at a time, off the loop; while one is read, only the
+    /// last folder chosen is read next; the window closed, the reading ends alone, and nothing more
+    /// is read.
     #[test]
-    fn one_thread_of_the_window_reads_only_the_last_folder_chosen_and_ends_alone_at_its_closing() {
+    fn a_window_reads_only_the_last_folder_chosen_and_its_reading_ends_alone_at_its_closing() {
         let project = crate::panels::Project {
             name: "logged-project".to_owned(),
             root: std::path::PathBuf::from("/logged-project"),
@@ -2276,20 +2199,21 @@ mod tests {
             ],
             "B and C skipped"
         );
-        let threads: Vec<_> = reads().into_iter().map(|(thread, ..)| thread).collect();
+        let this = std::thread::current().id();
         assert!(
-            threads.iter().all(|thread| *thread == threads[0]),
-            "one thread"
+            reads().iter().all(|(thread, ..)| *thread != this),
+            "off the loop"
         );
-        assert_ne!(threads[0], std::thread::current().id(), "off the loop");
-        // Closed while it reads: the closing does not wait, the thread ends its reading alone.
+        // Closed while it reads: the closing does not wait, the reading ends alone.
         places.choose(0, 0);
         logged_up_to(5);
         drop(places);
         logged_up_to(6);
         assert_eq!(
-            reads().last(),
-            Some(&(threads[0], read("Slow", true).0, true))
+            reads()
+                .last()
+                .map(|(_, name, ended)| (name.clone(), *ended)),
+            Some(read("Slow", true))
         );
     }
 
@@ -2490,7 +2414,7 @@ mod tests {
     /// scrolls draws the window again, before the button is let go.
     #[test]
     fn the_list_of_the_modules_follows_the_thumb_of_its_bar_while_it_is_dragged() {
-        use super::{Content, Event, Rect, draws_again, scroll_list};
+        use super::{Content, Event, Rect, draws_again};
         use t3dd_controls::widgets::Mods;
         let look = crate::test_kit::look(1.0);
         let view = Rect::new(0, 0, 300, 200);
@@ -2505,12 +2429,12 @@ mod tests {
         let top = (view.y + look.scroll_inset) as f32;
         let mut moved = |event: Event<'_>| {
             let before = window.face();
-            let Content::Modules { offset, bar, .. } = &mut window else {
+            let Content::Modules { scroll, .. } = &mut window else {
                 panic!("the modules")
             };
-            let from = *offset;
-            scroll_list(event, &look, (view, content), (offset, bar));
-            let scrolled = *offset != from;
+            let from = scroll.offset;
+            scroll.event(event, &look, view, content);
+            let scrolled = scroll.offset != from;
             (scrolled, draws_again(event, before, window.face()))
         };
         let _ = moved(Event::Down((x, top + 2.0), Mods::NONE));
@@ -2591,14 +2515,14 @@ mod tests {
         search.set("paysage");
         let mut content = modules_window(search, shown, 120);
         content.set_language(Language::English, crate::panels::SCENE_NAME);
-        let Content::Modules { shown, offset, .. } = &content else {
+        let Content::Modules { shown, scroll, .. } = &content else {
             panic!("the modules")
         };
         let mut english = Vec::new();
         find_modules(&mut english, "paysage", Language::English);
         assert_eq!(*shown, english, "found in English");
         assert!(shown.is_empty());
-        assert_eq!(*offset, 0, "the list back at its top");
+        assert_eq!(scroll.offset, 0, "the list back at its top");
     }
 
     /// At every zoom, a window opens at a size no smaller than the least it is resized to, and
@@ -2614,6 +2538,22 @@ mod tests {
                 let grown = (plain.0 * zoom, plain.1 * zoom);
                 assert_eq!(least, grown, "{kind:?} at {zoom}");
             }
+        }
+    }
+
+    /// The switches of the modules take no press while the engine has not the modules: nothing seems
+    /// done. Fault posed: the switches made playable → a click turns one.
+    #[test]
+    fn the_switches_of_the_modules_take_no_press_while_the_engine_has_none_of_them() {
+        use super::{Rect, waiting_switches};
+        let at = Rect::new(10, 10, 30, 18);
+        let mut switches = waiting_switches();
+        assert_eq!(switches.len(), super::MODULE_COUNT);
+        for switch in &mut switches {
+            for event in t3dd_controls::widgets::test_kit::click(at.middle()) {
+                assert_eq!(switch.event(event, at, true), super::Intent::None);
+            }
+            assert_eq!(switch.cursor(), super::Cursor::NotAllowed);
         }
     }
 

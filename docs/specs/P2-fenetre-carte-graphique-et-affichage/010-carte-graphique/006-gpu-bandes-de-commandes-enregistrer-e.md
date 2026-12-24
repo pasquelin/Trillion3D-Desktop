@@ -74,6 +74,43 @@ validation revient à l'agent qui conduit, DEC-233), sans `WorkerLocal` ni accè
 l'appel par lequel le nœud de l'image fait prendre ses réserves se tranchent avant le code de
 `metal-L1`.)*
 
+**Une panique d'un nœud de la carte** (précision du 2026-12-22, #111, écrite avec le code ; la
+conformité la relit). Le prêt, l'encodage, la soumission et la reprise arrêtent leur panique dans le
+nœud (`t3dd_tasks::NodeCatch`). Le tour de l'image échoue par `gpu.node_panicked` ; son étage compte
+la perte. L'encodage est parallèle : le nœud de la soumission dit sa faute, une fois tous les workers
+finis. La région de l'anneau d'envoi est rendue aussitôt, sauf si un dépôt de l'image la tient encore ou si la carte la lit peut-être (ci-dessous) :
+tenue par une image perdue, elle empêcherait l'anneau de changer. L'image
+suivante retrouve tout : la liste prêtée, les lots dans leurs cases, les listes remplies, que le nœud
+jette. Les formes gardées déjà mises dans une liste ne sont jamais jetées deux fois.
+
+**La région que la carte lit peut-être.** Une panique pendant l'envoi ne dit pas si la carte a reçu la
+liste, ni à quelle valeur. La région n'est donc pas rendue : elle passe **en doute**. Le point de service
+envoie alors une liste vide sur chaque file native, la file principale en dernier, après les autres. Il
+scelle la région à la valeur de cet envoi : la carte l'atteint seulement une fois tout le reste fini. Une
+file occupée, ou une liste de l'image encore à envoyer, laisse la région en doute jusqu'au point suivant.
+L'anneau ne change pas pendant ce temps. La même règle vaut pour la région d'un envoi de fond qui panique,
+et pour une image dont une file refuse la liste alors qu'une autre file a déjà reçu la sienne. Sans
+panique, une image ne paie rien. Écarté : tenir la carte pour perdue, qui fermerait tout pour une seule
+image. Sous Metal, la panique rend aussi la place de sa file : perdue, la file resterait occupée pour
+toujours. Essais `a_region_the_card_may_read_waits_for_the_proof_of_its_end`,
+`a_panic_of_a_submission_gives_its_queue_back`.
+
+**La région d'une image n'a qu'une file lectrice** *(précision du 2026-12-22, issue #144)*. Seule la liste
+de la file principale lit la région de son image. Une passe d'une autre file native ne peut ni y prendre une
+tranche, ni la nommer dans une commande, ni obtenir son `UploadSpan` : chaque voie est refusée par
+`gpu.usage_mismatch`. Une bande dont l'en-tête ne dit aucune région (`PassRegion::without`) est refusée de même,
+sur toute file, dès qu'elle nomme l'anneau : rien ne retiendrait la région qu'elle lit. Avant, elle passait, et une
+autre file lisait par elle une région déjà rouverte. Un `UploadSpan` donné à la main à une passe d'une autre file est hors contrat : il vaut
+pour la file de la passe qui l'a pris. La région s'ouvre donc quand la file principale a fini, même si une file qui
+la suit travaille encore : cette file lit un tampon de la carte. Attendre toutes les files retiendrait l'anneau pour une
+lecture que personne ne fait. Une file nouvelle qui lirait la région devrait d'abord entrer dans le sceau. Essais
+`an_image_pass_off_the_main_queue_reads_no_region`, `a_region_waits_for_no_queue_that_cannot_read_it`.
+
+La panique de la soumission d'un **dépôt** refuse ce dépôt : sa case, ses comptes et sa région sont
+rendus, le drapeau du drainage aussi. Puis elle remonte à celui qui draine. Sans cela, chaque image
+suivante serait refusée avant son enregistrement, sans faute de personne. Essais
+`a_panic_of_a_node_of_the_card_fails_its_image_alone`, `a_panic_of_a_deposit_gives_its_queue_back`.
+
 **La règle des réserves natives, une seule pour tous les lots.** Une réserve (réserve de
 command buffers, allocateur de listes, allocateur de commandes de Metal 4) **n'est remise à
 zéro que si aucun lot pris chez elle n'est ouvert, gardé ou en vol**. La frontière tient, pour

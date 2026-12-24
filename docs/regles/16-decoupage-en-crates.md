@@ -90,7 +90,10 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 | `t3dd_shader` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | The module shader: recipes, inventory, load gate, fallback chain and table of variants; pipelines prepared at load, never waited for. |
 | `t3dd_render_graph` | P2 | `001-render-graph-sommaire-et-validation.md` | Render graph: passes declared once, compiled off the image, recorded only when they change; aliasing, tile fusion, cuts and async by measured policy. |
 | `t3dd_present` | P2 | `011-presentation-sommaire-et-validation.md` | Presentation, frame pacing, FPS limiter and latency markers. |
+| `t3dd_system_ui` | P2 | `011-presentation-sommaire-et-validation.md` | The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it. |
+| `t3dd_debug_panel` | P2 | `001-mires-sommaire-et-validation.md` | The module debug_panel: a panel of measures drawn over the windows of a game in development. |
 | `t3dd_gpu_kernels` | P3 | `001-gpu-sommaire-et-validation.md` | Shared compute kernels: prefix sum, stable radix sort, indirect argument compaction. |
+| `t3dd_screen_pass` | P3 | `011-presentation-sommaire-et-validation.md` | The module screen_pass: the final pass that draws the linear image of the engine into the output of a window, in the colours of its screen. |
 | `t3dd_io` | P4 | `007-chargement-sommaire-et-validation.md` | Native asynchronous I/O backends. |
 
 ### Couche 3 — Contenu et rendu
@@ -141,6 +144,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 | `t3dd_project` | P1 | `001-core-sommaire-et-validation.md` | Tooling for a game project: module list, catalogue and presence proofs; never linked into a host. |
 | `t3dd_project_settings` | P1 | `001-core-sommaire-et-validation.md` | The settings project.* of the tools of a game project, each declared once: the build marks, the proof of presence, the creation, the programs of the toolchain and of git; linked by the tool and by the editor, never by a game. |
 | `t3dd_process_transport` | P1 | `001-core-sommaire-et-validation.md` | The transport of a command provider by a child process: its launch, its whole process tree stopped, its end awaited without polling, its event lines read as they come; and the wait without reaping that the tooling shares. |
+| `t3dd_shader_build` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | Shader build chain: Slang compiled by separate processes, reflection, generated structures, budgets, job cache, sealed packages; the machine key and the signature the tooling shares. |
 | `t3dd_editor` | P3 | `009-editeur-sommaire-et-validation.md` | First editor: panels, windows, settings window, commands; built on t3dd_controls. |
 | `t3dd_import` | P4 | `008-registre-et-cuisson-sommaire-et-validation.md` | Source asset import. |
 | `t3dd_cook` | P4 | `008-registre-et-cuisson-sommaire-et-validation.md` | Incremental content-addressed cook and hot asset reload. |
@@ -154,13 +158,13 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-81 crates.
+85 crates.
 
 | Chantier | Crates |
 |:---:|--------|
 | P1 | `t3dd_profiling`, `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_apple_pressure_signal`, `t3dd_unix_signal_disposition`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_user_folders`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_settings_macros`, `t3dd_macro_support`, `t3dd_scene`, `t3dd_module`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_link`, `t3dd_engine`, `t3dd_project`, `t3dd_project_settings`, `t3dd_process_transport` |
-| P2 | `t3dd_platform`, `t3dd_window_buttons_plan`, `t3dd_input`, `t3dd_gpu_words`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_metal_bridge`, `t3dd_gpu_module`, `t3dd_shader_package`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
-| P3 | `t3dd_gpu_kernels`, `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels`, `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image`, `t3dd_ui`, `t3dd_controls`, `t3dd_editor` |
+| P2 | `t3dd_platform`, `t3dd_window_buttons_plan`, `t3dd_input`, `t3dd_gpu_words`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_metal_bridge`, `t3dd_gpu_module`, `t3dd_shader_package`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present`, `t3dd_system_ui`, `t3dd_debug_panel`, `t3dd_shader_build` |
+| P3 | `t3dd_gpu_kernels`, `t3dd_screen_pass`, `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels`, `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image`, `t3dd_ui`, `t3dd_controls`, `t3dd_editor` |
 | P4 | `t3dd_io`, `t3dd_asset`, `t3dd_streaming`, `t3dd_import`, `t3dd_cook` |
 | P5 | `t3dd_physics` |
 | P6 | `t3dd_world`, `t3dd_animation`, `t3dd_audio` |

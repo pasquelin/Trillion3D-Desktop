@@ -1,5 +1,5 @@
 //! The settings of the consumers of the slots and of the channels of the modules
-//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 9): how many consumers a stage holds, how many
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` point A55.9): how many consumers a stage holds, how many
 //! channels one takes, how many requests of inscription wait on the board, the margin of the
 //! reserve of a consumer, the records of the channel presented late, and the ranks of the
 //! channels. Each is reserved off the image, at the moment it takes effect.
@@ -21,7 +21,7 @@ pub struct FrameConsumerSettings {
     /// refused (`frame.consumers_full`).
     #[reflect(range(1..=64), unit = "count(consumers)")]
     #[setting(default = 8, machine = none,
-              origin = "reasoning: the consumers known up to the interface (the render, the lights, the sound, the interface), doubled; the list of a stage is walked at each image, 64 calls at most (frame.md amendment 55 point 9)",
+              origin = "reasoning: the consumers known up to the interface (the render, the lights, the sound, the interface), doubled; the list of a stage is walked at each image, 64 calls at most (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md point A55.9)",
               scope = output, sources = "project", writer = author,
               takes_effect = reload(resource("output_consumers"), reason = "the list of the consumers of a stage is reserved when the stage is added"))]
     pub max_per_stage: u32,
@@ -29,7 +29,7 @@ pub struct FrameConsumerSettings {
     /// The channels one consumer takes: the ranks it wants are reserved with it, off the image.
     #[reflect(range(1..=CONSUMER_CHANNELS_MOST), unit = "count(channels)")]
     #[setting(default = 8, machine = none,
-              origin = "reasoning: the render wants two channels, the others a few; the bound holds the copy of the ends of the steps of each channel taken per slot (frame.md amendment 55 point 9)",
+              origin = "reasoning: the render wants two channels, the others a few; the bound holds the copy of the ends of the steps of each channel taken per slot (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md point A55.9)",
               scope = output, sources = "project", writer = author,
               takes_effect = reload(resource("output_consumers"), reason = "the ranks a consumer wants are read when it is inscribed"))]
     pub max_channels: u32,
@@ -40,7 +40,7 @@ pub struct FrameConsumerSettings {
     /// declared value.
     #[reflect(range(1..=256), unit = "count(requests)")]
     #[setting(default = 16, machine = none,
-              origin = "reasoning: the same rule as frame.output.stage_requests_max: a module that starts inscribes a consumer per stage it serves, a handful at once, doubled for the margin; a request past the bound comes back, never lost (frame.md amendment 55 point 9)",
+              origin = "reasoning: the same rule as frame.output.stage_requests_max: a module that starts inscribes a consumer per stage it serves, a handful at once, doubled for the margin; a request past the bound comes back, never lost (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md point A55.9)",
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its queue reserved when it is made"))]
     pub requests_max: u32,
@@ -50,7 +50,7 @@ pub struct FrameConsumerSettings {
     /// at each growth, by `frame.consumers.reserve_growth_max_images`.
     #[reflect(range(0..=8), unit = "count(images)")]
     #[setting(default = 1, machine = none,
-              origin = "reasoning: one image more than the images the graphics card holds in flight; eight more would mean a card so far behind that the latency says it first (frame.md amendment 55 point 9)",
+              origin = "reasoning: one image more than the images the graphics card holds in flight; eight more would mean a card so far behind that the latency says it first (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md point A55.9)",
               scope = output, sources = "project", writer = author,
               takes_effect = reload(resource("output_consumers"), reason = "read when a consumer is inscribed, and when a short reserve grows at the next point of service of its stage, off the image"))]
     pub reserve_margin_images: u32,
@@ -58,12 +58,12 @@ pub struct FrameConsumerSettings {
     /// The images a reserve grows by at most past the images in flight its consumer said, the
     /// margin included: the margin of its inscription is cut by it too. Past them, a slot is lent
     /// and only counted, said once, and the reserve grows no more, so that the vectors a consumer
-    /// holds stay bounded (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 14 (b)). Its highest value, 64, is also the
+    /// holds stay bounded (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` point A55.14 (b)). Its highest value, 64, is also the
     /// most images in flight a consumer may make its reserve for: past it, the inscription is
     /// refused (`frame.consumers_full`).
     #[reflect(range(1..=64), unit = "count(images)")]
     #[setting(default = 4, machine = none,
-              origin = "reasoning: a card four images behind what its consumer said is late enough that the latency says it first (C-7); a reserve that grew more would hold vectors without bound for a consumer that never gives them back (frame.md amendment 56)",
+              origin = "reasoning: a card four images behind what its consumer said is late enough that the latency says it first (C-7); a reserve that grew more would hold vectors without bound for a consumer that never gives them back (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md point A56.16)",
               scope = output, sources = "project", writer = author,
               takes_effect = reload(resource("output_consumers"), reason = "read when a short reserve grows, at the next point of service of its stage, and when a consumer is inscribed"))]
     pub reserve_growth_max_images: u32,
@@ -73,7 +73,7 @@ pub struct FrameConsumerSettings {
     /// its weapon, the camera, and a margin.
     #[reflect(range(0..=65536), unit = "count(records)")]
     #[setting(default = 16, machine = none,
-              origin = "reasoning: the entities presented late are few (the player, its weapon, the camera) and a margin; 65 536 records are 4 MiB per stage (frame.md amendment 55 point 9)",
+              origin = "reasoning: the entities presented late are few (the player, its weapon, the camera) and a margin; 65 536 records are 4 MiB per stage (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md point A55.9)",
               scope = output, sources = "project", writer = author,
               takes_effect = reload(resource("output_consumers"), reason = "the channel is reserved when the stage is added, and grows at the next point of service once overflowed"))]
     pub late_reserve: u32,
@@ -90,7 +90,7 @@ pub struct FrameChannelSettings {
     /// Not in effect yet: the board keeps the declared value.
     #[reflect(range(1..=1024), unit = "count(channels)")]
     #[setting(default = 64, machine = none,
-              origin = "reasoning: each module of render, lights, animation, sound or interface declares a few channels, two for the render; 64 leave more than ten modules of four channels and a margin; the bound holds in the rank of a channel and bounds its table, a few tens of bytes per rank (frame.md amendment 55 point 9)",
+              origin = "reasoning: each module of render, lights, animation, sound or interface declares a few channels, two for the render; 64 leave more than ten modules of four channels and a margin; the bound holds in the rank of a channel and bounds its table, a few tens of bytes per rank (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md point A55.9)",
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its registry reserved when it is made"))]
     pub max: u32,

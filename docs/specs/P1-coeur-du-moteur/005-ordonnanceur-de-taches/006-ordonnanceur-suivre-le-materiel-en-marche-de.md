@@ -45,6 +45,12 @@ continue, par exemple dans la frame d'un ordonnanceur démarré après. Raison d
 sous charge, des fils encore vivants peuvent tenir tous les nœuds de lecture ; un nœud pris
 alors naît d'une allocation. L'essai « worker de service né dans l'arrêt » (§12) le prouve.
 
+**Un placement changé pendant une naissance** (issue #164). Le fil qui crée un worker lit le numéro des placements, puis
+calcule les unités du worker, et lui donne les deux. Le worker compare ce numéro à celui du moment à chaque repos. Un
+placement changé entre ce calcul et son premier tour est donc repris à son premier repos. Lu par le worker à sa naissance,
+le numéro serait déjà le neuf avec les unités d'avant. Essai :
+`a_placement_changed_during_a_birth_reaches_the_worker` (`t3dd_tasks`).
+
 Ce qui en dérive suit seul : le nombre de lots d'un nœud se calcule à chaque exécution sur
 le nombre de participants **du moment** ; les tâches bloquantes permises et le budget de pas
 de fond se recalculent avec la règle. Les files et les emplacements de participants sont
@@ -96,7 +102,20 @@ Un thread dédié n'a pas d'arène : il n'exécute pas de tâche.
   `t3dd_tasks`, compilée seulement dans le binaire de test de C-2. La boucle exécute
   chaque tâche de frame dans une portée de comptage par thread (`allocation-counter`,
   `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §10) et note, dans une table fixe, le nom de chaque tâche qui a alloué et
-  combien. Sans la feature, rien n'est compilé.
+  combien. Sans la feature, rien n'est compilé. Le programme de test lie `allocation-counter` et donne sa
+  mesure à l'ordonnanceur (`install_allocation_probe(measure: ThreadMeasure) -> bool` ; faux si une
+  mesure est déjà donnée) : lier cette crate remplace l'allocateur global, donc `t3dd_tasks` ne la
+  lie jamais. Le type public `ThreadMeasure` est `fn(&mut dyn FnMut()) -> u64` : la mesure joue le
+  travail une fois et rend les octets que le fil appelant, et lui seul, a demandés. Les mesures
+  s'imbriquent (une tâche jouée dans une autre) : `allocation-counter` en admet moins de 64 sur
+  un fil. Une allocation d'un autre fil pendant une tâche n'est jamais comptée pour cette tâche (#168).
+  Une allocation que la tâche fait faire à un autre fil ne l'est pas non plus : `task.probe.status` le
+  dit. **Source de #168, prouvée le 2026-12-22.** L'ancienne sonde lisait le compte de tout le programme.
+  Au dernier service, le fil de service des essais `alloc_per_task` et `world_demo` appelle
+  `task.probe.status`. Cet appel alloue avant de lire la liste de la sonde. Une tâche de l'image en cours
+  recevait ces octets. L'ordre forcé, sur les trois commits en échec, donne les totaux 640, 1632, 1640 puis
+  1696 octets. Les trois premiers sont, à l'octet près, les tailles lues dans les échecs de macOS. Avant
+  l'appel, le compte n'a pas bougé pendant 200 ms. L'ordre a été forcé sous Linux seulement.
 
 ### 3.18 Mêmes résultats à 1, 2 ou 8 workers : le contrat de `WorkerLocal` et des sorties rangées
 
@@ -191,8 +210,10 @@ seul à découper, qui décide).
   glissante (poids `task.cost_learning_weight`, défaut 1/8) de la durée d'un lot divisée
   par ses lignes. Avec `task.node_timing` allumé, chaque lot est relevé ; coupé (jeu livré),
   un lot sur `task.cost_sample_period` (défaut 64) l'est, soit deux lectures d'horloge pour
-  64 lots. Le coût appris se lit par `task.graph.get`. Il suit la machine où l'on tourne,
-  par construction : aucun seuil n'y est supposé (DEC-105).
+  64 lots. Un lot plus court qu'un pas de l'horloge peut se lire comme nul : il apprend alors
+  le plus petit coût possible, jamais « pas encore de coût appris ». Le coût appris
+  se lit par `task.graph.get`. Il suit la machine où l'on tourne, par construction : aucun
+  seuil n'y est supposé (DEC-105).
 - **Décider.** Quand une fin de nœud rend prêts des nœuds qui ont du travail (étape 2 de
   §3.7), le worker en garde le premier dans son emplacement de suite ; pour les suivants, il
   calcule leur coût estimé (lignes × coût par ligne appris). Si la somme reste sous
@@ -206,7 +227,8 @@ seul à découper, qui décide).
   la règle ne décide que de qui l'exécute. Plusieurs nœuds de magasin d'un même point
   d'application sont donc répartis quand ils sont lourds, enchaînés sur un worker quand ils
   sont légers, sur le seul critère de leur coût estimé face au réveil de la machine.
-- Test : `light_nodes_stay_on_one_worker` (cent nœuds de magasin d'une ligne : aucun réveil),
+- Test : `light_nodes_stay_on_one_worker` (cent nœuds de magasin d'une ligne : aucun réveil ; l'essai
+  pose lui-même le coût du réveil, car l'étalonnage de Windows le lit trop bas, issue #193),
   `heavy_nodes_spread` (huit nœuds de 10⁵ déplacements : au moins deux participants).
   `[à mesurer : bench/ordonnanceur, « équilibrage », pour `task.wake_worth_ratio`]`.
 

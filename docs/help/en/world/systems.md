@@ -152,7 +152,7 @@ The parameters a system can take:
 | `EventOutbox<'_, '_, E>` | sends events `E`; they arrive at the end of the step. It takes the system's deferred writer: a system that sends events of two types, or that also changes the structure, takes one `&mut DeferredWriter<'_>` and calls `emit` for each event instead. In a system cut into the blocks of its query, an event sent out of the walk that says its row is refused ([The row, said by the query](deferred-changes.md#the-row-said-by-the-query)) |
 | `&mut DeferredWriter<'_>` | creates and destroys entities, adds and removes components, sends events; the changes are applied at the end of the step, always in the same order. In a system cut into the blocks of its query, a change recorded out of the walk that says its row is refused ([The row, said by the query](deferred-changes.md#the-row-said-by-the-query)) |
 | `Random<'_>` | random draws that give the same results at every run of the same world |
-| `WakeAt<'_>` | asks to run again at a later step of the track that plays the world (`wake.at(tick)`, `wake.after(4)`), or once a span of simulated time has passed (`wake.after_duration(500_000_000)`), even when nothing changed. A count of steps changes its meaning with the rate of the track; a duration does not: use `after_duration` for anything you think of in seconds. `wake.now()` is the step of the track being played |
+| `WakeAt<'_>` | asks to run again at a later step of the track that plays the world (`wake.at(tick)`, `wake.after(4)`), or once a span of simulated time has passed (`wake.after_duration(500_000_000)`), even when nothing changed. A count of steps changes its meaning with the rate of the track; a duration does not: use `after_duration` for anything you think of in seconds. `wake.now()` is the step of the track being played; `wake.start()` is the instant this step starts at: a system that moves something only for a while reads it there instead of the clock of the steps, and asks its next step while it moves, so that its track sleeps after |
 | `RowsAdded<'_, T>` | the entities that received `T` since the system last ran (created with it, or given it) and still have it, each once, in the order they received it; `for_each` returns the versions it could not read when the log of the structure lost records: walk your rows again then |
 
 A type alias works as a parameter (`type Movers<'w> = Query<'w, (&'w mut Position, &'w Speed)>;`),
@@ -601,6 +601,9 @@ call names another.
 | `system.enable {name}` | switches it on again |
 
 - The state is `on`, `off` or `suspended` (after a panic: `task.system.resume` runs it again).
+  The run that panicked loses neither the step it was to be called at nor the changes it had to look at:
+  resumed, the system runs at once if that step has passed. What it had written stays written.
+  Events it had read to the end are not given again; a read the panic cut is given again whole.
   Switching a suspended system on leaves it suspended, and the answer says so.
 - The next page starts at `next`, given back as `cursor` (a text). `more` says whether there is
   one.
@@ -610,10 +613,17 @@ call names another.
   graph: `system.list` gives them last, `in_graph` false.
 
 A system switched off plans nothing and never runs; the others run as usual, those ordered
-after it too: the answer names them in `followers`. A track does not fall asleep for it: a system
-that keeps its track awake still does so while it is off. It stays off when the graph is compiled again
-(a module turned on, off or reloaded), as long as the track still has a system of that name.
-Switched on again, it sees everything that changed since its last run, once.
+after it too: the answer names them in `followers`. It never keeps its track awake: neither a
+system that runs at every step nor the deadline of a `WakeAt` holds the track while the system is
+off, and the track falls asleep as if it did not have it. Another system that is on still keeps the
+track awake. It stays off when the graph is compiled again (a module turned on, off or reloaded),
+as long as the track still has a system of that name.
+
+`system.enable` wakes the track. The system sees everything that changed since its last run, once;
+a deadline that passed while it was off is served at once, once.
+
+A system suspended after a panic follows the same rule: it never keeps its track awake, and
+`task.system.resume` wakes the track. A new graph runs it again, and wakes the track too.
 
 While a new graph waits to be installed, `system.list` gives the systems of the graph in force,
 and a switch is refused with `command.unavailable`: call again at the next boundary. A new graph

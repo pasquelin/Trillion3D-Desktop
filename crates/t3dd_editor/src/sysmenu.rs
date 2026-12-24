@@ -8,7 +8,7 @@
 //! the same table goes to the native bar of the window: on Windows `muda` attaches it to the
 //! handle of the window, a call its authors mark as unsafe, so it belongs to the boundary crate of
 //! the Win32 window and not to this file; on Linux `muda` takes a GTK window, which the windows of
-//! `winit` are not, so the bar goes to the desktop through that same boundary. The editor runs on
+//! the engine are not, so the bar goes to the desktop through that same boundary. The editor runs on
 //! macOS alone: only the first is compiled here.
 
 use muda::accelerator::{Accelerator, KeyAccelerator, Modifiers};
@@ -474,6 +474,8 @@ pub(crate) struct MenuState<'a> {
     /// The projects opened, as File › Recent projects lists them
     /// ([`crate::session::Session::recent_projects_shown`]).
     pub(crate) projects: &'a [String],
+    /// Whether the panel of measures is shown over the view.
+    pub(crate) measures: bool,
     pub(crate) scale: f64,
 }
 
@@ -595,7 +597,12 @@ fn item_of(
         }
         _ => {
             let enabled = has_work(line, editor);
-            let (item, keyed): (Box<dyn IsMenuItem>, RowItem) = match line.row.ticked(editor) {
+            // The settings say the tick of the panel of measures, the editor every other.
+            let ticked = match line.row {
+                Row::Measures => Some(state.measures),
+                row => row.ticked(editor),
+            };
+            let (item, keyed): (Box<dyn IsMenuItem>, RowItem) = match ticked {
                 Some(on) => {
                     let check = CheckMenuItem::with_id(id, words, enabled, on, fixed);
                     let shown = Shown {
@@ -651,6 +658,18 @@ impl SystemMenu {
         })
     }
 
+    /// Ticks the row of the panel of measures as it is `shown`, which the settings say and not the
+    /// editor ([`Self::follow`]): written only when it shows otherwise.
+    pub(crate) fn follow_measures(&mut self, shown: bool) {
+        for (line, check, ticked) in &mut self.ticks {
+            if line.row == Row::Measures
+                && let Some(on) = ticked.tick_to_write(shown)
+            {
+                check.set_checked(on);
+            }
+        }
+    }
+
     /// The folder a row of File › Recent projects clicked names, as the menu lists it, if
     /// `event` names one.
     pub(crate) fn recent_project(&self, event: &MenuEvent) -> Option<&str> {
@@ -668,7 +687,7 @@ impl SystemMenu {
         self.holding = holding;
         for (item, keys) in &self.fixed {
             if let Err(error) = item.hold_fixed(holding.then_some(*keys)) {
-                eprintln!("t3dd-editor: a shortcut of the bar of menus: {error}");
+                t3dd_base::say_error!("t3dd-editor: a shortcut of the bar of menus: {error}");
             }
         }
         self.write_played(shortcuts);
@@ -687,7 +706,7 @@ impl SystemMenu {
             if let Some(write) = to_write(shown, keys)
                 && let Err(error) = item.hold(write)
             {
-                eprintln!("t3dd-editor: a shortcut of the bar of menus: {error}");
+                t3dd_base::say_error!("t3dd-editor: a shortcut of the bar of menus: {error}");
             }
         }
     }
@@ -723,7 +742,9 @@ impl SystemMenu {
             while menu.submenu.remove_at(0).is_some() {}
             let rows = recent_rows(menu.at, recent, self.language);
             if let Err(error) = fill_recent(&menu.submenu, &rows, self.scale) {
-                eprintln!("t3dd-editor: the recent documents of the bar of menus: {error}");
+                t3dd_base::say_error!(
+                    "t3dd-editor: the recent documents of the bar of menus: {error}"
+                );
             }
             menu.shown = now;
         }
@@ -733,7 +754,9 @@ impl SystemMenu {
             while menu.submenu.remove_at(0).is_some() {}
             let rows = project_rows(menu.at, projects, self.language);
             if let Err(error) = fill_recent(&menu.submenu, &rows, self.scale) {
-                eprintln!("t3dd-editor: the recent projects of the bar of menus: {error}");
+                t3dd_base::say_error!(
+                    "t3dd-editor: the recent projects of the bar of menus: {error}"
+                );
             }
             menu.shown.clear();
             menu.shown.extend_from_slice(projects);
@@ -909,6 +932,7 @@ mod tests {
             "☐ Organiseur",
             "☐ Qualité du rendu",
             "☐ Mode de jeu",
+            "☐ Débogage du moteur",
             "☐ Navigateur de contenu",
             "☐ Bibliothèque",
             "☐ Journal de sortie",
@@ -935,7 +959,7 @@ mod tests {
             "  ○ Vue immersive (grey) [Ctrl+F11]",
             "  ☐ Agrandir la vue [Shift+Space]",
             "  ✓ Grille (grey)",
-            "  ○ Statistiques du moteur (grey)",
+            "  ☐ Statistiques du moteur",
             "  ✓ Icônes (grey)",
             "  ✓ Volumes (grey)",
             "  ○ Boîtes englobantes (grey)",
@@ -1060,6 +1084,7 @@ mod tests {
             Row::Switch(true) => format!("{indent}✓ {words} (grey)"),
             Row::Switch(false) => format!("{indent}○ {words} (grey)"),
             Row::Debug => format!("{indent}{words} (wanted gap)"),
+            Row::Measures => format!("{indent}☐ {words}"),
             _ if line
                 .row
                 .ticked(&Editor::new(crate::history::DEPTH))
@@ -1098,84 +1123,85 @@ mod tests {
     fn press_of(
         signature: &str,
     ) -> (
-        winit::keyboard::Key,
-        winit::keyboard::PhysicalKey,
-        winit::keyboard::ModifiersState,
+        t3dd_platform::LogicalKey<'static>,
+        Option<t3dd_platform::KeyPlace>,
+        t3dd_platform::KeyModifiers,
     ) {
-        use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
-        const LETTERS: [KeyCode; 26] = [
-            KeyCode::KeyA,
-            KeyCode::KeyB,
-            KeyCode::KeyC,
-            KeyCode::KeyD,
-            KeyCode::KeyE,
-            KeyCode::KeyF,
-            KeyCode::KeyG,
-            KeyCode::KeyH,
-            KeyCode::KeyI,
-            KeyCode::KeyJ,
-            KeyCode::KeyK,
-            KeyCode::KeyL,
-            KeyCode::KeyM,
-            KeyCode::KeyN,
-            KeyCode::KeyO,
-            KeyCode::KeyP,
-            KeyCode::KeyQ,
-            KeyCode::KeyR,
-            KeyCode::KeyS,
-            KeyCode::KeyT,
-            KeyCode::KeyU,
-            KeyCode::KeyV,
-            KeyCode::KeyW,
-            KeyCode::KeyX,
-            KeyCode::KeyY,
-            KeyCode::KeyZ,
+        use t3dd_platform::{KeyModifiers, KeyPlace, LogicalKey, NamedKey};
+        const LETTERS: [KeyPlace; 26] = [
+            KeyPlace::KeyA,
+            KeyPlace::KeyB,
+            KeyPlace::KeyC,
+            KeyPlace::KeyD,
+            KeyPlace::KeyE,
+            KeyPlace::KeyF,
+            KeyPlace::KeyG,
+            KeyPlace::KeyH,
+            KeyPlace::KeyI,
+            KeyPlace::KeyJ,
+            KeyPlace::KeyK,
+            KeyPlace::KeyL,
+            KeyPlace::KeyM,
+            KeyPlace::KeyN,
+            KeyPlace::KeyO,
+            KeyPlace::KeyP,
+            KeyPlace::KeyQ,
+            KeyPlace::KeyR,
+            KeyPlace::KeyS,
+            KeyPlace::KeyT,
+            KeyPlace::KeyU,
+            KeyPlace::KeyV,
+            KeyPlace::KeyW,
+            KeyPlace::KeyX,
+            KeyPlace::KeyY,
+            KeyPlace::KeyZ,
         ];
-        const DIGITS: [KeyCode; 10] = [
-            KeyCode::Digit0,
-            KeyCode::Digit1,
-            KeyCode::Digit2,
-            KeyCode::Digit3,
-            KeyCode::Digit4,
-            KeyCode::Digit5,
-            KeyCode::Digit6,
-            KeyCode::Digit7,
-            KeyCode::Digit8,
-            KeyCode::Digit9,
+        const DIGITS: [KeyPlace; 10] = [
+            KeyPlace::Digit0,
+            KeyPlace::Digit1,
+            KeyPlace::Digit2,
+            KeyPlace::Digit3,
+            KeyPlace::Digit4,
+            KeyPlace::Digit5,
+            KeyPlace::Digit6,
+            KeyPlace::Digit7,
+            KeyPlace::Digit8,
+            KeyPlace::Digit9,
         ];
         let mut parts = signature.split('+');
         let Some(key) = parts.next_back() else {
             panic!("no key in {signature}");
         };
-        let mut held = ModifiersState::empty();
+        let mut held = KeyModifiers::NONE;
         for part in parts {
-            held |= match part {
-                "Shift" => ModifiersState::SHIFT,
-                "Meta" => ModifiersState::SUPER,
-                "Alt" => ModifiersState::ALT,
-                "Ctrl" => ModifiersState::CONTROL,
+            let one = match part {
+                "Shift" => KeyModifiers::SHIFT,
+                "Meta" => KeyModifiers::SUPER,
+                "Alt" => KeyModifiers::ALT,
+                "Ctrl" => KeyModifiers::CONTROL,
                 other => panic!("{other} held in {signature}"),
             };
+            held = held.with(one, true);
         }
         let typed = |sign: char| {
-            let sign = if held.shift_key() {
+            let sign = if held.holds(KeyModifiers::SHIFT) {
                 sign.to_ascii_uppercase()
             } else {
                 sign
             };
-            Key::Character(sign.to_string().as_str().into())
+            LogicalKey::Sign(String::leak(sign.to_string()))
         };
-        let named = |name, code| (Key::Named(name), PhysicalKey::Code(code), held);
+        let named = |name, code| (LogicalKey::Named(name), Some(code), held);
         match key {
-            "Escape" => named(NamedKey::Escape, KeyCode::Escape),
-            "Delete" => named(NamedKey::Delete, KeyCode::Delete),
-            "Backspace" => named(NamedKey::Backspace, KeyCode::Backspace),
-            "End" => named(NamedKey::End, KeyCode::End),
-            "Enter" => named(NamedKey::Enter, KeyCode::Enter),
-            "F11" => named(NamedKey::F11, KeyCode::F11),
-            "Space" => named(NamedKey::Space, KeyCode::Space),
-            "Comma" => (typed(','), PhysicalKey::Code(KeyCode::Comma), held),
-            "Slash" => (typed('/'), PhysicalKey::Code(KeyCode::Slash), held),
+            "Escape" => named(NamedKey::Escape, KeyPlace::Escape),
+            "Delete" => named(NamedKey::Delete, KeyPlace::Delete),
+            "Backspace" => named(NamedKey::Backspace, KeyPlace::Backspace),
+            "End" => named(NamedKey::End, KeyPlace::End),
+            "Enter" => named(NamedKey::Enter, KeyPlace::Enter),
+            "F11" => named(NamedKey::F11, KeyPlace::F11),
+            "Space" => named(NamedKey::Space, KeyPlace::Space),
+            "Comma" => (typed(','), Some(KeyPlace::Comma), held),
+            "Slash" => (typed('/'), Some(KeyPlace::Slash), held),
             _ => {
                 let (codes, sign, base) = match (key.strip_prefix("Key"), key.strip_prefix("Digit"))
                 {
@@ -1189,7 +1215,7 @@ mod tests {
                 let code = codes[usize::from(sign - base)];
                 (
                     typed(char::from(sign).to_ascii_lowercase()),
-                    PhysicalKey::Code(code),
+                    Some(code),
                     held,
                 )
             }

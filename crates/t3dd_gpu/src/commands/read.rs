@@ -19,6 +19,8 @@ use t3dd_base::{ErrorCode, HasErrorCode, MessageTemplate, NanoDuration};
 use t3dd_command::{
     CommandError, ControlCtx, FileWrite, JobCtx, Prepared, StoragePath, StorageRoot,
 };
+use t3dd_math::color::{TransferCurve, TransferMath};
+use t3dd_math::half::from_half;
 
 use crate::commands::memory::{Described, handle_named, refusal_without_device};
 use crate::commands::refusal_without_state;
@@ -45,6 +47,14 @@ const PNG_TEXEL_BYTES: usize = 4;
 /// Fixed (format): the bytes of red and of blue in a texel of `bgra8_unorm`, swapped into the
 /// order of a PNG file.
 const SWAPPED_CHANNELS: (usize, usize) = (0, 2);
+
+/// Fixed (format): the most a channel of eight bits of a PNG file holds.
+const PNG_CHANNEL_MAX: f32 = 255.0;
+
+/// Fixed (format): the bytes of a channel of a half float, and those of a texel of four of them.
+const HALF_BYTES: usize = size_of::<u16>();
+/// Derived: the bytes of a texel of `rgba16_float`.
+const HALF_TEXEL_BYTES: usize = PNG_TEXEL_BYTES * HALF_BYTES;
 
 /// Fixed (format): the longest handle of a resource or of a surface named in an argument of
 /// the commands of the layer, in bytes: `<kind>:<index>v<generation>`, its kind a word and its
@@ -213,6 +223,11 @@ pub(crate) enum ReadPart {
         /// A width and a height.
         extent: [u32; EXTENT_AXES],
     },
+}
+
+impl ReadPart {
+    /// The first level of the first layer of a texture, whole; a whole buffer.
+    pub(crate) const FIRST_LEVEL: Self = Self::Whole { mip: 0, layer: 0 };
 }
 
 /// What a read of `part` of `object` on `device` copies back, checked before anything is made:
@@ -571,35 +586,72 @@ fn refused_at_queue(code: ErrorCode) -> CommandError {
 
 /// The texels of a whole level of a texture of `format`, one a PNG file of eight bits holds
 /// ([`png_holds`], checked before), as rows of red, green, blue and alpha of eight bits, from
-/// `tight`, its rows tight in its format: the channels swapped in place for `bgra8_unorm`.
-fn rgba_of(format: TextureFormat, mut tight: Vec<u8>) -> Vec<u8> {
-    if format == TextureFormat::Bgra8Unorm {
-        for texel in tight.as_chunks_mut::<PNG_TEXEL_BYTES>().0 {
-            texel.swap(SWAPPED_CHANNELS.0, SWAPPED_CHANNELS.1);
+/// `tight`, its rows tight in its format, and the texels bounded on the way: the channels swapped
+/// in place for `bgra8_unorm`; for `rgba16_float`, `rgba_of_halves`.
+fn rgba_of(format: TextureFormat, mut tight: Vec<u8>) -> (Vec<u8>, u64) {
+    match format {
+        TextureFormat::Rgba16Float => return rgba_of_halves(&tight),
+        TextureFormat::Bgra8Unorm => {
+            for texel in tight.as_chunks_mut::<PNG_TEXEL_BYTES>().0 {
+                texel.swap(SWAPPED_CHANNELS.0, SWAPPED_CHANNELS.1);
+            }
         }
+        _ => {}
     }
-    tight
+    (tight, 0)
 }
 
-/// Whether a PNG file of eight bits holds the texels of `format`.
+/// The texels of `halves`, four half floats each, linear, as eight bits: each channel bounded
+/// between 0 and 1 (a value that is not a number gives 0), the colour then encoded by the function
+/// of sRGB, the alpha left linear; and the texels a channel of which was bounded, what the image
+/// lost. No tone mapping: that of the screen is the final pass's.
+fn rgba_of_halves(halves: &[u8]) -> (Vec<u8>, u64) {
+    let mut rgba = Vec::with_capacity(halves.len() / HALF_BYTES);
+    let mut clamped = 0;
+    for texel in halves.as_chunks::<HALF_TEXEL_BYTES>().0 {
+        let mut bounded = false;
+        let channels = texel.as_chunks::<HALF_BYTES>().0;
+        for (rank, bits) in channels.iter().enumerate() {
+            let value = from_half(u16::from_le_bytes(*bits));
+            let linear = if value >= 0.0 { value.min(1.0) } else { 0.0 };
+            // A value that is not a number is in no range: lost too.
+            bounded |= !(0.0..=1.0).contains(&value);
+            let encoded = if rank + 1 == channels.len() {
+                linear
+            } else {
+                TransferCurve::Srgb.encode(linear)
+            };
+            rgba.push((encoded * PNG_CHANNEL_MAX).round() as u8);
+        }
+        clamped += u64::from(bounded);
+    }
+    (rgba, clamped)
+}
+
+/// Whether a PNG file of eight bits holds the texels of `format`, those of `rgba16_float` bounded
+/// and encoded (`rgba_of_halves`).
 ///
 /// # Errors
 ///
-/// `gpu.invalid_description` for a format other than `rgba8_unorm` and `bgra8_unorm`.
+/// `gpu.invalid_description` for a format other than `rgba8_unorm`, `bgra8_unorm` and
+/// `rgba16_float`.
 fn png_holds(format: TextureFormat) -> Result<(), GpuError> {
     match format {
-        TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm => Ok(()),
-        TextureFormat::Rgba16Float
-        | TextureFormat::Rgba32Float
+        TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm | TextureFormat::Rgba16Float => {
+            Ok(())
+        }
+        TextureFormat::Rgba32Float
         | TextureFormat::R32Float
-        | TextureFormat::Depth32Float => Err(GpuError::InvalidDescription {
-            reason: "a PNG file of eight bits holds rgba8_unorm and bgra8_unorm only",
+        | TextureFormat::Depth32Float
+        | TextureFormat::R32Uint => Err(GpuError::InvalidDescription {
+            reason: "a PNG file of eight bits holds rgba8_unorm, bgra8_unorm and rgba16_float only",
         }),
     }
 }
 
-/// The PNG file of the level `mip` of the layer `layer` of `texture` on `device`, read back
-/// tight, waiting at most until `until`; its width and height.
+/// The PNG file of `part` of `texture` on `device`, read back tight, waiting at most until `until`;
+/// its width and height; the texels bounded between 0 and 1, which the file does not hold as they
+/// were (`rgba_of`).
 ///
 /// # Errors
 ///
@@ -609,13 +661,13 @@ fn png_holds(format: TextureFormat) -> Result<(), GpuError> {
 pub(crate) fn texture_png(
     device: &GpuDevice,
     texture: TextureId,
-    (mip, layer): (u32, u32),
+    part: ReadPart,
     until: Instant,
-) -> Result<(Vec<u8>, [u32; EXTENT_AXES]), CommandError> {
+) -> Result<(Vec<u8>, [u32; EXTENT_AXES], u64), CommandError> {
     let what = read_of(
         device,
         DeviceObject::Texture(texture),
-        ReadPart::Whole { mip, layer },
+        part,
         device.watch.read_max_bytes(),
     )
     .map_err(|error| gpu_refusal(&error))?;
@@ -627,10 +679,10 @@ pub(crate) fn texture_png(
     // Refused before the ring is made.
     png_holds(format).map_err(|error| gpu_refusal(&error))?;
     let tight = read_tight(device, what, until)?;
-    let rgba = rgba_of(format, tight);
+    let (rgba, clamped) = rgba_of(format, tight);
     let png = png_file(extent, &rgba)
         .map_err(|error| refusal_said(t3dd_command::codes::INTERNAL, error.to_string()))?;
-    Ok((png, extent))
+    Ok((png, extent, clamped))
 }
 
 /// `rgba`, rows of `extent[0]` texels, `extent[1]` of them, as a PNG file of eight bits.
@@ -725,11 +777,12 @@ pub(crate) struct PngExported {
     pub(crate) bytes: u64,
     /// The hash of the content of the file.
     pub(crate) hash: String,
+    /// The texels bounded between 0 and 1.
+    pub(crate) clamped: u64,
 }
 
-/// Writes the level `mip` of the layer `layer` of `texture` on `device` into a PNG file at
-/// `path`, by `ctx`, waiting at most `gpu.wait.max_ms`: the device let go before the file is
-/// written, which never holds it.
+/// Writes `part` of `texture` on `device` into a PNG file at `path`, by `ctx`, waiting at most
+/// `gpu.wait.max_ms`: the device let go before the file is written, which never holds it.
 ///
 /// # Errors
 ///
@@ -737,12 +790,12 @@ pub(crate) struct PngExported {
 pub(crate) fn export_png(
     device: Arc<GpuDevice>,
     texture: TextureId,
-    (mip, layer): (u32, u32),
+    part: ReadPart,
     path: &StoragePath,
     ctx: &mut JobCtx<'_>,
 ) -> Result<PngExported, CommandError> {
-    let (file, [width, height]) =
-        texture_png(&device, texture, (mip, layer), deadline_of(&device))?;
+    let (file, [width, height], clamped) =
+        texture_png(&device, texture, part, deadline_of(&device))?;
     drop(device);
     let written = ctx.replace_files(&[FileWrite { path, bytes: &file }])?;
     let (bytes, hash) = written.files.first().map_or((0, String::new()), |file| {
@@ -758,6 +811,7 @@ pub(crate) fn export_png(
         height,
         bytes,
         hash,
+        clamped,
     })
 }
 
@@ -963,7 +1017,7 @@ mod set {
                 corner: [region.x, region.y],
                 extent: [region.width, region.height],
             },
-            (None, None) => ReadPart::Whole { mip: 0, layer: 0 },
+            (None, None) => ReadPart::FIRST_LEVEL,
         };
         let most = device.watch.read_max_bytes();
         let limit = args.limit_bytes.map_or(most, |asked| asked.min(most));
@@ -991,6 +1045,21 @@ mod set {
         Png,
     }
 
+    /// The texels of a level `gpu.texture.export` writes.
+    #[t3dd_command::command_args]
+    #[reflect(name = "gpu.export_region", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ExportRegion {
+        /// The left of the corner, in texels.
+        pub(crate) x: u32,
+        /// The top of the corner, in texels.
+        pub(crate) y: u32,
+        /// The width, in texels.
+        pub(crate) width: u32,
+        /// The height, in texels.
+        pub(crate) height: u32,
+    }
+
     /// The arguments of `gpu.texture.export`.
     #[t3dd_command::command_args]
     #[reflect(name = "gpu.texture_export_args", default)]
@@ -1008,6 +1077,9 @@ mod set {
         pub(crate) mip: u32,
         /// The layer written.
         pub(crate) layer: u32,
+        /// The texels written; the whole level when absent. The image of a view covers a corner of
+        /// its texture, which keeps a margin (`render_graph.extent.headroom_permille`).
+        pub(crate) region: Option<ExportRegion>,
     }
 
     /// What `gpu.texture.export` answers.
@@ -1025,15 +1097,21 @@ mod set {
         pub(crate) bytes: u64,
         /// The hash of the content of the file.
         pub(crate) hash: String,
+        /// The texels of a texture of half floats a channel of which was bounded between 0 and 1:
+        /// what the image lost; 0 for the other formats.
+        pub(crate) clamped: u64,
     }
 
-    /// Write a level of a texture into a PNG file, once its copy back from the card is done.
+    /// Write a level of a texture, or a region of it, into a PNG file, once it is read back.
     ///
     /// A background job, never on a thread of the image: the texture checked (made with
-    /// `copy_source`, of `rgba8_unorm` or `bgra8_unorm`, its bytes at most `gpu.read.max_bytes`)
+    /// `copy_source`, of `rgba8_unorm`, `bgra8_unorm` or `rgba16_float`, its bytes at most
+    /// `gpu.read.max_bytes`)
     /// before anything is made, its level copied off the image on the main queue, its value
     /// waited for at most `gpu.wait.max_ms`, its rows taken tight, then the file written; a
-    /// file present at the path is kept in the common store of copies.
+    /// file present at the path is kept in the common store of copies. The linear values of a
+    /// texture of half floats are bounded between 0 and 1, counted in `clamped`, then encoded by
+    /// the function of sRGB, without tone mapping.
     #[command(
         name = "gpu.texture.export",
         effect = persist,
@@ -1043,6 +1121,7 @@ mod set {
         requires(gpu),
         prepared_at_boundary = texture_export_prepare,
         example(args = "{\"handle\":\"texture:0v1\",\"path\":\"project:capture.png\"}"),
+        example(args = "{\"handle\":\"texture:0v1\",\"path\":\"project:capture.png\",\"region\":{\"width\":4,\"height\":4}}"),
     )]
     pub(crate) fn gpu_texture_export(
         args: &TextureExportArgs,
@@ -1062,15 +1141,31 @@ mod set {
             height,
             bytes,
             hash,
-        } = export_png(device, texture, (args.mip, args.layer), &path, ctx)?;
+            clamped,
+        } = export_png(device, texture, export_part(args), &path, ctx)?;
         *result = TextureExported {
             path,
             width,
             height,
             bytes,
             hash,
+            clamped,
         };
         Ok(JobStep::Done)
+    }
+
+    /// The part of the texture `args` asks.
+    pub(super) fn export_part(args: &TextureExportArgs) -> ReadPart {
+        let (mip, layer) = (args.mip, args.layer);
+        match &args.region {
+            Some(region) => ReadPart::Region {
+                mip,
+                layer,
+                corner: [region.x, region.y],
+                extent: [region.width, region.height],
+            },
+            None => ReadPart::Whole { mip, layer },
+        }
     }
 
     fn texture_export_prepare(

@@ -21,6 +21,7 @@ use crate::backend::NativeWindowId;
 use crate::client::{WindowId, WindowMode, WindowView};
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayInfo, DisplayKey};
+use crate::header::WindowHeader;
 use crate::line::SurfaceState;
 use crate::settings::WindowModeKind;
 
@@ -55,7 +56,7 @@ impl SlotState {
 pub(crate) mod flag {
     /// Fixed (format): it has the focus.
     pub(crate) const FOCUSED: u32 = 1;
-    /// Fixed (format): it is hidden from sight.
+    /// Fixed (format): the system says it out of sight.
     pub(crate) const OCCLUDED: u32 = 1 << 1;
     /// Fixed (format): it is minimised.
     pub(crate) const MINIMIZED: u32 = 1 << 2;
@@ -71,6 +72,15 @@ pub(crate) mod flag {
     pub(crate) const NAMES_DISPLAY: u32 = 1 << 7;
     /// Fixed (format): the system gives it a display of the list.
     pub(crate) const ON_DISPLAY: u32 = 1 << 8;
+    /// Fixed (format): its header is the interface's.
+    pub(crate) const OWN_HEADER: u32 = 1 << 9;
+
+    /// Whether a window of these flags is hidden from sight: the system says it, or it is
+    /// minimised, or not shown. The last two are known without the system, which says no change
+    /// for a window it already held out of sight (behind a locked screen, from its start).
+    pub(crate) const fn hidden(flags: u32) -> bool {
+        flags & (OCCLUDED | MINIMIZED) != 0 || flags & VISIBLE == 0
+    }
 }
 
 /// Fixed (math): the generation a slot starts at, and the one after the last.
@@ -249,6 +259,14 @@ impl WindowBoard {
         None
     }
 
+    /// Notes that the header of `id`, just claimed, is the interface's: read from now on, before the
+    /// main thread makes the window. The caller alone holds the slot until its request is posted.
+    pub(crate) fn ask_own_header(&self, id: WindowId) {
+        if let Some((_, slot)) = self.slot_of(id) {
+            slot.flags.fetch_or(flag::OWN_HEADER, Ordering::Release);
+        }
+    }
+
     /// Whether `slot` holds a window asked or open: its state only, no description read.
     pub(crate) fn holds_window(&self, slot: usize) -> bool {
         self.slots
@@ -288,6 +306,7 @@ impl WindowBoard {
     /// Gives back a slot reserved whose request did not enter the queue: no handle was given out.
     pub(crate) fn unclaim(&self, id: WindowId) {
         if let Some((_, slot)) = self.slot_of(id) {
+            slot.flags.fetch_and(!flag::OWN_HEADER, Ordering::Release);
             slot.state.store(SlotState::Free.byte(), Ordering::Release);
         }
     }
@@ -493,7 +512,7 @@ impl WindowBoard {
             position_px: [x.cast_signed(), y.cast_signed()],
             scale: f64::from_bits(raw.scale),
             focused: flags & flag::FOCUSED != 0,
-            occluded: flags & flag::OCCLUDED != 0,
+            occluded: flag::hidden(flags),
             minimized: flags & flag::MINIMIZED != 0,
             maximized: flags & flag::MAXIMIZED != 0,
             visible: flags & flag::VISIBLE != 0,
@@ -505,6 +524,11 @@ impl WindowBoard {
                 .unwrap_or_default()
                 .on(display),
             decorations: flags & flag::DECORATED != 0,
+            header: if flags & flag::OWN_HEADER != 0 {
+                WindowHeader::Own
+            } else {
+                WindowHeader::System
+            },
             holders: raw.holders,
             surface: SurfaceState::from_byte(raw.surface).unwrap_or_default(),
         })
@@ -872,6 +896,7 @@ mod tests {
     use crate::backend::NativeWindowId;
     use crate::client::WindowMode;
     use crate::display::DisplayKey;
+    use crate::header::WindowHeader;
 
     fn sized(count: usize) -> NonZeroUsize {
         NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN)
@@ -909,6 +934,13 @@ mod tests {
             panic!("a free slot is claimed");
         };
         assert!(matches!(board.view(id, 1), BoardRead::Read(view) if !view.created));
+        // The header asked is read before the window is made, and never by the next window.
+        let own = || matches!(board.view(id, 1), BoardRead::Read(view) if view.header == WindowHeader::Own);
+        board.ask_own_header(id);
+        assert!(own());
+        board.unclaim(id);
+        assert_eq!(board.claim(), Some(id));
+        assert!(!own());
         assert!(board.move_state(id, SlotState::Asked, SlotState::Open));
         assert!(matches!(board.view(id, 1), BoardRead::Read(view) if view.created));
         // Its destruction begun: no window for `window.get` nor `window.list`.

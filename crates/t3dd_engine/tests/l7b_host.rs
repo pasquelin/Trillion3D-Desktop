@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, code_files, literal_at, without_items};
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, TrackId};
 use t3dd_command::test_support::{
     Heard, KeptAnswers, answer_json, envelope_json, interface_person,
@@ -639,7 +639,8 @@ fn a_module_code_taken_by_the_foundation_is_refused() {
 /// out of the tests.
 fn declared_codes() -> Vec<String> {
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest = read_source(&crates.join("Cargo.toml"));
+    let manifest = std::fs::read_to_string(crates.join("Cargo.toml"))
+        .unwrap_or_else(|error| panic!("the manifest of the facade is read: {error}"));
     let dependencies = manifest
         .split("[dependencies]")
         .nth(1)
@@ -653,19 +654,12 @@ fn declared_codes() -> Vec<String> {
         }
     }
     let mut codes = Vec::new();
-    while let Some(folder) = folders.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            if path.is_dir() {
-                if name != "tests" {
-                    folders.push(path);
-                }
-            } else if path.extension().is_some_and(|ext| ext == "rs") && name != "tests.rs" {
-                codes.extend(codes_in(&read_source(&path)));
+    for folder in folders {
+        let files = code_files(&folder)
+            .unwrap_or_else(|error| panic!("the code of {} is read: {error}", folder.display()));
+        for (path, code) in files {
+            if !path.ends_with("tests.rs") {
+                codes.extend(codes_in(&code));
             }
         }
     }
@@ -674,75 +668,57 @@ fn declared_codes() -> Vec<String> {
     codes
 }
 
-/// The text of the file at `path`.
-fn read_source(path: &std::path::Path) -> String {
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("{} is read: {error}", path.display()))
-}
-
-/// The texts of the codes `source` declares, out of the items kept for its tests: the item
-/// that follows `#[cfg(test)]` is skipped, a declaration (`mod tests;`) or a block to its
-/// closing brace, and what comes after it is read.
-fn codes_in(source: &str) -> Vec<String> {
+/// The texts of the codes `code`, a source without its comments, declares out of the items kept
+/// for its tests (`#[cfg(test)]`): each text given to `ErrorCode::declare`, and each a name takes
+/// (`NAME = "text"`) in `error_code!` or `error_codes!`, on whatever line it lies.
+fn codes_in(code: &str) -> Vec<String> {
+    let code = without_items(code, &["#[cfg(test)]"]);
     let mut codes = Vec::new();
-    let mut in_list = false;
-    // After `#[cfg(test)]`, until the item it marks begins.
-    let mut item_of_tests = false;
-    // The braces of the item of tests left open.
-    let mut open_braces = 0_i64;
-    for line in source.lines() {
-        let line = line.trim();
-        if open_braces > 0 {
-            open_braces += braces(line);
+    let mut depth = 0_usize;
+    // The depth of the call of the macro being read.
+    let mut call = None;
+    let mut at = 0;
+    while let Some(sign) = code.as_bytes().get(at) {
+        if let Some(literal) = literal_at(&code, at) {
+            let before = code[..at].trim_end();
+            let declared = before.ends_with("ErrorCode::declare(")
+                || (call.is_some() && before.ends_with('='));
+            let text = literal.text.and_then(|text| code.get(text));
+            codes.extend(text.filter(|_| declared).map(str::to_owned));
+            at = literal.end;
             continue;
         }
-        if t3dd_base::test_support::is_comment_line(line) || line.is_empty() {
-            continue;
-        }
-        if line == "#[cfg(test)]" {
-            item_of_tests = true;
-            continue;
-        }
-        if item_of_tests {
-            if !line.starts_with("#[") {
-                item_of_tests = false;
-                open_braces = braces(line);
+        match sign {
+            b'(' | b'{' | b'[' => {
+                let before = code[..at].trim_end();
+                if before.ends_with("error_code!") || before.ends_with("error_codes!") {
+                    call = Some(depth);
+                }
+                depth += 1;
             }
-            continue;
-        }
-        if line.contains("error_codes!") && !line.contains("macro_rules") {
-            in_list = true;
-            continue;
-        }
-        let literal = |after: &str| {
-            after
-                .split('"')
-                .nth(1)
-                .filter(|text| text.contains('.') && !text.contains('{'))
-                .map(str::to_owned)
-        };
-        if let Some((_, after)) = line.split_once("ErrorCode::declare(") {
-            codes.extend(literal(after));
-        } else if line.contains("error_code!(") && !line.contains("macro_rules") {
-            codes.extend(line.split_once(" = ").and_then(|(_, after)| literal(after)));
-        } else if in_list {
-            if line == "}" {
-                in_list = false;
-            } else if let Some((_, after)) = line.split_once(" = \"") {
-                codes.extend(literal(&format!("\"{after}")));
+            b')' | b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                call = call.filter(|opened| *opened < depth);
             }
+            _ => {}
         }
+        at += 1;
     }
     codes
 }
 
-/// The braces `line` opens, less those it closes.
-fn braces(line: &str) -> i64 {
-    line.chars().fold(0, |open, c| match c {
-        '{' => open + 1,
-        '}' => open - 1,
-        _ => open,
-    })
+/// A code is read on whatever line it lies, after an item of tests whose text holds a brace too;
+/// one of the tests, or a text that is no code, is not.
+#[test]
+fn a_code_is_read_wherever_it_is_declared() {
+    let source = concat!(
+        "#[cfg(test)]\nmod tests { const A: &str = \"{\"; error_code!(B = \"no.b\"); }\n",
+        "t3dd_base::error_code!(\n    pub(crate) C\n        = \"yes.c\"\n);\n",
+        "error_codes! { list MORE;\n    pub D = \"yes.d\";\n    pub E = \"yes.e\"; }\n",
+        "static F: ErrorCode = ErrorCode::declare(\n    \"yes.f\");\n",
+        "const G: &str = \"no.g\";\n",
+    );
+    assert_eq!(codes_in(source), ["yes.c", "yes.d", "yes.e", "yes.f"]);
 }
 
 /// Each code the foundation declares, read in its sources, is in the table of the host: no list
@@ -916,13 +892,24 @@ fn core_settings_take_one_path() {
 
 /// The generations of the modules, as `module.status` says them: wanted, and in force.
 fn generations(registry: &Registry) -> (u64, u64) {
+    let [wanted, in_force] = module_counts(registry, ["wanted_generation", "generation_in_force"]);
+    (wanted, in_force)
+}
+
+/// The counts `fields` of `module.status`, read by one immediate command.
+fn module_counts<const N: usize>(registry: &Registry, fields: [&str; N]) -> [u64; N] {
     let status = answer(registry, ModuleStatusCommand::NAME, "{}")
         .unwrap_or_else(|| panic!("module.status answers at once"));
-    let count = |field: &str| {
+    fields.map(|field| {
         count_of(&status["result"][field])
             .unwrap_or_else(|| panic!("module.status gives {field}: {status}"))
-    };
-    (count("wanted_generation"), count("generation_in_force"))
+    })
+}
+
+/// The units of node S3 that lasted past the share of their lot.
+fn units_overran(registry: &Registry) -> u64 {
+    let [overran] = module_counts(registry, ["service_overran"]);
+    overran
 }
 
 /// The recipe the launch compiles is the generation 1, in force from the start.
@@ -1511,7 +1498,7 @@ fn switched_off_then_on(
 #[test]
 fn a_module_switched_on_wakes_a_sleeping_track() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent, _) = watched(&project, &QUIET);
     driven(engine, lent, |lent| {
         switched_off_then_on(lent, "watcher", |_| Ok(()))
@@ -1581,7 +1568,7 @@ static SLOW_LIST: [&PresentModule; 1] = [&SLOW];
 #[test]
 fn a_preparation_ending_wakes_a_sleeping_track() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent) = started_with(builder(&project, &QUIET), &SLOW_LIST);
     SLOW_PREPARING.store(false, Ordering::Release);
     // Lowered as the guard falls, a driver that fails included: no preparation of the slow
@@ -1619,6 +1606,12 @@ const SET_WITHOUT_VERSION_WAITS_MOST: u64 = 5;
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 34): the same for a key changed in play, a version sent.
 const SET_WITH_VERSION_WAITS_MOST: u64 = 6;
 
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md`
+/// A31.1): the waits up to the hour of a step, on top of the bound, of a call that sends a
+/// version. The version wakes the main track for the last step due; when it played that step
+/// already, as when the call is applied within one step, it waits for the hour of the next.
+const NEXT_STEP_WAITS_MOST: u64 = 1;
+
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (c)): `module.disable` of a module that forms no
 /// graph: W1 the sleep at rest ended by the call, W2 the sleep during the lot of steps that takes
 /// it, W3 the sleep during the lot of service that stops the module.
@@ -1632,6 +1625,11 @@ const ENABLE_WITHOUT_GRAPHS_WAITS_MOST: u64 = 5;
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (d)): `module.disable` of a module that forms the
 /// graphs: W1 to W3, W4 the sleep to the compilation ended, W5 the lot that carries the graphs.
 const DISABLE_WITH_GRAPHS_WAITS_MOST: u64 = 5;
+
+/// Fixed (test): the lots of `module.disable` of a module that forms the graphs a unit past its
+/// share may split: the one that stops the module, whose recipe then waits for the next lot. The
+/// other lots of a switch hold one unit.
+const DISABLE_SPLITS_MOST: u64 = 1;
 
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (d)): `module.enable` of a module that forms the
 /// graphs: W1 to W3, the end of the preparation, the lot that takes its outcome, the
@@ -1648,20 +1646,28 @@ const REST_WAITS_MOST: u64 = 2;
 /// for a lot of facts no test asked (`QUIET`, and the rests that keep their own sources on).
 const PROBE_OFF: &str = "--set=task.throttle.probe=off";
 
-/// The settings of the tests that count waits, which put out the wakes that do not come from a
-/// call (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (b)): the reading of the pressure not armed; each
-/// channel the host, the conductor, the scheduler, the host of the modules and the settings
-/// write, named, at the level `warning`, so that no record written at rest wakes the loop; and
-/// the speed probe off, with it the measure of the ratio of the levels: their facts
-/// (`cpu.throttled`, `cpu.level_ratio`) come back by the pump of the scheduler whenever the
-/// probe or the measure ends — on a loaded machine, seconds after the start, inside the window
-/// of a call —, and wake the conductor for a lot of facts the call never asked.
+/// The project of the tests that count waits, beside `QUIET`: the share of node S3 the whole
+/// nominal step, so that a suspended thread rarely splits a lot. The file holds it, for no
+/// argument may give the share of the lot of service.
+const QUIET_PROJECT: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"frame.service.budget_fraction\" = 1\n\"module.install_budget_fraction\" = 1.0\n";
+
+/// The settings of the tests that count waits, which put out the wakes that do not come from a call
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
+/// amendment 35 point 5 (b)): the reading of the pressure not armed; each channel the host, the
+/// conductor, the scheduler, the host of the modules and the settings write, named, at the level
+/// `warning`, so that no record written at rest wakes the loop; the host of the modules at the
+/// level `error`, since it warns of a unit past its share (`module.service_overran`), which the
+/// system makes long when it suspends the thread: these tests then see no other warning of that
+/// channel either; and the speed probe off, with it the measure of the ratio of the levels: their
+/// facts (`cpu.throttled`, `cpu.level_ratio`) come back by the pump of the scheduler whenever the
+/// probe or the measure ends — on a loaded machine, seconds after the start, inside the window of a
+/// call —, and wake the conductor for a lot of facts the call never asked.
 const QUIET: [&str; 9] = [
     "--set=memory.pressure.poll_interval_ms=0",
     PROBE_OFF,
     "--set=journal.level.engine=warning",
     "--set=journal.level.frame=warning",
-    "--set=journal.level.module=warning",
+    "--set=journal.level.module=error",
     "--set=journal.level.task=warning",
     "--set=journal.level.setting=warning",
     "--set=journal.level.command=warning",
@@ -1703,6 +1709,46 @@ fn ran_counts(registry: &Registry) -> Result<(u64, u64), String> {
     ))
 }
 
+/// The waits of the conductor that ended at the hour of a step of its main track, counted from
+/// one look at the loop to the next.
+struct StepHours {
+    seen: LoopLook,
+    reached: u64,
+}
+
+impl StepHours {
+    /// None reached yet, the loop of `registry` looked at a first time.
+    fn new(registry: &Registry) -> Result<Self, String> {
+        Ok(Self {
+            seen: ran_look(registry)?,
+            reached: 0,
+        })
+    }
+
+    /// Looks at the loop of `registry` again. A wait that ended at its deadline since the look
+    /// before counts when the step due at that look has come, and when the deadline that look
+    /// showed, if it has come too, was the hour of that step. When that look showed none, the
+    /// wait it saw was not up to a step: another must have ended since. Only another deadline
+    /// whose wait began and ended between two looks may count as an hour.
+    fn follow(&mut self, registry: &Registry) -> Result<(), String> {
+        let look = ran_look(registry)?;
+        let (before, now) = (&self.seen.conductor.cycle, &look.conductor.cycle);
+        if now.tally.wakes_at_deadline > before.tally.wakes_at_deadline {
+            let come = |at: &u64| *at <= now.now_ns;
+            let hour = self.seen.step_due_ns.filter(come);
+            let of_a_step = match before.deadline_ns.filter(come) {
+                None => hour.is_some() && look.waits() - self.seen.waits() > 1,
+                shown => shown == hour,
+            };
+            if of_a_step {
+                self.reached += 1;
+            }
+        }
+        self.seen = look;
+        Ok(())
+    }
+}
+
 /// What `look` says once the loop ran a cycle (`ran_loop_look`).
 fn ran_look(registry: &Registry) -> Result<LoopLook, String> {
     ran_loop_look(registry, &mut interface_person())
@@ -1711,18 +1757,23 @@ fn ran_look(registry: &Registry) -> Result<LoopLook, String> {
 /// The waits of the conductor of `registry` once it rests: its main track asleep, the count of
 /// its waits ended the same for `IDLE_QUIET`.
 fn at_rest(registry: &Registry) -> Result<u64, String> {
-    rest_of(registry, false)
+    rest_of(registry, false, || Ok(()))
 }
 
 /// `at_rest`, with nothing left in flight for the same `IDLE_QUIET` (`RestWait::full`): a window
 /// opened at this rest owes the engine no lot but the ones it causes.
 fn at_full_rest(registry: &Registry) -> Result<u64, String> {
-    rest_of(registry, true)
+    rest_of(registry, true, || Ok(()))
 }
 
 /// The waits of the conductor of `registry` once it rests, fully when `full`
-/// (`t3dd_engine::test_support::at_rest`), its patience spent at most (`Patience`).
-fn rest_of(registry: &Registry, full: bool) -> Result<u64, String> {
+/// (`t3dd_engine::test_support::at_rest`), its patience spent at most (`Patience`); `each` runs
+/// after each look but the last, and its error ends the wait.
+fn rest_of(
+    registry: &Registry,
+    full: bool,
+    mut each: impl FnMut() -> Result<(), String>,
+) -> Result<u64, String> {
     let mut patience = Patience::new();
     t3dd_engine::test_support::at_rest(
         registry,
@@ -1732,7 +1783,11 @@ fn rest_of(registry: &Registry, full: bool) -> Result<u64, String> {
             full,
             quiet: IDLE_QUIET,
             look: DRIVER_LOOK,
-            spent: &mut || patience.spent(registry).then(|| patience.said()),
+            spent: &mut || {
+                each()
+                    .err()
+                    .or_else(|| patience.spent(registry).then(|| patience.said()))
+            },
         },
     )
 }
@@ -1772,15 +1827,31 @@ impl Effect {
     }
 }
 
-/// Calls `name` with `args` and waits for its final answer, done, and its effect: the waits of
-/// the conductor from its rest before to the first rest after both, and those of the rest of
-/// `IDLE_REST` that follows; when `quiet`, nothing written to the journal during either.
+/// What a counted call cost the conductor.
+#[derive(Debug)]
+struct CallCost {
+    /// The command called.
+    name: &'static str,
+    /// The waits from the rest before the call to the first rest after its answer and its effect.
+    waits: u64,
+    /// Those of `waits` that ended at the hour of a step (`StepHours`).
+    at_hour: u64,
+    /// The units of node S3 past the share of their lot meanwhile (`units_overran`).
+    overran: u64,
+    /// The waits of the rest of `IDLE_REST` that follows.
+    rest: u64,
+}
+
+/// Calls `name` with `args` and waits for its final answer, done, and its effect, then for a rest
+/// of `IDLE_REST`: what it cost; when `quiet`, nothing written to the journal during either.
 fn waits_of_a_call(
     registry: &Registry,
-    (name, args, effect): (&str, &str, Effect),
+    (name, args, effect): (&'static str, &str, Effect),
     quiet: bool,
-) -> Result<(u64, u64), String> {
+) -> Result<CallCost, String> {
     let before = at_rest(registry)?;
+    let overran_before = units_overran(registry);
+    let mut hours = StepHours::new(registry)?;
     let opened = journal_mark();
     let invocation = asked(registry, name, args)?;
     let mut patience = Patience::new();
@@ -1802,9 +1873,10 @@ fn waits_of_a_call(
                 patience.said()
             ));
         }
+        hours.follow(registry)?;
         std::thread::sleep(DRIVER_LOOK);
     }
-    let after = at_rest(registry)?;
+    let after = rest_of(registry, false, || hours.follow(registry))?;
     if quiet {
         nothing_written(opened, name)?;
     }
@@ -1814,16 +1886,21 @@ fn waits_of_a_call(
     if quiet {
         nothing_written(rest_opened, "the rest")?;
     }
-    Ok((after - before, rested - after))
+    Ok(CallCost {
+        name,
+        waits: after - before,
+        at_hour: hours.reached,
+        overran: units_overran(registry) - overran_before,
+        rest: rested - after,
+    })
 }
 
-/// What a run of counted calls measured: each call with its waits and those of its rest, and
-/// the lots of service that did nothing.
-type CallCosts = (Vec<(&'static str, u64, u64)>, u64);
+/// What a run of counted calls measured: the cost of each call, and the lots of service that did
+/// nothing.
+type CallCosts = (Vec<CallCost>, u64);
 
 /// Plays `calls` on the engine `engine`, whose commands are `lent`, each waited for to its final
-/// answer and its effect and followed by a rest: each with its waits and those of its rest, and
-/// the lots of service that did nothing; the engine stopped once played.
+/// answer and its effect and followed by a rest: what they cost; the engine stopped once played.
 fn run_counted(
     engine: t3dd_engine::Engine,
     lent: Arc<Registry>,
@@ -1833,24 +1910,36 @@ fn run_counted(
     driven(engine, lent, move |lent| {
         let mut counted = Vec::new();
         for call in calls {
-            let (waits, rest) = waits_of_a_call(lent, call, quiet)?;
-            counted.push((call.0, waits, rest));
+            counted.push(waits_of_a_call(lent, call, quiet)?);
         }
         let (_, idle) = ran_counts(lent)?;
         Ok((counted, idle))
     })
 }
 
-/// Asserts each call within its bound, each rest within `REST_WAITS_MOST`, and no lot of service
+/// Asserts each call within its bound: its waits at most; how many waits ended at the hour of a
+/// step it may have on top; and how many lots it may have split on top, each by a unit that lasted
+/// past its share, whose rest waits for the next lot — never more than the units that did, so that
+/// a call without one has no wait on top. Each rest within `REST_WAITS_MOST`; and no lot of service
 /// for nothing.
-fn within_bounds(costs: &CallCosts, bounds: &[u64]) {
-    for ((name, waits, rest), most) in costs.0.iter().zip(bounds) {
+fn within_bounds(costs: &CallCosts, bounds: &[(u64, u64, u64)]) {
+    for (cost, &(most, hours_most, splits_most)) in costs.0.iter().zip(bounds) {
+        let &CallCost {
+            name,
+            waits,
+            at_hour,
+            overran,
+            rest,
+        } = cost;
+        let on_top = at_hour.min(hours_most) + overran.min(splits_most);
         assert!(
-            waits <= most,
-            "{name}: {waits} waits, at most {most}: {costs:?}"
+            waits <= most + on_top,
+            "{name}: {waits} waits, {at_hour} of them to the hour of a step, {overran} units past \
+             their share, at most {most}, {hours_most} to the hour of a step and {splits_most} for \
+             a lot split: {costs:?}"
         );
         assert!(
-            *rest <= REST_WAITS_MOST,
+            rest <= REST_WAITS_MOST,
             "the rest after {name}: {rest} waits, at most {REST_WAITS_MOST}: {costs:?}"
         );
     }
@@ -1889,7 +1978,7 @@ fn calls_of(
 #[test]
 fn a_waiting_call_costs_no_idle_lot() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent, _) = watched(&project, &QUIET);
     let calls = calls_of(
         "watcher",
@@ -1900,10 +1989,10 @@ fn a_waiting_call_costs_no_idle_lot() {
     within_bounds(
         &costs,
         &[
-            SET_WITHOUT_VERSION_WAITS_MOST,
-            SET_WITH_VERSION_WAITS_MOST,
-            DISABLE_WITHOUT_GRAPHS_WAITS_MOST,
-            ENABLE_WITHOUT_GRAPHS_WAITS_MOST,
+            (SET_WITHOUT_VERSION_WAITS_MOST, 0, 0),
+            (SET_WITH_VERSION_WAITS_MOST, NEXT_STEP_WAITS_MOST, 0),
+            (DISABLE_WITHOUT_GRAPHS_WAITS_MOST, 0, 0),
+            (ENABLE_WITHOUT_GRAPHS_WAITS_MOST, 0, 0),
         ],
     );
 }
@@ -1921,19 +2010,9 @@ fn count_of(value: &serde_json::Value) -> Option<u64> {
 /// the end of a service and the next.
 const TICK_EVERY: std::time::Duration = std::time::Duration::from_millis(20);
 
-/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the rest during which the services of the
-/// module that ticks are counted: long enough for a few services late under the load of the
-/// machine to weigh little in their mean.
-const TICK_REST: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the most the services may come after their due,
-/// in their mean. A clock of the wait whose origin is behind the host's makes each service late
-/// by the gap; a few services late on a loaded machine move the mean little.
-const MEAN_LATE_MOST: std::time::Duration = std::time::Duration::from_millis(10);
-
-/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the most one service may come after its due: a
-/// due the wait misses, served only by a later wake, never a pause of a loaded machine.
-const ONE_LATE_MOST: std::time::Duration = std::time::Duration::from_millis(250);
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the services of the module that
+/// ticks the test counts in one rest.
+const TICK_SERVICES: u32 = 20;
 
 /// What the module that ticks noted: its services, from the moment the test asks.
 static TICKS: AtomicU32 = AtomicU32::new(0);
@@ -1942,17 +2021,11 @@ static TICKS: AtomicU32 = AtomicU32::new(0);
 /// written before `TICKS` counts the service.
 static TICK_SERVED_AT: AtomicU64 = AtomicU64::new(0);
 
-/// The most lateness of the services noted past the due each gave, in nanoseconds.
-static TICK_LATE_MOST: AtomicU64 = AtomicU64::new(0);
-
-/// The sum of the lateness of the services noted, in nanoseconds.
-static TICK_LATE_SUM: AtomicU64 = AtomicU64::new(0);
-
 /// The requester of the service of the module that ticks.
 static TICK_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
 
 /// A module of the tests without a system that gives, at the end of each service, a due
-/// `TICK_EVERY` later, and notes how late each service comes past the due it gave.
+/// `TICK_EVERY` later.
 struct Ticking;
 
 /// The module that ticks, running: its clock, and the due it gave last.
@@ -1984,12 +2057,6 @@ impl RunningModule for TickingRunning {
     t3dd_module::trims_nothing!();
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
-        let now = self.clock.now();
-        if let Some(due) = self.due {
-            let late = now.0.saturating_sub(due.0);
-            TICK_LATE_MOST.fetch_max(late, Ordering::Relaxed);
-            TICK_LATE_SUM.fetch_add(late, Ordering::Relaxed);
-        }
         let every = t3dd_base::NanoDuration::from_duration(TICK_EVERY);
         let served = self.clock.now();
         self.due = Some(served.saturating_add(every));
@@ -2014,146 +2081,23 @@ static TICKING: PresentModule = PresentModule {
 /// The modules of a program of the tests whose module ticks.
 static TICKING_LIST: [&PresentModule; 1] = [&TICKING];
 
-/// Fixed (test): the most rests the test plays. A rest whose services break only a bound of
-/// time (`MEAN_LATE_MOST`, `ONE_LATE_MOST`, the services too few) while the conductor's own
-/// wakes explain their lateness (`TickRest::late_by_its_wakes`) is played again, up to this
-/// count: the machine held the conductor's thread off its cores. Any other broken rest fails
-/// at once.
-const TICK_RESTS_MOST: usize = 5;
-
-/// Fixed (test): the wakes over which the conductor measures the lateness of its own wakes
-/// (`frame.wait.precision_window`, a setting of the project), the least the setting takes:
-/// about one rest of `TICK_REST`, which holds one wake at a deadline per service, so that their
-/// 99th centile is the latest wake of the rest that closes, or of the end of the one before.
-const TICK_WAKE_WINDOW: u32 = 64;
-
-/// What one rest of the test that ticks counted: the services of the module and their
-/// lateness past the due each gave, on its clock, the waits of the conductor, its lots of
-/// service for nothing, whether the main track slept at the close, and the lateness of the
-/// conductor's own wakes at their 99th centile, as the conductor measures it on the clock of
-/// its wait.
-struct TickRest {
-    services: u64,
-    waits: u64,
-    idle: u64,
-    asleep: bool,
-    late_most: u64,
-    late_sum: u64,
-    wakes_late: u64,
-}
-
-impl TickRest {
-    /// Plays one rest of `TICK_REST` on the engine of `registry`, its module already served.
-    fn played(registry: &Registry) -> Result<Self, String> {
-        let ((opened, idle_before, _), ticks) = counts_after_a_service(registry)?;
-        TICK_LATE_MOST.store(0, Ordering::Relaxed);
-        TICK_LATE_SUM.store(0, Ordering::Relaxed);
-        std::thread::sleep(TICK_REST);
-        let ((closed, idle_after, asleep), last) = counts_after_a_service(registry)?;
-        let late_most = TICK_LATE_MOST.load(Ordering::Relaxed);
-        let late_sum = TICK_LATE_SUM.load(Ordering::Relaxed);
-        let wakes_late = ran_look(registry)?.conductor.wait_p99_ns;
-        Ok(Self {
-            services: u64::from(last - ticks),
-            waits: closed - opened,
-            idle: idle_after - idle_before,
-            asleep,
-            late_most,
-            late_sum,
-            wakes_late,
-        })
-    }
-
-    /// The mean lateness of the services, in nanoseconds.
-    fn mean(&self) -> u128 {
-        u128::from(self.late_sum) / u128::from(self.services.max(1))
-    }
-
-    /// What the rest counted, said.
-    fn said(&self) -> String {
-        format!(
-            "{} services, {} waits, {} idle lots, {} ns late at most, {} ns in the mean, the wakes of the conductor {} ns late at their 99th centile",
-            self.services,
-            self.waits,
-            self.idle,
-            self.late_most,
-            self.mean(),
-            self.wakes_late,
-        )
-    }
-
-    /// The first bound the rest breaks that no load of the machine explains: the main track
-    /// awake, the services too many, the waits too many, a lot of service for nothing.
-    fn broken_count_bound(&self) -> Option<&'static str> {
-        let most = TICK_REST.as_nanos() / TICK_EVERY.as_nanos() + 1;
-        if !self.asleep {
-            Some("the main track is awake")
-        } else if u128::from(self.services) > most {
-            Some("too many services")
-        } else if self.waits > 2 * self.services + 2 {
-            Some("too many waits")
-        } else if self.idle != 0 {
-            Some("lots of service for nothing")
-        } else {
-            None
-        }
-    }
-
-    /// The first bound of time the rest breaks, each bound widened by `slack_ns`: the services
-    /// too few, or late past `MEAN_LATE_MOST` in their mean or past `ONE_LATE_MOST` for one.
-    /// The test asks with no slack; a slack serves only `late_by_its_wakes`.
-    fn broken_time_bound(&self, slack_ns: u128) -> Option<&'static str> {
-        let mean_most = MEAN_LATE_MOST.as_nanos() + slack_ns;
-        let fewest = (TICK_REST.as_nanos() / (TICK_EVERY.as_nanos() + mean_most)).saturating_sub(1);
-        if u128::from(self.services) < fewest {
-            Some("too few services")
-        } else if self.mean() > mean_most {
-            Some("the services came late")
-        } else if u128::from(self.late_most) > ONE_LATE_MOST.as_nanos() + slack_ns {
-            Some("a service came late")
-        } else {
-            None
-        }
-    }
-
-    /// Whether the conductor's own wakes explain the lateness of the services: the rest served
-    /// the module at least once, and every bound of time holds once widened by the lateness of
-    /// the wakes at their 99th centile. The machine then held the conductor's thread off its
-    /// cores past the due. A lateness of the services past what the wakes explain (a due
-    /// missed, a service stopped) breaks a widened bound and fails at once. A clock of the wait
-    /// on another origin makes every service late by the gap, while the conductor reads its
-    /// wakes on the clock it waits on: they show only what the system adds to its sleeps.
-    fn late_by_its_wakes(&self) -> bool {
-        self.services > 0
-            && self
-                .broken_time_bound(u128::from(self.wakes_late))
-                .is_none()
-    }
-}
-
-/// A due at rest is served on time (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the main track asleep, the
-/// module that ticks served every `TICK_EVERY` after the end of its service, during a rest of
-/// `TICK_REST`: its services come between the counts the bounds name, late by `MEAN_LATE_MOST`
-/// at most in their mean and by `ONE_LATE_MOST` at most each, each costing the conductor at
-/// most two waits, and no lot of service for nothing; the rest opens and closes on a service
-/// wholly counted (`counts_after_a_service`). A clock of the wait whose origin differs
-/// from the host's makes the loop spin (the waits, and the services too many when the origin
-/// is ahead), or each service late (the mean, and the services too few).
+/// Every due at rest is served, and costs what it must (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 6): the
+/// main track asleep, the module that ticks asks a service `TICK_EVERY` after the end of each. Its
+/// next `TICK_SERVICES` services come, none before its due, each costing the conductor at most two
+/// waits, and no lot of service for nothing; the rest opens and closes on a service wholly
+/// counted (`counts_after_a_service`). The other wakes are put out (`QUIET`): a due the wait
+/// misses is served by nothing else, and the services stop. A clock of the wait ahead of the
+/// host's makes the loop spin (the waits); a clock of the host ahead, the services too many.
 ///
-/// Each bound holds within one rest, never relaxed. A loaded machine may hold the thread of
-/// the conductor off its cores past its due: the conductor then sees its own wakes late, and
-/// only a rest whose lateness they explain, if it breaks a bound of time only, is played again
-/// (`TICK_RESTS_MOST`). A clock of the wait on another origin makes every service late by the
-/// gap while the conductor sees its wakes late by less: it fails at the first rest whose wakes
-/// do not cover the gap. The window of the wakes may still hold wakes of the rest before, and
-/// a wait whose deadline already passed records no lateness, nor does a worker thread held
-/// off its cores: such a load fails the test, it never hides a fault of the engine.
+/// No bound is on how late a service comes: that is the time the system takes to wake a thread,
+/// never a rule of the engine. That the loop sleeps to the due exactly and serves it at the first
+/// cycle there is proven in simulated time (`a_due_at_rest_is_served_at_its_instant`), and the
+/// clocks of a host by `every_clock_of_the_host_reads_one_origin`; the lateness of the wakes is measured
+/// (`bench/prep-frame-attente`).
 #[test]
-fn a_due_at_rest_is_served_on_time() {
+fn every_due_at_rest_is_served() {
     let _alone = alone();
-    let project = Project::new(Some(&format!(
-        "format = \"t3dd.settings.v1\"\n[values]\n\"frame.wait.precision_window\" = {TICK_WAKE_WINDOW}\n"
-    )));
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent) = started_with(builder(&project, &QUIET), &TICKING_LIST);
     driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
@@ -2164,27 +2108,34 @@ fn a_due_at_rest_is_served_on_time() {
         wait_until(lent, "the module is served", |_| {
             TICKS.load(Ordering::Relaxed) > 1
         })?;
-        let mut held = Vec::new();
-        for _ in 0..TICK_RESTS_MOST {
-            let rest = TickRest::played(lent)?;
-            if let Some(broken) = rest.broken_count_bound() {
-                return Err(format!("{broken}: {}", rest.said()));
-            }
-            let Some(broken) = rest.broken_time_bound(0) else {
-                return Ok(());
-            };
-            let line = format!("{broken}: {}", rest.said());
-            if !rest.late_by_its_wakes() {
-                return Err(format!(
-                    "{line}; the rests played again before it: {}",
-                    held.join("; ")
-                ));
-            }
-            held.push(line);
-        }
+        // Read before the rest opens and after it closes: never less than the rest lasted.
+        let began = std::time::Instant::now();
+        let ((opened, idle_before, _), first) = counts_after_a_service(lent)?;
+        wait_until(lent, "every due is served", |_| {
+            TICKS.load(Ordering::Relaxed) - first >= TICK_SERVICES
+        })
+        .map_err(|said| {
+            let came = TICKS.load(Ordering::Relaxed) - first;
+            format!("{said}: {came} of the {TICK_SERVICES} services came")
+        })?;
+        let ((closed, idle_after, asleep), last) = counts_after_a_service(lent)?;
+        let lasted = began.elapsed();
+        let services = u64::from(last - first);
+        let waits = closed - opened;
+        let idle = idle_after - idle_before;
+        let broken = if !asleep {
+            "the main track is awake"
+        } else if u128::from(services) > lasted.as_nanos() / TICK_EVERY.as_nanos() + 1 {
+            "too many services"
+        } else if waits > 2 * services + 2 {
+            "too many waits"
+        } else if idle != 0 {
+            "lots of service for nothing"
+        } else {
+            return Ok(());
+        };
         Err(format!(
-            "the machine held the conductor off its cores in each of {TICK_RESTS_MOST} rests: {}",
-            held.join("; ")
+            "{broken}: {services} services in {lasted:?}, {waits} waits, {idle} idle lots"
         ))
     })
     .unwrap_or_else(|said| panic!("{said}"));
@@ -2243,7 +2194,7 @@ fn one_origin(first: t3dd_base::MonotonicClock, second: t3dd_base::MonotonicCloc
 fn every_clock_of_the_host_reads_one_origin() {
     let _alone = alone();
     for _ in 0..2 {
-        let project = Project::new(None);
+        let project = Project::new(Some(QUIET_PROJECT));
         let (engine, lent, _) = watched(&project, &QUIET);
         let host = PREPARED_ON
             .locked()
@@ -2309,8 +2260,20 @@ fn engine_stop_ends_a_host_without_a_track_in_success() {
 #[test]
 fn a_switch_with_graphs_costs_its_named_waits() {
     let _alone = alone();
-    let project = Project::new(None);
-    let (engine, lent) = started_with(builder(&project, &QUIET), &BUDGETED_LIST);
+    let costs = switches_with_graphs(&BUDGETED_LIST);
+    within_bounds(&costs, &SWITCHES_WITH_GRAPHS_BOUNDS);
+}
+
+/// The bounds of `switches_with_graphs`.
+const SWITCHES_WITH_GRAPHS_BOUNDS: [(u64, u64, u64); 2] = [
+    (DISABLE_WITH_GRAPHS_WAITS_MOST, 0, DISABLE_SPLITS_MOST),
+    (ENABLE_WITH_GRAPHS_WAITS_MOST, 0, 0),
+];
+
+/// What the module `budgeted` of `present`, which forms the graphs, costs switched off then on.
+fn switches_with_graphs(present: &'static [&'static PresentModule]) -> CallCosts {
+    let project = Project::new(Some(QUIET_PROJECT));
+    let (engine, lent) = started_with(builder(&project, &QUIET), present);
     let calls = vec![
         (
             ModuleDisableCommand::NAME,
@@ -2323,14 +2286,59 @@ fn a_switch_with_graphs_costs_its_named_waits() {
             Effect::On("budgeted"),
         ),
     ];
-    let costs = run_counted(engine, lent, calls, true).unwrap_or_else(|said| panic!("{said}"));
-    within_bounds(
-        &costs,
-        &[
-            DISABLE_WITH_GRAPHS_WAITS_MOST,
-            ENABLE_WITH_GRAPHS_WAITS_MOST,
-        ],
-    );
+    run_counted(engine, lent, calls, true).unwrap_or_else(|said| panic!("{said}"))
+}
+
+/// Fixed (test): how long the thread of node S3 is suspended in the stop of a module: past the
+/// whole nominal step, the largest share the settings admit.
+const SUSPENDED_FOR: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The module `budgeted`, whose stop lasts `SUSPENDED_FOR`, as when a loaded machine suspends its
+/// thread there. A real wait: the engine measures its units on the clock of the machine.
+struct Suspended;
+
+impl ModuleDefinition for Suspended {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Budgeted.declare()
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let _watcher = Watcher.prepare(context)?;
+        Ok(Box::new(Suspended))
+    }
+}
+
+impl PreparedModule for Suspended {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for Suspended {
+    t3dd_module::trims_nothing!();
+
+    fn stop(self: Box<Self>, _context: &mut t3dd_module::StopContext<'_>) {
+        std::thread::sleep(SUSPENDED_FOR);
+    }
+}
+
+/// The modules of a program of the tests whose module is suspended in its stop.
+static SUSPENDED_LIST: [&PresentModule; 1] = [&PresentModule {
+    module: &Suspended,
+    ..BUDGETED
+}];
+
+/// A unit made long by a loaded machine does not fail the counts of the waits (issue #185): the
+/// thread suspended in the stop of a module past its share, nothing is written to the journal, whose
+/// record would wake the loop, and the call costs one more wait at most, that of the lot split.
+/// Faults posed: the overrun written to the journal; the split not counted.
+#[test]
+fn a_suspended_thread_costs_a_call_its_split_lot_alone() {
+    let _alone = alone();
+    let costs = switches_with_graphs(&SUSPENDED_LIST);
+    assert!(costs.0[0].overran > 0, "the stop past its share: {costs:?}");
+    within_bounds(&costs, &SWITCHES_WITH_GRAPHS_BOUNDS);
 }
 
 /// Runs the engine of the module that forms the graphs, switched off then on — two recipes
@@ -2383,8 +2391,11 @@ const REST_POLL_MS: u64 = 50;
 const REST_RECORDS: u32 = 3;
 
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (g)): the rest of the test with both sources of
-/// its wakes on: long enough for the readings of the pressure to be counted by the dozen.
-const SOURCES_REST: std::time::Duration = std::time::Duration::from_millis(600);
+/// its wakes on, in sleeps of `REST_POLL_MS` its driver takes one after the other: enough for the
+/// readings of the pressure to be counted by the dozen. A machine that wakes its threads late makes
+/// the rest longer by as much, so that the readings are held to the pace the machine keeps, never to
+/// the clock.
+const REST_POLLS: u64 = 12;
 
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 38): one reading of the pressure out of this many
 /// due in a rest at least falls in it. A reading that never falls at rest, or that waits for a
@@ -2396,7 +2407,7 @@ const READINGS_DUE_PER_ONE_FALLEN: u64 = 2;
 /// of the journal took the records of each one by one.
 const REST_ATTEMPTS: u32 = 5;
 
-/// The rest of `SOURCES_REST` after each call of the test (g), both sources of its wakes on:
+/// The rest of `REST_POLLS` sleeps after each call of the test (g), both sources of its wakes on:
 /// three records written at its opening, the reading of the pressure falling during it. Its
 /// waits, and the readings that fell. The three records are one source only while no drain
 /// takes the first before the others are written: the engine wakes its loop once per rest
@@ -2428,7 +2439,9 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
             at_rest(registry)?;
             continue;
         }
-        std::thread::sleep(SOURCES_REST);
+        for _ in 0..REST_POLLS {
+            std::thread::sleep(std::time::Duration::from_millis(REST_POLL_MS));
+        }
         let (closed, _) = ran_counts(registry)?;
         let (_, fired_after) = timers(registry)?;
         return Ok((closed - opened, fired_after - fired));
@@ -2439,7 +2452,7 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
 }
 
 /// The bound of the rests holds with both its sources on (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (g)):
-/// after each call of the test (e), a rest of `SOURCES_REST` where three records are written to
+/// after each call of the test (e), a rest of `REST_POLLS` sleeps where three records are written to
 /// the journal at its opening and the reading of the pressure falls every `REST_POLL_MS` (at
 /// least one reading out of `READINGS_DUE_PER_ONE_FALLEN` due), costs at most `REST_WAITS_MOST`
 /// waits, and no lot of service for nothing. The speed probe is off (`PROBE_OFF`): a fact it
@@ -2477,8 +2490,7 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
         Ok((rests, idle_after - idle_before))
     })
     .unwrap_or_else(|said| panic!("{said}"));
-    let rest_ms = u64::try_from(SOURCES_REST.as_millis()).unwrap_or(u64::MAX);
-    let fewest = rest_ms / REST_POLL_MS / READINGS_DUE_PER_ONE_FALLEN;
+    let fewest = REST_POLLS / READINGS_DUE_PER_ONE_FALLEN;
     for (name, (waits, fired)) in &rests {
         assert!(
             *fired >= fewest,
@@ -2716,6 +2728,16 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
     "\"task.service.start_wait_ms\" = 10000\n\"task.service.max_blocking\" = 4\n"
 );
 
+/// Fixed (test condition): one worker of frame, and places of participants past the workers of the
+/// start. The rule gives as many places as the machine has units, taken once at the start: on three
+/// units, a second worker of service would find none, and its value would never be taken. The workers
+/// of frame are written with them: those the rule gives on a machine of many units would not hold
+/// within the places written.
+const ROOM_FOR_A_SECOND_SERVICE: [&str; 2] = [
+    "--set=task.frame_workers=1",
+    "--set=task.max_participants=8",
+];
+
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
 /// service asked at `idle` and one waited worker (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 51), its module the
 /// noting one: `drive` runs once that one worker of service is held; the main track goes on
@@ -2727,8 +2749,12 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
     let _alone = alone();
     let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
+    let [one_frame_worker, places] = ROOM_FOR_A_SECOND_SERVICE;
     let (engine, lent) = started_with(
-        builder(&project, &["--set=frame.idle.sleep=false"]),
+        builder(
+            &project,
+            &["--set=frame.idle.sleep=false", one_frame_worker, places],
+        ),
         &NOTING_LIST,
     );
     driven(engine, lent, move |lent| {
@@ -2950,11 +2976,13 @@ const EVENTS_READ_AT_MOST: usize = 64;
 fn the_scheduler_topics_are_served_with_a_conductor() {
     let _alone = alone();
     let project = Project::new(None);
-    let (engine, lent, _) = watched(&project, &[]);
+    // The number of the start is written: on a machine of few cores, the rule gives one worker of
+    // service, and the first write would change nothing.
+    let (engine, lent, _) = watched(&project, &["--set=task.service_workers=2"]);
     driven(engine, lent, |lent| {
         let mut heard = Heard::sorted_by_the_host(lent, &["task.workers.changed"])?;
         let mut patience = Patience::new();
-        // Two numbers, one of which differs from the start's; each write is a lot, whose
+        // Two numbers, each of which differs from the one before; each write is a lot, whose
         // return posts the pump that tells what the one before changed. Its answer is taken:
         // while the workers of service wait for a core, the writes go on by thousands.
         for workers in ["1", "2"].into_iter().cycle() {
@@ -3301,6 +3329,60 @@ fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
             .unwrap_or_else(|| panic!("the stop gives its report"));
         assert!(stop.registry_ended_here, "stopped in order: {stop:?}");
     });
+}
+
+/// A module of the tests whose preparation posts a task that panics, and waits until it was caught.
+struct Panicking;
+
+impl ModuleDefinition for Panicking {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let scheduler =
+            scheduler_of(&context.shared_commands()).unwrap_or_else(|said| panic!("{said}"));
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| panic!("the trial panic of a task of a preparation")),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        assert!(
+            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, ASK_EVERY, &mut || {
+                scheduler.stopping_worker_panic_count() == 1
+            }),
+            "the task panics during the start"
+        );
+        Watcher.prepare(context)
+    }
+}
+
+/// The module whose preparation panics a task, written by hand (`PresentModule::new`).
+static PANICKING: PresentModule = PresentModule {
+    name: ModuleName("panicking"),
+    module: &Panicking,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose preparation panics a task.
+static PANICKING_LIST: [&PresentModule; 1] = [&PANICKING];
+
+/// Under `task.panic.on_system = stop`, a task of a preparation that panics during the start stops
+/// the engine at the first cycles of its run. Fault posed: the panics counted from the end of the
+/// preparations → the engine runs on, until this test asks its stop.
+#[test]
+fn a_task_that_panics_during_the_start_stops_the_engine() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent) = started_with(builder(&project, &PANICS_STOP), &PANICKING_LIST);
+    stopped_in_order_on_panic(
+        run_to_a_stop_on_panic(engine, lent),
+        "a task of a preparation",
+    );
 }
 
 /// An engine of `project`, its arguments then `more`, driven by `drive` until a panic of a

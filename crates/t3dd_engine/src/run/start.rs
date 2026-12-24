@@ -289,6 +289,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         status_board,
         pressure,
         signals,
+        state,
+        threads,
+        followed,
+        paused,
         ..
     } = parts;
     // Declared before the host of the modules and every part made below, so that a start refused
@@ -359,6 +363,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         rest: Arc::clone(&rest),
     }));
     host.attach_commands(Arc::clone(&commands));
+    // The panics of the workers the facade reads, counted from here, before the waker of the
+    // host is given: a panic from now on — a task of a preparation, which the conductor may play
+    // itself, or of the measure of the propagation below — is read at its first cycle.
+    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
     prepare_modules(
         &mut host,
         &mut service,
@@ -399,10 +407,6 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     let stop_limit = Arc::new(AtomicU64::new(
         crate::stop::user_files_budget(service.registry()).0,
     ));
-    // The panics of the workers the facade reads, counted from here, before the waker of the
-    // host is given: a panic from now on — a task of the measure of the propagation below
-    // included — is read at the first cycle of the conductor.
-    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
     // The pump of the scheduler: a task of the service, posted at the return of the lots of
     // service of the main track (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 2 (c)).
     let upkeep = crate::tasks::upkeep::start_pump(PumpParts {
@@ -438,6 +442,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             },
             Arc::clone(&wait_out),
         ),
+        followed: followed.map(|sets| (sets, state)),
     }));
     // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
     let registry = service.registry();
@@ -506,7 +511,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         name,
         rate,
         step_mode: sets.sim.step_mode,
-        paused: false,
+        paused,
         role: TrackRole::Authority,
     };
     let main = conductor.add_track(
@@ -519,6 +524,17 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             more: Vec::new(),
         },
     )?;
+    // The number of the track of the program, when it asked for one: kept before any other track
+    // can be born, so that no track of the conductor ever takes it.
+    if let Some(program) = commands.program_track() {
+        let aside = conductor.set_aside_track()?;
+        if aside != program {
+            return Err(error::part(
+                "the track of the program",
+                &format!("the conductor kept the number {aside}, the commands go to {program}"),
+            ));
+        }
+    }
     // Born with the graphs of generation 1 bound: in force at once (point 146).
     host.graphs_in_force(generation);
     let key =
@@ -592,6 +608,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             commands,
         }),
         main,
+        threads,
         journal_file,
         stop_limit,
         journal_closed_by: None,

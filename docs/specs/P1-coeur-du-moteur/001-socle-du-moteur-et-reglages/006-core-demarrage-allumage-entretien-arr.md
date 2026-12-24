@@ -79,7 +79,10 @@ aussi un travail du lot de service.
    permise et la pression sont ensuite relues à l'intervalle de la pression (§6.4) ; `t3dd_topology` lit la topologie avec elles
    (`read_topology(line, page)`). Des faits fournis au lieu d'être lus
    (`setting.facts_override`, `--fact`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) remplacent cette lecture : c'est le
-   seul moyen de forcer une machine (tour d'accord final, point 7). Avec ces faits, la façade
+   seul moyen de forcer une machine (tour d'accord final, point 7). Une mémoire permise fournie
+   au lancement l'emporte aussi sur les relectures de la marche (précision du lot
+   `issues-controle-github`, issue #117 : la première relecture remettait la mémoire de la
+   machine à la place du fait fourni). Avec ces faits, la façade
    lit **une fois** les quatre dossiers de l'utilisateur que demande `reglages.md` (§3.6) :
    `os.user_config_dir`, `os.user_data_dir`, `os.user_cache_dir`, `os.user_runtime_dir`, par
    la bibliothèque standard seule (variables d'environnement et dossier personnel, selon le
@@ -228,7 +231,10 @@ workers de frame, là où son fil peut attendre (sous le web, il n'attend pas) ;
 décide plus si l'hôte arrête. L'hôte écrit ensuite au journal les piles de panique encore en
 attente (`Scheduler::write_last_stacks`), avant de fermer le fichier. Un thread bloqué dans le hook
 de panique retient cette écriture au plus le reste de `engine.stop.user_files_budget_ms` : une seule
-échéance, prise au début de l'arrêt, borne les fichiers du joueur d'abord, puis cette attente. Les
+échéance, prise au début de l'arrêt, borne les fichiers du joueur d'abord, puis la fin des travaux
+des commandes (`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1, issue #174), puis les fichiers du joueur
+changés entre-temps, puis cette attente. Les deux hôtes suivent cet ordre (issue #177), et le journal
+nomme chaque fichier laissé. Les
 piles que rien ne retient s'écrivent même passé l'échéance. Le journal dit, si des piles manquent,
 au niveau `warn`, combien de piles manquent. Essai `engine_stop_waits_while_a_task_command_holds_the_scheduler`. Lot : `tasks-fin-sans-blocage`, par
 exception sur `crates/t3dd_engine/src/stop.rs` (le seul appel de l'arrêt, la documentation de `StopReport::workers_left` et les commentaires qui nomment l'arrêt de l'hôte ; `ordonnanceur.md` amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](../005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md) point 20, accord du 2026-12-01, écrit par l'architecte, validé par DEC-233 après sa conformité) et sur

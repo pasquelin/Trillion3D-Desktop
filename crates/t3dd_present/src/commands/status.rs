@@ -8,8 +8,10 @@ use t3dd_command::CommandError;
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_platform::WindowId;
 use t3dd_reflect::Reflect;
+use t3dd_render_graph::RenderOutputId;
 
 use crate::counters::{LostReason, OutputCounters};
+use crate::final_pass::{FinalProfile, OutputContent};
 use crate::module::{OutputRecord, PresentShared};
 use crate::source::ClockPath;
 
@@ -57,6 +59,11 @@ fn record_of(outputs: &[OutputRecord], window: WindowId) -> Result<&OutputRecord
         .iter()
         .find(|record| record.window == window)
         .ok_or_else(unknown_output)
+}
+
+/// Whether a final pass drew the last image of `record`.
+fn drawn(record: &OutputRecord) -> bool {
+    record.shared.content() == OutputContent::Drawn
 }
 
 /// The window an argument names: a text that does not read as one is a bad argument.
@@ -113,6 +120,13 @@ pub(crate) struct OutputStatus {
     pub stale_images: u64,
     /// The images whose image shown was in another format than the output's: nothing copied.
     pub format_mismatch: u64,
+    /// The images painted by the processor sent into the output.
+    pub painted_sent: u64,
+    /// The bytes they sent to the card.
+    pub painted_bytes: u64,
+    /// The times the upload ring could not take one (no room, or its region not open yet): sent
+    /// again by the next image.
+    pub painted_refused: u64,
     /// The images in flight, as the stage last read the card: the notices waiting and the
     /// presentations the card had not reached.
     pub in_flight: u32,
@@ -191,7 +205,7 @@ impl OutputStatus {
             restart_with: failed.then(|| format!("present.output.run {{\"output\":\"{window}\"}}")),
             window,
             state: state.name().to_owned(),
-            stage: record.stage.map(|(stage, _)| u32::from(stage)),
+            stage: record.stage.map(|(stage, _)| u32::from(stage.to_raw())),
             generation: record.stage.map(|(_, generation)| generation),
             clock: crate::source::CLOCK.name().to_owned(),
             rendered: OutputCounters::read(&counters.rendered),
@@ -201,6 +215,9 @@ impl OutputStatus {
             tapes_lost: OutputCounters::read(&counters.tapes_lost),
             stale_images: OutputCounters::read(&counters.stale_images),
             format_mismatch: OutputCounters::read(&counters.format_mismatch),
+            painted_sent: OutputCounters::read(&counters.painted_sent),
+            painted_bytes: OutputCounters::read(&counters.painted_bytes),
+            painted_refused: OutputCounters::read(&counters.painted_refused),
             in_flight: shared.in_flight.last_count(),
             notices_lost: ring.map_or(0, |ring| ring.lost()),
             notices_merged: ring.map_or(0, |ring| ring.merged()),
@@ -300,6 +317,19 @@ const SIGNALS_LATER: &str = "the signals of the displays come with the rhythm of
 /// Fixed (format): why the timer is taken.
 const TIMER_TAKEN: &str = "the fallback, at the cadence of the display read";
 
+/// Fixed (format): why the profile of the standard range is taken.
+const STANDARD_RANGE: &str = "the range every screen shows";
+
+/// The line of `path` of `capability`, taken or blocked, and why.
+fn path_row(capability: &str, path: &str, taken: bool, reason: &str) -> PathRow {
+    PathRow {
+        capability: capability.to_owned(),
+        path: path.to_owned(),
+        state: if taken { "taken" } else { "blocked" }.to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
 /// One output, as `present.output.list` says it.
 #[t3dd_command::command_result]
 #[reflect(name = "present.output_entry", default)]
@@ -311,6 +341,16 @@ pub(crate) struct OutputEntry {
     /// `window`.
     #[reflect(trusted)]
     pub kind: String,
+    /// What its last image holds: `none`, `copied` (the image shown) or `drawn` (by a final pass).
+    #[reflect(trusted)]
+    pub content: String,
+    /// The profile of its final pass; absent while no pass draws it.
+    #[reflect(trusted)]
+    pub profile: Option<String>,
+    /// The tone curve its final pass applies (`present.final.tone_curve`); absent while no pass
+    /// draws it.
+    #[reflect(trusted)]
+    pub tone_curve: Option<String>,
     /// Its state.
     #[reflect(trusted)]
     pub state: String,
@@ -319,6 +359,21 @@ pub(crate) struct OutputEntry {
     pub failure: Option<String>,
     /// Every restart since it was made.
     pub restarts: u32,
+    /// The images lost on the panic of a consumer of the simulation (`frame.consumer.list` says
+    /// which): counted among the images lost too.
+    pub consumer_faults: u64,
+    /// Its output of the graph of rendering, as the commands `render_graph.*` name it; absent
+    /// while it is not open.
+    #[reflect(trusted)]
+    pub graph_output: Option<String>,
+    /// Where its graph stands: `compiling` (its first form), `waiting` (a graph waits for its
+    /// exchange), `on_trial` (no image of the new form left yet), `in_force`, or `refused` (the
+    /// last one; a form in place draws on).
+    #[reflect(trusted)]
+    pub graph_state: Option<String>,
+    /// The code its last form or its last graph was refused or given up by, while it stands.
+    #[reflect(trusted)]
+    pub graph_failure: Option<String>,
 }
 
 /// What `present.output.list` answers.
@@ -379,21 +434,21 @@ impl PresentState {
         })
     }
 
-    /// What `present.path.list` answers: the line of the clock.
+    /// What `present.path.list` answers: the lines of the clock, then those of the profiles of the
+    /// final pass.
     pub(crate) fn paths() -> PathList {
+        let clocks = ClockPath::ALL.iter().map(|path| {
+            let taken = *path == crate::source::CLOCK;
+            let reason = if taken { TIMER_TAKEN } else { SIGNALS_LATER };
+            path_row("clock", path.name(), taken, reason)
+        });
+        let profiles = FinalProfile::ALL.iter().map(|profile| {
+            let blocked = profile.blocked();
+            let reason = blocked.unwrap_or(STANDARD_RANGE);
+            path_row("final_profile", profile.name(), blocked.is_none(), reason)
+        });
         PathList {
-            rows: ClockPath::ALL
-                .iter()
-                .map(|path| {
-                    let taken = *path == crate::source::CLOCK;
-                    PathRow {
-                        capability: "clock".to_owned(),
-                        path: path.name().to_owned(),
-                        state: if taken { "taken" } else { "blocked" }.to_owned(),
-                        reason: if taken { TIMER_TAKEN } else { SIGNALS_LATER }.to_owned(),
-                    }
-                })
-                .collect(),
+            rows: clocks.chain(profiles).collect(),
         }
     }
 
@@ -407,9 +462,21 @@ impl PresentState {
                 .map(|record| OutputEntry {
                     window: record.window.to_string(),
                     kind: "window".to_owned(),
+                    content: record.shared.content().name().to_owned(),
+                    profile: drawn(record).then(|| FinalProfile::OF_OUTPUTS.name().to_owned()),
+                    tone_curve: drawn(record).then(|| record.shared.tone_curve().name().to_owned()),
                     state: record.shared.state().name().to_owned(),
                     failure: record.failure.map(|code| code.as_str().to_owned()),
                     restarts: record.restarts.total,
+                    consumer_faults: OutputCounters::read(&record.shared.counters.consumer_faults),
+                    graph_output: record.graph.map(RenderOutputId::to_text),
+                    graph_state: record
+                        .graph_facts
+                        .map(|facts| facts.state.name().to_owned()),
+                    graph_failure: record
+                        .graph_facts
+                        .and_then(|facts| facts.failure)
+                        .map(|code| code.as_str().to_owned()),
                 })
                 .collect(),
         }

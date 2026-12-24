@@ -22,6 +22,8 @@ use crate::backend::{LoopWaker, WindowError};
 use crate::codes;
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
+use crate::event_line::EventLineMaker;
+use crate::header::{HeaderLineMaker, HeaderService, WindowHeader};
 use crate::line::{SurfaceLine, SurfaceState};
 use crate::pump::LifeState;
 use crate::settings::{ClosePolicy, WindowBaseSettings};
@@ -100,8 +102,112 @@ pub struct WindowSpec {
     pub mode: WindowMode,
     /// Whether the system draws its frame.
     pub decorations: bool,
-    /// Whether the method of input of the system is open for it.
+    /// Who draws its header.
+    pub header: WindowHeader,
+    /// Whether the method of input of the system is open for it: what a field of text needs, dead
+    /// keys comprised.
     pub ime: bool,
+    /// Where it opens, how, and over which window: the defaults for a window as any other.
+    pub placement: WindowPlacement,
+}
+
+/// Where a window opens, how, and over which window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WindowPlacement {
+    /// Where; the system's choice when absent, or where the system places its windows itself
+    /// (Wayland).
+    pub place: Option<WindowPlace>,
+    /// The window it is a child of, and what it is there.
+    pub child: Option<ChildWindow>,
+    /// The least inner size the person can give it, in pixels.
+    pub least_size_px: Option<[u32; PAIR_PARTS]>,
+    /// Whether the person can resize it.
+    pub resizable: bool,
+    /// Whether it is shown as it opens; else by `WindowChange::Visible`, which
+    /// gives it the focus under macOS. Wayland shows it anyway.
+    pub visible: bool,
+    /// Whether what is under it shows through its clear pixels.
+    pub transparent: bool,
+    /// Whether it asks the focus as it opens; X11 and Wayland decide alone.
+    pub active: bool,
+    /// The appearance of its frame, dark or light; the one of the system when absent.
+    pub dark: Option<bool>,
+}
+
+impl WindowPlacement {
+    /// Whether it is the one of a menu or a tooltip.
+    pub(crate) fn floats(&self) -> bool {
+        self.child.is_some_and(|child| child.role.floats())
+    }
+}
+
+impl Default for WindowPlacement {
+    fn default() -> Self {
+        Self {
+            place: None,
+            child: None,
+            least_size_px: None,
+            resizable: true,
+            visible: true,
+            transparent: false,
+            active: true,
+            dark: None,
+        }
+    }
+}
+
+/// Where a window is put, in pixels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowPlace {
+    /// The top left corner of its outer frame, on the desktop. Under macOS, whose displays of
+    /// different scales share no pixel, `OnDisplay` alone says the same place again.
+    Desktop([i32; PAIR_PARTS]),
+    /// The top left corner of its outer frame, from the one of a display, in the pixels of that
+    /// display: `EventWindows::place_of` gives it. The system's choice for a display that is gone.
+    /// macOS and X11 may number a display otherwise at the next run: a place kept that long is kept
+    /// with the name of the display (`DisplayInfo::name`), which finds its key again.
+    OnDisplay {
+        /// The display.
+        display: DisplayKey,
+        /// The corner, from the one of the display.
+        at_px: [i32; PAIR_PARTS],
+    },
+    /// The top left corner of its outer frame, from the one of the inner area of its parent: a menu
+    /// under its button.
+    InParent([i32; PAIR_PARTS]),
+    /// In the middle of the inner area of its parent.
+    CentredOnParent,
+}
+
+/// A window over another: it stays above it, and closes before it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ChildWindow {
+    /// The window under it.
+    pub parent: WindowId,
+    /// What it is.
+    pub role: ChildRole,
+}
+
+/// What a child window is, which says how the system treats it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ChildRole {
+    /// A panel of tools, or one taken out of its window: a window with its frame, which takes the
+    /// focus and the keys. One that is not resizable has a single button, the one that
+    /// closes it.
+    Palette,
+    /// A menu or a list: no frame, no focus asked as it opens. A press in it may give it the focus
+    /// (macOS, Windows): its interface gives it back by `WindowChange::Focus`.
+    Menu,
+    /// What only shows: as a menu, and the pointer goes through it to what is under it.
+    Tooltip,
+}
+
+impl ChildRole {
+    /// Whether it has no frame and floats at the place asked: what `window.child_unavailable`
+    /// refuses where the system does not do it.
+    pub const fn floats(self) -> bool {
+        matches!(self, Self::Menu | Self::Tooltip)
+    }
 }
 
 #[cfg(test)]
@@ -114,7 +220,9 @@ impl WindowSpec {
             size_px,
             mode: WindowMode::Windowed,
             decorations: true,
+            header: WindowHeader::System,
             ime: false,
+            placement: WindowPlacement::default(),
         }
     }
 }
@@ -129,6 +237,23 @@ pub enum WindowChange {
     Size([u32; PAIR_PARTS]),
     /// The position of its outer frame, in pixels.
     Position([i32; PAIR_PARTS]),
+    /// Where it is, on the desktop, on a display or over its parent; refused where the system does
+    /// not say where the parent is, and for a display that is gone.
+    Place(WindowPlace),
+    /// The least inner size the person can give it, in pixels; none takes the limit off.
+    LeastSize(Option<[u32; PAIR_PARTS]>),
+    /// Where the text is typed, in pixels from the top left corner of the inner area: the method of
+    /// input puts its list of choices beside it. Asked again when the caret or the field moves. X11
+    /// takes its place alone.
+    CompositionArea {
+        /// Its top left corner.
+        position_px: [i32; PAIR_PARTS],
+        /// Its size.
+        size_px: [u32; PAIR_PARTS],
+    },
+    /// Whether its document has changes not saved: the mark of macOS on the button that closes it;
+    /// nothing elsewhere, where the title says it.
+    DocumentEdited(bool),
     /// How it takes the screen.
     Mode(WindowMode),
     /// The cursor over it.
@@ -303,6 +428,17 @@ pub(crate) struct LoopLink {
     /// (`WindowClient::register_line`): the line of a life of the module that presents ending,
     /// and the one of its next life.
     pub(crate) lines: BoundedQueue<Box<dyn SurfaceLine>>,
+    /// Whether the headers of the interface are served (`HeaderService`).
+    header_service: AtomicU8,
+    /// What makes the line of the headers, registered and not taken by the loop yet.
+    pub(crate) header_makers: BoundedQueue<HeaderLineMaker>,
+    /// What makes the line of the events, registered and not taken by the loop yet.
+    pub(crate) event_makers: BoundedQueue<EventLineMaker>,
+    /// Whether the system of the loop puts no menu over another window: written as the loop starts.
+    pub(crate) no_floating: AtomicBool,
+    /// Whether the system of the loop hides no window (`WindowBackend::hides_windows`): written as
+    /// the loop starts.
+    pub(crate) no_hiding: AtomicBool,
 }
 
 /// Fixed (structure): the lines the loop takes at once: the one of a life of the module that
@@ -325,6 +461,32 @@ impl LoopLink {
             main_class: AtomicU8::new(0),
             main_class_read: AtomicU8::new(0),
             lines: BoundedQueue::new(LINES_AT_ONCE),
+            header_service: AtomicU8::new(HeaderService::Absent.byte()),
+            header_makers: BoundedQueue::new(NonZeroUsize::MIN),
+            event_makers: BoundedQueue::new(NonZeroUsize::MIN),
+            no_floating: AtomicBool::new(false),
+            no_hiding: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether a window may ask `header`.
+    pub(crate) fn takes_header(&self, header: WindowHeader) -> Result<(), WindowError> {
+        if header == WindowHeader::System {
+            return Ok(());
+        }
+        let service = HeaderService::from_byte(self.header_service.load(Ordering::Acquire));
+        match service.unwrap_or(HeaderService::Absent) {
+            HeaderService::Served => Ok(()),
+            HeaderService::Absent => Err(WindowError::new(
+                codes::HEADER_NEEDS_SYSTEM_UI,
+                t3dd_base::message!("no module serves a header drawn by the interface";
+                    hint = "switch the module system_ui on, or ask the header system"),
+            )),
+            HeaderService::Unavailable => Err(WindowError::new(
+                codes::HEADER_UNAVAILABLE,
+                t3dd_base::message!("a header drawn by the interface is not available on this system yet";
+                    hint = "ask the header system"),
+            )),
         }
     }
 
@@ -728,7 +890,7 @@ pub struct WindowView {
     pub scale: f64,
     /// Whether it has the focus.
     pub focused: bool,
-    /// Whether it is hidden from sight.
+    /// Whether it is hidden from sight: the system says it, or it is minimised, or not shown.
     pub occluded: bool,
     /// Whether it is minimised.
     pub minimized: bool,
@@ -748,6 +910,8 @@ pub struct WindowView {
     pub mode: WindowMode,
     /// Whether the system draws its frame.
     pub decorations: bool,
+    /// Who draws its header.
+    pub header: WindowHeader,
     /// The holders of its native window: the main thread, and its surface.
     pub holders: u32,
     /// The state of its surface.
@@ -774,10 +938,25 @@ impl WindowClient {
     /// # Errors
     ///
     /// `window.table_full`; `window.no_display` (the last read of the displays found none);
-    /// `window.busy` (`retryable`); `window.loop_failed`.
+    /// `window.child_unavailable`; `window.stale_handle` (its parent is gone); `window.busy`
+    /// (`retryable`); `window.loop_failed`.
     pub fn request_create(&self, spec: &WindowSpec) -> Result<WindowId, WindowError> {
         self.shared.takes_windows()?;
+        self.shared.link.takes_header(spec.header)?;
+        if let Some(child) = spec.placement.child {
+            self.live(child.parent)?;
+            if child.role.floats() && !self.floats_children() {
+                return Err(WindowError::new(
+                    codes::CHILD_UNAVAILABLE,
+                    t3dd_base::message!("this system puts no menu nor tooltip over a window where it is asked";
+                        hint = "draw it inside the window"),
+                ));
+            }
+        }
         let id = self.shared.board.claim().ok_or_else(table_full)?;
+        if spec.header == WindowHeader::Own {
+            self.shared.board.ask_own_header(id);
+        }
         let request = Request::Create {
             id,
             spec: spec.clone(),
@@ -787,6 +966,31 @@ impl WindowClient {
             return Err(refused);
         }
         Ok(id)
+    }
+
+    /// Whether the system puts a menu or a tooltip over a window, where it is asked
+    /// (`WindowBackend::floats_children`): known once the loop runs, taken as so before. A menu asked
+    /// before is refused by the loop then: its handle is stale, and the line told `closed`.
+    pub fn floats_children(&self) -> bool {
+        !self.shared.link.no_floating.load(Ordering::Acquire)
+    }
+
+    /// Hands every event of the windows, from now on, to the line `maker` makes on the main thread at
+    /// the next batch of requests; the windows open are told to it first (`EventLine::opened`). One
+    /// line at a time: a newer one replaces the one before, which is dropped on the main thread.
+    ///
+    /// # Errors
+    ///
+    /// `window.loop_failed`.
+    pub fn serve_events(&self, mut maker: EventLineMaker) -> Result<(), WindowError> {
+        self.shared.serving()?;
+        let makers = &self.shared.link.event_makers;
+        while let Err(back) = makers.push(maker) {
+            drop(makers.pop());
+            maker = back;
+        }
+        self.shared.wake();
+        Ok(())
     }
 
     /// Registers `line` with the loop: called on the main thread from the next batch of requests
@@ -806,6 +1010,52 @@ impl WindowClient {
         }
         self.shared.wake();
         Ok(())
+    }
+
+    /// Serves the headers drawn by the interface from now on, by the line `maker` makes on the main
+    /// thread at the next batch of requests; the windows open whose header is ours are told to it
+    /// first (`HeaderMoment::Opened`). One line at a time: a newer maker replaces one not taken yet,
+    /// and the line of an earlier life is served once more, then let go.
+    ///
+    /// # Errors
+    ///
+    /// `window.loop_failed`.
+    pub fn serve_headers(&self, mut maker: HeaderLineMaker) -> Result<(), WindowError> {
+        self.shared.serving()?;
+        let link = &self.shared.link;
+        while let Err(back) = link.header_makers.push(maker) {
+            drop(link.header_makers.pop());
+            maker = back;
+        }
+        self.note_headers(HeaderService::Served);
+        self.shared.wake();
+        Ok(())
+    }
+
+    /// Says that no line serves the headers drawn by the interface on this system: a window that
+    /// asks one is refused by its name (`window.header_unavailable`).
+    pub fn headers_unavailable(&self) {
+        self.note_headers(HeaderService::Unavailable);
+    }
+
+    /// Says that nothing serves the headers drawn by the interface any more: the module that did
+    /// stops.
+    pub fn headers_absent(&self) {
+        self.note_headers(HeaderService::Absent);
+    }
+
+    /// Writes whether the headers are served.
+    fn note_headers(&self, service: HeaderService) {
+        self.shared
+            .link
+            .header_service
+            .store(service.byte(), Ordering::Release);
+    }
+
+    /// The slots of the table of the windows (`window.max`): the place of a window in it is the
+    /// index of its handle.
+    pub fn slots(&self) -> usize {
+        self.shared.board.len()
     }
 
     /// Wakes the loop, which serves its lines at its next batch: a surface lent or given up waits

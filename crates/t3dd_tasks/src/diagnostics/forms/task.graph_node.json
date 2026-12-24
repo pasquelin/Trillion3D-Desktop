@@ -278,7 +278,7 @@
       },
       "cost_per_row_ns": {
         "type": "number",
-        "description": "The cost learnt per row, in nanoseconds; 0: not learnt."
+        "description": "The cost learnt per row, in nanoseconds; 0: not learnt. A batch read as taking no time\nteaches the smallest cost there is, never 0."
       },
       "overruns": {
         "type": "integer",

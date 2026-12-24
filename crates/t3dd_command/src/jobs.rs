@@ -27,6 +27,8 @@ use crate::persist::{
 use crate::registry::{NO_SLEEPER_DUE, Registry};
 use crate::settings::{LiveSettings, PERMILLE_WHOLE, PersistSync};
 
+mod at_the_stop;
+
 /// The state of a job, as `job.status` reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum JobState {
@@ -87,6 +89,8 @@ struct JobSlot {
     generation: AtomicU32,
     state: AtomicU8,
     cancel: AtomicBool,
+    /// Its end is told, or being told: told once, whichever of a step and the stop comes first.
+    end_told: AtomicBool,
     pause: AtomicBool,
     progress: AtomicU32,
     stage: AtomicU32,
@@ -129,7 +133,8 @@ impl JobSlot {
     /// Forgets a wake that came before this step, the one every wake raises: written only
     /// when it is up. Who raises it: `take_up_woken`, before it looks for the task, for
     /// `wake_job_for_storage` (the service of storage) and for `wake_job` (the boundary of a
-    /// track that wakes its sleepers, the answers of a script, room made for an end), which
+    /// track that wakes its sleepers, the answers of a script, room made for an end, the owner
+    /// of a command whose job waits for a process), which
     /// raises `sleep_woken` first; who lowers it: only the holder of the task, here. Read up, it is lowered as before (a
     /// wake raised between the read and the write was forgotten as much by the write
     /// alone); read down, writing nothing is writing down at the read, and a wake raised
@@ -185,6 +190,9 @@ pub(crate) struct JobTable {
     ends: AtomicU64,
     /// The jobs running or paused: at most `job.max_running`.
     running: AtomicU32,
+    /// The host stops and waits for its jobs (`Registry::cancel_jobs_for_the_stop`): the end of
+    /// each wakes the service.
+    stop_waits: AtomicBool,
     /// For the tests: called by a step that pauses its job, after its test of a cancel and
     /// before the task is kept aside.
     #[cfg(test)]
@@ -201,6 +209,10 @@ pub(crate) struct JobTable {
     /// state of the place and its read of the generation.
     #[cfg(test)]
     pub(crate) between_sleep_and_generation: std::sync::OnceLock<PlaceHook>,
+    /// For the tests: called at each `SleepPoint` of a sleep and of a boundary that takes the
+    /// sleepers arrived.
+    #[cfg(test)]
+    pub(crate) at_sleep_point: std::sync::OnceLock<SleepPointHook>,
     /// For the tests: the moment a resume of a checkpoint panics, once, as the word of a
     /// `ResumePanic`; zero, never.
     #[cfg(test)]
@@ -215,6 +227,35 @@ pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
 /// state of the place (given by its number) and its read of the generation.
 #[cfg(test)]
 pub(crate) type PlaceHook = Box<dyn Fn(&Registry, u32) + Send + Sync>;
+
+/// A call a test places at the points of a sleep and of a boundary that takes its arrival.
+#[cfg(test)]
+pub(crate) type SleepPointHook = Box<dyn Fn(&Registry, SleepPoint) + Send + Sync>;
+
+/// For the tests: a point between two writes or reads a sleep (`sleep_until`) and a boundary
+/// (`wake_due_sleepers`) share, where the other may run whole.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SleepPoint {
+    /// In a sleep, its state written, before the bit of its place is raised.
+    StateWritten,
+    /// In a sleep, after the bit of its place is raised, before its deposit, if it makes one.
+    BitRaised,
+    /// In a sleep, its place in the arrivals, before the step of the track is lowered.
+    Deposited,
+    /// In a boundary, the step of the arrivals read as reached, before it is raised to none.
+    StepRead,
+    /// In a boundary, after that step is raised to none, before the arrivals are counted.
+    StepRaised,
+    /// In a boundary, an arrival taken out, before the bit of its place is lowered.
+    ArrivalTaken,
+    /// In a boundary, after that bit is lowered, before the state of the place is read.
+    BitLowered,
+    /// In a boundary, the state of the place read, before its entry is set.
+    StateRead,
+    /// In a boundary, that entry set, before the next arrival.
+    EntrySet,
+}
 
 /// For the tests: where a resume of a checkpoint panics.
 #[cfg(test)]
@@ -242,6 +283,7 @@ impl JobTable {
                     generation: AtomicU32::new(0),
                     state: AtomicU8::new(JobState::Free.byte()),
                     cancel: AtomicBool::new(false),
+                    end_told: AtomicBool::new(false),
                     pause: AtomicBool::new(false),
                     progress: AtomicU32::new(0),
                     stage: AtomicU32::new(0),
@@ -260,6 +302,7 @@ impl JobTable {
             places,
             ends: AtomicU64::new(0),
             running: AtomicU32::new(0),
+            stop_waits: AtomicBool::new(false),
             #[cfg(test)]
             before_paused_kept: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -268,6 +311,8 @@ impl JobTable {
             before_sleep_kept: std::sync::OnceLock::new(),
             #[cfg(test)]
             between_sleep_and_generation: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            at_sleep_point: std::sync::OnceLock::new(),
             #[cfg(test)]
             resume_panics: AtomicU8::new(0),
         }
@@ -427,6 +472,7 @@ impl JobTable {
             slot.error_rank
                 .store(crate::record::NO_CODE, Ordering::Release);
             slot.cancel.store(false, Ordering::Release);
+            slot.end_told.store(false, Ordering::Release);
             slot.pause.store(false, Ordering::Release);
             slot.progress.store(0, Ordering::Release);
             slot.stage.store(0, Ordering::Release);
@@ -810,7 +856,7 @@ pub struct Waiting {
     /// topics while it lives, for the sorter of the events (`Registry::sort_events`): given back
     /// when it goes, however it goes (answered, dropped, its source ended or dropped).
     counted: Option<WaitCounts>,
-    /// A wait of an end or on topics also counts itself among the readers of its topics, the
+    /// Such a wait also counts itself among the readers of its topics, the
     /// count `emit` reads: given back when it goes, however it goes.
     readers: Option<std::sync::Arc<[AtomicU32]>>,
     /// A wait of an end owes its module the word that it ended, when it goes, however it goes.
@@ -828,30 +874,43 @@ struct EndingHold {
 }
 
 impl Waiting {
-    /// The wait of `invocation` until `deadline_ns` on `on`, counted among the waits of
-    /// `counts` when it waits for events.
-    fn new(
-        invocation: InvocationId,
-        deadline_ns: u64,
-        on: WaitOn,
-        counts: &std::sync::Arc<[AtomicU32]>,
-    ) -> Self {
-        let counted = match &on {
-            WaitOn::Events { topics, .. } => Some(WaitCounts::enter(counts, topics)),
+    /// The wait of `invocation` until `deadline_ns` on `on`. One of events is counted among the
+    /// readers of its topics on `registry`, then among the waits of the sorter: an event nobody
+    /// reads is never written, so a wait that is no reader would sleep through the event it waits
+    /// for when no one subscribed to its topic.
+    fn new(registry: &Registry, invocation: InvocationId, deadline_ns: u64, on: WaitOn) -> Self {
+        let (counted, readers) = match &on {
+            WaitOn::Events { topics, .. } => {
+                let (counted, readers) = Self::count_on(registry, topics);
+                (Some(counted), Some(readers))
+            }
             WaitOn::Job { .. }
             | WaitOn::Prepared(_)
             | WaitOn::Ending(_)
             | WaitOn::Held
-            | WaitOn::Topics(_) => None,
+            | WaitOn::Topics(_) => (None, None),
         };
         Self {
             invocation,
             deadline_ns,
             on,
             counted,
-            readers: None,
+            readers,
             ending: None,
         }
+    }
+
+    /// Counts a wait among the readers of `topics` on `registry`, then among the waits of the
+    /// sorter: what the wait holds, to give both counts back as it goes.
+    fn count_on(
+        registry: &Registry,
+        topics: &[crate::events::TopicId],
+    ) -> (WaitCounts, std::sync::Arc<[AtomicU32]>) {
+        registry.count_topic_reader(topics);
+        (
+            WaitCounts::enter(&registry.events.waited, topics),
+            std::sync::Arc::clone(&registry.events.readers),
+        )
     }
 
     /// The wait of `invocation` on topics, `wait`, until `deadline_ns`, registered on `registry`
@@ -865,9 +924,7 @@ impl Waiting {
         deadline_ns: u64,
         mut wait: TopicsWait,
     ) -> Self {
-        registry.count_topic_reader(&wait.topics);
-        let readers = std::sync::Arc::clone(&registry.events.readers);
-        let counted = WaitCounts::enter(&registry.events.waited, &wait.topics);
+        let (counted, readers) = Self::count_on(registry, &wait.topics);
         wait.looked = registry.events_level_in_order();
         Self {
             invocation,
@@ -1893,6 +1950,9 @@ impl Registry {
             .map_or(decl.priority, |spawned| spawned.asked.priority);
         let mut job_envelope = envelope.hand_over();
         job_envelope.job = Some(id);
+        if let Some(prepared) = job_envelope.prepared.as_mut() {
+            prepared.job = Some(id);
+        }
         job_envelope.stamp = None;
         // Only a prepared command runs its job in a dry run: its storage refuses every change;
         // and the job of a command a provider inscribed, whose provider answers the dry run.
@@ -1998,6 +2058,11 @@ impl Registry {
             Ordering::Release,
         );
         slot.state.store(state.byte(), Ordering::Release);
+        // Against the walk of the stop (`cancel_jobs_for_the_stop`): one of the two sees the other.
+        fence(Ordering::SeqCst);
+        if self.jobs.stop_waits.load(Ordering::Relaxed) {
+            self.wake_service();
+        }
     }
 
     /// Runs one step of a job: what the runner of the facade calls, on the band of the
@@ -2438,6 +2503,9 @@ impl Registry {
                 prepared.outcome = state;
             }
             task.control.ending = true;
+            // No step comes after: what the command kept between its steps goes before its end is
+            // said, so a caller that starts another at once finds free what this one held.
+            task.control.state = None;
             slot.state
                 .store(JobState::Finishing.byte(), Ordering::Release);
             return self.post_job_end(slot, task);
@@ -2741,12 +2809,17 @@ impl Registry {
         let Some(slot) = envelope.job.and_then(|id| self.jobs.slot(id)) else {
             return;
         };
+        if slot.end_told.swap(true, Ordering::AcqRel) {
+            return;
+        }
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
         self.keep_job_error(slot, envelope);
-        let cancelled = envelope
-            .prepared
-            .as_ref()
-            .is_some_and(|prepared| prepared.outcome == JobState::Cancelled);
+        // Cancelled before its end, or its end cancelled by the stop of the host.
+        let cancelled = envelope.error_code() == Some(codes::CANCELLED)
+            || envelope
+                .prepared
+                .as_ref()
+                .is_some_and(|prepared| prepared.outcome == JobState::Cancelled);
         let state = if cancelled {
             JobState::Cancelled
         } else if envelope.status == Status::Failed {
@@ -2850,6 +2923,10 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        if slot.end_told.swap(true, Ordering::AcqRel) {
+            // A step that outlived the scheduler: the stop told its end (`end_jobs_left`).
+            return;
+        }
         // The case of a job that waited for a provider outside the host waits for no one any
         // more: its answer, come or late, is let go (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]
@@ -2866,6 +2943,8 @@ impl Registry {
             self.give_case_back(&spawned);
         }
         self.close_script_job(task.control.id, task.control.state.as_deref_mut());
+        // Before its end is said, as in `close_job`.
+        task.control.state = None;
         self.job_event(
             true,
             task.control.id,
@@ -4038,14 +4117,46 @@ impl Registry {
         let place = job.raw().index();
         let index = usize::from(track.to_raw());
         if let Some(inbound) = self.tracks.get(index) {
-            arrive(inbound, place, tick.0);
+            self.arrive(inbound, place, tick.0);
             return;
         }
         let births = self.track_births.locked();
         if let Some(inbound) = self.tracks.get(index) {
-            arrive(inbound, place, tick.0);
+            self.arrive(inbound, place, tick.0);
         }
         drop(births);
+    }
+
+    /// The arrival of the place `place` asleep until `due` on the track of `inbound`: its bit
+    /// raised, and the place deposited when the bit was down; then the step of the arrivals of
+    /// the track lowered to `due`.
+    fn arrive(&self, inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
+        #[cfg(test)]
+        self.at_sleep_point(SleepPoint::StateWritten);
+        let listed = inbound
+            .sleepers_listed
+            .raise(crate::boundary::index_of(place), Ordering::SeqCst);
+        #[cfg(test)]
+        self.at_sleep_point(SleepPoint::BitRaised);
+        if !listed {
+            // One arrival at most per place: the queue, of a place per place of job, has room.
+            let deposited = inbound.sleepers_arrived.push(place);
+            debug_assert!(
+                deposited.is_ok(),
+                "the arrivals of a track hold every place"
+            );
+        }
+        #[cfg(test)]
+        self.at_sleep_point(SleepPoint::Deposited);
+        inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
+    }
+
+    /// Runs what a test placed at the points of the sleeps, if it did.
+    #[cfg(test)]
+    fn at_sleep_point(&self, point: SleepPoint) {
+        if let Some(hook) = self.jobs.at_sleep_point.get() {
+            hook(self, point);
+        }
     }
 
     /// Wakes the jobs asleep until `tick` of the track of `inbound` (`track`), or before:
@@ -4082,20 +4193,33 @@ impl Registry {
         sleepers: &mut crate::boundary::SleepHeap,
     ) {
         if inbound.sleepers_due.load(Ordering::SeqCst) <= tick.0 {
+            #[cfg(test)]
+            self.at_sleep_point(SleepPoint::StepRead);
             inbound.sleepers_due.swap(NO_SLEEPER_DUE, Ordering::SeqCst);
+            #[cfg(test)]
+            self.at_sleep_point(SleepPoint::StepRaised);
             for _ in 0..inbound.sleepers_arrived.len() {
                 #[cfg(test)]
                 crate::probe::count(crate::probe::Probe::SleeperArrival);
                 let Some(place) = inbound.sleepers_arrived.pop() else {
                     break;
                 };
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::ArrivalTaken);
                 inbound
                     .sleepers_listed
                     .lower(crate::boundary::index_of(place), Ordering::SeqCst);
-                match self.sleep_of(place, track) {
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::BitLowered);
+                let asleep = self.sleep_of(place, track);
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::StateRead);
+                match asleep {
                     Some(due) => sleepers.set(place, due),
                     None => sleepers.remove(place),
                 }
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::EntrySet);
             }
         }
         while let Some((due, place)) = sleepers.top()
@@ -4378,9 +4502,11 @@ impl Registry {
         );
     }
 
-    /// Takes a parked job again: what it waited on came (a sleep due, an answer, room made).
-    /// `true` when it was parked.
-    pub(crate) fn wake_job(&self, id: JobId) -> bool {
+    /// Takes a parked job again: what it waited on came (a sleep due, an answer, room made, a
+    /// process a command launched that ended). `true` when it was parked. A wake that comes
+    /// while the job goes to sleep is never lost, and a job a person paused stays paused:
+    /// [`Registry::resume_job`] gives neither.
+    pub fn wake_job(&self, id: JobId) -> bool {
         self.jobs.slot(id).is_some_and(|slot| {
             // Before the flag every wake raises: a pass that forgets that flag, then reads
             // this one, never loses the wake of a sleep.
@@ -4607,10 +4733,7 @@ impl Registry {
         if !self.wait_has_room(source) {
             return false;
         }
-        Self::hold_wait(
-            source,
-            Waiting::new(invocation, deadline_ns, on, &self.events.waited),
-        );
+        Self::hold_wait(source, Waiting::new(self, invocation, deadline_ns, on));
         // A wait of events counted now: what the sorter numbered before it saw the count wakes
         // no one, so the wait looks itself, and wakes the endpoint when it finds something;
         // finding nothing, it keeps how far it looked, so no service reads that again.
@@ -4949,24 +5072,6 @@ impl Registry {
             .slot(id)
             .is_some_and(|slot| slot.cancel.load(Ordering::Acquire))
     }
-}
-
-/// The arrival of the place `place` asleep until `due` on the track of `inbound`: its bit
-/// raised, and the place deposited when the bit was down; then the step of the arrivals of
-/// the track lowered to `due`.
-fn arrive(inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
-    let listed = inbound
-        .sleepers_listed
-        .raise(crate::boundary::index_of(place), Ordering::SeqCst);
-    if !listed {
-        // One arrival at most per place: the queue, of a place per place of job, has room.
-        let deposited = inbound.sleepers_arrived.push(place);
-        debug_assert!(
-            deposited.is_ok(),
-            "the arrivals of a track hold every place"
-        );
-    }
-    inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
 }
 
 /// Thousandths of a finished job: the whole of it.

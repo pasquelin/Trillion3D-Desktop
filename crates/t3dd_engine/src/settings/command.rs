@@ -200,7 +200,9 @@ pub struct CommandSettings {
     /// How long the calls asked before `engine.stop` may stay stuck for want of room, none of
     /// them moving on, before the stop passes ahead of them; 0: at the first look. A reader
     /// that only reads slowly moves them on, and the stop waits its turn; answers read that
-    /// leave them stuck (those of other tracks) do not hold the stop back.
+    /// leave them stuck (those of other tracks) do not hold the stop back. It also bounds the
+    /// time the HTTP server of the tool gives, at its stop, to the answers of the calls it
+    /// accepted.
     #[reflect(range(b::STOP_WAIT_MAX_MS_LEAST..=b::STOP_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = d::STOP_WAIT_MAX_MS, machine = none,
               origin = "reasoning: calls that do not move for a second are held by a reader that reads no more; a person who asked the stop waits no longer than that for it",
@@ -425,7 +427,7 @@ pub struct CommandLocalSettings {
     /// of a place is made at its opening only. At 0, no local source opens.
     #[reflect(range(b::LOCAL_SOURCES_MAX_LEAST..=b::LOCAL_SOURCES_MAX_MOST), unit = "count(sources)")]
     #[setting(default = d::LOCAL_SOURCES_MAX, machine = none,
-              origin = "reasoning: the editor opens three local sources (its window, the window of the settings, the reader of the schema), and one more for a tool in the same process",
+              origin = "reasoning: the editor holds six local sources (the link of its host, its session, the module of the window, the view in space, the debugging, the reader of the schema at the start), and sixteen leave room for its next readers and for the tools in the same process",
               sources = "project", writer = author,
               takes_effect = reload(resource("command_registry"), reason = "the index of the places is made when the registry freezes"))]
     pub sources_max: u32,
@@ -478,14 +480,14 @@ pub struct JobSettings {
     /// The longest wait for a job.
     #[reflect(range(b::JOB_WAIT_MAX_MS_LEAST..=b::JOB_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = d::JOB_WAIT_MAX_MS, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6, a wait under a delay of transport of 60 s",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, a wait under a delay of transport of 60 s",
               sources = "project, user, session", writer = author)]
     pub wait_max_ms: u32,
 
     /// The ended jobs kept.
     #[reflect(range(b::JOB_FINISHED_KEPT_LEAST..=b::JOB_FINISHED_KEPT_MOST), unit = "count(jobs)")]
     #[setting(default = d::JOB_FINISHED_KEPT, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md",
               sources = "project", writer = author)]
     pub finished_kept: u32,
 
@@ -565,7 +567,7 @@ pub struct EventSettings {
     /// The longest wait of a read.
     #[reflect(range(b::EVENT_READ_WAIT_MAX_MS_LEAST..=b::EVENT_READ_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = d::EVENT_READ_WAIT_MAX_MS, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6, the reason of job.wait_max_ms",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, the reason of job.wait_max_ms",
               sources = "project, user, session", writer = author)]
     pub read_wait_max_ms: u32,
 

@@ -33,8 +33,11 @@ t3dd launch path/to/p1-simulation
 `launch` asks the scope `admin` (it runs a program you choose); it waits at most
 `cli.call_timeout_ms` for the host to announce itself, looking every `cli.launch_look_ms`. The
 host outlives the tool; while the tool runs, it waits for the end of each host it launched, so
-that none stays behind as a process of the tool's. The program may be a launcher that starts the
-host in turn (`t3dd launch cargo --args '{"host_args": ["run", "-p", "p1-simulation"]}'`): on
+that none stays behind as a process of the tool's. What the host writes goes to the error stream
+of the tool: a pipe that reads the output of the tool alone (`t3dd launch … | more`) ends with the
+tool; one that reads its errors too (`2>&1`) ends with the host. The program may be a launcher
+that starts the host in turn
+(`t3dd launch cargo --args '{"host_args": ["run", "-p", "p1-simulation"]}'`): on
 Linux and macOS the launched program leads a group of its own, the host is recognised by that
 group, and a host that does not announce itself in time is stopped with the whole group. Under
 Windows, launch the program of the host itself.
@@ -116,6 +119,19 @@ command, and `history.undo`, `history.redo`, `history.clear` or `history.restore
 or a redo too large for one step of the engine is refused as a step of the batch, before it changes
 anything; the `message` of the failed step says so. Call `history.undo` or `history.redo` alone
 instead: it then goes on over several steps. A short undo stays a step of the batch. An undo said to be short that never ends also fails after `history.max_slices` slices (`history.step_failed`), and it leaves its document half done.
+
+When a step of an `atomic` batch fails, the steps before it are undone, and what could be redone
+before the batch still can be. If one of these undos fails
+too, the batch stops there. The error then says the number of the step that failed and why, why the
+undo stopped, and each document that still holds steps of the batch, with the oldest of them
+(`document 1v1 down to step 4`). Undo those steps with `history.undo`, one at a time, until that step
+is undone; `history.list` shows what is applied. A document that is not named was put back.
+
+An `atomic` batch may hold more steps than `history.max_steps`: the history keeps them all until the
+batch ends, so that a failure can undo every one. Then the oldest steps leave, and the topic
+`history.trimmed` says so. The memory stays bounded: when the steps of the batch alone hold more than
+`history.max_bytes` in one document, the batch fails (`command.limit_exceeded`) and is put back. Raise
+that setting, or cut the batch into smaller ones.
 
 An edit that may take several steps of the engine is refused the same way, in every batch, before
 it changes anything; an `atomic` batch that holds one is refused before its first step. Call it
@@ -254,9 +270,12 @@ closed. A connection of HTTP has the scopes of `http.grants` (by default every c
 `destroy` and `external`), judged as those of an agent are (see above), a class of
 `http.confirm_classes` answering `command.needs_confirmation`; a change of those two settings
 takes effect at the next call; `http.enable` and `http.disable`
-ask `admin`. `http.disable` called through the server itself ends: the files go, then the
-connections are cut, its own answer with them. `t3dd serve` runs until a stop signal (Ctrl-C)
-or `engine.stop`.
+ask `admin`. When the server stops — `http.disable`, called through the server itself or not,
+`engine.stop`, a stop signal — its files go first and it accepts no more. Each request it had
+read whole is answered, `http.disable` and `engine.stop` included. The answers have
+`command.stop_wait_max_ms` (one second by default), all together; past it, what is left is cut.
+A client whose request never came whole is cut at once. `t3dd serve` runs until a stop signal
+(Ctrl-C) or `engine.stop`.
 
 ## The settings of the tool
 

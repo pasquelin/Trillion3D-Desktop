@@ -42,9 +42,9 @@ pub const TRANSFORM_RECORD_BYTES: usize = 64;
 pub const TRANSFORM_RECORD_ALIGN: usize = 16;
 
 /// What a step publishes for one entity it changed: its instance, its flags, its position in
-/// two parts, its rotation and its scale.
+/// two parts, its rotation and its scale. Plain bytes, so that the render writes a lane as it is.
 #[repr(C, align(16))]
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct TransformRecord {
     /// The index of the entity in its world, without its generation; each consumer maps it to
     /// its own places.

@@ -1,0 +1,236 @@
+//! What the passes of the views share: their names, their pipelines, the values an image writes for
+//! them, and the few steps every recording makes
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/004-vues-et-niveaux-de-detail.md`
+//! §3.8, §3.9).
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use bytemuck::Pod;
+use t3dd_base::{HasErrorCode, NameKey};
+use t3dd_gpu::{BufferRange, PipelineId};
+use t3dd_render_graph::{BufferRead, PassContext, RecordFault, RenderGraphError, Stamp};
+
+use crate::shaders::generated::{CameraBlock, PlainLight};
+
+/// Fixed (standard): the most groups on one axis of a dispatch, on every card.
+pub(crate) const AXIS_GROUPS: u32 = 65_535;
+/// Fixed (format): the words of the camera, and of the light.
+pub(crate) const BLOCK_WORDS: usize = 16;
+/// Fixed (format): the stamp of a pass whose commands follow its declaration alone.
+pub(crate) const SAME_COMMANDS: Stamp = Stamp(0);
+
+/// The names of the passes and of the resources of the views.
+pub(crate) mod names {
+    use t3dd_base::NameKey;
+
+    macro_rules! names {
+        ($($name:ident = $text:literal;)+) => {
+            $(pub(crate) const $name: NameKey = match NameKey::new($text) {
+                Ok(name) => name,
+                Err(_) => panic!("a name of the render follows the rule of the names"),
+            };)+
+        };
+    }
+
+    names! {
+        SCENE_KEY = "render_scene";
+        SCENE_ARRAY = "render_scene_array";
+        STEP_RECORDS = "render_step_records";
+        SCENE_UPLOAD_PASS = "render_scene_upload";
+        SCENE_APPLY_PASS = "render_scene_apply";
+        VIEWS = "render_view_constants";
+        COUNTS = "render_cull_counts";
+        INSTANCES = "render_visible_instances";
+        MESHLETS = "render_visible_meshlets";
+        DISPATCH = "render_meshlet_dispatch";
+        DRAWS = "render_meshlet_draws";
+        VISIBILITY = "render_visibility";
+        DEPTH = "render_depth";
+        COLOR = "render_view_color";
+        SETUP_PASS = "render_view_setup";
+        CULL_INSTANCES_PASS = "render_cull_instances";
+        DISPATCH_PASS = "render_write_dispatch";
+        CULL_MESHLETS_PASS = "render_cull_meshlets";
+        DRAWS_PASS = "render_write_draws";
+        RASTER_PASS = "render_raster_instances";
+        SHADE_PASS = "render_shade_plain";
+        HELPER_ITEMS = "render_helper_items";
+        HELPERS_SEND_PASS = "render_helpers_send";
+        HELPERS_PASS = "render_helpers_draw";
+        COUNTS_KEPT = "render_cull_counts_kept";
+        READ_PASS = "render_read_counts";
+    }
+}
+
+/// The pipelines of the views, made at the loading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewPipelines {
+    /// `view_setup`.
+    pub view_setup: PipelineId,
+    /// `cull_instances`.
+    pub cull_instances: PipelineId,
+    /// `write_meshlet_dispatch`.
+    pub write_meshlet_dispatch: PipelineId,
+    /// `cull_meshlets`.
+    pub cull_meshlets: PipelineId,
+    /// `write_draw`.
+    pub write_draw: PipelineId,
+    /// `raster_vertex` and `raster_fragment`: one side, the depth reversed.
+    pub raster_instances: PipelineId,
+    /// `shade_plain`.
+    pub shade_plain: PipelineId,
+}
+
+/// What a view reads at an image besides the scene: written in the head of the image, read by the
+/// recording of its passes, which the order of the nodes puts after.
+#[derive(Debug, Default)]
+pub struct ViewValues {
+    camera: [AtomicU32; BLOCK_WORDS],
+    light: [AtomicU32; BLOCK_WORDS],
+}
+
+impl ViewValues {
+    /// Writes the values of the image to come: the camera and the light.
+    pub fn write(&self, camera: &CameraBlock, light: &PlainLight) {
+        store(&self.camera, bytemuck::cast_ref(camera));
+        store(&self.light, bytemuck::cast_ref(light));
+    }
+
+    /// The camera, in words.
+    pub(crate) fn camera(&self) -> [u32; BLOCK_WORDS] {
+        load(&self.camera)
+    }
+
+    /// The light, in words.
+    pub(crate) fn light(&self) -> [u32; BLOCK_WORDS] {
+        load(&self.light)
+    }
+}
+
+/// Writes `words` in `held`. Relaxed: the nodes of the image order the writing and the readings.
+fn store(held: &[AtomicU32; BLOCK_WORDS], words: &[u32; BLOCK_WORDS]) {
+    for (held, word) in held.iter().zip(words) {
+        held.store(*word, Ordering::Relaxed);
+    }
+}
+
+/// The words of `held`.
+fn load(held: &[AtomicU32; BLOCK_WORDS]) -> [u32; BLOCK_WORDS] {
+    core::array::from_fn(|word| held[word].load(Ordering::Relaxed))
+}
+
+/// What a refusal of the card is for the graph: the pass is skipped, counted, tried again.
+pub(crate) fn fault(error: impl HasErrorCode) -> RecordFault {
+    RecordFault { code: error.code() }
+}
+
+/// The groups, on a grid of two axes, that hold `groups` groups.
+pub(crate) fn grid(groups: u32) -> [u32; t3dd_gpu::GROUP_AXES] {
+    [
+        groups.min(AXIS_GROUPS),
+        groups.div_ceil(AXIS_GROUPS).max(1),
+        1,
+    ]
+}
+
+/// Writes `blocks` one after the other in the upload ring for this image: where a shader reads the
+/// first.
+pub(crate) fn upload(
+    ctx: &mut PassContext<'_>,
+    blocks: impl ExactSizeIterator<Item = [u32; BLOCK_WORDS]>,
+) -> Result<[u32; t3dd_math::PAIR_PARTS], RecordFault> {
+    const BLOCK_BYTES: usize = BLOCK_WORDS * size_of::<u32>();
+    let bytes = blocks.len() * BLOCK_BYTES;
+    let mut blocks = Some(blocks);
+    let mut written = Ok(());
+    let range = ctx
+        .recorder()
+        .upload(bytes, &mut |ring| {
+            // Called once: the blocks are taken by the first call.
+            for (rank, block) in blocks.take().into_iter().flatten().enumerate() {
+                if written.is_ok() {
+                    written = ring.write(rank * BLOCK_BYTES, bytemuck::cast_slice(&block));
+                }
+            }
+        })
+        .map_err(fault)?;
+    written.map_err(fault)?;
+    let span = ctx.recorder().upload_span(&range).map_err(fault)?;
+    Ok([span.index.0, span.offset])
+}
+
+/// Sets `pipeline` and pushes `block`.
+pub(crate) fn begin<P: Pod>(
+    ctx: &mut PassContext<'_>,
+    pipeline: PipelineId,
+    block: &P,
+) -> Result<(), RecordFault> {
+    ctx.set_pipeline(pipeline).map_err(fault)?;
+    ctx.recorder()
+        .push_data(bytemuck::bytes_of(block))
+        .map_err(fault)
+}
+
+/// The range of the arguments `token` names.
+pub(crate) fn arguments(
+    ctx: &PassContext<'_>,
+    token: BufferRead,
+) -> Result<BufferRange, RecordFault> {
+    ctx.range(token).ok_or(RecordFault {
+        code: RenderGraphError::UnknownResource.code(),
+    })
+}
+
+/// `name` for the view or the world of rank `rank` in its output. A rank whose text does not fit
+/// gives the name of the first one, which the builder refuses as taken.
+pub(crate) fn of_rank(name: NameKey, rank: u32) -> NameKey {
+    if rank == 0 {
+        return name;
+    }
+    NameKey::new(&format!("{}_{rank}", name.as_str())).unwrap_or(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A grid holds every group asked, no axis past the bound of the cards. Fault to see failing:
+    /// the second axis rounded down.
+    #[test]
+    fn a_grid_holds_every_group() {
+        for groups in [1, 64, AXIS_GROUPS, AXIS_GROUPS + 1, 1 << 20] {
+            let [width, height, depth] = grid(groups);
+            assert!(width <= AXIS_GROUPS && height <= AXIS_GROUPS && depth == 1);
+            assert!(u64::from(width) * u64::from(height) >= u64::from(groups));
+        }
+    }
+
+    /// Two views of one output never share a name. Fault to see failing: the rank left out.
+    #[test]
+    fn each_view_has_names_of_its_own() {
+        assert_eq!(of_rank(names::DEPTH, 0), names::DEPTH);
+        assert_ne!(of_rank(names::DEPTH, 1), names::DEPTH);
+        assert_ne!(of_rank(names::DEPTH, 1), of_rank(names::DEPTH, 2));
+        // The longest name still takes a rank of three digits.
+        assert_ne!(of_rank(names::INSTANCES, 255), names::INSTANCES);
+    }
+
+    /// The values an image writes are those its passes read. Fault to see failing: the light
+    /// written over the camera.
+    #[test]
+    fn the_values_of_an_image_are_read_back() {
+        let camera = CameraBlock {
+            near_m: 0.05,
+            layers: 3,
+            ..CameraBlock::default()
+        };
+        let light = PlainLight {
+            exposure: 2.0,
+            ..PlainLight::default()
+        };
+        let values = ViewValues::default();
+        values.write(&camera, &light);
+        assert_eq!(bytemuck::cast::<_, CameraBlock>(values.camera()), camera);
+        assert_eq!(bytemuck::cast::<_, PlainLight>(values.light()), light);
+    }
+}

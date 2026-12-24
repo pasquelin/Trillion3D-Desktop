@@ -8,7 +8,7 @@ crate.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; choix de `commandes.md` §5 et §12 : moyen de réveil de chaque forme, forme du point d'entrée (avec `prep-commandes-socket` et `prep-commandes-compilation`), tenue sur cœurs occupés |
+| **Critères couverts** | aucun critère chiffré ; choix de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §5 et §12 : moyen de réveil de chaque forme, forme du point d'entrée (avec `prep-commandes-socket` et `prep-commandes-compilation`), tenue sur cœurs occupés |
 | **Chantier d'introduction** | P1 |
 | **Commande** | **depuis un terminal au premier plan** (voir « Pièges connus »), à la racine du dépôt : `cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant ; les remesures de la troisième passe : « Remesures » |
 | **Sortie** | `bench/resultats/P1/prep-commandes-reveil.json` avec les séries par défaut ; un autre choix de séries prend un autre nom (« Format du résultat ») ; sorties brutes (logs des deux builds, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-reveil/<date>/`, ignoré par git |
@@ -42,7 +42,7 @@ thread, avec le seul pilote d'entrées-sorties allumé (`enable_io`), comme la f
 d'écho : aucune minuterie n'y sert, et un pilote de temps allumé serait regardé à chaque
 attente, ce qui pèserait sur les seules candidates C. **Classes des threads, comme la demande les fixe** (« Classes des threads, dans toutes
 les séries », réponse 3 de « Réponses à l'auteur des bancs ») : chaque réveillé tourne dans son
-propre thread, dans la classe `economy` d'`ordonnanceur.md` (celle que le design donne
+propre thread, dans la classe `economy` d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (celle que le design donne
 toujours au point d'entrée, `link.thread_class`), sur cœurs libres comme saturés, posée par
 `gdt-cpus` avant tout autre code ; le réveilleur dans la classe `critical` (celle des workers
 de frame qui exécutent la frontière et appellent le réveil). Toutes deux sont des réglages ; la
@@ -69,7 +69,7 @@ appliquée autrement), la série porte `info_by_run`, l'info de chaque lancement
 | coût au repos : CPU du point d'entrée sans travail pendant 60 s, et nombre de threads de chaque forme | chaque forme du serveur d'écho de `bench/prep-commandes-common/echo/` seule dans un processus (classe `economy`), sur une socket de domaine Unix, avec 0 puis 2 clients connectés (un aller-retour chacun, puis plus rien) ; T, un thread qui regarde le compteur toutes les 1 ms. Après 5 s, le temps CPU du processus sur 60 s (`getrusage`) et ses threads (`ps -M`, thread principal compris : A attend 1 + accueil + écrivain + un lecteur par connexion ; B et C, 1 + 1 ; le runtime ne doit créer aucun thread de blocage). Trois fois chaque cas, un processus chacun : **la part d'un cœur de chaque lancement**, leur médiane (lue par la règle de T), leur minimum et leur maximum ; le temps utilisateur, le temps système et les changements de contexte forcés de chaque lancement et leur médiane ; les threads de chaque lancement, et s'ils sont les mêmes à chaque fois. Un thread de la forme qui ne pose pas sa classe, ou un serveur qui s'arrête, fait échouer le lancement |
 
 **Ce qui n'est pas mesuré** : Windows ; une autre machine que la machine de mesure ; le
-réveil de la boucle de jeu en pause (`frame.md`), qui est un autre chemin.
+réveil de la boucle de jeu en pause (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), qui est un autre chemin.
 
 ## Verrou : lecture du source
 
@@ -157,7 +157,7 @@ réveillé en `standard` et publiée à côté, **sans changer le verdict**.
 
 Une candidate **tient si son coût côté réveilleur est ≤ 5 µs au p99, sans allocation ni
 verrou, et sa latence de réveil ≤ 100 µs au p99**. Une candidate qui prend un verrou côté
-réveilleur est écartée quel que soit son temps (`07-conventions-rust.md`, « pas de mutex sur
+réveilleur est écartée quel que soit son temps (`docs/regles/07-conventions-rust.md`, « pas de mutex sur
 le chemin d'une frame ») : on s'attend à ce que C2 et C3 le soient. Le résultat dit, pour
 chaque forme, si elle a une candidate qui tient ; la forme se choisit ensuite par la règle
 commune. Le témoin T chiffre ce que coûterait le sondage au repos ; **il n'est retenu en
@@ -273,7 +273,7 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 
 ## Remesures (troisième passe)
 
-Demandées avant la porte de `commandes.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8 ; fiche
+Demandées avant la porte de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8 ; fiche
 `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Ce qui reste à mesurer » ; questions 1 et 5
 du §13 du design) : les p99 à 60 Hz, la série de contrôle en `standard`, au calme, et une série
 « cœurs saturés » avec le réveillé en `standard`. Chaque commande se lance seule sur la machine,
@@ -418,7 +418,7 @@ les durées réelles (`seconds`, `runs[].seconds`, `control_runs`).
 
 `cargo deny` avec le `deny.toml` de la racine, sans exclusion : `tokio` 1.54.1 (MIT), `mio`
 1.2.5 (MIT), `nix` 0.32.0 (MIT), `gdt-cpus` 0.2606.1 (MIT OR Apache-2.0), `stats_alloc`
-0.1.10 (MIT), `serde_json` 1.0.154 (MIT OR Apache-2.0).
+0.1.10 (MIT), `serde_json` 1.0.157 (MIT OR Apache-2.0).
 
 ## Comparaison avec l'app de référence
 

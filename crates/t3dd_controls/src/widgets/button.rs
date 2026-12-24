@@ -75,6 +75,13 @@ impl ButtonState {
         disabled: false,
     };
 
+    /// A button that cannot be played, the pointer elsewhere: one drawn again at each painting, what
+    /// it plays not made yet or refused.
+    pub const GREYED: Self = Self {
+        pointer: Pointer::AT_REST,
+        disabled: true,
+    };
+
     /// A button playable, under the pointer if `over`: one drawn again at each painting of a
     /// layer that knows where the pointer is, and takes its clicks itself.
     pub const fn hovering(over: bool) -> Self {

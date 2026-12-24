@@ -18,7 +18,7 @@ Sources externes lues pour ce design le 2026-11-17, citées là où elles serven
 spécification MCP `2026-07-28` (https://modelcontextprotocol.io/specification/2026-07-28,
 son journal des changements et sa page « Tools ») ; feuille de route et source de `rmcp`
 3.10.0 (https://github.com/modelcontextprotocol/rust-sdk, version publiée le
-2026-11-12 ; la seconde passe retient `=3.11.0`, publiée le 2026-11-17, relue sur crates.io le
+2026-11-12 ; la seconde passe retient `=3.12.0`, publiée le 2026-11-17, relue sur crates.io le
 2026-11-18) ; dépôt de la spécification UTCP
 (https://github.com/universal-tool-calling-protocol/utcp-specification, dernier commit le
 2026-09-16) et sa bibliothèque de référence (`utcp` 1.2.0 sur PyPI, 2026-09-16) ;
@@ -307,7 +307,7 @@ Défauts locaux relevés par la spec :
 | `T-REG-1`, `T-REG-3` registre et couverture des réglages | MUST | fournis à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | §3.11 | mesurable |
 | `T-CPU-2`, `T-CPU-6`, `T-CPU-7` | — | sans objet | aucune boucle de calcul, aucun pas de simulation, aucun gros tas | — |
 | `T-NET-1` réseau : transport, réplication, prédiction et réconciliation | SHOULD (P9) | préparé (DEC-136) | l'estampille des actions de jeu, la porte unique, la liste blanche des origines distantes, le journal des actions qu'une resimulation rejoue (§3.16) : P9 y branche son transport | spécifiée seulement en P1 ; mesurable avec P9 |
-| `T-PIL-4` `rmcp` épinglé derrière un trait à nous, serveur minimal en plan B | MUST | **oui** (seconde passe) | `=3.11.0`, trait `McpHost`, plan B derrière le même trait (§3.12.2) | parité sur les deux serveurs ; suite officielle à la fin de `commandes-L4` |
+| `T-PIL-4` `rmcp` épinglé derrière un trait à nous, serveur minimal en plan B | MUST | **oui** (seconde passe) | `=3.12.0`, trait `McpHost`, plan B derrière le même trait (§3.12.2) | parité sur les deux serveurs ; suite officielle à la fin de `commandes-L4` |
 | `T-PIL-5` texte non fiable, accord pour un outil nouveau | MUST | **oui** | `x-t3dd-untrusted` posé par le rédacteur, jamais dans une description ; génération du catalogue par connexion (§3.9.4) | `untrusted_text_never_in_descriptions`, `every_text_result_field_classified`, `new_tool_needs_approval` |
 | `T-PIL-6` qualité de la recherche d'outils | SHOULD | **oui** | BM25 et synonymes (§3.12.2) | `prep-commandes-recherche` : 95 % dans les trois premiers |
 | `T-PIL-7` OpenAPI 3.1, complétion du terminal | SHOULD | **oui** | `catalog_to_openapi`, `cli.get_completions`, `clap_complete` épinglé (§3.12) | `openapi_covers_catalog`, `completions_cover_catalog` |
@@ -429,7 +429,7 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `tokio` | 1.54.1 | sans défaut ; `rt`, `net`, `io-util`, `time`, `sync` ; `io-std` dans l'outil seulement | MIT | idem | admise | outil `t3dd` ; jamais dans `t3dd_link` : la forme C n'est pas retenue (§3.1.1) |
 | `mio` | 1.2.5 | sans défaut ; `os-poll`, `net`, `os-ext` | MIT | `libc` : MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link` : la forme B est retenue (§3.1.1, mesure des bancs préparatoires) |
 | `nix` | 0.32.0 (2026-11-17) | sans défaut ; `socket`, `user` | MIT | `bitflags`, `cfg-if`, `cfg_aliases` 0.2.2, `libc`, `memoffset` : MIT ou MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link` (forme B retenue) : identité du pair sous macOS et Linux |
-| `rmcp` | **`=3.11.0`** (2026-11-17, épinglée exactement, seconde passe, T-PIL-4) | sans défaut (le défaut prend `macros`, donc `rmcp-macros`, inutile ici) ; `server`, `transport-io`, `transport-streamable-http-server` | Apache-2.0 | chaîne relue sur crates.io le 2026-11-18 avec ces options : toujours `serde`, `serde_json`, `tokio`, `tokio-util`, `futures`, `indexmap`, `chrono`, `sha2`, `thiserror`, `tracing`, `percent-encoding`, `pin-project-lite`, `unicode-normalization` ((MIT OR Apache-2.0) AND Unicode-3.0), `unicode-general-category` (Apache-2.0), `libc` (Unix) ; par `server` : `schemars`, `pastey`, `uuid` ; par l'option HTTP : `rand`, `http`, `http-body`, `http-body-util`, `bytes`, `sse-stream`, `tokio-stream`, `tower-service`, `base64`, `async-trait` ; licences MIT, Apache-2.0, MIT OR Apache-2.0, Unicode-3.0 : liste blanche ; `reqwest`, `oauth2`, `jsonwebtoken` et `windows-sys` ne viennent que par des options non prises | admise ; `cargo deny` au lot le confirme | `t3dd_mcp` |
+| `rmcp` | **`=3.12.0`** (2026-11-26, épinglée exactement, T-PIL-4 ; précision du lot `issues-controle-github`, issue #118 : la seconde passe retenait `=3.11.0`, qui tire toujours `chrono`, abandonnée par ses auteurs, RUSTSEC-2026-0543 ; `3.12.0` est la première version où `chrono` est une option, non prise ici, et prend `jiff` à sa place) | sans défaut (le défaut prend `macros`, donc `rmcp-macros`, inutile ici) ; `server`, `transport-io`, `transport-streamable-http-server` | Apache-2.0 | chaîne lue le 2026-12-22 dans `Cargo.lock` et dans les manifestes des paquets, avec ces options : toujours `serde`, `serde_json`, `tokio`, `tokio-util`, `futures`, `indexmap`, `jiff` (Unlicense OR MIT), `sha2`, `thiserror`, `tracing`, `percent-encoding`, `pin-project-lite`, `unicode-normalization` ((MIT OR Apache-2.0) AND Unicode-3.0), `unicode-general-category` (Apache-2.0), `libc` (Unix) ; par `server` : `schemars`, `pastey`, `uuid` ; par l'option HTTP : `rand`, `http`, `http-body`, `http-body-util`, `bytes`, `sse-stream`, `tokio-stream`, `tower-service`, `base64`, `async-trait` ; licences MIT, Apache-2.0, MIT OR Apache-2.0, Unicode-3.0 : liste blanche ; `reqwest`, `oauth2`, `jsonwebtoken` et `windows-sys` ne viennent que par des options non prises | admise ; `cargo deny` au lot le confirme | `t3dd_mcp` |
 | `uds_windows` | 1.2.1 (2026-03-14) ; **cible Windows seulement** (`[target.'cfg(windows)'.dependencies]`, seconde passe, T-PIL-9) | aucune (la crate n'a pas d'option) | MIT | `memoffset` 0.9 (MIT) ; sous Windows, `tempfile` 3 (MIT OR Apache-2.0 ; sous Windows, `fastrand` Apache-2.0 OR MIT, `windows-sys`) et `windows-sys` 0.60 à 0.61 (MIT OR Apache-2.0 ; `windows-link`, MIT OR Apache-2.0) avec `Win32_Networking_WinSock`, `Win32_Foundation`, `Win32_System_Threading`, `Win32_System_IO` ; relue sur crates.io le 2026-11-18 ; son `unsafe` est interne à la dépendance, aucun chez nous (§3.9.1) | **en attente de la décision du mainteneur** (`020-commandes-questions-pour-le-mainteneur.md`, question C) ; `cargo deny` le confirme si la crate entre | `t3dd_link` sous Windows (prise AF_UNIX, TCP en repli ; tant que le mainteneur n'a pas décidé, TCP sert seul) |
 | `socket2` | 0.6.5 ; **cible Windows seulement** (`[target.'cfg(windows)'.dependencies]`) | aucune (sa seule option, `all`, n'est pas prise) | MIT OR Apache-2.0 | sous Windows, `windows-sys` 0.61.2 (MIT OR Apache-2.0), déjà dans l'arbre ; aucun paquet neuf ; `cargo deny` : ok | admise | `t3dd_link` sous Windows : la taille des tampons d'une connexion (`SockRef::from(&mio::net::TcpStream)`, `set_send_buffer_size`, `set_recv_buffer_size`) |
 | `sysctl` | 0.7.1 (clé existante, retenue par `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §10) ; **systèmes d'Apple que la crate porte seulement** (macOS, iOS, tvOS, visionOS ; la lecture de la clé hors de macOS est `[à vérifier : iOS]`) | défaut | MIT | contrôlée par `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; déjà dans l'arbre par `t3dd_alloc` et `t3dd_topology` ; aucun paquet neuf | admise | `t3dd_link` sous les systèmes d'Apple : le plafond des tampons d'une prise (`kern.ipc.maxsockbuf`), lu une fois à l'ouverture |
@@ -437,6 +437,7 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `hyper` | 1.13.1 | sans défaut ; `server`, `http1` | MIT | idem | admise | `t3dd_cli` (serveur HTTP de l'outil) |
 | `hyper-util` | 0.1.22 | sans défaut ; `tokio`, `server`, `http1` | MIT | idem | admise | idem |
 | `rustix` | clé existante de `[workspace.dependencies]` ; **Unix seulement** | sans défaut ; `process` | MIT OR Apache-2.0 | admise | `t3dd_cli` seulement : lire le groupe d'un processus et arrêter un groupe sans `unsafe` (§3.12.1). N'entre pas pour `persist.sync` (§3.4.1) |
+| `filedescriptor` | 0.8.3 (clé neuve ; un paquet de plus dans `Cargo.lock`) ; **Windows seulement** | défaut | MIT | `libc`, `winapi` 0.3, `thiserror` 1 (déjà dans `Cargo.lock`) | admise | `t3dd_cli` : garder ses flux hors des programmes lancés (dossier plus bas) |
 | `signal-hook` | clé existante de `[workspace.dependencies]` ; **Unix seulement** | défaut | MIT OR Apache-2.0 | admise | `t3dd_cli` : lire les signaux d'arrêt à côté de la façade (§3.12.1) |
 | `clap` | 4.6.8 | sans défaut ; `std`, `help`, `usage`, `error-context`, `suggestions` (construction dynamique, pas de `derive`) | MIT OR Apache-2.0 | idem | admise | `t3dd_cli` |
 | `getrandom` | 0.4.3 (déjà dans l'arbre par `uuid` ; clé déclarée une seule fois dans `[workspace.dependencies]`, par la section « Foundation » de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, et reprise ici par `workspace = true`) | défaut | MIT OR Apache-2.0 | idem | admise | `t3dd_link` (jeton) |
@@ -483,6 +484,55 @@ réveil par `mio::Waker` (forme B retenue ; son chemin lu par le banc : un `keve
 `serde_json` (éprouvée), `rmcp` (une occurrence relevée dans son source ; SDK officiel,
 suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube nommé réservé
 à l'utilisateur sous Windows aurait demandé un appel non sûr ; il est écarté (§3.9.1).
+
+**Dossier : `t3dd launch` lu par un tuyau sous Windows** (2026-12-22, issue #160 ; corrigé par
+la voie sûre, `crates/t3dd_cli/src/own_streams.rs`).
+
+- **Le défaut, prouvé sous Windows.** `t3dd launch` écrit dans un fichier : l'essai passe en 1,1 s.
+  Dans un tuyau : il ne finit pas. Windows donne au programme lancé tous les descripteurs
+  transmissibles de celui qui le lance. L'hôte garde donc le tuyau de `t3dd`, même si
+  `Launching::start` lui donne une autre sortie. Qui lit ce tuyau attend la fin de l'hôte.
+- **La recherche** (bibliothèque standard, crates.io, GitHub, 2026-12-22).
+
+| Piste | Verdict |
+|-------|---------|
+| `filedescriptor` 0.8.3 (MIT), `FileDescriptor::redirect_stdio` | **voie sûre, retenue** : voir plus bas |
+| `CommandExt::inherit_handles` (bibliothèque standard) | instable dans Rust 1.100, stable à partir de 1.101.0 (rust-lang/rust#146407) ; à faux, elle retire aussi la sortie d'erreur donnée à l'hôte |
+| La liste des descripteurs à transmettre (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) | instable dans la bibliothèque standard, et `unsafe` |
+| `process-wrap` 11.1.0, déjà employée | elle lance par la bibliothèque standard, qui transmet tout |
+| `SetHandleInformation` par la crate `windows` 0.62, déjà employée | l'appel est `unsafe` : une crate-frontière serait nécessaire |
+| `subprocess` (Apache-2.0) | son appel sûr est interne, elle ne l'offre pas |
+| Un programme entre les deux | il hérite du tuyau et le transmet à son tour |
+| Lancer par PowerShell | perd la sortie d'erreur, dépend des règles de la machine, démarre lentement |
+
+- **La voie sûre.** `redirect_stdio(&flux, …)` fait une copie non transmissible du flux, met la copie
+  à la place du flux de `t3dd`, puis rend l'original. Quand l'original est fermé, l'hôte n'a plus de
+  tuyau à recevoir. La bibliothèque standard relit le flux à chaque écriture : `t3dd` écrit donc dans
+  la copie. L'hôte reçoit toujours la sortie d'erreur, dont la bibliothèque standard fait une copie
+  transmissible au lancement.
+- **Quand.** `t3dd` remplace ses trois flux une seule fois, avant tout le reste (`run`). Aucun thread
+  ne lit ni n'écrit alors un flux. Au moment d'un lancement, le pont MCP lit déjà son entrée : la
+  fermer sous cette lecture ne serait pas sûr. Un lancement par MCP est donc couvert aussi.
+- **Les pièges, et ce que fait le code.**
+  1. Deux flux peuvent être un seul descripteur. `t3dd` remplace tous les flux d'abord, ferme les
+     originaux ensuite, et ferme chaque descripteur une fois.
+  2. `redirect_stdio` ferme le flux d'origine quand sa copie échoue. `t3dd` fait d'abord une copie par
+     la bibliothèque standard. Si elle échoue, le flux reste en place et `t3dd` continue. Si le
+     remplacement échoue ensuite, `t3dd` le dit sur sa sortie d'erreur et finit avec le statut 1.
+     Si le flux perdu est la sortie d'erreur, ce message peut se perdre ; le statut 1 reste.
+  3. Pour fermer un original, la crate demande aux sockets du système s'il en est un. Avant le premier
+     socket du programme, cette question échoue. Un tube que la crate ne reconnaît pas passe alors pour
+     un socket et reste ouvert. `t3dd` ouvre donc d'abord un socket local, qu'il referme.
+     Aucun essai ne voit ce cas : il est lu dans le source de la crate. L'essai passe aussi sans ce
+     socket (Windows, 2026-12-22), car la crate reconnaît seule un tube de `CreatePipe`.
+- **Ce qui reste vrai.** L'hôte garde la sortie d'erreur de `t3dd`. Un tuyau qui lit aussi cette sortie
+  (`2>&1`) finit avec l'hôte, comme sous Unix. Un descripteur transmissible que `t3dd` a reçu en dehors
+  de ses trois flux passe encore à l'hôte : `t3dd` ne le connaît pas.
+- **La crate.** Elle dépend de `libc`, de `winapi` 0.3 et de `thiserror` 1, déjà dans `Cargo.lock`. Sa
+  dernière version date de février 2025. Aucune crate-frontière n'est nécessaire. Son temps de
+  compilation n'est pas mesuré.
+- **L'essai.** `a_host_launched_by_the_terminal_announces_itself_through_a_job` lit `t3dd launch` par un
+  tuyau du système (`CreatePipe` sous Windows, comme un interpréteur de commandes).
 
 ## 11. Alternatives rejetées
 

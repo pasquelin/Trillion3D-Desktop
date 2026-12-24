@@ -132,6 +132,9 @@ pub(crate) enum CallKind {
     /// The end of a background job, applied at the boundary of its track: an internal
     /// continuation carrying, by move, what the job made.
     JobEnd,
+    /// A game action sampled from the inputs (`crate::PlayActionSink`): nobody waits for its
+    /// answer, and its envelope goes back to the reserve of its track.
+    Sampled,
 }
 
 /// Where the arguments of a call are in the journal of arguments of its source.
@@ -341,6 +344,8 @@ pub(crate) struct PreparedCall {
     pub(crate) handed: Option<Box<dyn core::any::Any + Send>>,
     /// How its job ended: what the end applied at the boundary reads.
     pub(crate) outcome: crate::jobs::JobState,
+    /// Its job, once it has its place: what the end applied names, its job run or not.
+    pub(crate) job: Option<crate::ids::JobId>,
     /// The plan of a dry run: its `#[plan]` played at node S2, then one line per file its job
     /// would have written.
     pub(crate) plan: Option<Box<crate::decl::Plan>>,
@@ -362,6 +367,7 @@ impl PreparedCall {
         Self {
             handed: None,
             outcome: crate::jobs::JobState::Finished,
+            job: None,
             plan: None,
             staged: Vec::new(),
             staged_removals: Vec::new(),

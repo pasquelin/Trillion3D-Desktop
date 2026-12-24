@@ -61,15 +61,20 @@ pub struct ViewDesc { pub name: NameKey, pub output: RenderOutputId, pub kind: V
 pub enum ViewKind { Main, Editor, Capture, Eye { pair: u32, eye: u8 }, Wall { wall: u32 }, Shadow }
 pub enum Projection { Perspective { vertical_fov_rad: f32, near_m: f32 }, OffAxis { left: f32, right: f32, bottom: f32, top: f32, near_m: f32 },
                       Orthographic { half_height_m: f32, depth_m: f32 }, Physical { focal_mm: f32, sensor_mm: [f32; 2], shift_mm: [f32; 2], near_m: f32 } }
-pub enum CameraSource { Entity(EntityRef), Block(ImageBlockId) }   // the late-latched camera of present, or an entity's published placement
+pub enum CameraSource { Entity(EntityRef), Block(ImageBlockId), Held }   // an entity's published placement, the late-latched camera of present, or the hand of who asked the view
 pub struct ViewRules { pub occlusion: bool, pub lod_error_px: Option<f32>, pub lod_bias_eighths: i8, pub forced_lod: Option<u8>, pub picking: bool }
 pub struct ViewImage { pub bind: BindIndex, pub timeline: u64 }
+// an output its own module opened, for a capture, a bench or a machine without a screen; no final pass is declared for it
+pub struct OffscreenOutput { pub graph: RenderOutputId, pub stage: Option<(OutputId, u32)> }   // no stage yet: its graph is made of the passes of its views
 pub struct RenderViews { /* Send + Sync view of the module's view table, cloned by the editor and the ui */ }
 impl RenderViews {
     pub fn open_view(&self, desc: ViewDesc) -> Result<ViewOutputId, RenderError>;    // deposits the view's contribution; off the image
     pub fn close_view(&self, view: ViewOutputId) -> Result<(), RenderError>;
     pub fn set_view(&self, view: ViewOutputId, change: ViewChange) -> Result<(), RenderError>;   // extent within capacity: no recompile
     pub fn image(&self, view: ViewOutputId) -> Option<ViewImage>;                       // None before its first image
+    pub fn drawn_extent(&self, view: ViewOutputId) -> Option<[u32; 2]>;                 // the part of its textures it is drawn in
+    pub fn set_offscreen(&self, output: OffscreenOutput);                               // an output no window shows, then again once its stage is added
+    pub fn remove_offscreen(&self, graph: RenderOutputId);                              // its views are closed at the next point of service
     pub fn pick(&self, view: ViewOutputId, at: [u32; 2]) -> Result<PickTicket, RenderError>;      // answered later by the event render.picked; never waited
     pub fn pick_rect(&self, view: ViewOutputId, rect: RectU32) -> Result<PickTicket, RenderError>;
 }
@@ -92,7 +97,26 @@ impl RenderModule { pub fn add_section_hook(&mut self, hook: Box<dyn SectionHook
 // helper draws (§3.18)
 pub enum HelperKind { Lines, Boxes, Spheres, Arrows, Handles, Grid }
 pub enum HelperDepth { Tested, OnTop }
-pub struct HelperBatch { pub kind: HelperKind, pub depth: HelperDepth, pub instances: RangeId, pub count: u32, pub version: u64 }
+pub struct HelperItem { pub from: Vec3, pub to: Vec3, pub color: [u8; 4], pub widths: [f32; 2] }   // relative to the origin of the batch
+pub struct HelperBatch { pub kind: HelperKind, pub depth: HelperDepth, pub origin: WorldPosition, pub items: Vec<HelperItem>, pub grid: GridLines }   // the render keeps the range, the count and the version
+// a camera held by hand, and a view shown in a pane of an interface (§3.20)
+impl RenderViews {
+    pub fn hold_camera(&self, view: ViewOutputId) -> Result<HeldCamera, RenderError>;
+    pub fn is_open(&self, view: ViewOutputId) -> bool;
+}
+impl RenderModule {   // for who shows the views, woken by RenderViews::follow_images
+    pub fn holds_scene(&self, world: TrackId, instances: usize) -> bool;            // no mesh still on its way to the card
+    pub fn undrawn(&self, output: RenderOutputId) -> Option<(&'static str, Option<ErrorCode>)>;   // the step, and its refusal; none when no package gives it
+}
+impl HeldCamera { pub fn place(&mut self, place: CameraPlace) -> bool; pub fn view(&self) -> ViewOutputId; }   // no lock, no allocation
+pub struct Pane { pub output: RenderOutputId, pub extent: Extent2d, pub projection: Projection }
+pub struct PaneImage { pub image: ViewImage, pub extent: Extent2d }
+impl PaneView {
+    pub const fn new(name: NameKey) -> Self;
+    pub fn follow(&mut self, views: &RenderViews, pane: Option<&Pane>, place: CameraPlace) -> Result<(), RenderError>;
+    pub fn image(&self, views: &RenderViews) -> Option<PaneImage>;
+    pub fn close(&mut self, views: &RenderViews);
+}
 impl RenderViews { pub fn set_helpers(&self, view: ViewOutputId, batches: &[HelperBatch]) -> Result<(), RenderError>; }
 
 // the slot consumer of the module (frame.md and presentation.md F-R3), called from present's head before PlanImageTask

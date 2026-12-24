@@ -36,7 +36,7 @@ use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_engine::settings::foundation::StopSettings;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
 // The start of the line of the plan of a dry run that says a stronger position masks the value
-// written: the registry's own, never written again here (demand K of editeur-reglages.md).
+// written: the registry's own, never written again here (demand K of docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/004-editeur-reglages-ecarts-risques-et-questions.md §13.5).
 use t3dd_settings::commands::forms::{
     FileWritten, GetResult, ListResult, NamesArgs, PendingResult, ProjectSetArgs, ProvenanceResult,
     SchemaResult, SetArgs, SettingState, Written,
@@ -48,11 +48,10 @@ use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 use crate::engine_host::{Copier, EngineHostLink};
 use crate::settings::{
     CalibratorSettings, CameraSettings, ChartCompactValues, ChartLightValues, ChartValues,
-    ClickSettings, Density, EditorSettings, EngineHostSettings, FontSettings, FullScreenSettings,
-    HistorySettings, LookSettings, MeasureSettings, NavigationSettings, PreferencesSettings,
-    PresentSettings, ProjectSettings, ReadoutSettings, SceneFileSettings, SettingsWindowSettings,
-    SystemButtonsSettings, TooltipSettings, ViewSettings, WheelSettings, WindowSettings,
-    WindowSizeSettings, WindowTarget,
+    ClickSettings, Density, EditorSettings, EngineHostSettings, FontSettings, HistorySettings,
+    LookSettings, MeasureSettings, NavigationSettings, PreferencesSettings, PresentSettings,
+    ProjectSettings, ReadoutSettings, SceneFileSettings, SettingsWindowSettings, TooltipSettings,
+    ViewSettings, WheelSettings, WindowSettings, WindowSizeSettings, WindowTarget,
 };
 use crate::settings_origin::{Declared, Effect, Limit, Live, Origin, StateAct, StateNote};
 use crate::settings_target::{
@@ -146,12 +145,15 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
     Ok(sets)
 }
 
+/// Fixed (format): the setting that shows the panel of measures over the view.
+pub(crate) const MEASURES: &str = t3dd_debug_panel::DebugPanelSettings::VISIBLE_NAME;
+
 /// Fixed (structure): the modules whose settings the host of the editor puts in force: the
 /// registry's own, the scheduler's, the engine's (its foundation, its memory, its commands), the
-/// editor's and the controls', the editor's full screen (`system_ui.full_screen.*`, a set the editor
-/// passes and follows, which the host files under the first word of its domain), and `link`, whose
-/// entry point the editor opens itself on the values the host resolves and follows, and on its
-/// switch (`module.link.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
+/// editor's and the controls', `system_ui`, which serves the header of the window of the editor, and
+/// `link`, whose entry point the editor opens itself: both on the values the host resolves and
+/// follows; and `gpu`, `render_graph`, `present`, `shader`, `screen_pass`, `render` and
+/// `debug_panel`, which draw and show the main window ([`crate::display`]). Each on its switch too (`module.<name>.initial_state`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The settings of every other
 /// module are carried for their declarations alone (the world, the conductor, the scene, the
 /// modules declared and never run): a value written changes nothing yet, and their lines say so
 /// (the decision of the conductor of 2026-12-06, lot E2).
@@ -161,8 +163,15 @@ const APPLIED_MODULES: &[&str] = &[
     t3dd_engine::settings::FACADE_MODULE.0,
     t3dd_command::grammar::EDITOR_MODULE.0,
     t3dd_controls::MODULE_NAME.0,
-    t3dd_command::grammar::domain_of(crate::settings::FullScreenSettings::DECL.domain),
+    t3dd_system_ui::MODULE_NAME.0,
     t3dd_link::MODULE_NAME.0,
+    t3dd_gpu::MODULE_NAME.0,
+    t3dd_render_graph::MODULE_NAME.0,
+    t3dd_present::MODULE_NAME.0,
+    t3dd_shader::MODULE_NAME.0,
+    t3dd_screen_pass::MODULE_NAME.0,
+    t3dd_renderer::MODULE_NAME.0,
+    t3dd_debug_panel::MODULE_NAME.0,
 ];
 
 /// Whether the host of the editor puts the line `name` of the module `module` in force: a line of a
@@ -620,11 +629,13 @@ macro_rules! followed {
     };
 }
 
-/// Fixed (structure): the count of the sets the editor follows, the editor's own and the controls'.
-const FOLLOWED_SETS: usize = 29;
+/// Fixed (structure): the count of the sets the editor follows, the editor's own, the controls' and
+/// those of the header of its window.
+const FOLLOWED_SETS: usize = 31;
 
-/// Fixed (structure): every set the editor follows, the editor's own and the controls', in the order
-/// of [`FollowedSets`]: what it passes to the host and what the host follows for it.
+/// Fixed (structure): every set the editor follows, the editor's own, the controls' and those of the
+/// header of its window, in the order of [`FollowedSets`]: what it passes to the host and what the
+/// host follows for it.
 pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS] = {
     use crate::settings as own;
     [
@@ -641,10 +652,12 @@ pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS
         followed!(own::PresentSettings),
         followed!(own::ViewSettings),
         followed!(own::MeasureSettings),
+        followed!(crate::debug::settings::DebugSettings),
         followed!(own::NavigationSettings),
         followed!(own::CameraSettings),
-        followed!(own::FullScreenSettings),
-        followed!(own::SystemButtonsSettings),
+        followed!(t3dd_system_ui::ButtonsSettings),
+        followed!(t3dd_system_ui::HeaderSettings),
+        followed!(t3dd_system_ui::FullScreenSettings),
         followed!(own::ChartValues),
         followed!(own::ChartLightValues),
         followed!(own::ChartCompactValues),
@@ -709,6 +722,9 @@ pub(crate) struct EngineSettings {
     /// the window's, `EngineHostLink`, kept beside these settings by the loop of the editor, never
     /// in the session, which threads read).
     absent: Option<String>,
+    /// Whether the module `system_ui` is on (`module.system_ui.initial_state`), as the host
+    /// resolved it at its start; as its manifest says without a host.
+    pub(crate) system_ui_on: bool,
     /// How many times a value of a line moved: what reads the lines reads them again only then.
     version: u64,
     /// The lines whose events carried no value, read again by one `setting.get` once the events
@@ -839,6 +855,7 @@ impl EngineSettings {
             main_open: false,
             busy_retry: std::time::Duration::ZERO,
             absent: Some(absent),
+            system_ui_on: crate::engine_host::SYSTEM_UI.initial_state.development,
             version: 0,
             reread: Vec::new(),
             unreadable: None,
@@ -1153,11 +1170,11 @@ impl EngineSettings {
             .map_or_else(|| Arc::from(""), |line| Arc::clone(&line.help))
     }
 
-    /// The title the editor's set of the domain `domain` declares (`editor(title = …)`), or none
-    /// for a domain of no set of the editor: the editor's own declarations, never the registry.
+    /// The title the set of the domain `domain` the editor declares or follows gives
+    /// (`editor(title = …)`), or none for a domain of neither: read from their types, never from
+    /// the registry.
     pub(crate) fn set_title(domain: &str) -> Option<&'static str> {
-        crate::settings::SETTING_SETS
-            .iter()
+        described_sets()
             .find(|(set, _)| set.domain == domain)
             .and_then(|(_, desc)| desc.texts.title())
     }
@@ -1533,17 +1550,53 @@ impl EngineSettings {
     pub(crate) fn apply(&mut self, values: &[(&str, &str)]) -> Vec<Result<Level, Refusal>> {
         let mut done = Vec::with_capacity(values.len());
         for (name, words) in values {
-            done.push(self.apply_one(name, words));
+            done.push(self.apply_one(name, words, None));
         }
         self.keep_ready();
         done
     }
 
-    /// [`Self::apply`] of one line, its keeping left to the save of its level.
-    fn apply_one(&mut self, name: &str, words: &str) -> Result<Level, Refusal> {
+    /// Whether the panel of measures is shown over the view: `debug_panel.visible`, as the host holds
+    /// it.
+    pub(crate) fn measures_shown(&self) -> bool {
+        self.key(MEASURES)
+            .and_then(|key| self.value(key))
+            .is_some_and(|value| *value == SettingValue::Bool(true))
+    }
+
+    /// The whole number the setting `name` holds.
+    pub(crate) fn whole(&self, name: &str) -> Option<u64> {
+        self.value(self.key(name)?)?.as_unsigned()
+    }
+
+    /// Shows or hides that panel: in force at once, kept for the person in this project, whatever the
+    /// target of the window of settings.
+    pub(crate) fn toggle_measures(&mut self) -> Result<(), Refusal> {
+        let words = if self.measures_shown() {
+            "false"
+        } else {
+            "true"
+        };
+        self.keep_now(MEASURES, words)
+    }
+
+    /// Gives the setting `name` the value `words`, kept for the person at once, whatever the target
+    /// of the window of settings: the place a gesture left something at.
+    pub(crate) fn keep_now(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
+        self.apply_one(name, words, Some(Level::Player))?;
+        self.keep_ready();
+        Ok(())
+    }
+
+    /// [`Self::apply`] of one line, its keeping left to the save of its level: `at`, else the one the
+    /// target chosen places it at.
+    fn apply_one(&mut self, name: &str, words: &str, at: Option<Level>) -> Result<Level, Refusal> {
         let (key, value) = self.written_line(name, words)?;
-        let placed = self.placed(key).ok_or(Refusal::Fixed)?;
-        let level = placed.level;
+        let level = match at {
+            Some(level) if self.line(key).is_some_and(|line| line.admits.level(level)) => level,
+            Some(_) => return Err(Refusal::Fixed),
+            None => self.placed(key).ok_or(Refusal::Fixed)?.level,
+        };
         let session = self
             .line(key)
             .is_some_and(|line| line.admits.level(Level::Trial));
@@ -2258,7 +2311,8 @@ impl EngineSettings {
     }
 
     /// The line of `event` changed, by a call of the window's (`own`) or of another writer: its
-    /// value when the event carries one of its kind, else read again ([`Self::read_events`]).
+    /// value when the event carries one of its kind and its source alone says what gives it
+    /// (`SettingChangedEvent::told_by_source`), else read again ([`Self::read_events`]).
     fn changed_by(&mut self, event: &SettingChangedEvent, own: bool) {
         let key = event.key;
         let Some(line) = self.lines.get_mut(key.index()) else {
@@ -2293,12 +2347,13 @@ impl EngineSettings {
         let changed = event.source != t3dd_settings::Source::Declared;
         // What gives the value, compared in place: made (allocated) only when it moved.
         let source = event.source.as_str();
-        // A platform is named by the position a reading gives, not by the event.
+        // A profile, a platform and a value imposed are named by the position a reading gives, not
+        // by the event, whose source alone would say another level.
         let value = event
             .new
             .as_ref()
             .and_then(|value| fitted(line.kind, value))
-            .filter(|_| !matches!(GivenWords::of(source), GivenWords::Platform(_)));
+            .filter(|_| event.told_by_source);
         match value {
             Some(value) => {
                 // The window's own write comes back as an event too: no new reading for it.
@@ -3241,13 +3296,17 @@ fn declared_fields() -> Result<DeclaredFields, String> {
     }
 }
 
-/// The category the editor's or the controls' own declaration gives the setting `name`, read from
-/// their types: the categories are not in the schema yet (demand B). The sets the editor follows,
-/// then those it declares and reads only through the window (`editor.settings.*`).
-fn own_category(name: &str) -> Option<&'static str> {
+/// The sets whose types the editor reads: those it follows, then those it declares and reads only
+/// through the window (`editor.settings.*`).
+fn described_sets() -> impl Iterator<Item = (&'static SettingSetDecl, &'static TypeDesc)> {
     let followed = FOLLOWED.iter().map(|(set, desc, _)| (*set, *desc));
-    let declared = crate::settings::SETTING_SETS.iter().copied();
-    followed.chain(declared).find_map(|(set, desc)| {
+    followed.chain(crate::settings::SETTING_SETS.iter().copied())
+}
+
+/// The category the declaration of the setting `name` gives, read from the type of its set
+/// ([`described_sets`]): the categories are not in the schema yet (demand B).
+fn own_category(name: &str) -> Option<&'static str> {
+    described_sets().find_map(|(set, desc)| {
         let setting = set.settings.iter().find(|setting| setting.name == name)?;
         let field = desc.fields.get(*setting.path.first()? as usize)?;
         field.texts.category()
@@ -3480,10 +3539,12 @@ pub(crate) struct FollowedSets {
     pub(crate) present: Followed<PresentSettings>,
     pub(crate) view: Followed<ViewSettings>,
     pub(crate) measure: Followed<MeasureSettings>,
+    pub(crate) debug: Followed<crate::debug::settings::DebugSettings>,
     pub(crate) navigation: Followed<NavigationSettings>,
     pub(crate) camera: Followed<CameraSettings>,
-    pub(crate) full_screen: Followed<FullScreenSettings>,
-    pub(crate) system_buttons: Followed<SystemButtonsSettings>,
+    pub(crate) header_buttons: Followed<t3dd_system_ui::ButtonsSettings>,
+    pub(crate) header: Followed<t3dd_system_ui::HeaderSettings>,
+    pub(crate) full_screen: Followed<t3dd_system_ui::FullScreenSettings>,
     pub(crate) chart: Followed<ChartValues>,
     pub(crate) chart_light: Followed<ChartLightValues>,
     pub(crate) chart_compact: Followed<ChartCompactValues>,
@@ -3522,10 +3583,12 @@ impl FollowedSets {
             &mut self.present,
             &mut self.view,
             &mut self.measure,
+            &mut self.debug,
             &mut self.navigation,
             &mut self.camera,
+            &mut self.header_buttons,
+            &mut self.header,
             &mut self.full_screen,
-            &mut self.system_buttons,
             &mut self.chart,
             &mut self.chart_light,
             &mut self.chart_compact,
@@ -3642,6 +3705,10 @@ mod module_tests;
 #[cfg(test)]
 mod declared_names_tests;
 
+// What a line says gives its value, when a profile does.
+#[cfg(test)]
+mod profile_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3650,6 +3717,7 @@ mod tests {
     use std::time::Duration;
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
     use t3dd_engine::settings::command::HistorySettings as EngineHistorySettings;
+    use t3dd_system_ui::{ButtonsSettings, FullScreenSettings, HeaderSettings};
 
     /// The words of the setting `name` written by the window are read back, once the host answers.
     fn holds(
@@ -3682,6 +3750,7 @@ mod tests {
             target: None,
             cause: t3dd_settings::Cause::Write,
             source: t3dd_settings::Source::Session,
+            told_by_source: true,
             version,
             invocation,
             old: None,
@@ -4109,25 +4178,21 @@ mod tests {
     /// commands of the host (a command of the editor, a write in a copy of the registry).
     #[test]
     fn the_settings_window_calls_only_setting_commands() {
+        use t3dd_base::test_support::{TEST_MODULE_START, texts_in, without_items};
+
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let read = |name: &str| crate::test_kit::text_of(&folder.join(name));
         // The window's client of the host, and where it keeps a value (the commands of each level).
         let code: String = ["engine_settings.rs", "settings_target.rs"]
             .into_iter()
             .map(|file| {
-                let own = read(file);
-                let code = own
-                    .split("#[cfg(test)]\nmod tests")
-                    .next()
-                    .unwrap_or_default();
-                code.to_owned()
+                // Its modules of tests left out, wherever they lie; the code after them read.
+                without_items(&read(file), &[TEST_MODULE_START])
             })
             .collect();
         // Every name of a command the code holds: a text of words between dots, quoted.
-        let named: Vec<&str> = code
-            .split('"')
-            .skip(1)
-            .step_by(2)
+        let named: Vec<&str> = texts_in(&code)
+            .into_iter()
             .filter(|text| {
                 text.contains('.')
                     && text.split('.').all(|word| {
@@ -4206,7 +4271,7 @@ mod tests {
 
     /// The settings of `link` and its switch are put in force by the host of the editor (its entry
     /// point opens on them, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): their lines never say a value changes nothing
-    /// yet; the switch of a module declared and never run still says it. Fault caught: the window
+    /// yet; that of a module whose values the editor does not take still says it. Fault caught: the window
     /// telling the person that `module.link.initial_state` or `link.*` does nothing.
     #[test]
     fn the_lines_of_link_and_its_switch_are_put_in_force() {
@@ -4230,8 +4295,16 @@ mod tests {
             "a setting of link is put in force"
         );
         assert!(
-            !applied(&format!("{head}{}{tail}", t3dd_gpu::MODULE_NAME.0)),
-            "the switch of a module declared and never run says it changes nothing yet"
+            applied(&format!("{head}{}{tail}", t3dd_gpu::MODULE_NAME.0)),
+            "the switch of the device the main window is shown on is put in force"
+        );
+        assert!(
+            applied(&format!("{head}{}{tail}", t3dd_renderer::MODULE_NAME.0)),
+            "the switch of what draws the view is put in force"
+        );
+        assert!(
+            !applied(&format!("{head}{}{tail}", t3dd_input::MODULE_NAME.0)),
+            "the switch of a module whose values the editor does not take says it changes nothing yet"
         );
     }
 
@@ -4274,6 +4347,29 @@ mod tests {
             &name,
             &SettingValue::Bool(now)
         ));
+    }
+
+    /// Window › Show › Engine statistics: the panel of measures is shown at the opening, each click
+    /// shows the other state, over a value of the session too, and its line is not greyed. Fault to be
+    /// seen: the value written under the one of the session, which masks it.
+    #[test]
+    fn the_row_of_the_measures_shows_and_hides_their_panel() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
+        assert!(settings.measures_shown(), "shown at the opening");
+        let key = settings.key(MEASURES);
+        assert_eq!(key.and_then(|key| settings.greyed(key)), None);
+        assert_eq!(settings.set(MEASURES, "true"), Ok(()));
+        assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
+        for shown in [false, true] {
+            assert_eq!(settings.toggle_measures(), Ok(()));
+            assert!(
+                settings.serve_until(&mut link, |settings| settings.measures_shown() == shown),
+                "the panel shown: {shown}"
+            );
+            assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
+        }
     }
 
     /// The value the file of the project gives is the one the window shows: the host read the
@@ -5647,9 +5743,11 @@ mod tests {
         for (name, words) in [
             (PresentSettings::DISPLAY_MARGIN_MS_NAME, "6"),
             (PresentSettings::CLOSE_WAIT_MS_NAME, "3000"),
-            (SystemButtonsSettings::SETTLE_LOOKS_NAME, "20"),
-            (SystemButtonsSettings::SETTLE_EVERY_MS_NAME, "50"),
-            (SystemButtonsSettings::POINTER_RECALLS_NAME, "3"),
+            (FullScreenSettings::SETTLE_LOOKS_NAME, "20"),
+            (FullScreenSettings::SETTLE_EVERY_MS_NAME, "50"),
+            (FullScreenSettings::POINTER_RECALLS_NAME, "3"),
+            (HeaderSettings::ZONES_MAX_NAME, "64"),
+            (ButtonsSettings::TOLERANCE_PT_NAME, "1.5"),
         ] {
             assert_eq!(settings.set(name, words), Ok(()), "{name}");
         }
@@ -5659,15 +5757,54 @@ mod tests {
         assert!(settings.serve_until(&mut link, |settings| {
             let followed = settings.followed();
             followed.navigation.now().boost_key == BoostKey::Alt
-                && followed.system_buttons.now().pointer_recalls == 3
+                && followed.full_screen.now().pointer_recalls == 3
+                && followed.header.now().zones_max == 64
+                && followed.header_buttons.now().tolerance_pt == 1.5
                 && margin.and_then(|key| settings.value(key)) == Some(&SettingValue::Unsigned(6))
         }));
-        let head = crate::system_buttons::FullScreenSettings::of(
-            settings.followed().full_screen.now(),
-            settings.followed().system_buttons.now(),
+        let full_screen = settings.followed().full_screen.now();
+        assert!(
+            settings.system_ui_on,
+            "the module of the header is on, as its manifest says"
         );
-        assert_eq!((head.settle_looks, head.pointer_recalls), (20, 3));
-        assert_eq!(head.settle_every, Duration::from_millis(50));
+        assert_eq!(
+            (full_screen.settle_looks, full_screen.settle_every_ms),
+            (20, 50)
+        );
+    }
+
+    /// The host says whether the module of the header is on, and what a person kept under the
+    /// names the editor gave its settings before (`editor.system_buttons.*`) is read under theirs
+    /// now, never lost. Fault caught: a former name dropped, the switch not read.
+    #[test]
+    fn the_switch_of_the_header_and_its_former_names_are_read_by_the_host() {
+        let Ok(crate::args::Parsed::Run(options)) =
+            crate::args::parse(std::iter::empty::<std::ffi::OsString>())
+        else {
+            panic!("no argument is read");
+        };
+        let mut turn = host_turn();
+        let mut more = turn.alone().facts();
+        more.extend(
+            [
+                "--set=editor.system_buttons.settle_looks=20",
+                "--set=editor.system_buttons.settle_every_ms=50",
+                "--set=editor.system_buttons.pointer_recalls=3",
+                "--set=module.system_ui.initial_state=off",
+            ]
+            .map(str::to_owned),
+        );
+        let (settings, _link) = crate::app::open_settings(&options, &more);
+        let full_screen = settings.followed().full_screen.now();
+        assert!(!settings.system_ui_on, "switched off");
+        assert_eq!(
+            (
+                full_screen.settle_looks,
+                full_screen.settle_every_ms,
+                full_screen.pointer_recalls
+            ),
+            (20, 50, 3)
+        );
     }
 
     /// The keys of `journal.level.*` are the channels of the foundation, then those of the modules
@@ -5711,8 +5848,14 @@ mod tests {
             "t3dd_gpu_module",
             "t3dd_input",
             "t3dd_platform",
+            "t3dd_render_graph",
             "t3dd_present",
+            "t3dd_debug_panel",
+            "t3dd_shader",
+            "t3dd_screen_pass",
+            "t3dd_renderer",
             "t3dd_link",
+            "t3dd_system_ui",
         ];
         assert_eq!(folders.len(), crate::engine_host::MODULES.len());
         for (folder, module) in folders.iter().zip(crate::engine_host::MODULES) {

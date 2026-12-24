@@ -25,7 +25,7 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 15. Rendre une livraison de code sans relecture complète, ou relire soi-même son code (DEC-078).
 16. Committer ailleurs que sur la branche de son lot. Seul l'agent qui conduit committe sur `develop` et y fusionne (DEC-062, DEC-079, DEC-089).
 17. Fusionner un lot sans relecture complète, conformité et contrôles.
-18. Pousser autre chose que `develop` après un lot relu et fusionné. Pousser `main` ailleurs qu'à la fin d'un chantier. Pousser une branche de lot, pousser en force, réécrire l'historique (DEC-085, DEC-089).
+18. Pousser `develop` sans être l'agent qui conduit, ou avant un lot relu et fusionné. Pousser `main` ailleurs qu'à la fin d'un chantier. Pousser en force, réécrire l'historique (DEC-085, DEC-089). Un auteur ou un relecteur pousse seulement la branche `lot/…` de son lot, pour son contrôle sur GitHub (mainteneur, 2026-12-22).
 19. Lancer un sous-agent sur `fable`, ou sans nommer son modèle (DEC-084, DEC-322).
 
 ## Les specs : règle stricte
@@ -34,7 +34,7 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 - Il contient seulement des fichiers `NNN-<nom>.md` (spec, design, études) et `rapport.md` quand la spec est faite. Seul sous-dossier permis : `amendements/`, pour les anciens amendements d'un design, s'il en a (DEC-365).
 - Aucune note, aucun fichier à côté. Écris une précision dans le texte de la spec ou du design, sur la branche du lot ; la conformité la relit. Signale un écart au mainteneur : ne l'écris pas.
 - L'ordre vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : un tableau, une ligne par dossier de spec à faire. Prends la première ligne. Supprime-la dans le commit de fusion. Une spec neuve a son dossier et sa ligne avant son départ. N'écris ni bug, ni état, ni explication dans ce tableau.
-- Bug vu : crée tout de suite une issue GitHub qui nomme sa spec. Trois agents traitent les issues `bug`, trois autres avancent les lignes du tableau (mainteneur, 2026-12-21). Ferme l'issue quand sa correction est fusionnée.
+- Bug vu : crée tout de suite une issue GitHub qui nomme sa spec. Trois agents traitent les issues `bug`, neuf autres avancent les lignes du tableau (mainteneur, 2026-12-22). Ferme l'issue quand sa correction est fusionnée.
 - Le mainteneur tranche : écris son choix tout de suite dans la spec du sujet, nulle part ailleurs. Une règle de travail va dans ce fichier. N'ajoute ni décision numérotée ni fichier de suivi. Une étude reste jusqu'à la documentation technique validée de son sujet (DEC-309).
 - Noms : en français, compréhensibles sans ouvrir le fichier ; numéros à 3 chiffres ; un lot commence par le nom court de sa spec.
 
@@ -55,9 +55,10 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 | STOP-chantier | fin de chaque chantier | accord sur le rapport |
 
 - **Exceptions** (DEC-240, DEC-242, DEC-258) : `docs/regles/15-plan-d-action.md`.
-- **Validation** : un sous-agent n'écrit jamais `Statut : VALIDÉ`. Seul l'agent qui conduit valide une spec RELUE, par délégation du mainteneur (`CLAUDE.md`).
+- **Validation** : un sous-agent n'écrit jamais `Statut : VALIDÉ`. Seul l'agent qui conduit valide une spec RELUE, par délégation du mainteneur (`docs/regles/19-conduire-le-travail.md`).
 - **Mainteneur absent** (DEC-090) : ne pose pas de question et ne t'arrête pas pour un doute. Cherche dans les specs, sinon regarde comment font les autres applications 3D, choisis, écris le choix dans la spec du sujet et dans le rapport. Les portes restent au mainteneur.
 - **Doute sur un comportement** (DEC-277) : aucune question au mainteneur (mainteneur, 2026-12-21). Regarde comment fait l'app de référence. Reprends ce que voit et obtient la personne, jamais le code, les noms ni la structure ; fais au moins aussi bien. Une règle écrite par le mainteneur passe avant.
+- **Simple, et pilotable par une IA** (mainteneur, 2026-12-23) : fais plus simple que l'app de référence et que les autres moteurs du marché. Pour chaque lot de l'éditeur, le relecteur vérifie trois points. Un débutant trouve le geste sans aide. Une IA fait la même action par une commande (MCP, UTCP) et en lit l'effet. L'interface n'a aucun doublon : elle emploie seulement des composants réutilisables (DEC-265).
 
 ## Tout en Rust
 
@@ -80,6 +81,7 @@ Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception :
 | Les règles | `docs/regles/` |
 | Décisions du mainteneur | dans la spec de leur sujet, sous « Choix du mainteneur » ; cherche par numéro (`git grep DEC-123 docs/specs`) |
 | Le plan et la ligne de conduite | `docs/regles/15-plan-d-action.md` |
+| Conduire le travail (la session principale seulement) | `docs/regles/19-conduire-le-travail.md` |
 | Ton rôle | `.claude/agents/<role>.md` ; détail des rôles : `docs/regles/18-details-des-roles.md` ; lancement : `docs/regles/12-lancer-les-agents.md` |
 | Les gabarits (spec, design, rapport, banc) | `docs/regles/gabarits/` |
 | Trillion3D, cible web | `docs/regles/11-trillion3d.md` |
@@ -90,34 +92,45 @@ Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception :
 ## Commandes
 
 ```
-tools/check.sh                       # le contrôle complet (avant le push de develop, et avant main)
-tools/check.sh --changed             # le contrôle d'un lot : crates touchées et leurs dépendantes
+tools/check.sh                       # le contrôle complet (GitHub le lance à chaque push de develop ou de main)
+tools/check.sh --lot                 # le contrôle d'un lot : essais des crates touchées ; dépendantes compilées
+tools/check.sh --lot --base <commit> # le même, depuis ce commit
 tools/check.sh --help                # les étapes
 tools/check.sh <étape>...            # fmt, clippy, test, conformity, deny…
 tools/check.sh --cargo-deny-install  # installe cargo-deny
 tools/check.sh --cargo-nextest-install  # installe cargo-nextest
 ```
 
-`tools/check.sh` doit passer avant de rendre la main. La CI appelle les mêmes étapes à chaque porte (DEC-089).
+`tools/check.sh --lot` doit passer avant de rendre un lot. GitHub le lance à chaque push de sa branche `lot/…`, sur macOS et Linux : pousse, puis lis le résultat (`gh run list --branch lot/<nom>`). Ne le relance pas sur la machine de travail. Chaque contrôle finit par la durée de chaque étape. La CI appelle toutes les étapes à chaque push de `develop` ou de `main`.
 
-**Contrôle à trois niveaux (mainteneur, 2026-12-21).** Ne refais jamais le même travail deux fois : c'est une priorité.
+**Contrôle à trois niveaux (mainteneur, 2026-12-21 et 2026-12-22).** Ne refais jamais le même travail deux fois : c'est une priorité.
 
 | Quand | Quoi | Qui |
 |-------|------|-----|
-| pendant le travail | les essais de la crate touchée, avec et sans ses options | l'auteur |
-| lot fini et relu | `tools/check.sh --lot` : essais des crates touchées ; leurs dépendantes seulement compilées | le relecteur |
-| avant le push de `develop` | le contrôle complet, une fois pour tous les lots prêts, réunis sur une branche | l'agent qui conduit |
+| pendant le travail | sur la machine de travail : l'essai qu'on écrit, sa faute vue rouge, les essais sur la carte graphique | l'auteur |
+| à chaque push de la branche du lot | `tools/check.sh --lot`, sur les machines de GitHub : essais des crates touchées ; leurs dépendantes seulement compilées | la CI ; l'auteur, puis le relecteur, lit le résultat |
+| avant le push de `develop` | les lots prêts, réunis sur une branche, compilent ensemble | l'agent qui conduit |
+| après chaque push de `develop` | le contrôle complet, sur les machines de GitHub | la CI |
 
-- Le contrôle complet tourne seul : aucun agent ne compile pendant ce temps. Il passe aussi avant `main`.
-- Un échec : corrige le lot en cause ou retire-le de la branche, puis relance seulement ce que la correction touche. Rien de rouge n'entre dans `develop`.
-- Tant que `--lot` n'existe pas dans l'outil, lance les essais des crates touchées et `clippy`.
+**Les essais sur GitHub (mainteneur, 2026-12-22).** La machine de travail est partagée avec d'autres projets : compile le moins possible dessus.
+
+1. Committe, fusionne `develop` dans ta branche, puis lance `git push origin lot/<nom>`. Avant l'envoi, cherche un chemin personnel, un secret ou un nom interdit : le dépôt est public.
+2. Attends la fin par une commande de fond, qui regarde toutes les 60 s au plus. Lis un échec avec `gh run view <numéro> --log-failed`.
+3. Un échec que `develop` a déjà sans ton lot n'est pas à toi : dis-le dans ton rapport, avec sa ligne d'erreur.
+4. Lance sur la machine de travail seulement ce que GitHub ne sait pas faire : les essais sur la vraie carte graphique, les bancs, et l'essai seul dont tu veux voir la faute rouge. Au plus cinq compilations à la fois, tous agents compris.
+5. Rends la tête poussée et le résultat de GitHub.
+
+- La livraison n'attend pas le contrôle complet. Chaque échec de la CI reçoit une issue `bug`.
+- La CI est verte avant une fusion dans `main`.
+- `--lot` dit « full check needed before develop » si le lot touche un fichier commun (`Cargo.toml`, `Cargo.lock`, `tools/`…) : la CI fait ce contrôle après le push.
+- Un lot qui ne compile pas avec les autres, ou dont les essais échouent, n'entre pas dans `develop` : corrige-le ou retire-le de la branche, puis relance seulement ce que la correction touche.
 - Outils retenus, chacun gardé seulement si sa mesure montre un gain : `cargo-nextest`, moins d'informations de débogage dans les essais, étapes regroupées par profil pour compiler une fois, cache `sccache` entre arbres.
 
 ## Livraison
 
 - Toute livraison de code (lot, banc, outil) passe par une **relecture complète** avant le mainteneur. Celui qui a lancé l'auteur la lance. Elle précède la conformité. Détail : `docs/regles/12-lancer-les-agents.md`.
 - Corrige tout défaut de performance avant de rendre (DEC-080).
-- Fusion, push, fin de chantier et CI : `CLAUDE.md` (DEC-079, DEC-085, DEC-089).
+- Fusion, push, fin de chantier et CI : `docs/regles/19-conduire-le-travail.md` (DEC-079, DEC-085, DEC-089).
 - Un lot fusionné perd son arbre, ses `target/` et sa branche locale.
 
 ## Règles de code, en bref

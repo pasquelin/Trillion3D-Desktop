@@ -48,7 +48,7 @@ Index : [commandes.md](001-commandes-sommaire-et-validation.md)
 | `link.connection.set_grants` | `connection`, `grants`, `confirm_classes?` | portées effectives de la connexion, et celles d'avant ; `approve` refusé (`permission_denied`), jamais donné ni retiré ; des portées égales : `unchanged` (§9.1) | `control`, globale, déclarée `admin` | **oui** : la même commande avec les portées d'avant, que le résultat rend | `link.grants_changed` |
 | `host.list` | — | hôtes annoncés dans le dossier privé : genre, projet, processus, version du fil, joignable ou non | `observe` | non | — |
 | `host.launch` | `program`, `headless?`, `grant?`, `args?` | hôte lancé en enfant de l'outil : processus, annonce ; `grant` borné par les portées de l'appelant | `control`, déclarée `admin` | non | — |
-| `http.enable` / `http.disable` | `port?` / — | serveur HTTP de l'outil allumé (adresse, port écrit dans l'annonce) ou éteint ; `disable` rend les connexions HTTP coupées et le port d'avant | `control`, déclarée `admin` | `enable` : non ; `disable` : **oui** : il coupe les connexions HTTP, comme `link.connection.close` ; `undone_by = "http.enable"` avec le port d'avant, que le résultat rend ; les clients se reconnectent, leurs appels en cours rendus coupés | — |
+| `http.enable` / `http.disable` | `port?` / — | serveur HTTP de l'outil allumé (adresse, port écrit dans l'annonce) ou éteint ; `disable` rend les connexions HTTP coupées et le port d'avant | `control`, déclarée `admin` | `enable` : non ; `disable` : **oui** : il coupe les connexions HTTP, comme `link.connection.close` ; `undone_by = "http.enable"` avec le port d'avant, que le résultat rend ; les clients se reconnectent ; leurs appels en cours reçoivent leur réponse dans `command.stop_wait_max_ms`, coupés passé cette borne | — |
 | `http.status` | — | allumé ou non, adresse, port, connexions, origines admises | `observe` | non | — |
 | `utcp.get_manual` | `templates?` | manuel UTCP 1.1 | `observe` | non | — |
 | `utcp.export_manual` | `path`, `templates?` | chemin écrit | `persist` | **oui** sur un fichier qui existe : version remplacée gardée, `backup.restore` ; non sinon | — |
@@ -134,7 +134,8 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   jeu, §3.16), `frame`, `setting` (possédé par `t3dd_settings`). Un domaine peut n'avoir que des
   réglages ou des codes, sans commande (`base`, `math`, `ecs`). Le domaine `scene`
   appartient au module `scene` (DEC-108, ci-dessus).
-  Domaines de l'outil `t3dd` : `project`, `host`, `mcp`, `utcp`, `http`, `cli` (`cli` ne
+  Domaines de l'outil `t3dd` : `project`, `host`, `mcp`, `utcp`, `http`, `shader_build` (la
+  construction des shaders, spec 013), `cli` (`cli` ne
   porte que des réglages : un domaine peut n'avoir que des réglages). Domaine de
   l'outillage du dépôt : `dev`. **Ces listes sont publiées par `t3dd_command`** comme
   constantes (`CORE_DOMAINS`, `TOOL_DOMAINS` : `&'static [&'static str]`, plus `DEV_DOMAIN`),
@@ -167,7 +168,7 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   entités d'un monde à un autre, `entity.move`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19 ; plus tard un asset d'un dossier à
   un autre, P4). `capture` et `dump`, que `docs/specs/P8-editeur-complet-export-web-et-ia/365-outils-de-debogage/002-etude-debug-ce-que-le-mainteneur-a-decide-et-l.md` §4 évoque, ne sont **pas** ajoutés :
   `export` et `read` disent la même chose. **Ajouté** (DEC-315) : `copy`
-  (mettre une donnée sur le presse-papiers du système, sans rien changer à ce qu'elle désigne ; sa première commande est `editor.setting.copy_name {name}`, « Copier le nom » du menu d'une ligne de la fenêtre des réglages). Pas `export` : il fait sortir une donnée vers un fichier ou un autre outil, dans le format de celui-ci. Pas `read` : il rend une donnée à l'appelant sans la poser nulle part. Blender (`ui.copy_data_path_button`) et l'éditeur de code de Microsoft (`editor.action.clipboardCopyAction`) nomment ainsi le même geste. Le code tient la liste dans `crates/t3dd_command/src/grammar.rs` (`VERBS`).
+  (mettre une donnée sur le presse-papiers du système, sans rien changer à ce qu'elle désigne ; sa première commande est `editor.setting.copy_name {name}`, « Copier le nom » du menu d'une ligne de la fenêtre des réglages). Pas `export` : il fait sortir une donnée vers un fichier ou un autre outil, dans le format de celui-ci. Pas `read` : il rend une donnée à l'appelant sans la poser nulle part. Blender (`ui.copy_data_path_button`) et l'éditeur de code de Microsoft (`editor.action.clipboardCopyAction`) nomment ainsi le même geste. **Choix du conducteur (2026-12-21)** : `request` (demander une chose qu'une autre partie fera à son heure ; sa première commande est `frame.output.request_image`, qui demande une image que la boucle dessine à son cycle suivant). Aucun autre verbe de la liste ne le dit : `run` et `generate` font la chose eux-mêmes. Le code tient la liste dans `crates/t3dd_command/src/grammar.rs` (`VERBS`).
 - **Domaines réservés** (seconde passe ; DEC-144, DEC-170, DEC-180, DEC-181, `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md`).
   Un domaine réservé n'appartient encore à personne : le registre refuse au gel qu'un autre module
   que celui nommé le prenne (`command.domain_reserved`, avec son propriétaire prévu), et

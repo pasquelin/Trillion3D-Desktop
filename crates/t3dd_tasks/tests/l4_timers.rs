@@ -315,6 +315,8 @@ fn a_disarmed_timer_no_longer_leaves_and_a_retimed_one_follows() {
 /// The period of the timer that counts the wakes, and how long it runs.
 const COUNTED_PERIOD: u64 = 20 * MS;
 const COUNTED_FOR: Duration = Duration::from_millis(1_000);
+/// The periods of `COUNTED_FOR`.
+const COUNTED_PERIODS: u64 = COUNTED_FOR.as_nanos() as u64 / COUNTED_PERIOD;
 
 /// A periodic timer of 20 ms runs for a second on `service` workers of service: the sleeps
 /// begun over that second — each ends in one wake — and the wakes one participant gave
@@ -538,7 +540,11 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
             None,
             Some(0),
         ))?;
-        std::thread::sleep(COUNTED_FOR);
+        // One sleep per period, never the whole second at once: a machine that wakes late makes
+        // each of them longer, as it does each round of the timer.
+        for _ in 0..COUNTED_PERIODS {
+            std::thread::sleep(Duration::from_nanos(COUNTED_PERIOD));
+        }
         let rounds = AGAIN.load(Ordering::Acquire);
         let sleeps = scheduler.status().counter(Counter::Sleeps) - sleeps;
         let wakes = scheduler.status().counter(Counter::WakesReceived) - wakes;
@@ -549,10 +555,7 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
             0,
             "an arming was refused"
         );
-        assert!(
-            rounds >= (COUNTED_FOR.as_nanos() as u64 / COUNTED_PERIOD) / 2,
-            "{rounds} rounds only"
-        );
+        assert!(rounds >= COUNTED_PERIODS / 2, "{rounds} rounds only");
         assert!(
             sleeps <= rounds + margin && wakes <= margin,
             "{sleeps} sleeps and {wakes} wakes received for {rounds} periods"

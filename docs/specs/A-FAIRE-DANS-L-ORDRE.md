@@ -8,17 +8,9 @@
 | 233 | [Boucle d'image : réveil à l'instant juste](P1-coeur-du-moteur/381-boucle-d-image-reveil-precis) |
 | 234 | [Shaders : banc chaîne vers Metal](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) |
 | 235 | [Shaders : Slang compilés pour Metal](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) |
-| 402 | [Boucle d'image : remplacement du graphe de sortie](P3-rendu-3d-editeur-et-personnages/400-boucle-d-image-remplacement-du-graphe-de-sortie) |
 | 236 | [Graphe de rendu : sortie](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) |
-| 412 | [Carte graphique : besoins du rendu 3D](P2-fenetre-carte-graphique-et-affichage/410-carte-graphique-besoins-du-rendu-3d) |
-| 413 | [Carte graphique : empreinte mémoire](P2-fenetre-carte-graphique-et-affichage/411-carte-graphique-empreinte-memoire) |
-| 403 | [Affichage : consommateurs à la tête de l'image](P3-rendu-3d-editeur-et-personnages/401-affichage-consommateurs-a-la-tete-de-l-image) |
-| 237 | [Affichage : passe finale en SDR](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) |
-| 238 | [Rendu : première image 3D](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) |
 | 240 | [Rendu de base, deuxième partie](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) |
 | 405 | [Fenêtre : en-tête et boutons du système](P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete) |
-| 243 | [Éditeur : boutons du système](P3-rendu-3d-editeur-et-personnages/357-editeur-boutons-du-systeme) |
-| 286 | [Boucle d'image : accroche des entrées](P2-fenetre-carte-graphique-et-affichage/290-boucle-d-image-accroche-des-entrees) |
 | 242 | [Éditeur : fenêtre principale](P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale) |
 | 406 | [Fenêtre : menu natif](P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif) |
 | 407 | [Fenêtre : alertes et notifications](P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications) |
@@ -30,7 +22,6 @@
 | 288 | [Affichage : rythme et redessin à la demande](P2-fenetre-carte-graphique-et-affichage/292-affichage-rythme-et-redessin-a-la-demande) |
 | 289 | [Affichage : marqueurs et latence](P2-fenetre-carte-graphique-et-affichage/293-affichage-marqueurs-et-latence) |
 | 245 | [Éditeur : affichage](P3-rendu-3d-editeur-et-personnages/359-editeur-affichage) |
-| 404 | [Rendu : aides de dessin et grille](P3-rendu-3d-editeur-et-personnages/402-rendu-aides-de-dessin) |
 | 246 | [Éditeur : vue du rendu](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) |
 | 247 | [Éditeur : sélection et inspecteur](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) |
 | 249 | [Monde : retour en arrière, deuxième partie](P1-coeur-du-moteur/249-monde-retour-en-arriere-ordre-des-lots) |
@@ -68,7 +59,6 @@
 | 282 | [Monde : clé de cellule sur 128 bits](P1-coeur-du-moteur/255-monde-cle-de-cellule-sur-128-bits) |
 | 283 | [Affichage : calibreur réglages appliqués aussitôt](P2-fenetre-carte-graphique-et-affichage/287-affichage-calibreur-reglages-appliques-aussitot) |
 | 287 | [Boucle d'image : présentation tardive](P2-fenetre-carte-graphique-et-affichage/291-boucle-d-image-presentation-tardive) |
-| 290 | [Commandes : puits d'actions](P2-fenetre-carte-graphique-et-affichage/318-commandes-puits-d-actions) |
 | 291 | [Affichage : entrées carte et échantillonnage](P2-fenetre-carte-graphique-et-affichage/302-affichage-entrees-carte-et-echantillonnage) |
 | 294 | [Affichage : exemple caméra lue au début de l'image](P2-fenetre-carte-graphique-et-affichage/306-affichage-exemple-camera-lue-au-debut-de-l-image) |
 | 295 | [Affichage : bancs latence garde contre sans garde](P2-fenetre-carte-graphique-et-affichage/315-affichage-bancs-latence-garde-contre-sans-garde) |

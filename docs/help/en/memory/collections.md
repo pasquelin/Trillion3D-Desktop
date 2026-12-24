@@ -39,6 +39,9 @@ A name is a text kept **once** for the whole process and compared as a 32-bit nu
   given to another text while the process lives.
 - `NameId::text()` reads the text **without a lock**: the texts live in an append-only array.
 - `find_name(text)` looks a text up. **It never interns it.**
+- `NewNames::at_most(limit)` bounds the new names one source adds to the table. `name(text)` gives
+  the name of a text. A text already known is not counted. Past the limit, a new text is refused
+  (`NewNameError::NoneLeft`) and never interned. A text the table refuses is not counted.
 - Names are case-sensitive. A surface that wants case-insensitivity (the terminal) normalises the
   text before interning it.
 - The order of `NameId` is the order in which texts were first interned. It changes from one

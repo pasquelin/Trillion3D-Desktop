@@ -233,6 +233,8 @@ pub(crate) fn start(
     // Refused after the step opened: its milestones armed past it before the slot is free, so
     // that a signal then plays nothing out of a run (amendment 19 point 7).
     let refused = || arm_past(body.milestone_words(), &run.step_mark);
+    run.resumes
+        .store(body.resumes.published(), Ordering::Relaxed);
     run.remaining.store(nodes, Ordering::Relaxed);
     run.steps.store(0, Ordering::Relaxed);
     run.version_base.store(base.0, Ordering::Relaxed);
@@ -679,6 +681,8 @@ impl<'a> Exec<'a> {
                 slot: self.index,
                 node,
                 units: &state.units_left,
+                body: self.body,
+                state: self.state,
             })
     }
 
@@ -1153,7 +1157,7 @@ impl<'a> Exec<'a> {
             .presence
             .as_ref()
             .is_some_and(|presence| !presence.is_present());
-        if self.failed() || absent || state.is_held() {
+        if self.failed() || absent || body.holds(node, state, &self.state.run.resumes) {
             // No plan in this run (the rule: `NO_PLAN`).
             state.set_plan(NO_PLAN, 0);
             self.end_node(node, false);
@@ -1400,7 +1404,7 @@ impl<'a> Exec<'a> {
     /// Runs one batch of a parallel node, under the catch of a panic (§3.24), timed when the
     /// run is (`task.node_timing` as the run read it at its start), or one batch in
     /// `task.cost_sample_period`; the time covers the batch alone, not its zone of the
-    /// profiler nor the windows of the probe.
+    /// profiler nor the measures of the probe.
     fn run_batch(&mut self, node: u32, task: &dyn super::spec::FrameTask, start: u32, end: u32) {
         let (Some(place), Some(scratch)) = (self.place, self.scratch) else {
             return;
@@ -1419,19 +1423,18 @@ impl<'a> Exec<'a> {
                 .is_multiple_of(self.tunables.cost_sample_period.load(Ordering::Relaxed))
         };
         // A zone per batch, named after its node (§3.17): nothing without instrumentation.
-        // What it allocates is the scheduler's, outside every window of the probe.
+        // What it allocates is the scheduler's, outside every measure of the probe.
         let zone = crate::probe::outside(|| {
             let zone = t3dd_profiling::cpu_zone!("task.batch");
             zone.attach_text(spec.name);
             zone
         });
-        #[cfg(feature = "allocation-probe")]
-        let probed = crate::probe::open();
-        let began = timed.then(|| shared.clock.now());
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, start..end)));
-        let took = began.map(|began| shared.clock.now().saturating_since(began));
-        #[cfg(feature = "allocation-probe")]
-        crate::probe::close(probed, spec.name);
+        let (result, took) = crate::probe::probed(spec.name, || {
+            let began = timed.then(|| shared.clock.now());
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, start..end)));
+            let took = began.map(|began| shared.clock.now().saturating_since(began));
+            (result, took)
+        });
         crate::probe::outside(|| drop(zone));
         if let Some(state) = self.body.state.get(node as usize) {
             state.batches.fetch_add(1, Ordering::Relaxed);
@@ -1450,7 +1453,9 @@ impl<'a> Exec<'a> {
     }
 
     /// Learns the cost per row of node `node` from a batch of `blocks` blocks that took
-    /// `took` (§3.20), and counts an overrun of the budget of a batch.
+    /// `took` (§3.20), and counts an overrun of the budget of a batch. A batch shorter than a
+    /// step of the clock may be read as nothing: it is learnt as the least cost there is, never
+    /// left at the zero that says "not learnt", which would be worth a wake.
     fn learn(&self, node: u32, took: NanoDuration, blocks: u32) {
         let Some(state) = self.body.state.get(node as usize) else {
             return;
@@ -1493,6 +1498,7 @@ impl<'a> Exec<'a> {
         } else {
             reading
         };
+        let learnt = learnt.max(f64::MIN_POSITIVE);
         state
             .cost_per_row
             .store(learnt.to_bits(), Ordering::Relaxed);
@@ -1527,7 +1533,8 @@ impl<'a> Exec<'a> {
         if first {
             let step = step_of_the_input(self.state);
             state.suspended_step.store(step, Ordering::Relaxed);
-            state.suspend();
+            self.body.suspend(node, state);
+            self.state.suspensions_changed();
             self.shared.signals.raise(
                 crate::diagnostics::Signal::SystemSuspended,
                 self.node_word(node),
@@ -1575,50 +1582,50 @@ impl<'a> Exec<'a> {
         };
         let ctx = self.node_context(node, spec.band, place, scratch);
         // A zone per exclusive node, named after it (§3.17): nothing without instrumentation.
-        // What it allocates is the scheduler's, outside every window of the probe.
+        // What it allocates is the scheduler's, outside every measure of the probe.
         let zone = crate::probe::outside(|| {
             let zone = t3dd_profiling::cpu_zone!("task.exclusive");
             zone.attach_text(spec.name);
             zone
         });
         let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
-        #[cfg(feature = "allocation-probe")]
-        let probed = crate::probe::open();
-        // Timed only while `task.node_timing` is on, as the run read it at its start: two
-        // reads of the clock, none otherwise, inside the zone and the window of the probe.
-        let began = self
-            .state
-            .run
-            .timed
-            .load(Ordering::Relaxed)
-            .then(|| self.shared.clock.now());
-        let result = if has_input {
-            // One take and one return: the input comes back whatever the node did.
-            self.state.input.pop().map(|mut input| {
-                let result =
-                    std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, input.as_mut())));
-                if let Err(back) = self.state.input.push(input) {
-                    drop(back);
-                }
-                result
-            })
-        } else {
-            let mut none = NoInput;
-            Some(std::panic::catch_unwind(AssertUnwindSafe(|| {
-                task.run(&ctx, &mut none)
-            })))
-        };
-        // The time, then the window and the zone, cover the task alone, not what its outcome
-        // asks: the time counts neither the zone nor the window. A node that found its input
-        // taken never ran: it keeps no time.
-        if result.is_some()
-            && let (Some(began), Some(state)) = (began, body.state.get(node as usize))
-        {
-            let took = self.shared.clock.now().saturating_since(began);
-            state.run_ns.fetch_add(took.0, Ordering::Relaxed);
-        }
-        #[cfg(feature = "allocation-probe")]
-        crate::probe::close(probed, spec.name);
+        let result = crate::probe::probed(spec.name, || {
+            // Timed only while `task.node_timing` is on, as the run read it at its start: two
+            // reads of the clock, none otherwise, inside the zone and the measure of the probe.
+            let began = self
+                .state
+                .run
+                .timed
+                .load(Ordering::Relaxed)
+                .then(|| self.shared.clock.now());
+            let result = if has_input {
+                // One take and one return: the input comes back whatever the node did.
+                self.state.input.pop().map(|mut input| {
+                    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        task.run(&ctx, input.as_mut())
+                    }));
+                    if let Err(back) = self.state.input.push(input) {
+                        drop(back);
+                    }
+                    result
+                })
+            } else {
+                let mut none = NoInput;
+                Some(std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    task.run(&ctx, &mut none)
+                })))
+            };
+            // The time, then the measure and the zone, cover the task alone, not what its outcome
+            // asks: the time counts neither the zone nor the measure. A node that found its input
+            // taken never ran: it keeps no time.
+            if result.is_some()
+                && let (Some(began), Some(state)) = (began, body.state.get(node as usize))
+            {
+                let took = self.shared.clock.now().saturating_since(began);
+                state.run_ns.fetch_add(took.0, Ordering::Relaxed);
+            }
+            result
+        });
         crate::probe::outside(|| drop(zone));
         let is_final = body.final_node == Some(node);
         let outcome = match result {
@@ -1659,6 +1666,8 @@ impl<'a> Exec<'a> {
         body.reset(node);
         let run = &self.state.run;
         run.step_mark.fetch_add(1, Ordering::AcqRel);
+        run.resumes
+            .store(body.resumes.published(), Ordering::Relaxed);
         self.count_ran(node);
         run.steps.fetch_add(1, Ordering::Relaxed);
         run.version_base
@@ -2013,6 +2022,41 @@ mod tests {
                 assert!(exec.state.run.closed.load(Ordering::Acquire) > 0);
             },
         );
+    }
+
+    /// A batch the clock read as nothing teaches a cost, next to nothing, and the readings after
+    /// it are averaged with it. Fault seen failing: the zero stored as read, which says "not
+    /// learnt" — a node lighter than a step of the clock was worth a wake.
+    #[test]
+    fn a_batch_read_as_nothing_teaches_a_cost() {
+        const ROW: WorkPlan = WorkPlan {
+            blocks: 1,
+            rows: Some(1),
+        };
+        let light = NodeSpec::new(
+            "light",
+            t3dd_base::test_support::TEST_MODULE,
+            NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
+        );
+        on_a_full_shelf(vec![light], |_, _, _, _, exec| {
+            let Some(state) = exec.body.state.first() else {
+                panic!("no node");
+            };
+            state.set_plan(ROW, 1);
+            assert_eq!(exec.estimate(0, 1, ROW), None, "nothing learnt yet");
+            exec.learn(0, t3dd_base::NanoDuration(0), 1);
+            let nothing = exec.estimate(0, 1, ROW);
+            assert!(
+                nothing.is_some_and(|cost| cost < 1.0),
+                "a reading of nothing left the cost at {nothing:?}"
+            );
+            exec.learn(0, t3dd_base::NanoDuration(100), 1);
+            let averaged = exec.estimate(0, 1, ROW);
+            assert!(
+                averaged.is_some_and(|cost| cost > 1.0 && cost < 100.0),
+                "a reading of 100 ns after one of nothing gave {averaged:?}"
+            );
+        });
     }
 
     /// A run of a graph of `nodes` in flight on a scheduler without threads, its start left in

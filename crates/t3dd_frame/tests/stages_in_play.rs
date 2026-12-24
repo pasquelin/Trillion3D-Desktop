@@ -12,6 +12,9 @@
 )]
 mod l2_common;
 
+#[path = "l2_common/board.rs"]
+mod board;
+
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -21,35 +24,29 @@ use t3dd_base::test_support::{
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
-use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
-use t3dd_command::test_support::{listen, result_at_once, test_registry};
-use t3dd_command::{EventSorter, Registry, SourceId, TopicId};
+use t3dd_base::{ModuleName, Nanos, Rate, TrackId};
 use t3dd_frame::clock::{ClockMode, StepMode};
-use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, ImageGroup, ImageOutcome, ImageReport,
-    ImageRequest, NoServices, OutputBoard, OutputId, OutputRedraw, OutputStage, ParkWaiter,
-    StageLease, StageRequest, StageState, WakeHandle, codes,
+    ImageRequest, NoServices, OutputBoard, OutputId, OutputRedraw, OutputStage, StageLease,
+    StageRequest, StageState, WakeHandle, codes,
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_frame::test_support::NeverDueStage;
-use t3dd_frame::track::FrameError;
 use t3dd_settings::PublishedCopies;
 use t3dd_tasks::test_support::exclusive_node;
-use t3dd_tasks::{
-    AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, GraphSpec, Scheduler,
-    SchedulerConfig, graph_codes,
-};
+use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSpec, Scheduler, graph_codes};
 
+use board::{
+    added, asked, board_on, board_rig, board_rig_with, close, conductor_with, deposit, events_of,
+    gone_thread, held_service, payloads_of, quiet_graph, status, try_conductor_with,
+    unplaced_graph, watched,
+};
 use l2_common::source::lockstep;
 use l2_common::{
     MS, Probe, Rig, ServiceScript, config, graph_of, idle_service, images_made, main_service,
-    start_scheduler, step_lots, wait_by, wait_for, wakes, within, within_alone,
+    start_scheduler, step_lots, wait_by, wait_for, within, within_alone,
 };
-use t3dd_frame::commands::FrameStatusCommand;
-
-/// The modules that hold activities on the board of the outputs of these tests.
-const BOARD_MODULES: usize = 4;
 
 /// The module of the activities of these tests.
 const ACTIVITY_MODULE: ModuleName = ModuleName("test.stages");
@@ -185,20 +182,6 @@ fn spin_for(ns: u64) {
     }
 }
 
-/// A request of the stage `stage` named `name`, the graph of its image `graph`.
-fn asked(name: &str, stage: impl OutputStage + 'static, graph: BoundGraph) -> StageRequest {
-    StageRequest {
-        name: name_key(name),
-        stage: Box::new(stage),
-        graph,
-    }
-}
-
-/// A graph that draws nothing: the image of a quiet stage.
-fn quiet_graph(scheduler: &Scheduler) -> BoundGraph {
-    graph_of(scheduler, "test.quiet", |_, _| Ok(ExclusiveOutcome::Finish))
-}
-
 /// A request of a quiet stage named `name`, its graph drawing nothing.
 fn quiet(scheduler: &Scheduler, name: &str) -> StageRequest {
     asked(name, QUIET, quiet_graph(scheduler))
@@ -224,22 +207,6 @@ fn host_image(rig: &mut Rig, at: &mut u64) -> ImageOutcome {
         .unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// Deposits `request` on `board`: the test fails here when it comes back.
-fn deposit(board: &OutputBoard, request: StageRequest) -> StageLease {
-    match board.add_stage(request) {
-        Ok(lease) => lease,
-        Err(request) => panic!("the request of {} came back", request.name.as_str()),
-    }
-}
-
-/// The stage of `lease` and the generation of its place, once added: the test fails otherwise.
-fn added(lease: &mut StageLease) -> (OutputId, u32) {
-    match lease.state() {
-        StageState::Added { output, generation } => (output, generation),
-        state => panic!("the stage was not added: {state:?}"),
-    }
-}
-
 /// A conductor on `scheduler`, the calling thread attached as its conductor, on `board`, woken
 /// by `handle`, driven as `drive`.
 fn conductor_on(
@@ -249,45 +216,6 @@ fn conductor_on(
     drive: ConductorDrive,
 ) -> FrameConductor {
     conductor_with(scheduler, board, handle, drive, &FrameSettings::default())
-}
-
-/// The same, of `settings`.
-fn conductor_with(
-    scheduler: &Scheduler,
-    board: OutputBoard,
-    handle: &WakeHandle,
-    drive: ConductorDrive,
-    settings: &FrameSettings,
-) -> FrameConductor {
-    try_conductor_with(scheduler, board, handle, drive, settings)
-        .unwrap_or_else(|error| panic!("the conductor did not start: {error}"))
-}
-
-/// The same, its refusal given back.
-fn try_conductor_with(
-    scheduler: &Scheduler,
-    board: OutputBoard,
-    handle: &WakeHandle,
-    drive: ConductorDrive,
-    settings: &FrameSettings,
-) -> Result<FrameConductor, FrameError> {
-    let attached = scheduler
-        .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
-        .unwrap_or_else(|error| panic!("the conductor was not attached: {error}"));
-    let waiter = ParkWaiter::woken_by(
-        handle.clone(),
-        scheduler.clock(),
-        NanoDuration(0),
-        wakes(settings.wait_precision_window),
-    );
-    FrameConductor::with_output_board(
-        settings,
-        Box::new(waiter),
-        attached,
-        scheduler,
-        drive,
-        board,
-    )
 }
 
 /// A board of `settings` (`board_on`), its handle, and a conductor on it driven as
@@ -301,77 +229,12 @@ fn owned_conductor(
     (board, handle, conductor)
 }
 
-/// A board of `settings` on the clock of `scheduler`, woken by the handle of the calling thread,
-/// and that handle: the board, given to the modules, is made before the conductor, as a host
-/// makes it.
-fn board_on(scheduler: &Scheduler, settings: &OutputBoardSettings) -> (OutputBoard, WakeHandle) {
-    let handle = WakeHandle::of_current_thread();
-    let board = OutputBoard::new(handle.clone(), scheduler.clock(), BOARD_MODULES, settings);
-    (board, handle)
-}
-
-/// A board of `board_settings` and a rig on it, its scheduler of `config`, its conductor driven
-/// as `drive`.
-fn board_rig(
-    config: &SchedulerConfig,
-    board_settings: &OutputBoardSettings,
-    drive: ConductorDrive,
-) -> (Rig, OutputBoard) {
-    board_rig_with(config, board_settings, drive, &FrameSettings::default())
-}
-
-/// The same, its conductor of `settings`.
-fn board_rig_with(
-    config: &SchedulerConfig,
-    board_settings: &OutputBoardSettings,
-    drive: ConductorDrive,
-    settings: &FrameSettings,
-) -> (Rig, OutputBoard) {
-    let scheduler = start_scheduler(config);
-    let (board, handle) = board_on(&scheduler, board_settings);
-    let conductor = conductor_with(&scheduler, board.clone(), &handle, drive, settings);
-    let rig = Rig {
-        conductor,
-        scheduler,
-        services: NoServices,
-    };
-    (rig, board)
-}
-
 /// The settings of a board whose requests in flight are bounded by `bound`.
 fn bounded(bound: u32) -> OutputBoardSettings {
     OutputBoardSettings {
         stage_requests_max: bound,
         ..OutputBoardSettings::default()
     }
-}
-
-/// The registry of the commands `frame.*`, with the reading end of a board of the state set on
-/// the conductor of `rig`, and the board of the outputs published.
-fn watched(rig: &mut Rig, board: &OutputBoard) -> Registry {
-    let (status, reader) = StatusBoard::new();
-    rig.conductor.set_status_board(Some(Box::new(status)));
-    test_registry(
-        &[&FRAME_SET],
-        vec![Box::new(reader), Box::new(board.clone())],
-    )
-    .unwrap_or_else(|said| panic!("{said}"))
-}
-
-/// A registry of the commands `frame.*` that `board` sends its events to, and the topics `names`
-/// listened to in it, with their sorter.
-fn events_of(board: &OutputBoard, names: &[&str]) -> (Arc<Registry>, Vec<TopicId>, EventSorter) {
-    let events =
-        Arc::new(test_registry(&[&FRAME_SET], Vec::new()).unwrap_or_else(|said| panic!("{said}")));
-    assert!(board.send_events_to(Arc::clone(&events)));
-    let (topics, sorter) =
-        listen(&events, names, SourceId::live(7)).unwrap_or_else(|said| panic!("{said}"));
-    (events, topics, sorter)
-}
-
-/// What `frame.status` answers now.
-fn status(registry: &Registry) -> FrameStatus {
-    result_at_once(registry, FrameStatusCommand::NAME, "{}")
 }
 
 #[test]
@@ -818,30 +681,9 @@ fn a_refused_add_is_undone() {
             free
         };
         // A graph whose node runs on an attached thread gone: refused at its installation.
-        let gone = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    rig.scheduler
-                        .attach_current_thread(
-                            AttachedRole::Participant("test.gone"),
-                            CoreOccupancy::Sleeping,
-                        )
-                        .ok()
-                        .and_then(|attached| attached.id())
-                })
-                .join()
-                .ok()
-                .flatten()
-        });
-        let Some(gone) = gone else {
-            panic!("an attached thread had a place");
-        };
+        let gone = gone_thread(&rig.scheduler);
         let unplaced = |scheduler: &Scheduler| {
-            let mut node = exclusive_node("test.unplaced", TEST_MODULE, |_, _| {
-                Ok(ExclusiveOutcome::Finish)
-            });
-            node.affinity = Some(gone);
-            t3dd_tasks::test_support::bound(scheduler, GraphSpec::new("test.unplaced", vec![node]))
+            unplaced_graph(scheduler, gone, |_, _| Ok(ExclusiveOutcome::Finish))
         };
         // The first stage fits the port the conductor started with.
         let mut main = deposit(&board, quiet(&rig.scheduler, "main"));
@@ -877,19 +719,6 @@ fn a_refused_add_is_undone() {
         let (place, _) = added(&mut next);
         assert_eq!(place.to_raw(), 0, "the place given back taken again");
     });
-}
-
-/// The conductor of `rig` closed: its counts.
-fn close(rig: Rig) -> (t3dd_frame::conductor::ConductorStatus, Scheduler) {
-    let Rig {
-        conductor,
-        scheduler,
-        mut services,
-    } = rig;
-    let status = conductor
-        .close(&scheduler, &mut services)
-        .unwrap_or_else(|error| panic!("{error}"));
-    (status, scheduler)
 }
 
 #[test]
@@ -1239,14 +1068,8 @@ fn stage_events_are_emitted() {
         rig.settle(Nanos(start.0 + MS));
         events.sort_events(&mut sorter);
         // The words of each event of the topic of rank `rank` in `topics`.
-        let words_of = |rank: usize| -> Vec<t3dd_command::EventPayload> {
-            events
-                .read_events(topics.get(rank..=rank).unwrap_or_default(), 0, usize::MAX)
-                .events
-                .iter()
-                .map(|event| event.payload)
-                .collect()
-        };
+        let words_of =
+            |rank: usize| payloads_of(&events, topics.get(rank..=rank).unwrap_or_default());
         let name = u64::from(
             t3dd_collections::find_name("window")
                 .unwrap_or_else(|| panic!("the name kept"))
@@ -1440,13 +1263,7 @@ fn a_stage_that_leaves_asks_no_image_while_the_main_lot_is_out() {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let board = rig.conductor.output_board();
         let held = Arc::new(AtomicBool::new(false));
-        let service = {
-            let held = Arc::clone(&held);
-            graph_of(&rig.scheduler, "test.held_service", move |_, _| {
-                held_while(&held);
-                Ok(ExclusiveOutcome::Finish)
-            })
-        };
+        let service = held_service(&rig.scheduler, &held);
         let probe = Arc::new(Probe::default());
         let track = rig.add_track_with(
             l2_common::spec("stages.held", Rate::whole(120), StepMode::Fixed, true),
@@ -1476,7 +1293,9 @@ fn a_stage_that_leaves_asks_no_image_while_the_main_lot_is_out() {
         rig.ask_service(track);
         rig.cycle(Nanos(start + 2 * MS));
         drop(shots_held);
-        wait_for("its image ended", || shots.done() == 1);
+        // Its lot back in the port, not its drawing ended: the lot comes back only after, and the
+        // cycles below take it back.
+        wait_for("its image home", || rig.conductor.lots_back() == 1);
         for ms in 3..10 {
             rig.cycle(Nanos(start + ms * MS));
         }

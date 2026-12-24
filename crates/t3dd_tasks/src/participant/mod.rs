@@ -9,6 +9,7 @@ mod check;
 mod config;
 mod context;
 mod error;
+mod loop_player;
 mod perf_hint;
 mod post;
 mod rest;
@@ -22,6 +23,7 @@ mod worker;
 
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::task::Waker;
 use std::thread::Thread;
 
 use atomic_refcell::AtomicRefCell;
@@ -43,6 +45,9 @@ pub use config::{
 };
 pub use context::{NodeRank, TaskContext};
 pub use error::{SettingNumber, TaskError, codes};
+pub(crate) use loop_player::PlayingLoop;
+use loop_player::wake_loops;
+pub use loop_player::{LoopPlayer, LoopSleep};
 pub use perf_hint::{NoPerfHint, OsThreadId, PerfHintSink, PerfHintState};
 pub use scheduler::{
     ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerControl,
@@ -474,6 +479,47 @@ impl SlotState {
     }
 }
 
+/// The thread of a place, and what wakes it.
+pub(crate) struct PlacedThread {
+    thread: Thread,
+    /// What ends the sleep of a loop whose player holds the place: a loop may sleep otherwise than
+    /// on the park of its thread. None for any other participant.
+    of_loop: Option<Waker>,
+}
+
+impl PlacedThread {
+    /// The calling thread, which sleeps on its park alone.
+    pub(crate) fn current() -> Self {
+        Self {
+            thread: std::thread::current(),
+            of_loop: None,
+        }
+    }
+
+    /// The calling thread, whose loop `waker` wakes.
+    pub(crate) fn of_loop(waker: Waker) -> Self {
+        Self {
+            of_loop: Some(waker),
+            ..Self::current()
+        }
+    }
+
+    /// Wakes it: its park, and the sleep of its loop. Allocates nothing.
+    #[inline]
+    pub(crate) fn wake(&self) {
+        self.thread.unpark();
+        if let Some(waker) = &self.of_loop {
+            waker.wake_by_ref();
+        }
+    }
+
+    /// The thread, as the tests tell two apart.
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> std::thread::ThreadId {
+        self.thread.id()
+    }
+}
+
 /// A domain that is not known.
 pub(crate) const NO_DOMAIN: u32 = u32::MAX;
 
@@ -490,7 +536,7 @@ pub(crate) struct ParticipantSlot {
     /// What others read of it.
     pub(crate) state: CacheAligned<SlotState>,
     /// Its thread, to wake it.
-    pub(crate) thread: AtomicRefCell<Option<Thread>>,
+    pub(crate) thread: AtomicRefCell<Option<PlacedThread>>,
     /// Its counters.
     pub(crate) counters: Counters,
     /// Held by the worker of the place while a stop may wait for it: from the first act of its
@@ -947,6 +993,10 @@ pub(crate) struct Shared {
     /// applications led at once, from two clones of `SchedulerControl`, run one after the other
     /// and never leave the settings of one with the workers of the other. Off the frame.
     pub(crate) applying: Mutex<()>,
+    /// The loops that play the work of a family without a worker, each woken when a family loses
+    /// its last worker by a change of the settings (`loop_player`). Taken when a player is made or
+    /// falls and by an application of the settings, never on the way of a task or of an image.
+    pub(crate) loops: Mutex<Vec<PlayingLoop>>,
     /// The attachments of threads made, each numbered by it (`ParticipantSlot::attachment`).
     pub(crate) attachments: AtomicU64,
     /// The latest application whose classes a waited worker refused (`waited_class_refused`,
@@ -1246,6 +1296,24 @@ pub(crate) struct WaitedTestHooks {
     /// its takes while this is set, given by the thread that starts the scheduler
     /// (`WAITED_HELD_IN_TAKE_AT_BIRTH`, test (z), which lets it go after its first take).
     pub(crate) hold_in_take_given: Option<std::sync::Arc<AtomicBool>>,
+    /// How many wakes of a waited worker still wait, on the thread that wakes it, until one is
+    /// asleep again: that thread as slow as a loaded machine makes it.
+    pub(crate) asleep_again_waits: AtomicU32,
+    /// The same for the wakes of every worker asleep of the two families (`sleep::wake_all`).
+    pub(crate) families_asleep_again_waits: AtomicU32,
+}
+
+#[cfg(test)]
+impl WaitedTestHooks {
+    /// Waits until a worker of `sleepers` is asleep, while `waits` asks it.
+    pub(crate) fn wait_asleep_again(waits: &AtomicU32, sleepers: &ParticipantMask) {
+        let asked = waits.try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+            left.checked_sub(1)
+        });
+        if asked.is_ok() {
+            let _asleep = test_waits::until(|| !sleepers.is_empty(Ordering::SeqCst));
+        }
+    }
 }
 
 /// Tests only: the system's answer to a pose of a class, forced (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), as Linux gives

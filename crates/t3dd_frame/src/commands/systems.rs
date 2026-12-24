@@ -11,6 +11,8 @@
 //!   that it still has, and the conductor switches their nodes off when it installs it, before
 //!   its first run. Until then the systems of the graph before stay in the table: a graph the
 //!   scheduler refuses leaves them as they were.
+//! - **Off, a system costs nothing.** A switch also tells the sleep of the track: neither the
+//!   policy of a system switched off nor its deadline keeps the track awake (`crate::idle`).
 //! - **Joined by the rank.** The runs, the skips and the times are the scheduler's, read by the
 //!   rank of each node when a command asks.
 
@@ -32,6 +34,7 @@ use t3dd_tasks::{GraphError, GraphSlot, NodeReading, Scheduler, SchedulerHandle}
 
 use super::declared::{SYSTEM_DISABLED, SYSTEM_ENABLED};
 use super::{SystemDescribeCommand, SystemListCommand};
+use crate::idle::AwakeSystems;
 use crate::step::codes::{SYSTEM_SWITCH_DIVERGES, UNKNOWN_SYSTEM};
 use crate::step::{PhaseName, STEP_GRAPH};
 
@@ -73,6 +76,8 @@ struct SystemsOfGraph {
     /// place was emptied.
     installed: Option<GraphSlot>,
     systems: GraphSystems,
+    /// Those that keep the track awake, shared with the closing node of the graph.
+    awake: Arc<AwakeSystems>,
     /// The names of what each system writes, in the order of `GraphSystems::systems`.
     writes: Vec<Vec<&'static str>>,
 }
@@ -84,6 +89,13 @@ impl SystemsOfGraph {
             .systems()
             .map(|system| system.name())
             .chain(self.systems.left_out())
+    }
+
+    /// The system `name`, switched in the scheduler, holds the sleep of the track no more (`on`
+    /// false), or as before: its policy and its deadline. Allocates nothing.
+    fn switch_sleep(&self, name: &str, on: bool) {
+        self.awake.switch(name, on);
+        self.systems.switch_deadline(name, on);
     }
 }
 
@@ -103,9 +115,15 @@ pub enum SwitchRefused {
 
 impl StepSystems {
     /// Places in `world` the systems of the graph `graph` just bound to it, which wait for its
-    /// installation: those in force stay until then, those that waited go. A world that does not
+    /// installation, with those that keep the track awake (`awake`): those in force stay until
+    /// then, those that waited go. A world that does not
     /// declare the resources of the step takes none. Off the frame.
-    pub(crate) fn place(world: &mut World, graph: t3dd_ecs::GraphSlot, systems: GraphSystems) {
+    pub(crate) fn place(
+        world: &mut World,
+        graph: t3dd_ecs::GraphSlot,
+        systems: GraphSystems,
+        awake: Arc<AwakeSystems>,
+    ) {
         if world.types().resources().key_of::<Self>().is_none() {
             return;
         }
@@ -125,6 +143,7 @@ impl StepSystems {
             graph,
             installed: None,
             systems,
+            awake,
             writes,
         });
         let mut table = Self {
@@ -158,9 +177,10 @@ impl StepSystems {
         table.forget_names_gone();
         let of = table.graphs.iter().find(|of| of.graph == STEP_GRAPH)?;
         for system in of.systems.systems() {
-            if table.switched_off.contains(&system.name())
-                && let Err(error) = scheduler.switch_system(slot, system.rank(), false)
-            {
+            if !table.switched_off.contains(&system.name()) {
+                continue;
+            }
+            if let Err(error) = scheduler.switch_system(slot, system.rank(), false) {
                 t3dd_journal::journal!(
                     warn,
                     crate::CHANNEL,
@@ -168,9 +188,23 @@ impl StepSystems {
                     system.name(),
                     error.code().as_str()
                 );
+            } else {
+                of.switch_sleep(system.name(), false);
             }
         }
         before
+    }
+
+    /// Whether the graph of steps installed in `world` holds systems that came in since the last
+    /// look (`AwakeSystems::came_in`): after a lot of service that installed the graph, or switched
+    /// on a module that has a system in it.
+    pub(crate) fn came_in(world: &World) -> bool {
+        world.resource::<Self>().is_ok_and(|table| {
+            table
+                .graphs
+                .iter()
+                .any(|of| of.graph == STEP_GRAPH && of.installed.is_some() && of.awake.came_in())
+        })
     }
 
     /// The scheduler refused the graph of steps bound last to `world`, and the graph before
@@ -275,6 +309,9 @@ impl StepSystems {
             // The nodes already switched go back to what the table says.
             let _ = self.switch_nodes(scheduler, name, !was_off, &mut false);
             return Err(SwitchRefused::Scheduler(error));
+        }
+        for of in &self.graphs {
+            of.switch_sleep(name, on);
         }
         if on {
             self.switched_off.retain(|off| *off != name);

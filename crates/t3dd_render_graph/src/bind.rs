@@ -5,8 +5,15 @@
 //! image only reads: the index of each use, the cuts of its boundary as the card names them, and
 //! the header of its tape (its resources and their accesses). Off the image; the image poses
 //! these lists, one write each.
+//!
+//! A current import (R5.1) has no object here: its owner changes its texture at any image. Its
+//! places in the lists hold a blank object and are noted (`CurrentPlace`); a unit that touches it
+//! copies its lists into a room of its own (`CasePatch`), reserved now, and writes the texture of
+//! the image there.
 
 use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use t3dd_gpu::{
     AccessMask, BindIndex, BufferId, BufferRange, BufferRef, ColorAttachment, DeclaredAccess,
@@ -17,8 +24,10 @@ use t3dd_gpu::{
 use crate::compile::CompiledRenderGraph;
 use crate::compile::cuts::{FormCut, aliased, entering_access, has_layouts, origin_levels};
 use crate::compile::graph::ResourceRole;
+use crate::current::CurrentSlots;
 use crate::declare::{ResourceOrigin, UseKind};
 use crate::error::RenderGraphError;
+use crate::output::ImageEnd;
 use crate::record::Bound;
 
 /// One object of the card for a resource of a form, and the index a shader reads it by.
@@ -28,17 +37,24 @@ pub enum CardObject {
     Texture {
         /// The texture.
         texture: TextureId,
-        /// The index of its view.
+        /// The index of its view; that of the neutral texture when no shader reads or writes it.
         index: BindIndex,
     },
     /// A buffer.
     Buffer {
         /// The buffer.
         buffer: BufferId,
-        /// The index of its view.
+        /// The index of its view; that of the neutral buffer when no shader reads or writes it.
         index: BindIndex,
         /// Its bytes.
         bytes: u64,
+    },
+    /// The place of a current import, whose texture each image reads in its cell.
+    Current {
+        /// What holds its place until an image writes its texture there: the neutral texture.
+        blank: TextureId,
+        /// The index of the view of `blank`.
+        index: BindIndex,
     },
 }
 
@@ -46,7 +62,9 @@ impl CardObject {
     /// The object as the cuts name it.
     const fn device(self) -> DeviceObject {
         match self {
-            Self::Texture { texture, .. } => DeviceObject::Texture(texture),
+            Self::Texture { texture, .. } | Self::Current { blank: texture, .. } => {
+                DeviceObject::Texture(texture)
+            }
             Self::Buffer { buffer, .. } => DeviceObject::Buffer(buffer),
         }
     }
@@ -54,7 +72,11 @@ impl CardObject {
     /// What a use of it resolves to.
     const fn bound(self) -> Bound {
         match self {
-            Self::Texture { texture, index } => Bound::Texture { texture, index },
+            Self::Texture { texture, index }
+            | Self::Current {
+                blank: texture,
+                index,
+            } => Bound::Texture { texture, index },
             Self::Buffer {
                 buffer,
                 index,
@@ -69,6 +91,33 @@ impl CardObject {
             },
         }
     }
+}
+
+/// The list of a case a place lies in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PlaceIn {
+    /// What each use resolves to; the layout the use needs.
+    Bound(Layout),
+    /// The cuts at the entry.
+    Entry,
+    /// The cuts at the entry on heaps a form before used, when they are a list of their own.
+    TakingOver,
+    /// The cuts at the exit.
+    Exit,
+    /// The header.
+    Access,
+    /// The colour targets.
+    Color,
+}
+
+/// One place of a case that names a current import: each image writes its texture there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct CurrentPlace {
+    list: PlaceIn,
+    /// Its rank in that list.
+    at: usize,
+    /// The import, by its rank in the form.
+    resource: u32,
 }
 
 /// What one pass reads at one case: the index of each use, at the rank of the use; the cuts at
@@ -90,6 +139,8 @@ pub struct BoundCase<'a> {
     pub(crate) colors: &'a [ColorAttachment],
     /// The depth target of a render pass.
     pub(crate) depth: Option<DepthAttachment>,
+    /// The places of its lists that name a current import.
+    current: &'a [CurrentPlace],
 }
 
 impl<'a> BoundCase<'a> {
@@ -101,6 +152,13 @@ impl<'a> BoundCase<'a> {
     /// The cuts at the exit of the pass.
     pub fn exit(&self) -> &'a [SyncCut] {
         self.exit
+    }
+
+    /// Whether its cuts on heaps a form before used are a list of their own.
+    fn has_own_taking_over(&self) -> bool {
+        self.current
+            .iter()
+            .any(|place| place.list == PlaceIn::TakingOver)
     }
 
     /// The resources the pass declares in the header of its tape, and their accesses.
@@ -121,6 +179,7 @@ struct CaseRanges {
     accesses: Range<usize>,
     colors: Range<usize>,
     depth: Option<DepthAttachment>,
+    current: Range<usize>,
 }
 
 /// A form bound to the objects of the card: per pass, one case per place of its kept tapes, every
@@ -134,9 +193,16 @@ pub struct BoundForm {
     cuts: Vec<SyncCut>,
     accesses: Vec<DeclaredAccess>,
     colors: Vec<ColorAttachment>,
+    current: Vec<CurrentPlace>,
+    first: FirstLayouts,
 }
 
 impl BoundForm {
+    /// What lays its textures just made out, at the head of its first image.
+    pub(crate) fn first_layouts(&self) -> &FirstLayouts {
+        &self.first
+    }
+
     /// What the pass at `position` reads at the case `case` (modulo its cases).
     pub fn case(&self, position: usize, case: u32) -> Option<BoundCase<'_>> {
         let &(first, count) = self.passes.get(position)?;
@@ -151,6 +217,7 @@ impl BoundForm {
             accesses: self.accesses.get(ranges.accesses.clone())?,
             colors: self.colors.get(ranges.colors.clone())?,
             depth: ranges.depth,
+            current: self.current.get(ranges.current.clone())?,
         })
     }
 
@@ -186,6 +253,162 @@ impl BoundForm {
         self.cases
             .get(rank)
             .is_some_and(|ranges| ranges.taking_over != ranges.entry)
+    }
+}
+
+/// Fixed (structure): the lists of a case a unit may write: its uses, its cuts at the entry, on
+/// heaps a form before used and at the exit, its header, its colour targets.
+const CASE_LISTS: usize = 6;
+
+/// The lists of one unit that touches a current import: those of its case copied, the texture of
+/// the image written in its places. Its room is reserved with the form: an image allocates
+/// nothing.
+#[derive(Debug, Default)]
+pub(crate) struct CasePatch {
+    bound: Vec<Bound>,
+    entry: Vec<SyncCut>,
+    taking_over: Vec<SyncCut>,
+    exit: Vec<SyncCut>,
+    accesses: Vec<DeclaredAccess>,
+    colors: Vec<ColorAttachment>,
+}
+
+impl CasePatch {
+    /// The room of a unit of the pass at `position` of `form`, any of its cases.
+    pub(crate) fn of(form: &BoundForm, position: usize) -> Self {
+        let mut room = [0usize; CASE_LISTS];
+        let cases = form.passes.get(position).map_or(0, |&(_, count)| count);
+        for case in (0..cases).filter_map(|case| form.case(position, case)) {
+            // A first entry may add a change of layout per place of a use.
+            let entries = case
+                .current
+                .iter()
+                .filter(|place| matches!(place.list, PlaceIn::Bound(_)))
+                .count();
+            let sizes = [
+                case.bound.len(),
+                case.entry.len() + entries,
+                case.taking_over.len() + entries,
+                case.exit.len(),
+                case.accesses.len(),
+                case.colors.len(),
+            ];
+            for (most, size) in room.iter_mut().zip(sizes) {
+                *most = size.max(*most);
+            }
+        }
+        let [bound, entry, taking_over, exit, accesses, colors] = room;
+        Self {
+            bound: Vec::with_capacity(bound),
+            entry: Vec::with_capacity(entry),
+            taking_over: Vec::with_capacity(taking_over),
+            exit: Vec::with_capacity(exit),
+            accesses: Vec::with_capacity(accesses),
+            colors: Vec::with_capacity(colors),
+        }
+    }
+
+    /// The case `case` of the pass at `position` with the textures `current` of this image in
+    /// its places; the first entry of a texture without content leaves from an undefined layout.
+    pub(crate) fn fill<'p>(
+        &'p mut self,
+        case: &BoundCase<'_>,
+        current: &CurrentSlots,
+        position: usize,
+    ) -> BoundCase<'p> {
+        copy_into(&mut self.bound, case.bound);
+        copy_into(&mut self.entry, case.entry);
+        copy_into(&mut self.taking_over, case.taking_over);
+        copy_into(&mut self.exit, case.exit);
+        copy_into(&mut self.accesses, case.accesses);
+        copy_into(&mut self.colors, case.colors);
+        let own = case.has_own_taking_over();
+        for place in case.current {
+            let Some(texture) = current.texture(place.resource).map(|read| read.texture) else {
+                continue;
+            };
+            match place.list {
+                PlaceIn::Bound(_) => {
+                    if let Some(Bound::Texture { texture: slot, .. }) = self.bound.get_mut(place.at)
+                    {
+                        *slot = texture;
+                    }
+                }
+                PlaceIn::Entry => {
+                    name_texture(self.entry.get_mut(place.at), texture);
+                    if !own {
+                        name_texture(self.taking_over.get_mut(place.at), texture);
+                    }
+                }
+                PlaceIn::TakingOver => name_texture(self.taking_over.get_mut(place.at), texture),
+                PlaceIn::Exit => name_texture(self.exit.get_mut(place.at), texture),
+                PlaceIn::Access => {
+                    if let Some(access) = self.accesses.get_mut(place.at) {
+                        access.resource = DeviceObject::Texture(texture);
+                    }
+                }
+                PlaceIn::Color => {
+                    if let Some(color) = self.colors.get_mut(place.at) {
+                        color.target = TextureRegion::corner(texture);
+                    }
+                }
+            }
+        }
+        for place in case.current {
+            if let PlaceIn::Bound(layout) = place.list
+                && current.enters_first_at(place.resource, position)
+                && let Some(read) = current.texture(place.resource)
+            {
+                enter_without_content(&mut self.entry, read.texture, layout);
+                enter_without_content(&mut self.taking_over, read.texture, layout);
+            }
+        }
+        BoundCase {
+            rank: case.rank,
+            bound: &self.bound,
+            entry: &self.entry,
+            taking_over: &self.taking_over,
+            exit: &self.exit,
+            accesses: &self.accesses,
+            colors: &self.colors,
+            depth: case.depth,
+            current: &[],
+        }
+    }
+}
+
+/// `from` copied into `list`, emptied first: within its room, nothing allocated.
+fn copy_into<T: Copy>(list: &mut Vec<T>, from: &[T]) {
+    list.clear();
+    list.extend_from_slice(from);
+}
+
+/// Writes `texture` as the texture the cut `cut` names.
+fn name_texture(cut: Option<&mut SyncCut>, texture: TextureId) {
+    if let Some(SyncCut::Layout { texture: slot, .. } | SyncCut::Discard { texture: slot }) = cut {
+        *slot = texture;
+    }
+}
+
+/// Makes the first change of layout of `texture` in `cuts` leave from an undefined layout, or
+/// adds one to `layout`, the layout its use needs, when the import enters in it already.
+fn enter_without_content(cuts: &mut Vec<SyncCut>, texture: TextureId, layout: Layout) {
+    let first = cuts.iter_mut().find_map(|cut| match cut {
+        SyncCut::Layout {
+            texture: named,
+            from,
+            ..
+        } if *named == texture => Some(from),
+        _ => None,
+    });
+    match first {
+        Some(from) => *from = Layout::Undefined,
+        None => cuts.push(SyncCut::Layout {
+            texture,
+            range: SubresourceRange::FIRST_LEVEL,
+            from: Layout::Undefined,
+            to: layout,
+        }),
     }
 }
 
@@ -249,12 +472,14 @@ fn card_cut(
             from,
             to,
         } => match object_at(form, objects, resource, case, cycle)? {
-            CardObject::Texture { texture, .. } => Some(SyncCut::Layout {
-                texture,
-                range,
-                from,
-                to,
-            }),
+            CardObject::Texture { texture, .. } | CardObject::Current { blank: texture, .. } => {
+                Some(SyncCut::Layout {
+                    texture,
+                    range,
+                    from,
+                    to,
+                })
+            }
             CardObject::Buffer { .. } => None,
         },
         FormCut::Alias { before, after } => Some(SyncCut::Alias {
@@ -264,25 +489,142 @@ fn card_cut(
             after: object_at(form, objects, after, case, cycle)?.device(),
         }),
         FormCut::Discard { resource } => match object_at(form, objects, resource, case, cycle)? {
-            CardObject::Texture { texture, .. } => Some(SyncCut::Discard { texture }),
+            CardObject::Texture { texture, .. } | CardObject::Current { blank: texture, .. } => {
+                Some(SyncCut::Discard { texture })
+            }
             CardObject::Buffer { .. } => None,
         },
     })
 }
 
+/// The current import whose texture the cut `cut` of `form` names; `None` for any other cut.
+fn current_named(form: &CompiledRenderGraph, cut: FormCut) -> Option<u32> {
+    let (FormCut::Layout { resource, .. } | FormCut::Discard { resource }) = cut else {
+        return None;
+    };
+    form.resource(resource)?.origin.current().map(|_| resource)
+}
+
+/// The cuts of a form being bound, each with the current import it names.
+#[derive(Default)]
+struct BoundCuts {
+    cuts: Vec<SyncCut>,
+    /// By the rank of the cut: the current import it names.
+    named: Vec<Option<u32>>,
+}
+
+impl BoundCuts {
+    /// The cuts so far.
+    fn len(&self) -> usize {
+        self.cuts.len()
+    }
+
+    /// Adds `cut`, which names the current import `named`.
+    fn push(&mut self, cut: SyncCut, named: Option<u32>) {
+        self.cuts.push(cut);
+        self.named.push(named);
+    }
+
+    /// Adds the cuts `cuts` of `form` as the card names them, at the case and the cycle `turn`.
+    fn extend(
+        &mut self,
+        form: &CompiledRenderGraph,
+        objects: &[Vec<CardObject>],
+        cuts: &[FormCut],
+        turn: (u32, u32),
+    ) -> Result<(), RenderGraphError> {
+        for &cut in cuts {
+            if let Some(card) = card_cut(form, objects, cut, turn)? {
+                self.push(card, current_named(form, cut));
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds again each cut of the range `range` that `keep` keeps.
+    fn repeat(&mut self, range: Range<usize>, keep: impl Fn(&SyncCut) -> bool) {
+        for at in range {
+            if let (Some(&cut), Some(&named)) = (self.cuts.get(at), self.named.get(at))
+                && keep(&cut)
+            {
+                self.push(cut, named);
+            }
+        }
+    }
+
+    /// The places of the range `range` that name a current import, in the list `list`.
+    fn places(
+        &self,
+        range: Range<usize>,
+        list: PlaceIn,
+    ) -> impl Iterator<Item = CurrentPlace> + '_ {
+        self.named
+            .get(range)
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+            .filter_map(move |(at, named)| {
+                named.map(|resource| CurrentPlace { list, at, resource })
+            })
+    }
+}
+
+/// Fixed (structure): the word of textures no image laid out: no form has the number zero.
+const NOT_LAID_OUT: u64 = 0;
+/// Fixed (structure): the word of textures an image that ran laid out: no form has this number.
+const LAID_OUT: u64 = u64::MAX;
+
+/// What lays the textures of a form just made out, once: the cuts, and the accesses their tape
+/// declares. A clone is of the same textures: it knows what the others laid out.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FirstLayouts {
+    pub(crate) cuts: Vec<SyncCut>,
+    pub(crate) accesses: Vec<DeclaredAccess>,
+    /// `NOT_LAID_OUT`, `LAID_OUT`, or the number of the form whose last image poses the cuts, how it
+    /// ended not read yet. Written by the plans of the images of one output, one at a time.
+    laid_by: Arc<AtomicU64>,
+}
+
+impl FirstLayouts {
+    /// Reads how the image that posed the cuts ended: `before`, the last of the output, which `ran`
+    /// or not. By every plan, first: one atomic load once the textures are laid out, or without any.
+    pub(crate) fn settle(&self, before: &ImageEnd, ran: bool) {
+        let form = self.laid_by.load(Ordering::Relaxed);
+        if form == NOT_LAID_OUT || form == LAID_OUT {
+            return;
+        }
+        // The image of another form came between: how that one ended is lost, and it says nothing.
+        let laid = ran && before.form == form;
+        self.laid_by.store(
+            if laid { LAID_OUT } else { NOT_LAID_OUT },
+            Ordering::Relaxed,
+        );
+    }
+
+    /// What the head of an image of the form `form` poses; `None` once an image that ran did.
+    pub(crate) fn due(&self, form: u64) -> Option<&Self> {
+        if self.cuts.is_empty() || self.laid_by.load(Ordering::Relaxed) == LAID_OUT {
+            return None;
+        }
+        self.laid_by.store(form, Ordering::Relaxed);
+        Some(self)
+    }
+}
+
 /// The changes of layout that put the layers of every history of `form` and every texture it
 /// keeps or exports, just made by the card, in the layout their first image assumes they left
-/// the image before with: from a content undefined, once, off the image; and the accesses their
-/// tape declares. Nothing under an API without layouts.
+/// the image before with: from a content undefined, once, at the head of that image (R1.55). Each is
+/// declared written by the stages of the use it enters with: the first pass that touches it waits
+/// for them, as at every image. Nothing under an API without layouts.
 pub(crate) fn first_layouts(
     form: &CompiledRenderGraph,
     objects: &[Vec<CardObject>],
-) -> (Vec<SyncCut>, Vec<DeclaredAccess>) {
-    let mut cuts = Vec::new();
-    let mut accesses = Vec::new();
+) -> FirstLayouts {
+    let mut first = FirstLayouts::default();
     if !has_layouts(form.api) {
-        return (cuts, accesses);
+        return first;
     }
+    let mut waiting = (StageMask::NONE, AccessMask::NONE);
     // The layers of a history, a texture kept or exported: made with each form, they enter
     // its first image as the image before would have left them.
     for (resource, list) in form.resources.iter().zip(objects) {
@@ -298,7 +640,7 @@ pub(crate) fn first_layouts(
             let CardObject::Texture { texture, .. } = *object else {
                 continue;
             };
-            cuts.push(SyncCut::Layout {
+            first.cuts.push(SyncCut::Layout {
                 texture,
                 range: SubresourceRange {
                     first_mip: 0,
@@ -309,15 +651,31 @@ pub(crate) fn first_layouts(
                 from: Layout::Undefined,
                 to: entering.layout,
             });
-            accesses.push(DeclaredAccess {
+            first.accesses.push(DeclaredAccess {
                 resource: DeviceObject::Texture(texture),
-                stages: StageMask::COPY,
-                accesses: AccessMask::COPY_WRITE,
+                stages: entering.stages,
+                accesses: entering.accesses,
                 writes: true,
             });
+            waiting = (
+                waiting.0.with(entering.stages),
+                waiting.1.with(entering.accesses),
+            );
         }
     }
-    (cuts, accesses)
+    if !waiting.0.is_empty() {
+        // The changes run before the stages the first passes wait for.
+        first.cuts.insert(
+            0,
+            SyncCut::Stages {
+                before: StageMask::ALL,
+                after: waiting.0,
+                before_access: AccessMask::NONE,
+                after_access: waiting.1,
+            },
+        );
+    }
+    first
 }
 
 /// The cuts at the entry of the pass at `position`, at `case` of its cycle `cycle`, the first time
@@ -331,7 +689,7 @@ fn taking_over(
     needs_alias: &[bool],
     (position, case, cycle): (usize, u32, u32),
     entry: Range<usize>,
-    cuts: &mut Vec<SyncCut>,
+    cuts: &mut BoundCuts,
 ) -> Result<Range<usize>, RenderGraphError> {
     let here = t3dd_base::saturated_u32(position);
     let first_here = |resource: u32| {
@@ -347,29 +705,22 @@ fn taking_over(
     }
     let start = cuts.len();
     let is_stages = |cut: &SyncCut| matches!(cut, SyncCut::Stages { .. });
-    for at in entry.clone() {
-        if let Some(&cut) = cuts.get(at).filter(|cut| is_stages(cut)) {
-            cuts.push(cut);
-        }
-    }
+    cuts.repeat(entry.clone(), is_stages);
     for used in uses.iter().filter(|used| first_here(used.resource)) {
         let after = object_at(form, objects, used.resource, case, cycle)?.device();
-        let posed = cuts.get(start..).is_some_and(|mine| {
+        let posed = cuts.cuts.get(start..).is_some_and(|mine| {
             mine.iter()
                 .any(|cut| matches!(cut, SyncCut::Alias { after: other, .. } if *other == after))
         });
         if !posed {
-            cuts.push(SyncCut::Alias {
+            let alias = SyncCut::Alias {
                 before: None,
                 after,
-            });
+            };
+            cuts.push(alias, None);
         }
     }
-    for at in entry {
-        if let Some(&cut) = cuts.get(at).filter(|cut| !is_stages(cut)) {
-            cuts.push(cut);
-        }
-    }
+    cuts.repeat(entry, |cut| !is_stages(cut));
     Ok(start..cuts.len())
 }
 
@@ -393,6 +744,9 @@ pub fn bind(
         form.resources.iter().map(|resource| resource.placed),
         form.scope,
     );
+    let mut cuts = BoundCuts::default();
+    // The current import each line of the header of a case names, by its rank.
+    let mut declared: Vec<Option<u32>> = Vec::new();
     for (position, pass) in form.passes.iter().enumerate() {
         let places = pass.kept_places.max(1);
         bound.passes.push((bound.cases.len(), places));
@@ -401,11 +755,30 @@ pub fn bind(
             let bound_start = bound.bound.len();
             let accesses_start = bound.accesses.len();
             let colors_start = bound.colors.len();
+            let current_start = bound.current.len();
             let mut depth = None;
+            declared.clear();
             for used in uses {
                 let object = object_at(form, objects, used.resource, case, pass.cycle)?;
+                let current = matches!(object, CardObject::Current { .. }).then_some(used.resource);
+                let mut note = |list: PlaceIn, at: usize| {
+                    bound.current.extend(current.map(|resource| CurrentPlace {
+                        list,
+                        at,
+                        resource,
+                    }));
+                };
+                note(
+                    PlaceIn::Bound(used.access.layout),
+                    bound.bound.len() - bound_start,
+                );
+                if matches!(used.kind, UseKind::Color { .. }) {
+                    note(PlaceIn::Color, bound.colors.len() - colors_start);
+                }
                 bound.bound.push(object.bound());
-                if let CardObject::Texture { texture, .. } = object {
+                if let CardObject::Texture { texture, .. }
+                | CardObject::Current { blank: texture, .. } = object
+                {
                     let target = TextureRegion::corner(texture);
                     match used.kind {
                         UseKind::Color { load, store } => bound.colors.push(ColorAttachment {
@@ -424,45 +797,61 @@ pub fn bind(
                     }
                 }
                 let device = object.device();
-                match bound
+                // Two current imports hold the same blank object: told apart by their rank.
+                let same = bound
                     .accesses
                     .get_mut(accesses_start..)
-                    .and_then(|mine| mine.iter_mut().find(|access| access.resource == device))
-                {
+                    .into_iter()
+                    .flatten()
+                    .zip(&declared)
+                    .find(|(access, named)| access.resource == device && **named == current)
+                    .map(|(access, _)| access);
+                match same {
                     Some(access) => {
                         access.stages = access.stages.with(used.access.stages);
                         access.accesses = access.accesses.with(used.access.accesses);
                         access.writes |= used.access.writes;
                     }
-                    None => bound.accesses.push(DeclaredAccess {
-                        resource: device,
-                        stages: used.access.stages,
-                        accesses: used.access.accesses,
-                        writes: used.access.writes,
-                    }),
+                    None => {
+                        bound.accesses.push(DeclaredAccess {
+                            resource: device,
+                            stages: used.access.stages,
+                            accesses: used.access.accesses,
+                            writes: used.access.writes,
+                        });
+                        declared.push(current);
+                    }
                 }
             }
-            let entry_start = bound.cuts.len();
-            for &cut in form.entry_at(position) {
-                bound
-                    .cuts
-                    .extend(card_cut(form, objects, cut, (case, pass.cycle))?);
-            }
-            let exit_start = bound.cuts.len();
-            for &cut in form.exit_at(position) {
-                bound
-                    .cuts
-                    .extend(card_cut(form, objects, cut, (case, pass.cycle))?);
-            }
-            let exit_end = bound.cuts.len();
+            let turn = (case, pass.cycle);
+            let entry_start = cuts.len();
+            cuts.extend(form, objects, form.entry_at(position), turn)?;
+            let exit_start = cuts.len();
+            cuts.extend(form, objects, form.exit_at(position), turn)?;
+            let exit_end = cuts.len();
             let taking_over = taking_over(
                 form,
                 objects,
                 &needs_alias,
                 (position, case, pass.cycle),
                 entry_start..exit_start,
-                &mut bound.cuts,
+                &mut cuts,
             )?;
+            let entry = entry_start..exit_start;
+            let own = (taking_over != entry).then(|| taking_over.clone());
+            let named = cuts
+                .places(entry, PlaceIn::Entry)
+                .chain(cuts.places(own.unwrap_or(0..0), PlaceIn::TakingOver))
+                .chain(cuts.places(exit_start..exit_end, PlaceIn::Exit));
+            bound.current.extend(named);
+            let lines = declared.iter().enumerate().filter_map(|(at, named)| {
+                named.map(|resource| CurrentPlace {
+                    list: PlaceIn::Access,
+                    at,
+                    resource,
+                })
+            });
+            bound.current.extend(lines);
             bound.cases.push(CaseRanges {
                 bound: bound_start..bound.bound.len(),
                 entry: entry_start..exit_start,
@@ -471,9 +860,12 @@ pub fn bind(
                 accesses: accesses_start..bound.accesses.len(),
                 colors: colors_start..bound.colors.len(),
                 depth,
+                current: current_start..bound.current.len(),
             });
         }
     }
+    bound.cuts = cuts.cuts;
+    bound.first = first_layouts(form, objects);
     Ok(bound)
 }
 
@@ -626,9 +1018,9 @@ mod tests {
     }
 
     /// The layers of a history and a texture exported, just made, enter their first image from a
-    /// content undefined, in the layout the form assumes: once, off the image. Fault seen failing:
-    /// the first image of a form changing the layout of a texture from the layout of a read it
-    /// never had.
+    /// content undefined, in the layout the form assumes, before the stages its passes wait for: what
+    /// the form bound to them holds. Fault seen failing: the first image of a form changing the
+    /// layout of a texture from the layout of a read it never had.
     #[test]
     fn the_layers_of_a_new_history_are_laid_out_once() -> Result<(), RenderGraphError> {
         let (mut builder, history) = taa_history();
@@ -644,10 +1036,24 @@ mod tests {
             &small_input(ApiFamily::Vulkan),
             &Flat,
         )?;
-        let (cuts, accesses) = first_layouts(&form, &objects);
-        assert_eq!(cuts.len(), 2, "each layer once: {cuts:?}");
+        let waited = |after| SyncCut::Stages {
+            before: StageMask::ALL,
+            after,
+            before_access: AccessMask::NONE,
+            after_access: AccessMask::SHADER_READ,
+        };
+        let bound = bind(&form, &objects)?;
+        let FirstLayouts { cuts, accesses, .. } = bound.first_layouts();
+        let Some((stages, layers)) = cuts.split_first() else {
+            panic!("the layers laid out");
+        };
+        let shaders = StageMask::VERTEX
+            .with(StageMask::FRAGMENT)
+            .with(StageMask::COMPUTE);
+        assert_eq!(*stages, waited(shaders), "every reader of a history");
+        assert_eq!(layers.len(), 2, "each layer once: {cuts:?}");
         assert_eq!(accesses.len(), 2);
-        assert!(cuts.iter().all(|cut| matches!(
+        assert!(layers.iter().all(|cut| matches!(
             cut,
             SyncCut::Layout {
                 from: Layout::Undefined,
@@ -660,19 +1066,21 @@ mod tests {
         builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
         clear_pass(&mut builder, "draw", view, Box::new(Nothing));
         let kept = compile(&[builder.finish()?], &small_input(ApiFamily::Vulkan), &Flat)?;
-        let (cuts, _) = first_layouts(&kept, &[vec![texture(3)]]);
         assert_eq!(
-            cuts,
-            [SyncCut::Layout {
-                texture: handle(3),
-                range: SubresourceRange::FIRST_LEVEL,
-                from: Layout::Undefined,
-                to: Layout::ShaderRead,
-            }],
+            first_layouts(&kept, &[vec![texture(3)]]).cuts,
+            [
+                waited(StageMask::FRAGMENT),
+                SyncCut::Layout {
+                    texture: handle(3),
+                    range: SubresourceRange::FIRST_LEVEL,
+                    from: Layout::Undefined,
+                    to: Layout::ShaderRead,
+                }
+            ],
             "an export, made with its form, laid out once"
         );
         let metal = compile(&[set], &small_input(ApiFamily::Metal), &Flat)?;
-        assert!(first_layouts(&metal, &objects).0.is_empty());
+        assert!(first_layouts(&metal, &objects).cuts.is_empty());
         Ok(())
     }
 }

@@ -42,35 +42,38 @@ self-test = ["t3dd_controls/self-test"]
 name = "t3dd-editor"
 path = "src/main.rs"
 
-# The window library the design chose, and the handle of the window the bridge borrows.
+# How a line is said to the person, on every system.
 [dependencies]
-arc-swap = { workspace = true }
-winit = { workspace = true }
-raw-window-handle = { workspace = true }
-# The module `window`, on every system: its sets of settings, which the window of settings shows
-# (engine_settings.rs); on macOS, the plan of the place of the buttons of the system the bridge
-# follows, out of full screen and in it: the editor computes no place, it hands this plan to the
-# bridge (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (c)).
-t3dd_platform = { path = "../t3dd_platform" }
+t3dd_base = { path = "../t3dd_base" }
 
-# The bridge exists only on the Apple systems that have Metal; the editor runs on macOS alone.
+# The editor runs on macOS alone: its bridge exists only on the Apple systems that have Metal. On
+# another system the program says so and stops, and takes no other dependency.
 [target.'cfg(target_os = "macos")'.dependencies]
+arc-swap = { workspace = true }
+# The handle of the window the bridge borrows.
+raw-window-handle = { workspace = true }
+# The module `window`: its sets of settings, which the window of settings shows
+# (engine_settings.rs), and the contract of a header drawn by the interface.
+t3dd_platform = { path = "../t3dd_platform" }
+# The module `system_ui`: it keeps the buttons of the system on the header of the window, in and out
+# of full screen, and drags the window by it (own_header.rs).
+t3dd_system_ui = { path = "../t3dd_system_ui" }
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
 # The menus in the bar of menus of the system (Apache-2.0 or MIT; on macOS through `objc2`, which
-# `winit` already takes).
+# the loop of `t3dd_platform` already takes).
 muda = { workspace = true }
 # The alerts and the boxes to open and save a file of the system (MIT; on macOS through `objc2`,
-# which `winit` already takes): a question that loses work, a file to choose, are the system's.
+# which the loop of `t3dd_platform` already takes): a question that loses work, a file to choose, are the system's.
 rfd = { workspace = true }
 # The regional formats of the system (the sign of the decimals of a number) and when the bars of
 # scrolling show, read once at the opening, and the part of a text of the clipboard kept, copied
-# alone (`NSRange`) (MIT; already taken by `winit` and `rfd`).
+# alone (`NSRange`) (MIT; already taken by the loop of `t3dd_platform` and `rfd`).
 objc2-foundation = { workspace = true, features = ["NSLocale", "NSRange", "NSString", "NSUserDefaults"] }
 # The clock of Core Animation, the clock of the times a display link gives (MIT, Zlib or
 # Apache-2.0; already taken by the bridge): an image of an update is presented only before its time.
 objc2-quartz-core = { workspace = true }
 # The clipboard of the system, which every field of text copies to and pastes from (MIT,
-# Zlib or Apache-2.0; already taken by `winit`): its general pasteboard, and one of their own for
+# Zlib or Apache-2.0; already taken by the loop of `t3dd_platform`): its general pasteboard, and one of their own for
 # the tests.
 objc2-app-kit = { workspace = true, features = ["NSPasteboard"] }
 # The world of the swarm: the engine's ECS, the reflection its components carry, the rate and the
@@ -78,7 +81,6 @@ objc2-app-kit = { workspace = true, features = ["NSPasteboard"] }
 t3dd_ecs = { path = "../t3dd_ecs" }
 # With the texts of the declarations (the editor reads them: the help of a setting).
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
-t3dd_base = { path = "../t3dd_base" }
 # The bits the seed of the identities of the objects of a scene is drawn from, at the launch
 # (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` point 2): the function of the base the facade draws its own
 # with.
@@ -103,12 +105,26 @@ t3dd_scene = { path = "../t3dd_scene" }
 # without its server on `rmcp` (the editor serves no MCP through it).
 t3dd_module = { path = "../t3dd_module" }
 t3dd_gpu = { path = "../t3dd_gpu" }
+# The module `gpu` with the realization of the platform: the device the main window is shown on.
+t3dd_gpu_module = { path = "../t3dd_gpu_module" }
+# The panel of measures, over the view of the main window: its settings (`debug_panel.*`) on the
+# page of the debugging.
+t3dd_debug_panel = { path = "../t3dd_debug_panel" }
 t3dd_input = { path = "../t3dd_input" }
 t3dd_link = { path = "../t3dd_link" }
 # The sets of settings of the render graph, which the window of settings shows (engine_settings.rs).
 t3dd_render_graph = { path = "../t3dd_render_graph" }
-# The sets of settings of the module of the shaders (`shader.*`), shown in the window of settings.
+# The rendering of the scene, declared to the host: its settings (`render.*`) in the window of
+# settings.
+t3dd_renderer = { path = "../t3dd_renderer" }
+# The final pass, declared to the host of the editor with the modules it draws by.
+t3dd_screen_pass = { path = "../t3dd_screen_pass" }
+# The module of the shaders, declared to the host: its settings (`shader.*`) in the window of
+# settings.
 t3dd_shader = { path = "../t3dd_shader" }
+# The sets of settings of the build of the shaders (`shader_build.*`), shown there too; without the
+# option `signing`: the process of the editor never holds the key.
+t3dd_shader_build = { path = "../t3dd_shader_build" }
 # The settings of the presentation (`present.*`), shown on the page of the rendering.
 t3dd_present = { path = "../t3dd_present" }
 t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
@@ -128,7 +144,8 @@ t3dd_profiling = { path = "../t3dd_profiling" }
 # workspace).
 png = { workspace = true }
 
-[dev-dependencies]
+# The tests of the editor run on macOS, as the editor does.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
 # For the tests only: the settings `project.*` of the tools of a project, which no host links,
 # pinned with every other public name of the engine (`engine_settings/declared_names_tests.rs`).
 t3dd_project_settings = { path = "../t3dd_project_settings" }
@@ -157,14 +174,23 @@ t3dd_controls = { path = "../t3dd_controls", features = ["test-support"] }
 # build shipped never turns the option on, a build without the debug assertions holds none of it,
 # and the test that reads it is built with the debug assertions only.
 t3dd_engine = { path = "../t3dd_engine", features = ["test-support"] }
+# For the tests only: the grid the engine draws, reckoned on the processor (`helpers::grid`), so that
+# it is held to the grid of the view drawn by the processor. As for the controls: a build shipped
+# never turns the option on.
+t3dd_renderer = { path = "../t3dd_renderer", features = ["test-support"] }
+# For the tests only: the reference loop of the module `window` (`conformance`), which runs the host
+# of the editor beside the conductor without a display. As for the controls: a build shipped never
+# turns the option on, and a build without the debug assertions holds none of it.
+t3dd_platform = { path = "../t3dd_platform", features = ["conformance"] }
+# For the tests only: the name a test interns for the default of a selector of profile
+# (`test_support::interned`). As for the controls: a build shipped never turns the option on.
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 # For the tests only: the manual of UTCP written from the catalogue a terminal reads by the entry
 # point of the editor, so that the test of the link finds every command of the editor in it, as in
 # the list of the tools of MCP (T-PIL-3).
 t3dd_utcp = { path = "../t3dd_utcp" }
-
-# For the tests only, on macOS, where the tests of the editor run: the time of a processor of a
-# thread (`test_kit::thread_work_ms`), through the safe interface of `rustix`, a key of the workspace.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+# For the tests only: the time of a processor of a thread (`test_kit::thread_work_ms`), through the
+# safe interface of `rustix`, a key of the workspace.
 rustix = { workspace = true }
 
 [lints]

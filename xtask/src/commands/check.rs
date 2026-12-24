@@ -32,13 +32,13 @@ const PASSED_MARK: &str = ": passed";
 /// What ends the line of a step that failed.
 const FAILED_MARK: &str = ": FAILED";
 
-/// What ends the line of a step a check by change left out: the change reaches nothing it checks.
+/// What ends the line of a step the check of a lot left out: the change concerns nothing it checks.
 const SKIPPED_MARK: &str = ": skipped";
 
-/// The option of the script that makes its run a check by change.
-const CHANGED_OPTION: &str = "--changed";
+/// The option of the script that makes its run the check of a lot.
+const LOT_OPTION: &str = "--lot";
 
-/// The option of the script that names the commit a check by change reads the change from.
+/// The option of the script that names the commit the check of a lot reads the change from.
 const BASE_OPTION: &str = "--base";
 
 /// Fixed (format): the exit status of the script for a command line it does not understand (an
@@ -63,6 +63,9 @@ const SUBSYSTEM_LAUNCHER_FOLDERS: &[&str] = &["system32", "sysnative", "windowsa
 
 /// What starts the line of the script that lists its default steps, between quotes.
 const DEFAULT_STEPS_LINE: &str = "default_steps=\"";
+
+/// What starts the line of the script that lists the steps of the check of a lot, between quotes.
+const LOT_STEPS_LINE: &str = "lot_steps=\"";
 
 /// What starts the words the script takes in the place of a step: its options, and its help.
 const SCRIPT_OPTION_MARK: char = '-';
@@ -96,7 +99,8 @@ pub struct IgnoredTestRun {
 #[reflect(name = "dev.check_run_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckRunArgs {
-    /// The steps, in their order; the default steps of `tools/check.sh` when empty.
+    /// The steps, in their order; when empty, the default steps of `tools/check.sh`, or those of
+    /// the check of a lot.
     pub steps: Vec<String>,
     /// The last lines of each step kept in its entry (the setting `dev.check.tail_lines`): the
     /// value of the project, or the default of the setting, when absent.
@@ -107,12 +111,12 @@ pub struct CheckRunArgs {
     /// looked for the same way; or the path of a program. The value of the project, or the
     /// default of the setting, when absent.
     pub shell: Option<String>,
-    /// Whether the run is a check by change (`tools/check.sh --changed`): the steps that build or
-    /// test the workspace take only the crates the change reaches, and a step that checks none of
-    /// them is skipped.
-    pub changed: bool,
-    /// The commit a check by change reads the change from (`--base`); when absent, the default
-    /// of `dev.changed_crates.list`. Makes the run a check by change.
+    /// Whether the run is the check of a lot (`tools/check.sh --lot`): the tests of the crates the
+    /// change touches, the crates that depend on them compiled and analysed only; a step that
+    /// checks none of them is skipped.
+    pub lot: bool,
+    /// The commit the check of a lot reads the change from (`--base`); when absent, the default
+    /// of `dev.changed_crates.list`. Makes the run the check of a lot.
     pub base: Option<String>,
 }
 
@@ -121,8 +125,17 @@ impl CheckRunArgs {
     fn script_options(&self) -> Vec<String> {
         match &self.base {
             Some(base) => vec![BASE_OPTION.to_owned(), base.clone()],
-            None if self.changed => vec![CHANGED_OPTION.to_owned()],
+            None if self.lot => vec![LOT_OPTION.to_owned()],
             None => Vec::new(),
+        }
+    }
+
+    /// What starts the line of the script that lists the steps of a run that names none.
+    fn listed_on(&self) -> &'static str {
+        if self.lot || self.base.is_some() {
+            LOT_STEPS_LINE
+        } else {
+            DEFAULT_STEPS_LINE
         }
     }
 
@@ -149,7 +162,7 @@ pub struct StepEntry {
     pub name: String,
     /// Whether it passed; a step skipped passed.
     pub passed: bool,
-    /// Whether a check by change left it out: the change reaches nothing it checks.
+    /// Whether the check of a lot left it out: the change concerns nothing it checks.
     pub skipped: bool,
     /// How long it took, in milliseconds.
     #[reflect(unit = "ms")]
@@ -306,33 +319,29 @@ pub fn refuse_script_words(asked: &[String]) -> Result<()> {
 }
 
 /// The steps a run of the script of the repository at `root` takes: those `asked`, or, when none
-/// is, the default steps the script lists ([`refuse_script_words`] first).
-pub fn steps_to_run(root: &Path, asked: &[String]) -> Result<Vec<String>> {
+/// is, those the script lists on its line that starts with `listed_on` ([`refuse_script_words`]
+/// first).
+pub fn steps_to_run(root: &Path, asked: &[String], listed_on: &str) -> Result<Vec<String>> {
     refuse_script_words(asked)?;
     if !asked.is_empty() {
         return Ok(asked.to_vec());
     }
     let script = root.join(CHECK_SCRIPT);
     let text = std::fs::read_to_string(&script).map_err(Error::io(action::READ, &script))?;
-    default_steps(&text).ok_or_else(|| Error::Failed {
-        message: format!("`{CHECK_SCRIPT}` lists no default steps (`{DEFAULT_STEPS_LINE}…\"`)"),
+    listed_steps(&text, listed_on).ok_or_else(|| Error::Failed {
+        message: format!("`{CHECK_SCRIPT}` lists no steps (`{listed_on}…\"`)"),
     })
 }
 
-/// The steps of a call ([`steps_to_run`]), as the command answers their errors: a word that is
-/// not a step is an argument refused; a script that cannot be read, or lists no default
-/// steps, comes before any work, `command.internal`, never a step that failed.
+/// The steps of the call `args` ([`steps_to_run`]), as the command answers their errors: a word
+/// that is not a step is an argument refused; a script that cannot be read, or lists no steps,
+/// comes before any work, `command.internal`, never a step that failed.
 pub fn planned_steps(
     root: &Path,
-    asked: &[String],
+    args: &CheckRunArgs,
 ) -> std::result::Result<Vec<String>, CommandError> {
-    steps_to_run(root, asked)
+    steps_to_run(root, &args.steps, args.listed_on())
         .map_err(|error| crate::commands::command_error(&error, codes::INTERNAL))
-}
-
-/// The default steps the text of the script lists, on its line [`DEFAULT_STEPS_LINE`].
-fn default_steps(script: &str) -> Option<Vec<String>> {
-    listed_steps(script, DEFAULT_STEPS_LINE)
 }
 
 /// The steps the text of the script lists between quotes, on its line that starts with `start`.
@@ -498,9 +507,10 @@ fn failure_code(error: &Error) -> t3dd_base::ErrorCode {
     }
 }
 
-/// Fixed (standard): the error of the system for a file that is no program it runs: `ENOEXEC` of
-/// the systems of the Unix family, `ERROR_BAD_EXE_FORMAT` of Windows.
-const NOT_A_PROGRAM: i32 = if cfg!(windows) { 193 } else { 8 };
+/// Fixed (standard): the errors of the system for a file that is no program it runs: `ENOEXEC` of
+/// the systems of the Unix family; `ERROR_BAD_EXE_FORMAT` and `ERROR_EXE_MACHINE_TYPE_MISMATCH` of
+/// Windows, which answers the second for a file too short to be a program.
+const NOT_A_PROGRAM: &[i32] = if cfg!(windows) { &[193, 216] } else { &[8] };
 
 /// Whether `error`, met starting a program, is of the program itself: it is not there, or the
 /// system does not run it.
@@ -508,7 +518,9 @@ fn cannot_run(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory
-    ) || error.raw_os_error() == Some(NOT_A_PROGRAM)
+    ) || error
+        .raw_os_error()
+        .is_some_and(|code| NOT_A_PROGRAM.contains(&code))
 }
 
 /// Runs the ignored test `test` of the package `package` alone, with the arguments of Cargo
@@ -602,8 +614,9 @@ pub mod commands {
     /// Run steps of `tools/check.sh` and answer one entry per step.
     ///
     /// `tools/check.sh` is the one list of the steps; without `steps`, it runs its default
-    /// ones. Each entry: the step, whether it passed, how long it took, the end of what it
-    /// wrote. Each step that ends is the event `dev.check.step_done`. Fails with
+    /// ones, or those of the check of a lot (`lot`, `base`). Each entry: the step, whether it
+    /// passed, how long it took, the end of what it wrote. Each step that ends is the event
+    /// `dev.check.step_done`. Fails with
     /// `dev.check.step_failed` when a step fails or the script ends badly; a step the script
     /// does not know, or a word it takes for an option or its help, is refused. The script
     /// runs through the bash `shell` names (`auto`: the first of the `PATH`); the launcher of
@@ -620,7 +633,7 @@ pub mod commands {
         let invocation = ctx.site().invocation();
         let registry = ctx.registry();
         let root = start_root()?;
-        let steps = planned_steps(&root, &args.steps)?;
+        let steps = planned_steps(&root, args)?;
         let settings = args.settings(&root)?;
         let shell = script_shell(&settings.shell, std::env::var_os("PATH").as_deref())
             .map_err(|error| command_error(&error, STEP_FAILED))?;
@@ -671,17 +684,18 @@ pub mod commands {
         // The steps as the call reads them: the script read for its defaults, a word that is
         // not a step refused, an unreadable script `internal`.
         let root = start_root()?;
-        let steps = planned_steps(&root, &args.steps)?;
+        let steps = planned_steps(&root, args)?;
         shell_setting(&args.settings(&root)?.shell)
             .map_err(|error| command_error(&error, STEP_FAILED))?;
-        let by_change = if args.script_options().is_empty() {
+        let of_a_lot = if args.script_options().is_empty() {
             ""
         } else {
-            ", a check by change: the steps that build or test take the crates the change reaches"
+            ", the check of a lot: the tests of the crates the change touches, the crates that depend \
+             on them compiled only"
         };
         Ok(Plan {
             summary: format!(
-                "runs the steps {} of tools/check.sh{by_change}",
+                "runs the steps {} of tools/check.sh{of_a_lot}",
                 steps.join(", ")
             ),
             ..Plan::default()
@@ -860,21 +874,29 @@ mod tests {
         Ok(())
     }
 
-    /// A check by change is asked of the script by its options, before the steps; a base makes
-    /// the run one.
+    /// The check of a lot is asked of the script by its options, before the steps; a base makes
+    /// the run one, and without a step it takes the steps the script lists for it.
     #[test]
-    fn a_check_by_change_is_asked_by_the_options_of_the_script() {
-        let args = |changed, base: Option<&str>| CheckRunArgs {
-            changed,
+    fn the_check_of_a_lot_is_asked_by_the_options_of_the_script() -> Result<()> {
+        let args = |lot, base: Option<&str>| CheckRunArgs {
+            lot,
             base: base.map(str::to_owned),
             ..CheckRunArgs::default()
         };
         assert!(args(false, None).script_options().is_empty());
-        assert_eq!(args(true, None).script_options(), [CHANGED_OPTION]);
+        assert_eq!(args(true, None).script_options(), [LOT_OPTION]);
         assert_eq!(
             args(false, Some("abc")).script_options(),
             [BASE_OPTION, "abc"]
         );
+        let root = bench_runner::test_support::repository_root();
+        let steps = |args: &CheckRunArgs| steps_to_run(root, &[], args.listed_on());
+        let full = steps(&args(false, None))?;
+        let of_a_lot = steps(&args(true, None))?;
+        assert_eq!(steps(&args(false, Some("abc")))?, of_a_lot);
+        assert!(of_a_lot.len() < full.len());
+        assert!(of_a_lot.iter().all(|step| full.contains(step)));
+        Ok(())
     }
 
     /// The functions that stand for Cargo when it seals the test shaders: a package and no key.
@@ -883,6 +905,20 @@ mod tests {
         return 0
     fi
 "#;
+
+    /// The documentation tests run after a failure of the others, and the step still fails: one
+    /// failure hides no other.
+    #[test]
+    fn the_step_test_runs_the_documentation_tests_after_a_failure() -> Result<()> {
+        let failing = format!(
+            "cargo() {{\n    {SEALED}    [ \"$1 $2\" = 'nextest run' ] && return 1\n    echo \"ran $*\"\n}}\n"
+        );
+        let (ran, _) = step_with("test", &[], &failing)?;
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(said.contains("ran test --doc --no-fail-fast"), "{said}");
+        assert!(!ran.status.success(), "{ran:?}");
+        Ok(())
+    }
 
     /// The steps of the tests ask Cargo for `cargo-nextest`: missing, the step fails with the
     /// command that installs it; found, the tests run through it, then the documentation tests.
@@ -896,7 +932,10 @@ mod tests {
             said.contains("ran nextest run --no-tests=warn --workspace"),
             "{said}"
         );
-        assert!(said.contains("ran test --doc --workspace"), "{said}");
+        assert!(
+            said.contains("ran test --doc --no-fail-fast --workspace"),
+            "{said}"
+        );
         let missing = format!(
             "cargo() {{\n    {SEALED}    [ \"$1\" = nextest ] && return 101\n    echo \"ran $*\"\n}}\n"
         );
@@ -906,6 +945,41 @@ mod tests {
             String::from_utf8_lossy(&refused.stderr).contains("cargo install cargo-nextest"),
             "{refused:?}"
         );
+        Ok(())
+    }
+
+    /// The step of the boundary crates lets pass the skip of a machine without a card, wherever its
+    /// reason starts on the line, and that one alone: another reason, or a reason that goes on,
+    /// fails it (issue #142).
+    #[test]
+    fn the_step_bridge_alloc_reads_the_reason_of_a_skip_wherever_it_starts() -> Result<()> {
+        let no_card = [(
+            "crates/t3dd_gpu/src/conformance/no_adapter.rs",
+            "pub const NO_ADAPTER_AT_THE_FLOOR: &str = \"no card\";\n",
+        )];
+        for (line, passes) in [
+            ("running 1 test", true),
+            ("skipped: no card", true),
+            ("test a::b ... skipped: no card", true),
+            ("test a::b - should panic ... skipped: no card", true),
+            ("[main] skipped: no card", true),
+            ("skipped: no package", false),
+            ("test a::b ... skipped: no package", false),
+            ("skipped: no card but another reason", false),
+            ("skipped: no package skipped: no card", false),
+        ] {
+            let programs = format!(
+                "rustc() {{ echo 'host: x86_64-unknown-linux-gnu'; }}\ncargo() {{\n    {SEALED}    \
+                 echo '{line}'\n    echo 'test result: ok. 0 passed'\n}}\n"
+            );
+            let (ran, _) = step_with("bridge-alloc", &no_card, &programs)?;
+            assert_eq!(ran.status.success(), passes, "`{line}`: {ran:?}");
+            let refused = String::from_utf8_lossy(&ran.stderr)
+                .contains("a test was skipped for another reason than no card at the floor");
+            assert_eq!(refused, !passes, "`{line}`: {ran:?}");
+            let shown = String::from_utf8_lossy(&ran.stderr).contains(line);
+            assert!(shown, "`{line}` not shown: {ran:?}");
+        }
         Ok(())
     }
 
@@ -929,59 +1003,192 @@ mod tests {
             "{said}"
         );
         assert!(
-            said.contains("ran test --doc --workspace --exclude xtask --features=a/b"),
+            said.contains(
+                "ran test --doc --no-fail-fast --workspace --exclude xtask --features=a/b"
+            ),
             "{said}"
         );
         Ok(())
     }
 
-    /// A check by change gives the steps that build or test the crates the change reaches, their
-    /// features among them, skips a step tied to crates it does not reach, saying why, and runs
-    /// the steps that read the whole repository.
+    /// The functions that stand for Cargo in the check of a lot: `lines` are what
+    /// `dev.changed_crates.list` exports, any other command is said.
+    fn lot_cargo(lines: &[&str]) -> String {
+        let exported: String = lines
+            .iter()
+            .map(|line| format!("        echo \"{line}\"\n"))
+            .collect();
+        format!(
+            "cargo() {{\n    if [ \"${{3:-}}\" = dev.changed_crates.list ]; then\n{exported}        \
+             return 0\n    fi\n    {SEALED}    echo \"ran $*\"\n}}\n"
+        )
+    }
+
+    /// The check of a lot tests the crates touched alone, compiles and analyses those that depend
+    /// on them, with the features of each list, runs a step tied to a crate touched, never one
+    /// tied to a crate only reached, and says that a common file needs the full check.
     #[test]
-    fn a_check_by_change_takes_the_crates_reached() -> Result<()> {
-        let listed = r#"if [ "${3:-}" = dev.changed_crates.list ]; then
-        printf '%s\n' changed_scope=crates changed_base=abc "changed_reason=''" \
-            "changed_crates='t3dd_alpha xtask'" changed_libraries=t3dd_alpha \
-            "changed_programs=''" "changed_benches=''" \
-            changed_features=--features=t3dd_alpha/fast
-        return 0
-    fi
-"#;
-        let cargo = format!("cargo() {{\n    {listed}    {SEALED}    echo \"ran $*\"\n}}\n");
-        let (ran, _) = script_with(
-            &[
-                "--changed",
-                "clippy",
-                "test-all-features",
-                "shipped-build",
-                "fmt",
-            ],
-            &[],
-            &cargo,
-        )?;
+    fn the_check_of_a_lot_tests_the_crates_touched_and_compiles_those_reached() -> Result<()> {
+        let cargo = lot_cargo(&[
+            "lot_scope=crates",
+            "lot_base=abc",
+            "full_check_reason='Cargo.lock changed'",
+            "touched_crates='t3dd_alpha t3dd_math xtask'",
+            "touched_libraries=t3dd_alpha",
+            "touched_with_features='t3dd_alpha t3dd_math'",
+            "outside_crates='README.md bench'",
+            "touched_features=--features=t3dd_alpha/fast",
+            "reached_crates='t3dd_alpha t3dd_beta t3dd_math t3dd_settings xtask'",
+            "reached_features=--features=t3dd_alpha/fast,t3dd_beta/slow",
+        ]);
+        let (ran, _) = script_with(&["--lot"], &[], &cargo)?;
         let said = String::from_utf8_lossy(&ran.stdout);
         assert!(ran.status.success(), "{ran:?}");
+        let reached = "--package t3dd_alpha --package t3dd_beta --package t3dd_math \
+                       --package t3dd_settings --package xtask --all-targets";
+        for expected in [
+            "check of a lot since abc",
+            "crates touched, tested: t3dd_alpha t3dd_math xtask",
+            "compiled and analysed only: t3dd_beta t3dd_settings",
+            "full check needed before develop: Cargo.lock changed",
+            "ran fmt --all --check",
+            "ran run --quiet --package conformity-check",
+            "ran xtask call dev.hardcoded.check",
+            &format!("ran clippy {reached}\n"),
+            &format!("ran clippy {reached} --features=t3dd_alpha/fast,t3dd_beta/slow\n"),
+            "ran nextest run --no-tests=warn --package t3dd_alpha --package t3dd_math \
+             --package xtask\n",
+            "ran test --doc --no-fail-fast --package t3dd_alpha --package t3dd_math --package xtask\n",
+            "ran nextest run --no-tests=warn --package t3dd_alpha --package t3dd_math \
+             --package xtask --features=t3dd_alpha/fast -E package(=t3dd_alpha) + \
+             package(=t3dd_math)\n",
+            "touch no crate, tested by no step here, in: README.md bench\n",
+            "steps left to the full check: doc settings-coverage deny crate-graph",
+            "ran xtask call dev.math_api.check",
+            "ran xtask call dev.ignored_test.run --arg package xtask",
+            "command-parity: the tests of t3dd_mcp not run",
+            "command-parity: the tests of t3dd_cli not run",
+            "== command-parity: passed",
+            "settings-no-default: not run, the change touches none of: t3dd_settings",
+            "== settings-no-default: skipped",
+        ] {
+            assert!(said.contains(expected), "without `{expected}`: {said}");
+        }
+        for left_to_the_full_check in [
+            "== doc",
+            "== release",
+            "== test-optimized",
+            "--arg package t3dd_mcp",
+        ] {
+            assert!(!said.contains(left_to_the_full_check), "{said}");
+        }
+        Ok(())
+    }
+
+    /// A step with every feature on does not play again what the plain one did when no crate it
+    /// takes has a feature.
+    #[test]
+    fn the_check_of_a_lot_plays_no_step_twice_for_crates_without_a_feature() -> Result<()> {
+        let cargo = lot_cargo(&[
+            "lot_scope=crates",
+            "touched_crates=xtask",
+            "reached_crates=xtask",
+        ]);
+        let (ran, _) = script_with(&["--lot"], &[], &cargo)?;
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(said.matches("ran clippy").count(), 1, "{said}");
+        assert_eq!(said.matches("ran nextest run").count(), 1, "{said}");
+        assert!(said.contains("== clippy-all-features: skipped"), "{said}");
+        assert!(said.contains("== test-all-features: skipped"), "{said}");
+        assert!(!said.contains("ran test --doc"), "{said}");
+        Ok(())
+    }
+
+    /// Documents alone run the conformity alone; a change that touches no crate runs the steps
+    /// that read the whole repository.
+    #[test]
+    fn the_check_of_a_lot_of_documents_runs_the_conformity_alone() -> Result<()> {
+        for (scope, played) in [
+            ("documents", vec!["conformity"]),
+            ("none", vec!["fmt", "conformity", "hardcoded"]),
+        ] {
+            let cargo = lot_cargo(&[&format!("lot_scope={scope}")]);
+            let (ran, _) = script_with(&["--lot"], &[], &cargo)?;
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success(), "{ran:?}");
+            let passed: Vec<&str> = said
+                .lines()
+                .filter_map(|line| line.strip_prefix(STEP_MARK)?.strip_suffix(PASSED_MARK))
+                .collect();
+            assert_eq!(passed, played, "{said}");
+        }
+        Ok(())
+    }
+
+    /// A step that is not of the check of a lot is refused before anything runs; a change that
+    /// cannot be read runs no step.
+    #[test]
+    fn the_check_of_a_lot_refuses_a_step_of_the_full_check_and_an_unread_change() -> Result<()> {
+        let (refused, _) = script_with(&["--lot", "doc"], &[], "cargo() { echo \"ran $*\"; }\n")?;
+        assert_eq!(refused.status.code(), Some(i32::from(SCRIPT_USAGE_STATUS)));
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        for unnamed in [&["--base="][..], &["--base"], &["--base", ""]] {
+            let (refused, _) = script_with(unnamed, &[], "cargo() { echo \"ran $*\"; }\n")?;
+            assert_eq!(refused.status.code(), Some(i32::from(SCRIPT_USAGE_STATUS)));
+        }
+        let (unread, _) = script_with(&["--lot"], &[], "cargo() { return 1; }\n")?;
+        assert_eq!(unread.status.code(), Some(1));
         assert!(
-            said.contains("check by change since abc: t3dd_alpha xtask"),
+            !String::from_utf8_lossy(&unread.stdout).contains(STEP_MARK),
+            "{unread:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&unread.stdout).contains("(read the change)      FAILED"),
+            "{unread:?}"
+        );
+        Ok(())
+    }
+
+    /// Every run ends with the table of the durations: each step with its result, in its order,
+    /// the seal apart, whatever failed.
+    #[test]
+    fn a_run_ends_with_the_duration_of_each_step() -> Result<()> {
+        let cargo = format!(
+            "cargo() {{\n    {SEALED}    [ \"$1\" = clippy ] && return 1\n    return 0\n}}\n"
+        );
+        let (ran, _) = script_with(&["fmt", "clippy", "math-api"], &[], &cargo)?;
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        let rows: Vec<Vec<&str>> = said
+            .lines()
+            .skip_while(|line| !line.starts_with("step "))
+            .take_while(|line| !line.is_empty())
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        let names: Vec<String> = rows
+            .iter()
+            .filter_map(|row| row.split_last())
+            .map(|(_, named)| named.join(" "))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "step result",
+                "fmt passed",
+                "(seal of the shaders) passed",
+                "clippy FAILED",
+                "math-api passed",
+                "total",
+            ],
             "{said}"
         );
         assert!(
-            said.contains("ran clippy --package t3dd_alpha --package xtask --all-targets"),
+            rows.iter()
+                .skip(1)
+                .all(|row| row.last().is_some_and(|last| last.parse::<u32>().is_ok())),
             "{said}"
         );
-        assert!(
-            said.contains(
-                "ran nextest run --no-tests=warn --package t3dd_alpha --features=t3dd_alpha/fast"
-            ),
-            "{said}"
-        );
-        assert!(
-            said.contains("shipped-build: not run, no crate reached builds a program"),
-            "{said}"
-        );
-        assert!(said.contains("== shipped-build: skipped"), "{said}");
-        assert!(said.contains("ran fmt --all --check"), "{said}");
         Ok(())
     }
 
@@ -1113,19 +1320,25 @@ mod tests {
     #[test]
     fn knows_the_steps_before_it_runs_them() -> Result<()> {
         let root = bench_runner::test_support::repository_root();
-        let defaults = steps_to_run(root, &[])?;
+        let defaults = steps_to_run(root, &[], DEFAULT_STEPS_LINE)?;
         assert_eq!(defaults.first().map(String::as_str), Some("fmt"));
         assert!(defaults.iter().any(|step| step == "command-parity"));
         assert_eq!(
-            default_steps("a=1\ndefault_steps=\"fmt  clippy\"\n"),
+            listed_steps("a=1\ndefault_steps=\"fmt  clippy\"\n", DEFAULT_STEPS_LINE),
             Some(vec!["fmt".to_owned(), "clippy".to_owned()])
         );
-        assert_eq!(default_steps("default_steps=\"\"\n"), None);
+        assert_eq!(
+            listed_steps("default_steps=\"\"\n", DEFAULT_STEPS_LINE),
+            None
+        );
         let asked = vec!["deny".to_owned()];
-        assert_eq!(steps_to_run(root, &asked)?, asked);
+        assert_eq!(steps_to_run(root, &asked, DEFAULT_STEPS_LINE)?, asked);
         for word in ["--help", "-h", "help", "--cargo-deny-install"] {
             assert!(
-                matches!(steps_to_run(root, &[word.to_owned()]), Err(Error::Usage(_))),
+                matches!(
+                    steps_to_run(root, &[word.to_owned()], DEFAULT_STEPS_LINE),
+                    Err(Error::Usage(_))
+                ),
                 "{word}"
             );
         }
@@ -1189,7 +1402,9 @@ mod tests {
         for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
             assert!(cannot_run(&io::Error::from(kind)), "{kind}");
         }
-        assert!(cannot_run(&io::Error::from_raw_os_error(NOT_A_PROGRAM)));
+        for &code in NOT_A_PROGRAM {
+            assert!(cannot_run(&io::Error::from_raw_os_error(code)), "{code}");
+        }
         for kind in [io::ErrorKind::OutOfMemory, io::ErrorKind::WouldBlock] {
             assert!(!cannot_run(&io::Error::from(kind)), "{kind}");
         }
@@ -1449,12 +1664,16 @@ mod tests {
         let listless = crate::test_support::TemporaryDirectory::create("check-no-defaults");
         listless.write(CHECK_SCRIPT, "printf 'no list'\n");
         for root in [empty.path(), listless.path()] {
-            match planned_steps(root, &[]) {
+            match planned_steps(root, &CheckRunArgs::default()) {
                 Err(error) => assert_eq!(error.code(), t3dd_command::codes::INTERNAL),
                 Ok(steps) => panic!("no steps to read, not {steps:?}"),
             }
         }
-        match planned_steps(empty.path(), &["--help".to_owned()]) {
+        let help = CheckRunArgs {
+            steps: vec!["--help".to_owned()],
+            ..CheckRunArgs::default()
+        };
+        match planned_steps(empty.path(), &help) {
             Err(error) => assert_eq!(error.code(), t3dd_command::codes::INVALID_ARGUMENTS),
             Ok(steps) => panic!("refused, not {steps:?}"),
         }

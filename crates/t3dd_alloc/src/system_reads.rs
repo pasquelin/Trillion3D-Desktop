@@ -1,8 +1,8 @@
 //! The readings of the system the foundation shares: the kernel keys of the systems of Apple,
 //! and the control groups of the process under Linux and Android, read once here for the
 //! memory it may use (this crate) and for the processors it may use (`t3dd_topology`), so
-//! that both read the same group. The texts of the control groups are parsed on every system,
-//! for their tests, which run on sample texts.
+//! that both read the same group. The texts of the control groups are parsed on every system
+//! but the web, for their tests, which run on sample texts.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

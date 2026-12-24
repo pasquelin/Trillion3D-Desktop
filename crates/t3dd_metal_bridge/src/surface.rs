@@ -847,6 +847,40 @@ impl Host {
         }
     }
 
+    /// Puts the host above the other surfaces its parent holds, still below its other subviews;
+    /// nothing without another surface, nor once the parent is gone.
+    fn raise(&self) {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::ChildView { child, parent } => {
+                let Some(parent) = parent.load() else {
+                    return;
+                };
+                let children = parent.subviews().to_vec();
+                // From the lowest: the last one is the highest surface.
+                let highest = children.iter().rev().find(|view| {
+                    view.layer()
+                        .is_some_and(|layer| layer.downcast_ref::<CAMetalLayer>().is_some())
+                });
+                if let Some(highest) = highest
+                    && !core::ptr::eq(&**highest, &**child)
+                {
+                    parent.addSubview_positioned_relativeTo(
+                        child,
+                        NSWindowOrderingMode::Above,
+                        Some(highest),
+                    );
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            Self::Sublayer(layer) => {
+                if let Some(parent) = layer.superlayer() {
+                    parent.addSublayer(layer);
+                }
+            }
+        }
+    }
+
     /// Sets the frame of the host to the bounds of its parent, and the scale of `layer` to its
     /// `width` pixels across those bounds, on both paths, on the main thread, in a transaction of
     /// Core Animation without actions: the frame and the scale change at once, never animated
@@ -1484,6 +1518,18 @@ fn size_of(extent: LayerExtent) -> NSSize {
     NSSize::new(f64::from(extent.width), f64::from(extent.height))
 }
 
+/// A copy of the host of the surface at `rank`, taken out of the borrow of the table: a message to a
+/// view may call back into this crate (an observer of its frame), which may borrow the table.
+fn host_of(rank: u32, main: MainThreadMarker) -> Option<Host> {
+    with_table(main, |table| {
+        table
+            .entries
+            .get(rank as usize)
+            .and_then(|entry| entry.held.as_ref())
+            .map(|held| held.host.clone())
+    })
+}
+
 impl BridgeSurface {
     /// The device of the surface.
     pub fn device(&self) -> DeviceId {
@@ -1916,6 +1962,15 @@ impl BridgeSurface {
         }
     }
 
+    /// Puts the surface above the other surfaces of its view, on the main thread: it is made below
+    /// them. The other subviews of the view stay above it.
+    /// For a surface that takes the view back from another one still alive.
+    pub fn raise(&self, main: MainThreadMarker) {
+        if let Some(host) = host_of(self.entry, main) {
+            in_transaction(|| host.raise());
+        }
+    }
+
     /// Sets the size of the layer's images to `extent`, the frame of its child view (AppKit) or
     /// its own frame (UIKit) to the bounds of the view, and its scale to `extent` across those
     /// bounds, on the main thread (F21 `resize_layer`; P154). Refused, nothing changed, once the
@@ -1928,17 +1983,7 @@ impl BridgeSurface {
     ) -> Result<(), BridgeError> {
         sweep(main);
         check_extent(extent, self.largest_side)?;
-        let rank = self.entry;
-        // A copy of the host, taken out of the borrow of the table: a message to a view may call
-        // back into this crate (an observer of its frame), which may borrow the table.
-        let host = with_table(main, |table| {
-            table
-                .entries
-                .get(rank as usize)
-                .and_then(|entry| entry.held.as_ref())
-                .map(|held| held.host.clone())
-        });
-        match host {
+        match host_of(self.entry, main) {
             Some(host) => host.fit(&self.layer.0, extent),
             None => {
                 in_transaction(|| self.layer.0.setDrawableSize(size_of(extent)));

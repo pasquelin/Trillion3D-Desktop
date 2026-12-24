@@ -59,8 +59,23 @@ impl Scheduler {
     pub fn stop(self) -> StopReport;                                     // also the drop of the last Arc; from a task or a worker it waits for no worker (`002-boucle-d-image` A34)
     pub fn stop_here(&self) -> StopReport;                               // the host's stop, whatever other handles live; waits as stop does (amendment 34 point 20)
 }
+pub struct LoopPlayer; // the attachment by which the thread of a loop plays what has no worker, behind the frontier of a worker (§3.24)
+impl LoopPlayer {
+    pub fn new(scheduler: &Scheduler, name: &'static str, family: Family, waker: Waker) -> Self; // attached at its first slice; poses no class; the waker ends the sleep of the loop (§3.9)
+    pub fn falls_asleep(&self, until: Option<Nanos>) -> Option<LoopSleep<'_>>; // just before the wait of the loop; None: play instead (§3.9)
+    pub fn leave(&mut self); // nothing left to play: gives its place and its arena back (§3.7)
+    pub fn rest(&mut self); // attached, plays nothing now: says its cache of the graphs is clean (§3.7)
+    pub fn pump(&mut self, scheduler: &Scheduler, budget: NanoDuration) -> Result<PumpReport, TaskError>;
+    pub fn pump_service(&mut self, scheduler: &Scheduler, budget: NanoDuration) -> Result<PumpReport, TaskError>; // the bands of the service too, whatever its workers
+}
+pub struct LoopSleep<'a>; // the loop among the sleepers of each family without a worker, held during its wait
+impl LoopSleep<'_> {
+    pub const fn until(&self) -> Option<Nanos>; // the deadline of the timers bounds it
+}
 pub struct AttachedThread; // !Send: belongs to the thread that attached
 impl AttachedThread {
+    pub fn woken_by(&self, waker: Waker); // its loop sleeps by a wait of its own, which the waker ends
+    pub fn falls_asleep(&self, until: Option<Nanos>) -> Option<LoopSleep<'_>>; // the same, for a loop that plays on its own attachment
     /// frame.md's lots (step or service): the input is moved in, without allocation, and comes back
     /// through the registered port with the report, whatever happens (end, early end, fault).
     /// Posts one start task; evaluates no plan, runs nothing.
@@ -119,6 +134,8 @@ impl<'t> TaskContext<'t> {
     pub fn version(&self) -> u64;                                           // version base of the step + node rank
     pub fn spawn_child(&self, kind: &'static TaskKind, payload: TaskPayload) -> Result<(), TaskError>; // counted in the node
     pub fn is_cancelled(&self) -> bool;
+    pub fn suspensions(&self) -> Option<SuspensionMark>;   // what Scheduler::suspensions_moved compares (§3.24 point 1)
+    pub fn is_suspended(&self, node: NodeRank) -> bool;    // a node of the graph the task runs for
     pub fn should_yield(&self) -> bool;
     pub fn publish_progress(&self, ratio: f32, step: &'static str);
 }

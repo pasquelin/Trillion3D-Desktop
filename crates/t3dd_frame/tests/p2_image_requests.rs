@@ -26,10 +26,18 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
-use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
+use t3dd_command::test_support::{call_now, local_person, result_at_once, test_registry};
+use t3dd_command::{CallRequest, Registry};
+use t3dd_frame::commands::{
+    FRAME_SET, FrameOutputRequestImageCommand, RequestImageResult, StatusBoard,
+};
+use t3dd_frame::conductor::{
+    FrameSettings, ImageReport, ImageRequest, LotKind, MAIN_OUTPUT, OutputId, OutputStage,
+};
 use t3dd_frame::test_support::OnDemandStage;
 use t3dd_frame::track::TrackState;
-use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
+use t3dd_settings::PublishedCopies;
+use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot, Scheduler};
 
 use asleep::put_to_sleep;
 use l2_common::{
@@ -156,6 +164,94 @@ fn a_system_image_request_draws_one_image_without_a_new_step() {
         // And no other: the request is answered.
         rig.play_steps(start, 11, 9);
         assert_eq!((shown.count(), ticking.count()), (1, 1));
+    });
+}
+
+/// The commands of the loop of `rig`, its state and its board of the outputs published, as a host
+/// publishes them.
+fn commands_of(rig: &mut Rig) -> Registry {
+    let (board, reader) = StatusBoard::new();
+    rig.conductor.set_status_board(Some(Box::new(board)));
+    test_registry(
+        &[&FRAME_SET],
+        vec![
+            Box::new(reader) as _,
+            Box::new(rig.conductor.output_board()) as _,
+        ],
+    )
+    .unwrap_or_else(|said| panic!("{said}"))
+}
+
+/// The stages `frame.output.request_image`, called with `args`, says it asked.
+fn asked_by_command(registry: &Registry, args: &str) -> Vec<u32> {
+    let result: RequestImageResult =
+        result_at_once(registry, FrameOutputRequestImageCommand::NAME, args);
+    result.outputs
+}
+
+#[test]
+fn request_image_command_draws_one_image() {
+    within(|| {
+        let (mut rig, track, probe) = paused_rig();
+        let registry = commands_of(&mut rig);
+        let start = rig.conductor.time();
+        let (window, shown, calls) = on_demand(&mut rig, "window");
+        let (side, beside, _) = on_demand(&mut rig, "side");
+        let [window, side] = [window, side].map(|stage| u32::from(stage.to_raw()));
+        // Nothing new: neither draws.
+        rig.play_steps(start, 0, 10);
+        assert_eq!((shown.count(), beside.count()), (0, 0));
+        // What would be asked, said: nothing is drawn.
+        let request = CallRequest {
+            dry_run: true,
+            ..CallRequest::json(
+                FrameOutputRequestImageCommand::NAME,
+                "{\"output\":\"window\"}",
+            )
+        };
+        let planned = call_now(&registry, &mut local_person(false), request);
+        assert!(planned.dry_run && planned.error.is_none());
+        // A stage that does not exist is refused by name, and nothing is drawn.
+        for unknown in ["{\"output\":\"nowhere\"}", "{\"output\":\"99\"}"] {
+            let refused = call_now(
+                &registry,
+                &mut local_person(false),
+                CallRequest::json(FrameOutputRequestImageCommand::NAME, unknown),
+            );
+            assert_eq!(
+                refused.error.as_ref().map(|error| error.code().as_str()),
+                Some("frame.unknown_output"),
+                "{unknown}"
+            );
+        }
+        rig.play_steps(start, 10, 10);
+        assert_eq!((shown.count(), beside.count()), (0, 0));
+        // By its name: one image of that stage, asked with `redraw`, by the route of the system,
+        // and no other.
+        assert_eq!(
+            asked_by_command(&registry, "{\"output\":\"window\"}"),
+            [window]
+        );
+        rig.play_steps(start, 20, 10);
+        let one = [Drawn {
+            redraw: true,
+            slots: 0,
+            newest: None,
+        }];
+        assert_eq!(shown.all(), one);
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert_eq!(beside.count(), 0);
+        // By its number, twice before the loop serves them: one image.
+        let by_number = format!("{{\"output\":\"{side}\"}}");
+        assert_eq!(asked_by_command(&registry, &by_number), [side]);
+        assert_eq!(asked_by_command(&registry, &by_number), [side]);
+        rig.play_steps(start, 30, 10);
+        assert_eq!((shown.count(), beside.count()), (1, 1));
+        // Every stage: one image each.
+        assert_eq!(asked_by_command(&registry, "{}"), [window, side]);
+        rig.play_steps(start, 40, 10);
+        assert_eq!((shown.count(), beside.count()), (2, 2));
+        assert_eq!(probe.count_of(track), 0, "no step was played for them");
     });
 }
 
@@ -441,6 +537,7 @@ fn an_image_request_does_not_wake_a_sleeping_track() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("p2.sleeper", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
+        let registry = commands_of(&mut rig);
         let (window, shown, _) = on_demand(&mut rig, "window");
         rig.play_steps(start, 0, 4);
         let _ = put_to_sleep(&mut rig, track, None);
@@ -468,6 +565,12 @@ fn an_image_request_does_not_wake_a_sleeping_track() {
         rig.play_steps(Nanos(later), 1, 9);
         assert_eq!(probe.count_of(track), played);
         assert_eq!(shown.count(), before + 1);
+        // Nor does a request by command, answered at once.
+        let _ = asked_by_command(&registry, "{\"output\":\"window\"}");
+        rig.play_steps(Nanos(later), 10, 10);
+        assert_eq!(shown.count(), before + 2, "the image asked by command");
+        assert_eq!(probe.count_of(track), played, "no step was played");
+        assert!(asleep(&rig), "the track still sleeps");
     });
 }
 
@@ -518,6 +621,19 @@ fn a_cycle_without_request_serves_draws_and_allocates_nothing() {
     });
 }
 
+/// The graph of the image of `output` out of the slot the conductor holds: the scheduler refuses its
+/// images until it is installed again.
+fn without_its_graph(rig: &Rig, output: OutputId) -> (GraphSlot, BoundGraph) {
+    let Some(graph) = rig.conductor.output_graph(output) else {
+        panic!("the stage holds its graph");
+    };
+    match rig.scheduler.clear_graph(graph) {
+        Ok(Some(kept)) => (graph, kept),
+        Ok(None) => panic!("the slot held the graph of the image"),
+        Err(error) => panic!("the graph was not cleared: {error}"),
+    }
+}
+
 #[test]
 fn a_requested_image_the_scheduler_refuses_leaves_once_it_is_taken() {
     within(|| {
@@ -526,16 +642,7 @@ fn a_requested_image_the_scheduler_refuses_leaves_once_it_is_taken() {
         let shown = Arc::new(Drawings::default());
         let graph = drawing_graph(&rig.scheduler, &shown);
         let (window, calls) = on_demand_of(&mut rig, "window", graph);
-        // The graph of its image out of the slot the conductor holds: the scheduler refuses the
-        // image.
-        let Some(graph) = rig.conductor.output_graph(window) else {
-            panic!("the stage holds its graph");
-        };
-        let kept = match rig.scheduler.clear_graph(graph) {
-            Ok(Some(kept)) => kept,
-            Ok(None) => panic!("the slot held the graph of the image"),
-            Err(error) => panic!("the graph was not cleared: {error}"),
-        };
+        let (graph, kept) = without_its_graph(&rig, window);
         rig.conductor.image_requests().request(window);
         rig.cycle(start);
         assert!(
@@ -550,6 +657,55 @@ fn a_requested_image_the_scheduler_refuses_leaves_once_it_is_taken() {
         assert_eq!(shown.count(), 1);
         // Once for the request, once again after the refusal, and no more.
         assert_eq!(calls.load(Ordering::Acquire), 2, "asked again once");
+    });
+}
+
+/// A stage that asks an image of its own, as a window whose last image was lost: its word falls as
+/// the image is due, and the system asks nothing.
+struct OwnWord(Arc<AtomicBool>);
+
+impl OutputStage for OwnWord {
+    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
+        Some(ImageRequest {
+            redraw: self.0.swap(false, Ordering::AcqRel),
+            ..ImageRequest::at(now)
+        })
+    }
+
+    fn next_due(&self) -> Option<Nanos> {
+        self.0.load(Ordering::Acquire).then_some(Nanos(0))
+    }
+
+    fn rate(&self) -> Option<Rate> {
+        None
+    }
+
+    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
+}
+
+/// An image a stage asks itself, refused by the scheduler, is not forgotten: its word was taken with
+/// the image due, and at rest nothing else would ask it. Fault to see failing: only the requests of
+/// the system asked again after a refusal (the window keeps what it showed before).
+#[test]
+fn an_image_the_stage_asked_itself_leaves_after_a_refusal() {
+    within(|| {
+        let (mut rig, _, _) = paused_rig();
+        let start = rig.conductor.time();
+        let shown = Arc::new(Drawings::default());
+        let graph = drawing_graph(&rig.scheduler, &shown);
+        let word = Arc::new(AtomicBool::new(true));
+        let stage = Box::new(OwnWord(Arc::clone(&word)));
+        let (window, _) = rig.add_output(name_key("window"), stage, graph);
+        let (graph, kept) = without_its_graph(&rig, window);
+        rig.cycle(start);
+        assert!(
+            rig.conductor.status().run_refused[LotKind::Image.rank()] >= 1,
+            "the image was refused"
+        );
+        assert!(!word.load(Ordering::Acquire), "its word was taken");
+        t3dd_tasks::test_support::install_bound(&rig.scheduler, graph, kept);
+        rig.play_steps(start, 1, 9);
+        assert_eq!(shown.count(), 1, "one image, and no more");
     });
 }
 

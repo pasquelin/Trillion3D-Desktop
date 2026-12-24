@@ -122,7 +122,7 @@ pub(crate) struct CliSettings {
     /// How long the tool waits for the answer of a call to a host.
     #[reflect(range(CALL_TIMEOUT_MS_LEAST..=CALL_TIMEOUT_MS_MOST), unit = "ms")]
     #[setting(default = 60_000, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md",
               sources = "user, session", writer = author, takes_effect = next_boundary)]
     call_timeout_ms: u32,
 
@@ -388,6 +388,16 @@ impl HttpSettings {
         Duration::from_millis(u64::from(self.idle_timeout_ms))
     }
 
+    /// The defaults, `http.idle_timeout_ms` at the longest it allows: far above a wait of a test,
+    /// so that a silent connection is never ended by it.
+    #[cfg(test)]
+    pub(crate) fn idle_the_longest() -> Self {
+        Self {
+            idle_timeout_ms: IDLE_TIMEOUT_MS_MOST,
+            ..Self::default()
+        }
+    }
+
     /// `http.local_sources`.
     pub(crate) fn local_sources(&self) -> usize {
         usize::try_from(self.local_sources).unwrap_or(usize::MAX)
@@ -437,10 +447,17 @@ static OWN_SETS: &[&SettingSetDecl] = &[
 
 /// Every set the tool inscribes besides those of the facade: its own ([`OWN_SETS`]), then the
 /// sets `project.*` of the tools of a project, taken as `t3dd_project_settings::SETTING_SETS`
-/// lists them, never written twice. Made once per process.
+/// lists them, never written twice, and those of the build of the shaders. Made once per process.
 pub(crate) fn tool_sets() -> &'static [&'static SettingSetDecl] {
     static SETS: std::sync::OnceLock<Vec<&'static SettingSetDecl>> = std::sync::OnceLock::new();
-    SETS.get_or_init(|| [OWN_SETS, t3dd_project_settings::SETTING_SETS].concat())
+    SETS.get_or_init(|| {
+        [
+            OWN_SETS,
+            t3dd_project_settings::SETTING_SETS,
+            t3dd_shader_build::settings::SETTING_SETS,
+        ]
+        .concat()
+    })
 }
 
 #[cfg(test)]

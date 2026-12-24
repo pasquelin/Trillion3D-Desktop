@@ -14,6 +14,7 @@ use t3dd_gpu::{
     SubresourceRange, TextureFormat, TextureId, TextureUsage,
 };
 
+use crate::current::TextureCell;
 use crate::error::RenderGraphError;
 use crate::record::PassRecord;
 use crate::version::VersionCell;
@@ -243,18 +244,20 @@ impl Use {
         }
     }
 
-    /// What a texture must be made for to serve the use.
-    pub(crate) const fn texture_usage(self) -> TextureUsage {
+    /// What a resource must be made for to serve the use, in the words of a texture. For a buffer,
+    /// only the uses of the shaders are read from it (`index_for_shaders`): they fetch its vertices
+    /// and its indices, never the arguments of indirect commands.
+    pub(crate) const fn card_usage(self) -> TextureUsage {
         match self {
-            Self::Sampled(_) | Self::StorageRead(_) => TextureUsage::SHADER_READ,
+            Self::Sampled(_) | Self::StorageRead(_) | Self::VertexIndex => {
+                TextureUsage::SHADER_READ
+            }
             Self::StorageWrite(_) => TextureUsage::SHADER_WRITE,
             Self::StorageReadWrite(_) => TextureUsage::SHADER_READ.with(TextureUsage::SHADER_WRITE),
             Self::Color | Self::DepthRead | Self::DepthWrite => TextureUsage::RENDER_TARGET,
             Self::CopySource => TextureUsage::COPY_SOURCE,
             Self::CopyDest => TextureUsage::COPY_DESTINATION,
-            Self::IndirectArgs | Self::VertexIndex | Self::Present | Self::Undefined => {
-                TextureUsage::NONE
-            }
+            Self::IndirectArgs | Self::Present | Self::Undefined => TextureUsage::NONE,
         }
     }
 }
@@ -405,17 +408,23 @@ impl UseKind {
         }
     }
 
-    /// What a texture must be made for to serve the use.
-    pub(crate) const fn texture_usage(self) -> TextureUsage {
+    /// What a resource must be made for to serve the use (`Use::card_usage`).
+    pub(crate) const fn card_usage(self) -> TextureUsage {
         match self {
             Self::LocalRead => TextureUsage::SHADER_READ,
-            other => other.as_use().texture_usage(),
+            other => other.as_use().card_usage(),
         }
     }
 
     /// Whether the use makes its pass a render pass: a target.
     pub(crate) const fn is_target(self) -> bool {
         matches!(self, Self::Color { .. } | Self::Depth { .. })
+    }
+
+    /// Whether a current import takes the use: a copy or a colour target, which name the texture
+    /// alone; any other asks a view, which its cell does not hold.
+    pub(crate) const fn takes_current(self) -> bool {
+        matches!(self, Self::CopyFrom | Self::CopyTo | Self::Color { .. })
     }
 
     /// Whether the use is a copy.
@@ -540,6 +549,11 @@ pub enum ImportedTexture {
     },
     /// One texture per case of image in flight: its content changes at each image.
     Varying(Vec<TextureId>),
+    /// The texture its owner published last in the cell, read once at each image: changing it
+    /// compiles nothing (R5.1). Copied, or drawn into as a colour target; a use by a shader is
+    /// refused at the compilation (`render_graph.current_import_use`). An empty cell skips the
+    /// passes that touch it.
+    Current(TextureCell),
 }
 
 /// A buffer that enters the graph from outside.
@@ -585,6 +599,14 @@ impl ResourceOrigin {
         )
     }
 
+    /// The cell of a current import; `None` for any other resource.
+    pub(crate) const fn current(&self) -> Option<&TextureCell> {
+        match self {
+            Self::ImportedTexture(ImportedTexture::Current(cell)) => Some(cell),
+            _ => None,
+        }
+    }
+
     /// Whether it enters the graph with a content made before the image: an import, or the
     /// layer of the image before of a history.
     pub(crate) const fn enters_made(&self) -> bool {
@@ -604,6 +626,9 @@ pub(crate) struct DeclaredResourceEntry {
     pub(crate) enter: Use,
     /// The use it leaves with: imports, exports, histories; `None` for a transient.
     pub(crate) leave: Option<Use>,
+    /// Whether it is laid over what the contributions before it draw into the same cell
+    /// (`PassSetBuilder::overlay_texture`): its uses are those of their import.
+    pub(crate) over: bool,
 }
 
 /// A use declared by a pass.
@@ -626,6 +651,9 @@ pub(crate) struct PassFlags {
     pub(crate) optional: bool,
     pub(crate) async_candidate: bool,
     pub(crate) keeps_output: bool,
+    /// Whether it writes a texture laid over what others draw (`overlay_texture`): noted as the
+    /// contributions are gathered, never declared.
+    pub(crate) laid_over: bool,
 }
 
 /// A pass of a contribution.
@@ -754,6 +782,7 @@ impl PassSetBuilder {
             origin: ResourceOrigin::Texture(*desc),
             enter: Use::Undefined,
             leave: None,
+            over: false,
         }))
     }
 
@@ -764,6 +793,7 @@ impl PassSetBuilder {
             origin: ResourceOrigin::Buffer(*desc),
             enter: Use::Undefined,
             leave: None,
+            over: false,
         }))
     }
 
@@ -781,6 +811,7 @@ impl PassSetBuilder {
             origin: ResourceOrigin::HistoryPrevious(*desc, layers),
             enter: Use::Sampled(ReadStage::Any),
             leave: Some(Use::Sampled(ReadStage::Any)),
+            over: false,
         });
         // The two layers share the name of the history: the second is not a second name.
         let current = t3dd_base::saturated_u32(self.set.resources.len());
@@ -789,6 +820,7 @@ impl PassSetBuilder {
             origin: ResourceOrigin::HistoryCurrent(*desc, layers),
             enter: Use::Undefined,
             leave: Some(Use::Sampled(ReadStage::Any)),
+            over: false,
         });
         if layers < HISTORY_LAYERS_LEAST {
             self.refuse(RenderGraphError::HistoryLayers { name });
@@ -810,6 +842,27 @@ impl PassSetBuilder {
             origin: ResourceOrigin::ImportedTexture(from),
             enter,
             leave: Some(leave),
+            over: false,
+        }))
+    }
+
+    /// The texture of `cell`, which a contribution of a lower rank draws already, to lay something
+    /// over what it drew: the passes that write it run after its writers, on one and the same import
+    /// of the graph, and never say by themselves that the texture holds an image
+    /// (`OutputImage::holds_content`). It enters and leaves with `held`, used when no contribution
+    /// before this one names the cell.
+    pub fn overlay_texture(
+        &mut self,
+        name: NameKey,
+        cell: &TextureCell,
+        held: Use,
+    ) -> DeclaredTexture {
+        DeclaredTexture(self.resource(DeclaredResourceEntry {
+            name,
+            origin: ResourceOrigin::ImportedTexture(ImportedTexture::Current(cell.clone())),
+            enter: held,
+            leave: Some(held),
+            over: true,
         }))
     }
 
@@ -827,6 +880,7 @@ impl PassSetBuilder {
             origin: ResourceOrigin::ImportedBuffer(from),
             enter,
             leave: Some(leave),
+            over: false,
         }))
     }
 

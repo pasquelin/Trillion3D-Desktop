@@ -4,7 +4,8 @@
 //! table of a closed choice (`define_choice_table!`), the placement of the frame workers
 //! (`Placement`), a choice the reflection and the settings name, the one taking of a lock of
 //! the standard library through poison (`sync`), the one answer of whether a path still names
-//! a lock file held open (`still_names`), and the one answer of whether a lock refused says that
+//! a lock file held open (`still_names`), the one way a program says a line on its standard streams
+//! (`say!`, `say_error!`), and the one answer of whether a lock refused says that
 //! the disk keeps none (`keeps_no_lock`, by the system's errors of `NO_LOCK_ERRORS`; what a write
 //! does there: the rule "Disque sans verrou" of
 //! `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
@@ -18,10 +19,10 @@
 //! of every instant compared across threads, reads `std::time::Instant`. Every crate of the
 //! engine depends on this one, so it stays the shortest to rebuild. Nothing here draws
 //! randomness or starts a thread, and nothing allocates but an error message built off
-//! the frame. The text forms are stable from one version to the next, written into the
-//! caller's buffer and read back strictly: each value has one text. Encoded arguments copy
-//! their values, texts included, and hold no reference: they turn into words and back
-//! without `unsafe`.
+//! the frame and a line said to the person. The text forms are stable from one version to the
+//! next, written into the caller's buffer and read back strictly: each value has one text.
+//! Encoded arguments copy their values, texts included, and hold no reference: they turn into
+//! words and back without `unsafe`.
 
 mod anchor;
 mod args;
@@ -39,6 +40,20 @@ mod integer;
 mod json_file;
 mod label;
 // A lock file held open: how it is opened, and whether its path still names it, written once.
+// Absent from the web: a page has no file, and its storage goes through the storage backend. Under
+// the analysis for the web, which judges the host side too when a crate of macros depends on this
+// one, that side states that it expects the files of the system refused there.
+#[cfg(not(target_family = "wasm"))]
+#[cfg_attr(
+    all(
+        t3dd_web_analysis,
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ),
+    expect(
+        clippy::disallowed_types,
+        reason = "the lock files of the host side: never compiled for the browser"
+    )
+)]
 mod lock_file;
 mod message;
 pub mod mix;
@@ -47,6 +62,8 @@ pub mod noise;
 mod panic_text;
 mod placement;
 mod rate;
+// What a program says on its standard streams, never a panic nor a wait during an image.
+mod said;
 // The locks of the standard library taken through poison, written once (`007-commandes-et-pilotage/010-commandes-api-publique.md`).
 pub mod sync;
 // The aids the tests share: the bound of a wait with the option alone, the others behind the
@@ -96,8 +113,10 @@ pub use label::{
 };
 #[cfg(windows)]
 pub use lock_file::LOCK_FILE_SHARING;
+#[cfg(not(target_family = "wasm"))]
 pub use lock_file::{
-    NO_LOCK_ERRORS, keeps_no_lock, lock_want_may_pass, share_lock_file, still_names,
+    NO_LOCK_ERRORS, keeps_no_lock, let_go_lock_file, lock_want_may_pass, share_lock_file,
+    still_names,
 };
 pub use message::{
     BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
@@ -110,6 +129,7 @@ pub use module::{
 pub use panic_text::panic_text;
 pub use placement::Placement;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
+pub use said::{ErrorsWriter, HeldErrors, hold_errors, say, say_error, settle_errors};
 pub use text::{
     DECIMAL_64_BYTES, DECIMAL_BASE, HEX_DIGITS_PER_BYTE, StackText, hex_digit_value, put_text,
     read_signed_decimal, read_unsigned_decimal, write_hex, write_signed_decimal,

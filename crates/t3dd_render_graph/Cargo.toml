@@ -51,6 +51,11 @@ t3dd_profiling = { path = "../t3dd_profiling" }
 # The nodes, the output ranged by block, the compiler of the graph of an image.
 t3dd_tasks = { path = "../t3dd_tasks" }
 
+# The aids of the tests of the crates that own outputs (`OutputImage::lose_tapes_for_tests`), asked
+# only by the dependency of their tests.
+[features]
+test-support = []
+
 [dev-dependencies]
 # The gate of the commands of the tests, its world lent.
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
@@ -63,6 +68,11 @@ t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 # The counter of the allocations of one thread, for the tests that prove an image allocates nothing.
 allocation-counter = { workspace = true }
+
+# The realization of Metal, for the form with a transient depth played on the card
+# (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/016-gpu-api-publique.md` G6.12).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
 
 [lints]
 workspace = true

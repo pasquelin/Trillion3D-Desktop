@@ -405,7 +405,23 @@ impl HostTestFolder {
         ),
         String,
     > {
-        crate::engine_host::HostStart::begin(
+        self.start_with(crate::engine_host::passed_sets(), given)
+    }
+
+    /// [`Self::start`], the host given the sets `sets`.
+    pub(crate) fn start_with(
+        &self,
+        sets: &'static [&'static t3dd_settings::SettingSetDecl],
+        given: &[(&str, String)],
+    ) -> Result<
+        (
+            crate::engine_host::EngineHostLink,
+            crate::engine_host::Served,
+        ),
+        String,
+    > {
+        crate::engine_host::HostStart::begin_with(
+            sets,
             crate::engine_host::arguments(&self.project(), given, &self.facts()),
             (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
             &crate::engine_settings::FOLLOWED,
@@ -555,9 +571,10 @@ const FOLDER_PREFIX: &str = "t3dd-editor-tests-";
 impl Drop for HostTestFolder {
     fn drop(&mut self) {
         let _removed = std::fs::remove_dir_all(&self.root);
-        // The lock let go once the folder is gone, then removed (Windows removes no open file).
-        drop(self.held.take());
-        let _unlocked = std::fs::remove_file(&self.lock);
+        // The lock let go once the folder is gone.
+        if let Some(held) = self.held.take() {
+            crate::child::let_go(held, &self.lock);
+        }
     }
 }
 
@@ -732,7 +749,6 @@ mod tests {
             panic!("the test panicked on a lock held a moment");
         };
         assert!(lock.exists(), "the lock taken is the one the path names");
-        drop(held);
-        let _removed = std::fs::remove_file(&lock);
+        crate::child::let_go(held, &lock);
     }
 }

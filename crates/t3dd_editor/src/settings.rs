@@ -6,8 +6,11 @@
 //!
 //! Their sources are the file of the user and the session (`editor.*` never takes the project,
 //! the platform nor a scene, T-EDI-6); the source Global joins them with the demand A of
-//! `editeur-reglages.md`.
+//! `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/004-editeur-reglages-ecarts-risques-et-questions.md` §13.5.
 
+use crate::navigation_profile::{
+    CustomDolly, CustomLeftDrag, CustomOrbit, CustomPan, FlyMode, NavigationProfile,
+};
 use t3dd_engine::settings::foundation::{DEFAULT_STOP_USER_FILES_BUDGET_MS, StopSettings};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 use t3dd_settings::{FactView, SettingChoice, SettingList, SettingSetDecl, SettingValue, Settings};
@@ -27,14 +30,13 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (PresentSettings::DECL, PresentSettings::TYPE_DESC),
     (ViewSettings::DECL, ViewSettings::TYPE_DESC),
     (MeasureSettings::DECL, MeasureSettings::TYPE_DESC),
+    (
+        crate::debug::settings::DebugSettings::DECL,
+        crate::debug::settings::DebugSettings::TYPE_DESC,
+    ),
     (NavigationSettings::DECL, NavigationSettings::TYPE_DESC),
     (CameraSettings::DECL, CameraSettings::TYPE_DESC),
     (LookSettings::DECL, LookSettings::TYPE_DESC),
-    (FullScreenSettings::DECL, FullScreenSettings::TYPE_DESC),
-    (
-        SystemButtonsSettings::DECL,
-        SystemButtonsSettings::TYPE_DESC,
-    ),
     (ChartValues::DECL, ChartValues::TYPE_DESC),
     (ChartLightValues::DECL, ChartLightValues::TYPE_DESC),
     (ChartCompactValues::DECL, ChartCompactValues::TYPE_DESC),
@@ -790,6 +792,13 @@ pub(crate) struct ViewSettings {
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the threads of the view start with it"))]
     pub(crate) bands_per_thread: u32,
+
+    /// Whether the engine draws the view on the graphics card. Off, the processor draws it.
+    #[reflect(editor(title = "View drawn by the engine", category = "rendering"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the editor shows the scene as the engine draws it",
+              scope = global, sources = "user, session", writer = player)]
+    pub(crate) drawn_by_engine: bool,
 }
 
 /// What a measured run holds its images to (`editor.measure.*`): `--spin`, `--sweep`, and the
@@ -870,7 +879,7 @@ pub(crate) struct NavigationSettings {
     /// starts no gesture of the camera); never Control nor Command, which never take the flight.
     #[reflect(editor(title = "Key of the boost", category = "view"))]
     #[setting(default = BoostKey::Shift, machine = none,
-              origin = "trillion3d: the web editor holds Shift (shared/domain/shortcut.ts, commit 7a9fe9d0); here Shift or Option, as the design of the editor offers (editeur.md §9)",
+              origin = "trillion3d: the web editor holds Shift (shared/domain/shortcut.ts, commit 7a9fe9d0); here Shift or Option, as the design of the editor offers (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/014-editeur-gestes-commandes-et-menus.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) boost_key: BoostKey,
 
@@ -909,6 +918,66 @@ pub(crate) struct NavigationSettings {
               origin = "trillion3d: the step bounded to 0.1 s of the web editor (engine/navigation.ts, commit 7a9fe9d0)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) fly_step_most_ms: u32,
+
+    /// The profile of the mouse and of the keys: the editor's own (`studio`), the gestures another
+    /// application gives (`walk_and_fly`, `unity`, `blender`, `roblox`), or `custom`.
+    #[reflect(editor(title = "Navigation scheme", category = "view"))]
+    #[setting(default = NavigationProfile::Studio, machine = none,
+              origin = "trillion3d: the web editor opens on its own profile (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) profile: NavigationProfile,
+
+    /// What turns the camera around what it looks at, in the profile `custom`.
+    #[reflect(editor(title = "Turn with", category = "view"))]
+    #[setting(default = CustomOrbit::LeftAlt, machine = none,
+              origin = "trillion3d: the profile « custom » of the web editor (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) custom_orbit: CustomOrbit,
+
+    /// What slides the view, in the profile `custom`; the middle button that already turns the
+    /// camera slides with Shift.
+    #[reflect(editor(title = "Slide with", category = "view"))]
+    #[setting(default = CustomPan::Middle, machine = none,
+              origin = "trillion3d: the profile « custom » of the web editor (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) custom_pan: CustomPan,
+
+    /// What brings the camera closer, in the profile `custom`.
+    #[reflect(editor(title = "Move closer with", category = "view"))]
+    #[setting(default = CustomDolly::RightAlt, machine = none,
+              origin = "trillion3d: the profile « custom » of the web editor (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) custom_dolly: CustomDolly,
+
+    /// What the left button alone does, in the profile `custom`, unless it turns the camera.
+    #[reflect(editor(title = "The left button alone", category = "view"))]
+    #[setting(default = CustomLeftDrag::Walk, machine = none,
+              origin = "trillion3d: the profile « custom » of the web editor (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) custom_left_drag: CustomLeftDrag,
+
+    /// When the keys of movement fly, in the profile `custom`.
+    #[reflect(editor(title = "Movement keys", category = "view"))]
+    #[setting(default = FlyMode::AnyButton, machine = none,
+              origin = "trillion3d: the profile « custom » of the web editor (shared/domain/navigationPreset.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) custom_fly: FlyMode,
+
+    /// How many times faster the camera flies for each notch of the wheel turned while the right
+    /// button holds a flight (as many times slower the other way).
+    #[reflect(range(1.0..=2.0), unit = "ratio", editor(title = "Speed of a notch in flight", category = "view"))]
+    #[setting(default = 1.15, machine = none,
+              origin = "trillion3d: the factor of a notch of the web editor (engine/navigation.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) fly_speed_per_notch: f64,
+
+    /// Whether the wheel brings the camera closer to what is under the pointer, not to the middle
+    /// of the view.
+    #[reflect(editor(title = "Closer to the pointer", category = "view"))]
+    #[setting(default = true, machine = none,
+              origin = "trillion3d: the wheel of the web editor goes to the pointer (engine/navigation.ts)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) wheel_to_pointer: bool,
 }
 
 /// The camera of the view (`editor.camera.*`).
@@ -1001,114 +1070,6 @@ pub(crate) struct LookSettings {
               origin = "reasoning: the option of the accessibility of the system, as its applications follow it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) reduce_motion: ReduceMotion,
-}
-
-/// What the band at the top of the window is painted with in full screen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
-#[reflect(name = "system_ui.band_fill", version = 1, default)]
-pub(crate) enum BandFillChoice {
-    /// Black, as the band the system leaves on a screen with a housing of a camera.
-    #[default]
-    Black,
-    /// The ground of the header.
-    Header,
-}
-
-/// The head of the window in the full screen of the system (`system_ui.full_screen.*`,
-/// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.7 and 16.17), served by the editor until the service of the system of the
-/// engine serves it, which then declares this set, one name; the command line is one of their
-/// sources (`--hold-head`, `--reserve-menu-band`, `--hover-signs`, `--band-fill`,
-/// `--exit-answer-wait`, `--exit-resend-span`).
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
-#[reflect(
-    name = "system_ui.full_screen_settings",
-    version = 1,
-    default,
-    editor(title = "Full screen", category = "general")
-)]
-#[settings(domain = "system_ui.full_screen", group = none)]
-pub(crate) struct FullScreenSettings {
-    /// The head held whole in full screen: the band of the menu bar kept free at the top, the
-    /// header under it with the three buttons of the window on its line.
-    #[reflect(editor(title = "Hold the head", category = "general"))]
-    #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
-              scope = user, sources = "user, session", writer = player)]
-    pub(crate) hold_head: bool,
-
-    /// The band of the menu bar kept free where the system leaves none.
-    #[reflect(editor(title = "Keep the band of the menu bar", category = "general"))]
-    #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
-              scope = user, sources = "user, session", writer = player)]
-    pub(crate) reserve_menu_band: bool,
-
-    /// Close and zoom show their signs while the pointer is over the three buttons.
-    #[reflect(editor(title = "Signs of the buttons", category = "general"))]
-    #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
-              scope = user, sources = "user, session", writer = player)]
-    pub(crate) hover_signs: bool,
-
-    /// What the band is painted with: `black` or `header`.
-    #[reflect(editor(title = "Fill of the band", category = "general"))]
-    #[setting(default = BandFillChoice::Black, machine = none,
-              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
-              scope = user, sources = "user, session", writer = player)]
-    pub(crate) band_fill: BandFillChoice,
-
-    /// How long an exit asked holds « exit under way » while the window keeps the full screen,
-    /// in milliseconds; past it, the exit is sent again.
-    #[reflect(range(100..=5000), unit = "ms", editor(title = "Wait of an exit", category = "general"))]
-    #[setting(default = 500, machine = none,
-              origin = "to_measure: a wide margin over the time the style of the window takes to lose the full screen, for a slower machine (presentation.md 16.17 (d)); the benches of the editor, step 1",
-              scope = global, sources = "user, session", writer = player)]
-    pub(crate) exit_answer_wait_ms: u64,
-
-    /// How long after its first send an exit the system did not take is sent again, in
-    /// milliseconds; 0, never.
-    #[reflect(range(0..=10_000), unit = "ms", editor(title = "Span of the resends of an exit", category = "general"))]
-    #[setting(default = 2000, machine = none,
-              origin = "reasoning: four resends at the default wait (presentation.md 16.17 (n))",
-              scope = global, sources = "user, session", writer = player)]
-    pub(crate) exit_resend_span_ms: u64,
-}
-
-/// How the editor follows its three buttons of the system and the full screen of its window while
-/// they settle (`editor.system_buttons.*`): the editor's own rules, beside the settings of the
-/// full screen the service of the system's interface declares (`system_ui.full_screen.*`).
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
-#[reflect(
-    name = "editor.system_buttons_settings",
-    version = 1,
-    default,
-    editor(title = "Buttons of the system", category = "general")
-)]
-#[settings(domain = "editor.system_buttons", group = none)]
-pub(crate) struct SystemButtonsSettings {
-    /// The calls the pointer may make, crossing the top of the header while the detached bar of
-    /// the full screen is not hidden yet, before the full screen is left or a new row is asked:
-    /// one going up, one coming down (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.6).
-    #[reflect(range(0..=16), unit = "count(calls)", editor(title = "Calls of the pointer at the top", category = "general"))]
-    #[setting(default = 2, machine = none,
-              origin = "reasoning: the rule of presentation.md 16.6, one call going up, one coming down",
-              scope = global, sources = "user, session", writer = player)]
-    pub(crate) pointer_recalls: u8,
-
-    /// The looks at the system after a change of the full screen of the window, at most, while
-    /// its style does not say the same yet or the head is not held: they span its animation.
-    #[reflect(range(1..=255), unit = "count(times)", editor(title = "Looks while the full screen settles", category = "general"))]
-    #[setting(default = 15, machine = none,
-              origin = "to_measure: the looks span the animation of the full screen, half a second to a second, seen in the runs of the window, not measured by a bench",
-              scope = global, sources = "user, session", writer = player)]
-    pub(crate) settle_looks: u8,
-
-    /// How often the system is looked at again while the full screen settles, in milliseconds.
-    #[reflect(range(10..=1000), unit = "ms", editor(title = "Period of the looks while the full screen settles", category = "general"))]
-    #[setting(default = 100, machine = none,
-              origin = "to_measure: a tenth of a second, under the step of the animation of the full screen, not measured by a bench",
-              scope = global, sources = "user, session", writer = player)]
-    pub(crate) settle_every_ms: u64,
 }
 
 /// The chart of the editor itself (`editor.chart.*`): the colours, the sizes and the shares of its

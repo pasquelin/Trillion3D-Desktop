@@ -74,7 +74,7 @@ use crate::file::{
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
-use crate::registry::types::{Position, ReplyOutcome, SettingsEntry};
+use crate::registry::types::{ReplyOutcome, SettingsEntry};
 use crate::registry::{ProfileCompiler, SettingsRegistry};
 use crate::source::{
     EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
@@ -378,9 +378,14 @@ pub(crate) struct AuthorWork {
     /// (`001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md`,
     /// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     aim: Aim,
+    /// The setting the call limits in a platform, with that platform.
+    #[cfg(feature = "author-files")]
+    limited: Option<(SettingKey, NameKey)>,
     /// The entries of the session to clear once the files are in (`setting.save`), each with
     /// the value written: an entry the session changed meanwhile stays.
     clear_session: Vec<(SettingKey, EntryValue)>,
+    /// Whether the values written are those of the session (`setting.save`), which it may keep.
+    saves_session: bool,
     /// The files of the player this work holds (`None`: the file of the user), let go at its
     /// end applied.
     held_users: Vec<Option<UserProfileId>>,
@@ -451,10 +456,19 @@ impl AuthorWork {
         self
     }
 
-    /// The entries of the session to clear once the files are in, with the values written.
+    /// The call writes a limit of a platform on a setting.
     #[cfg(feature = "author-files")]
-    pub(crate) fn then_clear_session(mut self, entries: Vec<(SettingKey, EntryValue)>) -> Self {
-        self.clear_session = entries;
+    pub(crate) fn limiting(mut self, limited: Option<(SettingKey, NameKey)>) -> Self {
+        self.limited = limited;
+        self
+    }
+
+    /// The values written are those of the session: the entries it gives up once the files are in,
+    /// with the values written.
+    #[cfg(feature = "author-files")]
+    pub(crate) fn saving_session(mut self, given_up: Vec<(SettingKey, EntryValue)>) -> Self {
+        self.saves_session = true;
+        self.clear_session = given_up;
         self
     }
 
@@ -1581,21 +1595,6 @@ fn pose(
     }
     // Looked up once per setting below: a set, never a walk of the list.
     let refused_set: HashSet<SettingKey> = refused.iter().copied().collect();
-    // A value written the same as the one that waits for its reload: its file is not swapped,
-    // so its wait is said again here, for its reload to be tried once more (a reload refused,
-    // say). A value the swaps changed was said already, the same; one in force asks nothing.
-    // A file of the author holds common values only (a name with `@` is refused): the wait of
-    // each track that follows the common entry is said with it.
-    if let Aim::Direct(Position::Direct {
-        source,
-        addressed: false,
-        ..
-    }) = work.aim
-    {
-        for &key in work.written.iter().filter(|key| !refused_set.contains(key)) {
-            service.say_waits_again(call, key, source);
-        }
-    }
     // The session gives up only what was written, not refused, and still as written: an entry
     // the session changed during the job stays (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`,
     // point 5).
@@ -1621,6 +1620,22 @@ fn pose(
                     .map(|line| crate::commands::files::refused_line(index, line)),
             );
         }
+    }
+    // A value written the same as the one that waits for its reload: its file is not swapped, so
+    // its wait is said again here, for its reload to be tried once more (a reload refused, say),
+    // once the session gave up what it gives up. A value the swaps changed was said already, the
+    // same; one in force asks nothing.
+    for &key in work.written.iter().filter(|key| !refused_set.contains(key)) {
+        if work.saves_session {
+            service.say_saved_waits_again(call, key, work.aim);
+        } else {
+            service.say_written_waits_again(call, key, work.aim);
+        }
+    }
+    // The same for a limit written the same, which bounds the value that waits.
+    #[cfg(feature = "author-files")]
+    if let Some(limited) = work.limited.filter(|(key, _)| !refused_set.contains(key)) {
+        service.say_bounded_waits_again(call, limited);
     }
     let registry = service.registry();
     let (states, said) = states_written(registry, work.aim, &work.written, |key| {
@@ -1695,13 +1710,13 @@ impl AuthorTarget {
     /// What a write of values to the file fills, for what its answer says (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     #[cfg(feature = "author-files")]
     pub(crate) fn written_aim(self) -> Aim {
-        Aim::Direct(Position::direct(self.source(), false))
+        Aim::Direct(crate::Position::direct(self.source(), false))
     }
 
     /// What a removal of values from the file fills.
     #[cfg(feature = "author-files")]
     pub(crate) fn cleared_aim(self) -> Aim {
-        Aim::Cleared(Position::direct(self.source(), false))
+        Aim::Cleared(crate::Position::direct(self.source(), false))
     }
 }
 

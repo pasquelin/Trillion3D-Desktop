@@ -8,7 +8,7 @@ il ne contient aucune logique du moteur et n'entre dans aucune crate.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; questions Q-SC1 à Q-SC7 de `scene.md` §12 (`[à mesurer : banc préparatoire, …]`) |
+| **Critères couverts** | aucun critère chiffré ; questions Q-SC1 à Q-SC7 de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/011-plan-de-tests-et-de-mesures.md` §12 (`[à mesurer : banc préparatoire, …]`) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-scene-formats.json` ; sorties brutes (logs des builds, un JSON par partie et par lancement, un par relevé de mémoire, le journal des parties) dans `bench/resultats/brut/prep-scene-formats/<date>/`, ignoré par git, écrites au fur et à mesure |
@@ -40,11 +40,11 @@ champ des 10 %, et 1 Mio « à défaut d'écart lisible ») ; règle 2, 0,69 s s
 3 s, TOML gardé (le rapport de 3,06 en temps, sous l'ancien facteur 4, ne compte plus) ;
 règle 7, `memmem` plus rapide au-delà du bruit, retenu (la part de 4,7 % à 1 Mio et 8 threads,
 `share_of_cut_by_memmem` 0,04745, ne compte plus) ; règle 1, budgets inchangés. Les décisions
-du design (`scene.md` §12) ne changent pas.
+du design (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/011-plan-de-tests-et-de-mesures.md` §12) ne changent pas.
 
 ## La question
 
-Le design `scene.md` choisit du TOML 1.1 sous une forme canonique, lu par l'analyseur à
+Le design `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` choisit du TOML 1.1 sous une forme canonique, lu par l'analyseur à
 événements `toml_parser`, découpé en blocs lus en parallèle, et écrit par un écrivain
 canonique ; il enregistre les fichiers par une écriture sûre. Le banc dit, sur la machine de
 mesure, si ce choix tient ses budgets (règles 1 et 2), quelle taille de tranche prendre
@@ -63,7 +63,7 @@ build, le poids dans l'exécutable et les messages d'erreur des bibliothèques T
 |-----------|-----------------|---------|---------|
 | `toml_parser` | 1.1.5+spec-1.1.0 | `default-features = false`, `std` ; dans le build `simd`, en plus `simd` (`winnow/simd`) ; option `unsafe` **non activée** | MIT OR Apache-2.0 |
 | `toml` | 1.2.1+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde`, `display` (`display` ne sert à rien ici — le banc écrit le TOML lui-même —, mais la demande la nomme : elle est gardée) | MIT OR Apache-2.0 |
-| `serde_json` | 1.0.154 | défaut **et `float_roundtrip`** (voir « Équité ») | MIT OR Apache-2.0 |
+| `serde_json` | 1.0.157 | défaut **et `float_roundtrip`** (voir « Équité ») | MIT OR Apache-2.0 |
 | `ron` | 0.12.3 | défaut | MIT OR Apache-2.0 |
 | `kdl` | 6.7.1 | `default-features = false` | Apache-2.0 |
 | `zmij` | 1.0.23 | défaut | MIT |
@@ -236,7 +236,7 @@ absolus restent.
    (a), triée par identifiant. Si deux champs voisins du même bloc changés par deux auteurs
    donnent un conflit dans plus de la moitié des essais, le design le dit comme limite
    (conflit réel à résoudre) et renvoie l'outil de fusion par champ à P8.
-6. **Durabilité** : `persist.sync` (`commandes.md` §3.4.1) vaut `full` par défaut si (i) tient
+6. **Durabilité** : `persist.sync` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1) vaut `full` par défaut si (i) tient
    en **≤ 200 ms** pour 16 fichiers de 1 Mio ; sinon `once` (ii), s'il fait mieux que `full`
    au-delà du bruit, et `rustix` entre alors dans les dépendances de `t3dd_command`, pour les
    seules plateformes Apple ; sinon `full`, et `rustix` n'entre pas. Le coût de la

@@ -611,6 +611,43 @@ fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     Ok(())
 }
 
+/// The deadline of a system switched off or suspended is one nothing waits for, at a fixed step
+/// and at a variable one, for as long as either holds; then it is the one asked before.
+#[test]
+fn a_deadline_switched_off_is_waited_for_by_nothing() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let types = world.types().clone();
+    let mut systems = GraphSystems::new(world.id(), &types);
+    let made = SLEEPER.build_for(&SystemSetup::new(world.id(), &types, NodeRank(0)))?;
+    systems.add(NodeRank(0), &SLEEPER, &made)?;
+    world.prepare_systems(GraphSlot(0), &systems)?;
+    let sleeper = bound_task(&mut world, made.node)?;
+    assert_eq!(play_step(&mut world, &*sleeper)?, 1);
+    let read = |world: &World| {
+        (
+            world.next_deadline(GraphSlot(0)),
+            world.next_deadlines(GraphSlot(0)),
+        )
+    };
+    let asked = Some(TickIndex(track_tick(&world) + 2));
+    assert_eq!(read(&world), (asked, (asked, None)));
+    systems.switch_deadline("unit.another", false);
+    assert_eq!(read(&world), (asked, (asked, None)));
+    systems.switch_deadline("unit.sleeper", false);
+    assert_eq!(read(&world), (None, (None, None)));
+    let suspend = |world: &World, node: Option<NodeRank>| {
+        t3dd_base::test_support::allocations_of!(|| {
+            world.suspend_deadlines(GraphSlot(0), &|rank| Some(rank) == node);
+        })
+    };
+    assert_eq!(suspend(&world, Some(NodeRank(0))), 0);
+    systems.switch_deadline("unit.sleeper", true);
+    assert_eq!(read(&world), (None, (None, None)));
+    assert_eq!(suspend(&world, None), 0);
+    assert_eq!(read(&world), (asked, (asked, None)));
+    Ok(())
+}
+
 #[test]
 fn failed_run_alone_gives_back_without_allocating() -> Result<(), EcsError> {
     let mut world = world(4)?;

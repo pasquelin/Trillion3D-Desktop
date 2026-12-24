@@ -488,6 +488,41 @@ impl ReferenceObjects {
                 let cell = self.case(&self.resource_cases, case.0)?;
                 self.write_case(cell, case.0, kind, word.memory, Some(named))
             }
+            CreateRequest::UploadView {
+                ring,
+                offset,
+                bytes,
+                case,
+            } => {
+                let (named, word) = self.live(ring, "upload ring")?;
+                // Its kind and its use: the reference keeps no mark of the ring in its table, a
+                // buffer the processor writes and a shader reads.
+                let read = BufferUsage::SHADER_READ.bits();
+                if word.kind != NativeKind::Buffer
+                    || !word.memory.visible_to_processor()
+                    || self.usage[named].load(Ordering::Relaxed) & read != read
+                {
+                    return Err(GpuError::UsageMismatch {
+                        what: "a view of a region of a buffer that is not an upload ring",
+                    });
+                }
+                let inside = offset
+                    .checked_add(bytes)
+                    .is_some_and(|end| end <= self.bytes[named].load(Ordering::Relaxed));
+                if bytes == 0 || !inside {
+                    return Err(GpuError::OutOfBounds {
+                        what: "a view of a region outside its upload ring",
+                    });
+                }
+                let cell = self.case(&self.resource_cases, case.0)?;
+                self.write_case(
+                    cell,
+                    case.0,
+                    NativeKind::BufferView,
+                    word.memory,
+                    Some(named),
+                )
+            }
             CreateRequest::Sampler { case, .. } => {
                 let cell = self.case(&self.sampler_cases, case.0)?;
                 self.write_case(cell, case.0, NativeKind::Sampler, MemoryKind::Device, None)

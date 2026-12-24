@@ -28,6 +28,7 @@ mod consumer;
 mod join_room;
 mod lanes;
 mod node;
+mod pieces;
 mod record;
 mod registry;
 mod saturation;
@@ -40,7 +41,7 @@ pub(crate) use channel_out::ChannelHost;
 pub use channel_out::{ChannelFill, ChannelOut, ChannelRemovals, ChannelValue};
 pub use consumer::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, FeedReport,
-    SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
+    KeptSlots, SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
 pub(crate) use consumer::{FeedEntry, FeedSource, NotTaken, Package, Taking};
 pub(crate) use join_room::{
@@ -50,7 +51,7 @@ pub(crate) use join_room::{
 #[cfg(test)]
 pub(crate) use lanes::LaneReserve;
 pub(crate) use lanes::TrimShare;
-pub(crate) use lanes::{FamilyShape, KeptLanes, Reserved, TrimBytes};
+pub(crate) use lanes::{FAMILIES, FamilyShape, KeptLanes, Reserved, TrimBytes};
 pub(crate) use lanes::{FreeTask, GoneLanes, WindowBytes};
 pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
 pub(crate) use node::{Publication, PublishCursor, PublishFeed, PublishReserves, say_cases_short};

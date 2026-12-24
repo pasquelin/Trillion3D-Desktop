@@ -29,6 +29,7 @@ use std::fs::File;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 
 use t3dd_base::RawHandle;
 use t3dd_base::sync::MutexThroughPoison;
@@ -215,7 +216,9 @@ impl std::error::Error for ToolRunRefused {}
 
 /// The one-shot launches of a program: each returns at once, its end handed by `take_ended`.
 /// Its destruction stops the whole tree of each launch alive, reaps it, takes back what it put
-/// on `SIGCHLD` and joins its threads.
+/// on `SIGCHLD` and joins its threads. Let go by a wake, on the thread that wakes, it cannot join
+/// that thread, which ends once the wake returns; under Unix, every tree is stopped and reaped before
+/// it returns all the same; under Windows, each is asked to stop, and its end awaited by that thread.
 pub struct ToolRuns {
     /// What the callers and the threads share.
     pub(crate) shared: Arc<Shared>,
@@ -469,6 +472,13 @@ impl ToolRuns {
         self.backend.cancel(&self.shared, run);
     }
 
+    /// Makes the deadline of every launch in flight pass now: what a test does once its programs
+    /// have done what it looks at, so that no speed of the machine changes what it sees.
+    #[cfg(all(unix, any(test, all(feature = "test-support", debug_assertions))))]
+    pub fn pass_deadlines(&self) {
+        self.backend.pass_deadlines(&self.shared);
+    }
+
     /// Hands the ends not taken yet into `into`, at a service point after a wake.
     pub fn take_ended(&self, into: &mut Vec<(ToolRunId, ToolRunEnd)>) {
         into.append(&mut self.shared.table.locked().ended);
@@ -480,6 +490,13 @@ impl Drop for ToolRuns {
         self.shared.table.locked().closing = true;
         self.backend.close(&self.shared);
     }
+}
+
+/// Whether `thread`, the one of every end, is the thread that asks: a wake may hold the last handle
+/// of a `ToolRuns`, whose destruction then runs on that thread, which cannot wait for itself. It
+/// ends by itself once the wake returns.
+fn is_own(thread: &JoinHandle<()>) -> bool {
+    thread.thread().id() == thread::current().id()
 }
 
 /// The output files a launch made, removed when it is refused after they were made.

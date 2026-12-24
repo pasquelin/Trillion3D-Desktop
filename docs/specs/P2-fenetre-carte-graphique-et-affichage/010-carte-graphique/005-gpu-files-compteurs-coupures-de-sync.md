@@ -237,6 +237,21 @@ Metal. Il juge les bandes **après** l'enregistrement parallèle, à la soumissi
 ne s'éteint jamais parce que l'enregistrement est parallèle (contre RDG-F13). **Ce qu'il ne
 voit pas** : un shader qui lit par indice une ressource que la passe n'a pas déclarée ; cela,
 seule la validation des shaders par le GPU le voit (étage 2 du diagnostic, §3.21).
+**La disposition qu'une passe laisse** *(précision du 2026-12-22, issue #119)*. Une passe rend une
+image dans la disposition que lit son possesseur, par une coupure posée après sa dernière commande.
+Le vérificateur rejoue aussi les coupures `Layout` et `Discard` posées après les commandes, une fois
+les accès de la passe jugés : l'image suivante part de la disposition laissée. Une coupure `Stages`
+posée là n'ordonne rien de la passe et n'est pas déclarée. L'entrée déclarée réserve deux coupures
+par accès (l'entrée et la sortie), et une par passe. La bande n'est relue au-delà de sa bordure que
+si elle porte une telle coupure et que le vérificateur est allumé. Essai
+`the_layout_a_pass_leaves_is_the_one_the_next_finds`.
+**La sortie se dit, elle ne se déduit pas** *(précision du 2026-12-22, issue #135)*. Celui qui enregistre
+les coupures de sortie d'une passe les pose par `PassRecorder::exit_cuts`. La bande garde le rang de la
+première. Une passe sans commande a donc une bordure et une sortie distinctes. Le vérificateur juge ses
+accès avant sa sortie : un `Discard` de sortie n'oublie jamais un contenu que la passe lit. Sans ce mot,
+il disait à tort `gpu.read_before_written`, et prenait une coupure de sortie pour l'ordre de l'entrée.
+Le graphe de rendu pose toutes ses sorties ainsi. Coût : un mot par bande, aucune allocation. Essai
+`a_pass_without_a_command_reads_what_was_written`.
 
 **Le contrôle des accès déclarés, gardé en production** (DEC-241, question 8 (b)). Une coupure
 `Stages` oubliée ou fausse entre deux accès **déclarés** de la même ressource ne mène plus l'API
@@ -331,7 +346,18 @@ natif respecte une règle de l'API.
   `NativeBatch::declare_pass` arme la déclaration de la passe suivante ; deux bits par rang de la
   table des objets natifs, dans deux ensembles faits avec les pièces de chaque lot et effacés par
   la liste des mots posés ; l'usage de la ressource est vérifié avant ; la frontière refuse la
-  commande, la réalisation la saute et la dit.
+  commande, la réalisation la saute et la dit. *(précision du 2026-12-22, trouvée par la première image,
+  spec `014-rendu-de-la-scene`)* : la lecture de l'**anneau d'envoi** ne se déclare pas et n'est pas
+  refusée. Une passe n'y lit que ce qu'elle a écrit, dans la région que nomme son en-tête, avant le
+  départ de son lot. Le mainteneur a fait ce choix : [« Choix du mainteneur »](001-gpu-sommaire-et-validation.md).
+  *(précision du 2026-12-22)* : une passe longue peut tenir en plusieurs bandes. Chaque bande après la
+  première le dit (`PassRecorder::continues_pass`). La passe est jugée une fois, contre les coupures de
+  sa première bande. Rien n'ordonne deux bandes d'une même passe : elles ne dépendent pas l'une de l'autre.
+  *(précision du 2026-12-22, trouvée par la première image)* : sous Metal, la barrière de file d'une
+  coupure `Alias` fait attendre la passe qui prend la plage. Elle attend tout ce qui précède, car les usages d'avant
+  sont inconnus. Le contrôle des accès déclarés la compte comme telle. Plusieurs coupures `Alias` d'une même
+  passe donnent une seule barrière.
+  *(précision du 2026-12-22)* : sous Metal 4, une barrière demande `MTL4VisibilityOptionDevice` seule.
 - **Son refus** : `gpu.cut_missing { pass, resource, last, declared }`. Le lot est refusé avant
   tout appel natif, comme pour `gpu.layout_mismatch`.
 - **Ce qu'il ne voit pas**, limite connue du mainteneur à la validation :

@@ -1,7 +1,7 @@
 # 401 — `present-consommateurs`
 
 - **Famille** : P3
-- **État** : PAS FAIT
+- **État** : FAIT, fusionné le 2026-12-22
 - **Ce que c'est** : les mouvements pris à la tête de l'image
 
 ## La ligne du plan, telle qu'écrite
@@ -54,4 +54,10 @@ En bref :
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `present-consommateurs`, en deux temps, fusionné le 2026-12-22.
+
+- **Fait** : la tête du graphe de l'image nourrit les consommateurs à l'instant affiché. Un module s'inscrit à chaque fenêtre neuve.
+- **Relecture complète et conformité** : faites par un relecteur neuf ; ses corrections sont dans le lot. La principale : après la panique d'un consommateur, chaque piste donne une publication complète. Le dernier correctif et la résolution de la fusion de `develop` n'ont pas eu de second relecteur.
+- **Essais** : les 1253 essais des crates touchées passent sous macOS. Sous Linux, 19 essais de `t3dd_present` échouent, dont trois de cette spec : issue #119, cause non trouvée pour 14 d'entre eux.
+- **Sans essai direct** : l'appareil perdu ou remplacé, et le rechargement de `render_graph`, avec un consommateur (PC.8). Le relecteur n'a pas revu rouges les essais de l'auteur, ni les trois qu'il a ajoutés pour PC.8.
+- **À mesurer** : PC.13, sur une machine au calme (`bench/frame-pipeline`).

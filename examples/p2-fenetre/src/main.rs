@@ -1,8 +1,8 @@
 //! The first visible result of the engine: a window that shows the test pattern
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/031-presentation-plan-de-tests-et-de-mesures.md` §12, §14, amendment 25).
 //!
-//! The facade starts a game with the modules of the engine `gpu`, `input`, `window` and
-//! `present`, `link` in a build for development, and the module of the example, `test_pattern`.
+//! The facade starts a game with the modules of the engine `gpu`, `input`, `window`,
+//! `render_graph` and `present`, `link` in a build for development, and the module of the example, `test_pattern`.
 //! The loop of the windows takes the main thread and the conductor runs on a thread of its own.
 //! At its point of service, off the image, the module of the example opens a window by the
 //! command `window.create`, and follows each output `present` poses on a window. A thread of the
@@ -18,6 +18,9 @@
 //! The example is driven by commands, as every host is: `window.*`, `input.event.simulate`,
 //! `present.status`, `engine.stop`, by the terminal through the module `link` in a build for
 //! development. Closing the window stops it.
+//!
+//! In a build for development the panel of measures (`debug_panel`) is over the image; the command
+//! `debug_panel.visibility.set` hides it and shows it again (`docs/help/en/tools/debug-panel.md`).
 //!
 //! Without a window (`--set module.window.initial_state=off`), the conductor runs on the calling
 //! thread, the device opens off screen (`gpu.headless = offscreen`), and the test pattern is drawn
@@ -362,9 +365,10 @@ struct TestPatternRunning {
     /// The clock of the engine, which a look at the module `present` is due on.
     clock: MonotonicClock,
     /// The outputs of `present` the module follows, in the life of `present` it asked to be told
-    /// in; another life (`present` switched off and on, or reloaded) is followed anew.
+    /// in, and the lease of that follow; another life (`present` switched off and on, or reloaded)
+    /// is followed anew.
     #[cfg(feature = "module-present")]
-    following: Option<Arc<t3dd_present::PresentShared>>,
+    following: Option<(Arc<t3dd_present::PresentShared>, t3dd_present::OutputFollow)>,
     /// Until `present` is found — no device, no window, or `present` absent or off —, when the
     /// module looks again: after `test_pattern.wait_ms`, never at each lot.
     next_look: Option<Nanos>,
@@ -445,12 +449,12 @@ impl TestPatternRunning {
                 if !self
                     .following
                     .as_ref()
-                    .is_some_and(|held| Arc::ptr_eq(held, &present))
+                    .is_some_and(|(held, _)| Arc::ptr_eq(held, &present))
                 {
                     // Asked by `present` each time an output is added, made anew or let go, each
                     // time one is published anew, and as it stops: no look at each lot.
-                    present.follow_outputs(self.opener.service_requester());
-                    self.following = Some(Arc::clone(&present));
+                    let follow = present.follow_outputs(self.opener.service_requester());
+                    self.following = Some((Arc::clone(&present), follow));
                 }
                 self.follow_outputs(&present);
             }
@@ -1251,14 +1255,42 @@ static WINDOW: PresentModule = PresentModule::new(
     &t3dd_platform::MODULE,
 );
 
+/// The module `render_graph`, which makes the graph of the image of each window for `present`.
+#[cfg(feature = "module-present")]
+static RENDER_GRAPH: PresentModule = PresentModule::new(
+    t3dd_render_graph::MODULE_NAME,
+    &[t3dd_gpu::MODULE_NAME.0],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_render_graph::MODULE,
+);
+
 /// The module `present`.
 #[cfg(feature = "module-present")]
 static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
-    &[t3dd_gpu::MODULE_NAME.0],
+    &[t3dd_gpu::MODULE_NAME.0, t3dd_render_graph::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );
+
+/// The module `debug_panel`, in a build for development alone: the measures over the image, shown as
+/// the window opens.
+#[cfg(all(feature = "t3dd-development", feature = "module-present"))]
+static DEBUG_PANEL: PresentModule = PresentModule {
+    initial_state: t3dd_module::InitialState {
+        development: true,
+        shipped: false,
+    },
+    ..PresentModule::new(
+        t3dd_debug_panel::MODULE_NAME,
+        &[
+            t3dd_present::MODULE_NAME.0,
+            t3dd_render_graph::MODULE_NAME.0,
+        ],
+        HostSet::of(&[HostKind::Game, HostKind::Editor]),
+        &t3dd_debug_panel::MODULE,
+    )
+};
 
 /// The module `link`, marked `test`: on in development, present and off in the output "test".
 #[cfg(feature = "t3dd-test")]
@@ -1293,7 +1325,11 @@ static MODULES: &[&PresentModule] = &[
     #[cfg(feature = "module-window")]
     &WINDOW,
     #[cfg(feature = "module-present")]
+    &RENDER_GRAPH,
+    #[cfg(feature = "module-present")]
     &PRESENT,
+    #[cfg(all(feature = "t3dd-development", feature = "module-present"))]
+    &DEBUG_PANEL,
     #[cfg(feature = "t3dd-test")]
     &LINK,
     &TEST_PATTERN_ENTRY,

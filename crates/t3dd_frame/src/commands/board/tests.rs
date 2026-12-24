@@ -6,10 +6,12 @@ use core::num::NonZeroUsize;
 use core::ops::ControlFlow;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
+use std::sync::Arc;
 use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 use t3dd_base::{ModuleName, NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_collections::{FixedRecord, SequencedRing};
+use t3dd_command::test_support::test_registry;
 use t3dd_tasks::test_support::FinishingNode;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler,
@@ -26,7 +28,7 @@ use super::{
     ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
-use crate::commands::{Words, WordsIn, WordsOut};
+use crate::commands::{FRAME_SET, Words, WordsIn, WordsOut};
 use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, ParkWaiter, TrackGraphs, TrackLot,
 };
@@ -218,6 +220,54 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
         .track(playing)
         .ok_or("the playing track is written")?;
     assert_eq!(records.counts.steps_played, STEPS + 1);
+    Ok(())
+}
+
+/// The topics of the loop, nobody reading them: the board looks once at the topic of what
+/// changed, at no topic when nothing did, and writes no event.
+#[test]
+fn topics_cost_one_read_without_subscriber() -> Outcome {
+    let mut rig = Rig::new()?;
+    let registry = Arc::new(test_registry(&[&FRAME_SET], Vec::new())?);
+    let (mut board, _reader) = StatusBoard::new();
+    board.with_topics(Arc::clone(&registry));
+    let looks = Arc::clone(&board.topics.as_ref().ok_or("the topics")?.looks);
+    let looks = || looks.load(Ordering::Relaxed);
+    rig.conductor.set_status_board(Some(Box::new(board)));
+    let track = rig.add_track("board_test.unread", false)?;
+    let mut now = rig.step()?;
+    for _ in 0..20 {
+        // The lot that leaves changes nothing a topic says; its step played, one topic.
+        let before = looks();
+        rig.cycle(now)?;
+        assert_eq!(looks(), before, "nothing to say as the lot leaves");
+        rig.finish(now)?;
+        assert_eq!(
+            looks(),
+            before + 1,
+            "a step played: one look, at `frame.ticked`"
+        );
+        now = now.saturating_add(NanoDuration(STEP_120));
+    }
+    let before = looks();
+    let paused = rig
+        .conductor
+        .track_mut(track)
+        .ok_or("the track")?
+        .pause(now);
+    for _ in 0..20 {
+        rig.cycle(now)?;
+        now = now.saturating_add(NanoDuration(STEP_120));
+    }
+    let next = rig
+        .conductor
+        .track_mut(track)
+        .ok_or("the track")?
+        .clock
+        .next_tick();
+    assert_eq!(next, paused, "the track stays paused");
+    assert_eq!(looks(), before + 1, "a pause: one look, at `frame.paused`");
+    assert!(!registry.events_pending(), "no event written");
     Ok(())
 }
 
@@ -466,6 +516,7 @@ fn records_read_back_as_written() {
             step_lots_refused: 126,
             service_lots_refused: 127,
             dated_entries: 128,
+            sheared_rows: 1_301,
         },
         due: DueWord::NextBeat,
         due_at: Some(129),
@@ -541,6 +592,8 @@ fn records_read_back_as_written() {
             leaving: true,
             group: Some(4_000_000_001),
             phase_master: true,
+            graphs_replaced: 114,
+            graph_waiting: true,
         },
         images: OutputImages {
             images: 102,
@@ -578,6 +631,13 @@ fn records_read_back_as_written() {
     read_back([false, true].map(|leaving| OutputRecord {
         place: OutputPlace {
             leaving,
+            ..output.place
+        },
+        ..output
+    }));
+    read_back([false, true].map(|graph_waiting| OutputRecord {
+        place: OutputPlace {
+            graph_waiting,
             ..output.place
         },
         ..output
@@ -660,11 +720,16 @@ fn records_read_back_as_written() {
                 stages_added: 135,
                 stages_removed: 136,
                 stage_names_not_kept: 137,
+                graph_swaps_put_off: 143,
             },
             stage_requests_refused: 138,
             stage_requests_cancelled: 139,
             stage_requests_in_flight: 140,
             stage_requests_max: 141,
+            graph_requests_refused: 144,
+            graph_requests_cancelled: 145,
+            graph_requests_in_flight: 146,
+            graph_requests_max: 147,
             group_waits: 142,
         },
     };
@@ -702,11 +767,12 @@ fn records_read_back_as_written() {
     // Each record keeps as many words as when its words were written field by field; a track,
     // three more since, those of its hold, then six for the values asked of its clock, nine
     // for the systems that keep it awake, one for the step its control began at, two for
-    // its lots that failed, one for the step the steps of its last control ended at and one for
-    // its lots of service that failed in a row; a stage, one more since, its name, then one for its images that
-    // failed and three for its cadence; the conductor, four for the name of the phase master
-    // asked, then one for the names of stages not kept, then one for the waits of a track for
-    // the line of a replay (spec 379).
+    // its lots that failed, one for the step the steps of its last control ended at, one for
+    // its lots of service that failed in a row and one for its rows published sheared; a stage, one more since, its name, then one for its images that
+    // failed and three for its cadence, then two for the exchanges of its graph; the conductor, four
+    // for the name of the phase master asked, then one for the names of stages not kept, then one
+    // for the waits of a track for the line of a replay (spec 379), then five for the graphs that
+    // replace the one of a stage.
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -714,7 +780,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [60, 22, 4, 51]
+        [61, 24, 4, 56]
     );
 }
 

@@ -42,7 +42,8 @@ pub(crate) enum Locking {
 /// empty one. On a disk that keeps no lock (a network share without its service of locks),
 /// written anyway, the file beside it without its lock ([`NoLockKept::WrittenUnlocked`]): such a
 /// file has one writer, this editor (a file of the preferences, a rescue copy of its session).
-/// **The one writing** of a file of one writer; how it went, or why it is not written.
+/// **The one writing** of a file of one writer; how it went, or why it is not written, which its
+/// caller tells with `path`.
 pub(crate) fn write_alone(path: &Path, bytes: &[u8], durable: bool) -> Result<Locking, String> {
     write_alone_by(path, bytes, durable, |files| files)
 }
@@ -72,7 +73,7 @@ pub(crate) fn write_alone_by<D: StorageBackend>(
             Locking::Held
         }
     })
-    .map_err(|error| format!("{}: {error}", path.display()))
+    .map_err(|error| error.to_string())
 }
 
 /// What came of a file given to the thread: what it is, where, and whether it is written; none when
@@ -82,6 +83,12 @@ pub(crate) struct KeptEnd {
     pub(crate) what: &'static str,
     pub(crate) path: PathBuf,
     pub(crate) written: Option<Result<(), String>>,
+}
+
+/// What is said of the file at `path`, what it is, not kept, and why: its path once, before the
+/// cause. **The one wording** of it, during the session as at the close.
+pub(crate) fn not_kept(what: &str, path: &Path, why: impl std::fmt::Display) -> String {
+    format!("{what} not kept in {}: {why}", path.display())
 }
 
 /// The thread that writes: where the files are given, their words and whether they are durable
@@ -152,7 +159,7 @@ impl KeptFiles {
             match Writer::start(self.write) {
                 Ok(writer) => self.writer = Some(writer),
                 Err(error) => {
-                    eprintln!("t3dd-editor: {what} not kept: {error}");
+                    t3dd_base::say_error!("t3dd-editor: {}", not_kept(what, path, error));
                     return;
                 }
             }
@@ -165,7 +172,7 @@ impl KeptFiles {
             if let Some(end) = writer.ended(Some(written))
                 && let Some(Err(why)) = &end.written
             {
-                eprintln!("t3dd-editor: {} not kept: {why}", end.what);
+                t3dd_base::say_error!("t3dd-editor: {}", not_kept(end.what, &end.path, why));
             }
         }
         if writer
@@ -255,13 +262,16 @@ pub(crate) enum Leftover {
 /// before the preferences are read.
 pub(crate) fn remove_former_leftover(path: &Path, now: SystemTime, quiet: Duration) -> Leftover {
     let left = with_end(path, FORMER_WRITING);
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
+    let mut opening = std::fs::OpenOptions::new();
+    opening.read(true);
+    t3dd_base::share_lock_file(&mut opening);
+    let opened = opening
+        .clone()
         .write(true)
         .open(&left)
         .or_else(|error| match error.kind() {
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
-                std::fs::File::open(&left)
+                opening.open(&left)
             }
             _ => Err(error),
         });
@@ -294,7 +304,9 @@ pub(crate) fn remove_former_leftover(path: &Path, now: SystemTime, quiet: Durati
         Ok(false) => return Leftover::Left(left),
         Err(error) => return Leftover::Failed(left, error.to_string()),
     }
-    match std::fs::remove_file(&left) {
+    let mut removed = Ok(());
+    t3dd_base::let_go_lock_file(held, &mut || removed = std::fs::remove_file(&left));
+    match removed {
         Ok(()) => Leftover::Removed(left),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Leftover::None,
         Err(error) => Leftover::Failed(left, error.to_string()),
@@ -609,7 +621,8 @@ pub(crate) mod tests {
     }
 
     /// Each file given is written before the close ends, the projects opened only when they
-    /// changed; one refused by the disk is told. The fault: a file given was lost with the thread.
+    /// changed; one refused by the disk is told, its path once. The faults: a file given was lost
+    /// with the thread; the message of a file refused said its path twice.
     #[test]
     fn each_file_given_is_written_or_told_at_the_close() {
         let folder = t3dd_base::test_support::TestFolder::new("kept-files");
@@ -628,7 +641,12 @@ pub(crate) mod tests {
         assert_eq!(ends.len(), 2);
         assert_eq!(ends[0].written, Some(Ok(())));
         assert!(std::fs::read_to_string(&recent).is_ok_and(|words| words.contains("/b")));
-        assert!(matches!(ends[1].written, Some(Err(_))), "{ends:?}");
+        let Some(Err(why)) = &ends[1].written else {
+            panic!("{ends:?}");
+        };
+        let said = not_kept(ends[1].what, &ends[1].path, why);
+        let named = under_a_file.display().to_string();
+        assert_eq!(said.matches(&named).count(), 1, "named once: {said}");
     }
 
     /// Fixed (structure): what the pipe a silent disk writes into is named, beside the file.

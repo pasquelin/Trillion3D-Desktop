@@ -1352,6 +1352,102 @@ fn a_depth_test_without_a_target_of_depth_is_refused() {
     assert_eq!(device.pipeline_state(flexible), PipelineState::Ready);
 }
 
+/// `an_integer_target_refuses_a_blend_and_a_clear_past_zero` (G-R3.9): two refusals by name. A
+/// pipeline that blends into its integer target is refused at its creation, before any call of the
+/// driver; the same blending on the float target beside it, and an integer target without a
+/// blending, are taken. A clear of an integer target to anything but zero, a value that is not a
+/// number included, skips its pass at the encoding; to zero, it runs, as any clear of a float
+/// target of the same size does. Faults seen failing: each check taken out, the pipeline made, the
+/// pass encoded.
+#[test]
+fn an_integer_target_refuses_a_blend_and_a_clear_past_zero() {
+    use t3dd_gpu_words::{BlendFactor, BlendOp, BlendState, BlendTerm};
+
+    use crate::backend::objects::NativeQueue;
+    use crate::backend::submit::BatchKind;
+    use crate::memory::kinds::{TextureDesc, TextureUsage};
+    use crate::retire::tests::{encoded_on, submitted_on, texture_desc};
+    use crate::tape::format::{
+        ColorAttachment, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
+    };
+    use crate::tape::recorder::PassRecorder;
+
+    /// Fixed (test): the main native queue of the reference.
+    const MAIN: NativeQueue = NativeQueue(0);
+
+    let sealed = package();
+    let device = device();
+    let over = BlendTerm {
+        source: BlendFactor::One,
+        destination: BlendFactor::One,
+        op: BlendOp::Add,
+    };
+    // The state of the pipeline that blends into the target `blended`, its first target of
+    // integers, its second of floats.
+    let made = |blended: Option<usize>| {
+        let mut desc = render_desc(&sealed, 2);
+        if let TargetShape::Fixed { colors, .. } = &mut desc.targets {
+            colors[0] = Some(TextureFormat::R32Uint);
+        }
+        if let Some(target) = blended {
+            desc.fixed.blend[target].blend = Some(BlendState {
+                color: over,
+                alpha: over,
+            });
+        }
+        let id = device.create_pipeline_now(&desc);
+        device.pipeline_state(id)
+    };
+    assert_eq!(
+        made(Some(0)),
+        PipelineState::Failed {
+            error: super::BLENDED_INTEGER_TARGET
+        }
+    );
+    assert_eq!(made(Some(1)), PipelineState::Ready);
+    assert_eq!(made(None), PipelineState::Ready);
+
+    // The commands encoded of a pass that clears a target of `format` to `colour`, and its skip.
+    let cleared = |format, colour| {
+        let target = device
+            .create_texture(
+                &TextureDesc {
+                    format,
+                    usage: TextureUsage::RENDER_TARGET,
+                    ..texture_desc(2)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a target: {error}"));
+        let pass = RenderPassDesc {
+            colors: &[ColorAttachment {
+                target: TextureRegion::corner(target),
+                load: LoadAction::Clear(colour),
+                store: StoreAction::Store,
+            }],
+            depth: None,
+            resumes: false,
+            suspends: false,
+        };
+        let tape = device
+            .begin_render(&pass, &PassHeader::main(1, PassRegion::without()))
+            .and_then(PassRecorder::finish)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let (batch, report) = encoded_on(&device, MAIN, BatchKind::Background, &[&tape]);
+        assert!(submitted_on(&device, MAIN, batch).is_ok());
+        (report.commands, report.first_skip)
+    };
+    for colour in [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [f32::NAN; 4]] {
+        assert_eq!(
+            cleared(TextureFormat::R32Uint, colour),
+            (0, Some(crate::INTEGER_CLEAR_PAST_ZERO)),
+            "{colour:?}"
+        );
+    }
+    assert_eq!(cleared(TextureFormat::R32Uint, [0.0; 4]), (1, None));
+    assert_eq!(cleared(TextureFormat::R32Float, [1.0; 4]), (1, None));
+}
+
 /// The key reads a float by its value: `-0.0` as `0.0`, and every NaN as one.
 #[test]
 fn the_key_reads_floats_by_value() {

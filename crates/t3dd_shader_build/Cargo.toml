@@ -1,0 +1,90 @@
+[package]
+name = "t3dd_shader_build"
+description = "Shader build chain: Slang compiled by separate processes, reflection, generated structures, budgets, job cache, sealed packages; the machine key and the signature the tooling shares."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 5
+design = "docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md"
+# A crate of the tool `t3dd`, of the editor and of the tooling, never in a game (§3.1): the check
+# `tool-in-game` refuses it there.
+kind = "tool"
+# The crates whose types its public signatures name: the codes of its refusals (`t3dd_base`), the
+# wake of a service, the commands and their registry (`t3dd_command`), the sets of settings and
+# their reflection (`t3dd_settings`, `t3dd_reflect`), the API of a package (`t3dd_shader_package`),
+# the hashes (`t3dd_collections`), and, under `signing`, the key and the signature
+# (`ed25519-compact`).
+public-deps = ["t3dd_base", "t3dd_command", "t3dd_settings", "t3dd_reflect", "t3dd_shader_package", "t3dd_collections", "ed25519-compact"]
+
+[features]
+default = ["compile"]
+# The chain (§3.11): the compilers launched by `ToolRuns`, the reflection of `slangc` read as JSON,
+# the manifests read as TOML, the paths of the GPU layer that judge the name of a capability, the
+# packages written, the settings and the commands `shader_build.*`.
+compile = [
+    "dep:serde_json",
+    "dep:t3dd_command",
+    "dep:t3dd_gpu",
+    "dep:t3dd_gpu_words",
+    "dep:t3dd_profiling",
+    "dep:t3dd_reflect",
+    "dep:t3dd_settings",
+    "dep:t3dd_shader_package",
+    "dep:t3dd_user_folders",
+    "dep:toml_edit",
+    "t3dd_process_transport/runs",
+]
+# The machine key, the signature, the reading of `// t3dd-needs:` and of the mode of the real
+# numbers a manifest asks, the search of `slangc` and the
+# reading of its version (§3.11): no process launched, no GPU layer. The tool `t3dd`, the service of
+# the reloading and the tooling take it; never the editor, whose process never holds the key.
+signing = ["dep:ed25519-compact", "dep:t3dd_user_folders", "dep:toml_edit"]
+
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+# The hash of a content: the sources, the layouts, the keys of the jobs, the artifacts.
+t3dd_collections = { path = "../t3dd_collections" }
+# The search of a program in the path of the system, without option; the one-shot launches of the
+# compilers under the option `compile`.
+t3dd_process_transport = { path = "../t3dd_process_transport", default-features = false }
+t3dd_command = { path = "../t3dd_command", optional = true }
+t3dd_gpu = { path = "../t3dd_gpu", optional = true }
+# The one writer of the signed table of a package, and the paths an artifact may need.
+t3dd_gpu_words = { path = "../t3dd_gpu_words", features = ["write"], optional = true }
+t3dd_profiling = { path = "../t3dd_profiling", optional = true }
+t3dd_reflect = { path = "../t3dd_reflect", optional = true }
+t3dd_settings = { path = "../t3dd_settings", default-features = false, optional = true }
+# The one writer of a package.
+t3dd_shader_package = { path = "../t3dd_shader_package", features = ["write"], optional = true }
+# The folder of the engine under those of the person: the cache of the jobs, the key.
+t3dd_user_folders = { path = "../t3dd_user_folders", optional = true }
+# The one JSON of the workspace: the reflection `slangc -reflection-json` writes.
+serde_json = { workspace = true, optional = true }
+# The one reader of the files of TOML an author writes: the manifests of the shaders.
+toml_edit = { workspace = true, optional = true }
+# Ed25519; `random` draws the seed of the key of development of the machine, once.
+ed25519-compact = { workspace = true, features = ["random"], optional = true }
+
+[dev-dependencies]
+# The folder of a test, a file written with its folders.
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+# The deadlines of the compilers, which a test makes pass itself.
+t3dd_process_transport = { path = "../t3dd_process_transport", default-features = false, features = ["test-support"] }
+# The sealed tests: the reference device, which refuses a package of another key.
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
+
+# The sealed tests that draw, on the host of the tests that has Metal, a Mac: the account and the
+# device their images are computed on.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
+
+[lints]
+workspace = true

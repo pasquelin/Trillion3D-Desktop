@@ -216,7 +216,7 @@ par la mesure » ci-dessus.
 
 - La conformité du manuel à UTCP n'est vérifiée que contre notre lecture des pages de la
   spécification ; aucun client UTCP n'a été lancé.
-- L'API de `rmcp` (lue sur 3.10.0 ; retenue : `=3.11.0`) n'a été lue qu'en partie (méthodes du gestionnaire, configuration
+- L'API de `rmcp` (lue sur 3.10.0 ; retenue : `=3.12.0`) n'a été lue qu'en partie (méthodes du gestionnaire, configuration
   du serveur HTTP, transport standard) ; la façon dont un outil émet une progression et
   dont l'extension des travaux se branche est à confirmer au premier lot de `t3dd_mcp`.
 - Les chiffres de §6 sont des budgets proposés ; seuls l'aller-retour (sur un serveur d'écho)

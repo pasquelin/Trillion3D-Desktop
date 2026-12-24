@@ -14,9 +14,10 @@ use crate::compile::{
     CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, OrderMode,
     ResourceShape, compile,
 };
+use crate::current::{FirstEntry, TextureCell};
 use crate::declare::{
-    ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, ImportedTexture,
-    PassSet, PassSetBuilder, ReadStage, Use,
+    ContributionId, DeclaredBufferDesc, DeclaredResource, DeclaredTexture, DeclaredTextureDesc,
+    ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
 use crate::test_kit::{
@@ -34,11 +35,11 @@ const CAPACITY: [u32; 2] = [64, 32];
 struct Texels;
 
 impl FootprintSource for Texels {
-    fn footprint(&self, shape: &ResourceShape) -> Footprint {
-        Footprint {
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
+        Ok(Footprint {
             bytes: texel_bytes(shape).div_ceil(ALIGN) * ALIGN,
             align: ALIGN,
-        }
+        })
     }
 }
 
@@ -366,6 +367,39 @@ fn a_culled_pass_is_said() -> Result<(), RenderGraphError> {
         form.culled(),
         [(name_key("lost"), Some(name_key("unused")))]
     );
+    assert_eq!(form.passes.len(), 2);
+    Ok(())
+}
+
+/// The footprints of the tests, on a card that takes no texture of floats.
+struct NoFloats;
+
+impl FootprintSource for NoFloats {
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
+        match shape {
+            ResourceShape::Texture {
+                format: TextureFormat::Rgba16Float,
+                ..
+            } => Err(RenderGraphError::Refused {
+                code: t3dd_gpu::codes::INVALID_DESCRIPTION,
+            }),
+            _ => Texels.footprint(shape),
+        }
+    }
+}
+
+/// A transient that only a culled pass touches is never made: its footprint is not asked, and a
+/// card that would refuse it does not refuse the form. Fault seen failing: every resource asked.
+#[test]
+fn a_transient_of_a_culled_pass_is_not_asked() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
+    let unused = builder.texture(name_key("unused"), &whole(TextureFormat::Rgba16Float));
+    let out = output(&mut builder);
+    clear(&mut builder, "draw", scene);
+    clear(&mut builder, "lost", unused);
+    copy(&mut builder, "present", scene, out);
+    let form = compile(&[builder.finish()?], &input(ApiFamily::Metal), &NoFloats)?;
     assert_eq!(form.passes.len(), 2);
     Ok(())
 }
@@ -828,6 +862,61 @@ fn layout_cuts_never_name_an_empty_range() -> Result<(), RenderGraphError> {
         })
         .collect();
     assert!(empty.is_empty(), "{empty:?}");
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
+/// An exported texture a pass of the image also reads: the first write of the next image waits for
+/// that read too, not for the use outside alone. Fault to see failing: the use outside taken as the
+/// only reader since the last write, the copy of the image before left without a cut.
+#[test]
+fn the_first_write_waits_for_the_last_reads_of_the_image_before() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
+    builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
+    let mut draw = builder.pass(name_key("draw"));
+    draw.color(view, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    draw.record(Box::new(Nothing));
+    copy(&mut builder, "read", view, out);
+    let form = compiled(builder.finish()?, &input(ApiFamily::Metal))?;
+    let waits = |stage| {
+        let cuts = form.entry_at(position(&form, "draw"));
+        cuts.iter()
+            .any(|cut| matches!(cut, FormCut::Stages { before, .. } if before.contains(stage)))
+    };
+    assert!(waits(StageMask::COPY), "{:?}", form.entry_at(0));
+    assert!(waits(Use::Sampled(ReadStage::Fragment).access().stages));
+    // And for the write before those reads: the pass that reads may have been skipped.
+    let written = form.entry_at(position(&form, "draw")).iter().any(|cut| {
+        matches!(cut, FormCut::Stages { before_access, .. }
+            if before_access.contains(AccessMask::COLOR_WRITE))
+    });
+    assert!(written, "{:?}", form.entry_at(0));
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
+/// An exported buffer no pass of the image reads: its first write waits for its write in the image
+/// before, the accesses of that write named, since the use outside is declared by nobody. Fault seen
+/// failing: the use outside taken alone, the card refused each image after the first
+/// (`gpu.cut_missing`).
+#[test]
+fn the_first_write_waits_for_the_write_of_the_image_before() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let kept = builder.buffer(name_key("kept"), &DeclaredBufferDesc { bytes: 16 });
+    builder.export_buffer(kept, Use::CopySource)?;
+    let mut fill = builder.pass(name_key("fill"));
+    let _ = fill.copy_to(DeclaredResource::Buffer(kept));
+    fill.record(Box::new(Nothing));
+    let form = compiled(builder.finish()?, &input(ApiFamily::Metal))?;
+    let entry = form.entry_at(position(&form, "fill"));
+    let waits = entry.iter().any(|cut| {
+        matches!(cut, FormCut::Stages { before, before_access, .. }
+            if before.contains(StageMask::COPY)
+                && before_access.contains(AccessMask::COPY_WRITE))
+    });
+    assert!(waits, "{entry:?}");
     assert!(replay(&form).is_empty(), "{:?}", replay(&form));
     Ok(())
 }
@@ -1568,4 +1657,44 @@ fn aliased_ranges_are_found_by_one_sweep() {
     assert_eq!(aliased(slots.iter().copied(), ArenaScope::Image), pairs);
     let placed: Vec<bool> = slots.iter().map(Option::is_some).collect();
     assert_eq!(aliased(slots.iter().copied(), ArenaScope::Device), placed);
+}
+
+/// A current import read by a shader, or used as a depth target, refuses the compilation, the
+/// pass and the import named: its cell holds no view. A copy and a colour target pass, and the
+/// strict replay finds nothing. Fault seen failing: the check taken out, the shader given the
+/// neutral texture without a word.
+#[test]
+fn a_shader_read_of_a_current_texture_is_refused() -> Result<(), RenderGraphError> {
+    let compile_with = |uses: &dyn Fn(&mut PassSetBuilder, DeclaredTexture, DeclaredTexture)| {
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let shown = builder.import_texture(
+            name_key("shown"),
+            ImportedTexture::Current(TextureCell::new(FirstEntry::AsDeclared)),
+            Use::CopySource,
+            Use::CopySource,
+        );
+        let out = output(&mut builder);
+        uses(&mut builder, shown, out);
+        compiled(builder.finish()?, &input(ApiFamily::Vulkan))
+    };
+    let refusal = |pass: &str| {
+        Some(RenderGraphError::CurrentImportUse {
+            pass: name_key(pass),
+            resource: name_key("shown"),
+        })
+    };
+    let sampled = compile_with(&|builder, shown, out| blit_pass(builder, "read", shown, out));
+    assert_eq!(sampled.err(), refusal("read"));
+    let depth = compile_with(&|builder, shown, _| {
+        let mut pass = builder.pass(name_key("depth"));
+        pass.depth(shown, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
+        pass.record(Box::new(Nothing));
+    });
+    assert_eq!(depth.err(), refusal("depth"));
+    let form = compile_with(&|builder, shown, out| {
+        clear(builder, "paint", shown);
+        copy(builder, "send", shown, out);
+    })?;
+    assert_eq!(replay(&form), []);
+    Ok(())
 }

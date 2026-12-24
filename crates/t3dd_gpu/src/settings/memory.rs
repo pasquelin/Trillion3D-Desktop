@@ -14,6 +14,8 @@ use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{CombinationError, SettingRef, SettingSetValue, Settings};
 
 use crate::device::GpuDevice;
+use crate::memory::heap::GROWTH;
+use crate::memory::kinds::MemoryKind;
 use crate::model::capability::CapabilityProfile;
 use crate::model::error::GpuError;
 use crate::module::GPU_CHANNEL;
@@ -71,9 +73,8 @@ pub struct GpuFlightSettings {
 pub(crate) const RESOURCE_SLOTS_LOWEST: u32 = 1_024;
 /// Setting bound (gpu.table.resource_slots): the most cases of the resource table.
 pub(crate) const RESOURCE_SLOTS_HIGHEST: u32 = 16_777_216;
-/// The lower bound of `gpu.table.sampler_slots`, written once with the boundaries
-/// (`t3dd_gpu_words`).
-pub use t3dd_gpu_words::SAMPLER_SLOTS_LOWEST;
+/// Setting bound (gpu.table.sampler_slots): the fewest cases of the sampler table.
+pub const SAMPLER_SLOTS_LOWEST: u32 = 16;
 /// Setting bound (gpu.table.sampler_slots): the most cases of the sampler table.
 pub(crate) const SAMPLER_SLOTS_HIGHEST: u32 = 1_048_576;
 /// Setting bound (gpu.table.memory_permille): the least share of the budget.
@@ -96,14 +97,23 @@ pub struct GpuTableSettings {
               takes_effect = reload(module, reason = "the table is made at the opening and never grows"))]
     pub resource_slots: Option<u32>,
 
-    /// The cases of the sampler table. Empty: the rule, the device's limit, applied at the
-    /// opening.
+    /// The cases of the sampler table. Empty: the rule, the smaller of the device's limit and of
+    /// `gpu.table.sampler_slots_ceiling`, applied at the opening.
     #[reflect(range(SAMPLER_SLOTS_LOWEST..=SAMPLER_SLOTS_HIGHEST), unit = "count(slots)")]
     #[setting(default = None, machine = none,
-              origin = "reasoning: empty is the rule, the limit read, applied at the opening",
+              origin = "reasoning: empty is the rule, the smaller of the limit read and of the ceiling, applied at the opening",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the table is made at the opening and never grows"))]
     pub sampler_slots: Option<u32>,
+
+    /// The most cases the rule of `gpu.table.sampler_slots` gives, whatever a card holds; a size
+    /// set there passes it.
+    #[reflect(range(SAMPLER_SLOTS_LOWEST..=SAMPLER_SLOTS_HIGHEST), unit = "count(slots)")]
+    #[setting(default = 2_048, machine = none,
+              origin = "standard: the most samplers a table of Direct3D 12 shows its shaders; equal descriptions share one case, so that a game takes a few",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the table is made at the opening and never grows"))]
+    pub sampler_slots_ceiling: u32,
 
     /// The share of the budget the resource table may take, in thousandths.
     #[reflect(range(TABLE_PERMILLE_LOWEST..=TABLE_PERMILLE_HIGHEST), unit = "count(permille)")]
@@ -122,6 +132,10 @@ pub(crate) const BLOCK_BYTES_HIGHEST: u64 = 1 << 30;
 pub(crate) const BLOCKS_PER_BUDGET_LOWEST: u32 = 8;
 /// Setting bound (gpu.heap.blocks_per_budget): the most blocks the budget is cut in.
 pub(crate) const BLOCKS_PER_BUDGET_HIGHEST: u32 = 4_096;
+/// Setting default (gpu.heap.block_bytes_ceiling): the most a block takes by the rule, 256 MiB.
+pub const BLOCK_BYTES_CEILING_DEFAULT: u64 = 256 << 20;
+/// Setting default (gpu.heap.first_block_bytes): the first block of a kind, 32 MiB.
+pub const FIRST_BLOCK_BYTES_DEFAULT: u64 = 32 << 20;
 /// Setting default (gpu.heap.blocks_per_budget): the budget cut in 64 blocks.
 pub const BLOCKS_PER_BUDGET_DEFAULT: u32 = 64;
 /// Setting bound (gpu.heap.dedicated_min_bytes): the smallest size of an allocation of its
@@ -142,14 +156,35 @@ pub const DEDICATED_PERMILLE_DEFAULT: u32 = 500;
 #[reflect(name = "gpu.heap_settings", version = 1, default)]
 #[settings(domain = "gpu.heap", group = none)]
 pub struct GpuHeapSettings {
-    /// The size of a block of a heap. Empty: the rule, the budget ÷ `gpu.heap.blocks_per_budget`
-    /// rounded down to a power of two, within the bounds, applied at the opening.
+    /// The size of every block of a heap. Empty: the rule, the largest block is the budget ÷
+    /// `gpu.heap.blocks_per_budget`, at most `gpu.heap.block_bytes_ceiling`, rounded down to a
+    /// power of two, within the bounds, applied at the opening; the first block of a kind of
+    /// memory takes `gpu.heap.first_block_bytes`, and each next one twice the largest open.
     #[reflect(range(BLOCK_BYTES_LOWEST..=BLOCK_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = None, machine = none,
               origin = "to_measure: B-GPU-5; empty is the rule on the budget read, applied at the opening",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the blocks are cut at the opening"))]
     pub block_bytes: Option<u64>,
+
+    /// The most bytes the rule of `gpu.heap.block_bytes` gives the largest block, whatever the
+    /// budget of the card; a size set there passes it.
+    #[reflect(range(BLOCK_BYTES_LOWEST..=BLOCK_BYTES_HIGHEST), unit = "bytes")]
+    #[setting(default = BLOCK_BYTES_CEILING_DEFAULT, machine = none,
+              origin = "reasoning: the largest block the open allocators of graphics memory take by default on a large heap, whatever its size; to_measure: B-GPU-5",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the blocks are cut at the opening"))]
+    pub block_bytes_ceiling: u64,
+
+    /// The bytes of the first block of a kind of memory, when `gpu.heap.block_bytes` is empty:
+    /// each next one takes twice the largest open of its kind, up to the largest block; a block
+    /// is always large enough for the resource that opens it.
+    #[reflect(range(BLOCK_BYTES_LOWEST..=BLOCK_BYTES_HIGHEST), unit = "bytes")]
+    #[setting(default = FIRST_BLOCK_BYTES_DEFAULT, machine = none,
+              origin = "reasoning: an eighth of the largest block, as the open allocators of graphics memory begin: a small scene takes a small block, a large one reaches the largest in three doublings; to_measure: B-GPU-5",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the blocks are cut at the opening"))]
+    pub first_block_bytes: u64,
 
     /// The blocks the budget is cut in, by the rule of `gpu.heap.block_bytes`.
     #[reflect(range(BLOCKS_PER_BUDGET_LOWEST..=BLOCKS_PER_BUDGET_HIGHEST), unit = "count(blocks)")]
@@ -159,7 +194,7 @@ pub struct GpuHeapSettings {
               takes_effect = reload(module, reason = "the blocks are cut at the opening"))]
     pub blocks_per_budget: u32,
 
-    /// From this size on, a resource has an allocation of its own. Empty: the rule, the block
+    /// From this size on, a resource has an allocation of its own. Empty: the rule, the largest block
     /// × `gpu.heap.dedicated_min_permille` ÷ 1 000, within the bounds.
     #[reflect(range(DEDICATED_MIN_LOWEST..=DEDICATED_MIN_HIGHEST), unit = "bytes")]
     #[setting(default = None, machine = none,
@@ -184,6 +219,16 @@ pub(crate) const UPLOAD_BYTES_HIGHEST: u64 = 1 << 30;
 pub(crate) const UPLOAD_PERMILLE_LOWEST: u32 = 1;
 /// Setting bound (gpu.upload.memory_permille): the most share of the budget.
 pub(crate) const UPLOAD_PERMILLE_HIGHEST: u32 = 200;
+/// Setting default (gpu.upload.bytes_per_image_ceiling): the most a region opens with by the
+/// rule, 8 MiB.
+pub const UPLOAD_BYTES_CEILING_DEFAULT: u64 = 8 << 20;
+/// Setting bound (gpu.upload.grow_permille): the least share of a region, in thousandths.
+pub(crate) const UPLOAD_GROW_LOWEST: u32 = 100;
+/// Setting bound (gpu.upload.grow_permille): a whole region, which nothing passes: the ring grows
+/// after a refusal only.
+pub(crate) const UPLOAD_GROW_HIGHEST: u32 = 1_000;
+/// Setting default (gpu.upload.grow_permille): half a region.
+pub const UPLOAD_GROW_DEFAULT: u32 = 500;
 /// Setting bound (gpu.upload.background_regions): none, no upload outside an image.
 pub(crate) const UPLOAD_BACKGROUND_LOWEST: u32 = 0;
 /// Setting bound (gpu.upload.background_regions): at most 64.
@@ -194,14 +239,34 @@ pub(crate) const UPLOAD_BACKGROUND_HIGHEST: u32 = 64;
 #[reflect(name = "gpu.upload_settings", version = 1, default)]
 #[settings(domain = "gpu.upload", group = none)]
 pub struct GpuUploadSettings {
-    /// The region of the upload ring of one image in flight. Empty: the rule, the budget ×
-    /// `gpu.upload.memory_permille` ÷ `gpu.images_in_flight_capacity`, applied at the opening.
+    /// The region of the upload ring of one image in flight, at the opening: the ring grows with
+    /// the need. Empty: the rule, the budget × `gpu.upload.memory_permille` ÷
+    /// `gpu.images_in_flight_capacity`, at most `gpu.upload.bytes_per_image_ceiling`.
     #[reflect(range(UPLOAD_BYTES_LOWEST..=UPLOAD_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule on the budget read, applied at the opening",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(resource("upload_ring"), reason = "the ring is reserved for its regions"))]
     pub bytes_per_image: Option<u64>,
+
+    /// The most bytes the rule of `gpu.upload.bytes_per_image` gives a region at the opening,
+    /// whatever the budget of the card; a size set there passes it, and so does a growth.
+    #[reflect(range(UPLOAD_BYTES_LOWEST..=UPLOAD_BYTES_HIGHEST), unit = "bytes")]
+    #[setting(default = UPLOAD_BYTES_CEILING_DEFAULT, machine = none,
+              origin = "to_measure: bench/gpu-enregistrement; several times what an image of a simple scene uploads, and the ring grows with the need",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(resource("upload_ring"), reason = "the ring is reserved for its regions"))]
+    pub bytes_per_image_ceiling: u64,
+
+    /// The share of a region, in thousandths, past which what an image took asks regions twice as
+    /// large at the next service points, before an upload is refused. 1 000: the ring grows after
+    /// a refusal only.
+    #[reflect(range(UPLOAD_GROW_LOWEST..=UPLOAD_GROW_HIGHEST), unit = "count(permille)")]
+    #[setting(default = UPLOAD_GROW_DEFAULT, machine = none,
+              origin = "reasoning: a demand that doubles from one image to the next still holds; to_measure: bench/gpu-enregistrement",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(resource("upload_ring"), reason = "the ring is reserved for its regions"))]
+    pub grow_permille: u32,
 
     /// The share of the budget the image regions of the upload ring may take, in thousandths;
     /// the background regions come on top of it.
@@ -404,7 +469,7 @@ pub struct GpuHandleSettings {
     pub max_accels: u32,
 
     /// The heaps, the blocks of the device's own heaps included. Empty: the rule, the budget ÷
-    /// `gpu.heap.block_bytes`.
+    /// `gpu.heap.block_bytes`, plus the smaller blocks each kind of memory begins with.
     #[reflect(range(OBJECTS_LOWEST..=OBJECTS_HIGHEST), unit = "count(objects)")]
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the budget read divided by the block, applied at the opening",
@@ -456,6 +521,14 @@ fn set_or_rule<T: Copy + Ord + Into<u64>>(
         Some(value) => within(setting, range, value),
         None => Ok(rule().clamp(*range.start(), *range.end())),
     }
+}
+
+/// The blocks smaller than the largest every kind of memory opens before it, from a first block
+/// of `first` bytes doubled up to `largest`.
+fn small_blocks(first: u64, largest: u64) -> u32 {
+    let doublings = core::iter::successors(Some(first), |bytes| bytes.checked_mul(GROWTH))
+        .take_while(|bytes| *bytes < largest);
+    t3dd_base::saturated_u32(doublings.count().saturating_mul(MemoryKind::ALL.len()))
 }
 
 /// `gpu.heap.dedicated_min_bytes` applied: `value`, or, when it is empty, the share
@@ -527,12 +600,17 @@ pub struct ObjectSizes {
     pub sampler_slots: u32,
     /// The sizes the limit of the card brought down, and what was asked.
     pub card_limited: CardLimited,
-    /// The bytes of a block of the device's heaps.
+    /// The bytes of the largest block of the device's heaps.
     pub block_bytes: u64,
+    /// The bytes of the first block of a kind of memory: those of the largest when
+    /// `gpu.heap.block_bytes` is set, every block of one size.
+    pub first_block_bytes: u64,
     /// From this size on, a resource has an allocation of its own.
     pub dedicated_min_bytes: u64,
-    /// The bytes of one region of the upload ring.
+    /// The bytes of one region of the upload ring at the opening.
     pub upload_bytes_per_image: u64,
+    /// The share of a region, in thousandths, past which the ring grows.
+    pub upload_grow_permille: u32,
     /// The background regions of the upload ring, after its image regions.
     pub upload_background_regions: u32,
     /// The requests of the queue of retirements.
@@ -620,11 +698,16 @@ impl ObjectOptions {
                     })
             },
         )?;
+        let sampler_ceiling = within(
+            GpuTableSettings::SAMPLER_SLOTS_CEILING,
+            GpuTableSettings::SAMPLER_SLOTS_CEILING_RANGE,
+            table.sampler_slots_ceiling,
+        )?;
         let sampler_slots_asked = set_or_rule(
             GpuTableSettings::SAMPLER_SLOTS,
             GpuTableSettings::SAMPLER_SLOTS_RANGE,
             table.sampler_slots,
-            || limits.sampler_slots,
+            || limits.sampler_slots.min(sampler_ceiling),
         )?;
         let heap = &self.heap;
         let blocks_per_budget = within(
@@ -632,15 +715,29 @@ impl ObjectOptions {
             GpuHeapSettings::BLOCKS_PER_BUDGET_RANGE,
             heap.blocks_per_budget,
         )?;
+        let block_ceiling = within(
+            GpuHeapSettings::BLOCK_BYTES_CEILING,
+            GpuHeapSettings::BLOCK_BYTES_CEILING_RANGE,
+            heap.block_bytes_ceiling,
+        )?;
         let block_bytes = set_or_rule(
             GpuHeapSettings::BLOCK_BYTES,
             GpuHeapSettings::BLOCK_BYTES_RANGE,
             heap.block_bytes,
             || {
                 let share = budget / u64::from(blocks_per_budget);
-                crate::settings::tape::power_of_two_at_most(share)
+                crate::settings::tape::power_of_two_at_most(share.min(block_ceiling))
             },
         )?;
+        let first_block = within(
+            GpuHeapSettings::FIRST_BLOCK_BYTES,
+            GpuHeapSettings::FIRST_BLOCK_BYTES_RANGE,
+            heap.first_block_bytes,
+        )?;
+        let first_block_bytes = match heap.block_bytes {
+            Some(_) => block_bytes,
+            None => first_block.min(block_bytes),
+        };
         let dedicated_min_bytes = dedicated_min_rule(
             heap.dedicated_min_bytes,
             heap.dedicated_min_permille,
@@ -651,18 +748,29 @@ impl ObjectOptions {
             GpuUploadSettings::MEMORY_PERMILLE_RANGE,
             self.upload.memory_permille,
         )?;
+        let upload_ceiling = within(
+            GpuUploadSettings::BYTES_PER_IMAGE_CEILING,
+            GpuUploadSettings::BYTES_PER_IMAGE_CEILING_RANGE,
+            self.upload.bytes_per_image_ceiling,
+        )?;
         let upload_bytes_per_image = set_or_rule(
             GpuUploadSettings::BYTES_PER_IMAGE,
             GpuUploadSettings::BYTES_PER_IMAGE_RANGE,
             self.upload.bytes_per_image,
-            || budget / PERMILLE * u64::from(upload_permille) / u64::from(images),
+            || {
+                let share = budget / PERMILLE * u64::from(upload_permille) / u64::from(images);
+                share.min(upload_ceiling)
+            },
         )?;
         // Last, the limits of the card, under the lowest bound of a setting if need be.
         let resource_slots = resource_slots_asked.min(limits.resource_slots);
         let sampler_slots = sampler_slots_asked.min(limits.sampler_slots);
         let limited = |asked: u32, kept: u32| (kept < asked).then_some(asked);
         let objects = &self.objects;
-        let heaps_rule = t3dd_base::saturated_u32_of(budget / block_bytes);
+        // The largest blocks the budget holds, and, per kind of memory, the smaller ones before
+        // them.
+        let heaps_rule = t3dd_base::saturated_u32_of(budget / block_bytes)
+            .saturating_add(small_blocks(first_block_bytes, block_bytes));
         Ok(ObjectSizes {
             images_in_flight: images,
             resource_slots,
@@ -672,8 +780,14 @@ impl ObjectOptions {
                 sampler_slots: limited(sampler_slots_asked, sampler_slots),
             },
             block_bytes,
+            first_block_bytes,
             dedicated_min_bytes,
             upload_bytes_per_image,
+            upload_grow_permille: within(
+                GpuUploadSettings::GROW_PERMILLE,
+                GpuUploadSettings::GROW_PERMILLE_RANGE,
+                self.upload.grow_permille,
+            )?,
             upload_background_regions: within(
                 GpuUploadSettings::BACKGROUND_REGIONS,
                 GpuUploadSettings::BACKGROUND_REGIONS_RANGE,

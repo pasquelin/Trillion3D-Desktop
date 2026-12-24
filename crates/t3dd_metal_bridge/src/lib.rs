@@ -14,13 +14,13 @@
 //! What the crate holds, and how it is held:
 //!
 //! - it owns every native object it creates; none leaves it, the caller only handles slots
-//!   ([`NativeSlot`]: rank, generation and device tag), and releasing a slot is the only way to
+//!   (`NativeSlot`: rank, generation and device tag), and releasing a slot is the only way to
 //!   free one;
 //! - an object is given back to the system only once every queue has passed the value at
 //!   which it may have been seen, and once no batch being encoded may still name it (the
 //!   epochs and the retire counter);
 //! - a readback slot is read only through a borrow that its writer's completion allows
-//!   ([`MappedRead`]);
+//!   (`MappedRead`);
 //! - a native queue is submitted to only by the holder of its submission token, and the value
 //!   a submission signals is given by the crate, never by the caller.
 //!
@@ -29,14 +29,14 @@
 //! audit says is not held, or not verified, is written as such on the function.
 //!
 //! The code exists only on the Apple systems that have Metal; on every other system the
-//! crate is empty.
+//! crate is empty, and this text, documented there too, links to none of its items.
 //!
 //! It holds the device and its queues, the shared events and their notifications, buffers,
 //! textures, heaps and placement, views and the table of resources, the residency set, command
 //! pools and batches, the clearing pass and the copies, the upload ring, the readback slots, the
 //! submission; the seal of the artifacts of shaders, the pipelines of render and of compute made
 //! from them, the states of depth and stencil, the passes of drawing and of compute, their draws
-//! and dispatches, direct and indirect, and the check of the declared accesses of a submission
+//! and dispatches, direct and indirect, the times of the card, and the check of the declared accesses of a submission
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`); and the presentation layer of a window; under macOS, the place of the three buttons
 //! of the system of that window, in a row of its own header (F35), and, in the full screen of the
 //! system, the head of that window held whole: the detached title bar hidden, three buttons made by
@@ -61,6 +61,7 @@ mod argument_table;
 mod autorelease;
 mod budget;
 mod compute;
+mod counters;
 mod cut;
 mod depth_stencil;
 mod device;
@@ -76,6 +77,7 @@ mod pool;
 mod queue;
 mod readback;
 mod residency;
+mod sampler;
 mod seal;
 #[cfg(test)]
 mod sealed_tests;
@@ -93,6 +95,7 @@ pub use access::{
 };
 pub use budget::MemoryBudget;
 pub use compute::DISPATCH_ARGUMENTS_BYTES;
+pub use counters::TimestampClock;
 pub use cut::{Cut, PassKinds};
 pub use depth_stencil::{CompareOp, DepthStencilDesc, FACES, StencilFace, StencilOp};
 pub use device::{
@@ -121,8 +124,9 @@ pub use full_screen_head::{
     show_full_screen_signs,
 };
 pub use memory::{
-    BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
-    TextureDesc, TextureFormat, TextureUsage, ViewDesc,
+    APPLE_BUFFER_VIEW_ALIGNMENT, BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc,
+    MemoryKind, NewHeap, ResourceDesc, TextureDesc, TextureFormat, TextureUsage, ViewDesc,
+    ViewPart,
 };
 pub use pipeline::{ColorTargetState, ComputePipelineDesc, RenderPipelineDesc, ShaderEntry};
 pub use pool::{

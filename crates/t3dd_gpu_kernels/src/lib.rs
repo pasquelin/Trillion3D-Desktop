@@ -1,4 +1,4 @@
-//! The shared compute kernels of the engine (`gpu.md` §3.15; spec
+//! The shared compute kernels of the engine (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md` §3.15; spec
 //! `333-carte-graphique-noyaux-somme-prefixe-et-tri`): written once in Slang
 //! (`shaders/kernels.slang`), shared by every system that needs them.
 //!

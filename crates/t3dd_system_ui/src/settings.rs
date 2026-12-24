@@ -1,0 +1,191 @@
+//! The settings of the module `system_ui`: `system_ui.buttons.*`, `system_ui.header.*` and
+//! `system_ui.full_screen.*`.
+
+use t3dd_reflect::Reflect;
+use t3dd_settings::{SettingChoice, Settings};
+
+/// How the buttons of the system follow the header (`system_ui.buttons.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "system_ui.buttons_settings",
+    version = 1,
+    default,
+    editor(title = "Buttons of the system", category = "general")
+)]
+#[settings(domain = "system_ui.buttons", group = none)]
+pub struct ButtonsSettings {
+    /// Whether the buttons are placed on the row the header asks; off, they stay where the system
+    /// puts them.
+    #[reflect(editor(title = "Buttons on the line of the header", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the buttons centred in the header, as the maintainer asked (011-presentation 15.1)",
+              scope = user, sources = "user, session", writer = player)]
+    pub follow_header: bool,
+
+    /// How far from its place a button may be read and count as placed, in points.
+    #[reflect(range(0.01..=4.0), unit = "count(points)", editor(title = "Tolerance of the place of a button", category = "general"))]
+    #[setting(default = 0.5, machine = none,
+              origin = "reasoning: half a point, under one pixel at the scale of two: the system rounds a place to a pixel",
+              scope = global, sources = "user, session", writer = player)]
+    pub tolerance_pt: f64,
+}
+
+/// What a double click on a part that drags the window does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "system_ui.header_double_click", version = 1, default)]
+pub enum HeaderDoubleClick {
+    /// What the person chose in the settings of the system.
+    #[default]
+    System,
+    /// The window is maximised, or given back.
+    Maximize,
+    /// The window is minimised.
+    Minimize,
+    /// Nothing.
+    None,
+}
+
+/// The header drawn by the interface (`system_ui.header.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "system_ui.header_settings",
+    version = 1,
+    default,
+    editor(title = "Header of the window", category = "general")
+)]
+#[settings(domain = "system_ui.header", group = none)]
+pub struct HeaderSettings {
+    /// The most zones a map of the parts of a header holds; taken by the next writer made.
+    #[reflect(range(4..=256), unit = "count(zones)", editor(title = "Zones of the header", category = "general"))]
+    #[setting(default = 32, machine = none,
+              origin = "reasoning: a header of a menu, a row of tabs and its tools holds about twenty zones",
+              scope = global, sources = "user, session", writer = player)]
+    pub zones_max: u32,
+
+    /// The maps reserved for a header: the one in place, one a click may still read, one to fill;
+    /// taken by the next writer made.
+    #[reflect(range(2..=8), unit = "count(maps)", editor(title = "Maps of the zones", category = "general"))]
+    #[setting(default = 3, machine = none,
+              origin = "reasoning: one in place, one still read, one to fill (011-presentation 14.3)",
+              scope = global, sources = "user, session", writer = player)]
+    pub map_slots: u32,
+
+    /// What a double click on a part that drags the window does.
+    #[reflect(editor(title = "Double click on the header", category = "general"))]
+    #[setting(default = HeaderDoubleClick::System, machine = none,
+              origin = "reasoning: every window of the system does what the person chose there",
+              scope = user, sources = "user, session", writer = player)]
+    pub double_click: HeaderDoubleClick,
+}
+
+/// What the band at the top of the window is painted with in full screen, by the interface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "system_ui.band_fill", version = 1, default)]
+pub enum BandFill {
+    /// Black, as the band the system leaves on a screen with a housing of a camera.
+    #[default]
+    Black,
+    /// The ground of the header.
+    Header,
+}
+
+impl BandFill {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Black => "black",
+            Self::Header => "header",
+        }
+    }
+}
+
+/// The header in the full screen of the system (`system_ui.full_screen.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "system_ui.full_screen_settings",
+    version = 1,
+    default,
+    editor(title = "Full screen", category = "general")
+)]
+#[settings(domain = "system_ui.full_screen", group = none)]
+pub struct FullScreenSettings {
+    /// The header held whole in full screen: the band of the menu bar kept free at the top, the
+    /// header under it with the three buttons of the window on its row.
+    #[reflect(editor(title = "Hold the head", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the ask of the maintainer (011-presentation 16.2)",
+              scope = user, sources = "user, session", writer = player)]
+    pub hold_head: bool,
+
+    /// The band of the menu bar kept free where the system leaves none.
+    #[reflect(editor(title = "Keep the band of the menu bar", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the ask of the maintainer (011-presentation 16.3)",
+              scope = user, sources = "user, session", writer = player)]
+    pub reserve_menu_band: bool,
+
+    /// Close and zoom show their signs while the pointer is over the three buttons.
+    #[reflect(editor(title = "Signs of the buttons", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the ask of the maintainer (011-presentation 16.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub hover_signs: bool,
+
+    /// What the band is painted with: `black` or `header`.
+    #[reflect(editor(title = "Fill of the band", category = "general"))]
+    #[setting(default = BandFill::Black, machine = none,
+              origin = "reasoning: the band the system leaves on a screen with a notch is black: the same on every screen",
+              scope = user, sources = "user, session", writer = player)]
+    pub band_fill: BandFill,
+
+    /// How long an exit asked is taken as under way while the window keeps the full screen, in
+    /// milliseconds; past it, the exit is sent again.
+    #[reflect(range(100..=5000), unit = "ms", editor(title = "Wait of an exit", category = "general"))]
+    #[setting(default = 500, machine = none,
+              origin = "to_measure: a wide margin over the time the style of the window takes to lose the full screen",
+              scope = global, sources = "user, session", writer = player)]
+    pub exit_answer_wait_ms: u64,
+
+    /// How long after its first send an exit the system did not take is sent again, in
+    /// milliseconds; 0, never.
+    #[reflect(range(0..=10_000), unit = "ms", editor(title = "Span of the resends of an exit", category = "general"))]
+    #[setting(default = 2000, machine = none,
+              origin = "reasoning: four resends at the default wait",
+              scope = global, sources = "user, session", writer = player)]
+    pub exit_resend_span_ms: u64,
+
+    /// The calls the pointer may make, crossing the top of the header while the title bar of the
+    /// system is not hidden yet.
+    #[reflect(range(0..=16), unit = "count(calls)", editor(title = "Calls of the pointer at the top", category = "general"))]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: one call going up, one coming down",
+              scope = global, sources = "user, session", writer = player,
+              renamed_from = ["editor.system_buttons.pointer_recalls"])]
+    pub pointer_recalls: u8,
+
+    /// The looks at the system after a change of the full screen, at most, until the buttons are
+    /// on the row. After an exclusive full screen, whose end nothing says, all of them pass before
+    /// the buttons are put back.
+    #[reflect(range(1..=255), unit = "count(times)", editor(title = "Looks while the full screen settles", category = "general"))]
+    #[setting(default = 15, machine = none,
+              origin = "to_measure: the looks span the animation of the full screen, half a second to a second",
+              scope = global, sources = "user, session", writer = player,
+              renamed_from = ["editor.system_buttons.settle_looks"])]
+    pub settle_looks: u8,
+
+    /// How often the system is looked at again while the full screen settles, in milliseconds.
+    #[reflect(range(10..=1000), unit = "ms", editor(title = "Period of the looks while the full screen settles", category = "general"))]
+    #[setting(default = 100, machine = none,
+              origin = "to_measure: a tenth of a second, under the step of the animation of the full screen",
+              scope = global, sources = "user, session", writer = player,
+              renamed_from = ["editor.system_buttons.settle_every_ms"])]
+    pub settle_every_ms: u64,
+}
+
+/// The settings of the module, as its last change left them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Values {
+    pub(crate) buttons: ButtonsSettings,
+    pub(crate) header: HeaderSettings,
+    pub(crate) full_screen: FullScreenSettings,
+}

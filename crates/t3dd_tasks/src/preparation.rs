@@ -1691,7 +1691,8 @@ mod tests {
 
     /// A panic of the turns of a helper themselves, out of any step and of the fall of any job:
     /// its frontier gives its place, its count, its record and its claim back, and the stop ends
-    /// with no thread left (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, round 2). Fault planted before it: no frontier — the
+    /// with no helper left; the worker of service at rest, held in its place by the test, is not
+    /// waited for (`StopReport::workers_left`) (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, round 2). Fault planted before it: no frontier — the
     /// helper died holding its place, and the stop waited for it forever.
     #[test]
     fn a_panic_in_the_turns_of_a_helper_gives_everything_back() {
@@ -1708,8 +1709,19 @@ mod tests {
         helpers::wake_set(shared, HelperSet::LoadingScreen);
         assert!(crate::participant::until(|| held.alive() == 2));
         window.close();
+        assert!(until_service_asleep(&scheduler));
+        let service: Vec<_> = shared
+            .slots
+            .iter()
+            .filter(|slot| slot.occupant() == crate::participant::Occupant::ServiceWorker)
+            .collect();
+        assert_eq!(service.len(), 1);
+        let leaving = t3dd_base::test_support::Lift::holding(&service[0].state.hold_giving_back);
         let report = scheduler.stop_here();
-        assert_eq!(report.workers_left, 0, "{report:?}");
+        assert_eq!(report.workers_left, 1, "{report:?}");
+        assert!(service[0].occupant() == crate::participant::Occupant::ServiceWorker);
+        assert_eq!(held.alive(), 0);
+        drop(leaving);
     }
 
     /// A close that crosses a first opening never takes from the new window what it learned: the
@@ -1888,7 +1900,7 @@ mod tests {
             .places_of(set)
             .filter_map(|place| {
                 crate::participant::read_cell(&shared.slots[place].thread, |thread| {
-                    thread.as_ref().map(std::thread::Thread::id)
+                    thread.as_ref().map(crate::participant::PlacedThread::id)
                 })
             })
             .collect()

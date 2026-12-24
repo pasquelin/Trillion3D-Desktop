@@ -8,16 +8,15 @@
 //! out there is declared by no crate; a set whose stable name it cannot read fails it too, with its
 //! file. The editor's half compares that file with what its host carries.
 //!
-//! A test of the tooling, so that it runs on every change of a crate (the step `tooling-tests` of
-//! `tools/check.sh`) without building the editor: a set added to the engine shows in the editor,
-//! or is said not to, whatever crate declares it.
+//! A test of the tooling, which the full check runs, without building the editor: a set added to
+//! the engine shows in the editor, or is said not to, whatever crate declares it.
 //!
 //! Its limits: it reads words, not meaning, as the guard of the editor did before it was split. A
 //! set declared through a macro that writes the attributes for it escapes it.
 
 use std::path::Path;
 
-use t3dd_base::test_support::bare_code;
+use t3dd_base::test_support::{bare_code, literal_at};
 
 use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
@@ -93,14 +92,18 @@ fn sets_in(path: &Path) -> Result<Vec<Option<String>>> {
 }
 
 /// The byte of `inside` (what follows a `#[`) at the bracket that closes the attribute: the
-/// brackets inside it and those of its texts passed over; none when it is never closed.
+/// brackets inside it and those of its literals ([`literal_at`]) passed over; none when it is never
+/// closed.
 fn bracket_end(inside: &str) -> Option<usize> {
     let bytes = inside.as_bytes();
     let mut depth = 0_usize;
     let mut at = 0;
     while let Some(&one) = bytes.get(at) {
+        if let Some(literal) = literal_at(inside, at) {
+            at = literal.end;
+            continue;
+        }
         match one {
-            b'"' => at += text_end(&bytes[at + 1..]),
             b'[' => depth += 1,
             b']' if depth == 0 => return Some(at),
             b']' => depth -= 1,
@@ -109,20 +112,6 @@ fn bracket_end(inside: &str) -> Option<usize> {
         at += 1;
     }
     None
-}
-
-/// The bytes of the text a quote opened, `after` being what follows it, up to its closing quote
-/// (each sign escaped passed over); all of `after` when it is never closed.
-fn text_end(after: &[u8]) -> usize {
-    let mut at = 0;
-    while let Some(&one) = after.get(at) {
-        match one {
-            b'\\' => at += 2,
-            b'"' => return at + 1,
-            _ => at += 1,
-        }
-    }
-    after.len()
 }
 
 /// The value of the argument `key` of the attribute `attribute` (the words inside its `#[…]`),
@@ -136,6 +125,10 @@ fn argument<'a>(attribute: &'a str, head: &str, key: &str) -> Option<&'a str> {
     let bytes = inner.as_bytes();
     let (mut depth, mut from, mut at) = (0_usize, 0, 0);
     loop {
+        if let Some(literal) = literal_at(inner, at) {
+            at = literal.end;
+            continue;
+        }
         let one = bytes.get(at).copied();
         match one {
             // The end of an argument of the first level: is it the one looked for?
@@ -151,7 +144,6 @@ fn argument<'a>(attribute: &'a str, head: &str, key: &str) -> Option<&'a str> {
                 from = at + 1;
             }
             None => return None,
-            Some(b'"') => at += text_end(&bytes[at + 1..]),
             Some(b'(' | b'[') => depth += 1,
             Some(b')' | b']') => depth = depth.saturating_sub(1),
             Some(_) => {}

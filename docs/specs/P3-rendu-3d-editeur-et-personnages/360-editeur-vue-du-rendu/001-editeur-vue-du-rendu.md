@@ -1,10 +1,158 @@
 # 360 — `editeur-vue-rendu`
 
 - **Famille** : P3b
-- **État** : PAS FAIT
+- **État** : PREMIÈRE PARTIE FAITE (fusionnée le 2026-12-23) ; le reste est sous « Pas encore fait »
 - **Ce que c'est** : pas 10
+
+## Ce que le pas apporte
+
+Le module `render` dessine la scène de l'éditeur sur la carte, dans la vue, sous l'interface.
+La règle est au §3.10 de l'architecture de l'éditeur et au §3.20 du rendu de la scène.
+
+1. La vue s'ouvre avec le panneau, le suit à chaque image, et se ferme avec lui. La carte reprend alors la
+   mémoire de la vue et de la scène.
+2. L'éditeur porte ses objets dans le monde du moteur. Un objet qui a une forme est une boîte de sa taille et
+   de sa couleur. Un objet caché, supprimé ou annulé suit au pas suivant.
+3. La piste principale est en pause. `editor_display` lui fait jouer un pas après un changement, un seul à la
+   fois. Un pas refusé parce qu'un autre contrôle tient la piste est redemandé. Au repos, il n'en demande
+   aucun.
+   Une scène du rendu ne lit le monde que par un pas joué après l'inscription de son consommateur. Le rendu
+   donne donc un numéro à chaque publication complète qu'il attend (`SceneReport::publication_asked`).
+   `editor_display` doit un seul pas à chaque numéro. La règle vaut pour une vue rouverte, une sortie refaite
+   et des enregistrements perdus. Un objet refusé ou une carte pleine ne donne aucun numéro à chaque image.
+   La même liste d'objets donnée de nouveau ne doit aucun pas : la fenêtre la redonne quand la vue passe du
+   processeur au moteur.
+   Le rendu relit la fin de l'image qui porte la scène, car personne ne la lui dit.
+   En retard de plus de `render.scene.retry_least_ms`, il croit l'image perdue : il en demande une autre, puis relit
+   de plus en plus rarement.
+4. Le processeur dessine la vue jusqu'à l'image du moteur qui a tous les objets. Le passage ne montre donc
+   aucune image vide.
+5. Pendant un changement de taille, la vue est dessinée à la taille de sa place, dans la même image.
+   Le repère des axes et la ligne de la caméra n'ont pas de fond : la vue se voit derrière eux. Les barres
+   d'outils ont leur ombre et leurs coins ronds sur la vue.
+6. `render` éteint ou rallumé change le dessinateur tout de suite.
+7. Quand le moteur ne peut pas dessiner, le journal de l'éditeur dit la cause et quoi faire.
+8. Le moteur dessine la grille du sol, les axes, le contour de l'objet choisi et les poignées (lot `rendu-aides`,
+   402).
+9. Le débogage de l'éditeur remplace, dans la vue, le panneau en lettres de pixels (issue #270). Sa règle est
+   ci-dessous.
+
+## Le débogage dans l'éditeur
+
+**Une seule source.** Le module `debug_panel` mesure la fenêtre de l'éditeur sans rien y dessiner (variante
+« mesure seule », §3.15 des mires). Le débogage lit les commandes du moteur ; il ne refait aucun calcul de mesure.
+Hors de l'éditeur, le panneau dessiné par la carte reste le même.
+
+**Deux tailles.**
+
+| Taille | Ce que l'usager voit | Ce qu'il fait |
+|---|---|---|
+| Réduite : une pastille sur la vue | images par seconde, temps d'image, petite courbe, signe d'état | clic : ouvrir ; croix : fermer ; glisser : déplacer |
+| Ouverte : le panneau « Débogage du moteur » | une phrase, quatre graphiques, 31 lignes en sept sections | plier, défiler, chercher, ranger, détacher |
+
+- La taille ouverte est un panneau rangeable, dans la zone basse du rail de droite. C'est le plus simple pour
+  l'usager : il connaît déjà ce geste, et le panneau ne couvre jamais la vue.
+- La pastille évite les barres et le repère des axes, et ne sort pas de la vue. Sa place est gardée en parts de la
+  vue (`editor.debug.pill_x`, `editor.debug.pill_y`).
+- La pastille se montre quand `debug_panel.visible` est actif et que le panneau est fermé.
+
+**La phrase du haut** dit ce qui limite l'image : la carte graphique, le processeur, l'attente de l'écran, la mémoire
+de la carte, ou rien. Un clic mène à la section. S'il manque une mesure, la phrase le dit et ne nomme aucune cause.
+
+- La phrase compare seulement des mesures prises ensemble. Une valeur gardée d'une lecture passée n'accuse personne.
+- Le temps du processeur compte ses attentes. Seul en retard, il est « sans doute » la cause.
+- Si le processeur et la carte sont tous deux en retard, la phrase le dit : l'un attend peut-être l'autre.
+- Une vue arrêtée est dite immobile. La phrase garde ce qui limitait son dernier mouvement.
+
+**Les étapes** portent un nom simple, traduit : « Dessin des formes », « Lumière et matières ». Les passes du moteur
+qui font une même chose forment une seule étape. L'infobulle, la recherche et `editor.debug.get` donnent leurs noms
+techniques. Une passe inconnue garde son nom, écrit en mots lisibles.
+
+**Les couleurs.** Le processeur, la carte et chaque étape ont chacun leur couleur, la même partout. Une étape
+garde la sienne tant que l'éditeur est ouvert. Un état a un signe et une couleur. Ses seuils sont des réglages :
+`editor.chart.readout_near_budget`, `readout_over_budget`, `readout_late_periods`, et `gpu.memory.warning_permille`.
+
+**Une valeur absente** s'écrit « -- ». Son infobulle dit si le moteur ne la donne pas encore, ou si aucune mesure
+n'est arrivée. Elle n'est jamais un zéro. Une commande que le moteur refuse remet ses lignes à « -- ».
+Le panneau ouvert sans la pastille demande au moteur de mesurer, puis le laisse se reposer à sa fermeture.
+Si une commande cache les mesures (`debug_panel.visibility.set`), la pastille disparaît avec elles.
+
+**La console.** Un clic sur une ligne lance la commande de lecture liée. La commande et sa réponse s'écrivent dans le
+journal. Le bouton de réglage ouvre le réglage lié. Un clic sur une ligne ne lance que des commandes de lecture.
+Le bouton « Enregistrer l'image » écrit la dernière image de la fenêtre dans le projet (`gpu.surface.export`).
+Le journal dit le nom du fichier.
+
+**Les commandes.** `editor.debug.set` prend une taille, une section, une ligne, et « seulement les lignes à
+surveiller ». `editor.debug.get` rend la taille, la cause, la phrase, chaque ligne et chaque étape. Chaque ligne donne
+sa commande et ses arguments. Une IA lit donc l'effet, et rejoue la même lecture.
+
+**Le coût.** Peindre le panneau n'alloue rien. Les réponses du moteur sont lues tous les
+`editor.debug.refresh_ms`, et cette lecture alloue. Une vue immobile n'est pas réveillée par le débogage. Une ligne
+montre son coût propre.
+
+### Le web et le moteur Rust
+
+| Valeur | Sur le web | Source dans le moteur Rust | État |
+|---|---|---|---|
+| images par seconde, rythme de l'écran | oui | `debug_panel.status` | affichée |
+| temps d'image moyen et pire | oui | `debug_panel.status`, `frame.history.read` | affichés |
+| retard d'affichage | attente seule | `frame.history.read` | affiché |
+| images perdues, images en préparation | à-coups seuls | `present.status` | affichées |
+| processeur, carte graphique | oui | `debug_panel.status`, `frame.history.read` | affichés |
+| étapes sur la carte | oui | `gpu.timing.get` | affichées |
+| étapes sur le processeur | oui | aucune | à venir (192) |
+| mémoire de l'éditeur | non | `debug_panel.status` | affichée |
+| mémoire de la carte, budget, textures, blocs | en partie | `gpu.memory.status` | affichés |
+| objets, formes en préparation | en partie | `render.status` | affichés |
+| triangles de la scène | dessinés | `render.mesh.list` | ceux de la scène entière |
+| appels de dessin | oui | aucune | « -- » |
+| lumières | oui | aucune | « -- » |
+| pages d'ombre | oui | aucune | « -- » |
+| réserves de formes et de textures | oui | aucune | « -- » |
+| fils de travail, fils au repos | non | `task.status` | affichés |
+| carte, langage, mode, taille, dernière erreur | en partie | `gpu.adapter.list`, `present.status`, `render_graph.status` | affichés |
+| roues du véhicule | oui | aucune | hors de ce lot |
+
+## Pas encore fait
+
+Ces promesses restent dues. Aucune n'est retirée.
+
+- **Les valeurs « -- » du débogage** : appels de dessin, lumières, pages d'ombre et réserves. Le rendu doit les publier.
+- **Les étapes du processeur** et l'ouverture d'un enregistrement dans le panneau : spec 192, ligne 276 du plan.
+- **La console avec la commande déjà écrite** : le journal n'a pas de champ pour écrire une commande ; il a seulement
+  une recherche. Spec 365, ligne 389 du plan.
+- **La capture détaillée d'une image** (chaque dessin, chaque ressource) : le moteur sait écrire l'image finale et le
+  temps des passes, pas ce détail. Spec 365, ligne 389 du plan.
+- **Les lumières de la scène** : la vue prend la lumière simple des réglages du rendu.
+- **`--self-test` et `--snapshot`** : ils lisent l'image de l'interface, donc encore la vue du processeur.
+- **La mémoire rendue à la fermeture** : une image compilée remplacée reste tenue par la boucle d'image, donc ses
+  tableaux aussi. Le rendu les redemande de plus en plus rarement (`render.scene.retry_least_ms` à
+  `retry_most_ms`). C'est l'issue #242.
+- **L'image perdue par une faute** : la boucle d'image demande alors une publication complète sans le dire à
+  personne. Sur une piste en pause, le dernier changement attend le suivant. C'est l'issue #250.
+- **Le retrait de la vue provisoire** (§3.10) : elle attend les lumières de la scène, `--self-test` et `--snapshot`.
+- **L'essai « aucune allocation » sur l'image complète de l'éditeur** : seuls ses morceaux ont leur essai (la
+  caméra tenue et ses images, la liste des objets, leur suivi).
 
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Première partie, 2026-12-23.** Le moteur dessine la scène dans la vue de l'éditeur, sous l'interface.
+
+- **Relecture complète** : faite deux fois par un agent neuf, sur le lot puis sur sa correction.
+- **Défaut trouvé à l'essai** : la vue restait vide. Le rendu s'inscrivait après le dernier pas joué de la piste en
+  pause. Le numéro de publication demandée (point 3) le corrige.
+- **Contrôle du lot** : vert sous Linux, macOS et Windows. Conformité, verrous des bancs et valeurs en dur : verts.
+- **Sur une vraie carte (Metal)** : `sealed-draw`, 129 essais réussis, aucun échec. L'éditeur, ouvert six fois, a dessiné
+  la scène six fois. Au repos, il ne présente aucune image.
+- **Défauts connus** : issue #251 (trois cas rares, lus dans le code), #242 et #250.
+
+**L'interface mélangée sur la vue, 2026-12-23.** Le rapport est dans la spec 359 : même lot, mêmes contrôles.
+
+**Le débogage de l'éditeur, 2026-12-23 (issue #270).** Écrit et relu, pas encore essayé dans une fenêtre.
+
+- **Fait** : la pastille, le panneau, quatre graphiques, 31 lignes, la phrase de cause, les deux commandes.
+- **Composants neufs partagés** : `LiveChart`, `MeasureLine`, `MeasurePill` et `ChartLegend` (`t3dd_controls`).
+- **Essais du code changé** : 418 réussis pour les composants, 300 pour l'éditeur, 35 pour `t3dd_debug_panel`.
+- **Défaut trouvé par un essai** : une réponse donnée tout de suite par le moteur était perdue. La lecture la prend.
+- **Pas vérifié** : le dessin dans la vraie fenêtre, le coût mesuré sur une vraie scène, la vue immobile réelle.

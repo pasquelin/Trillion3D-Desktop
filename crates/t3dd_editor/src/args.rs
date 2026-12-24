@@ -9,10 +9,10 @@ use t3dd_controls::settings::TextValues;
 
 use crate::labels::Language;
 use crate::settings::{
-    EditorSettings, EngineHostSettings, FontSettings, FullScreenSettings, HistorySettings,
-    MeasureSettings, PresentSettings, ProjectSettings, ReadoutSettings, SceneFileSettings,
-    WindowSizeSettings,
+    EditorSettings, EngineHostSettings, FontSettings, HistorySettings, MeasureSettings,
+    PresentSettings, ProjectSettings, ReadoutSettings, SceneFileSettings, WindowSizeSettings,
 };
+use t3dd_system_ui::{BandFill, FullScreenSettings};
 
 /// The folder of the project the files show when `editor.project.path` names none: the sample of
 /// the crate.
@@ -53,8 +53,8 @@ pub(crate) struct CadenceRules {
 /// (`001-socle-du-moteur-et-reglages/236-reglages-decision-058-le-nom-de-chaque-reglage-une-constante-une-le.md`, point 11 (d)). The share of `--least-presented` alone is
 /// written: a fraction has no writing at compile time; a test holds it to its default (point 5 (k)).
 const USAGE: &str = t3dd_base::joined_text!(
-    "t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine
-has no renderer yet) and presented through Metal.
+    "t3dd-editor: a window that shows the world of the engine in 3D, drawn by the engine under an
+interface drawn on the processor.
 
 Usage: t3dd-editor [options]
 
@@ -333,8 +333,6 @@ pub(crate) struct Options {
     /// The period of the readout of the header, in milliseconds: how often its memory is read,
     /// and the longest time between two images that is not a pause.
     pub(crate) readout_period_ms: f64,
-    /// The head of the window in the full screen of the system (`system_ui.full_screen.*`).
-    pub(crate) full_screen_head: crate::system_buttons::FullScreenSettings,
     /// The settings of the editor the command line gives, each by its name with its words,
     /// written for the session at the opening: the command line is one of their sources
     /// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9).
@@ -396,10 +394,6 @@ impl Options {
             .or_else(|| (!font.is_empty()).then(|| PathBuf::from(font)));
         self.language = Language::from_code(&settings.editor().language);
         (self.zoom, self.swarm) = (settings.editor().zoom, settings.editor().swarm);
-        self.full_screen_head = crate::system_buttons::FullScreenSettings::of(
-            followed.full_screen.now(),
-            followed.system_buttons.now(),
-        );
     }
 
     /// The folder of the project the host of the engine starts on: the one the command line gives,
@@ -511,7 +505,6 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         readout_period_ms: ReadoutSettings::PERIOD_MS_DEFAULT,
         given: Vec::new(),
         given_paths: (None, None),
-        full_screen_head: crate::system_buttons::FullScreenSettings::DEFAULT,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -717,10 +710,10 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .ok_or_else(|| format!("{name} needs black or header"))?;
                 let value = value.to_string_lossy();
                 // Given by its name, as the host reads a choice.
-                let named = crate::system_buttons::BandFill::NAMED
-                    .iter()
-                    .find(|(_, named)| *named == value)
-                    .map(|(_, named)| *named)
+                let named = [BandFill::Black, BandFill::Header]
+                    .map(BandFill::name)
+                    .into_iter()
+                    .find(|named| *named == value)
                     .ok_or_else(|| format!("{name} needs black or header, not {value}"))?;
                 options.give(FullScreenSettings::BAND_FILL_NAME, named);
             }
@@ -835,13 +828,13 @@ mod tests {
         // shipped not (`009-editeur`): its length and their hash, so that
         // the text is not written twice. A default changed changes the help, and this test with it.
         #[cfg(not(feature = "self-test"))]
-        const LEN_BEFORE: usize = 10_494;
+        const LEN_BEFORE: usize = 10_472;
         #[cfg(not(feature = "self-test"))]
-        const HASH_BEFORE: u64 = 13_648_568_477_614_609_375;
+        const HASH_BEFORE: u64 = 17_237_152_868_215_758_148;
         #[cfg(feature = "self-test")]
-        const LEN_BEFORE: usize = 10_904;
+        const LEN_BEFORE: usize = 10_882;
         #[cfg(feature = "self-test")]
-        const HASH_BEFORE: u64 = 1_233_137_408_371_850_225;
+        const HASH_BEFORE: u64 = 9_570_449_300_062_166_098;
         let hash = Fnv::start().bytes(usage().as_bytes()).value();
         assert_eq!((usage().len(), hash), (LEN_BEFORE, HASH_BEFORE));
         // The share of `--least-presented`, the one default the help writes, is its default.
@@ -974,25 +967,20 @@ mod tests {
     }
 
     #[test]
-    fn the_head_in_full_screen_is_held_by_default_and_each_of_its_settings_is_read() {
-        use crate::system_buttons::{BandFill, FullScreenSettings};
-        let options = opened("");
-        assert_eq!(options.full_screen_head, FullScreenSettings::DEFAULT);
-        assert!(options.full_screen_head.hold_head);
+    fn the_head_in_full_screen_is_a_setting_and_each_of_its_arguments_writes_its_own() {
+        assert_eq!(given("", FullScreenSettings::HOLD_HEAD_NAME), None);
         let line = "--hold-head off --reserve-menu-band off --hover-signs off --band-fill header \
                     --exit-answer-wait 250 --exit-resend-span 0";
-        assert_eq!(
-            opened(line).full_screen_head,
-            FullScreenSettings {
-                hold_head: false,
-                reserve_menu_band: false,
-                hover_signs: false,
-                band_fill: BandFill::Header,
-                exit_answer_wait: std::time::Duration::from_millis(250),
-                exit_resend_span: std::time::Duration::ZERO,
-                ..FullScreenSettings::DEFAULT
-            }
-        );
+        for (setting, words) in [
+            (FullScreenSettings::HOLD_HEAD_NAME, "false"),
+            (FullScreenSettings::RESERVE_MENU_BAND_NAME, "false"),
+            (FullScreenSettings::HOVER_SIGNS_NAME, "false"),
+            (FullScreenSettings::BAND_FILL_NAME, "header"),
+            (FullScreenSettings::EXIT_ANSWER_WAIT_MS_NAME, "250"),
+            (FullScreenSettings::EXIT_RESEND_SPAN_MS_NAME, "0"),
+        ] {
+            assert_eq!(given(line, setting).as_deref(), Some(words), "{setting}");
+        }
         assert!(parse(words("--hold-head yes")).is_err());
         assert!(parse(words("--band-fill grey")).is_err());
         // The bounds of the exit, both included.

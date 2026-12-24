@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use t3dd_profiling::{
     INSTRUMENTED, TRACY_ADDRESS, TRACY_FIRST_PORT, TRACY_PORT_ATTEMPTS, TRACY_PORT_VARIABLE,
     TRACY_PROTOCOL_VERSION, TRACY_RELEASE, cpu_zone, is_profiler_connected, let_last_events_leave,
-    mark_frame, name_current_thread, plot,
+    mark_frame, name_current_thread, plot, start_client,
 };
 
 /// Name of this program in its messages and in its result.
@@ -488,6 +488,7 @@ fn profiler_address(port_variable: Option<&OsStr>) -> String {
 
 /// Runs the workers and the main loop, and returns once every thread has ended.
 fn run(settings: Settings) -> Result<(), RunError> {
+    start_client();
     name_current_thread("main");
     wait_for_profiler(
         Duration::from_millis(u64::from(settings.wait_for_profiler_millis)),

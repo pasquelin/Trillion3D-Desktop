@@ -145,13 +145,18 @@ queue may not be read.
 
 ## Writing a texture into a file
 
-`gpu.texture.export` takes the texture, the path of the file, its format (`png`, the default)
-and the level and layer to write:
+`gpu.texture.export` takes the texture, the path of the file, its format (`png`, the default),
+the level and layer to write, and `region`, the texels to write; without it, the whole level:
 
 ```json
 {"handle": "texture:3v2", "path": "project:captures/frame.png"}
 {"handle": "texture:3v2", "path": "captures/level1.png", "mip": 1}
+{"handle": "texture:3v2", "path": "captures/view.png", "region": {"width": 1280, "height": 720}}
 ```
+
+The texture of a view is larger than its image, which covers its top left corner
+(`render_graph.extent.headroom_permille`): `region` writes the image alone, at the `drawn_px` that
+`render.view.get` says. A region outside the level is refused (`gpu.out_of_bounds`).
 
 A path is `<root>:<path>`, or a path inside the project. The answer gives the path written,
 the width and the height of the image, the bytes of the file and the hash of its content. A
@@ -159,9 +164,14 @@ file already at that path is kept in the common store of copies before it is rep
 run writes nothing: it says the path it would write.
 
 The file holds eight bits for each of red, green, blue and alpha. A texture of `rgba8_unorm` is
-written as it is, one of `bgra8_unorm` with red and blue swapped back; any other format is
-refused (`gpu.invalid_description`) before anything is made. The texture needs the use
-`copy_source`, as for a read.
+written as it is, one of `bgra8_unorm` with red and blue swapped back. Any other format but
+`rgba16_float` is refused (`gpu.invalid_description`) before anything is made. The texture needs the
+use `copy_source`, as for a read.
+
+A texture of `rgba16_float` holds linear light. Each channel is bounded between 0 and 1, then the
+colour is encoded by the function of sRGB; the alpha stays linear. The answer says in `clamped` how
+many texels were bounded: what the file lost. No tone mapping is applied. The image as the screen shows
+it is the one `gpu.surface.export` writes; its answer has `clamped` too.
 
 ## Settings that matter
 

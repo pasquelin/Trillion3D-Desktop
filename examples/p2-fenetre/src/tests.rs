@@ -34,7 +34,11 @@ use t3dd_module::{
 use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowBackend, WindowError, WindowModule};
 
-use super::{GPU, HEADLESS_FORMAT, INPUT, MARK, PRESENT, TEST_PATTERN_ENTRY, WINDOW};
+#[cfg(feature = "t3dd-development")]
+use super::DEBUG_PANEL;
+use super::{
+    GPU, HEADLESS_FORMAT, INPUT, MARK, MODULES, PRESENT, RENDER_GRAPH, TEST_PATTERN_ENTRY, WINDOW,
+};
 
 /// The bound of a whole run: a machine loaded by other builds may be slow to prepare the modules.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -76,6 +80,12 @@ enum Step {
     /// Waits `over_ms` milliseconds, then keeps how many times the module of the example was
     /// served meanwhile.
     Serves { over_ms: u64 },
+    /// Waits until the graph of the window, the first output opened, has `count` passes.
+    #[cfg(feature = "t3dd-development")]
+    Passes { count: u64 },
+    /// Waits until the panel of measures gives the figures of `windows` windows.
+    #[cfg(feature = "t3dd-development")]
+    Measured { windows: usize },
     /// Calls a command; its answer is kept by its name.
     Call(&'static str, &'static str),
     /// Waits for the answers of the calls posted.
@@ -91,6 +101,12 @@ struct Seen {
     pattern_bytes: u64,
     /// The last answer of `present.status` a wait for the outputs presenting took.
     presented: serde_json::Value,
+    /// The answers of `render_graph.graph.get` the waits for its passes took.
+    #[cfg(feature = "t3dd-development")]
+    graphs: Vec<serde_json::Value>,
+    /// The answers of `debug_panel.status` the waits for its figures took.
+    #[cfg(feature = "t3dd-development")]
+    measured: Vec<serde_json::Value>,
     /// The services of the module of the example a `Serves` step counted.
     serves: u64,
     /// Whether the stop was asked because the run passed its bound.
@@ -239,6 +255,20 @@ impl Driving {
                     Some(status) if presenting(&status) >= outputs => self.seen.presented = status,
                     Some(_) | None => return false,
                 },
+                #[cfg(feature = "t3dd-development")]
+                Step::Passes { count: wanted } => match self.latest(GRAPH, FIRST_GRAPH) {
+                    Some(graph) if count(&graph["result"]["pass_count"]) == Some(wanted) => {
+                        self.seen.graphs.push(graph);
+                    }
+                    Some(_) | None => return false,
+                },
+                #[cfg(feature = "t3dd-development")]
+                Step::Measured { windows } => match self.latest(PANEL_STATUS, "{}") {
+                    Some(status) if measured_windows(&status) == windows => {
+                        self.seen.measured.push(status);
+                    }
+                    Some(_) | None => return false,
+                },
                 Step::Serves { over_ms } => {
                     let now = SERVES.load(Ordering::Relaxed);
                     let (since, at_start) = *self.counting.get_or_insert((Instant::now(), now));
@@ -270,6 +300,12 @@ fn presenting(status: &serde_json::Value) -> usize {
             .filter(|output| count(&output["presented"]).is_some_and(|presented| presented > 0))
             .count()
     })
+}
+
+/// The windows `debug_panel.status` gives the figures of.
+#[cfg(feature = "t3dd-development")]
+fn measured_windows(status: &serde_json::Value) -> usize {
+    status["result"]["windows"].as_array().map_or(0, Vec::len)
 }
 
 /// A count of an answer, written as a number or as its text.
@@ -343,10 +379,11 @@ static DRIVER_ENTRY: PresentModule = PresentModule::new(
 );
 
 /// The modules of the example, then the module of the test.
-static WITH_DRIVER: [&PresentModule; 6] = [
+static WITH_DRIVER: [&PresentModule; 7] = [
     &GPU,
     &INPUT,
     &WINDOW,
+    &RENDER_GRAPH,
     &PRESENT,
     &TEST_PATTERN_ENTRY,
     &DRIVER_ENTRY,
@@ -372,10 +409,11 @@ static REFERENCE_WINDOW: PresentModule = PresentModule::new(
 
 /// The modules of the example, the module `window` on the reference loop, then the module of the
 /// test.
-static ON_REFERENCE_WINDOWS: [&PresentModule; 6] = [
+static ON_REFERENCE_WINDOWS: [&PresentModule; 7] = [
     &GPU,
     &INPUT,
     &REFERENCE_WINDOW,
+    &RENDER_GRAPH,
     &PRESENT,
     &TEST_PATTERN_ENTRY,
     &DRIVER_ENTRY,
@@ -515,6 +553,123 @@ fn an_output_made_anew_gets_the_test_pattern() {
     assert_eq!(presenting(status), 2, "{status}");
 }
 
+/// The command that says the outputs of the windows, and the output of the graph of each.
+const OUTPUTS: &str = "present.output.list";
+
+/// The command that says the passes of the graph of an output.
+const GRAPH: &str = "render_graph.graph.get";
+
+/// The passes of the graph of the window, the first output opened.
+const FIRST_GRAPH: &str = r#"{"output":"0v1","detail":"passes"}"#;
+
+/// The script that reads the graph of the window, the first output opened.
+static THE_GRAPH: [Step; 4] = [
+    Step::Presented { outputs: 1 },
+    Step::Call(OUTPUTS, "{}"),
+    Step::Call(GRAPH, FIRST_GRAPH),
+    Step::Answers,
+];
+
+/// `the_example_takes_the_render_graph`
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md`
+/// P1.18): the example starts with the module `render_graph`; `present.output.list` names the
+/// output of the graph of its window, and `render_graph.graph.get` says its pass, the copy of the
+/// image shown. Fault: the module left out of the list (the engine does not start, `present`
+/// requiring it).
+#[test]
+fn the_example_takes_the_render_graph() {
+    let seen = run(
+        &ON_REFERENCE_WINDOWS,
+        HostProfile::Development,
+        &[
+            "--set",
+            "gpu.backend=reference",
+            "--set",
+            "gpu.upload.bytes_per_image=8388608",
+        ],
+        &THE_GRAPH,
+    );
+    let outputs = seen.answer(OUTPUTS);
+    let window = &outputs["result"]["outputs"][0];
+    assert_eq!(window["graph_output"], "0v1", "{outputs}");
+    let graph = seen.answer(GRAPH);
+    assert_eq!(graph["result"]["pass_count"], 1, "{graph}");
+    assert_eq!(
+        graph["result"]["passes"][0]["name"], "present_copy",
+        "{graph}"
+    );
+}
+
+/// The panel of measures is in a build for development, and in no other: a game shipped does not
+/// even link its crate.
+#[test]
+fn the_panel_of_measures_is_in_development_alone() {
+    let listed = MODULES.iter().any(|module| module.name.0 == "debug_panel");
+    assert_eq!(listed, cfg!(feature = "t3dd-development"));
+}
+
+/// The command that says the figures of the panel of measures.
+#[cfg(feature = "t3dd-development")]
+const PANEL_STATUS: &str = "debug_panel.status";
+
+/// The modules of the example with the panel of measures, on the reference loop of the windows.
+#[cfg(feature = "t3dd-development")]
+static WITH_THE_PANEL: [&PresentModule; 8] = [
+    &GPU,
+    &INPUT,
+    &REFERENCE_WINDOW,
+    &RENDER_GRAPH,
+    &PRESENT,
+    &DEBUG_PANEL,
+    &TEST_PATTERN_ENTRY,
+    &DRIVER_ENTRY,
+];
+
+/// The script of the panel: there without a word, hidden by its command, shown again.
+#[cfg(feature = "t3dd-development")]
+static THE_PANEL: [Step; 7] = [
+    Step::Passes { count: 3 },
+    Step::Measured { windows: 1 },
+    Step::Call("debug_panel.visibility.set", r#"{"visible":false}"#),
+    Step::Passes { count: 1 },
+    Step::Measured { windows: 0 },
+    Step::Call("debug_panel.visibility.set", "{}"),
+    Step::Passes { count: 3 },
+];
+
+/// The panel of measures is over the window as it opens, no setting and no command given; its
+/// command hides it, its two passes gone from the graph and nothing measured any more, then shows it
+/// again.
+#[cfg(feature = "t3dd-development")]
+#[test]
+fn the_panel_of_measures_shows_without_a_word_and_hides_by_its_command() {
+    let seen = run(
+        &WITH_THE_PANEL,
+        HostProfile::Development,
+        &[
+            "--set",
+            "gpu.backend=reference",
+            "--set",
+            "gpu.upload.bytes_per_image=8388608",
+        ],
+        &THE_PANEL,
+    );
+    let graph = &seen.graphs[0];
+    // The last pass: over everything else.
+    assert_eq!(
+        graph["result"]["passes"][2]["name"], "debug_panel",
+        "{graph}"
+    );
+    let shown = &seen.measured[0]["result"];
+    assert_eq!(shown["visible"], true, "{shown}");
+    assert!(
+        count(&shown["windows"][0]["width_px"]).is_some_and(|width| width > 0),
+        "{shown}"
+    );
+    let hidden = &seen.measured[1]["result"];
+    assert_eq!(hidden["visible"], false, "{hidden}");
+}
+
 /// The script of `present` switched on late, then off and on again.
 static PRESENT_LATE: [Step; 9] = [
     Step::Call("module.enable", r#"{"name":"present"}"#),
@@ -613,5 +768,48 @@ fn without_a_window_the_module_is_served_once_per_wait() {
         (FEWEST_SERVES..=MOST_SERVES).contains(&seen.serves),
         "served {} times in {WATCHED_MS} ms",
         seen.serves
+    );
+}
+
+/// The script of a window whose image nothing but `present` fills.
+static A_COPIED_WINDOW: [Step; 4] = [
+    Step::Presented { outputs: 1 },
+    Step::Call("present.output.list", "{}"),
+    Step::Call("module.list", "{}"),
+    Step::Answers,
+];
+
+/// The example takes neither `shader` nor `screen_pass`: its window shows the test pattern, copied,
+/// and its modules start without them. Fault to be seen: `present` requiring `shader` or
+/// `screen_pass`, which no list of this example holds: the engine does not start.
+#[test]
+fn a_window_without_the_shader_module_still_copies() {
+    let seen = run(
+        &ON_REFERENCE_WINDOWS,
+        HostProfile::Development,
+        &[
+            "--set",
+            "gpu.backend=reference",
+            "--set",
+            "gpu.upload.bytes_per_image=8388608",
+        ],
+        &A_COPIED_WINDOW,
+    );
+    let listed = seen.answer("module.list");
+    let modules = listed["result"]["modules"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(!modules.is_empty(), "{listed}");
+    for absent in ["shader", "screen_pass"] {
+        assert!(
+            modules.iter().all(|module| module["name"] != absent),
+            "{absent} is not in the example: {listed}"
+        );
+    }
+    let outputs = seen.answer("present.output.list");
+    assert_eq!(
+        outputs["result"]["outputs"][0]["content"], "copied",
+        "{outputs}"
     );
 }

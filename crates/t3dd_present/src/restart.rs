@@ -35,6 +35,12 @@ impl RestartBook {
         self.started = Some(now);
     }
 
+    /// The output runs again at `now` without a start of its thread: a start after a failure; a
+    /// run under way goes on.
+    pub fn runs(&mut self, now: Nanos) {
+        self.started.get_or_insert(now);
+    }
+
     /// The restarts counted against the bound.
     pub fn counted(&self) -> u32 {
         self.counted
@@ -125,10 +131,35 @@ mod tests {
         let healthy = Nanos(100 + settings.healthy_run_ms as u64 * t3dd_base::NS_PER_MS);
         assert_eq!(book.failed(healthy, &settings), AfterFailure::Restart);
         assert_eq!(book.counted(), 1);
+        // Run on after that failure, its stage added again long after: the run counts from the first.
+        book.runs(Nanos(0));
+        book.runs(healthy);
+        assert_eq!(book.failed(healthy, &settings), AfterFailure::Restart);
+        assert_eq!(book.counted(), 1);
         let stay = PresentOutputSettings {
             failure_policy: FailurePolicy::StayFailed,
             ..settings
         };
         assert_eq!(book.failed(healthy, &stay), AfterFailure::StayFailed);
+    }
+
+    /// A stage made anew with its thread kept starts the run after a failure, and leaves the run
+    /// under way as it is without one. Faults: a run never started again (failures apart add up); a
+    /// run started at each stage (a healthy one forgotten).
+    #[test]
+    fn a_stage_made_anew_starts_a_run_only_after_a_failure() {
+        let settings = settings(1);
+        let healthy = settings.healthy_run_ms as u64 * t3dd_base::NS_PER_MS;
+        let mut book = RestartBook::default();
+        book.started(Nanos(0));
+        assert_eq!(book.failed(Nanos(1), &settings), AfterFailure::Restart);
+        book.runs(Nanos(2));
+        // A rebuild that is no failure, just before the next one.
+        book.runs(Nanos(1 + healthy));
+        assert_eq!(
+            book.failed(Nanos(2 + healthy), &settings),
+            AfterFailure::Restart
+        );
+        assert_eq!(book.counted(), 1, "the healthy run counted from its start");
     }
 }

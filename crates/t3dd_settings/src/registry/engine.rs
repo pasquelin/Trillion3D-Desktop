@@ -928,6 +928,15 @@ impl SettingsRegistry {
             .flatten()
     }
 
+    /// The platform `name`, when it applies.
+    #[cfg(feature = "author-files")]
+    fn applying_platform(&self, name: NameKey) -> Option<&crate::registry::PlatformState> {
+        self.applying
+            .iter()
+            .filter_map(|&at| self.platforms.get(at))
+            .find(|state| state.name == name)
+    }
+
     /// Where a value written to the file of `source` stands in the resolution, for
     /// `check_for_file`: the project, or the platform `platform` when it applies; `None` for a
     /// platform that does not apply, or that no file declares yet, whose values take no part.
@@ -937,12 +946,7 @@ impl SettingsRegistry {
         if source != Source::Platform {
             return Some(Position::direct(source, false));
         }
-        let platform = platform?;
-        let state = self
-            .applying
-            .iter()
-            .filter_map(|&at| self.platforms.get(at))
-            .find(|state| state.name == platform)?;
+        let state = self.applying_platform(platform?)?;
         Some(Position::Direct {
             source,
             addressed: false,
@@ -2387,7 +2391,7 @@ impl SettingsRegistry {
     }
 
     /// The address that names the place `ctx`; none for a context that is gone.
-    fn address_of(&self, ctx: Ctx) -> Option<Address> {
+    pub(crate) fn address_of(&self, ctx: Ctx) -> Option<Address> {
         if ctx == Ctx::Common {
             return Some(Address::Common);
         }
@@ -2669,17 +2673,23 @@ impl SettingsRegistry {
         );
         let changed = before != Some(after.changes);
         if !changed {
-            self.say_waits_again(key, ctx, written, invocation);
+            self.say_waits_again(
+                (key, ctx),
+                |_, _, position| wins_at(position, written),
+                invocation,
+            );
         }
         let mut outcome = self.outcome((key, ctx, set), written, changed, after, source);
         outcome.refused = refused;
         Ok(outcome)
     }
 
-    /// A write that leaves the value of `key` as it was, its entry posed at `written` in `ctx`:
-    /// each value of `key` that still waits for the reload of its target and comes from that
-    /// entry — in `ctx`, or, for a common entry, in each context that follows it — is said
-    /// again (`WaitStep::Changes`), so that what reloads its target tries once more, a reload it
+    /// The one rule of a write that leaves the value of `key` as it was, its entry posed in `ctx`,
+    /// whatever the source written: each value of `key` that still waits for the reload of its
+    /// target and comes from that entry — in `ctx`, or, for a common entry, in each context that
+    /// follows it, as `written` says of the context and the position of its value — or from the
+    /// profile a selector chooses by that entry (`comes_from`), is said again
+    /// (`WaitStep::Changes`), so that what reloads its target tries once more, a reload it
     /// refused first of all. A reader that keeps the value it reloads for (the port of end) keeps
     /// a reload under way for the same value; one that keeps none (the graph of steps) builds
     /// once more, off the frame. A value in force waits for nothing: the write asks nothing. A
@@ -2687,9 +2697,80 @@ impl SettingsRegistry {
     /// one pass to the next, so a write grows it only past the most waits a pass held.
     pub(crate) fn say_waits_again(
         &mut self,
-        key: SettingKey,
-        ctx: Ctx,
-        written: Position,
+        (key, ctx): (SettingKey, Ctx),
+        written: impl Fn(&Self, Ctx, Position) -> bool,
+        invocation: u64,
+    ) {
+        self.say_again_where(
+            |registry, held| registry.comes_from(held, (key, ctx), &written),
+            invocation,
+        );
+    }
+
+    /// The same rule for a limit of the platform `platform` on `key`, written again: the value of
+    /// `key` that waits is said again where it is the bound that limit gives. A value the limit
+    /// leaves as it is, or that another platform bounds, comes from elsewhere.
+    #[cfg(feature = "author-files")]
+    pub(crate) fn say_bounded_waits_again(
+        &mut self,
+        (key, platform): (SettingKey, NameKey),
+        invocation: u64,
+    ) {
+        self.say_again_where(
+            |registry, (held, of)| held == key && registry.is_bounded_by(held, of, platform),
+            invocation,
+        );
+    }
+
+    /// Whether the value of `held` in `of` is a bound of the limit the platform `platform`, which
+    /// applies, sets on it.
+    #[cfg(feature = "author-files")]
+    fn is_bounded_by(&self, held: SettingKey, of: Ctx, platform: NameKey) -> bool {
+        let Some(resolved) = self
+            .resolved_at(held, of)
+            .filter(|resolved| resolved.clamped)
+        else {
+            return false;
+        };
+        self.applying_platform(platform)
+            .and_then(|state| state.snapshot.limits.iter().find(|limit| limit.key == held))
+            .is_some_and(|limit| {
+                [&limit.min, &limit.max].into_iter().flatten().any(|bound| {
+                    resolved.value.compare_number(bound) == Some(core::cmp::Ordering::Equal)
+                })
+            })
+    }
+
+    /// Whether the value of `held` in `of` comes from the entry of `key` in `ctx` that `written`
+    /// recognizes: that entry gives it, or gives the choice of the selector whose profile gives
+    /// it, from selector to selector. The freeze refuses a group that waits on itself, so the
+    /// selectors end.
+    fn comes_from(
+        &self,
+        (held, of): (SettingKey, Ctx),
+        (key, ctx): (SettingKey, Ctx),
+        written: &impl Fn(&Self, Ctx, Position) -> bool,
+    ) -> bool {
+        let (mut at, mut within) = (held, of);
+        while let Some(resolved) = self.resolved_at(at, within) {
+            if at == key {
+                return (within == ctx || ctx == Ctx::Common)
+                    && written(self, within, resolved.position);
+            }
+            let Position::Profile { selector, .. } = resolved.position else {
+                return false;
+            };
+            within = self.ctx_for(selector, within);
+            at = selector;
+        }
+        false
+    }
+
+    /// Says again the wait of each value that waits and that `again` admits, by its setting and
+    /// its context.
+    fn say_again_where(
+        &mut self,
+        again: impl Fn(&Self, (SettingKey, Ctx)) -> bool,
         invocation: u64,
     ) {
         for at in 0..self.pending.len() {
@@ -2702,15 +2783,10 @@ impl SettingsRegistry {
             else {
                 break;
             };
-            let from_entry = held == key
-                && (of == ctx || ctx == Ctx::Common)
-                && self
-                    .resolved_at(key, of)
-                    .is_some_and(|resolved| wins_at(resolved.position, written));
-            if from_entry {
+            if again(self, (held, of)) {
                 let place = self.target_of(of);
                 self.pass.waits.push(Wait {
-                    key,
+                    key: held,
                     place,
                     step: WaitStep::Changes,
                     target,

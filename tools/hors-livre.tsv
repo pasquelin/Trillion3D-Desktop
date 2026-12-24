@@ -40,6 +40,7 @@ option	t3dd_controls/self-test	the aids of the controls the self-test of the edi
 module	*/test_support	the module of the aids a crate shares with the tests of other crates
 module	t3dd_gpu/test_images	the graph of the images the tests of the card run
 module	*/conformance	the conformance suites of the card, of the window and of the input
+module	t3dd_gpu/unrun	the pipeline that runs nothing, the tests of the image give a pass in place of a compiled one
 module	*/test_kit	the kit the tests of a crate share; that of the controls opens its public part to the tests of other crates
 module	t3dd_frame/context	the context of the main track without a board the tests lend a host of modules (`ServiceContext::main`)
 module	t3dd_tasks/test_waits	the waits of the tests of the scheduler and the holds the shared aids give a worker
@@ -47,6 +48,7 @@ module	t3dd_tasks/built	the probe of allocation per task, built only with the op
 module	t3dd_alloc/counting	the allocator that counts every allocation, built only with the option `counting`
 module	t3dd_editor/selftest	the script of the self-test of the editor and what it reads, built only with the option `self-test`
 module	t3dd_editor/self_test_loop	the part of the loop of the editor the self-test plays, built only with the option `self-test`
+module	t3dd_renderer/grid	the reckoning of the grid of the floor on the processor, which the tests compare with the grid drawn on a card
 allowed	p2-image-d-essai>t3dd_gpu/reference-backend	the test pattern, shipped on purpose, is drawn on the reference backend on a machine without a graphics card
 allowed	p2-image-d-essai>t3dd_gpu_module/reference-backend	the same, through the module of the card the test pattern starts
 tool	xtask	the tooling of the workspace, run by its developers
