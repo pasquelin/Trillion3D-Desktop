@@ -251,8 +251,8 @@ pub(crate) struct Debug {
     /// The number of each image of the charts of time, then of the chart of steps, the oldest
     /// first.
     image_numbers: VecDeque<u64>,
-    /// The number of the last image that follows another: the last of a movement, never one the editor
-    /// drew for itself since.
+    /// The number of the last image the view was drawn in: the last of a movement, or one alone after
+    /// a rest; never one the editor drew for itself since.
     last_moved: Option<u64>,
     step_numbers: VecDeque<u64>,
     /// The steps with an ink of their own, without a key while the ink is free, then the others
