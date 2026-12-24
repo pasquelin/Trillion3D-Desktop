@@ -1525,8 +1525,8 @@ fn a_refused_lend_is_a_lost_image_never_a_crash() {
 /// `a_lost_list_closes_and_opens_the_output_once`: a list of the tapes lost after a fault of a
 /// node: the image lost `ImageAborted`, counted once in `tapes_lost`, the output of the graph
 /// closed and opened again once at the next point of service, and the images after it presented.
-/// Fault: how the image ended read from the case of the tapes of a form gone (the loss never seen,
-/// every image after it lost).
+/// Fault seen failing: how the image ended read from the case of the tapes of a form gone (the loss
+/// never seen, every image after it lost).
 #[test]
 fn a_lost_list_closes_and_opens_the_output_once() {
     let mut bench = Bench::new(true);
@@ -1647,8 +1647,8 @@ fn an_unwatched_device_stops_the_outputs_without_a_loop() {
 
 /// `a_device_gone_closes_the_outputs_and_the_next_opens_them` (P1.7): the device of the module `gpu`
 /// gone, the stage of the window goes and its output of the graph is closed, the window kept; a
-/// device there again, another output of the graph is opened on it, whose form draws. Fault: the
-/// change of device not followed (the stage and the output of the device gone kept).
+/// device there again, another output of the graph is opened on it, whose form draws. Fault seen
+/// failing: the change of device not followed (the stage and the output of the device gone kept).
 #[test]
 fn a_device_gone_closes_the_outputs_and_the_next_opens_them() {
     let mut bench = Bench::new(true);
@@ -2032,8 +2032,8 @@ const RING_HZ: u32 = 240;
 
 /// `the_period_of_the_display_sizes_the_ring_of_the_times` (P1.7, R5.8): the display of the window
 /// takes a faster cadence; `present` says its period to the graph of rendering, whose ring of the
-/// times covers `render_graph.stats.history_ms` at it, nothing compiled and the same stage. Fault:
-/// the period never given to the graph (the ring at its least for ever).
+/// times covers `render_graph.stats.history_ms` at it, nothing compiled and the same stage. Fault
+/// seen failing: the period never given to the graph (the ring at its least for ever).
 #[test]
 fn the_period_of_the_display_sizes_the_ring_of_the_times() {
     let stats = t3dd_render_graph::settings::RenderGraphStatsSettings::default();
@@ -3078,8 +3078,8 @@ fn failed_output_restarts_through_its_command() {
 /// `the_window_draws_through_the_render_graph` (P1.18): the module opens an output of the graph of
 /// rendering under the name of the window, whose one pass is the copy of the image shown; the
 /// output of the window holds that image, byte for byte, and `present.output.list` names the
-/// output of the graph and says it in force. Fault: the contribution of the module never
-/// deposited (no form, no stage, no image).
+/// output of the graph and says it in force. Fault seen failing: the contribution of the module
+/// never deposited (no form, no stage, no image).
 #[test]
 fn the_window_draws_through_the_render_graph() {
     let mut bench = Bench::new(true);
@@ -3106,10 +3106,10 @@ fn the_window_draws_through_the_render_graph() {
 
 /// `every_image_leaves_on_a_card_that_keeps_layouts` (P1.22): on the reference of an API that keeps
 /// layouts of images, on every platform: the images after the first are taken by the card, the
-/// output holds the image shown, and the form of another module proves itself. Faults: the layout a
-/// pass leaves its texture in unknown to the strict verifier (every image after the first refused:
-/// no pattern in the output, no form ever proved); a texture no one laid out declared laid out
-/// (the form of the other module on trial for ever).
+/// output holds the image shown, and the form of another module proves itself. Faults seen
+/// failing: the layout a pass leaves its texture in unknown to the strict verifier (every image
+/// after the first refused: no pattern in the output, no form ever proved); a texture no one laid
+/// out declared laid out (the form of the other module on trial for ever).
 #[test]
 fn every_image_leaves_on_a_card_that_keeps_layouts() {
     let mut bench = Bench::of(&Setup {
@@ -3134,8 +3134,8 @@ fn every_image_leaves_on_a_card_that_keeps_layouts() {
 
 /// `image_nodes_in_gpu_order` (P1.18): with the hooks of the module, the nodes of an image run in
 /// the order of the card: the head, the plan and the recording, the lend, the encoding, the
-/// submission, the take back, the notice. Fault: the head placed after the plan (the settings of
-/// the stage applied to an image planned already).
+/// submission, the take back, the notice. Fault seen failing: the head placed after the plan (the
+/// settings of the stage applied to an image planned already).
 #[test]
 fn image_nodes_in_gpu_order() {
     let mut bench = Bench::new(true);
@@ -3179,8 +3179,8 @@ fn image_nodes_in_gpu_order() {
 
 /// `a_window_resized_compiles_nothing` (P1.7, C-10): twenty sizes one after the other, the output
 /// made again at each; one compilation since the output of the graph opened, the same stage, the
-/// output presenting on. Fault: the capacity kept in the words of a form without a resource
-/// relative to the extent (a compilation at each size past its margin).
+/// output presenting on. Fault seen failing: the capacity kept in the words of a form without a
+/// resource relative to the extent (a compilation at each size past its margin).
 #[test]
 fn a_window_resized_compiles_nothing() {
     let mut bench = Bench::new(true);
@@ -3203,8 +3203,9 @@ fn a_window_resized_compiles_nothing() {
 }
 
 /// `a_redraw_asked_by_the_system_copies_nothing` (P1.6, D16): nothing new to show, the system asks
-/// an image: the copy is skipped, the output, which holds its image, is presented again. Fault:
-/// `shown` read from the pass recorded alone (the images asked counted empty, none presented).
+/// an image: the copy is skipped, the output, which holds its image, is presented again. Fault seen
+/// failing: `shown` read from the pass recorded alone (the images asked counted empty, none
+/// presented).
 #[test]
 fn a_redraw_asked_by_the_system_copies_nothing() {
     let mut bench = Bench::new(true);
@@ -3232,11 +3233,54 @@ fn a_redraw_asked_by_the_system_copies_nothing() {
     assert_eq!(OutputCounters::read(&shared.counters.empty), empty);
 }
 
+/// `a_copy_switched_off_keeps_the_image_of_the_window` (P1.11): `render_graph.pass.disable` on the
+/// copy: the images asked say nothing shown, the output keeps its image, no form is blamed; the pass
+/// switched on again, the window presents again. Faults: a pass switched off taken for one that
+/// drew (its output presented as new); the copy not declared optional (the command refused).
+#[test]
+fn a_copy_switched_off_keeps_the_image_of_the_window() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let pattern = bench.show_a_pattern(&shared);
+    // The second image from now is launched after the pattern was sent.
+    assert!(bench.presents_more(window, &shared, 2));
+    let id = bench
+        .graph_of(window)
+        .unwrap_or_else(|| panic!("an output of the graph"));
+    let args = format!(r#"{{"output":"{}","pass":"present_copy"}}"#, id.to_text());
+    for (name, off) in [
+        ("render_graph.pass.disable", true),
+        ("render_graph.pass.enable", false),
+    ] {
+        let envelope = bench.call(name, &args);
+        let json = t3dd_command::test_support::envelope_json(&bench.commands, &envelope);
+        assert_eq!(json["result"]["off"], off, "{json}");
+        if off {
+            let empty = OutputCounters::read(&shared.counters.empty);
+            assert!(
+                bench.until(|_| OutputCounters::read(&shared.counters.empty) >= empty + IMAGES),
+                "nothing shown: {}",
+                bench.status()
+            );
+            bench.assert_output_holds(&shared, &pattern);
+        }
+    }
+    assert!(
+        bench.presents_more(window, &shared, IMAGES),
+        "presented again: {}",
+        bench.status()
+    );
+    assert_eq!(bench.graph_facts(window).forms_rejected, 0);
+    assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
+}
+
 /// `an_image_of_another_format_is_not_copied` (P1.6): the image shown in another format than the
 /// output, which never held one: counted `format_mismatch`, its notice saying nothing shown
 /// (`empty`), no pass recorded nor at fault, no image lost by the graph, nothing presented; one in
-/// the format of the output is presented. Fault: the answer « not due » of the pass not read (the
-/// copy recorded, refused by the card).
+/// the format of the output is presented. Fault seen failing: the answer « not due » of the pass
+/// not read (the copy recorded, refused by the card).
 #[test]
 fn an_image_of_another_format_is_not_copied() {
     let mut bench = Bench::new(true);
@@ -3267,8 +3311,8 @@ fn an_image_of_another_format_is_not_copied() {
 
 /// `a_case_refused_is_an_image_without_reserve` (P1.8): the card still reading every region of the
 /// upload ring, an image is lost and counted `NoReserve`, without a blame on its form; once the card
-/// is done with them, the next images leave. Fault: the loss not written by the plan (the image counted
-/// nowhere, the answer of an older one read).
+/// is done with them, the next images leave. Fault seen failing: the loss not written by the plan
+/// (the image counted nowhere, the answer of an older one read).
 #[test]
 fn a_case_refused_is_an_image_without_reserve() {
     let mut bench = Bench::new(true);
@@ -3332,8 +3376,8 @@ fn a_case_refused_is_an_image_without_reserve() {
 /// `a_form_that_loses_its_images_gives_way_to_the_one_before` (P1.8 (b), C-11): a pass at fault in
 /// a new form: its images lost to the bound, `render_graph.form_rejected` said with them, the form
 /// before draws again, the same stage and the same output; the output of the window holds the
-/// image of the form before all along; `present.output.list` keeps the code. Fault: the form
-/// before given back at the exchange (no form left: the output fails and starts again).
+/// image of the form before all along; `present.output.list` keeps the code. Fault seen failing:
+/// the form before given back at the exchange (no form left: the output fails and starts again).
 #[test]
 fn a_form_that_loses_its_images_gives_way_to_the_one_before() {
     let mut bench = Bench::new(true);
@@ -3386,9 +3430,9 @@ fn a_form_that_loses_its_images_gives_way_to_the_one_before() {
 
 /// `a_texture_replaced_during_the_image_never_rejects_a_form` (P1.8 (c)): a form on trial, the
 /// output of the window replaced between the plan and the pass that draws into it, three images in
-/// a row: each lost as an overlap, another asked, the form kept and proved by the next one. Fault:
-/// the publication not compared at the loss (the form rejected at the second image, a window being
-/// resized going back to the form before).
+/// a row: each lost as an overlap, another asked, the form kept and proved by the next one. Fault
+/// seen failing: the publication not compared at the loss (the form rejected at the second image, a
+/// window being resized going back to the form before).
 #[test]
 fn a_texture_replaced_during_the_image_never_rejects_a_form() {
     let mut bench = Bench::new(true);
@@ -3421,8 +3465,8 @@ fn a_texture_replaced_during_the_image_never_rejects_a_form() {
 
 /// `a_proved_form_that_loses_its_images_fails_its_output` (P1.8 (f)): a form that drew, its pass at
 /// fault since: images asked again to the bound, then `present.output_failed` for the window, a
-/// restart following; the output of the graph is opened again, and the window presents. Fault: the
-/// loss forgotten after the trial (the window still for ever, nothing said).
+/// restart following; the output of the graph is opened again, and the window presents. Fault seen
+/// failing: the loss forgotten after the trial (the window still for ever, nothing said).
 #[test]
 fn a_proved_form_that_loses_its_images_fails_its_output() {
     let mut bench = Bench::new(true);
@@ -3472,7 +3516,7 @@ fn a_proved_form_that_loses_its_images_fails_its_output() {
 /// `a_first_form_that_fails_fails_its_output` (P1.8 (d)): the first form at fault, at each opening
 /// of its output: no form drew before it, so the output fails, starts again within
 /// `present.output.max_restarts`, then stays failed, each failure said, never an image presented.
-/// Fault: the form before asked without one (the window empty, nothing said).
+/// Fault seen failing: the form before asked without one (the window empty, nothing said).
 #[test]
 fn a_first_form_that_fails_fails_its_output() {
     let mut bench = Bench::new(true);
@@ -3488,7 +3532,7 @@ fn a_first_form_that_fails_fails_its_output() {
 }
 
 /// A first form whose images end before their plan, its head at fault, fails its output within the
-/// bound: the outcome says no image, never an older one judged in its place. Fault that turns it red:
+/// bound: the outcome says no image, never an older one judged in its place. Fault seen failing:
 /// the outcome read whether a plan ran or not (no form named, nothing given up, the window empty
 /// and nothing said).
 #[test]
@@ -3508,7 +3552,7 @@ fn a_first_image_whose_head_fails_fails_its_output() {
 }
 
 /// A new form whose head fails gives way to the one before at the bound, as one whose pass fails:
-/// the last image planned is of the form before, which is not blamed for it. Fault that turns it red:
+/// the last image planned is of the form before, which is not blamed for it. Fault seen failing:
 /// the outcome read whether a plan ran or not (the form before named, in force no more: the answer
 /// dropped, the window still for ever).
 #[test]
@@ -3537,8 +3581,8 @@ fn a_new_form_whose_head_fails_gives_way_to_the_one_before() {
 }
 
 /// The form before cannot be made again: the form rejected stays so, nothing is left to draw, and
-/// the output fails by that code, then starts again and presents. Fault that turns it red: the
-/// refusal taken for a graph given already (the window still for ever).
+/// the output fails by that code, then starts again and presents. Fault seen failing: the refusal
+/// taken for a graph given already (the window still for ever).
 #[test]
 fn a_form_before_refused_fails_the_output() {
     let mut bench = Bench::new(true);
@@ -3566,7 +3610,7 @@ fn a_form_before_refused_fails_the_output() {
 
 /// A first compilation interrupted leaves no form and is not posted again of itself: the output
 /// fails, said, and opens again, whose compilation gives its form; interrupted each time, it stays
-/// failed at the bound. Fault that turns it red: the interruption only counted (no stage, no error, the
+/// failed at the bound. Fault seen failing: the interruption only counted (no stage, no error, the
 /// window empty for ever).
 #[test]
 fn a_first_compilation_interrupted_starts_the_output_again() {
@@ -3590,8 +3634,8 @@ fn a_first_compilation_interrupted_starts_the_output_again() {
 }
 
 /// A panic of the node of notice costs its image alone, counted: the window goes on, and nothing
-/// starts again; at each image, the output fails by its cause at the bound. Fault that turns it red:
-/// the panic let out of the node (suspended for good by the scheduler, the window presents nothing
+/// starts again; at each image, the output fails by its cause at the bound. Fault seen failing: the
+/// panic let out of the node (suspended for good by the scheduler, the window presents nothing
 /// more, and nothing says it).
 #[test]
 fn a_panic_of_the_notice_loses_one_image_and_fails_at_the_bound() {
@@ -3621,8 +3665,8 @@ fn a_panic_of_the_notice_loses_one_image_and_fails_at_the_bound() {
 
 /// A panic of a node of the card, at the encoding or at the submission, costs its image alone,
 /// counted, and the window goes on; at each image, the output fails at the bound, said, and opens
-/// again as often as its policy says. Fault that turns it red: the panic let out of the node (issue
-/// 111: the scheduler suspends it for good, the images after end well without an encoding or a
+/// again as often as its policy says. Fault seen failing: the panic let out of the node (issue 111:
+/// the scheduler suspends it for good, the images after end well without an encoding or a
 /// submission, the window still for ever and nothing said).
 #[test]
 fn a_panic_of_the_card_loses_one_image_and_fails_at_the_bound() {
@@ -3704,8 +3748,8 @@ fn a_graph_that_ran_well_since_it_was_opened_again_counts_from_nothing() {
 
 /// A command the card skips for a fault of its own is a fault of the form that recorded it: the
 /// new form never proves itself by images the card did not run whole, and gives way to the one
-/// before at the bound; first of its output, it fails it by the code of the command. Fault that turns
-/// it red: such an image taken for one that left (the form proved, the form before given back).
+/// before at the bound; first of its output, it fails it by the code of the command. Fault seen
+/// failing: such an image taken for one that left (the form proved, the form before given back).
 #[test]
 fn a_command_at_fault_rejects_its_form() {
     assert_copies_rejected(Copied::PastTheEdge, &["gpu.out_of_bounds"]);
@@ -3714,8 +3758,8 @@ fn a_command_at_fault_rejects_its_form() {
 /// A form that names a texture destroyed for good is given up at the bound instead of trying for
 /// ever, everything recorded again at each image and nothing said; first of its output, it fails it by the
 /// code of the texture. The producer of the image shown publishes at each image meanwhile, its
-/// textures kept. Faults that turn it red: such images never counted; an image not counted because
-/// any texture was published, there or not.
+/// textures kept. Faults seen failing: such images never counted; an image not counted because any
+/// texture was published, there or not.
 #[test]
 fn a_form_that_names_a_texture_gone_for_good_is_given_up() {
     // Destroyed, then released at a point of service: either.
@@ -3763,7 +3807,8 @@ fn assert_copies_rejected(copied: Copied, codes: &[&str]) {
 /// `a_hidden_window_takes_its_form_and_proves_it_on_return` (P1.7): a window hidden asks no image;
 /// a new form is compiled and exchanged all the same, and stays on trial, the form before held;
 /// shown again, the first image of the new form proves it, and the form before is given back.
-/// Fault: the form proved at the exchange (the form before given back while nothing drew).
+/// Fault seen failing: the form proved at the exchange (the form before given back while nothing
+/// drew).
 #[test]
 fn a_hidden_window_takes_its_form_and_proves_it_on_return() {
     let mut bench = Bench::new(true);
@@ -3811,7 +3856,8 @@ fn a_hidden_window_takes_its_form_and_proves_it_on_return() {
 /// `module_reload_recompiles_in_place` (P1.7, D10): a module that adds passes to the window goes
 /// and comes back: it withdraws its contribution, then deposits it again; the form is replaced in
 /// place each time, the output of the graph, the stage and the window kept, no image lost to a
-/// fault. Fault: the output closed as a contribution goes (another output, another stage).
+/// fault. Fault seen failing: the output closed as a contribution goes (another output, another
+/// stage).
 #[test]
 fn module_reload_recompiles_in_place() {
     let mut bench = Bench::new(true);
@@ -3849,7 +3895,7 @@ fn module_reload_recompiles_in_place() {
 
 /// `a_fault_on_one_window_leaves_the_other_running` (P1.15, D11): two windows of one device, a pass
 /// at fault on the first: its form is rejected; the second keeps its form, loses no image to a
-/// fault, and presents on. Fault: the rejection applied to every output.
+/// fault, and presents on. Fault seen failing: the rejection applied to every output.
 #[test]
 fn a_fault_on_one_window_leaves_the_other_running() {
     let mut bench = Bench::new(true);
