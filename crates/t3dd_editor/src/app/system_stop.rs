@@ -75,7 +75,7 @@ fn stop_settings(settings: &EngineSettings) -> Option<StopSettings> {
     let whole = |name| u32::try_from(settings.whole(name)?).ok();
     Some(StopSettings {
         user_files_budget_ms: whole(StopSettings::USER_FILES_BUDGET_MS_NAME)?,
-        system_signals: settings.switched(StopSettings::SYSTEM_SIGNALS_NAME)?,
+        system_signals: settings.switched_on(StopSettings::SYSTEM_SIGNALS_NAME)?,
         second_signal_exit_ms: whole(StopSettings::SECOND_SIGNAL_EXIT_MS_NAME)?,
         last_drain_ms: whole(StopSettings::LAST_DRAIN_MS_NAME)?,
     })
