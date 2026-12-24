@@ -1,8 +1,8 @@
 //! Two guards of the settings of the engine, tests of the tooling, which the full check runs.
 //!
 //! **A setting changes something.** Every field of a set of settings is taken from a value
-//! (`set.field`, `Set { field, .. }`) or named by the constants of its declaration (`FIELD`,
-//! `FIELD_NAME`), in the crate that declares it or in one that names its set; one that waits for its
+//! (`set.field`, `Set { field, .. }`), or named by the constants of its declaration (`FIELD`,
+//! `FIELD_NAME`) or by a text that is its whole name (`"domain.field"`), in the crate that declares it or in one that names its set; one that waits for its
 //! lot says « Not read yet » in its documentation, which the editor shows. A field that says it and
 //! is read fails too.
 //!
@@ -70,6 +70,8 @@ const KNOWN_TIMES: [(&str, &str); 9] = [
 struct Field {
     /// Its set.
     set: String,
+    /// The domain of its set, between its quotes.
+    domain: String,
     /// Its name.
     name: String,
     /// Whether its documentation says that nothing reads it yet.
@@ -86,7 +88,7 @@ struct Source {
     /// The constants of time called structure, without a reason to stay constants.
     times: Vec<String>,
     /// The words of its code, besides the declarations of its sets and its modules of tests; one
-    /// taken from a value is there with its dot too (`.width`).
+    /// taken from a value is there with its dot too (`.width`), a text with its quotes.
     words: BTreeSet<String>,
 }
 
@@ -97,16 +99,24 @@ fn said(attrs: &[Attribute]) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Whether an attribute `#[<path>(…)]` of `attrs` holds the word `word` among its arguments, the
-/// texts and what an argument holds within itself not counted: `domain` of
+/// What follows the word `word` among the arguments of an attribute `#[<path>(…)]` of `attrs`, the
+/// texts and what an argument holds within itself not looked at: `= "…"` for `domain` of
 /// `#[settings(domain = "…")]`.
-fn marked(attrs: &[Attribute], path: &str, word: &str) -> bool {
+fn after_word(
+    attrs: &[Attribute],
+    path: &str,
+    word: &str,
+) -> Option<impl Iterator<Item = TokenTree>> {
     attrs
         .iter()
         .filter(|attribute| attribute.path().is_ident(path))
         .filter_map(|attribute| attribute.meta.require_list().ok())
-        .flat_map(|list| list.tokens.clone())
-        .any(|token| matches!(token, TokenTree::Ident(one) if one == word))
+        .find_map(|list| {
+            let mut tokens = list.tokens.clone().into_iter();
+            tokens
+                .any(|token| matches!(token, TokenTree::Ident(one) if one == word))
+                .then_some(tokens)
+        })
 }
 
 /// How `words` hold the field `name` taken from a value.
@@ -114,7 +124,7 @@ fn taken(name: &str) -> String {
     format!(".{name}")
 }
 
-/// Adds the words of `code` to `words`, its texts not counted.
+/// Adds the words of `code` to `words`, each of its texts as one word, its quotes with it.
 fn add_words(code: TokenStream, words: &mut BTreeSet<String>) {
     // One dot takes a field; two make a range.
     let mut dots = 0_u32;
@@ -130,7 +140,10 @@ fn add_words(code: TokenStream, words: &mut BTreeSet<String>) {
                 }
                 words.insert(word);
             }
-            TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            TokenTree::Literal(text) => {
+                words.insert(text.to_string());
+            }
+            TokenTree::Punct(_) => {}
         }
     }
 }
@@ -180,18 +193,23 @@ impl<'ast> Visit<'ast> for Source {
     }
 
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
-        if !marked(&item.attrs, "settings", "domain") || test_only(&item.attrs) {
+        let Some(mut after) = after_word(&item.attrs, "settings", "domain") else {
             return;
-        }
+        };
+        let Some(TokenTree::Literal(domain)) = after.nth(1).filter(|_| !test_only(&item.attrs))
+        else {
+            return;
+        };
         self.declaration(item.span());
         for field in &item.fields {
             // A setting of the build is read by the option of the build it stands for.
-            let built = marked(&field.attrs, "setting", "build");
+            let built = after_word(&field.attrs, "setting", "build").is_some();
             if let Some(name) = &field.ident
                 && !built
             {
                 self.fields.push(Field {
                     set: item.ident.to_string(),
+                    domain: domain.to_string(),
                     name: name.to_string(),
                     waits: said(&field.attrs).contains(NOT_READ_YET),
                 });
@@ -243,9 +261,20 @@ fn misread(sources: &[(String, Source)]) -> Vec<String> {
     }
     let mut wrong = Vec::new();
     for (file, source) in sources {
-        for Field { set, name, waits } in &source.fields {
+        for Field {
+            set,
+            domain,
+            name,
+            waits,
+        } in &source.fields
+        {
             let constant = name.to_uppercase();
-            let ways = [taken(name), format!("{constant}{NAME_CONSTANT}"), constant];
+            let ways = [
+                taken(name),
+                format!("{constant}{NAME_CONSTANT}"),
+                constant,
+                format!("{}.{name}\"", domain.trim_end_matches('"')),
+            ];
             let read = words
                 .iter()
                 .filter(|(of, words)| **of == crate_of(file) || words.contains(set.as_str()))
@@ -326,6 +355,8 @@ fn a_setting_nothing_reads_is_told_and_one_that_waits_is_not() -> syn::Result<()
         parted: u32,\n\
         /// Read by another crate.\n\
         lent: u32,\n\
+        /// Read by its whole name.\n\
+        asked: u32,\n\
         /// Nothing reads it.\n\
         #[setting(origin = \"the build of a day\")]\n\
         forgotten: u32,\n\
@@ -340,7 +371,8 @@ fn a_setting_nothing_reads_is_told_and_one_that_waits_is_not() -> syn::Result<()
         struct Other { free: u32 }\n\
         fn f(s: &S, forgotten: u32) -> u32 { s.named + s.stale } // s.forgotten\n\
         fn h(S { parted, .. }: &S) -> bool { (0..forgotten).contains(parted) }\n\
-        const TOLD: &str = \"see s.forgotten and s.waiting\";\n\
+        const TOLD: &str = \"see d.forgotten and d.waiting\";\n\
+        const ASKED_FOR: &str = \"d.asked\";\n\
         const KEY: &str = S::LISTED_NAME;\n\
         #[cfg(test)]\nmod checks {\n    fn g(s: &S) -> u32 { s.forgotten }\n}\n";
     let sources = [
