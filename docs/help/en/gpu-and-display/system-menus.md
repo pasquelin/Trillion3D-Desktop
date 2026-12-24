@@ -46,7 +46,7 @@ t3dd call system_ui.app_menu.set --args '{"rows":[
   it under the name of the application.
 - In a `window_menu` the system lists the windows; in a `help_menu` it puts its search.
 - Give the whole table at each change. The same rows in the same order, with the same
-  shortcuts, the same words of the headings, and a picture where there was one, are written in place;
+  shortcuts, the same words of the headings and pictures on the same rows, are written in place;
   another table makes the bar again.
 - The tick shown is always the one of your table: the system changes none by itself.
 - No row (`{}`) gives back the bar that was there before. If another owner put its bar since, that one
@@ -130,7 +130,8 @@ none: `ui.context_menu(request)` says `Dismissed`.
 - **One reader of the clicks a process.** The library of the menus tells every click to one place. In a
   program that sets its own (`muda::MenuEvent::set_event_handler`), as the editor does, the clicks of
   these menus go there, not here: no event comes, and the menu where a person chose a row stays
-  `pending` until the next one, or until `system_ui.context_menu.destroy`; the list still says it open.
+  `pending`, and the list says it open. The next menu, an alert, a box of files or
+  `system_ui.context_menu.destroy` then says it `dismissed`, though a row was chosen.
   In the bar, the system changes the tick of the row chosen, and nothing puts back the one of your
   table. `system_ui.menu.simulate` works all the same.
 - On macOS `Meta+KeyA` is the shortcut of the letter `a`, wherever the keyboard has it: the system knows

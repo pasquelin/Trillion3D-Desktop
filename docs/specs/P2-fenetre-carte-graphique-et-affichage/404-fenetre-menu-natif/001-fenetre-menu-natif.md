@@ -61,7 +61,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 
 1. **Les contrats vivent dans `t3dd_system_ui`**, et non dans `t3dd_platform` (14.1). La boucle des fenêtres n'en lit aucun. `t3dd_platform` ne change pas.
 2. **La table est plate.** Chaque ligne nomme le menu qui la porte (`under`). Elle sert la barre et le clic droit. Ses sortes : action, coche, trait, titre de groupe, menu, menu « Fenêtre », menu « Aide ».
-3. **La table est donnée entière à chaque changement.** Les mêmes lignes dans le même ordre, avec les mêmes raccourcis, s'écrivent sur place : un menu ouvert ne se ferme pas. Une autre forme, ou un autre raccourci, refait la barre : `muda` ne retire jamais un raccourci d'une ligne déjà faite.
+3. **La table est donnée entière à chaque changement.** Les mêmes lignes dans le même ordre, avec les mêmes raccourcis, les mêmes titres de groupe et des images aux mêmes lignes, s'écrivent sur place : un menu ouvert ne se ferme pas. Une autre forme, ou un autre raccourci, refait la barre : `muda` ne retire jamais un raccourci d'une ligne déjà faite.
 4. **La coche montrée est celle de la table.** Le système coche une ligne de lui-même au clic : le service remet la coche de la table.
 5. **La barre d'avant revient** quand la table est retirée ou le module éteint. Si un autre propriétaire a mis la sienne entre-temps, elle reste. Une nouvelle table remontre alors la nôtre, et rend plus tard celle de ce propriétaire. AppKit garde un menu « Fenêtre » inscrit, même sans barre qui le montre : aucune voie publique ne l'en retire (mesuré, macOS 26.7, passage 51589297590).
 6. **Un seul menu du clic droit à la fois.** Un nouveau ferme celui d'avant, dit « fermé sans choix ». `system_ui.context_menu.list` dit celui qui attend : sa demande, sa fenêtre, ses lignes, et s'il est ouvert.
@@ -83,6 +83,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 22. **Au repos**, un tour du fil principal compare deux pointeurs. Tant qu'un menu à nous existe, il lit aussi la file des clics de `muda`, qui est vide. Il n'alloue rien et ne demande aucun réveil.
 23. **Le contrôle d'une branche Windows** (accepté par l'agent qui conduit). Une branche `lot/windows-<nom>` tourne seulement sous Windows. Avant, elle tournait aussi sous macOS et Linux, que la branche `lot/<nom>` contrôle déjà. Fichier : `.github/workflows/lot.yml`. La règle est écrite dans la spec 008.
 24. **Un menu du clic droit ferme les surfaces** (spec 407), comme une alerte. L'événement `system_ui.os_box_opened` le dit : 2, un menu. Demandé sur une surface, le menu s'ouvre au même endroit de l'écran, sur la fenêtre au-dessous. Il s'ouvre un tour après, pour que la boucle cache d'abord les surfaces. **Limite** : un menu de la barre, ouvert par la personne, ne ferme pas les surfaces. L'avis d'AppKit demanderait un `unsafe`.
+25. **Une alerte ou une boîte de fichiers ferme le menu du clic droit ouvert.** Le menu tient le fil principal, qui montre la boîte : sans cela, la boîte attendait la fermeture du menu. Le menu se dit « fermé sans choix ».
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
 
@@ -117,6 +118,14 @@ Ce lot n'écrit aucun code pour Windows ni pour Linux. Sa ligne du plan reste ou
 | 4. Aucun `unsafe` neuf | tenu |
 | 5. Windows et Linux | tenu : tout compile, essai `menus_answer_on_every_system` |
 | 6. Passe en fenêtre vraie | en partie : faite sur GitHub macOS, où un menu s'ouvre, se ferme, et rend un choix fait par une commande ; la passe à la main attend l'accord du mainteneur |
+
+**Les reprises de la présentation qui portent sur ce lot** (14.17, point M4 et ses renvois 14.1, 14.10 et 14.12) :
+
+| Point M4 | Résultat |
+|----------|----------|
+| La crate de frontière ne nomme aucun type du moteur (14.10, 14.12) | tenu : `pop_up_menu` (`crates/t3dd_metal_bridge/src/system_menu.rs`) prend la poignée de la fenêtre, le témoin du fil principal, un menu d'AppKit et deux nombres ; elle rend un booléen ou l'erreur de sa crate |
+| Les contrats vivent dans `t3dd_platform` (14.1) | non tenu à la lettre : ils vivent dans `t3dd_system_ui` (précision 1). Un jeu qui ne prend pas `system_ui` ne peut donc pas nommer une demande de menu |
+| Les fichiers du lot sont nommés (14.12) | tenu : tableau « Fichiers » |
 
 **Contrôle par GitHub avant la relecture** (2026-12-24, tête `53cdc0eef`, `develop` compris) : Linux et macOS verts (passage 51547008726) ; Linux, macOS et Windows verts (passage 51547015447).
 
@@ -157,6 +166,8 @@ Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas 
 - Une image vide ou incomplète n'était pas refusée.
 - La barre d'un autre propriétaire cachait nos tables suivantes. L'ancien menu « Aide » restait inscrit dans AppKit.
 - Les essais d'attente ferment maintenant le menu seulement quand l'attente dort.
+- Une alerte demandée pendant un menu du clic droit restait cachée jusqu'à la fermeture du menu (précision 25). Essai : `a_box_of_the_system_closes_the_menu_of_the_right_click`.
+- Aucun essai ne prouvait que les objets d'AppKit d'un menu sont rendus. `tests/system_menus.rs` le prouve maintenant pour un menu fait puis lâché, sans l'ouvrir : le menu, son sous-menu et leurs lignes.
 
 ### L'essai à faire dans une vraie fenêtre
 
@@ -169,5 +180,8 @@ Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas 
 7. Montre une barre par `system_ui.app_menu.set`. Vérifie « Fenêtre », « Aide », un raccourci et une coche, puis rends la barre.
 8. Grise un menu dont une ligne active a un raccourci. Vérifie que ce raccourci ne choisit rien.
 9. Avec deux écrans, pose la fenêtre à cheval. Vérifie que le menu s'ouvre sous le pointeur, de chaque côté.
+10. Ouvre un menu du clic droit. Demande une alerte par `system_ui.alert.create`. Vérifie que le menu se ferme et que l'alerte se montre.
+11. Tiens un menu de la barre ouvert. Demande un menu par `system_ui.context_menu.create`. Vérifie que le programme répond encore et que la barre reste entière.
+12. Ouvre un menu du clic droit, puis arrête le jeu par une commande. Vérifie que le menu se ferme et que le programme finit.
 
 **Reste** : la passe à la main, dont les images à l'écran par Metal ; les parts Windows et Linux, à écrire selon « Choix du mainteneur » ; l'emploi par l'éditeur (spec 358).

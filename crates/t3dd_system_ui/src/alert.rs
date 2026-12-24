@@ -276,6 +276,7 @@ pub(crate) fn unknown_alert() -> EngineError {
 impl SystemUi {
     /// Asks an alert and returns at once: the number of the request. The system shows it over its
     /// window at a next turn of the main thread, one at a time for a window, the others after it.
+    /// The surfaces raised over the windows and the menu of the right click close as it is asked.
     ///
     /// Read [`SystemUi::alert`] at each turn of the loop, which an answer wakes: the images and the
     /// simulation go on meanwhile. Where the system shows none ([`SystemUi::available`]), the alert is

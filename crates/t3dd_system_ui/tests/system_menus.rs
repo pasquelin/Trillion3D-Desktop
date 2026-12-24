@@ -485,20 +485,18 @@ mod apple {
         let left = desk.on_main(|_| {
             let (menus, rows) = autoreleasepool(|_| {
                 let menu = UnopenedMenu::new(6, &file(None))?;
-                let rows = items(&menu.native);
-                let mut menus = vec![Weak::from_retained(&menu.native)];
-                menus.extend(
-                    rows.iter()
-                        .filter_map(|row| Some(Weak::from_retained(&row.submenu()?))),
-                );
-                let rows: Vec<_> = rows.iter().map(|row| Weak::from_retained(row)).collect();
+                let mut rows = items(&menu.native);
+                let more = rows.last()?.submenu()?;
+                rows.extend(items(&more));
+                let menus = [&menu.native, &more].map(Weak::from_retained);
+                let rows: Vec<_> = rows.iter().map(Weak::from_retained).collect();
                 Some((menus, rows))
             })?;
             let menus_left = menus.iter().filter(|menu| menu.load().is_some()).count();
             let rows_left = rows.iter().filter(|row| row.load().is_some()).count();
             Some(([menus.len(), rows.len()], [menus_left, rows_left]))
         })?;
-        if left != Some(([2, 7], [0, 0])) {
+        if left != Some(([2, 8], [0, 0])) {
             return Err(format!("made, then left once let go: {left:?}"));
         }
         Ok(())

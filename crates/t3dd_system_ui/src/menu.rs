@@ -673,7 +673,7 @@ impl SystemUi {
     ///
     /// The menus are the rows at the top, the first one under the name of the application. A new
     /// table of the same shape (the same numbers, in the same order, of the same kinds, with the same
-    /// shortcuts and the same words of the headings) writes only the rows that changed; another one
+    /// shortcuts, the same words of the headings and pictures on the same rows) writes only the rows that changed; another one
     /// makes the bar again.
     ///
     /// # Errors
