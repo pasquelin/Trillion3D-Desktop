@@ -132,6 +132,9 @@ pub struct WindowPlacement {
     pub active: bool,
     /// The appearance of its frame, dark or light; the one of the system when absent.
     pub dark: Option<bool>,
+    /// Whether the program that asks it draws in it by a surface of its own: the module that presents
+    /// gives it no output.
+    pub own_surface: bool,
 }
 
 impl WindowPlacement {
@@ -152,6 +155,7 @@ impl Default for WindowPlacement {
             transparent: false,
             active: true,
             dark: None,
+            own_surface: false,
         }
     }
 }
@@ -916,6 +920,8 @@ pub struct WindowView {
     pub holders: u32,
     /// The state of its surface.
     pub surface: SurfaceState,
+    /// Whether its program draws in it by a surface of its own (`WindowPlacement::own_surface`).
+    pub own_surface: bool,
 }
 
 /// What a thread other than the main thread holds of the windows: `Send + Sync`, never calls the

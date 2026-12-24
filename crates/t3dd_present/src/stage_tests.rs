@@ -2289,6 +2289,29 @@ fn a_window_written_by_the_loop_as_the_module_serves_keeps_its_output() {
     assert_eq!(kept, Some(true), "the same output: {}", bench.status());
 }
 
+/// A window whose program draws in it by a surface of its own (a menu of the editor) takes no output,
+/// no graph and no share of the images in flight, beside a window that presents. Fault posed: every
+/// window of the list given an output.
+#[test]
+fn a_window_with_a_surface_of_its_program_takes_no_output() {
+    let mut bench = Bench::new(true);
+    let mut spec = window_spec();
+    spec.placement.own_surface = true;
+    let own = bench
+        .client
+        .request_create(&spec)
+        .unwrap_or_else(|error| panic!("the window asked: {error}"));
+    let presents = bench.window();
+    assert!(
+        bench.until(|bench| bench.has_stage(presents)),
+        "the stage added: {}",
+        bench.status()
+    );
+    let view = bench.client.window(own);
+    assert!(view.is_ok_and(|view| view.created), "both are open");
+    assert!(bench.output_of(own).is_none(), "{}", bench.status());
+}
+
 /// A window closed while the list skips another the loop is writing loses its output: each
 /// output absent from the list reads its window alone, the one skipped kept, the one gone ended.
 /// Fault seen failing: every output kept while a window is skipped (the output of the window

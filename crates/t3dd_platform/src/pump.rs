@@ -1253,6 +1253,7 @@ impl PumpCore {
                     spec.decorations && !own_header && !floats,
                 );
                 set_flag(&mut flags, flag::OWN_HEADER, own_header);
+                set_flag(&mut flags, flag::OWN_SURFACE, spec.placement.own_surface);
                 let mut described = Described {
                     size_px: created.size_px,
                     position_px: created.position_px,

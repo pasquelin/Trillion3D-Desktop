@@ -51,6 +51,7 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - `window.list` dit donc toutes les fenêtres de l'éditeur. Un menu s'y nomme « menu », une bulle « tooltip » : ces fenêtres n'ont pas de titre.
 - Par `window.set`, un programme peut placer une fenêtre prêtée, lui donner le focus et, si elle change de taille, la redimensionner. Son titre et sa visibilité restent à l'éditeur. Un menu et une bulle ne changent pas.
 - Par `window.destroy`, un programme demande la fermeture d'une fenêtre, comme par son bouton. Si l'éditeur la garde ouverte, il la prête à nouveau.
+- L'éditeur dessine lui-même dans ses fenêtres filles (`WindowPlacement::own_surface`). Le module `present` ne leur donne donc ni sortie, ni fil, ni image.
 - Une fenêtre que le module refuse (table pleine, `window.max`) marche quand même. Le journal des événements dit la raison une fois.
 - Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
 

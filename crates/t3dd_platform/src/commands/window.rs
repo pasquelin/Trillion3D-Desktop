@@ -840,6 +840,7 @@ mod tests {
             header: WindowHeader::System,
             holders: 1,
             surface: SurfaceState::None,
+            own_surface: false,
         }
     }
 

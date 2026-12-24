@@ -74,6 +74,8 @@ pub(crate) mod flag {
     pub(crate) const ON_DISPLAY: u32 = 1 << 8;
     /// Fixed (format): its header is the interface's.
     pub(crate) const OWN_HEADER: u32 = 1 << 9;
+    /// Fixed (format): its program draws in it by a surface of its own.
+    pub(crate) const OWN_SURFACE: u32 = 1 << 10;
 
     /// Whether a window of these flags is hidden from sight: the system says it, or it is
     /// minimised, or not shown. The last two are known without the system, which says no change
@@ -531,6 +533,7 @@ impl WindowBoard {
             },
             holders: raw.holders,
             surface: SurfaceState::from_byte(raw.surface).unwrap_or_default(),
+            own_surface: flags & flag::OWN_SURFACE != 0,
         })
     }
 
