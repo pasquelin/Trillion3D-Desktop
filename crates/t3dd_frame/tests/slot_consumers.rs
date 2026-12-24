@@ -1791,9 +1791,9 @@ fn a_consumer_added_late_gets_a_complete_publication() {
 }
 
 /// Slots published before a consumer was inscribed still wait for its stage: each says only what
-/// moved in a scene it never received. The first slot it is given holds the complete publication
-/// (issue #309): the steps of that slot before it, given at the same image, are replaced by it.
-/// Fault: the slots before given (an image shown without the scene).
+/// moved in a scene it never received. The first step it is given is the complete publication
+/// (issue #309), whatever the slot that holds it joined before it. Fault: the steps before given (an
+/// image shown without the scene).
 #[test]
 fn a_consumer_is_given_nothing_before_its_complete_publication() {
     within(|| {
@@ -1820,9 +1820,9 @@ fn a_consumer_is_given_nothing_before_its_complete_publication() {
         assert_eq!(
             seen.slots
                 .first()
-                .map(|slot| slot.completes.contains(&true)),
+                .and_then(|slot| slot.completes.first().copied()),
             Some(true),
-            "the complete publication in the first slot: {:?}",
+            "the complete publication first: {:?}",
             seen.slots
         );
         assert_eq!(seen.completes, 1, "one complete publication");

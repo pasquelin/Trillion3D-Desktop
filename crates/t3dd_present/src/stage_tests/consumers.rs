@@ -920,9 +920,10 @@ fn a_consumer_leaves_and_comes_back_without_the_window() {
     assert_eq!(watched.calls(), calls, "no call after it left");
     let (_lease, again) = bench.inscribe(window, "scene");
     let received = bench.first_steps(&again);
-    assert!(
-        received.whole,
-        "a complete publication at the first image that gives a step: {received:?}"
+    assert_eq!(
+        received.taken.first().map(|(_, complete)| *complete),
+        Some(true),
+        "a complete publication first: {received:?}"
     );
     assert_eq!(bench.stage_of(window), Some(stage), "the stage kept");
     assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
@@ -1006,9 +1007,10 @@ fn a_reload_of_present_drops_the_consumer_and_feeds_the_next_whole() {
     assert!(bench.stage_added(window).is_some(), "{}", bench.status());
     let (_lease, again) = bench.inscribe(window, "scene");
     let received = bench.first_steps(&again);
-    assert!(
-        received.whole,
-        "a complete publication at the first image that gives a step: {received:?}"
+    assert_eq!(
+        received.taken.first().map(|(_, complete)| *complete),
+        Some(true),
+        "a complete publication first: {received:?}"
     );
 }
 
