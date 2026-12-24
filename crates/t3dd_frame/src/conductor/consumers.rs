@@ -563,7 +563,8 @@ impl ConsumerEntry {
 /// Whether `slot` comes before the complete publication a consumer that takes `taking` still awaits,
 /// `awaited` its tracks: published by a lot already on its way, or waiting for its stage, as it was
 /// inscribed. It says what moved in a scene the consumer never received: left to the other
-/// consumers. The slot that holds the complete publication ends the wait. A slot its key had whole
+/// consumers. The slot that holds the complete publication ends the wait: it is given whole, and that
+/// publication replaces what its steps before it said, at the same image. A slot its key had whole
 /// already is given as ever, by the numbers of its steps. On the path of an image: one read once
 /// nothing is awaited, no allocation.
 #[inline]

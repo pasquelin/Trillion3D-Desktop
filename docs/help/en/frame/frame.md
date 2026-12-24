@@ -622,7 +622,8 @@ allocating, and without copying a single record.
   made for others is refused (`frame.channel_type_mismatch`).
 - **A consumer added while the game runs** receives a complete publication of each track it
   follows at the next step of that track, as a display just added; an asleep track wakes for it.
-  Before that publication it is given nothing of the track: never a part of a scene.
+  Before the image that brings that publication it is given nothing of the track: it never shows a
+  part of a scene.
 - **The channel presented late** (`ImageInput::late_mut`) holds, at each image, a record per
   entity the stage presents late, reserved when the stage is added
   (`frame.consumers.late_reserve`, 16 records by default). Its version moves only when a record
