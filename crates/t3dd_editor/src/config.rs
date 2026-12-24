@@ -4809,11 +4809,12 @@ fn line_note(
 /// Shows in `row` its value in `session`, and whether that value is not its default; a value only
 /// read said in `language`.
 fn read_row(row: &mut Row, session: &Session, language: Language) {
-    // A shortcut shows what the session holds, unless a capture waits on it.
+    // A shortcut shows what the session holds, unless a capture waits on it, or a place the window
+    // changed is not told yet: read before, the change would be lost.
     if let Control::Capture(shortcut) = &mut row.control {
         // The profile of the navigation gives some of them.
         shortcut.defaults = session.shortcuts.defaults(shortcut.action);
-        if shortcut.waiting().is_none() {
+        if shortcut.waiting().is_none() && shortcut.slots == shortcut.told {
             let held = session.shortcuts.places(shortcut.action);
             shortcut.slots = held;
             shortcut.told = held;
@@ -6719,6 +6720,9 @@ mod tests {
         assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
         let _ = config.event(Event::Key(pause.0, mods), setup, &session);
         assert!(config.press_replace(setup, &session));
+        // A value of the session read again before the change is told leaves it as it shows. Fault
+        // posed: the place read whatever it holds, and the change is lost.
+        config.sync(&session);
         assert_eq!(
             config.capture_seen(Action::Undo),
             Some(CaptureSeen::Shows([Some(pause), None]))

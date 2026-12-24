@@ -10725,7 +10725,10 @@ impl App {
         self.cadence.composed(on_screen);
         let barred = Instant::now();
         #[cfg(feature = "self-test")]
-        let fingerprint = testing.then(|| space::fingerprint(&running.frame, view));
+        let fingerprint = testing.then(|| {
+            let pill = running.debugging.reach(&running.inputs.look);
+            space::fingerprint(&running.frame, view, pill)
+        });
         // A window covered is given no image by the system: the image composed is not presented.
         // Handed over to the thread of presentation, never waiting for the screen.
         let shown = if on_screen {
