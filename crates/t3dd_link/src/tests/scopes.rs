@@ -236,8 +236,8 @@ fn a_scope_change_written_with_admin_reaches_the_next_greeting() -> Outcome {
 /// A client that asks to be held to its scopes is judged by them, never wider than those of the
 /// host; its call that waits for a person is answered once she answers, when the host shows her
 /// the requests, and at once otherwise. Faults seen: the scopes asked taken for those given; the
-/// request answered before the person. Fault this test is made to see: the call accepted answered to
-/// nobody.
+/// request answered before the person. Faults this test is made to see: the call accepted answered to
+/// nobody; the request of a client that gave up kept before the person.
 #[test]
 fn a_call_waits_for_the_person_in_front_of_the_host() -> Outcome {
     let (mut hosted, mut lot) = scoped_host()?;
@@ -308,5 +308,23 @@ fn a_call_waits_for_the_person_in_front_of_the_host() -> Outcome {
     let answer = held.receive()?;
     assert_eq!(answer.id, Some(id));
     assert_eq!(said(&answer.outcome?)?["status"], "done");
+    // Cut while she reads it, as a client that gives its call up does, its request leaves her: she
+    // accepts nothing for nobody.
+    let mut asked = || -> Outcome<usize> {
+        let listed = said(&person.call(&ClientCall::new(t3dd_command::CONFIRMATION_LIST, "{}"))?)?;
+        let waiting = listed["result"]["confirmations"].as_array();
+        Ok(waiting.ok_or("a list")?.len())
+    };
+    let cutter = held.cutter()?;
+    let _id = held.send(&remove)?;
+    wait_while(
+        || !matches!(asked(), Ok(1)),
+        "the request never reached the person",
+    )?;
+    cutter.cut();
+    wait_while(
+        || !matches!(asked(), Ok(0)),
+        "the request of a client gone stays before the person",
+    )?;
     Ok(())
 }
