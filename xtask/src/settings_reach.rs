@@ -29,13 +29,14 @@ use crate::hardcoded::reader::{documentation, test_only};
 use crate::words::action;
 
 /// Fixed (format): what the documentation of a setting nothing reads yet says.
-const NOT_READ_YET: &str = "not read yet";
+const NOT_READ_YET: &str = "Not read yet";
 
 /// Fixed (format): what the documentation of a constant of time that stays one says.
+/// It is read in small letters: the phrase ends a sentence as well as it starts one.
 const NOT_A_SETTING: &str = "not a setting";
 
 /// Fixed (format): the kind of a constant this guard judges, as its documentation starts.
-const STRUCTURE_OPENING: &str = "fixed (structure)";
+const STRUCTURE_OPENING: &str = "Fixed (structure)";
 
 /// Fixed (standard): the end of the name of the types of a length of time.
 const TIME_TYPE: &str = "Duration";
@@ -84,11 +85,11 @@ struct Source {
     times: Vec<String>,
 }
 
-/// The documentation of `attrs` in small letters, each run of spaces and of ends of lines one
-/// space: a phrase cut between two lines is found.
+/// The documentation of `attrs`, each run of spaces and of ends of lines one space: a phrase cut
+/// between two lines is found.
 fn said(attrs: &[Attribute]) -> String {
-    let words = documentation(attrs).to_lowercase();
-    words.split_whitespace().collect::<Vec<_>>().join(" ")
+    let text = documentation(attrs);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether an attribute `#[<path>(…)]` of `attrs` holds the word `word` among its arguments, the
@@ -125,7 +126,7 @@ impl Source {
             return;
         }
         let said = said(attrs);
-        if said.starts_with(STRUCTURE_OPENING) && !said.contains(NOT_A_SETTING) {
+        if said.starts_with(STRUCTURE_OPENING) && !said.to_lowercase().contains(NOT_A_SETTING) {
             self.times.push(name);
         }
     }
@@ -279,7 +280,7 @@ fn a_setting_nothing_reads_is_told_and_one_that_waits_is_not() -> syn::Result<()
         #[derive(Settings)]\n\
         #[settings(domain = \"d\")]\n\
         struct S {\n\
-        /// Read by its name.\n\
+        /// Read by its name: what its reader has not read yet.\n\
         named: u32,\n\
         /// Read by its constant.\n\
         listed: u32,\n\
