@@ -193,14 +193,11 @@ mod tests {
             (of(3, fields::VIEWS), of(4, fields::VIEWS)),
             (json!(1), json!(8))
         );
-        for rank in 0..CASES.len() {
-            assert_eq!(
-                of(rank, fields::CONE),
-                json!(CASES[rank].name != WITHOUT_CONE)
-            );
+        for (rank, case) in CASES.iter().enumerate() {
+            assert_eq!(of(rank, fields::CONE), json!(case.name != WITHOUT_CONE));
             assert_eq!(
                 of(rank, fields::SIZE_TEST),
-                json!(CASES[rank].name != WITHOUT_SIZE_TEST)
+                json!(case.name != WITHOUT_SIZE_TEST)
             );
         }
     }

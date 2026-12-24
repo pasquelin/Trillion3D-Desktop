@@ -32,6 +32,13 @@ use crate::images::{ImageLog, centiles};
 use crate::offscreen::{ImageWatch, Offscreen, OffscreenRules};
 use crate::{fields, scene};
 
+/// The field: from the start of the module to the first image that holds the whole scene, in
+/// milliseconds.
+const WHOLE_AFTER_MS: &str = "whole_after_ms";
+/// The field: the images whose processor time was read: the last ones the graph keeps.
+const CPU_IMAGES: &str = "cpu_images";
+/// The field: the counts of the last image of each view.
+const COUNTS: &str = "counts";
 /// Fixed (format): the name of the module of the bench.
 pub const MODULE_NAME: ModuleName = ModuleName("bench_scene");
 /// Fixed (format): the command that stops the engine.
@@ -386,11 +393,10 @@ impl Running {
             cpu.push((timing.plan_ns + timing.record_ns + timing.gather_ns) as f64);
         });
         cpu.sort_by(f64::total_cmp);
-        figures[fields::WHOLE_AFTER_MS] =
-            json!(whole.saturating_since(self.started).0 as f64 / 1e6);
+        figures[WHOLE_AFTER_MS] = json!(whole.saturating_since(self.started).0 as f64 / 1e6);
         figures[fields::CPU_NS] = centiles(&cpu);
-        figures[fields::CPU_IMAGES] = json!(cpu.len());
-        figures[fields::COUNTS] = counts.iter().map(written).collect::<Vec<_>>().into();
+        figures[CPU_IMAGES] = json!(cpu.len());
+        figures[COUNTS] = counts.iter().map(written).collect::<Vec<_>>().into();
         Ok(figures)
     }
 

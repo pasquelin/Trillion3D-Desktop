@@ -96,10 +96,7 @@ mod tests {
     #[test]
     fn the_first_camera_looks_across_the_square() {
         let camera = camera(0, 8, 10_000);
-        let ahead = camera
-            .rotation
-            .mul_vec3(Vec3::new(0.0, 0.0, -1.0))
-            .to_array();
+        let ahead = camera.rotation.rotate(Vec3::new(0.0, 0.0, -1.0)).to_array();
         assert!(ahead[2] < -0.9 && ahead[1] < 0.0, "{ahead:?}");
         let [_, _, z] = camera.position.to_array();
         assert_eq!(z, 150.0);

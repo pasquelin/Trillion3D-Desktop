@@ -9,6 +9,12 @@ use t3dd_frame::conductor::ImageReport;
 use crate::fields;
 use crate::offscreen::ImageWatch;
 
+/// The field: the images counted.
+const IMAGES: &str = "images";
+/// The field: the standard deviation of the interval between two images, in nanoseconds.
+const DEVIATION_NS: &str = "interval_deviation_ns";
+/// The field of a figure: its 99th centile.
+const P99: &str = "p99";
 /// Fixed (structure): the images a second the room of the log is made for: past any card on a scene
 /// of a thousand instances.
 const MOST_IMAGES_PER_SECOND: u64 = 20_000;
@@ -101,10 +107,10 @@ fn figures_of(at: &[u64]) -> Result<Value, String> {
     let mean = mean_of(&intervals);
     let squares: Vec<f64> = intervals.iter().map(|each| (each - mean).powi(2)).collect();
     Ok(json!({
-        fields::IMAGES: at.len(),
+        IMAGES: at.len(),
         fields::FPS_MEAN: intervals.len() as f64 * NANOS_PER_SECOND / last.saturating_sub(*first) as f64,
         fields::FPS_LOW: NANOS_PER_SECOND / mean_of(slowest),
-        fields::DEVIATION_NS: mean_of(&squares).sqrt(),
+        DEVIATION_NS: mean_of(&squares).sqrt(),
         fields::INTERVAL_NS: figure,
     }))
 }
@@ -118,7 +124,7 @@ fn mean_of(values: &[f64]) -> f64 {
 pub fn centiles(sorted: &[f64]) -> Value {
     json!({
         fields::MEDIAN: bench_runner::quantile(sorted, bench_runner::MEDIAN),
-        fields::P99: bench_runner::quantile(sorted, NINETY_NINE),
+        P99: bench_runner::quantile(sorted, NINETY_NINE),
     })
 }
 
