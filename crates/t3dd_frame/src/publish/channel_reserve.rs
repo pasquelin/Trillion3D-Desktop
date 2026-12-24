@@ -187,8 +187,8 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
         let Some(families) = kept.families::<T>() else {
             return;
         };
-        let head = families.head.room_wanted(&self.head, steps);
-        let blocks = families.blocks.room_wanted(&self.blocks, steps);
+        let head = families.head.room_wanted(&self.head, steps, 0);
+        let blocks = families.blocks.room_wanted(&self.blocks, steps, 0);
         if head.is_none() && blocks.is_none() {
             return;
         }
