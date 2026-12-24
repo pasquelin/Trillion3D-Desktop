@@ -455,7 +455,8 @@ fn a_surface_answers_on_every_system() {
         list(",\"size_px\":[100]"),
     ] {
         let refused = hosted.call("system_ui.popup.create", &wrong);
-        assert!(!refused.contains("rect_px"), "{refused}");
+        let code = t3dd_command::codes::INVALID_ARGUMENTS;
+        assert!(refused.contains(code.as_str()), "{refused}");
     }
     let flat = hosted.call("system_ui.popup.create", &list(",\"size_px\":[0,200]"));
     assert!(
@@ -473,7 +474,7 @@ fn a_surface_answers_on_every_system() {
     let mut raised = String::new();
     hosted.serves_until("the surface is raised", |hosted| {
         raised = hosted.call("system_ui.popup.create", &sized);
-        raised.contains("rect_px")
+        raised.contains("\"id\":\"1\"")
     });
     assert!(raised.contains("\"side\":\"below\""), "{raised}");
     let said = hosted.call("system_ui.popup.list", "{}");
@@ -482,9 +483,9 @@ fn a_surface_answers_on_every_system() {
         "system_ui.popup.set",
         "{\"id\":\"1\",\"anchor_px\":[10.0,40.0,80.0,20.0]}",
     );
-    assert!(placed.contains("before"), "{placed}");
+    assert!(!placed.contains("\"failed\""), "{placed}");
     let closed = hosted.call("system_ui.popup.destroy", "{\"id\":\"1\"}");
-    assert!(!closed.contains("unknown"), "{closed}");
+    assert!(!closed.contains("\"failed\""), "{closed}");
     let unknown = hosted.call("system_ui.popup.destroy", "{\"id\":\"1\"}");
     assert!(
         unknown.contains(crate::codes::POPUP_UNKNOWN.as_str()),

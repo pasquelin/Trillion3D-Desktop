@@ -32,7 +32,7 @@ mod apple {
     use t3dd_platform::{WindowClient, WindowHeader, WindowId, WindowView};
     use t3dd_system_ui::{RaisedWindowPlaced, RaisedWindowRequest, SystemUi, system_ui};
 
-    use crate::hosted::{Hosted, client, run_loop};
+    use crate::hosted::{Hosted, args, client, run_loop};
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -79,7 +79,10 @@ mod apple {
     fn drive(client: WindowClient) -> Result<(), String> {
         let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
-        let owner = hosted.window(WindowHeader::System);
+        // A window whose header is ours, as the one of an interface that raises lists.
+        let owner = hosted.window(WindowHeader::Own);
+        let row = ",\"top_pt\":8.0,\"height_pt\":24.0,\"left_pt\":12.0";
+        hosted.call("system_ui.buttons.set", &args(owner, row));
         until("the window has the focus", || {
             client.window(owner).is_ok_and(|view| view.focused)
         })?;
