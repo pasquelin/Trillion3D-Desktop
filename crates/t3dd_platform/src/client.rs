@@ -343,6 +343,9 @@ impl WindowChange {
             Self::Maximized(_) => "maximized",
             Self::Focus => "focus",
             Self::Attention(_) => "attention",
+            Self::PassesPointer(_) => "passes_pointer",
+            Self::Over(_) => "over",
+            Self::Surface(_) => "surface",
         }
     }
 }
