@@ -3,10 +3,10 @@
 //!
 //! A trim never reaches a container through a shared pointer: each owner trims what it
 //! holds, with its exclusive access. Modules at their `trim` step; the arenas, by their
-//! worker, at the end of the next stage, once they see that the trim request number moved
-//! (`trim_requested_epoch`). What owners give back returns to the global allocator; that
-//! the allocator gives it on to the system is not certain, hence the release nudge, behind
-//! the setting `memory.release.on`.
+//! worker, at the end of the next stage or at its next rest, once they see that the trim
+//! request number moved (`trim_requested_epoch`). What owners give back returns to the global
+//! allocator; that the allocator gives it on to the system is not certain, hence the release
+//! nudge, behind the setting `memory.release.on`.
 
 use core::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,6 +32,14 @@ pub enum TrimScope {
     /// system.
     Allocator,
 }
+
+t3dd_base::define_choice_table!(TrimScope {
+    Arenas,
+    Pools,
+    Buffers,
+    All,
+    Allocator,
+} read byte);
 
 impl TrimScope {
     /// The text form.
@@ -73,11 +81,11 @@ pub const fn memory_returns_to_system() -> bool {
     !cfg!(target_family = "wasm")
 }
 
-/// The trim request number: moved by each trim that covers the arenas, read once per stage
-/// by each worker.
+/// The trim request number: moved by each trim that covers the arenas, read by
+/// each worker at the end of a stage and at each rest.
 static TRIM_EPOCH: AtomicU64 = AtomicU64::new(0);
 
-/// The trim request number, read once per stage by each worker, at its reset: when it
+/// The trim request number, read by each worker at the end of a stage and at each rest: when it
 /// moved, the worker trims its arena (`WorkerArena::end_stage`). One relaxed load.
 #[inline]
 pub fn trim_requested_epoch() -> u64 {
@@ -85,8 +93,8 @@ pub fn trim_requested_epoch() -> u64 {
 }
 
 /// Accepts a trim of `scope` and, if it covers the arenas, moves the request number so
-/// that each worker trims its arena at the end of its next stage. Refused, and nothing
-/// moves, when the scope asks the allocator and that is not available.
+/// that each worker trims its arena at the end of its next stage or at its next rest.
+/// Refused, and nothing moves, when the scope asks the allocator and that is not available.
 /// `returns_to_system` is the fact `memory.returns_to_system`.
 pub fn request_trim(
     scope: TrimScope,
@@ -180,6 +188,13 @@ impl TrimReport {
         match self.given_back.iter_mut().find(|(name, _)| *name == owner) {
             Some((_, total)) => *total = total.saturating_add(bytes),
             None => self.given_back.push((owner, bytes)),
+        }
+    }
+
+    /// Adds what each owner of `other` gave back.
+    pub fn add_given_back(&mut self, other: &Self) {
+        for (owner, bytes) in &other.given_back {
+            self.record(owner, *bytes);
         }
     }
 
