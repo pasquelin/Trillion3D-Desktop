@@ -32,6 +32,7 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `editeur-au-repos` (banc de l'éditeur : C-5, l'éditeur au repos en plein écran, lot `editeur-vitesse`) | `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-au-repos.json` à venir) |
 | `editeur-interface-locale` (banc de l'éditeur : le coût d'un changement local, C-6 et T-LAT-2 en plein écran, lot `editeur-vitesse`) | `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-interface-locale.json` à venir) |
 | `shaders-chaines-metal` (banc du moteur, pas préparatoire : la vitesse sur la carte des chaînes de Slang vers Metal, puis le choix, lot `shader-build-L1`) | spec 332 | écrit, pas encore mesuré (`resultats/P3/shaders-chaines-metal.json` à venir) |
+| `rendu-1m-instances` (banc du moteur, pas préparatoire : une scène figée d'un million d'instances, sans fenêtre, C-S1, lot `rendu-L2`) | `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/009-plan-de-tests-et-de-mesures.md` | écrit, pas encore mesuré (`resultats/P3/rendu-1m-instances.json` à venir) |
 
 Quatre bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
 banc et le cadre des bancs à deux bâtis ; `timed-tasks/`, ce que les programmes mesurés de

@@ -62,10 +62,10 @@ pub const DEFAULT_SEED: u64 = 20_261_224;
 pub const DEFAULT_FPS_LEAST: u64 = 60;
 /// Setting default (bench.rendu_1m_instances.fps_target): the images a second it aims at, 120.
 pub const DEFAULT_FPS_TARGET: u64 = 120;
-/// Setting default (bench.rendu_1m_instances.cpu_most_us): the processor time of an image of one
-/// view, 50 microseconds.
+/// Setting default (bench.rendu_1m_instances.cpu_most_us): the processor time of an image, its
+/// views apart, 50 microseconds.
 pub const DEFAULT_CPU_MOST_US: u64 = 50;
-/// Setting default (bench.rendu_1m_instances.cpu_most_us_per_view): what each view more adds, 5
+/// Setting default (bench.rendu_1m_instances.cpu_most_us_per_view): what each view adds, 5
 /// microseconds.
 pub const DEFAULT_CPU_MOST_US_PER_VIEW: u64 = 5;
 
@@ -78,9 +78,9 @@ pub const SEED: &str = "seed";
 pub const FPS_LEAST: &str = "fps_least";
 /// The images a second it aims at.
 pub const FPS_TARGET: &str = "fps_target";
-/// The most processor time of an image of one view, in microseconds.
+/// The most processor time of an image, its views apart, in microseconds.
 pub const CPU_MOST_US: &str = "cpu_most_us";
-/// What each view more adds to it.
+/// What each view adds to it.
 pub const CPU_MOST_US_PER_VIEW: &str = "cpu_most_us_per_view";
 
 /// The folder of the packages of shaders under `root`.

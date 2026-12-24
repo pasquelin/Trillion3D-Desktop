@@ -31,10 +31,12 @@ pub const WHOLE_AFTER_MS: &str = "whole_after_ms";
 pub const IMAGES: &str = "images";
 /// The field: the images a second, over the whole measure.
 pub const FPS_MEAN: &str = "fps_mean";
-/// The field: the images a second at the interval one image in a hundred is over.
+/// The field: the images a second of the longest hundredth of the intervals, by their mean.
 pub const FPS_LOW: &str = "fps_low_1_percent";
 /// The field: the interval between two images, in nanoseconds: the median and the 99th centile.
 pub const INTERVAL_NS: &str = "interval_ns";
+/// The field: the standard deviation of that interval, in nanoseconds.
+pub const DEVIATION_NS: &str = "interval_deviation_ns";
 /// The field: the processor time of an image, its plan, its recording and its gathering together,
 /// in nanoseconds: the median and the 99th centile.
 pub const CPU_NS: &str = "cpu_ns";

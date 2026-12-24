@@ -17,6 +17,8 @@ const MILLIS_PER_SECOND: u64 = 1_000;
 const NANOS_PER_SECOND: f64 = 1e9;
 /// Fixed (math): the quantile one image in a hundred is over.
 const NINETY_NINE: f64 = 0.99;
+/// Fixed (math): the images the slowest one of is read: a hundred.
+const HUNDRED: usize = 100;
 
 /// The log of the images.
 #[derive(Debug)]
@@ -93,13 +95,22 @@ fn figures_of(at: &[u64]) -> Result<Value, String> {
     }
     intervals.sort_by(f64::total_cmp);
     let figure = centiles(&intervals);
-    let low = bench_runner::quantile(&intervals, NINETY_NINE);
+    // The longest hundredth, one interval at least.
+    let slowest = &intervals[intervals.len() - intervals.len().div_ceil(HUNDRED)..];
+    let mean = mean_of(&intervals);
+    let squares: Vec<f64> = intervals.iter().map(|each| (each - mean).powi(2)).collect();
     Ok(json!({
         fields::IMAGES: at.len(),
         fields::FPS_MEAN: intervals.len() as f64 * NANOS_PER_SECOND / last.saturating_sub(*first) as f64,
-        fields::FPS_LOW: NANOS_PER_SECOND / low,
+        fields::FPS_LOW: NANOS_PER_SECOND / mean_of(slowest),
+        fields::DEVIATION_NS: mean_of(&squares).sqrt(),
         fields::INTERVAL_NS: figure,
     }))
+}
+
+/// The mean of `values`, one at least.
+fn mean_of(values: &[f64]) -> f64 {
+    values.iter().sum::<f64>() / values.len() as f64
 }
 
 /// The median and the 99th centile of `sorted`.
@@ -114,17 +125,17 @@ pub fn centiles(sorted: &[f64]) -> Value {
 mod tests {
     use super::*;
 
-    /// The mean counts the intervals, not the images, and the low figure reads the longest ones.
-    /// Faults: one image too many in the mean; the shortest intervals read for the longest.
+    /// The mean counts the intervals, not the images, and the low figure is the mean of the longest
+    /// hundredth. Faults: one image too many in the mean; the shortest intervals read for the longest.
     #[test]
     fn the_figures_read_the_intervals() -> Result<(), String> {
-        // A hundred intervals of 10 ms, then two of 20 ms.
+        // A hundred intervals of 10 ms, then two of 20 ms: the hundredth of them is two.
         let mut at: Vec<u64> = (0..=100).map(|image| image * 10_000_000).collect();
         at.extend([1_020_000_000, 1_040_000_000]);
         let figures = figures_of(&at)?;
         let read = |field: &str| figures[field].as_f64().unwrap_or_default();
         assert!((read(fields::FPS_MEAN) - 102.0 / 1.04).abs() < 1e-6);
-        assert!((read(fields::FPS_LOW) - 50.0).abs() < 1.0);
+        assert!((read(fields::FPS_LOW) - 50.0).abs() < 1e-6);
         assert_eq!(figures[fields::INTERVAL_NS][fields::MEDIAN], json!(1e7));
         assert!(figures_of(&[5]).is_err());
         Ok(())

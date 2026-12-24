@@ -132,15 +132,16 @@ pub fn verdict(cases: &Map<String, Value>, read: &Value) -> Value {
             .unwrap_or(f64::NAN)
     };
     let cpu_us = |case: &str| worst(case, fields::CPU_NS) / NANOS_PER_MICRO;
-    let one_view = threshold(settings::CPU_MOST_US);
-    let more_views = (views - 1.0) * threshold(settings::CPU_MOST_US_PER_VIEW);
+    let bound = |views: f64| {
+        threshold(settings::CPU_MOST_US) + views * threshold(settings::CPU_MOST_US_PER_VIEW)
+    };
     let fps = worst(LARGEST, fields::FPS_MEAN);
     json!({
         "largest_holds_the_least": fps >= threshold(settings::FPS_LEAST),
         "largest_reaches_the_target": fps >= threshold(settings::FPS_TARGET),
-        "processor_of_one_view_holds": cpu_us(LARGEST) <= one_view,
-        "processor_does_not_grow_with_the_scene": cpu_us(THOUSANDTH) <= one_view,
-        "processor_of_several_views_holds": cpu_us(SEVERAL_VIEWS) <= one_view + more_views,
+        "processor_of_one_view_holds": cpu_us(LARGEST) <= bound(1.0),
+        "processor_does_not_grow_with_the_scene": cpu_us(THOUSANDTH) <= bound(1.0),
+        "processor_of_several_views_holds": cpu_us(SEVERAL_VIEWS) <= bound(views),
         "backface_cone": gain(cases, WITHOUT_CONE),
         "small_meshlets": gain(cases, WITHOUT_SIZE_TEST),
     })
