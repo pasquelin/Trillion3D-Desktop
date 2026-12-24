@@ -53,6 +53,8 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - Une taille demandée ne descend pas sous la taille minimale de la fenêtre. Une fenêtre en plein écran refuse une place et une taille : l'écran les donne.
 - `window.get` dit chaque changement refusé et sa raison (`refused`), quand `waiting` est faux. L'événement `window.change_refused` le dit aussitôt.
 - Par `window.destroy`, un programme demande la fermeture d'une fenêtre, comme par son bouton. Si l'éditeur la garde ouverte, il la prête à nouveau. Un menu et une bulle n'ont pas de bouton : l'éditeur seul les ferme. `window.destroy` les refuse avec sa raison (`window.program_closes`), et `window.list` le dit (`own_close`).
+- `window.destroy` refuse aussi la fenêtre principale, avec la même raison. `editor.app.close` ferme l'éditeur et dit d'abord ce qui n'est pas enregistré. Raison : le module la lâchait, l'éditeur la prêtait à nouveau, et la réponse la disait détruite alors qu'elle restait ouverte.
+- Un menu et une bulle fermés gardent leur fenêtre, cachée, pour les suivants. `window.list` ne les dit donc que visibles.
 - L'éditeur dessine lui-même dans toutes ses fenêtres sauf la principale (`WindowPlacement::own_surface`). Le module `present` ne leur donne donc ni sortie, ni fil, ni image. `window.list` le dit (`own_surface`).
 - Une fenêtre que le module refuse (table pleine, `window.max`) marche quand même. Le journal des événements dit la raison une fois. L'éditeur la redemande quand une autre fenêtre se ferme.
 - Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.

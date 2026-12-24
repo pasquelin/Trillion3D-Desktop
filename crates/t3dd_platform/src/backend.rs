@@ -248,6 +248,9 @@ pub struct NativeCreated {
     pub scale: f64,
     /// Whether it is minimised, where the system says it.
     pub minimized: Option<bool>,
+    /// Whether who gives it alone closes it, though its request did not say it
+    /// (`WindowPlacement::own_close`): false of a window of the system.
+    pub own_close: bool,
 }
 
 /// What wakes the loop from any thread, once per batch of requests: the proxy of winit, the call

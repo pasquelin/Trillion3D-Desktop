@@ -147,7 +147,7 @@ impl LentWindows {
         }
         self.rows.retain(|row| {
             desk.known(row.window)
-                .is_some_and(|known| row.is_of(&known))
+                .is_some_and(|known| row.is_of(&known) && is_open(&known))
                 || match row.stage {
                     Stage::Refused => false,
                     // Kept while the queue is full, which its loop reads at once.
@@ -158,7 +158,7 @@ impl LentWindows {
         });
         let mut why = None;
         for known in desk.windows().iter() {
-            if self.main == Some(known.id()) {
+            if self.main == Some(known.id()) || !is_open(known) {
                 continue;
             }
             match self.rows.iter().position(|row| row.is_of(known)) {
@@ -310,6 +310,12 @@ fn floats(known: &Known) -> bool {
     child.is_some_and(|child| child.role.floats())
 }
 
+/// Whether the person sees `known` as open: a menu and a tooltip closed keep their window, hidden, for
+/// the next one.
+fn is_open(known: &Known) -> bool {
+    known.is_visible() || !floats(known)
+}
+
 /// What the module is asked for `known`, over `child`: as it is now, its size comprised, its header
 /// left to the system, for `system_ui` serves the one of the main window alone. A menu and a tooltip
 /// have no button to close them: the editor alone does.
@@ -333,25 +339,38 @@ pub(super) struct Lending<'a> {
 }
 
 impl Lending<'_> {
-    /// `id`, when the module holds that window.
+    /// `id`, when the module holds that window: never the next one the system gave its identity to.
     fn held(&self, id: NativeWindowId) -> Option<NativeWindowId> {
-        self.windows.holds(id).then_some(id)
+        (self.windows.is_main(id) || self.row(id).is_some()).then_some(id)
+    }
+
+    /// The row of the window `id` the module holds, which the editor still has.
+    fn row(&self, id: NativeWindowId) -> Option<&Row> {
+        let row = self.windows.rows.get(self.windows.held_row(id)?)?;
+        let known = self.desk.known(id)?;
+        row.is_of(&known).then_some(row)
     }
 
     /// What the system is asked for the module to change `known`, the main window or not (`main`), by
-    /// `change`: nothing for what the editor just did of its own, which is known already; a size
-    /// never under the least of the window.
+    /// `change`: nothing for what the editor did of its own, which is known already, or was `told` to the
+    /// module and changed again since; a size never under the least of the window.
     ///
     /// # Errors
     ///
     /// `window.system_refused`, with why.
     fn changes(
         known: &Known,
-        main: bool,
+        (main, told): (bool, Option<&WindowSpec>),
         change: &WindowChange,
     ) -> Result<Option<WindowChange>, WindowError> {
         let placement = &known.asked().placement;
         match change {
+            WindowChange::Title(title) if told.is_some_and(|told| told.title == *title) => {
+                return Ok(None);
+            }
+            WindowChange::Visible(on) if told.is_some_and(|told| told.placement.visible == *on) => {
+                return Ok(None);
+            }
             WindowChange::Title(title) if **title == *title_of(known) => return Ok(None),
             WindowChange::Visible(on) if *on == known.is_visible() => return Ok(None),
             WindowChange::Title(_) => return Err(refused("it alone gives them their title")),
@@ -403,7 +422,11 @@ impl NativeWindows for Lending<'_> {
                 .ok_or_else(|| refused("its main window is not open"))?;
             windows.main_lent = true;
             windows.taken.push(main.id());
-            return Ok(main.created());
+            // Its close is that of the editor, which asks what to save (`editor.app.close`).
+            return Ok(NativeCreated {
+                own_close: true,
+                ..main.created()
+            });
         }
         windows
             .rows
@@ -429,7 +452,8 @@ impl NativeWindows for Lending<'_> {
             .desk
             .known(id)
             .ok_or_else(|| refused("this one closes"))?;
-        match Self::changes(&known, self.windows.is_main(id), change)? {
+        let told = self.row(id).map(|row| &row.told);
+        match Self::changes(&known, (self.windows.is_main(id), told), change)? {
             Some(change) => self.natives.change(id, &change),
             None => Ok(()),
         }
@@ -438,6 +462,7 @@ impl NativeWindows for Lending<'_> {
     /// The module lets go of the window, which stays open: the editor alone closes it, one a program
     /// destroyed as by its button ([`LentWindows::take_destroyed`]).
     fn destroy(&mut self, id: NativeWindowId) {
+        let same = self.row(id).is_some();
         let windows = &mut *self.windows;
         windows.ask_refused = true;
         if windows.is_main(id) {
@@ -445,7 +470,9 @@ impl NativeWindows for Lending<'_> {
             windows.main_let_go = true;
         } else if let Some(place) = windows.held_row(id) {
             windows.rows.remove(place);
-            windows.destroyed.push(id);
+            if same {
+                windows.destroyed.push(id);
+            }
         }
     }
 
@@ -844,6 +871,51 @@ mod tests {
         assert!(lending.change(main, &WindowChange::Focus).is_ok());
     }
 
+    /// What the editor told the module, changed again before its loop served it, is its own: never refused
+    /// nor asked of the system. A window closed whose identity the system gave to another takes nothing
+    /// for it. Faults to see failing: a title the editor gave said refused to every program; the settings
+    /// closed by a request made for the window before them.
+    #[test]
+    fn what_the_editor_told_is_its_own_and_a_window_gone_takes_nothing() {
+        let mut natives = ReferenceNatives::new(NativeLog::default(), vec![one_display()]);
+        let desk = Desk::default();
+        let made = LoopTurn::lending(&desk, &mut natives).create(&spec("one", None), None);
+        let window = made.unwrap_or_else(|why| panic!("{why}"));
+        let row = |known: &Rc<Known>| Row {
+            window: known.id(),
+            known: Rc::downgrade(known),
+            told: lent_spec(known, None),
+            stage: Stage::Held(WindowId::from_raw(t3dd_base::RawHandle::new(
+                0,
+                std::num::NonZeroU32::MIN,
+            ))),
+        };
+        let Some(known) = desk.known(window.id()) else {
+            panic!("the window is known");
+        };
+        let mut windows = LentWindows {
+            main_lent: true,
+            rows: vec![row(&known)],
+            ..LentWindows::default()
+        };
+        window.set_title("two");
+        let mut lending = windows.lending(&desk, &mut natives);
+        let title = |text: &str| WindowChange::Title(text.into());
+        assert!(lending.change(window.id(), &title("one")).is_ok(), "told");
+        assert!(lending.change(window.id(), &title("two")).is_ok(), "known");
+        assert!(lending.change(window.id(), &title("other")).is_err());
+        // The row of a window gone, whose identity is that of the window open.
+        windows.rows[0].known = Weak::new();
+        let mut lending = windows.lending(&desk, &mut natives);
+        assert!(lending.change(window.id(), &WindowChange::Focus).is_err());
+        lending.destroy(window.id());
+        assert!(windows.rows.is_empty());
+        assert!(
+            windows.take_destroyed(&desk).is_empty(),
+            "not asked to close"
+        );
+    }
+
     /// The engine stops under the windows of the editor: the module lets go of them, none is closed
     /// nor asked to close, and each takes the changes of the editor still. Faults posed: a window
     /// destroyed closed by the module → closed before its change; those destroyed with the main one
@@ -941,6 +1013,16 @@ mod tests {
                 ("editor", true),
                 (MENU, true),
             ]);
+            // The menu closed keeps its window, hidden, for the next one: listed no more until then.
+            play(vec![Step::Show(3, false)]);
+            lists(&[("Colour", true), ("Settings", true), ("editor", true)]);
+            play(vec![Step::Show(3, true)]);
+            lists(&[
+                ("Colour", true),
+                ("Settings", true),
+                ("editor", true),
+                (MENU, true),
+            ]);
             play(vec![
                 Step::Title(1, "Preferences"),
                 Step::Show(2, false),
@@ -1000,6 +1082,13 @@ mod tests {
             // A menu has no button: refused to a program, with its reason, never asked of the editor.
             let menu = id_of(&with_menu, MENU).unwrap_or_default();
             let refused = answered(link, "window.destroy", &format!(r#"{{"id":"{menu}"}}"#));
+            assert_eq!(
+                refused["error"]["code"], "window.program_closes",
+                "{refused}"
+            );
+            // Nor the main window, whose close asks what to save: it stays open, under its identity.
+            let main = id_of(&with_menu, "editor").unwrap_or_default();
+            let refused = answered(link, "window.destroy", &format!(r#"{{"id":"{main}"}}"#));
             assert_eq!(
                 refused["error"]["code"], "window.program_closes",
                 "{refused}"

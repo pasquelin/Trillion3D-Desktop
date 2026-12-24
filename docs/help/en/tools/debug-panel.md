@@ -82,7 +82,7 @@ sentence what limits the image. `editor.debug.get` gives a program all it says.
 | `display` | both end in time, and the image waits for its turn on the screen |
 | `memory` | the memory of the graphics card is nearly full |
 | `nothing` | the image keeps the rate of the screen |
-| `still` | the view is at rest: the sentence then says what limited its last images |
+| `still` | the view is at rest: the sentence, and `last_limited_by` by the words of this table, say what limited its last images |
 | `hidden` | the window is hidden: the editor draws nothing |
 | `stopped` | the engine stopped: nothing is measured |
 | `unknown` | not enough measures yet |

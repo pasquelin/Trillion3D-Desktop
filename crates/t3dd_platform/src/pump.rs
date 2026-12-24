@@ -1255,7 +1255,8 @@ impl PumpCore {
                 );
                 set_flag(&mut flags, flag::OWN_HEADER, own_header);
                 set_flag(&mut flags, flag::OWN_SURFACE, spec.placement.own_surface);
-                set_flag(&mut flags, flag::OWN_CLOSE, spec.placement.own_close);
+                let own_close = spec.placement.own_close || created.own_close;
+                set_flag(&mut flags, flag::OWN_CLOSE, own_close);
                 let mut described = Described {
                     size_px: created.size_px,
                     position_px: created.position_px,

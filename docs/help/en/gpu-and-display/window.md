@@ -120,8 +120,8 @@ t3dd call window.status
   says the display its mode names (`display`) and the display the system gives it (`on_display`). A window being destroyed is no
   longer listed nor read.
 - `window.list` says `own_surface` for a window its program draws in by a surface of its own: the
-  engine presents nothing there. It says `own_close` for a window its program alone closes, as a
-  menu or a tooltip of the editor: `window.destroy` is refused for it (`window.program_closes`).
+  engine presents nothing there. It says `own_close` for a window its program alone closes, as the
+  main window, a menu or a tooltip of the editor: `window.destroy` is refused for it (`window.program_closes`).
 - `window.destroy` answers the window as it was, from which `window.create` makes one equal in
   what it takes: its title, size, mode and display, frame and input of text. Its position, whether
   it was shown, minimised or maximised, and its cursor are given too, for `window.set` to apply

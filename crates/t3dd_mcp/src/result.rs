@@ -59,6 +59,9 @@ impl Serialize for Bounded<'_> {
 /// Fixed (standard): the start of the type of media of an image (RFC 2046).
 const IMAGE_MEDIA: &str = "image/";
 
+/// Fixed (format): the field of the report of a job that holds its final envelope, as a text.
+const JOB_RESULT_KEY: &str = "result";
+
 /// What the text block marks against when there is no schema: nothing described, every text
 /// marked.
 static NO_SCHEMA: Value = Value::Null;
@@ -107,9 +110,23 @@ impl ToolAnswer {
 
 /// The block `image` of MCP for the image `envelope` answers (`ImageAnswer`), its bytes moved out
 /// of the envelope, which keeps the type and the size: never the same bytes twice, nor in the text
-/// block. `None` for any other result.
+/// block. The report of a job over (`job.wait`, `job.status`) holds its envelope as a text: the
+/// image is taken out of it the same way. `None` for any other result.
 pub(crate) fn take_image(envelope: &mut Value) -> Option<Value> {
     let result = envelope["result"].as_object_mut()?;
+    if let Some(Value::String(report)) = result.get_mut(JOB_RESULT_KEY) {
+        // Looked for first: any other end of a job is not read twice.
+        if !report.contains(IMAGE_MEDIA) {
+            return None;
+        }
+        let mut ended = serde_json::from_str::<Value>(report).ok()?;
+        if !ended.is_object() {
+            return None;
+        }
+        let image = take_image(&mut ended)?;
+        *report = ended.to_string();
+        return Some(image);
+    }
     let media_type = result
         .get(ImageAnswer::MEDIA_TYPE_KEY)?
         .as_str()
@@ -377,6 +394,12 @@ mod tests {
         assert_eq!(take_image(&mut envelope), Some(block));
         assert_eq!(envelope["result"][data], "");
         assert_eq!(envelope["result"]["width"], 4);
+        // The same image, answered by the end of a job.
+        let ended = json!({"result": {media: "image/png", data: "QUJD"}}).to_string();
+        let mut report = json!({"result": {"id": "0v1", "result": ended}});
+        let block = json!({"type": "image", "data": "QUJD", "mimeType": "image/png"});
+        assert_eq!(take_image(&mut report), Some(block));
+        assert!(!report.to_string().contains("QUJD"), "{report}");
         for result in [json!(null), json!({media: "text/plain", data: "QUJD"})] {
             let mut envelope = json!({ "result": result });
             let before = envelope.clone();

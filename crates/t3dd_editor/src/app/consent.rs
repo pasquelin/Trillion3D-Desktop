@@ -420,10 +420,23 @@ fn question(entry: &ConfirmationEntry, objects: &[String], language: Language) -
         message.push_str(&format!(" → {held}\n"));
         unsaid = more;
     }
+    let to_read = t3dd_command::texts_to_read(&args);
     shorten_texts(&mut args);
+    let shown = shown_text(&args.to_string());
+    // The places the cut would hide, said before the arguments.
+    let hidden: Vec<String> = to_read
+        .iter()
+        .map(|text| shortened(text))
+        .filter(|text| !shown.contains(Value::from(text.as_str()).to_string().trim_matches('"')))
+        .collect();
+    if !hidden.is_empty() {
+        let (said, more) = listed(&hidden);
+        message.push_str(&format!(" → {said}\n"));
+        unsaid += more;
+    }
     message.push(' ');
-    message.push_str(&shown_text(&args.to_string()));
-    // Never the session for commands she could not read.
+    message.push_str(&shown);
+    // Never the session for commands or places she could not read.
     let session = entry.session && unsaid == 0;
     if session {
         message.push_str("\n\n");
@@ -654,6 +667,12 @@ mod tests {
             message.contains("editor.scene.open (discard)\n"),
             "{message}"
         );
+        // A place far in the arguments is said before them.
+        let save = serde_json::json!({"name": "a.save", "args": {"path": "scenes/last.t3d"}});
+        steps.push(save);
+        asked.args = serde_json::json!({ "steps": steps }).to_string();
+        let message = question(&asked, &[], Language::French).message;
+        assert!(message.contains(" → scenes/last.t3d\n"), "{message}");
         steps.extend((0..ARGS_SHOWN).map(|rank| serde_json::json!({"name": format!("a.{rank}")})));
         asked.args = serde_json::json!({ "steps": steps }).to_string();
         asked.session = true;

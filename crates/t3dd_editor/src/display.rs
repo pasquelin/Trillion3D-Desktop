@@ -20,8 +20,9 @@
 //! those entities are on the card, not before; and when the render cannot draw, the module gives the
 //! window the reason, for its log.
 //!
-//! The windows that float (lists, bubbles, palettes) keep their own presenter: the module `window`
-//! holds the main window alone.
+//! The other windows (lists, bubbles, palettes, settings) keep their own presenter: the editor lends them
+//! to the module `window` as drawn by their program (`WindowPlacement::own_surface`), and the engine
+//! gives them no output.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -468,7 +469,7 @@ impl RunningModule for Display {
             let follow = present.follow_outputs(self.opener.service_requester());
             self.following = Some((Arc::clone(&present), follow));
         }
-        // The editor lends its main window alone: the one output there is.
+        // The main window alone has an output: the editor draws in the others by itself (`own_surface`).
         let main = present.outputs().first().cloned();
         // The failure of a record is its last one, kept once the output started again: its state says
         // what it is now.

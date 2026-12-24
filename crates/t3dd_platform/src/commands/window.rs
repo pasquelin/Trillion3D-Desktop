@@ -76,8 +76,8 @@ pub(crate) fn refused(error: WindowError) -> CommandError {
 fn program_closes() -> CommandError {
     CommandError::new(
         crate::codes::PROGRAM_CLOSES,
-        t3dd_base::message!("the program that opened this window alone closes it, as a menu or a tooltip";
-            hint = "act on the window under it: its menus and tooltips close with it"),
+        t3dd_base::message!("the program that opened this window alone closes it";
+            hint = "a menu or a tooltip closes with the window under it; the main window of a program, by the command that closes that program"),
     )
 }
 

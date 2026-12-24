@@ -938,6 +938,20 @@ fn the_card_is_read_until_the_last_image() {
     assert_eq!(debug.text(Row::Card), "20,00\u{a0}ms");
     assert!(debug.text(Row::SlowestStep).ends_with("10,00\u{a0}ms"));
     assert!(!debug.awaits_card(), "read");
+    // An image the editor drew for itself, told by the history: of the interface, never of the view.
+    let own =
+        json!({"images": [{"image": 93, "period_ns": 24 * MILLI, "after_rest": true}], "last": 93});
+    for still in [false, true] {
+        debug.begin(still);
+        debug.take(rows::HISTORY, &own);
+        debug.take(
+            rows::TIMING,
+            &json!({"images": [timed(92, 20), timed(93, 1)]}),
+        );
+        debug.end();
+        assert_eq!(debug.text(Row::Card), "20,00\u{a0}ms", "still: {still}");
+        assert!(!debug.awaits_card());
+    }
     // In a movement, the card is the mean of its images.
     debug.begin(false);
     read(&mut debug, (24, 5, 22));
@@ -1036,6 +1050,11 @@ fn the_sentence_of_a_view_at_rest_is_that_of_its_lines() {
         said.contains("elle suit le rythme de l’écran, 60\u{a0}Hz"),
         "{said}"
     );
+    // The panel closed, then opened again: the engine measures nothing yet, the cause stays.
+    debug.begin(true);
+    debug.take(rows::MEASURES, &json!({"visible": false, "windows": []}));
+    debug.end();
+    assert_eq!(debug.last_cause(), Some(Cause::Nothing));
     late(&mut debug, 30);
     let said = debug.sentence();
     assert!(
@@ -1076,6 +1095,7 @@ fn a_window_hidden_is_said_paused() {
     }
     let state = bench.state();
     assert_eq!(state.limited_by, "hidden");
+    assert_eq!(state.last_limited_by, "gpu");
     assert!(state.sentence.starts_with("En pause, fenêtre cachée"));
     assert_eq!(state.lines[Row::Rate.rank()].value, None);
     let debug = &mut bench.session.debug;

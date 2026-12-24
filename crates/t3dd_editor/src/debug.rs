@@ -251,6 +251,9 @@ pub(crate) struct Debug {
     /// The number of each image of the charts of time, then of the chart of steps, the oldest
     /// first.
     image_numbers: VecDeque<u64>,
+    /// The number of the last image that follows another: the last of a movement, never one the editor
+    /// drew for itself since.
+    last_moved: Option<u64>,
     step_numbers: VecDeque<u64>,
     /// The steps with an ink of their own, without a key while the ink is free, then the others
     /// together.
@@ -337,6 +340,7 @@ impl Debug {
             steps: LiveChart::new(images, STEPS_NAMED + 1),
             memory: LiveChart::new(readings, SIDES),
             image_numbers: VecDeque::with_capacity(images + 1),
+            last_moved: None,
             step_numbers: VecDeque::with_capacity(images + 1),
             step_list: std::array::from_fn(|_| Step::default()),
             step_times: [None; STEPS_NAMED + 1],
@@ -491,14 +495,13 @@ impl Debug {
         }
     }
 
-    /// Whether the time of the last image on the graphics card is still to come: the card gives it a few
+    /// Whether the time of the last image of the movement on the graphics card is still to come: the card gives it a few
     /// images after the image itself.
     pub(crate) fn awaits_card(&self) -> bool {
         self.card_answers
             && self
-                .image_numbers
-                .back()
-                .is_some_and(|last| self.card_last.is_none_or(|(timed, _)| timed != *last))
+                .last_moved
+                .is_some_and(|last| self.card_last.is_none_or(|(timed, _)| timed != last))
     }
 
     /// Why the line of rank `row` stands as it does, or has no value, when there is more to say than
@@ -774,6 +777,11 @@ impl Debug {
         }
     }
 
+    /// What limited the image when the view last moved.
+    pub(crate) const fn last_cause(&self) -> Option<Cause> {
+        self.last
+    }
+
     /// A person asked to see the measures.
     pub(crate) fn want(&mut self) {
         self.wanted = SEEN_SHOWN;
@@ -817,6 +825,7 @@ impl Debug {
                 self.followed = Some(true);
                 self.behind = false;
                 self.undelayed = false;
+                self.last_moved = None;
             }
             // Its time never comes: nothing waits for it.
             rows::TIMING => {
@@ -827,10 +836,10 @@ impl Debug {
         }
     }
 
-    /// Nothing measured by the last reading: what was kept of those before weighs no more.
+    /// Nothing measured by the last reading: the view moves no more, as far as it says, and what limited
+    /// its last movement stays as it was said.
     fn unmeasured_now(&mut self) {
         self.moving = false;
-        self.at_screen_rate = false;
         self.work_now = [None; SIDES];
     }
 
@@ -881,16 +890,16 @@ impl Debug {
             let follows = image["after_rest"] != Value::Bool(true);
             let period = millis_in(image, "period_ns").filter(|period| follows && *period > 0.0);
             self.followed = Some(self.followed == Some(true) || period.is_some());
+            let number = whole_in(image, "image").unwrap_or_default();
+            if period.is_some() {
+                self.last_moved = Some(number);
+            }
             self.images.push(&[shown(period)]);
             self.rates
                 .push(&[shown(period.map(|period| MILLI / period))]);
             let work = [millis_in(image, "cpu_ns"), millis_in(image, "gpu_ns")];
             self.work.push(&work.map(shown));
-            keep_number(
-                &mut self.image_numbers,
-                self.images.room(),
-                whole_in(image, "image").unwrap_or_default(),
-            );
+            keep_number(&mut self.image_numbers, self.images.room(), number);
         }
         self.behind = self.page.is_some_and(|page| images.len() >= page.max(1));
         if !images.is_empty() {
@@ -913,12 +922,9 @@ impl Debug {
             return;
         };
         self.card_answers = true;
-        // At rest, the last image is the last the history told: the images the editor draws to show
-        // these very measures would each ask another.
-        let last = self
-            .still
-            .then(|| self.image_numbers.back().copied())
-            .flatten();
+        // Up to the last image of a movement the history told: those the editor draws since, to show these
+        // very measures or for a command, are of the interface alone.
+        let last = self.last_moved;
         // The oldest first, those read already left out.
         let mut fresh: Vec<&Value> = images
             .iter()

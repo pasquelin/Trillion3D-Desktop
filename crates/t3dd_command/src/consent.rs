@@ -32,8 +32,8 @@ const COVERED: [Effect; 3] = [Effect::Control, Effect::Edit, Effect::Persist];
 /// project opened, an input injected as if a person gave it); what loses something for good
 /// (another scene saved over, the steps of undo, which another scene opened or the editor closed
 /// loses after a saving, the value of a relation, an entity destroyed, a track closed); the replay
-/// of a script, whose lines are not read here.
-const COVERED_COMMANDS: [&str; 154] = [
+/// of a script and the files of settings read again, whose lines are not read here.
+const COVERED_COMMANDS: [&str; 153] = [
     "backup.restore",
     "command.provider.disable",
     "command.run_batch",
@@ -150,7 +150,6 @@ const COVERED_COMMANDS: [&str; 154] = [
     "setting.fact.simulate",
     "setting.file.merge",
     "setting.file.migrate",
-    "setting.file.reload",
     "setting.import",
     "setting.platform.clear",
     "setting.platform.create",
@@ -366,6 +365,57 @@ fn asks_each_time(value: &Value) -> bool {
     }
 }
 
+/// Fixed (format): the command that poses the settings of a file, and the argument that names it.
+const IMPORT: (&str, &str) = ("setting.import", "path");
+
+/// Whether the call of `command` with `args` poses settings from a file: what it holds is not read
+/// here, one that bounds what can be undone may be in it.
+fn poses_a_file(command: &str, args: &Value) -> bool {
+    let (import, path) = IMPORT;
+    let named = |args: &Value| args.get(path).is_some_and(|held| !held.is_null());
+    command == import
+        && match args {
+            // The arguments of a step may be given as a text of JSON.
+            Value::String(text) => serde_json::from_str(text).is_ok_and(|read| named(&read)),
+            _ => named(args),
+        }
+}
+
+/// The texts of `args` a person reads before any other when all do not fit in front of her, once
+/// each: those that name a place, and the settings that bound what can be undone.
+pub fn texts_to_read(args: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    read_texts(args, &mut found);
+    found
+}
+
+/// Adds to `found` those of `value` ([`texts_to_read`]).
+fn read_texts(value: &Value, found: &mut Vec<String>) {
+    let mut add = |text: &str| {
+        let read = text.contains(['/', '\\']) || leaves_project(text) || bounds_what_is_kept(text);
+        if read && !found.iter().any(|held| held == text) {
+            found.push(text.to_owned());
+        }
+    };
+    match value {
+        // The arguments of a step may be given as a text of JSON.
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(held) if held.is_object() || held.is_array() => read_texts(&held, found),
+            _ => add(text),
+        },
+        Value::Array(items) => items.iter().for_each(|item| read_texts(item, found)),
+        Value::Object(fields) => {
+            for (name, held) in fields {
+                if bounds_what_is_kept(name) {
+                    add(name);
+                }
+            }
+            fields.values().for_each(|held| read_texts(held, found));
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 /// Whether `value` stands for the result of another step of its batch.
 fn is_cited(value: &Value) -> bool {
     value.get(STEP_KEY).is_some()
@@ -391,6 +441,7 @@ impl Registry {
         };
         let stays = covers(decl)
             && !asks_each_time(&args)
+            && !poses_a_file(decl.name, &args)
             && (decl.name != RUN_BATCH || self.covers_steps(&args));
         stays.then(|| covered(source.grants))
     }
@@ -402,7 +453,7 @@ impl Registry {
                 step["name"]
                     .as_str()
                     .and_then(|name| self.decl(self.find(name)?))
-                    .is_some_and(covers)
+                    .is_some_and(|decl| covers(decl) && !poses_a_file(decl.name, &step["args"]))
             })
         })
     }
@@ -489,6 +540,35 @@ mod tests {
             let args = serde_json::json!({"steps": [{"args": {"discard": forgets}}]});
             assert_eq!(asks_each_time(&args), asked, "{args}");
         }
+    }
+
+    /// The settings of a file, which nobody reads here, are asked each time; those given in the
+    /// call are read. Faults this test is made to see: a file posed under an accord, in a step whose
+    /// arguments are a text too; the files of settings read again among the commands covered.
+    #[test]
+    fn the_settings_of_a_file_are_asked_each_time() {
+        let file = serde_json::json!({"path": "project:a.json"});
+        assert!(poses_a_file("setting.import", &file));
+        assert!(poses_a_file(
+            "setting.import",
+            &Value::String(file.to_string())
+        ));
+        let given = serde_json::json!({"path": null, "values": []});
+        assert!(!poses_a_file("setting.import", &given));
+        assert!(!poses_a_file("setting.export", &file));
+        assert!(!COVERED_COMMANDS.contains(&"setting.file.reload"));
+    }
+
+    /// The places and the settings that bound what can be undone are read first, wherever they are.
+    /// Faults this test is made to see: a step whose arguments are a text; the name of a field.
+    #[test]
+    fn the_texts_to_read_first_are_found() {
+        let text = r#"{"path": "scenes/a.t3d", "to": "scenes/a.t3d"}"#;
+        let args = serde_json::json!({"steps": [
+            {"name": "a.b", "args": text},
+            {"name": "a.b", "args": {"values": {"history.max_steps": 1}, "name": "Table"}},
+        ]});
+        assert_eq!(texts_to_read(&args), ["scenes/a.t3d", "history.max_steps"]);
     }
 
     /// The list is sorted, as its search reads it. Fault this test is made to see: a name written

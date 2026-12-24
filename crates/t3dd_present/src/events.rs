@@ -61,6 +61,8 @@ pub enum ImageEvent {
     },
     /// The image came back to the loop.
     Worked {
+        /// Its number.
+        image: u64,
         /// When it came back.
         at: Nanos,
         /// From its start on the processor to its return.
@@ -249,10 +251,15 @@ impl ImageEvents {
         }
     }
 
-    /// Notes an image back at `at`.
-    pub(crate) fn note_worked(&self, at: Nanos, cpu_ns: u64, gpu_ns: Option<u64>) {
+    /// Notes the image `image` back at `at`.
+    pub(crate) fn note_worked(&self, (image, at): (u64, Nanos), cpu_ns: u64, gpu_ns: Option<u64>) {
         if self.on() {
-            self.push(ImageEvent::Worked { at, cpu_ns, gpu_ns });
+            self.push(ImageEvent::Worked {
+                image,
+                at,
+                cpu_ns,
+                gpu_ns,
+            });
         }
     }
 
@@ -337,13 +344,13 @@ mod tests {
         let events = ImageEvents::default();
         events.note_lead(Lead::Unsaid);
         events.note_submitted(1);
-        events.note_worked(Nanos(1), 1, None);
+        events.note_worked((1, Nanos(1)), 1, None);
         events.note_shown(&[shown(1, 1, PresentedKind::Displayed)]);
         assert!(events.notes.get().is_none(), "nothing reserved");
         events.follow();
-        events.note_worked(Nanos(2), 1, None);
+        events.note_worked((2, Nanos(2)), 1, None);
         events.unfollow();
-        events.note_worked(Nanos(3), 1, None);
+        events.note_worked((3, Nanos(3)), 1, None);
         assert_eq!(taken(&events), []);
     }
 
@@ -354,7 +361,7 @@ mod tests {
         events.follow();
         events.follow();
         events.unfollow();
-        events.note_worked(Nanos(1), 1, None);
+        events.note_worked((1, Nanos(1)), 1, None);
         assert_eq!(taken(&events).len(), 1);
     }
 
@@ -478,10 +485,10 @@ mod tests {
         let events = ImageEvents::default();
         events.follow();
         for _ in 0..NOTES {
-            events.note_worked(Nanos(1), 1, None);
+            events.note_worked((1, Nanos(1)), 1, None);
         }
         assert!(!events.take_missed());
-        events.note_worked(Nanos(1), 1, None);
+        events.note_worked((1, Nanos(1)), 1, None);
         assert!(events.take_missed() && !events.take_missed());
     }
 
@@ -497,7 +504,7 @@ mod tests {
         let counted = t3dd_base::test_support::allocations_of!(|| {
             events.note_lead(Lead::Unsaid);
             events.note_submitted(2);
-            events.note_worked(Nanos(15), 1, Some(1));
+            events.note_worked((2, Nanos(15)), 1, Some(1));
             events.note_presented(2, &clock);
             events.note_shown(&next);
         });

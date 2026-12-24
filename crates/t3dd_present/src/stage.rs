@@ -1297,7 +1297,7 @@ impl OutputStage for PresentStage {
         self.offered = false;
         self.lead = crate::Lead::Unsaid;
         self.shared.events.note_worked(
-            report.returned,
+            (report.image, report.returned),
             report.returned.0.saturating_sub(report.launched.0),
             report.gpu_ns,
         );

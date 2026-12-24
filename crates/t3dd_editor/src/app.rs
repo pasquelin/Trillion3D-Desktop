@@ -524,6 +524,24 @@ fn follows_now(applied: u32, moved_outside: bool) -> bool {
     applied > 0 || moved_outside
 }
 
+/// Whether `event` is what a person does in the main window, the pointer over `hovered`: it makes a
+/// movement of the image it asks. Not the pointer over the panel of the debugging: a person who reads
+/// the measures would replace them by those of the panel.
+fn makes_a_movement(event: &PlatformEvent<'_>, hovered: Option<Hit>) -> bool {
+    match event {
+        PlatformEvent::PointerMoved { .. }
+        | PlatformEvent::MouseButton { .. }
+        | PlatformEvent::Motion { .. }
+        | PlatformEvent::Wheel { .. } => {
+            !matches!(hovered, Some(Hit::Debug(piece)) if piece.in_panel())
+        }
+        PlatformEvent::Touch { .. } | PlatformEvent::Key { .. } | PlatformEvent::Text { .. } => {
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The host of the engine once joined, or what the editor opens with in its place.
 struct JoinedHost {
     settings: crate::engine_settings::EngineSettings,
@@ -13017,19 +13035,9 @@ impl App {
             running.system_dark.0 = *dark;
             running.woken = true;
         }
-        // What a person does in the main window makes a movement of the image it asks.
         if let Some(running) = self.running.as_mut()
             && id == running.window.id()
-            && matches!(
-                event,
-                PlatformEvent::PointerMoved { .. }
-                    | PlatformEvent::MouseButton { .. }
-                    | PlatformEvent::Motion { .. }
-                    | PlatformEvent::Wheel { .. }
-                    | PlatformEvent::Touch { .. }
-                    | PlatformEvent::Key { .. }
-                    | PlatformEvent::Text { .. }
-            )
+            && makes_a_movement(event, running.ui.hovered)
         {
             running.movement.act(Instant::now());
         }
@@ -14579,6 +14587,25 @@ mod tests {
         }));
         assert!(window.shown, "the status bar says the link open");
         assert!(!window.follows, "no setting moved");
+    }
+
+    /// The pointer over a chart of the debugging, read at rest, makes no movement; elsewhere, and a key,
+    /// it does. Fault to see failing: the sample pointed at drawn again, and the images of the panel
+    /// taken for those of the view.
+    #[test]
+    fn reading_the_debugging_makes_no_movement() {
+        let window = t3dd_platform::NativeWindowId(1);
+        let moved = PlatformEvent::PointerMoved {
+            window,
+            position_px: [3.0, 4.0],
+        };
+        let typed = PlatformEvent::Text { window, text: "a" };
+        let chart = Some(Hit::Debug(DebugHit::Chart(crate::debug::Chart::Images)));
+        assert!(!makes_a_movement(&moved, chart));
+        assert!(makes_a_movement(&typed, chart));
+        for over in [None, Some(Hit::Debug(DebugHit::Pill)), Some(Hit::Scene)] {
+            assert!(makes_a_movement(&moved, over), "{over:?}");
+        }
     }
 
     /// A setting another program writes in the host is followed at the next boundary, which applies

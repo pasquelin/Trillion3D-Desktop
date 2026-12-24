@@ -261,6 +261,7 @@ impl NativeWindows for ReferenceNatives {
             position_px: [0, 0],
             scale: self.scale,
             minimized: self.created_minimized,
+            own_close: false,
         })
     }
 
