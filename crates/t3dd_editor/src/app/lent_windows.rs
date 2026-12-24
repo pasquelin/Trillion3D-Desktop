@@ -9,6 +9,8 @@
 //! The main window is asked by a command ([`super::engine_window`]); the others follow it
 //! ([`LentWindows::follow`]), each under its parent. At rest a turn compares, and asks nothing.
 
+use std::rc::{Rc, Weak};
+
 use t3dd_platform::{
     ChildRole, ChildWindow, DisplayKey, DisplaySource, HeaderWindow, NativeCreated, NativeWindowId,
     NativeWindows, WindowChange, WindowClient, WindowError, WindowFrame, WindowHeader, WindowId,
@@ -46,6 +48,9 @@ enum Stage {
 #[derive(Debug)]
 struct Row {
     window: NativeWindowId,
+    /// The window itself: a system may give its identity again to the next one it opens, a menu
+    /// closed as another opens.
+    known: Weak<Known>,
     /// What it is asked with, its title and whether it is shown as last told.
     told: WindowSpec,
     stage: Stage,
@@ -139,7 +144,8 @@ impl LentWindows {
             self.rows.retain(|row| row.stage != Stage::Refused);
         }
         self.rows.retain(|row| {
-            desk.known(row.window).is_some()
+            desk.known(row.window)
+                .is_some_and(|known| row.is_of(&known))
                 || match row.stage {
                     Stage::Refused => false,
                     // Kept while the queue is full, which its loop reads at once.
@@ -153,7 +159,7 @@ impl LentWindows {
             if self.main == Some(known.id()) {
                 continue;
             }
-            match self.rows.iter().position(|row| row.window == known.id()) {
+            match self.rows.iter().position(|row| row.is_of(known)) {
                 Some(place) => {
                     if let Some(row) = self.rows.get_mut(place) {
                         row.tell(known, client);
@@ -166,6 +172,7 @@ impl LentWindows {
                         why = Some(error.to_string());
                         self.rows.push(Row {
                             window: known.id(),
+                            known: Rc::downgrade(known),
                             told: known.asked().clone(),
                             stage: Stage::Refused,
                         });
@@ -179,7 +186,7 @@ impl LentWindows {
     /// Asks the module `known`, over its parent when it is a child.
     fn ask(
         &self,
-        known: &Known,
+        known: &Rc<Known>,
         client: &WindowClient,
         main: WindowId,
     ) -> Result<Row, WindowError> {
@@ -197,6 +204,7 @@ impl LentWindows {
         let id = client.request_create(&told)?;
         Ok(Row {
             window: known.id(),
+            known: Rc::downgrade(known),
             told,
             stage: Stage::Asked(id),
         })
@@ -232,6 +240,11 @@ impl LentWindows {
 }
 
 impl Row {
+    /// Whether it is the row of `known`, never of a window closed since that had its identity.
+    fn is_of(&self, known: &Rc<Known>) -> bool {
+        std::ptr::eq(Rc::as_ptr(known), self.known.as_ptr())
+    }
+
     /// Tells the module the title of `known` and whether it is shown, when they changed. One it does
     /// not take now is told at the next turn, which comes at once.
     fn tell(&mut self, known: &Known, client: &WindowClient) {
@@ -437,6 +450,9 @@ mod tests {
     use crate::desk::{LoopTurn, SystemWindow};
     use crate::test_kit::until;
 
+    /// Fixed (test): the title the windows are given once the module let go of them.
+    const GOES_ON: &str = "goes on";
+
     /// What a test asks of the loop of the editor it plays.
     enum Step {
         /// The module holds the main window under this identity.
@@ -594,6 +610,10 @@ mod tests {
         fn exiting(&mut self, out: &mut dyn NativeWindows) {
             self.host
                 .exiting(&mut self.windows.lending(&self.desk, out));
+            for window in self.held.iter().flatten() {
+                window.set_title(GOES_ON);
+            }
+            self.desk.apply(out);
             self.held.clear();
             self.desk.apply(out);
         }
@@ -623,32 +643,98 @@ mod tests {
         }
     }
 
-    /// `window.list` says every window of the editor, its menus and its palettes comprised, with their
-    /// titles, whether they are shown, and says those closed no more; `window.set` moves one and never
-    /// renames it; one destroyed by a program is closed by the editor, which may keep it open: it is
-    /// listed again. At rest, nothing is allocated. Faults posed: the windows not asked of the module →
-    /// the main one alone listed; the title not told again → the one before listed; a window destroyed
-    /// taken as closed → the editor never asked; a window destroyed closed by the module → the window
-    /// of the system gone under the editor.
-    #[test]
-    fn the_module_window_lists_every_window_of_the_editor() {
+    /// What a test holds of a [`DeskLoop`].
+    struct Played {
+        log: NativeLog,
+        waker: Arc<dyn LoopWaker>,
+        steps: Sender<Step>,
+        closes: Receiver<String>,
+    }
+
+    impl Played {
+        fn play(&self, steps: Vec<Step>) {
+            for step in steps {
+                let _given = self.steps.send(step);
+            }
+            self.waker.wake();
+        }
+    }
+
+    /// The loop of an editor on a system that gives the identity of a window closed to the next.
+    fn desk_loop() -> (Box<DeskLoop>, Played) {
         let log = NativeLog::default();
         let (backend, _events, _passages) = ReferenceBackend::new(log.clone(), vec![one_display()]);
         let waker = backend.waker();
         let (send, steps) = channel();
         let (asked_to_close, closes) = channel();
         let given = Box::new(DeskLoop {
-            backend,
+            backend: backend.reusing_ids(),
             steps,
             asked_to_close,
         });
+        let played = Played {
+            log,
+            waker,
+            steps: send,
+            closes,
+        };
+        (given, played)
+    }
+
+    /// The engine stops under the windows of the editor: the module lets go of them, none is closed
+    /// nor asked to close, and each takes the changes of the editor still. Faults posed: a window
+    /// destroyed closed by the module → closed before its change; those destroyed with the main one
+    /// told to the editor → it is asked to close them.
+    #[test]
+    fn the_windows_of_the_editor_stay_open_once_its_engine_stopped() {
+        let (given, played) = desk_loop();
+        let log = played.log.clone();
+        let played = beside_the_conductor_on(given, &[], move |link, main| {
+            played.play(vec![
+                Step::Main(main),
+                Step::Open(spec("Settings", None)),
+                Step::Open(spec("Colour", Some(ChildRole::Palette))),
+                Step::Open(spec("", Some(ChildRole::Menu))),
+            ]);
+            let held = until(|| {
+                let answer = answered(link, "window.list", "{}");
+                let windows = answer["result"]["windows"].as_array();
+                let open = windows
+                    .into_iter()
+                    .flatten()
+                    .filter(|window| window["state"] == "open");
+                open.count() == 4
+            });
+            assert!(held, "the module holds the four windows");
+            played
+        });
+        let ops: Vec<_> = log.ops().into_iter().map(|(op, _)| op).collect();
+        let changed = ops
+            .iter()
+            .take_while(|op| !matches!(op, NativeOp::Destroyed(_)))
+            .filter(
+                |op| matches!(op, NativeOp::Changed(_, WindowChange::Title(t)) if **t == *GOES_ON),
+            )
+            .count();
+        assert_eq!(changed, 4, "each open after the engine: {ops:?}");
+        let asked: Vec<_> = played.closes.try_iter().collect();
+        assert!(asked.is_empty(), "none asked to close: {asked:?}");
+    }
+
+    /// `window.list` says every window of the editor, its menus and its palettes comprised, with their
+    /// titles, whether they are shown, and says those closed no more; `window.set` moves one and never
+    /// renames it; one destroyed by a program is closed by the editor, which may keep it open: it is
+    /// listed again. A window opened as a menu closes, which the system gives the same identity, is
+    /// another one. At rest, nothing is allocated. Faults posed: the windows not asked of the module →
+    /// the main one alone listed; the title not told again → the one before listed; a window destroyed
+    /// taken as closed → the editor never asked; a window destroyed closed by the module → the window
+    /// of the system gone under the editor; a row known by the identity of the system alone → the new
+    /// window taken for the menu.
+    #[test]
+    fn the_module_window_lists_every_window_of_the_editor() {
+        let (given, played) = desk_loop();
         let seen = beside_the_conductor_on(given, &[], move |link, main| {
-            let play = |steps: Vec<Step>| {
-                for step in steps {
-                    let _given = send.send(step);
-                }
-                waker.wake();
-            };
+            let play = |steps: Vec<Step>| played.play(steps);
             // The windows listed: their title, their identity, whether they are shown.
             let list = || -> Vec<(String, String, bool)> {
                 let answer = answered(link, "window.list", "{}");
@@ -714,11 +800,41 @@ mod tests {
             let _asked = answered(link, "window.set", &set);
             let destroy = format!(r#"{{"id":"{settings}"}}"#);
             let _asked = answered(link, "window.destroy", &destroy);
-            let closed = closes.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
+            let closed = played
+                .closes
+                .recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
             assert_eq!(closed.as_deref(), Ok("Preferences"), "asked of the editor");
             let again = lists(&[("Colour", false), ("Preferences", true), ("editor", true)]);
             assert!(again.iter().all(|(_, id, _)| *id != settings), "lent anew");
-            log.ops().into_iter().map(|(op, _)| op).collect::<Vec<_>>()
+            let id_of = |listed: &[(String, String, bool)], title: &str| {
+                let named = listed.iter().find(|(name, _, _)| name == title);
+                named.map(|(_, id, _)| id.clone())
+            };
+            play(vec![Step::Open(spec("", Some(ChildRole::Menu)))]);
+            let with_menu = lists(&[
+                ("Colour", false),
+                ("Preferences", true),
+                ("editor", true),
+                (MENU, true),
+            ]);
+            // Closed, and another opened in the same turn.
+            play(vec![
+                Step::Close(4),
+                Step::Open(spec("Help", Some(ChildRole::Palette))),
+            ]);
+            let with_help = lists(&[
+                ("Colour", false),
+                ("Help", true),
+                ("Preferences", true),
+                ("editor", true),
+            ]);
+            assert_ne!(
+                id_of(&with_menu, MENU),
+                id_of(&with_help, "Help"),
+                "another window than the menu"
+            );
+            let ops = played.log.ops().into_iter().map(|(op, _)| op);
+            ops.collect::<Vec<_>>()
         });
         let moved = seen
             .iter()
@@ -732,6 +848,6 @@ mod tests {
             .iter()
             .filter(|op| matches!(op, NativeOp::Destroyed(_)))
             .count();
-        assert_eq!(destroyed, 1, "the menu alone closed: {seen:?}");
+        assert_eq!(destroyed, 2, "the menus alone closed: {seen:?}");
     }
 }

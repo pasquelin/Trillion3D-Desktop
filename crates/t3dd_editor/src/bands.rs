@@ -325,42 +325,47 @@ impl Board {
     /// woken; `in_task` tells the tests who draws. Returns once none waits.
     fn help(&self, in_task: bool) {
         while let Some(job) = self.jobs.pop() {
-            let Job {
-                marks,
-                split,
-                band,
-                mut buffers,
-            } = job;
-            let mut draw =
-                || catch_unwind(AssertUnwindSafe(|| buffers.draw(&marks, split, band))).is_ok();
-            #[cfg(not(test))]
-            let drawn = draw();
-            // The tests count what a helper allocates while it draws, which the thread that composes
-            // cannot see.
-            #[cfg(test)]
-            let (drawn, allocations) = {
-                let mut drawn = false;
-                let counted = allocation_counter::measure(|| drawn = draw());
-                (drawn, counted.count_total)
-            };
-            #[cfg(not(test))]
-            let _ = in_task;
-            // The marks let go of before the band goes back: the thread that composes may then fill
-            // them again once every band is back.
-            drop(marks);
-            let done = Done {
-                band,
-                buffers,
-                drawn,
-                #[cfg(test)]
-                allocations,
-                #[cfg(test)]
-                in_task,
-            };
-            // Never full: it has room for every band.
-            let _room = self.done.push(done);
-            self.composer.unpark();
+            self.draw(job, in_task);
         }
+    }
+
+    /// Draws `job` and hands it back to the thread that composes, woken.
+    fn draw(&self, job: Job, in_task: bool) {
+        let Job {
+            marks,
+            split,
+            band,
+            mut buffers,
+        } = job;
+        let mut draw =
+            || catch_unwind(AssertUnwindSafe(|| buffers.draw(&marks, split, band))).is_ok();
+        #[cfg(not(test))]
+        let drawn = draw();
+        // The tests count what a helper allocates while it draws, which the thread that composes
+        // cannot see.
+        #[cfg(test)]
+        let (drawn, allocations) = {
+            let mut drawn = false;
+            let counted = allocation_counter::measure(|| drawn = draw());
+            (drawn, counted.count_total)
+        };
+        #[cfg(not(test))]
+        let _ = in_task;
+        // The marks let go of before the band goes back: the thread that composes may then fill
+        // them again once every band is back.
+        drop(marks);
+        let done = Done {
+            band,
+            buffers,
+            drawn,
+            #[cfg(test)]
+            allocations,
+            #[cfg(test)]
+            in_task,
+        };
+        // Never full: it has room for every band.
+        let _room = self.done.push(done);
+        self.composer.unpark();
     }
 
     /// The work of a thread of the editor that helps: asleep until bands wait, or the view is gone.
@@ -743,16 +748,20 @@ mod tests {
             let (split, out) = laid.unwrap_or_else(|why| panic!("{why}"));
             let job = bands.board.jobs.pop();
             let board = std::sync::Arc::clone(&bands.board);
+            // Kept off the board until it is drawn: the thread that waits, woken meanwhile, would else
+            // take it and draw it itself.
+            let (waits, begun) = std::sync::mpsc::channel();
             let late = std::thread::spawn(move || {
+                let _begun = begun.recv();
                 std::thread::sleep(std::time::Duration::from_millis(30));
                 if let Some(job) = job {
-                    let _room = board.jobs.push(job);
+                    board.draw(job, false);
                 }
-                board.help(false);
             });
             // The values of the theme read once before, as by the image before.
             let _read = crate::theme::chart().view_band_wait_ms;
             let mut got = Err(String::new());
+            let _told = waits.send(());
             let counted = allocation_counter::measure(|| {
                 got = bands.gather(&mut image, split, out);
             });

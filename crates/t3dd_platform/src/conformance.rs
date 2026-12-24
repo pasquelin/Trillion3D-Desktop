@@ -158,6 +158,10 @@ pub struct ReferenceNatives {
     pub refuses_changes: bool,
     /// Whether the system says a window minimised as it makes it; `None`, it does not say.
     pub created_minimized: Option<bool>,
+    /// Whether the next window created takes the identity of the last one destroyed.
+    reuses_ids: bool,
+    /// That identity, not taken again yet.
+    freed: Option<NativeWindowId>,
     /// Where each window is, which gives the display it is on.
     places: Vec<Place>,
     /// The display the system gives every window, whatever its place, when set.
@@ -207,6 +211,8 @@ impl ReferenceNatives {
             scale: 1.0,
             refuses_changes: false,
             created_minimized: None,
+            reuses_ids: false,
+            freed: None,
             places: Vec::new(),
             gives_display: None,
         }
@@ -232,8 +238,11 @@ impl NativeWindows for ReferenceNatives {
         spec: &WindowSpec,
         parent: Option<NativeWindowId>,
     ) -> Result<NativeCreated, WindowError> {
-        let id = NativeWindowId(self.next);
-        self.next += 1;
+        let id = self.freed.take().unwrap_or_else(|| {
+            let id = NativeWindowId(self.next);
+            self.next += 1;
+            id
+        });
         self.log.write(match parent {
             Some(parent) => NativeOp::CreatedOver(id, parent),
             None => NativeOp::Created(id),
@@ -284,6 +293,7 @@ impl NativeWindows for ReferenceNatives {
         }
         self.log.write(NativeOp::Destroyed(id));
         self.places.retain(|place| place.id != id);
+        self.freed = self.reuses_ids.then_some(id);
     }
 
     fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive> {
@@ -474,6 +484,14 @@ impl ReferenceBackend {
             passages: Arc::clone(&passages),
         };
         (backend, send, passages)
+    }
+
+    /// The same, the next window created given the identity of the last one destroyed, as a system
+    /// does whose identity is an address.
+    #[must_use]
+    pub fn reusing_ids(mut self) -> Self {
+        self.natives.reuses_ids = true;
+        self
     }
 
     /// One passage: the events, then the requests.
