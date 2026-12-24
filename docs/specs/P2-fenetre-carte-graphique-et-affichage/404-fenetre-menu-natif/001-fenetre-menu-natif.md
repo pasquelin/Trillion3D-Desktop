@@ -81,4 +81,31 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**La part macOS est codée. Aucun menu ne s'est encore ouvert dans une vraie fenêtre.** Les parts Windows et Linux ne sont pas faites : elles attendent la question 13. Là, le service répond « non disponible » par son nom.
+
+| Critère de fin | Résultat |
+|----------------|----------|
+| 1. Le menu du clic droit et la barre, d'une seule table | en partie : la barre et le menu sont faits et relus dans AppKit (`tests/system_menus.rs`) ; l'ouverture à l'écran n'est pas essayée |
+| 2. Essais nommés, faute vue rouge | en partie : trois sur quatre ; `context_menu_keeps_presenting` est écrit, jamais lancé |
+| 3. Rien au repos | tenu : `a_menu_at_rest_calls_nothing_and_allocates_nothing` |
+| 4. Aucun `unsafe` neuf | tenu |
+| 5. Windows et Linux | tenu : tout compile, essai `menus_answer_on_every_system` |
+| 6. Passe en fenêtre vraie | non faite : elle attend l'accord du mainteneur |
+
+**Contrôle par GitHub** (2026-12-24, tête `53cdc0eef`, `develop` compris) : Linux et macOS verts (passage 51547008726) ; Linux, macOS et Windows verts (passage 51547015447).
+
+**Fautes vues rouges** (passages 51531873573 et 51547023893, branche jamais fusionnée) : les dix-huit essais neufs qui tournent sans fenêtre, et `system_ui_off_costs_nothing`, étendu aux menus. Deux essais d'attente (`a_wait_ends_with_the_menu_and_says_pending_at_its_end` et `a_menu_of_the_right_click_is_awaited_by_a_command`) dépendent du rythme des fils : leur faute est restée verte dans une partie des passages.
+
+**Ce que les essais ont fait corriger** : `muda` ne retire jamais un raccourci d'une ligne déjà faite. Un raccourci changé refait donc la barre.
+
+### L'essai à faire dans une vraie fenêtre
+
+1. Sur un Mac avec un écran, lance `T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test context_menu`.
+2. Ne touche ni la souris ni le clavier. Un menu s'ouvre une seconde, se ferme, puis un second s'ouvre et se ferme.
+3. Lance ensuite un jeu qui prend `system_ui` et dont l'image bouge. Demande un menu par `system_ui.context_menu.create`.
+4. Vérifie à l'œil que l'image bouge encore pendant que le menu est ouvert.
+5. Choisis une ligne à la souris, puis une autre au clavier. Vérifie que `system_ui.context_menu.wait` rend la bonne ligne.
+6. Ouvre un menu près du bord bas et du bord droit. Vérifie qu'il reste entier à l'écran.
+7. Montre une barre par `system_ui.app_menu.set`. Vérifie « Fenêtre », « Aide », un raccourci et une coche, puis rends la barre.
+
+**Reste** : la passe en fenêtre vraie ; les parts Windows et Linux (question 13) ; l'emploi par l'éditeur (spec 358) ; la relecture complète avant la fusion.
