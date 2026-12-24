@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_system_ui"
-description = "The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it."
+description = "The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it; the alerts of the system, its boxes of files, and its notifications."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -28,6 +28,10 @@ requires = ["window"]
 active-by-default = false
 initial-state = { development = "on", shipped = "on" }
 
+[features]
+# An alert and a box of files made and never shown, for the tests on the main thread.
+test-support = []
+
 [dependencies]
 # What a window asks and what the main thread last did, exchanged whole between threads.
 arc-swap = { workspace = true }
@@ -44,10 +48,14 @@ t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 
 # The buttons of the system, moved by the boundary crate; the press being received and the choice of
-# the person for a double click, read by the safe methods of AppKit and Foundation.
+# the person for a double click, read by the safe methods of AppKit and Foundation. The alerts of the
+# system and its boxes of files, made by the same safe methods; the bundle the notifications ask for.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { workspace = true, features = ["NSApplication", "NSEvent", "NSResponder"] }
-objc2-foundation = { workspace = true, features = ["NSString", "NSUserDefaults"] }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "objc2-uniform-type-identifiers"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSString", "NSURL", "NSUserDefaults"] }
+# The types of the files a box of files lets choose.
+objc2-uniform-type-identifiers = { workspace = true }
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
 # Where the content of the title bar of the system was, once the full screen is given back.
 t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
@@ -63,9 +71,10 @@ t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_platform = { path = "../t3dd_platform", features = ["conformance", "test-support"] }
+t3dd_system_ui = { path = ".", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
-# The arguments of the program without the harness (`window_header`).
+# The arguments of the programs without the harness.
 libtest-mimic = { workspace = true }
 # The handle of the window of the tests, which has none.
 raw-window-handle = { workspace = true }
@@ -75,6 +84,36 @@ raw-window-handle = { workspace = true }
 [[test]]
 name = "window_header"
 path = "tests/window_header.rs"
+harness = false
+
+# What the tests read in the boxes of AppKit, and the keys they press.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+dispatch2 = { workspace = true, features = ["alloc"] }
+objc2-app-kit = { workspace = true, features = ["NSGraphicsContext"] }
+objc2-foundation = { workspace = true, features = ["NSGeometry"] }
+
+# The alerts of the system made and read back on the main thread: none shown.
+[[test]]
+name = "system_alerts"
+path = "tests/system_alerts.rs"
+harness = false
+
+# The alerts of the system over a real window; run only when asked.
+[[test]]
+name = "window_alert"
+path = "tests/window_alert.rs"
+harness = false
+
+# The boxes of files of the system made and read back on the main thread: none shown.
+[[test]]
+name = "system_file_dialogs"
+path = "tests/system_file_dialogs.rs"
+harness = false
+
+# The boxes of files of the system over a real window; run only when asked.
+[[test]]
+name = "window_file_dialog"
+path = "tests/window_file_dialog.rs"
 harness = false
 
 [lints]

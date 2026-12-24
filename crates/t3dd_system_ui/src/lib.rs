@@ -1,6 +1,10 @@
 //! The module `system_ui`: the header of a window drawn by the interface, with the three buttons of
 //! the system (close, minimize, zoom) on it
-//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md`).
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md`);
+//! the alerts of the system, and its notifications
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md`);
+//! its boxes of files
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md`).
 //!
 //! The interface draws its header in a window created with `header: own`. It says here where the row
 //! of the buttons is ([`SystemUi::set_row`]) and by which parts the window is dragged
@@ -8,27 +12,59 @@
 //! buttons stay the system's, which draws them, answers their clicks and reads them to a screen
 //! reader.
 //!
+//! An alert ([`SystemUi::open_alert`]) is a box of the system over a window: a question, or a word to
+//! a person. Its answer is read by its number ([`SystemUi::alert`]); no command chooses a button. A
+//! notification ([`SystemUi::notify`]) speaks to a person who is in another program; today each is
+//! refused, and the refusal is said.
+//!
+//! A box of files ([`SystemUi::open_file_dialog`]) lets a person choose files, a file to save to, or a
+//! folder. Its answer is read the same way ([`SystemUi::file_dialog`]); no command chooses in it.
+//!
 //! Served under macOS. On another system the module runs and says it is not available
-//! ([`SystemUi::available`]); a window that asks `header: own` is refused there by its name.
+//! ([`SystemUi::available`]); a window that asks `header: own` is refused there by its name,
+//! an alert is left to the dialog of the interface, and a box of files is refused.
 //!
 //! The module serves the windows of the module `window`. A program whose interface draws outside of
 //! the world takes the service by `SystemUiModule::new`.
 //!
 //! At rest it costs nothing: no thread, no timer, no point of service; the loop of the windows
-//! wakes for it only while a change of the full screen settles.
+//! wakes for it only while a change of the full screen settles, or while a box cannot show yet.
 
+pub mod alert;
+pub(crate) mod alert_commands;
+pub(crate) mod asked;
 pub(crate) mod commands;
+pub mod file_dialog;
+pub(crate) mod file_dialog_commands;
 pub mod module;
 #[cfg(test)]
 mod module_tests;
+pub mod notification;
+pub(crate) mod notification_commands;
 pub mod settings;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod shell;
 pub mod state;
+#[cfg(all(
+    target_os = "macos",
+    any(test, all(feature = "test-support", debug_assertions))
+))]
+pub mod test_support;
 
+pub use alert::{
+    AlertAnswer, AlertButton, AlertLevel, AlertOrigin, AlertRequest, AlertRole, AlertState,
+    AlertView,
+};
+pub use asked::AnswerOrigin;
+pub use file_dialog::{
+    FileDialogAnswer, FileDialogKind, FileDialogRequest, FileDialogState, FileDialogView,
+    FileFilter,
+};
 pub use module::{MODULE, MODULE_NAME, SystemUiModule, system_ui};
+pub use notification::{NotificationAnswer, NotificationRefusal, NotificationRequest};
 pub use settings::{
     BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSettings,
+    NotificationSettings, OsDialogSettings,
 };
 pub use state::{ButtonsPlace, FullScreenBar, SystemButtonsState, SystemUi};
 
@@ -47,5 +83,25 @@ pub mod codes {
         pub ROW_INVALID = "system_ui.buttons.row_invalid";
         /// The header of this window is the system's: create the window with `header: own`.
         pub HEADER_NOT_OWN = "system_ui.buttons.header_not_own";
+        /// The request does not make an alert; the message names the rule.
+        pub ALERT_INVALID = "system_ui.alert.invalid";
+        /// Enter would press the button that loses work: mark another one.
+        pub ALERT_DESTRUCTIVE_DEFAULT = "system_ui.alert_destructive_default";
+        /// No alert of this request is kept, or it is answered already.
+        pub ALERT_UNKNOWN = "system_ui.alert.unknown";
+        /// A person alone may choose a button of this alert.
+        pub ALERT_PERSON_ONLY = "system_ui.alert.person_only";
+        /// The request does not make a box of files; the message names the rule.
+        pub FILE_DIALOG_INVALID = "system_ui.file_dialog.invalid";
+        /// No box of files of this request is kept.
+        pub FILE_DIALOG_UNKNOWN = "system_ui.file_dialog.unknown";
+        /// Too many boxes of the system wait for an answer: answer or close one.
+        pub BUSY = "system_ui.busy";
+        /// The request does not make a notification.
+        pub NOTIFICATION_INVALID = "system_ui.notification.invalid";
+        /// The notifications of the system are switched off by `system_ui.notification.enabled`.
+        pub NOTIFICATION_DISABLED = "system_ui.notification.disabled";
+        /// The program does not run from a bundle, which the system asks for to show a notification.
+        pub NOTIFICATION_NO_BUNDLE = "system_ui.notification.no_bundle";
     }
 }

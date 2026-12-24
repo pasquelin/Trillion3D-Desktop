@@ -369,13 +369,12 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
 14. **(amendement `014-les-surfaces-du-systeme-dec-275` ; retirée à la reprise.)** La question des bulles d'aide est posée **une seule
     fois**, par le design de l'interface (sa question 14) ; ce design en sert la réponse (14.16).
 
-15. **(amendement `014-les-surfaces-du-systeme-dec-275`, repris après sa conformité ; ouverte.) Les notifications du système (par
+15. **(amendement `014-les-surfaces-du-systeme-dec-275`, repris après sa conformité.) Les notifications du système (par
     exemple « l'import est fini » quand vous êtes dans un autre programme) : que faire pendant le
     développement, et quand le système les refuse ?**
 
-    **Reportée (DEC-276) : posée au mainteneur au départ du lot `fenetre-alertes-notifications` ; rien
-    du paquet ni de l'inscription de développement ne se code avant sa réponse ; le reste du lot n'en
-    dépend pas.**
+    **Tranchée le 2026-12-24 : un petit paquet local.** Le choix est écrit dans la spec
+    `405-fenetre-alertes-et-notifications`, sous « Choix du mainteneur ».
 
     **Ce que cela change pour vous.** Si vous voyez les notifications du système pendant que l'éditeur
     est en développement, et ce que le moteur pose pour cela sur votre machine.
