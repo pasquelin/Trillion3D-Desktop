@@ -345,8 +345,8 @@ impl AppKitMenus {
         }
     }
 
-    /// Gives back the bar the system had; the one another owner put since stays, and our menus leave
-    /// their places all the same.
+    /// Gives back the bar the system had; the one another owner put since stays, and our menu
+    /// of the help leaves its place all the same.
     fn give_back(&mut self, main: MainThreadMarker) {
         if self.bar.is_none() {
             return;

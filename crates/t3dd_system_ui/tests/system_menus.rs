@@ -353,8 +353,8 @@ mod apple {
         ui: &SystemUi,
         theirs: &(Vec<Seen>, [bool; 2]),
     ) -> Result<(), String> {
-        // The menu of the help of ours is still in its place as the other bar comes: none is asked at
-        // once, then after a table.
+        // The menu of the help of ours is still in its place as the other bar comes: none is asked
+        // at once, then after a table.
         for shown_again in [false, true] {
             ask(desk, ui, Some(table()))?;
             if put_theirs(desk)? != *theirs {
