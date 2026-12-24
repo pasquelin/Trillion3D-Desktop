@@ -23,13 +23,15 @@ use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_base::{CodeList, HostKind, HostProfile, exit_status};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallSource, CommandError, CommandSet, EVENT_SUBSCRIBE, Grants,
-    JobState, Registry, Status, WakeThroughRegistry, WrittenEnvelope,
+    AuthorKind, CallOrigin, CallSource, ClientSession, CommandError, CommandSet, EVENT_SUBSCRIBE,
+    Grants, JobState, Registry, Status, WakeThroughRegistry, WrittenEnvelope,
 };
 use t3dd_engine::{
     HostLaunch, LaunchGrants, MainTrackHolder, ProgramCommands, ServedBy, error_text, start,
 };
-use t3dd_link::{ClientCall, ClientIdentity, HostAnnouncement, LinkClient, LinkSettings};
+use t3dd_link::{
+    ClientCall, ClientIdentity, HostAnnouncement, LinkClient, LinkSettings, SessionToken,
+};
 use t3dd_mcp::{GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads};
 use t3dd_process_transport::{CallSettings, LaunchDescription, LaunchSource, provider_declaration};
 use t3dd_reflect::{Reflect, value_as};
@@ -741,6 +743,8 @@ fn identity_of(cli: &CliSettings, terminal: bool) -> ClientIdentity {
         client: CLIENT_NAME.to_owned(),
         terminal,
         resume: None,
+        session: None,
+        scopes: None,
         wait: Some(cli.call_timeout()),
     }
 }
@@ -967,11 +971,8 @@ fn attach(
 ) -> Result<RemoteHost, CommandError> {
     let dir = context.private_dir.clone().unwrap_or_default();
     // A host named is the only one tried.
-    let pid = asked.and_then(|asked| asked.parse::<u32>().ok());
     let hosts = announced_hosts_where(&dir, |file, announcement| {
-        asked.is_none_or(|asked| {
-            Some(announcement.pid) == pid || file == std::path::Path::new(asked)
-        })
+        asked.is_none_or(|asked| crate::hosts::names(asked, file, announcement))
     })
     .map_err(|error| unreadable(&dir, &error))?;
     let announcement = choose_host(&hosts, asked, &dir)?;
@@ -1587,7 +1588,18 @@ fn serve_mcp(
 ) -> u8 {
     let cli = context.cli.locked().clone();
     let settings = context.mcp.locked().clone();
-    let identity = identity_of(&cli, false);
+    // The one way out of the registry, with the scopes of `mcp.grants` (and `--grant`): the
+    // registry judges each call of the bridge by them, and the host is asked to hold it to them.
+    let source = served.agent_source(settings.grants());
+    let grants = source.grants();
+    let identity = ClientIdentity {
+        // Without random bytes of the system, no accord for the session: each change is asked.
+        session: SessionToken::draw().ok().map(|secret| ClientSession {
+            key: secret.to_text().into(),
+        }),
+        scopes: Some(grants),
+        ..identity_of(&cli, false)
+    };
     let mut launched: Option<HeldHost> = None;
     let (remote, no_host) = match launch {
         Some((program, arguments)) => {
@@ -1635,10 +1647,6 @@ fn serve_mcp(
         t3dd_base::say_error!("warning: {said}");
     }
     let threads = HostThreads(served);
-    // The one way out of the registry, with the scopes of `mcp.grants` (and `--grant`): the
-    // registry judges each call of the bridge by them.
-    let source = served.agent_source(settings.grants());
-    let grants = source.grants();
     let Some(gate) = open_gate(served, source, &settings, &threads) else {
         return exit_status::FAILED;
     };

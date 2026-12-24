@@ -83,6 +83,7 @@
 //! extension of tasks of MCP is served by the tool, with the link of the host (`commandes-L6`);
 //! until then a client follows a job by its ticket and `job.wait`.
 
+mod client_config;
 mod gate_host;
 mod host;
 mod pages;
@@ -96,6 +97,7 @@ mod settings;
 mod settings_inbox;
 mod subscriptions;
 
+pub use client_config::client_config;
 pub use gate_host::GateHost;
 pub use host::{HostCall, McpHost, TraceContext};
 pub use plan_b::{

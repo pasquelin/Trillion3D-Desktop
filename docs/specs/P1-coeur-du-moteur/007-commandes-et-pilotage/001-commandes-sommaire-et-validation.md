@@ -426,6 +426,7 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 |------------|---------|------------------|---------|-------------------------------|---------|--------------|
 | `serde` | 1.0.229 | sans `derive` dans `t3dd_command` : ses traits seulement, pour le `DeserializeSeed` et le `Serialize` réfléchis (§3.3.1) | MIT OR Apache-2.0 | toutes dans la liste blanche | admise | `t3dd_command` ; l'outil `t3dd` (ses propres messages) |
 | `serde_json` | 1.0.154 | `preserve_order` | MIT OR Apache-2.0 | idem | admise | idem |
+| `base64` | 0.23.1 | défaut | MIT OR Apache-2.0 | aucune | admise | `t3dd_command` : les octets d'une image dans un résultat JSON (`EX-10`), que MCP rend en bloc `image` |
 | `tokio` | 1.54.1 | sans défaut ; `rt`, `net`, `io-util`, `time`, `sync` ; `io-std` dans l'outil seulement | MIT | idem | admise | outil `t3dd` ; jamais dans `t3dd_link` : la forme C n'est pas retenue (§3.1.1) |
 | `mio` | 1.2.5 | sans défaut ; `os-poll`, `net`, `os-ext` | MIT | `libc` : MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link` : la forme B est retenue (§3.1.1, mesure des bancs préparatoires) |
 | `nix` | 0.32.0 (2026-11-17) | sans défaut ; `socket`, `user` | MIT | `bitflags`, `cfg-if`, `cfg_aliases` 0.2.2, `libc`, `memoffset` : MIT ou MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link` (forme B retenue) : identité du pair sous macOS et Linux |

@@ -297,6 +297,16 @@ struct Parked {
     plan: String,
     /// A person approved: its source takes it again, with itself (`service_waits`).
     approved: bool,
+    asker: Asker,
+}
+
+/// Who asks for a call parked, as the person reads it.
+#[derive(Clone, Default)]
+pub(crate) struct Asker {
+    /// The name its client gives itself.
+    client: String,
+    /// Its client, when an accord for the session would cover the call.
+    session: Option<crate::consent::ClientSession>,
 }
 
 impl Parked {
@@ -313,6 +323,12 @@ pub(crate) struct ParkedView {
     pub(crate) plan: String,
     /// The source of the call: a replay names its job.
     pub(crate) source: SourceId,
+    /// The name its client gives itself.
+    pub(crate) client: String,
+    /// Its arguments, as JSON.
+    pub(crate) args: String,
+    /// Whether an accord for the session would cover it.
+    pub(crate) coverable: bool,
 }
 
 impl Confirmations {
@@ -398,8 +414,7 @@ impl Confirmations {
     /// time are given back in `expired`.
     fn park(
         &self,
-        call: Box<Envelope>,
-        plan: String,
+        (call, plan, asker): (Box<Envelope>, String, Asker),
         now_ns: u64,
         ttl_ns: u64,
         expired: &mut Vec<Expired>,
@@ -422,6 +437,7 @@ impl Confirmations {
             expires_ns,
             plan,
             approved: false,
+            asker,
         });
         let nearer = self.nearest_expiry.fetch_min(expires_ns, Ordering::AcqRel) > expires_ns;
         Ok((token, nearer))
@@ -444,6 +460,35 @@ impl Confirmations {
         let taken = place.take().map(|parked| parked.call);
         self.set_nearest(&table);
         taken
+    }
+
+    /// Who asks for the call of `token`, while it still waits.
+    fn asker(&self, token: u64, now_ns: u64) -> Option<Asker> {
+        let table = self.table.lock().ok()?;
+        table
+            .places
+            .iter()
+            .flatten()
+            .find(|parked| parked.token == token && parked.waits(now_ns))
+            .map(|parked| parked.asker.clone())
+    }
+
+    /// The calls still waiting that the accord of the client `session` covers.
+    fn covered_by(&self, session: &crate::consent::ClientSession, now_ns: u64) -> Vec<u64> {
+        self.table.lock().map_or_else(
+            |_| Vec::new(),
+            |table| {
+                table
+                    .places
+                    .iter()
+                    .flatten()
+                    .filter(|parked| {
+                        parked.waits(now_ns) && parked.asker.session.as_ref() == Some(session)
+                    })
+                    .map(|parked| parked.token)
+                    .collect()
+            },
+        )
     }
 
     /// Marks the call of `token` approved: its source takes it again. Its source.
@@ -616,6 +661,14 @@ impl Confirmations {
                         command: parked.call.command,
                         plan: parked.plan.clone(),
                         source: parked.call.invocation.source,
+                        client: parked.asker.client.clone(),
+                        args: parked
+                            .call
+                            .args
+                            .as_deref()
+                            .and_then(|args| serde_json::to_string(&ValueToSerde(args)).ok())
+                            .unwrap_or_default(),
+                        coverable: parked.asker.session.is_some(),
                     })
                     .collect()
             })
@@ -696,6 +749,24 @@ pub(crate) fn key_out_of_bounds() -> CommandError {
     CommandError::new(
         codes::INVALID_ARGUMENTS,
         t3dd_base::message!("the key of request is empty or longer than {most} bytes", most = REQUEST_KEY_MAX_BYTES; hint = "a key of request holds 1 to {most} bytes: a UUID fits"),
+    )
+}
+
+/// Fixed (structure): the commands by which a person answers for a program: refused at once to any
+/// source without the scope `approve`, whatever its classes, never shown to a person as a request.
+const PERSON_COMMANDS: [&str; 3] = [
+    crate::CONFIRMATION_APPROVE,
+    crate::CONFIRMATION_REJECT,
+    crate::CONFIRMATION_SESSION_REMOVE,
+];
+
+/// The refusal of a command reserved to the scope `approve`.
+pub(crate) fn not_a_person() -> CommandError {
+    CommandError::new(
+        codes::PERMISSION_DENIED,
+        t3dd_base::message!(
+            "the scope approve is reserved to a person at the interface or a terminal"
+        ),
     )
 }
 
@@ -785,6 +856,9 @@ impl Registry {
                 t3dd_base::message!("a remote origin sends game actions only"),
             ));
         }
+        if PERSON_COMMANDS.contains(&decl.name) && !source.grants.approve() {
+            return Err(not_a_person());
+        }
         let mut confirm = self.admit(id, decl, source.grants, decl.gate_check.is_none())?;
         self.check_available(decl, envelope.track, envelope.invocation)?;
         // 4. The arguments, then the stamp of a game action. Read from JSON, they go into the
@@ -827,7 +901,35 @@ impl Registry {
         if let Some(field) = decl.switches_module {
             self.admit_switch(decl, field, args, source.grants)?;
         }
-        self.finish_check(source, request, envelope, decl, id, typed, confirm)
+        // Asked of a person: whether her accord for the session covers it, or would.
+        let under = confirm
+            .then(|| self.grants_under_accord(source, decl, request))
+            .flatten()
+            .filter(|under| {
+                let admitted = match decl.gate_check {
+                    Some(check) => check(self, args, *under),
+                    None => Self::admit_scopes(decl, *under, true),
+                };
+                admitted.is_ok_and(|waits| !waits)
+                    && decl
+                        .switches_module
+                        .is_none_or(|field| self.admit_switch(decl, field, args, *under).is_ok())
+            });
+        let mut grants = source.grants;
+        if let Some(under) = under
+            && self.has_accord(source)
+        {
+            (confirm, grants) = (false, under);
+        }
+        self.finish_check(
+            source,
+            request,
+            envelope,
+            decl,
+            id,
+            typed,
+            (confirm, under.is_some(), grants),
+        )
     }
 
     /// The envelope of a call of the command `command`: one its source keeps for that command,
@@ -966,7 +1068,12 @@ impl Registry {
         }
         // 5. The confirmation, once the key of request is read.
         if asks_person {
-            return Err(self.park_for_confirmation(envelope, decl));
+            // The command of a provider leaves the project: no accord covers it.
+            let asker = Asker {
+                client: source.client.clone(),
+                session: None,
+            };
+            return Err(self.park_for_confirmation(envelope, decl, asker));
         }
         Ok(Checked::Run(decl))
     }
@@ -1117,7 +1224,7 @@ impl Registry {
         decl: &'static CommandDecl,
         id: crate::decl::CommandId,
         typed: Option<&dyn Reflect>,
-        confirm: bool,
+        (confirm, coverable, grants): (bool, bool, Grants),
     ) -> Result<Checked, CommandError> {
         // 6. The key of request, read before the confirmation, the step 5 below
         // (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.1): a call again is never asked of a person twice.
@@ -1130,7 +1237,7 @@ impl Registry {
         if let Some(value) = typed {
             envelope.args = Some(copied_args(decl, envelope, value)?);
         }
-        envelope.grants = source.grants;
+        envelope.grants = grants;
         // The new tool: a connection that saw an older catalogue asks a person first.
         let seen = *source
             .seen_generation
@@ -1176,7 +1283,11 @@ impl Registry {
         }
         // 5. The confirmation, once the key of request is read.
         if asks_person {
-            return Err(self.park_for_confirmation(envelope, decl));
+            let asker = Asker {
+                client: source.client.clone(),
+                session: source.session.clone().filter(|_| coverable && !new_tool),
+            };
+            return Err(self.park_for_confirmation(envelope, decl, asker));
         }
         Ok(Checked::Run(decl))
     }
@@ -1186,6 +1297,7 @@ impl Registry {
         &self,
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
+        asker: Asker,
     ) -> CommandError {
         let now = self.clock.now().0;
         let ttl = u64::from(LiveSettings::get(&self.live.confirmation_ttl_ms)) * NS_PER_MS;
@@ -1212,7 +1324,7 @@ impl Registry {
         let mut expired = Vec::new();
         let parked = self
             .confirmations
-            .park(parked, plan.clone(), now, ttl, &mut expired);
+            .park((parked, plan.clone(), asker), now, ttl, &mut expired);
         self.tell_expired(expired);
         match parked {
             Ok((token, nearer)) => {
@@ -1231,6 +1343,7 @@ impl Registry {
                         0,
                     ],
                 );
+                self.ring_person();
                 CommandError::built(
                     codes::NEEDS_CONFIRMATION,
                     &NEEDS_CONFIRMATION,
@@ -1288,6 +1401,7 @@ impl Registry {
                     call.invocation,
                     [token, RESOLVED_EXPIRED, 0],
                 );
+                self.ring_person();
                 CommandError::new(
                     codes::CONFIRMATION_EXPIRED,
                     t3dd_base::ErrorMessage::Encoded {
@@ -1299,6 +1413,42 @@ impl Registry {
             call.fail(error);
             self.send_out(call);
         }
+    }
+
+    /// `confirmation.ttl_ms`, as it stands.
+    pub(crate) fn confirmation_ttl_ms(&self) -> u32 {
+        LiveSettings::get(&self.live.confirmation_ttl_ms)
+    }
+
+    /// Approves the parked call of `token`, and gives its client the accord of the session: its
+    /// other calls that wait and that the accord covers are approved with it.
+    ///
+    /// # Errors
+    ///
+    /// `command.not_found` when it waits no more; `command.invalid_arguments` for a call no accord
+    /// covers, which still waits.
+    pub(crate) fn approve_for_session(&self, token: u64) -> Result<InvocationId, CommandError> {
+        let now = self.clock.now().0;
+        let Some(asker) = self.confirmations.asker(token, now) else {
+            return Err(built(
+                codes::NOT_FOUND,
+                format!("no confirmation {token:x} waits"),
+            ));
+        };
+        let Some(session) = &asker.session else {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                "this command asks a person each time: approve it alone".to_owned(),
+            ));
+        };
+        let approved = self.approve(token)?;
+        self.accords.give(&session.key, &asker.client);
+        for other in self.confirmations.covered_by(session, now) {
+            // One that ended meanwhile was told already.
+            let _ended = self.approve(other);
+        }
+        self.ring_person();
+        Ok(approved)
     }
 
     /// The time from now until the nearest expiry of a call waiting for a person, on the clock
@@ -1363,6 +1513,7 @@ impl Registry {
             return Err(waits_no_more());
         }
         self.wake_replay(source);
+        self.ring_person();
         Ok(InvocationId::NONE)
     }
 
@@ -1426,6 +1577,7 @@ impl Registry {
             t3dd_base::message!("a person refused the command"),
         ));
         self.send_out(envelope);
+        self.ring_person();
         Ok(invocation)
     }
 

@@ -96,7 +96,7 @@ fn a_client_that_reads_nothing_holds_one_answer() -> Outcome {
     let answer =
         read_while_turning_watched(&mut stepped, &raw, Vec::new(), CALLS_UNREAD, start, watch)?;
     let mut welcome = Vec::new();
-    wire::write_welcome(&mut welcome, u32::MAX, true, u64::MAX);
+    wire::write_welcome(&mut welcome, u32::MAX, true, u64::MAX, None);
     let one = answer + wire::LENGTH_PREFIX_BYTES + welcome.len();
     assert!(
         held.get() <= one,

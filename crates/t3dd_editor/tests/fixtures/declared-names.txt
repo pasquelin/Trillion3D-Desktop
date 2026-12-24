@@ -393,6 +393,7 @@ setting ecs.spatial.spare_pages
 setting editor.calibrator.list_column_share
 setting editor.calibrator.said_bytes
 setting editor.camera.travel_most_m
+setting editor.capture_side_most
 setting editor.chart.about_window_height
 setting editor.chart.about_window_least_height
 setting editor.chart.about_window_least_width

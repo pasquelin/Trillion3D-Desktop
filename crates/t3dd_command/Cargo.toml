@@ -71,6 +71,8 @@ serde_json = { workspace = true }
 # The queues and the wake of a place of a local source, read by one load without a lock and
 # made again at an opening only (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
 arc-swap = { workspace = true }
+# The bytes of the image a command answers, as text (`ImageAnswer`).
+base64 = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the tests that prove the boundary and node 1 allocate nothing.

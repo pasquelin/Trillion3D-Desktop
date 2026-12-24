@@ -140,13 +140,65 @@ pub(crate) fn unreadable(dir: &Path, error: &io::Error) -> CommandError {
     )
 }
 
+/// Whether the text `asked` names the host of `announcement`, announced in `file`: by its process
+/// number, by that file, or by its project.
+pub(crate) fn names(asked: &str, file: &Path, announcement: &HostAnnouncement) -> bool {
+    asked.parse() == Ok(announcement.pid)
+        || file == Path::new(asked)
+        || (!asked.is_empty() && announcement.project == asked)
+}
+
+/// What names the host of `announcement` to a client that comes back later: its project, the same
+/// after a restart; its process number when it has none.
+pub(crate) fn lasting_name(announcement: &HostAnnouncement) -> String {
+    if announcement.project.is_empty() {
+        announcement.pid.to_string()
+    } else {
+        announcement.project.clone()
+    }
+}
+
+/// The host of the project `asked` that answers, among `hosts`: the only one, else its only
+/// editor; `None` when none answers.
+///
+/// # Errors
+///
+/// `host.ambiguous` when several answer and no single editor among them.
+fn of_project<'h>(
+    hosts: &'h [AnnouncedHost],
+    asked: &str,
+) -> Result<Option<&'h AnnouncedHost>, CommandError> {
+    let of = |editor: bool| {
+        hosts.iter().filter(move |host| {
+            host.reachable
+                && host.announcement.project == asked
+                && (!editor || host.announcement.host == t3dd_base::HostKind::Editor.as_str())
+        })
+    };
+    let several = of(false).count();
+    if several <= 1 {
+        return Ok(of(false).next());
+    }
+    let mut editors = of(true);
+    match (editors.next(), editors.next()) {
+        (Some(editor), None) => Ok(Some(editor)),
+        _ => Err(refusal_of(
+            HOST_AMBIGUOUS,
+            &SEVERAL_HOSTS,
+            vec![("count", several.to_string())],
+        )),
+    }
+}
+
 /// The host a call goes to, among `hosts` (announced in `dir`): the one `asked` names — its
-/// process number, or the path of its announcement —, else the only one that answers.
+/// process number, the path of its announcement, or its project (its editor first) —, else the
+/// only one that answers.
 ///
 /// # Errors
 ///
 /// `host.unreachable` when the host named is not announced or does not answer; `host.none` when
-/// none answers; `host.ambiguous` when several do and none is named.
+/// none answers; `host.ambiguous` when several do and none is named, or several of the project
+/// named.
 pub(crate) fn choose_host(
     hosts: &[AnnouncedHost],
     asked: Option<&str>,
@@ -158,6 +210,10 @@ pub(crate) fn choose_host(
         let found = hosts
             .iter()
             .find(|host| Some(host.announcement.pid) == pid || host.file.as_path() == path);
+        let found = match found {
+            Some(host) => Some(host),
+            None => of_project(hosts, asked)?,
+        };
         return match found {
             Some(host) if host.reachable => Ok(host.announcement.clone()),
             // An announcement given by its path outside the folder is read as it is.
@@ -550,6 +606,35 @@ mod tests {
             Some(2)
         );
         assert_ne!(HOST_NONE, codes::UNAVAILABLE);
+    }
+
+    /// A project names its host, its editor before its game; its game alone too; two editors of it
+    /// are refused `host.ambiguous`, and another project names none of them.
+    /// Fault seen: the first host of the project taken, the game.
+    #[test]
+    fn a_project_names_its_editor() {
+        let dir = Path::new("/nowhere");
+        let row = |pid, kind: &str| {
+            let mut announcement = announcement(pid, AnnouncedTransport::Tcp(1), dir);
+            announcement.host = kind.to_owned();
+            AnnouncedHost {
+                announcement,
+                file: dir.join(t3dd_link::announcement_file_name(pid)),
+                reachable: true,
+            }
+        };
+        let chosen = |hosts: &[AnnouncedHost], asked: &str| {
+            choose_host(hosts, Some(asked), dir)
+                .map(|announcement| announcement.pid)
+                .map_err(|error| error.code())
+        };
+        let both = [row(1, "game"), row(2, "editor")];
+        assert_eq!(chosen(&both, "demo"), Ok(2));
+        assert_eq!(chosen(&both[..1], "demo"), Ok(1));
+        let editors = [row(1, "editor"), row(2, "editor")];
+        assert_eq!(chosen(&editors, "demo"), Err(HOST_AMBIGUOUS));
+        assert_eq!(chosen(&both, "other"), Err(HOST_UNREACHABLE));
+        assert_eq!(lasting_name(&both[1].announcement), "demo");
     }
 
     /// A folder missing holds no host.
