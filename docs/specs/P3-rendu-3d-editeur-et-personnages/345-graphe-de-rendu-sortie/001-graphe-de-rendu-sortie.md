@@ -112,6 +112,7 @@ Une branche à part, supprimée depuis, a posé 35 fautes une par une, sous Linu
 - Une faute posée en plus est restée verte : les textures d’une forme jamais mises en place, contre `every_image_leaves_on_a_card_that_keeps_layouts`. La spec ne la demande pas à cet essai, dont la forme n’a aucune texture à elle. Les deux fautes que la spec lui donne sont rouges.
 - Les essais de `t3dd_render_graph` disaient déjà leur faute vue. Ce passage ne les a pas refaits.
 - Passages GitHub : 51481162348, 51483511336, 51485583408.
+- La relecture a posé cinq fautes, sur les quatre essais neufs : chacun est rouge sous sa faute (passage 51493563638). Une d’elles, un second appareil pris pour le premier, laissait vert `a_device_gone_closes_the_outputs_and_the_next_opens_them` : `a_device_replaced_takes_the_outputs_to_the_next` la voit.
 
 ### Le critère de fin (P1.19)
 
