@@ -1,7 +1,7 @@
 # 356 — `editeur-fenetre`
 
 - **Famille** : P3b
-- **État** : EN PARTIE FAIT (fusionné le 2026-12-23) ; le reste est sous « Pas encore fait »
+- **État** : EN PARTIE FAIT (fusionné le 2026-12-23) ; deux points de plus sur la branche du lot (2026-12-24) ; le reste est sous « Pas encore fait »
 - **Ce que c'est** : pas 8
 
 ## Ce que la spec 357 laisse à celle-ci
@@ -90,3 +90,49 @@ menus, ses bulles, le choix d'une couleur et ses panneaux sortis sont des fenêt
   `develop`.
 - **Pas essayé** : aucune fenêtre n'a été ouverte. Les trois défauts corrigés sont établis par lecture.
 - **Défauts connus, suivis** : #256 (une fenêtre couverte puis réduite) et #261 (quatre défauts mineurs).
+
+**Fenêtres prêtées au module `window` et bandes sur l'ordonnanceur, 2026-12-24.** Deux points sur trois sont faits.
+Le redémarrage de l'hôte reste à faire : il demande son propre lot et un choix du mainteneur (« Pas encore fait »).
+
+| Promesse | État | Fichier | Essai |
+|---|---|---|---|
+| `window.list` et `window.*` connaissent toutes les fenêtres de l'éditeur | tenue | `t3dd_editor/src/app/lent_windows.rs`, `app/hosted.rs` | `the_module_window_lists_every_window_of_the_editor` |
+| Une fenêtre reste ouverte si le moteur s'arrête | tenue, établie par lecture | `t3dd_editor/src/desk.rs`, `app/hosted.rs` | aucun essai neuf |
+| Le moteur ne présente rien dans une fenêtre que l'éditeur dessine | tenue | `t3dd_platform/src/client.rs`, `t3dd_present/src/module.rs` | `a_window_with_a_surface_of_its_program_takes_no_output` |
+| Les bandes de la vue sont des tâches de l'ordonnanceur | tenue | `t3dd_editor/src/bands.rs` | `the_bands_are_drawn_by_tasks_of_the_scheduler_of_the_host` |
+| L'attente d'une bande n'alloue rien | tenue | `t3dd_editor/src/bands.rs` | `a_wait_for_a_band_handed_back_late_allocates_nothing_even_the_first_of_a_thread` |
+| Les autres fils dédiés du §5 sont sur l'ordonnanceur | en partie : certains restent dédiés, chacun avec sa raison au §5 | `t3dd_editor/src/answering.rs` | essais d'avant |
+| Redémarrer l'hôte à l'ouverture d'un projet | non tenue | aucun | aucun |
+
+Fautes posées sous macOS, sur une branche supprimée depuis. Les dix sont rouges :
+
+| Faute | Ce que l'essai dit |
+|---|---|
+| Une fenêtre demandée au module n'est pas suivie | la liste n'a que la fenêtre principale |
+| Un titre changé n'est pas redit | la liste garde l'ancien titre |
+| `window.destroy` n'est pas transmis à l'éditeur | aucune fermeture demandée à l'éditeur |
+| Le module ferme lui-même la fenêtre | une autre fenêtre que le menu se ferme |
+| Un programme renomme une fenêtre | « the editor alone names it » |
+| Le suivi alloue à chaque tour | des allocations au repos |
+| Aucune tâche n'est postée | les tâches ne dessinent pas toutes les bandes |
+| Aucun fil n'aide quand l'ordonnanceur s'arrête | « threads help instead » |
+| L'attente passe par un canal de la bibliothèque standard | l'attente alloue |
+| Une fenêtre dessinée par son programme reçoit une sortie | une sortie existe pour elle |
+
+- **GitHub** : Linux et Windows sont verts sur 9ef8e14e9. macOS y a montré deux défauts, corrigés ensuite : un
+  fil d'aide qui allouait à son premier dessin tardif, et un texte de refus écrit hors de son unique fonction. Le
+  passage de la tête de la branche dit l'état final.
+- **Pas essayé** : aucune fenêtre n'a été ouverte. Aucune mesure d'images par seconde n'a été faite.
+- **Relecture complète et conformité** : à faire par des agents neufs.
+
+Essais à faire dans l'éditeur ouvert :
+
+1. Ouvre l'éditeur, puis ses réglages, puis le choix d'une couleur.
+2. Appelle `window.list`. Vérifie que chaque fenêtre ouverte a sa ligne, avec son titre.
+3. Ouvre un menu, puis appelle `window.list`. Vérifie la ligne « menu ». Ferme le menu : la ligne part.
+4. Appelle `window.set` avec une position pour les réglages. Vérifie que la fenêtre se déplace.
+5. Appelle `window.set` avec un titre pour les réglages. Vérifie le refus et sa raison.
+6. Appelle `window.destroy` pour les réglages. Vérifie qu'ils se ferment comme par leur bouton.
+7. Agrandis la vue et déplace la caméra. Vérifie que l'image reste fluide et entière.
+8. Laisse l'éditeur au repos une minute. Vérifie dans le Moniteur d'activité qu'il ne calcule presque rien.
+9. Ouvre un autre projet. Vérifie qu'il s'affiche. Son hôte ne démarre qu'à l'ouverture suivante de l'éditeur.
