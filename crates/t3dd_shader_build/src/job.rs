@@ -59,9 +59,6 @@ const PROBE_FILE: &str = "probe.slang";
 /// Fixed (structure): the entry point of the source that reads the structures.
 const PROBE_ENTRY: &str = "t3dd_probe";
 
-/// Fixed (structure): the characters of the message of a compiler a refusal keeps.
-const MESSAGE_KEPT: usize = 4_096;
-
 /// Fixed (standard): the setting of the deadline, which an end past it names.
 pub(crate) const DEADLINE_SETTING: &str = "shader_build.job.deadline_ms";
 
@@ -798,7 +795,10 @@ impl BuildJob {
         let what = if text.is_empty() {
             format!("the compiler ended without a word ({status})")
         } else {
-            text.chars().take(MESSAGE_KEPT).collect()
+            let most = self.request.options.message_characters;
+            text.chars()
+                .take(usize::try_from(most).unwrap_or(usize::MAX))
+                .collect()
         };
         if let Work::Version(tool) = work {
             return BuildError::new(TOOL_MISSING, without_version(tool.program(), &what));

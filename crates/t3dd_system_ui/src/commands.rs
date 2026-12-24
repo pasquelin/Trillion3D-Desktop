@@ -29,8 +29,8 @@ mod set {
         if served { "system" } else { "absent" }
     }
 
-    /// Fixed (format): the way a box of files takes, in a command: `system` where it is served, else
-    /// `blocked`: the interface draws none in its place.
+    /// Fixed (format): the way a box of files or a surface takes, in a command: `system` where it is
+    /// served, else `blocked`: the engine shows none in its place.
     pub(crate) const fn file_dialog_path(served: bool) -> &'static str {
         if served { "system" } else { "blocked" }
     }
@@ -90,6 +90,18 @@ mod set {
         pub file_dialog: String,
         /// The boxes of files that wait for an answer.
         pub file_dialogs_waiting: u32,
+        /// The way a surface raised over a window takes: `system`, or `blocked` where the engine raises
+        /// none yet.
+        #[reflect(trusted)]
+        pub popup: String,
+        /// The surfaces raised.
+        pub popups_open: u32,
+        /// The hidden windows kept for the next ones.
+        pub popup_pool_windows: u32,
+        /// What the images of those hidden windows take, estimated.
+        pub popup_pool_bytes: u64,
+        /// The windows made while the whole pool was in use (`system_ui.popup.pool`).
+        pub popups_created_beyond_pool: u64,
         /// The rows the system refused, or moved the buttons off.
         pub buttons_unplaced: u64,
         /// The full screens in which the header could not be held.
@@ -124,9 +136,9 @@ mod set {
         }
     }
 
-    /// The headers, the menus, the alerts and the boxes of files of the system: served or not.
+    /// The headers, the surfaces and the menus of the interface; the boxes of the system.
     ///
-    /// Then what did not go as asked.
+    /// Served or not; then what did not go as asked.
     #[command(name = "system_ui.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn system_ui_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Status, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| {
@@ -134,6 +146,7 @@ mod set {
             let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
             let available = state.ui.available();
             let path = path_name(available);
+            let popups = state.ui.popups.state();
             Status {
                 available,
                 reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
@@ -146,6 +159,11 @@ mod set {
                 alerts_waiting: state.ui.alerts.waiting(),
                 file_dialog: file_dialog_path(available).to_owned(),
                 file_dialogs_waiting: state.ui.file_dialogs.waiting(),
+                popup: file_dialog_path(available).to_owned(),
+                popups_open: t3dd_base::saturated_u32(popups.open.len()),
+                popup_pool_windows: t3dd_base::saturated_u32(popups.pool.len()),
+                popup_pool_bytes: popups.pool_bytes(),
+                popups_created_beyond_pool: popups.beyond_pool,
                 buttons_unplaced: count(&counts.unplaced),
                 full_screen_unheld: count(&counts.unheld),
                 full_screen_bar_not_hidden: count(&counts.bar_not_hidden),

@@ -295,6 +295,9 @@ impl SystemUi {
         let request =
             self.alerts
                 .ask(parent, alert, state, &self.shared.values.load().os_dialog)?;
+        if self.available {
+            self.box_opened(crate::popup::SystemBoxKind::Alert);
+        }
         self.windows.wake_loop();
         Ok(request)
     }

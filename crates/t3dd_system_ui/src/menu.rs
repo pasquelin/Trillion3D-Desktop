@@ -240,6 +240,9 @@ pub(crate) struct ContextAsked {
     /// Where its top left corner goes, in pixels from the top left corner of the window.
     pub(crate) at_px: [f64; t3dd_math::PAIR_PARTS],
     pub(crate) rows: MenuRows,
+    /// Whether surfaces close as it comes: the loop hides them before it is opened, which holds the
+    /// main thread.
+    pub(crate) after_surfaces: bool,
 }
 
 /// A request kept: its window, its state, and the rows it showed.
@@ -353,12 +356,13 @@ impl MenuShared {
     }
 
     /// Asks `rows` opened, the menu asked or open before closed: the number of the request.
-    fn ask(
+    pub(crate) fn ask(
         &self,
         window: WindowId,
         at_px: [f64; t3dd_math::PAIR_PARTS],
         rows: MenuRows,
         answers_kept: u32,
+        after_surfaces: bool,
     ) -> u64 {
         let mut requests = self.requests.locked();
         let before = requests.waiting().map(|kept| kept.request);
@@ -381,6 +385,7 @@ impl MenuShared {
             window,
             at_px,
             rows,
+            after_surfaces,
         })));
         drop(requests);
         if let Some(before) = before {
@@ -506,10 +511,10 @@ impl MenuShared {
     }
 
     /// The menu to open, once, its request open from now on; none when nothing is asked, or when it
-    /// was closed before. One whose window is `unmade` stays asked.
+    /// was closed before. One that `waits` stays asked.
     pub(crate) fn take_asked(
         &self,
-        unmade: impl FnOnce(WindowId) -> bool,
+        waits: impl FnOnce(&ContextAsked) -> bool,
     ) -> Option<Arc<ContextAsked>> {
         if self.asked.load().is_none() {
             return None;
@@ -521,7 +526,7 @@ impl MenuShared {
             .of(asked.request)
             .filter(|kept| kept.state == ContextMenuState::Asked);
         if let Some(kept) = kept {
-            if unmade(asked.window) {
+            if waits(&asked) {
                 return None;
             }
             kept.state = ContextMenuState::Open;
@@ -705,7 +710,9 @@ impl SystemUi {
 
     /// Opens `rows` as a menu of the system over `window`, at the next turn of the main thread, under
     /// the rectangle `anchor_px` (pixels from the top left corner of the window; no size for a menu at
-    /// the pointer): the number of the request. A menu asked or open before is closed.
+    /// the pointer): the number of the request. A menu asked or open before is closed, and so are the
+    /// surfaces raised over the windows: a menu asked over one of them opens at the same place of the
+    /// screen, over the window under it.
     ///
     /// The main thread is held while the menu is open; the images and the simulation go on.
     ///
@@ -721,9 +728,12 @@ impl SystemUi {
     ) -> Result<u64, EngineError> {
         self.checked_context_menu(window, anchor_px, &rows)?;
         let at_px = [anchor_px.left, anchor_px.top + anchor_px.height];
+        // A surface closes as the menu comes: the menu goes to the window under it, at the same place.
+        let (window, at_px) = self.popups.state().under(window, at_px);
+        let closes = self.box_opened(crate::popup::SystemBoxKind::Menu);
         let request = self
             .menus
-            .ask(window, at_px, Arc::new(rows), self.menu_values().1);
+            .ask(window, at_px, Arc::new(rows), self.menu_values().1, closes);
         self.windows.wake_loop();
         Ok(request)
     }
@@ -880,14 +890,14 @@ pub(crate) mod tests {
     }
 
     /// The window of the menus of the tests.
-    fn window() -> WindowId {
+    pub(crate) fn window() -> WindowId {
         WindowId::from_raw(t3dd_base::test_support::handle_at(0))
     }
 
     /// Asks a menu of one action of number 7.
     pub(crate) fn ask(menus: &MenuShared) -> u64 {
         let rows = Arc::new(vec![row(7, None, MenuRowKind::Action)]);
-        menus.ask(window(), [20.0, 40.0], rows, 1)
+        menus.ask(window(), [20.0, 40.0], rows, 1, false)
     }
 
     impl MenuShared {

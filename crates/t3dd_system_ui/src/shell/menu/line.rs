@@ -44,8 +44,10 @@ pub(crate) struct MenusLine {
     shown: Option<MenuRows>,
     /// The menu closed by a choice the system has not named yet.
     unnamed: Option<u64>,
-    /// The turn asked: what was said while the main thread was held is served then, or a menu whose
-    /// window is not made yet is tried again.
+    /// The menu left to the turn after the one that saw it, which hides the surfaces it closes.
+    left: Option<u64>,
+    /// The turn asked: what was said while the main thread was held is served then, a menu left opens,
+    /// or one whose window is not made yet is tried again.
     again: Option<Nanos>,
     ended: bool,
 }
@@ -62,6 +64,7 @@ impl MenusLine {
             bridge,
             shown: None,
             unnamed: None,
+            left: None,
             again: None,
             ended: false,
         }
@@ -98,9 +101,16 @@ impl SystemPart for MenusLine {
                 .say_bar_shown(self.shown.clone().filter(|_| shows));
         }
         let mut unmade = false;
-        let asked = self.menus.take_asked(|id| {
+        let left = &mut self.left;
+        let again = &mut self.again;
+        let asked = self.menus.take_asked(|asked| {
+            // The hiding was asked before the menu: a turn that starts now applies it first.
+            if asked.after_surfaces && left.replace(asked.request) != Some(asked.request) {
+                *again = Some(now);
+                return true;
+            }
             // Read before the window is looked for: it may be made between the two.
-            unmade = windows.asked(id) && windows.window(id).is_none();
+            unmade = windows.asked(asked.window) && windows.window(asked.window).is_none();
             unmade
         });
         if unmade && self.again.is_none() {

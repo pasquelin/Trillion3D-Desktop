@@ -407,8 +407,9 @@ controls, `controls.look.accent`), its chart (`editor.chart.*`, `editor.chart_li
 `editor.chart_compact.*`) and those of the module `system_ui`: the header of its
 window (`system_ui.buttons.*`, `system_ui.header.*`, `system_ui.full_screen.*`), the menus
 (`system_ui.menu.*`), the alerts and the boxes of files (`system_ui.os_dialog.*`) and the notifications
-(`system_ui.notification.*`) of the system, six
-sections of the page General. The three
+(`system_ui.notification.*`) of the system, and the lists and bubbles over a window
+(`system_ui.popup.*`, which the lists of the editor do not follow yet), seven sections of the page
+General. The three
 settings `editor.system_buttons.*` of before are now `system_ui.full_screen.pointer_recalls`,
 `.settle_looks` and `.settle_every_ms`: a value you kept under a former name is read under the new
 one. A setting has one name: a

@@ -3,6 +3,8 @@
 //! or a box of files
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md`).
 //!
+//! A window shown without the keyboard goes by the same conversion ([`show_without_focus`]).
+//!
 //! The box is made by the caller, once the window has room for it; this module attaches it to the window and takes it away. Every
 //! message is a safe method of `objc2-app-kit`, on the main thread; the view is taken from the handle
 //! by the one conversion the surface uses (P169, P170), and no `unsafe` is here.
@@ -67,6 +69,31 @@ pub enum SheetOpening {
     NoWindow,
 }
 
+/// Shows `window` over those of its level, the keyboard left to the window that has it: the library of
+/// windows gives it to each window it shows again. Whether the view is in a window.
+///
+/// # Errors
+///
+/// `gpu.surface.window_kind_unsupported`: a handle of another kind than AppKit.
+pub fn show_without_focus(
+    window: &WindowHandle<'_>,
+    _main: MainThreadMarker,
+) -> Result<bool, BridgeError> {
+    let shown = window_of(window)?;
+    if let Some(shown) = &shown {
+        shown.orderFront(None);
+    }
+    Ok(shown.is_some())
+}
+
+/// The window the view of a handle is in; none while it is in none.
+fn window_of(window: &WindowHandle<'_>) -> Result<Option<Retained<NSWindow>>, BridgeError> {
+    let RawWindowHandle::AppKit(handle) = window.as_raw() else {
+        return Err(BridgeError::WindowKindUnsupported);
+    };
+    Ok(appkit_view(view_of(handle.ns_view, window))?.window())
+}
+
 /// Attaches the box `make` gives to `window` and returns at once. `make` is called only when the box
 /// is to show: a window that waits for its turn is asked again and again, and a box costs a call to
 /// another process.
@@ -78,11 +105,7 @@ pub fn open_sheet(
     _main: MainThreadMarker,
     make: BoxMaker<'_>,
 ) -> Result<SheetOpening, BridgeError> {
-    let RawWindowHandle::AppKit(handle) = window.as_raw() else {
-        return Err(BridgeError::WindowKindUnsupported);
-    };
-    let view = appkit_view(view_of(handle.ns_view, window))?;
-    let Some(parent) = view.window() else {
+    let Some(parent) = window_of(window)? else {
         return Ok(SheetOpening::NoWindow);
     };
     if parent.attachedSheet().is_some() {

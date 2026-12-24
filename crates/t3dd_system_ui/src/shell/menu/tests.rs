@@ -10,7 +10,7 @@ use t3dd_base::test_support::allocations_of;
 use t3dd_platform::{HeaderWindow, HeaderWindows, WindowId};
 
 use super::line::{MenusBridge, MenusLine};
-use crate::menu::tests::{Heard, ask, row, shared};
+use crate::menu::tests::{Heard, ask, row, shared, window};
 use crate::menu::{
     ContextMenuState, MenuChoice, MenuFrom, MenuOrigin, MenuRow, MenuRowKind, MenuRows, MenuShared,
     MenuTold,
@@ -240,6 +240,20 @@ fn a_menu_waits_for_a_window_that_is_not_made_yet() {
         tried.serve_at(due.0);
         assert_eq!(tried.line.due(), None);
     }
+}
+
+/// The surfaces a menu closes are hidden by a turn that starts after their closing: the menu, which
+/// holds the main thread, opens at that turn, never at the one that first sees it.
+#[test]
+fn a_menu_opens_once_the_surfaces_it_closes_are_hidden() {
+    let mut tried = Tried::new();
+    let rows = Arc::new(vec![row(7, None, MenuRowKind::Action)]);
+    tried.menus.ask(window(), [20.0, 40.0], rows, 1, true);
+    tried.serve();
+    assert!(tried.system.0.borrow().opened.is_empty());
+    assert_eq!(tried.line.due(), Some(Nanos(5)), "at once");
+    tried.serve();
+    assert_eq!(tried.system.0.borrow().opened.len(), 1);
 }
 
 #[test]

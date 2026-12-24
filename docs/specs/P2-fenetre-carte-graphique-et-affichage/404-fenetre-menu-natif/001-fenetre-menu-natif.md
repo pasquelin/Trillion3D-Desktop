@@ -36,13 +36,13 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | Où | Fichiers |
 |----|----------|
 | `crates/t3dd_system_ui/`, au lot seul | `src/menu.rs`, `src/menu_commands.rs`, `src/shell/menu/`, `tests/system_menus.rs`, `tests/context_menu.rs` |
-| `crates/t3dd_system_ui/`, partagés avec les specs 403, 405 et 406 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` |
+| `crates/t3dd_system_ui/`, partagés avec les specs 403, 405, 406 et 407 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` ; pour fermer les surfaces : `src/popup.rs`, `src/popup_commands.rs`, `src/alert.rs`, `src/file_dialog.rs`, `src/shell/popup/tests.rs` |
 | `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, sa ligne dans `src/lib.rs`, les options de `Cargo.toml` |
 | `examples/p2-fenetre/` | `tests/menu_keeps_presenting.rs`, `Cargo.toml` (dépendances d'essai) |
 | Éditeur, la section des réglages seulement | `src/engine_settings.rs`, `tests/fixtures/declared-names.txt`, `tests/fixtures/engine-sets.txt` |
-| Aide | `docs/help/en/README.md`, `gpu-and-display/system-menus.md`, `gpu-and-display/window-header.md`, `editor/editor.md` |
+| Aide | `docs/help/en/README.md`, `gpu-and-display/system-menus.md`, `gpu-and-display/system-popups.md`, `gpu-and-display/window-header.md`, `editor/editor.md` |
 | Outils | `tools/crates.tsv` et la carte des crates (`docs/regles/16-decoupage-en-crates.md`), `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/lot.yml` (précision 23) |
-| Specs | celle-ci ; l'audit de la carte graphique (spec 010, ligne F37) ; l'outillage de P1 (spec 008, contrôle d'une branche Windows) |
+| Specs | celle-ci ; l'audit de la carte graphique (spec 010, ligne F37) ; les surfaces (spec 407, précision 14) ; l'outillage de P1 (spec 008, contrôle d'une branche Windows) |
 
 **Dépend de** : `fenetre-en-tete` (spec 403), fusionné : le module, sa ligne sur le fil principal.
 
@@ -76,12 +76,13 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 15. **Après un menu, la boucle fait un tour de plus.** La bibliothèque des fenêtres perd les réveils envoyés pendant que le menu est ouvert.
 16. **Limite : un seul lecteur des clics par processus.** `muda` donne tous les clics à un seul endroit. L'éditeur pose le sien : dans l'éditeur, les clics de ces menus vont chez lui jusqu'à la spec 358.
 17. **Quatre réglages** : `system_ui.menu.rows_max`, `.answers_kept`, `.choices_max` et `.wait_max_ms`. L'éditeur les montre dans sa page « Général ».
-18. **La promesse des images (14.7) a deux essais.** `context_menu_keeps_presenting` ne présente rien : sa crate est sous le module `present`. Un fil y lit la fenêtre au rythme des images. `an_open_menu_keeps_the_images_presented` présente vraiment, dans `examples/p2-fenetre`. Un jeu complet y dessine sur la carte graphique pendant que le menu est ouvert. L'essai compte les images présentées, et le plus long temps sans image.
+18. **La promesse des images (14.7) a deux essais.** `context_menu_keeps_presenting` ne présente rien : sa crate est sous le module `present`. Un fil y lit la fenêtre au rythme des images. `an_open_menu_keeps_the_images_presented` fait tourner un jeu complet, dans `examples/p2-fenetre`, pendant qu'un vrai menu est ouvert. Avec une carte au niveau minimal du moteur, les images vont à l'écran par Metal. Sans elle, comme sur les machines de GitHub, elles vont à la réalisation de référence, sans écran : l'essai le dit. L'essai compte les images présentées, et le plus long temps sans image.
 19. **La crate de frontière est `t3dd_metal_bridge`**, et non `t3dd_apple_bridge` que 14.10 et 14.12 nommaient. Cette crate n'existe pas. `t3dd_metal_bridge` tire déjà la vue d'AppKit de la poignée (F21) : le menu réemploie cette conversion, sans `unsafe` neuf. Les boutons (F35) et les feuilles (F38) y sont aussi.
 20. **L'attente d'un menu ne tient aucun fil.** `system_ui.context_menu.wait` regarde, puis rend son fil jusqu'au regard suivant (`system_ui.os_dialog.look_every_ms`). Les alertes et les boîtes de fichiers emploient le même code. Les demandes, elles, restent à part : un menu neuf remplace celui d'avant, une boîte neuve attend son tour.
 21. **Un menu demandé sur une fenêtre pas encore faite attend cette fenêtre.** Il ne se ferme plus à tort.
 22. **Au repos**, un tour du fil principal compare deux pointeurs. Tant qu'un menu à nous existe, il lit aussi la file des clics de `muda`, qui est vide. Il n'alloue rien et ne demande aucun réveil.
 23. **Le contrôle d'une branche Windows** (accepté par l'agent qui conduit). Une branche `lot/windows-<nom>` tourne seulement sous Windows. Avant, elle tournait aussi sous macOS et Linux, que la branche `lot/<nom>` contrôle déjà. Fichier : `.github/workflows/lot.yml`. La règle est écrite dans la spec 008.
+24. **Un menu du clic droit ferme les surfaces** (spec 407), comme une alerte. L'événement `system_ui.os_box_opened` le dit : 2, un menu. Demandé sur une surface, le menu s'ouvre au même endroit de l'écran, sur la fenêtre au-dessous. Il s'ouvre un tour après, pour que la boucle cache d'abord les surfaces. **Limite** : un menu de la barre, ouvert par la personne, ne ferme pas les surfaces. L'avis d'AppKit demanderait un `unsafe`.
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
 

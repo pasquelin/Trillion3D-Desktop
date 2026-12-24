@@ -125,6 +125,8 @@ pub struct BuildOptions {
     pub max_processes: NonZeroU32,
     /// `shader_build.job.deadline_ms`.
     pub deadline: Duration,
+    /// `shader_build.job.message_characters`.
+    pub message_characters: u32,
     /// The programs.
     pub tools: ToolPaths,
     /// `shader_build.slang_version`.

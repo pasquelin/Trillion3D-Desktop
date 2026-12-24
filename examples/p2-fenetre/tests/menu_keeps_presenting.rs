@@ -296,7 +296,8 @@ mod apple {
         let window = windows
             .request_create(&WindowSpec {
                 title: NAME.into(),
-                size_px: Some([640, 480]),
+                // Its test pattern fits a region of the upload ring.
+                size_px: Some([320, 240]),
                 mode: WindowMode::Windowed,
                 decorations: true,
                 header: WindowHeader::System,

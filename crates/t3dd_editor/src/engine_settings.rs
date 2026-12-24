@@ -631,7 +631,7 @@ macro_rules! followed {
 
 /// Fixed (structure): the count of the sets the editor follows, the editor's own, the controls' and
 /// those of the module `system_ui`.
-const FOLLOWED_SETS: usize = 34;
+const FOLLOWED_SETS: usize = 35;
 
 /// Fixed (structure): every set the editor follows, the editor's own, the controls' and those of the
 /// module `system_ui`, in the order of [`FollowedSets`]: what it passes to the host and what the
@@ -657,6 +657,7 @@ pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS
         followed!(own::CameraSettings),
         followed!(t3dd_system_ui::OsDialogSettings),
         followed!(t3dd_system_ui::NotificationSettings),
+        followed!(t3dd_system_ui::PopupSettings),
         followed!(t3dd_system_ui::ButtonsSettings),
         followed!(t3dd_system_ui::HeaderSettings),
         followed!(t3dd_system_ui::FullScreenSettings),
@@ -3547,6 +3548,7 @@ pub(crate) struct FollowedSets {
     pub(crate) camera: Followed<CameraSettings>,
     pub(crate) os_dialog: Followed<t3dd_system_ui::OsDialogSettings>,
     pub(crate) notification: Followed<t3dd_system_ui::NotificationSettings>,
+    pub(crate) popup: Followed<t3dd_system_ui::PopupSettings>,
     pub(crate) header_buttons: Followed<t3dd_system_ui::ButtonsSettings>,
     pub(crate) header: Followed<t3dd_system_ui::HeaderSettings>,
     pub(crate) full_screen: Followed<t3dd_system_ui::FullScreenSettings>,
@@ -3594,6 +3596,7 @@ impl FollowedSets {
             &mut self.camera,
             &mut self.os_dialog,
             &mut self.notification,
+            &mut self.popup,
             &mut self.header_buttons,
             &mut self.header,
             &mut self.full_screen,

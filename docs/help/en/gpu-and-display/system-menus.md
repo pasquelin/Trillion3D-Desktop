@@ -61,6 +61,8 @@ t3dd call system_ui.context_menu.wait --args '{"request":"1","timeout_ms":5000}'
   opens under that rectangle: a button, a field. The menu stays on the screen.
 - One menu at a time: a new one closes the one before. `system_ui.context_menu.list` says the one that
   waits: its request, its window, its rows, and whether it is open.
+- It closes the lists and bubbles raised over the windows ([system-popups.md](system-popups.md)). Asked
+  over one of them, it opens at the same place of the screen, over the window under it.
 - Asked over a window that is not made yet, the menu waits for it. Over a window closed since, it is
   `dismissed`.
 - `create` answers `path: system` and the number of the request, a text (`"1"`). Where the system has no such menu, it
@@ -129,6 +131,8 @@ none: `ui.context_menu(request)` says `Dismissed`.
 - On macOS `Meta+KeyA` is the shortcut of the letter `a`, wherever the keyboard has it: the system knows
   no place of a key.
 - `app_menu_shown` does not see a bar that another owner puts over yours. Give a table again to show it.
+- The bar of menus does not close the lists and bubbles when a person opens one of its menus: the module
+  does not hear it. The menu of the right click closes them.
 - A shortcut is one the system can show. A key it has no sign for shows none; the row is chosen all the
   same.
 
@@ -140,7 +144,7 @@ two pointers and, while a menu of yours lives, looks at the queue of the clicks,
 ## The test that opens a menu
 
 Two tests open a menu over a real window and close it. The second one runs a game that presents its
-images on the graphics card, and measures that they go on while the menu is open. They never run in the
+images, on the graphics card where it meets the floor of the engine, and measures that they go on while the menu is open. They never run in the
 daily check. Leave the mouse and the keyboard alone meanwhile. On a Mac with a screen:
 
 ```

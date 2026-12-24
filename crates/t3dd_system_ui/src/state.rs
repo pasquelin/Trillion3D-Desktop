@@ -20,6 +20,7 @@ use crate::codes;
 use crate::file_dialog::FileDialogShared;
 use crate::menu::MenuShared;
 use crate::notification::NotificationShared;
+use crate::popup::PopupShared;
 use crate::settings::{BandFill, Values};
 
 /// Where the buttons of a window are.
@@ -288,7 +289,7 @@ impl Shared {
 }
 
 /// The headers of the windows, the menus, the alerts, the boxes of files and the notifications of the
-/// system, as the interface asks them from any thread.
+/// system, and the surfaces raised over a window, as the interface asks them from any thread.
 #[derive(Clone, Debug)]
 pub struct SystemUi {
     pub(crate) shared: Arc<Shared>,
@@ -296,6 +297,7 @@ pub struct SystemUi {
     pub(crate) alerts: Arc<AlertShared>,
     pub(crate) file_dialogs: Arc<FileDialogShared>,
     pub(crate) notifications: Arc<NotificationShared>,
+    pub(crate) popups: Arc<PopupShared>,
     pub(crate) windows: WindowClient,
     pub(crate) available: bool,
 }
