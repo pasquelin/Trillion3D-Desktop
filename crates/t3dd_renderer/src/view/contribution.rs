@@ -19,13 +19,13 @@ use crate::scene::card::Generation;
 use crate::scene::intake::ImagesMade;
 use crate::scene::lot::SceneLink;
 use crate::scene::passes::{SceneShape, declare_scene};
-use crate::view::counts::{CountsReader, ViewColor, declare_reading};
+use crate::view::counts::{CountsReader, Followed, ReadView, ViewColor, declare_reading};
 use crate::view::culling::{CullShape, declare_culling};
 use crate::view::desc::{ViewKind, ViewOutputId};
 use crate::view::hooks::{HookId, SectionHooks, ViewFacts, ViewSection};
-use crate::view::passes::ViewValues;
+use crate::view::passes::{ViewValues, names, of_rank};
 use crate::view::resources::{ViewResources, declare_resources};
-use crate::view::sections::{ViewShape, declare_geometry, declare_lighting};
+use crate::view::sections::{ShownNote, ViewShape, declare_geometry, declare_lighting};
 use crate::view::table::ShownView;
 
 /// Fixed (structure): the space of the colour of the views (`render.working_color_space`).
@@ -199,7 +199,7 @@ impl Contribution<'_> {
                 &self.pipelines.views,
             )
             .map_err(refused)?;
-            let mut images = Vec::with_capacity(world.views.len());
+            let mut views = Vec::with_capacity(world.views.len());
             for (part_rank, part) in (0_u32..).zip(&world.views) {
                 let shape = ViewShape {
                     rank,
@@ -213,19 +213,18 @@ impl Contribution<'_> {
                 if shown == Some(part.view) {
                     source = Some((resources.color, part.extent.clone()));
                 }
-                self.view(&mut set, part, &shape, &resources, active)?;
-                let generation = part.view.raw().generation();
-                images.push(ViewColor {
-                    color: resources.color,
-                    generation,
+                let note = ShownNote {
+                    generation: part.view.raw().generation(),
                     shown: Arc::clone(&part.shown),
-                    shape,
-                });
+                    link: Arc::clone(&world.link),
+                };
+                let color = self.view(&mut set, (part, note), &shape, &resources, active)?;
+                views.push(ReadView { color, shape });
             }
             declare_reading(
                 &mut set,
                 world.cull.world,
-                (culled.counts, images),
+                (culled.counts, views),
                 &world.link,
                 &world.reader,
             )
@@ -252,15 +251,15 @@ impl Contribution<'_> {
         set.finish().map_err(refused)
     }
 
-    /// The sections of one view.
+    /// The sections of one view, whose image is said by `note`: how it is followed after them.
     fn view(
         &self,
         set: &mut PassSetBuilder,
-        part: &ShownPart,
+        (part, note): (&ShownPart, ShownNote),
         shape: &ViewShape,
         resources: &ViewResources,
         active: &[Pair],
-    ) -> Result<(), RenderError> {
+    ) -> Result<Followed, RenderError> {
         let facts = ViewFacts {
             view: part.view,
             kind: part.kind,
@@ -272,6 +271,12 @@ impl Contribution<'_> {
                 hook.section() == section && active.contains(&(part.view, *id))
             })
         };
+        // A hook of the view may write its colour, after the passes of the render.
+        let is_hooked = self
+            .hooks
+            .iter()
+            .any(|(id, _)| active.contains(&(part.view, id)));
+        let mut last = None;
         for section in ViewSection::ALL {
             match section {
                 ViewSection::Geometry => {
@@ -280,12 +285,14 @@ impl Contribution<'_> {
                 // Another module lights the view: nothing of the plain light is declared.
                 ViewSection::Lighting if hooks(section).next().is_none() => {
                     let views = &self.pipelines.views;
-                    declare_lighting(set, shape, resources, views);
+                    declare_lighting(set, shape, resources, views, note.clone());
+                    last = Some(of_rank(names::SHADE_PASS, shape.rank));
                 }
                 ViewSection::Helpers => {
                     if let (Some(card), Some(pipelines)) = (&part.helpers, &self.pipelines.helpers)
                     {
                         declare_helpers(set, shape, resources, pipelines, card);
+                        last = last.and(Some(of_rank(names::HELPERS_PASS, shape.rank)));
                     }
                 }
                 // The scene is declared once: its hooks too, with its first view.
@@ -296,7 +303,13 @@ impl Contribution<'_> {
                 hook.declare(&facts, resources, set)?;
             }
         }
-        Ok(())
+        Ok(match last {
+            Some(last) if !is_hooked => Followed::Pass(last),
+            _ => Followed::Color(ViewColor {
+                color: resources.color,
+                note,
+            }),
+        })
     }
 }
 

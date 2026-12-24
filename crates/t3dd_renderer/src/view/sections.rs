@@ -2,6 +2,7 @@
 //! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/004-vues-et-niveaux-de-detail.md`
 //! §3.9): the visibility buffer, then the plain light.
 
+use core::num::NonZeroU32;
 use std::sync::Arc;
 
 use t3dd_gpu::{LoadAction, PipelineId, StoreAction};
@@ -14,7 +15,10 @@ use super::passes::{
     ViewPipelines, ViewValues, arguments, begin, names, of_rank, stamp_of, upload,
 };
 use super::resources::ViewResources;
+use super::table::ShownView;
+use crate::codes::SCENE_NOT_THERE;
 use crate::raster::groups::{GROUPS, draw_of};
+use crate::scene::lot::SceneLink;
 use crate::shaders::generated::{RasterPush, ShadePush};
 
 /// Fixed (format): the side of a group of `shade_plain`, in pixels.
@@ -46,6 +50,16 @@ impl ViewShape {
     pub(crate) fn is_drawn(&self, image: &ImageFacts) -> bool {
         !self.rests || self.values.switch.is_due(image.form())
     }
+}
+
+/// The place that says which image shows a view, and in which texture.
+#[derive(Clone)]
+pub(crate) struct ShownNote {
+    /// The generation of the view.
+    pub(crate) generation: NonZeroU32,
+    pub(crate) shown: Arc<ShownView>,
+    /// The scene, whose lot counts the images.
+    pub(crate) link: Arc<SceneLink>,
 }
 
 /// The visibility buffer, by one indirect draw per group.
@@ -145,6 +159,7 @@ pub fn declare_geometry(
 struct ShadePass {
     pipeline: PipelineId,
     shape: ViewShape,
+    note: ShownNote,
     view: ViewResources,
     scene: BufferRead,
     views: BufferRead,
@@ -186,16 +201,26 @@ impl PassRecord for ShadePass {
         begin(ctx, self.pipeline, &push)?;
         let [width, height] = extent.map(|side| side.div_ceil(SHADE_GROUP_SIDE));
         ctx.recorder().dispatch([width, height, 1]);
+        // Said here, by a pass left out with its view: one that runs without it would name a colour
+        // nothing writes at this image.
+        let image = self.note.link.lots.read(|lot| lot.serial);
+        let image = image.ok_or(RecordFault {
+            code: SCENE_NOT_THERE,
+        })?;
+        if let Some(texture) = ctx.texture(self.color.token()) {
+            self.note.shown.note(self.note.generation, texture, image);
+        }
         Ok(())
     }
 }
 
-/// Declares the section `Lighting` of a view: its colour is written whole.
-pub fn declare_lighting(
+/// Declares the section `Lighting` of a view: its colour is written whole, and `note` says so.
+pub(crate) fn declare_lighting(
     set: &mut PassSetBuilder,
     shape: &ViewShape,
     view: &ViewResources,
     pipelines: &ViewPipelines,
+    note: ShownNote,
 ) {
     const COMPUTE: ReadStage = ReadStage::Compute;
     let mut pass = set.pass(of_rank(names::SHADE_PASS, shape.rank));
@@ -203,6 +228,7 @@ pub fn declare_lighting(
     let record = ShadePass {
         pipeline: pipelines.shade_plain,
         shape: shape.clone(),
+        note,
         view: *view,
         scene: pass.storage_read_buffer(view.scene, COMPUTE),
         views: pass.storage_read_buffer(view.views, COMPUTE),

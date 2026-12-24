@@ -1,12 +1,12 @@
 //! What the elimination counted, read some images later and never waited for: a copy per image to a
 //! ring the processor reads. The same reading says the card is done with the image, so that what it
-//! read may be given to another. The last pass of the views of a world, it says too which texture
-//! their image is in.
+//! read may be given to another. The last pass of the views of a world, it says too that the switch of
+//! each may rest, and which texture the image of a view another module draws is in.
 
-use core::num::{NonZeroU32, NonZeroUsize};
+use core::num::NonZeroUsize;
 use std::sync::Arc;
 
-use t3dd_base::saturated_u64;
+use t3dd_base::{NameKey, saturated_u64};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{
     BufferCopy, BufferRange, BufferRef, GpuDevice, GpuError, ReadOutcome, ReadSource, ReadTicket,
@@ -24,8 +24,7 @@ use crate::scene::lot::SceneLink;
 use crate::shaders::generated::CullCounts;
 use crate::view::desc::ViewOutputId;
 use crate::view::passes::{fault, names, of_rank};
-use crate::view::sections::ViewShape;
-use crate::view::table::ShownView;
+use crate::view::sections::{ShownNote, ViewShape};
 
 /// Fixed (structure): the cases of a ring for each image in flight: one for the image, one for what
 /// waits for the point of service.
@@ -124,14 +123,25 @@ fn counts_bytes(views: usize) -> u64 {
     saturated_u64(views.max(1)) * bytes_of::<CullCounts>()
 }
 
-/// The colour the passes of a view write, `C` naming it in the graph, and the place that says which
-/// image shows it.
+/// A view read after its last section, `C` how its colour is named.
+pub(crate) struct ReadView<C> {
+    pub(crate) color: C,
+    pub(crate) shape: ViewShape,
+}
+
+/// The colour of a view, `C` naming it in the graph, and the place that says which image shows it.
 pub(crate) struct ViewColor<C> {
     pub(crate) color: C,
-    /// The generation of the view.
-    pub(crate) generation: NonZeroU32,
-    pub(crate) shown: Arc<ShownView>,
-    pub(crate) shape: ViewShape,
+    pub(crate) note: ShownNote,
+}
+
+/// How a view is followed.
+pub(crate) enum Followed {
+    /// Its colour, that the passes of another module may write: read after them all.
+    Color(ViewColor<DeclaredTexture>),
+    /// The last pass of the render that writes its colour, and says so itself. A view that rests
+    /// leaves that pass out, and this one, which runs for the others, names nothing of it.
+    Pass(NameKey),
 }
 
 /// The counts of the views copied for the processor, their images named.
@@ -140,16 +150,18 @@ struct ReadPass {
     reader: Arc<CountsReader>,
     counts: UseToken,
     kept: UseToken,
-    images: Box<[ViewColor<UseToken>]>,
+    views: Box<[ReadView<Option<ViewColor<UseToken>>>]>,
 }
 
 impl ReadPass {
     /// Names the image `image` of each view drawn; `over` when the views may rest after it.
     fn note(&self, ctx: &PassContext<'_>, image: u64, over: bool) {
         let facts = ctx.facts();
-        for view in self.images.iter().filter(|view| view.shape.is_drawn(facts)) {
-            if let Some(texture) = ctx.texture(view.color) {
-                view.shown.note(view.generation, texture, image);
+        for view in self.views.iter().filter(|view| view.shape.is_drawn(facts)) {
+            if let Some(ViewColor { color, note }) = &view.color
+                && let Some(texture) = ctx.texture(*color)
+            {
+                note.shown.note(note.generation, texture, image);
             }
             if over {
                 view.shape.values.switch.note_drawn(facts.form());
@@ -211,7 +223,7 @@ impl PassRecord for ReadPass {
 pub(crate) fn declare_reading(
     set: &mut PassSetBuilder,
     world: u32,
-    (counts, images): (DeclaredBuffer, Vec<ViewColor<DeclaredTexture>>),
+    (counts, views): (DeclaredBuffer, Vec<ReadView<Followed>>),
     link: &Arc<SceneLink>,
     reader: &Arc<CountsReader>,
 ) -> Result<(), RenderGraphError> {
@@ -228,17 +240,25 @@ pub(crate) fn declare_reading(
     let counts = pass.copy_from(DeclaredResource::Buffer(counts)).token();
     let kept = pass.copy_to(DeclaredResource::Buffer(kept)).token();
     pass.full_write(kept);
-    // Named as the source of a copy, which this pass does not make: it follows every pass that
-    // writes the image, whichever module wrote it.
-    let images = images
+    let views = views
         .into_iter()
-        .map(|view| ViewColor {
-            color: pass
-                .copy_from(DeclaredResource::Texture(view.color))
-                .token(),
-            generation: view.generation,
-            shown: view.shown,
-            shape: view.shape,
+        .map(|view| {
+            let color = match view.color {
+                // Named as the source of a copy, which this pass does not make: it follows every
+                // pass that writes the image, whichever module wrote it.
+                Followed::Color(ViewColor { color, note }) => {
+                    let color = pass.copy_from(DeclaredResource::Texture(color)).token();
+                    Some(ViewColor { color, note })
+                }
+                Followed::Pass(last) => {
+                    pass.anchor_after(last);
+                    None
+                }
+            };
+            ReadView {
+                color,
+                shape: view.shape,
+            }
         })
         .collect();
     pass.record(Box::new(ReadPass {
@@ -246,7 +266,7 @@ pub(crate) fn declare_reading(
         reader: Arc::clone(reader),
         counts,
         kept,
-        images,
+        views,
     }));
     Ok(())
 }
