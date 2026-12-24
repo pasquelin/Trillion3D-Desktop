@@ -18,7 +18,7 @@ use t3dd_tasks::RunInput;
 use super::{MainSettings, ServiceTemplate};
 use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{
-    ConductorDrive, FrameConductor, FrameSettings, LotKind, MainServiceLoad, NoServices,
+    ConductorDrive, FrameConductor, FrameSettings, LotKind, LotTrim, MainServiceLoad, NoServices,
     ParkWaiter, ServiceBundle, ServiceDemand, TrackLot,
 };
 use crate::publish::{GoneLanes, Reserved, TransformRecord};
@@ -51,7 +51,14 @@ fn counted_service(
     after: &mut AroundLot<'_>,
 ) -> Outcome<Box<dyn RunInput>> {
     let load = MainServiceLoad::new(2, 1);
-    counted_service_of(load, rounds, world, settings, false, (before, after))
+    counted_service_of(
+        load,
+        rounds,
+        world,
+        settings,
+        StoreNodes::Without,
+        (before, after),
+    )
 }
 
 /// The main service state a conductor of the default settings makes, with the room the
@@ -78,14 +85,25 @@ fn conductor_load() -> Outcome<MainServiceLoad> {
     Ok(load)
 }
 
-/// `counted_service`, the lots carrying the main service state `load`; the graph compiled for
-/// the world, with the nodes of the trim of its stores, when `for_world`.
+/// The nodes of the trim of the stores in the graph of the lots of a test.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoreNodes {
+    /// The graph is not compiled for the world: it has none.
+    Without,
+    /// Compiled for the world, absent from the lots.
+    Absent,
+    /// Compiled for the world and present, as the conductor makes them for a lot that trims.
+    Present,
+}
+
+/// `counted_service`, the lots carrying the main service state `load`; the graph compiled with
+/// `nodes`.
 fn counted_service_of(
     mut load: MainServiceLoad,
     rounds: u32,
     mut world: World,
     settings: SettingsService,
-    for_world: bool,
+    nodes: StoreNodes,
     (before, after): (&mut AroundLot<'_>, &mut AroundLot<'_>),
 ) -> Outcome<Box<dyn RunInput>> {
     let mut test = scheduler()?;
@@ -96,10 +114,17 @@ fn counted_service_of(
         return Err("the global record and the state of node S2 open".into());
     };
     let mut template = ServiceTemplate::main(Arc::clone(&commands));
-    if for_world {
+    if nodes != StoreNodes::Without {
         template = template.for_world(&StepTarget::of(&world));
     }
     let bound = template.bound(&test.0, &mut world)?;
+    if nodes == StoreNodes::Present {
+        bound
+            .trim
+            .as_ref()
+            .ok_or("the nodes of the trim of the stores")?
+            .set_present();
+    }
     let rate = Rate::whole(120);
     let mut lot = TrackLot::new(
         TrackId::MAIN,
@@ -344,7 +369,7 @@ fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
         1,
         world,
         service,
-        false,
+        StoreNodes::Without,
         (&mut before, &mut after),
     )?;
     Ok(())
@@ -379,7 +404,7 @@ fn a_lot_without_trim_allocates_nothing_and_walks_nothing() -> Outcome {
         4,
         world,
         settings(),
-        true,
+        StoreNodes::Absent,
         (&mut raised, &mut nothing),
     )?;
     let lot = lot_in(&mut *input)?;
@@ -412,7 +437,7 @@ fn a_whole_trim_leaves_the_memory_of_the_world_to_a_task() -> Outcome {
         2,
         world,
         settings(),
-        true,
+        StoreNodes::Absent,
         (&mut before, &mut after),
     )?;
     let lot = lot_in(&mut *input)?;
@@ -425,6 +450,65 @@ fn a_whole_trim_leaves_the_memory_of_the_world_to_a_task() -> Outcome {
     // rows, kept above half of its block, is cut in place.
     assert!(freed < -given / 3, "{freed} freed by the task of {given}");
     assert!(tasks.all(|task| task.is_none()), "nothing left to give");
+    Ok(())
+}
+
+/// A trim asked with a scope gives back what the scope covers and nothing else, and its answer
+/// names each owner: the pools leave the free slots, the buffers leave the chunks of the stores.
+/// Without the node of the modules the answer is not done.
+#[test]
+fn a_trim_asked_answers_by_its_scope() -> Outcome {
+    for scope in [TrimScope::Pools, TrimScope::Buffers, TrimScope::All] {
+        let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
+            lot.world.set_trim_requested(true);
+            let mut bundle = ServiceBundle::new(TrackId::MAIN, ServiceDemand::TRIM);
+            bundle.trim = Some(Box::new(LotTrim::new(scope)));
+            lot.service.bundle = Some(bundle);
+            lot.service.trim_slots.push(swollen_slot()?.0);
+            Ok(())
+        };
+        let mut after = |lot: &mut TrackLot, _: u32| -> Outcome {
+            let trim = lot
+                .service
+                .bundle
+                .take()
+                .and_then(|bundle| bundle.trim)
+                .ok_or("the trim came back")?;
+            let given = |owner: &str| {
+                trim.report()
+                    .given_back()
+                    .iter()
+                    .find(|(name, _)| *name == owner)
+                    .map_or(0, |(_, bytes)| *bytes)
+            };
+            assert_eq!(given("ecs.stores") > 0, scope.covers_pools(), "{scope:?}");
+            assert_eq!(
+                given("frame.slots") > 0,
+                scope.covers_buffers(),
+                "{scope:?}"
+            );
+            assert!(!trim.served() && !trim.finished(), "no node of the modules");
+            let mut slot = lot.service.trim_slots.pop().ok_or("the slot came back")?;
+            let kept = if scope.covers_buffers() { NEED } else { PEAK };
+            // All the room it still held, given back now.
+            let held = slot.release_capacity_keeping(0) / size_of::<TransformRecord>();
+            assert_eq!(held, kept, "{scope:?}");
+            Ok(())
+        };
+        let mut input = counted_service_of(
+            MainServiceLoad::new(2, 1),
+            1,
+            emptied_world()?,
+            settings(),
+            StoreNodes::Present,
+            (&mut before, &mut after),
+        )?;
+        assert_eq!(
+            still_given_back(&mut lot_in(&mut *input)?.world, TrimScope::Pools) == 0,
+            scope.covers_pools(),
+            "the emptied chunks after {scope:?}"
+        );
+    }
     Ok(())
 }
 
@@ -556,7 +640,7 @@ fn a_trim_keeps_the_last_need() -> Outcome {
         2,
         world,
         service,
-        false,
+        StoreNodes::Without,
         (&mut before, &mut after),
     )?;
     Ok(())
@@ -612,7 +696,7 @@ fn a_trim_asked_leaves_its_buffers_with_the_lot() -> Outcome {
             1,
             world,
             service,
-            false,
+            StoreNodes::Without,
             (&mut before, &mut after),
         )?;
     }

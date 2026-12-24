@@ -4,6 +4,7 @@
 
 use core::any::Any;
 
+use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{Nanos, TrackId};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::spatial::PropagationCosts;
@@ -55,6 +56,69 @@ t3dd_base::define_flags! {
     }
 }
 
+/// A trim asked of a service lot, answered by what node S5 and the trim of the modules write in
+/// it (`docs/specs/P1-coeur-du-moteur/189-socle-commandes-de-memoire/001-socle-commandes-de-memoire.md`).
+/// Only what was asked is written here: a trim after a peak of publication, which nobody asked,
+/// stays in the journal.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LotTrim {
+    /// What to give back.
+    scope: TrimScope,
+    /// What each owner gave back in this lot.
+    report: TrimReport,
+    /// Node S5 ran: the stores, the world, the free slots and the joins gave back what they
+    /// keep. False when the lot failed or was refused before it.
+    track_done: bool,
+    /// The trim of the modules ran, and whether it reached the last one: it stops between two
+    /// modules at the end of the budget of the lot, and goes on at the next lot.
+    modules: Option<bool>,
+}
+
+impl LotTrim {
+    /// A trim of `scope`, nothing done yet.
+    pub fn new(scope: TrimScope) -> Self {
+        Self {
+            scope,
+            report: TrimReport::new(),
+            track_done: false,
+            modules: None,
+        }
+    }
+
+    /// What to give back.
+    pub fn scope(&self) -> TrimScope {
+        self.scope
+    }
+
+    /// What each owner gave back in this lot.
+    pub fn report(&self) -> &TrimReport {
+        &self.report
+    }
+
+    /// Whether both parts of the trim ran in this lot, finished or not.
+    pub fn served(&self) -> bool {
+        self.track_done && self.modules.is_some()
+    }
+
+    /// Whether the lot reached the end of every part of the trim.
+    pub fn finished(&self) -> bool {
+        self.track_done && self.modules == Some(true)
+    }
+
+    /// Node S5 ran: what the owners of the track gave back.
+    pub(crate) fn track_ran(&mut self, given: &TrimReport) {
+        self.report.add_given_back(given);
+        self.track_done = true;
+    }
+
+    /// The trim of the modules ran: what they gave back in this lot, and whether it reached the
+    /// last one.
+    pub fn modules_ran(&mut self, given: &TrimReport, finished: bool) {
+        self.report.add_given_back(given);
+        self.modules = Some(finished);
+    }
+}
+
 /// What the facade lends a service lot: its track, why it runs, the graphs compiled for the
 /// track and the tracks to be born (the typed part), and the facade's
 /// own load (the running modules to serve), which only the nodes of the service lot read.
@@ -81,6 +145,10 @@ pub struct ServiceBundle {
     /// was emptied, the conductor keeps the graph bound, pauses the track and tries again at
     /// its next lot of service; otherwise the graph before stays.
     pub step_graph_refused: Option<FrameError>,
+    /// The trim the demand of the lot carries (`ServiceDemand::TRIM`), when it was asked with a
+    /// scope and waits for an answer; none otherwise, and the lot then trims everything and
+    /// answers nobody. Boxed: a lot without a trim carries one empty word.
+    pub trim: Option<Box<LotTrim>>,
 }
 
 impl ServiceBundle {
@@ -94,6 +162,7 @@ impl ServiceBundle {
             removals: Vec::new(),
             load: None,
             step_graph_refused: None,
+            trim: None,
         }
     }
 }
@@ -108,6 +177,7 @@ impl core::fmt::Debug for ServiceBundle {
             .field("removals", &self.removals.len())
             .field("load", &self.load.is_some())
             .field("step_graph_refused", &self.step_graph_refused.is_some())
+            .field("trim", &self.trim)
             .finish()
     }
 }

@@ -1590,6 +1590,26 @@ mod tests {
         (window, set)
     }
 
+    /// A helper ends the stage of its arena before it sleeps, in a host that ends no stage: its
+    /// counts are published. Fault posed: no `end_arena` in its turns.
+    #[test]
+    fn a_helper_ends_its_arena_before_it_sleeps() {
+        let mut config = crate::SchedulerConfig::for_tests(1, 1);
+        config.preparation.in_play_mode = InPlayMode::Off;
+        config.arena_initial_bytes = Some(4096);
+        let scheduler = started_as(&config);
+        let (window, _set) = loading_window_asleep(&scheduler);
+        let published = scheduler
+            .shared
+            .slots
+            .iter()
+            .filter(|slot| slot.occupant() == crate::participant::Occupant::PreparationHelper)
+            .filter(|slot| slot.state.arena_capacity.load(Ordering::Relaxed) >= 4096)
+            .count();
+        assert_eq!(published, 3);
+        window.close();
+    }
+
     /// The set of the screen of loading renewed, its births refused: every helper gone and the ask
     /// kept. The refusal lifted when the lift returned drops.
     fn renewed_with_birth_kept(shared: &Shared) -> t3dd_base::test_support::Lift<'_> {
