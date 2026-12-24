@@ -84,7 +84,8 @@ match ui.alert(request) {                               // at each turn: an answ
 ```
 
 An alert `Absent` is yours to show. Answer it by `ui.answer_absent_alert(request, button, origin)`, with
-the origin of the event that pressed the button.
+the origin of the event that pressed the button. When its window closes, close your dialog and call
+`ui.close_alert(request)`: the system does not do it for you.
 
 ## Notifications
 
