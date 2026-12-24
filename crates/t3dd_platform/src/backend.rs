@@ -17,7 +17,7 @@ use t3dd_base::{EngineError, Nanos};
 use t3dd_input::TouchPhase;
 use t3dd_math::PAIR_PARTS;
 
-use crate::client::{WindowChange, WindowPlace, WindowSpec};
+use crate::client::{WindowChange, WindowClient, WindowPlace, WindowSpec};
 use crate::display::{DisplayKey, DisplaySource};
 use crate::event_line::WindowFrame;
 use crate::header::{HeaderMoment, HeaderWindow};
@@ -333,6 +333,12 @@ pub trait PumpHost {
 
     /// Whether the loop is asked to leave: read after each `take_requests`.
     fn leave_asked(&self) -> bool;
+
+    /// What asks windows of the module it is the host of, for a realisation that makes windows of
+    /// its own and lends them to it; none for a host that serves no module.
+    fn client(&self) -> Option<WindowClient> {
+        None
+    }
 
     /// The callback of exit of a loop that never returns (iOS): every window closed, its
     /// surfaces first, on the main thread, then the stop of the engine waited for.

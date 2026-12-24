@@ -21,7 +21,7 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 | Une boucle sur le fil principal, à côté du conducteur | Le module `window` et sa réalisation, à choisir (`WindowModule::new`) | Rien : l'éditeur donne sa boucle |
 | Sa fenêtre principale connue des modules | `window.create`, l'identité de la fenêtre, sa tenue partagée | Rien : l'éditeur prête sa fenêtre |
 | L'en-tête et ses boutons | `system_ui` sur la boucle du module | Rien : la boucle dit à l'en-tête les moments, le pointeur et les pressions |
-| Le signe d'une touche, la place du pointeur, les fenêtres filles | Les événements de la boucle (`PlatformEvent`), les fenêtres du système (`NativeWindows`) et leurs filles | Les filles dans le module `window` (« Pas encore fait », point 1) |
+| Le signe d'une touche, la place du pointeur, les fenêtres filles | Les événements de la boucle (`PlatformEvent`), les fenêtres du système (`NativeWindows`) et leurs filles | Rien : l'éditeur prête chacune de ses fenêtres au module |
 
 - L'hôte démarre sur son fil. Le fil principal reçoit ensuite le moteur (`Engine::given_to_main`) et fait tourner la boucle.
 - Les commandes de l'éditeur ont leur piste, à côté de celle du conducteur (spec des commandes, §3.5.1).
@@ -46,15 +46,19 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - Un champ lit le signe d'une touche avec la touche. Avec Commande ou Contrôle, une touche n'écrit rien. La saisie composée du système reste au pas 5.
 - Une palette se cache avec la fenêtre d'où elle s'ouvre, quand la personne la réduit. Elle revient avec elle.
 - Une palette qui ne change pas de taille n'a que le bouton qui ferme.
+- L'éditeur fait lui-même chaque fenêtre, puis la prête au module `window`, comme la principale. Raison : une fenêtre reste ouverte si le moteur s'arrête.
+- `window.list` dit donc toutes les fenêtres de l'éditeur. Un menu s'y nomme « menu », une bulle « tooltip » : ces fenêtres n'ont pas de titre.
+- Par `window.set`, un programme peut placer une fenêtre prêtée, lui donner le focus et, si elle change de taille, la redimensionner. Son titre et sa visibilité restent à l'éditeur. Un menu et une bulle ne changent pas.
+- Par `window.destroy`, un programme demande la fermeture d'une fenêtre, comme par son bouton. Si l'éditeur la garde ouverte, il la prête à nouveau.
+- Une fenêtre que le module refuse (table pleine, `window.max`) marche quand même. Le journal des événements dit la raison une fois.
 - Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
 
 ## Pas encore fait
 
 Le pas 8 n'est pas fini. Il reste, chacun sur sa branche :
 
-1. Ouvrir les fenêtres filles par le module `window`. L'éditeur les demande aujourd'hui à la boucle de `t3dd_platform`. `window.list` et les commandes `window.*` ne connaissent donc que la fenêtre principale.
-2. Mettre les bandes de la vue et les autres fils dédiés du §5 sur l'ordonnanceur.
-3. Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
+1. Mettre les bandes de la vue et les autres fils dédiés du §5 sur l'ordonnanceur.
+2. Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
 
 ## Rapport
 

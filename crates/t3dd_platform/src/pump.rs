@@ -1867,6 +1867,12 @@ impl PumpHost for RunningHost<'_> {
         self.core.clock.now()
     }
 
+    fn client(&self) -> Option<WindowClient> {
+        Some(WindowClient {
+            shared: Arc::clone(&self.core.shared),
+        })
+    }
+
     fn leave_asked(&self) -> bool {
         self.core.shared.link.leave.load(Ordering::Acquire)
     }

@@ -1268,6 +1268,8 @@ struct Running {
     window: SystemWindow,
     /// This window in the module `window`: none without an engine that runs its loop.
     engine_window: Option<EngineWindow>,
+    /// Why the module `window` refused another window of the editor, told last.
+    not_lent: Option<String>,
     /// The header of the window, the three buttons of the system on its line.
     own_header: OwnHeader,
     /// Until when the main window waits, hidden, for the buttons of the system to be on the line of
@@ -7526,6 +7528,17 @@ impl Running {
         }
     }
 
+    /// A window of the editor the module `window` did not take, and `why`: said once in the journal of
+    /// the events. The window works all the same; `window.list` alone does not say it.
+    fn note_not_lent(&mut self, why: Option<String>) {
+        if let Some(why) = why.filter(|why| self.not_lent.as_ref() != Some(why)) {
+            self.events.fact(format_args!(
+                "the module window does not hold a window of the editor: {why}"
+            ));
+            self.not_lent = Some(why);
+        }
+    }
+
     /// Whether a press on the main window drags it by its header all the same, without the service
     /// of the header.
     fn drags_by_header(&self) -> bool {
@@ -10185,6 +10198,7 @@ impl App {
             presenter,
             window,
             engine_window,
+            not_lent: None,
             own_header: OwnHeader::new(),
             shown_by: None,
             system,
@@ -14345,6 +14359,7 @@ mod consent;
 mod debugging;
 mod engine_window;
 pub(crate) mod hosted;
+mod lent_windows;
 // What each window other than the main one does of its events.
 mod pane_receiver;
 

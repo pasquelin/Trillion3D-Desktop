@@ -1,0 +1,732 @@
+//! The windows of the editor in the module `window` of its host
+//! (docs/specs/P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale/001-editeur-fenetre-principale.md).
+//!
+//! The editor makes its windows itself, for it outlives its engine, and **lends** them to the module:
+//! it asks the module a window by its client, and where the module asks the system to make it, the
+//! one already open is given ([`Lending`]). `window.list` then says every window of the editor, and
+//! `window.*` reads and changes them; the editor alone closes them.
+//!
+//! The main window is asked by a command ([`super::engine_window`]); the others follow it
+//! ([`LentWindows::follow`]), each under its parent. At rest a turn compares, and asks nothing.
+
+use t3dd_platform::{
+    ChildRole, ChildWindow, DisplayKey, DisplaySource, HeaderWindow, NativeCreated, NativeWindowId,
+    NativeWindows, WindowChange, WindowClient, WindowError, WindowFrame, WindowHeader, WindowId,
+    WindowKeepAlive, WindowMode, WindowPlace, WindowSpec,
+};
+
+use super::EngineWindow;
+use crate::desk::{Desk, Known};
+
+/// Fixed (format): what `window.list` calls a menu and a bubble of help, which have no title.
+const MENU: &str = "menu";
+/// Fixed (format): as `MENU`, for a bubble of help.
+const TOOLTIP: &str = "tooltip";
+
+/// The refusal of the editor of what is asked of its windows.
+pub(super) fn refused(why: &str) -> WindowError {
+    WindowError::new(
+        t3dd_platform::codes::SYSTEM_REFUSED,
+        t3dd_base::message!("the editor holds its windows: {why}", why = why.to_owned()),
+    )
+}
+
+/// Where the lending of a window is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stage {
+    /// Asked of the module, which has not taken it yet.
+    Asked(WindowId),
+    /// The module holds it.
+    Held(WindowId),
+    /// Refused: asked again once the module holds the main window anew.
+    Refused,
+}
+
+/// A window of the editor other than the main one, as the module is told of it.
+#[derive(Debug)]
+struct Row {
+    window: NativeWindowId,
+    /// What it is asked with, its title and whether it is shown as last told.
+    told: WindowSpec,
+    stage: Stage,
+}
+
+/// The windows of the editor lent to the module `window`.
+#[derive(Debug, Default)]
+pub(super) struct LentWindows {
+    /// The main window of the editor, open, and whether the module holds it.
+    main: Option<NativeWindowId>,
+    main_lent: bool,
+    /// Whether the module let go of the main window, not told yet.
+    main_let_go: bool,
+    /// The identity of the main window in the module when the others were last asked.
+    under: Option<WindowId>,
+    rows: Vec<Row>,
+    /// The windows a program destroyed through the module, not told yet.
+    destroyed: Vec<NativeWindowId>,
+}
+
+impl LentWindows {
+    /// The main window of the editor, once open: what the module is given for the request the editor
+    /// makes of it.
+    pub(super) fn set_main(&mut self, main: NativeWindowId) {
+        self.main = Some(main);
+    }
+
+    /// Whether the module holds the main window.
+    pub(super) fn main_is_lent(&self) -> bool {
+        self.main_lent
+    }
+
+    /// Whether `window` is the main one, held by the module.
+    pub(super) fn is_main(&self, window: NativeWindowId) -> bool {
+        self.main_lent && self.main == Some(window)
+    }
+
+    /// Whether the module holds `window`.
+    pub(super) fn holds(&self, window: NativeWindowId) -> bool {
+        self.is_main(window) || self.held_row(window).is_some()
+    }
+
+    fn held_row(&self, window: NativeWindowId) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| row.window == window && matches!(row.stage, Stage::Held(_)))
+    }
+
+    /// Whether the module let go of the main window since the last call.
+    pub(super) fn take_main_let_go(&mut self) -> bool {
+        std::mem::take(&mut self.main_let_go)
+    }
+
+    /// The windows `desk` still holds that a program destroyed through the module since the last
+    /// call: the editor closes each as by its button. None when the main window went with them (the
+    /// module stops): they stay open, to be lent again.
+    pub(super) fn take_destroyed(&mut self, desk: &Desk) -> Vec<NativeWindowId> {
+        let mut destroyed = std::mem::take(&mut self.destroyed);
+        if !self.main_lent {
+            destroyed.clear();
+        }
+        destroyed.retain(|window| desk.known(*window).is_some());
+        destroyed
+    }
+
+    /// The module served its requests: a window asked that it did not take is refused. Why, when one
+    /// is.
+    pub(super) fn served(&mut self) -> Option<String> {
+        let mut any = false;
+        for row in &mut self.rows {
+            if matches!(row.stage, Stage::Asked(_)) {
+                row.stage = Stage::Refused;
+                any = true;
+            }
+        }
+        any.then(|| "its loop did not take it".to_owned())
+    }
+
+    /// Tells the module, by `client`, the windows of `desk` as they are now, the main one held under
+    /// `main`: those closed, those opened, the titles, those shown or hidden. Nothing before the
+    /// module holds the main window. Never waits; nothing allocated when nothing changed. Why a
+    /// window was refused, when one was.
+    pub(super) fn follow(
+        &mut self,
+        desk: &Desk,
+        client: &WindowClient,
+        main: Option<WindowId>,
+    ) -> Option<String> {
+        let main = main.filter(|_| self.main_lent)?;
+        if self.under.replace(main) != Some(main) {
+            self.rows.retain(|row| row.stage != Stage::Refused);
+        }
+        self.rows.retain(|row| {
+            desk.known(row.window).is_some()
+                || match row.stage {
+                    Stage::Refused => false,
+                    // Kept while the queue is full, which its loop reads at once.
+                    Stage::Asked(id) | Stage::Held(id) => client
+                        .request_destroy(id)
+                        .is_err_and(|error| error.code() == t3dd_platform::codes::BUSY),
+                }
+        });
+        let mut why = None;
+        for known in desk.windows().iter() {
+            if self.main == Some(known.id()) {
+                continue;
+            }
+            match self.rows.iter().position(|row| row.window == known.id()) {
+                Some(place) => {
+                    if let Some(row) = self.rows.get_mut(place) {
+                        row.tell(known, client);
+                    }
+                }
+                None => match self.ask(known, client, main) {
+                    Ok(row) => self.rows.push(row),
+                    Err(error) if error.code() == t3dd_platform::codes::BUSY => {}
+                    Err(error) => {
+                        why = Some(error.to_string());
+                        self.rows.push(Row {
+                            window: known.id(),
+                            told: known.asked().clone(),
+                            stage: Stage::Refused,
+                        });
+                    }
+                },
+            }
+        }
+        why
+    }
+
+    /// Asks the module `known`, over its parent when it is a child.
+    fn ask(
+        &self,
+        known: &Known,
+        client: &WindowClient,
+        main: WindowId,
+    ) -> Result<Row, WindowError> {
+        let child = match known.asked().placement.child {
+            Some(child) => {
+                let parent = known
+                    .parent()
+                    .and_then(|parent| self.identity(parent, main))
+                    .ok_or_else(|| refused("the window under it is not lent"))?;
+                Some(ChildWindow { parent, ..child })
+            }
+            None => None,
+        };
+        let told = lent_spec(known, child);
+        let id = client.request_create(&told)?;
+        Ok(Row {
+            window: known.id(),
+            told,
+            stage: Stage::Asked(id),
+        })
+    }
+
+    /// What the module knows `window` by, the main one by `main`.
+    fn identity(&self, window: NativeWindowId, main: WindowId) -> Option<WindowId> {
+        if self.main == Some(window) {
+            return Some(main);
+        }
+        self.rows
+            .iter()
+            .find(|row| row.window == window)
+            .and_then(|row| match row.stage {
+                Stage::Asked(id) | Stage::Held(id) => Some(id),
+                Stage::Refused => None,
+            })
+    }
+
+    /// The windows of `desk`, over those of the system `natives`, lent to the module for the length
+    /// of a call.
+    pub(super) fn lending<'a>(
+        &'a mut self,
+        desk: &'a Desk,
+        natives: &'a mut dyn NativeWindows,
+    ) -> Lending<'a> {
+        Lending {
+            natives,
+            desk,
+            windows: self,
+        }
+    }
+}
+
+impl Row {
+    /// Tells the module the title of `known` and whether it is shown, when they changed. One it does
+    /// not take now is told at the next turn, which comes at once.
+    fn tell(&mut self, known: &Known, client: &WindowClient) {
+        let Stage::Held(id) = self.stage else {
+            return;
+        };
+        let title = title_of(known);
+        if *self.told.title != *title {
+            let title: Box<str> = (*title).into();
+            let change = WindowChange::Title(title.clone());
+            if client.request_changes(id, &[change]).is_ok() {
+                self.told.title = title;
+            }
+        }
+        let visible = known.is_visible();
+        if self.told.placement.visible != visible
+            && client
+                .request_changes(id, &[WindowChange::Visible(visible)])
+                .is_ok()
+        {
+            self.told.placement.visible = visible;
+        }
+    }
+}
+
+/// What the module calls `known`: its title, or what it is for a surface, which has none.
+fn title_of(known: &Known) -> std::cell::Ref<'_, str> {
+    let role = known.asked().placement.child.map(|child| child.role);
+    std::cell::Ref::map(known.title(), |title| match role {
+        Some(ChildRole::Menu) => MENU,
+        Some(ChildRole::Tooltip) => TOOLTIP,
+        Some(ChildRole::Palette) | None => title,
+    })
+}
+
+/// What the module is asked for `known`, over `child`: as it is now, its size comprised, its header
+/// left to the system, for `system_ui` serves the one of the main window alone.
+fn lent_spec(known: &Known, child: Option<ChildWindow>) -> WindowSpec {
+    let mut spec = known.asked().clone();
+    spec.title = (*title_of(known)).into();
+    spec.size_px = Some(known.created().size_px);
+    spec.header = WindowHeader::System;
+    spec.placement.child = child;
+    spec.placement.visible = known.is_visible();
+    spec
+}
+
+/// The windows of the editor, lent to the module for the length of a call: its main window and those
+/// it asked the module.
+pub(super) struct Lending<'a> {
+    natives: &'a mut dyn NativeWindows,
+    desk: &'a Desk,
+    windows: &'a mut LentWindows,
+}
+
+impl Lending<'_> {
+    /// `id`, when the module holds that window.
+    fn held(&self, id: NativeWindowId) -> Option<NativeWindowId> {
+        self.windows.holds(id).then_some(id)
+    }
+
+    /// Whether the module changes `known` by `change`. What the editor just did of its own is known
+    /// already: nothing is asked of the system for it.
+    fn changes(known: &Known, change: &WindowChange) -> Result<bool, WindowError> {
+        let asked = known.asked();
+        let floats = asked
+            .placement
+            .child
+            .is_some_and(|child| child.role.floats());
+        match change {
+            WindowChange::Title(title) if **title == *title_of(known) => Ok(false),
+            WindowChange::Visible(on) if *on == known.is_visible() => Ok(false),
+            WindowChange::Focus | WindowChange::Position(_) | WindowChange::Place(_) if !floats => {
+                Ok(true)
+            }
+            WindowChange::Size(_) | WindowChange::Minimized(_) | WindowChange::Maximized(_)
+                if asked.placement.resizable && !floats =>
+            {
+                Ok(true)
+            }
+            _ => Err(refused("its own commands change them")),
+        }
+    }
+}
+
+impl NativeWindows for Lending<'_> {
+    /// The main window of the editor, which it asks once open ([`super::engine_window`]), held at one
+    /// place at a time; or the first window the editor asked as `spec`.
+    fn create(
+        &mut self,
+        spec: &WindowSpec,
+        _: Option<NativeWindowId>,
+    ) -> Result<NativeCreated, WindowError> {
+        let windows = &mut *self.windows;
+        if !windows.main_lent && EngineWindow::asks_it(spec) {
+            let main = windows
+                .main
+                .and_then(|main| self.desk.known(main))
+                .ok_or_else(|| refused("its main window is not open"))?;
+            windows.main_lent = true;
+            return Ok(main.created());
+        }
+        windows
+            .rows
+            .iter_mut()
+            .find_map(|row| match row.stage {
+                Stage::Asked(id) if row.told == *spec => {
+                    let known = self.desk.known(row.window)?;
+                    row.stage = Stage::Held(id);
+                    Some(known.created())
+                }
+                _ => None,
+            })
+            .ok_or_else(|| refused("it lends its own windows alone"))
+    }
+
+    /// Of the main window, what its header asks: the full screen, the size of the screen, the window
+    /// put away. Of the others with a frame, where they are, their size, the focus. The rest (a
+    /// title, a window hidden) is the editor's own.
+    fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
+        let id = self.held(id).ok_or_else(|| refused("this is not one"))?;
+        if !self.windows.is_main(id) {
+            let known = self
+                .desk
+                .known(id)
+                .ok_or_else(|| refused("this one closes"))?;
+            return if Self::changes(&known, change)? {
+                self.natives.change(id, change)
+            } else {
+                Ok(())
+            };
+        }
+        match change {
+            WindowChange::Mode(WindowMode::Windowed | WindowMode::Borderless { display: None })
+            | WindowChange::Maximized(_)
+            | WindowChange::Minimized(_) => self.natives.change(id, change),
+            _ => Err(refused("its own commands change them")),
+        }
+    }
+
+    /// The module lets go of the window, which stays open: the editor alone closes it, one a program
+    /// destroyed as by its button ([`LentWindows::take_destroyed`]).
+    fn destroy(&mut self, id: NativeWindowId) {
+        let windows = &mut *self.windows;
+        if windows.is_main(id) {
+            windows.main_lent = false;
+            windows.main_let_go = true;
+        } else if let Some(place) = windows.held_row(id) {
+            windows.rows.remove(place);
+            windows.destroyed.push(id);
+        }
+    }
+
+    fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive> {
+        let id = self.held(id)?;
+        self.natives.keep_alive(id)
+    }
+
+    fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {
+        let id = self.held(id)?;
+        self.natives.display_of(id)
+    }
+
+    fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow> {
+        let id = self.held(id)?;
+        self.natives.header_window(id)
+    }
+
+    fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
+        let id = self.held(id)?;
+        self.natives.frame_of(id)
+    }
+
+    fn place_of(&mut self, id: NativeWindowId) -> Option<WindowPlace> {
+        let id = self.held(id)?;
+        self.natives.place_of(id)
+    }
+
+    fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
+        let id = self.held(id).ok_or_else(|| refused("this is not one"))?;
+        self.natives.drag(id)
+    }
+
+    fn displays(&mut self) -> &mut dyn DisplaySource {
+        self.natives.displays()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    use t3dd_base::Nanos;
+    use t3dd_math::PAIR_PARTS;
+    use t3dd_platform::conformance::{NativeLog, NativeOp, ReferenceBackend, one_display};
+    use t3dd_platform::{
+        HeaderMoment, LoopWaker, PlatformEvent, PumpHost, WindowBackend, WindowPlacement,
+    };
+
+    use super::super::hosted::tests::{answered, beside_the_conductor_on};
+    use super::*;
+    use crate::desk::{LoopTurn, SystemWindow};
+    use crate::test_kit::until;
+
+    /// What a test asks of the loop of the editor it plays.
+    enum Step {
+        /// The module holds the main window under this identity.
+        Main(WindowId),
+        Open(WindowSpec),
+        Title(usize, &'static str),
+        Show(usize, bool),
+        Close(usize),
+        /// A turn with nothing to tell: what it allocates, given back.
+        Rest(Sender<u64>),
+    }
+
+    /// The loop of an editor that has windows and nothing else.
+    struct DeskLoop {
+        backend: ReferenceBackend,
+        steps: Receiver<Step>,
+        /// The titles of the windows a program destroyed, as the editor is asked to close them.
+        asked_to_close: Sender<String>,
+    }
+
+    impl WindowBackend for DeskLoop {
+        fn waker(&self) -> Arc<dyn LoopWaker> {
+            self.backend.waker()
+        }
+
+        fn floats_children(&self) -> bool {
+            self.backend.floats_children()
+        }
+
+        fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
+            Box::new(self.backend).run(&mut DeskHost {
+                host,
+                desk: Desk::default(),
+                windows: LentWindows::default(),
+                held: Vec::new(),
+                main: None,
+                steps: self.steps,
+                asked_to_close: self.asked_to_close,
+            })
+        }
+    }
+
+    struct DeskHost<'a> {
+        host: &'a mut dyn PumpHost,
+        desk: Desk,
+        windows: LentWindows,
+        /// The main window first.
+        held: Vec<Option<SystemWindow>>,
+        main: Option<WindowId>,
+        steps: Receiver<Step>,
+        asked_to_close: Sender<String>,
+    }
+
+    impl DeskHost<'_> {
+        fn window(&self, place: usize) -> &SystemWindow {
+            match self.held.get(place) {
+                Some(Some(window)) => window,
+                _ => panic!("the window {place} is open"),
+            }
+        }
+
+        fn open(&mut self, spec: &WindowSpec, out: &mut dyn NativeWindows) {
+            let over = self.held.first().and_then(Option::as_ref);
+            let made = LoopTurn::lending(&self.desk, out).create(spec, over);
+            match made {
+                Ok(window) => self.held.push(Some(window)),
+                Err(why) => panic!("{why}"),
+            }
+        }
+    }
+
+    impl PumpHost for DeskHost<'_> {
+        fn on_event(&mut self, event: &PlatformEvent<'_>, received: Nanos) {
+            self.host.on_event(event, received);
+        }
+
+        fn take_requests(&mut self, out: &mut dyn NativeWindows) {
+            if self.held.is_empty() {
+                self.open(&spec("main", None), out);
+                let main = self.window(0).id();
+                self.windows.set_main(main);
+            }
+            let mut lending = self.windows.lending(&self.desk, out);
+            self.host.take_requests(&mut lending);
+            let _refused = self.windows.served();
+            for window in self.windows.take_destroyed(&self.desk) {
+                if let Some(known) = self.desk.known(window) {
+                    let _told = self.asked_to_close.send(known.title().to_owned());
+                }
+            }
+            let mut rest = None;
+            while let Ok(step) = self.steps.try_recv() {
+                match step {
+                    Step::Main(id) => self.main = Some(id),
+                    Step::Open(spec) => self.open(&spec, out),
+                    Step::Title(place, title) => self.window(place).set_title(title),
+                    Step::Show(place, on) => self.window(place).set_visible(on),
+                    Step::Close(place) => {
+                        if let Some(window) = self.held.get_mut(place) {
+                            *window = None;
+                        }
+                    }
+                    Step::Rest(told) => rest = Some(told),
+                }
+            }
+            self.desk.apply(out);
+            if let Some(client) = self.host.client() {
+                let mut follow = || {
+                    let _why = self.windows.follow(&self.desk, &client, self.main);
+                };
+                follow();
+                if let Some(told) = rest {
+                    let counted = allocation_counter::measure(follow);
+                    let _told = told.send(counted.count_total);
+                }
+            }
+        }
+
+        fn header_moment(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId, _: HeaderMoment) {
+        }
+
+        fn header_pointer(
+            &mut self,
+            _: &mut dyn NativeWindows,
+            _: NativeWindowId,
+            _: Option<[f64; PAIR_PARTS]>,
+        ) {
+        }
+
+        fn header_pressed(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId) -> bool {
+            false
+        }
+
+        fn displays_notified(&mut self) {
+            self.host.displays_notified();
+        }
+
+        fn next_turn_due(&self) -> Option<Nanos> {
+            self.host.next_turn_due()
+        }
+
+        fn now(&self) -> Nanos {
+            self.host.now()
+        }
+
+        fn leave_asked(&self) -> bool {
+            self.host.leave_asked()
+        }
+
+        fn exiting(&mut self, out: &mut dyn NativeWindows) {
+            self.host
+                .exiting(&mut self.windows.lending(&self.desk, out));
+            self.held.clear();
+            self.desk.apply(out);
+        }
+    }
+
+    /// A window titled `title`; a child of the main one when it has a `role`.
+    fn spec(title: &str, role: Option<ChildRole>) -> WindowSpec {
+        let floats = role.is_some_and(ChildRole::floats);
+        WindowSpec {
+            title: title.into(),
+            size_px: Some([320, 240]),
+            mode: WindowMode::Windowed,
+            decorations: !floats,
+            header: WindowHeader::System,
+            ime: false,
+            placement: WindowPlacement {
+                child: role.map(|role| ChildWindow {
+                    parent: WindowId::from_raw(t3dd_base::RawHandle::new(
+                        0,
+                        std::num::NonZeroU32::MIN,
+                    )),
+                    role,
+                }),
+                resizable: !floats,
+                ..WindowPlacement::default()
+            },
+        }
+    }
+
+    /// `window.list` says every window of the editor, its menus and its palettes comprised, with their
+    /// titles, whether they are shown, and says those closed no more; `window.set` moves one and never
+    /// renames it; one destroyed by a program is closed by the editor, which may keep it open: it is
+    /// listed again. At rest, nothing is allocated. Faults posed: the windows not asked of the module →
+    /// the main one alone listed; the title not told again → the one before listed; a window destroyed
+    /// taken as closed → the editor never asked; a window destroyed closed by the module → the window
+    /// of the system gone under the editor.
+    #[test]
+    fn the_module_window_lists_every_window_of_the_editor() {
+        let log = NativeLog::default();
+        let (backend, _events, _passages) = ReferenceBackend::new(log.clone(), vec![one_display()]);
+        let waker = backend.waker();
+        let (send, steps) = channel();
+        let (asked_to_close, closes) = channel();
+        let given = Box::new(DeskLoop {
+            backend,
+            steps,
+            asked_to_close,
+        });
+        let seen = beside_the_conductor_on(given, &[], move |link, main| {
+            let play = |steps: Vec<Step>| {
+                for step in steps {
+                    let _given = send.send(step);
+                }
+                waker.wake();
+            };
+            // The windows listed: their title, their identity, whether they are shown.
+            let list = || -> Vec<(String, String, bool)> {
+                let answer = answered(link, "window.list", "{}");
+                let windows = answer["result"]["windows"].as_array();
+                windows
+                    .into_iter()
+                    .flatten()
+                    .filter(|window| window["state"] == "open")
+                    .map(|window| {
+                        (
+                            window["title"].as_str().unwrap_or_default().to_owned(),
+                            window["id"].as_str().unwrap_or_default().to_owned(),
+                            window["visible"] == true,
+                        )
+                    })
+                    .collect()
+            };
+            let lists = |titles: &[(&str, bool)]| {
+                let mut last = Vec::new();
+                let same = until(|| {
+                    last = list();
+                    let mut now: Vec<_> = last
+                        .iter()
+                        .map(|(title, _, shown)| (title.as_str(), *shown))
+                        .collect();
+                    now.sort_unstable();
+                    now == titles
+                });
+                assert!(same, "listed: {last:?}, expected: {titles:?}");
+                last
+            };
+            play(vec![
+                Step::Main(main),
+                Step::Open(spec("Settings", None)),
+                Step::Open(spec("Colour", Some(ChildRole::Palette))),
+                Step::Open(spec("", Some(ChildRole::Menu))),
+            ]);
+            lists(&[
+                ("Colour", true),
+                ("Settings", true),
+                ("editor", true),
+                (MENU, true),
+            ]);
+            play(vec![
+                Step::Title(1, "Preferences"),
+                Step::Show(2, false),
+                Step::Close(3),
+            ]);
+            let listed = lists(&[("Colour", false), ("Preferences", true), ("editor", true)]);
+            let (told, allocated) = channel();
+            play(vec![Step::Rest(told)]);
+            assert_eq!(
+                allocated.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT),
+                Ok(0),
+                "at rest"
+            );
+            let settings = listed
+                .iter()
+                .find(|(title, _, _)| title == "Preferences")
+                .map(|(_, id, _)| id.clone())
+                .unwrap_or_default();
+            let set = format!(r#"{{"id":"{settings}","title":"other","position_px":[30,40]}}"#);
+            let _asked = answered(link, "window.set", &set);
+            let destroy = format!(r#"{{"id":"{settings}"}}"#);
+            let _asked = answered(link, "window.destroy", &destroy);
+            let closed = closes.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
+            assert_eq!(closed.as_deref(), Ok("Preferences"), "asked of the editor");
+            let again = lists(&[("Colour", false), ("Preferences", true), ("editor", true)]);
+            assert!(again.iter().all(|(_, id, _)| *id != settings), "lent anew");
+            log.ops().into_iter().map(|(op, _)| op).collect::<Vec<_>>()
+        });
+        let moved = seen
+            .iter()
+            .any(|op| matches!(op, NativeOp::Changed(_, WindowChange::Position([30, 40]))));
+        assert!(moved, "the program moves it: {seen:?}");
+        let renamed = seen.iter().any(
+            |op| matches!(op, NativeOp::Changed(_, WindowChange::Title(t)) if **t == *"other"),
+        );
+        assert!(!renamed, "the editor alone names it");
+        let destroyed = seen
+            .iter()
+            .filter(|op| matches!(op, NativeOp::Destroyed(_)))
+            .count();
+        assert_eq!(destroyed, 1, "the menu alone closed: {seen:?}");
+    }
+}
