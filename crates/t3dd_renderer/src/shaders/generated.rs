@@ -5,8 +5,8 @@ use bytemuck::{Pod, Zeroable};
 
 // The hash of the manifest and of the sources of the structures, then that of this text,
 // its line left out.
-// SOURCE_HASH: 255cd9466f49120dd9b4d2bb81a8297e60cffa41ff77c21600dfa5941478ea92
-// GENERATED_HASH: a48e24b83680bd616dc39264bccd11e2353691df38001af40a1f3b30653261d7
+// SOURCE_HASH: 2ae5ed142319f504d3e427f07698dfaaab62fb74ab6e72da756cd3cc5180e122
+// GENERATED_HASH: c82fc1ea678679a712c9962a16c0de20bd2a4d8ea591d515fa405411637c4081
 
 /// Fixed (format): a length the shaders give a field.
 const LENGTH_2: usize = 2;
@@ -284,16 +284,16 @@ pub struct CameraBlock {
     /// At the byte 56.
     pub layers: u32,
     /// At the byte 60.
-    pub reserved: u32,
+    pub extent: u32,
 }
 
 impl CameraBlock {
     /// Fixed (format): the hash of its fields, their types and their offsets, which a package
     /// of shaders holds too.
     pub const LAYOUT_HASH: [u8; 32] = [
-        0xaa, 0x21, 0xaf, 0xb4, 0x81, 0xa3, 0xc9, 0x87, 0x03, 0x30, 0x8b, 0xef, 0xca, 0x8f, 0xd1,
-        0x2b, 0x0f, 0xb5, 0x1c, 0x73, 0x1e, 0xd4, 0x55, 0xde, 0x47, 0xbc, 0xbb, 0x83, 0xd8, 0xe5,
-        0x3b, 0xff,
+        0xa5, 0xef, 0xc4, 0xed, 0x24, 0xf4, 0xdc, 0x31, 0x8b, 0xef, 0xfa, 0xe1, 0xc1, 0xd0, 0xd0,
+        0x37, 0xdd, 0x7c, 0x12, 0x86, 0xdb, 0xd0, 0xc2, 0x1d, 0xa6, 0xe5, 0x80, 0x85, 0x02, 0x77,
+        0x27, 0xb5,
     ];
 }
 
@@ -325,20 +325,24 @@ pub struct CullCounts {
     /// At the byte 36.
     pub triangles: u32,
     /// At the byte 40.
-    pub double_sided_as_one: u32,
+    pub draws: u32,
     /// At the byte 44.
     pub mesh_pending: u32,
     /// At the byte 48.
-    pub reserved: [u32; LENGTH_4],
+    pub meshlets_by_cone: u32,
+    /// At the byte 52.
+    pub meshlets_by_size: u32,
+    /// At the byte 56.
+    pub reserved: [u32; LENGTH_2],
 }
 
 impl CullCounts {
     /// Fixed (format): the hash of its fields, their types and their offsets, which a package
     /// of shaders holds too.
     pub const LAYOUT_HASH: [u8; 32] = [
-        0x57, 0x2c, 0xdb, 0x69, 0x9a, 0xee, 0xd2, 0xef, 0xb4, 0x26, 0x58, 0xf9, 0x3f, 0xb9, 0x72,
-        0x28, 0x16, 0xa6, 0x97, 0xc4, 0xae, 0x18, 0x83, 0xfa, 0xdb, 0x3f, 0xb2, 0xaa, 0x98, 0xca,
-        0x3f, 0xd1,
+        0xff, 0x3b, 0xe1, 0x0a, 0xa1, 0xc0, 0xdf, 0xef, 0x9e, 0xdf, 0x10, 0xe8, 0xaa, 0x24, 0xe3,
+        0x27, 0xae, 0xf6, 0x15, 0x0b, 0x0d, 0x94, 0x8a, 0x22, 0x71, 0x6a, 0x44, 0x38, 0x1b, 0x83,
+        0x86, 0x0c,
     ];
 }
 
@@ -390,7 +394,7 @@ impl SceneApplyPush {
 /// Fixed (format): the bytes of `SceneApplyPush` in the shaders.
 const _: () = assert!(size_of::<SceneApplyPush>() == 32);
 
-/// `ViewSetupPush` of `shaders/view_setup.slang`: 16 bytes, in scalar alignment.
+/// `ViewSetupPush` of `shaders/view_setup.slang`: 32 bytes, in scalar alignment.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct ViewSetupPush {
@@ -402,15 +406,23 @@ pub struct ViewSetupPush {
     pub views: u32,
     /// At the byte 12, the index of a resource.
     pub counts: u32,
+    /// At the byte 16, the index of a resource.
+    pub heads: u32,
+    /// At the byte 20.
+    pub reserved0: u32,
+    /// At the byte 24.
+    pub reserved1: u32,
+    /// At the byte 28.
+    pub reserved2: u32,
 }
 
 impl ViewSetupPush {
     /// Fixed (format): the hash of its fields, their types and their offsets, which a package
     /// of shaders holds too.
     pub const LAYOUT_HASH: [u8; 32] = [
-        0x01, 0x6f, 0x24, 0xb2, 0x14, 0xd9, 0x9b, 0x1a, 0x89, 0x00, 0xb0, 0xf7, 0x9b, 0x01, 0xd1,
-        0xb4, 0x08, 0xbd, 0x06, 0xe0, 0x29, 0xf4, 0x75, 0x8e, 0xb7, 0xcd, 0x9a, 0x43, 0x51, 0x41,
-        0x9a, 0x23,
+        0x13, 0x2d, 0x5e, 0x4c, 0x27, 0x37, 0xa9, 0x8b, 0x88, 0x61, 0x2a, 0x72, 0x43, 0xde, 0x8a,
+        0x30, 0x61, 0xc3, 0x0f, 0x1b, 0x6c, 0xaf, 0x17, 0x10, 0x7b, 0xc3, 0xe3, 0xa5, 0x02, 0xa7,
+        0x08, 0xb6,
     ];
 
     /// Writes the index of the resource `cameras`.
@@ -427,10 +439,15 @@ impl ViewSetupPush {
     pub fn set_counts(&mut self, index: t3dd_gpu::BindIndex) {
         self.counts = index.0;
     }
+
+    /// Writes the index of the resource `heads`.
+    pub fn set_heads(&mut self, index: t3dd_gpu::BindIndex) {
+        self.heads = index.0;
+    }
 }
 
 /// Fixed (format): the bytes of `ViewSetupPush` in the shaders.
-const _: () = assert!(size_of::<ViewSetupPush>() == 16);
+const _: () = assert!(size_of::<ViewSetupPush>() == 32);
 
 /// `CullInstancesPush` of `shaders/cull_instances.slang`: 48 bytes, in scalar alignment.
 #[repr(C)]
@@ -445,30 +462,30 @@ pub struct CullInstancesPush {
     /// At the byte 12, the index of a resource.
     pub list: u32,
     /// At the byte 16, the index of a resource.
+    pub starts: u32,
+    /// At the byte 20, the index of a resource.
+    pub owners: u32,
+    /// At the byte 24, the index of a resource.
+    pub heads: u32,
+    /// At the byte 28, the index of a resource.
     pub arguments: u32,
-    /// At the byte 20.
-    pub slots: u32,
-    /// At the byte 24.
-    pub grid_width: u32,
-    /// At the byte 28.
-    pub instance_capacity: u32,
     /// At the byte 32.
-    pub view_count: u32,
+    pub slots: u32,
     /// At the byte 36.
-    pub reserved0: u32,
+    pub grid_width: u32,
     /// At the byte 40.
-    pub reserved1: u32,
+    pub instance_capacity: u32,
     /// At the byte 44.
-    pub reserved2: u32,
+    pub total_word: u32,
 }
 
 impl CullInstancesPush {
     /// Fixed (format): the hash of its fields, their types and their offsets, which a package
     /// of shaders holds too.
     pub const LAYOUT_HASH: [u8; 32] = [
-        0x28, 0x32, 0xf1, 0xd4, 0xe2, 0xd2, 0xd9, 0xd3, 0x96, 0x5f, 0x9c, 0xf2, 0xe6, 0x7e, 0x1f,
-        0xfe, 0x4b, 0x20, 0x26, 0xaf, 0x9a, 0x56, 0x7e, 0xad, 0x54, 0x66, 0xd8, 0x99, 0xc3, 0x7b,
-        0x5f, 0x95,
+        0xf5, 0x48, 0x94, 0x02, 0x23, 0xfb, 0xa3, 0x2d, 0xa4, 0xc8, 0xd0, 0x42, 0xdb, 0xd5, 0xd9,
+        0x09, 0x5b, 0x9d, 0x5e, 0x45, 0xfb, 0x39, 0xe6, 0xf5, 0xf3, 0x36, 0x44, 0x68, 0x8d, 0xad,
+        0x1f, 0x34,
     ];
 
     /// Writes the index of the resource `scene`.
@@ -491,6 +508,21 @@ impl CullInstancesPush {
         self.list = index.0;
     }
 
+    /// Writes the index of the resource `starts`.
+    pub fn set_starts(&mut self, index: t3dd_gpu::BindIndex) {
+        self.starts = index.0;
+    }
+
+    /// Writes the index of the resource `owners`.
+    pub fn set_owners(&mut self, index: t3dd_gpu::BindIndex) {
+        self.owners = index.0;
+    }
+
+    /// Writes the index of the resource `heads`.
+    pub fn set_heads(&mut self, index: t3dd_gpu::BindIndex) {
+        self.heads = index.0;
+    }
+
     /// Writes the index of the resource `arguments`.
     pub fn set_arguments(&mut self, index: t3dd_gpu::BindIndex) {
         self.arguments = index.0;
@@ -500,7 +532,7 @@ impl CullInstancesPush {
 /// Fixed (format): the bytes of `CullInstancesPush` in the shaders.
 const _: () = assert!(size_of::<CullInstancesPush>() == 48);
 
-/// `CullMeshletsPush` of `shaders/cull_meshlets.slang`: 48 bytes, in scalar alignment.
+/// `CullMeshletsPush` of `shaders/cull_meshlets.slang`: 64 bytes, in scalar alignment.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct CullMeshletsPush {
@@ -513,20 +545,28 @@ pub struct CullMeshletsPush {
     /// At the byte 12, the index of a resource.
     pub instances: u32,
     /// At the byte 16, the index of a resource.
-    pub list: u32,
+    pub starts: u32,
     /// At the byte 20, the index of a resource.
-    pub arguments: u32,
-    /// At the byte 24.
-    pub meshlet_capacity: u32,
-    /// At the byte 28.
-    pub instance_capacity: u32,
-    /// At the byte 32.
-    pub max_triangles: u32,
+    pub owners: u32,
+    /// At the byte 24, the index of a resource.
+    pub heads: u32,
+    /// At the byte 28, the index of a resource.
+    pub spine: u32,
+    /// At the byte 32, the index of a resource.
+    pub list: u32,
     /// At the byte 36.
-    pub reserved0: u32,
+    pub total_word: u32,
     /// At the byte 40.
-    pub reserved1: u32,
+    pub meshlet_capacity: u32,
     /// At the byte 44.
+    pub instance_capacity: u32,
+    /// At the byte 48.
+    pub tests: u32,
+    /// At the byte 52.
+    pub reserved0: u32,
+    /// At the byte 56.
+    pub reserved1: u32,
+    /// At the byte 60.
     pub reserved2: u32,
 }
 
@@ -534,9 +574,9 @@ impl CullMeshletsPush {
     /// Fixed (format): the hash of its fields, their types and their offsets, which a package
     /// of shaders holds too.
     pub const LAYOUT_HASH: [u8; 32] = [
-        0xed, 0xce, 0xf9, 0x5f, 0x5b, 0xad, 0x2f, 0xd2, 0x93, 0x97, 0x54, 0x1c, 0xd6, 0x8e, 0x41,
-        0xf7, 0xef, 0xff, 0x44, 0xad, 0x92, 0x48, 0x0a, 0x03, 0x2e, 0xa5, 0xd6, 0xa3, 0x76, 0x8e,
-        0x02, 0xff,
+        0x98, 0xf7, 0xf4, 0x21, 0xa6, 0xb1, 0x9a, 0x94, 0x45, 0x4d, 0x7f, 0x1b, 0x42, 0xd2, 0x1f,
+        0xd1, 0x13, 0xad, 0xde, 0x33, 0x29, 0xba, 0x85, 0x54, 0xf3, 0x0c, 0xdb, 0x6f, 0x9e, 0x32,
+        0xcd, 0x67,
     ];
 
     /// Writes the index of the resource `scene`.
@@ -559,9 +599,97 @@ impl CullMeshletsPush {
         self.instances = index.0;
     }
 
+    /// Writes the index of the resource `starts`.
+    pub fn set_starts(&mut self, index: t3dd_gpu::BindIndex) {
+        self.starts = index.0;
+    }
+
+    /// Writes the index of the resource `owners`.
+    pub fn set_owners(&mut self, index: t3dd_gpu::BindIndex) {
+        self.owners = index.0;
+    }
+
+    /// Writes the index of the resource `heads`.
+    pub fn set_heads(&mut self, index: t3dd_gpu::BindIndex) {
+        self.heads = index.0;
+    }
+
+    /// Writes the index of the resource `spine`.
+    pub fn set_spine(&mut self, index: t3dd_gpu::BindIndex) {
+        self.spine = index.0;
+    }
+
     /// Writes the index of the resource `list`.
     pub fn set_list(&mut self, index: t3dd_gpu::BindIndex) {
         self.list = index.0;
+    }
+}
+
+/// Fixed (format): the bytes of `CullMeshletsPush` in the shaders.
+const _: () = assert!(size_of::<CullMeshletsPush>() == 64);
+
+/// `SortGroupsPush` of `shaders/sort_groups.slang`: 48 bytes, in scalar alignment.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct SortGroupsPush {
+    /// At the byte 0, the index of a resource.
+    pub counts: u32,
+    /// At the byte 4, the index of a resource.
+    pub heads: u32,
+    /// At the byte 8, the index of a resource.
+    pub list: u32,
+    /// At the byte 12, the index of a resource.
+    pub target: u32,
+    /// At the byte 16, the index of a resource.
+    pub records: u32,
+    /// At the byte 20, the index of a resource.
+    pub arguments: u32,
+    /// At the byte 24.
+    pub meshlet_capacity: u32,
+    /// At the byte 28.
+    pub max_triangles: u32,
+    /// At the byte 32.
+    pub view_count: u32,
+    /// At the byte 36.
+    pub reserved0: u32,
+    /// At the byte 40.
+    pub reserved1: u32,
+    /// At the byte 44.
+    pub reserved2: u32,
+}
+
+impl SortGroupsPush {
+    /// Fixed (format): the hash of its fields, their types and their offsets, which a package
+    /// of shaders holds too.
+    pub const LAYOUT_HASH: [u8; 32] = [
+        0x37, 0x8c, 0x0f, 0x31, 0x38, 0xdc, 0xda, 0x90, 0xbf, 0x20, 0x55, 0x2b, 0xa9, 0x37, 0x6c,
+        0x58, 0x74, 0xe4, 0x72, 0x01, 0xa0, 0x43, 0x12, 0xd9, 0x42, 0x77, 0x95, 0x8e, 0xd9, 0x81,
+        0x95, 0xf3,
+    ];
+
+    /// Writes the index of the resource `counts`.
+    pub fn set_counts(&mut self, index: t3dd_gpu::BindIndex) {
+        self.counts = index.0;
+    }
+
+    /// Writes the index of the resource `heads`.
+    pub fn set_heads(&mut self, index: t3dd_gpu::BindIndex) {
+        self.heads = index.0;
+    }
+
+    /// Writes the index of the resource `list`.
+    pub fn set_list(&mut self, index: t3dd_gpu::BindIndex) {
+        self.list = index.0;
+    }
+
+    /// Writes the index of the resource `target`.
+    pub fn set_target(&mut self, index: t3dd_gpu::BindIndex) {
+        self.target = index.0;
+    }
+
+    /// Writes the index of the resource `records`.
+    pub fn set_records(&mut self, index: t3dd_gpu::BindIndex) {
+        self.records = index.0;
     }
 
     /// Writes the index of the resource `arguments`.
@@ -570,8 +698,8 @@ impl CullMeshletsPush {
     }
 }
 
-/// Fixed (format): the bytes of `CullMeshletsPush` in the shaders.
-const _: () = assert!(size_of::<CullMeshletsPush>() == 48);
+/// Fixed (format): the bytes of `SortGroupsPush` in the shaders.
+const _: () = assert!(size_of::<SortGroupsPush>() == 48);
 
 /// `RasterPush` of `shaders/raster_instances.slang`: 48 bytes, in scalar alignment.
 #[repr(C)]
@@ -591,23 +719,23 @@ pub struct RasterPush {
     pub first_instance: u32,
     /// At the byte 24.
     pub first_meshlet: u32,
-    /// At the byte 28.
-    pub reserved: u32,
+    /// At the byte 28, the index of a resource.
+    pub heads: u32,
     /// At the byte 32.
     pub covered: [f32; LENGTH_2],
     /// At the byte 40.
-    pub reserved1: u32,
+    pub material_group: u32,
     /// At the byte 44.
-    pub reserved2: u32,
+    pub reserved: u32,
 }
 
 impl RasterPush {
     /// Fixed (format): the hash of its fields, their types and their offsets, which a package
     /// of shaders holds too.
     pub const LAYOUT_HASH: [u8; 32] = [
-        0x91, 0x13, 0x60, 0xc2, 0x81, 0xe6, 0xfd, 0xf1, 0x46, 0x4f, 0xb5, 0xf4, 0xef, 0xe2, 0x53,
-        0x01, 0x23, 0xd1, 0x87, 0xb8, 0xc9, 0xca, 0x3a, 0x18, 0x7d, 0x54, 0x5f, 0x4d, 0xcf, 0xcf,
-        0x52, 0x12,
+        0x24, 0x69, 0x81, 0x3d, 0x19, 0x85, 0xd7, 0xdb, 0x66, 0xbb, 0xb5, 0x3a, 0x4e, 0xe1, 0x44,
+        0xf0, 0x7d, 0x71, 0x20, 0x50, 0x3a, 0x68, 0x56, 0x0d, 0x79, 0x38, 0x6f, 0xa9, 0xec, 0xce,
+        0xb6, 0x66,
     ];
 
     /// Writes the index of the resource `scene`.
@@ -628,6 +756,11 @@ impl RasterPush {
     /// Writes the index of the resource `list`.
     pub fn set_list(&mut self, index: t3dd_gpu::BindIndex) {
         self.list = index.0;
+    }
+
+    /// Writes the index of the resource `heads`.
+    pub fn set_heads(&mut self, index: t3dd_gpu::BindIndex) {
+        self.heads = index.0;
     }
 }
 
@@ -1144,12 +1277,12 @@ pub const RENDER_CULL_MESHLETS: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDec
     ],
 };
 
-/// Fixed (format): the recipe `render.write_draw`, as its manifest declares it.
+/// Fixed (format): the recipe `render.write_groups`, as its manifest declares it.
 #[rustfmt::skip]
-pub const RENDER_WRITE_DRAW: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
-    name: "render.write_draw",
+pub const RENDER_WRITE_GROUPS: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
+    name: "render.write_groups",
     entries: &[
-        (t3dd_shader_package::format::Stage::Compute, "write_draw"),
+        (t3dd_shader_package::format::Stage::Compute, "write_groups"),
     ],
     axes: &[],
     fixed: t3dd_gpu::FixedState {
@@ -1181,7 +1314,48 @@ pub const RENDER_WRITE_DRAW: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
         depth: None,
     },
     structures: &[
-        ("CullMeshletsPush", t3dd_collections::ContentHash(CullMeshletsPush::LAYOUT_HASH)),
+        ("SortGroupsPush", t3dd_collections::ContentHash(SortGroupsPush::LAYOUT_HASH)),
+    ],
+};
+
+/// Fixed (format): the recipe `render.sort_groups`, as its manifest declares it.
+#[rustfmt::skip]
+pub const RENDER_SORT_GROUPS: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
+    name: "render.sort_groups",
+    entries: &[
+        (t3dd_shader_package::format::Stage::Compute, "sort_groups"),
+    ],
+    axes: &[],
+    fixed: t3dd_gpu::FixedState {
+        raster: t3dd_gpu::RasterState {
+            cull: t3dd_gpu::CullMode::None,
+            front: t3dd_gpu::FrontFace::CounterClockwise,
+            fill: t3dd_gpu::FillMode::Solid,
+            bias: t3dd_gpu::DepthBias { constant: 0, slope: 0.0, clamp: 0.0 },
+            depth_clamp: false,
+        },
+        depth: None,
+        stencil: None,
+        blend: [
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+        ],
+        topology: t3dd_gpu::PrimitiveKind::Triangles,
+        samples: 1,
+        alpha_to_coverage: false,
+    },
+    targets: t3dd_gpu::TargetShape::Fixed {
+        colors: [None, None, None, None, None, None, None, None],
+        depth: None,
+    },
+    structures: &[
+        ("SortGroupsPush", t3dd_collections::ContentHash(SortGroupsPush::LAYOUT_HASH)),
     ],
 };
 
@@ -1197,6 +1371,48 @@ pub const RENDER_RASTER_INSTANCES: t3dd_shader::RecipeDecl = t3dd_shader::Recipe
     fixed: t3dd_gpu::FixedState {
         raster: t3dd_gpu::RasterState {
             cull: t3dd_gpu::CullMode::Back,
+            front: t3dd_gpu::FrontFace::CounterClockwise,
+            fill: t3dd_gpu::FillMode::Solid,
+            bias: t3dd_gpu::DepthBias { constant: 0, slope: 0.0, clamp: 0.0 },
+            depth_clamp: false,
+        },
+        depth: Some(t3dd_gpu::DepthState { compare: t3dd_gpu::CompareOp::Greater, write: true }),
+        stencil: None,
+        blend: [
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 15 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+        ],
+        topology: t3dd_gpu::PrimitiveKind::Triangles,
+        samples: 1,
+        alpha_to_coverage: false,
+    },
+    targets: t3dd_gpu::TargetShape::Fixed {
+        colors: [Some(t3dd_gpu::TextureFormat::R32Uint), None, None, None, None, None, None, None],
+        depth: Some(t3dd_gpu::TextureFormat::Depth32Float),
+    },
+    structures: &[
+        ("RasterPush", t3dd_collections::ContentHash(RasterPush::LAYOUT_HASH)),
+    ],
+};
+
+/// Fixed (format): the recipe `render.raster_two_sided`, as its manifest declares it.
+#[rustfmt::skip]
+pub const RENDER_RASTER_TWO_SIDED: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
+    name: "render.raster_two_sided",
+    entries: &[
+        (t3dd_shader_package::format::Stage::Vertex, "raster_vertex"),
+        (t3dd_shader_package::format::Stage::Fragment, "raster_fragment"),
+    ],
+    axes: &[],
+    fixed: t3dd_gpu::FixedState {
+        raster: t3dd_gpu::RasterState {
+            cull: t3dd_gpu::CullMode::None,
             front: t3dd_gpu::FrontFace::CounterClockwise,
             fill: t3dd_gpu::FillMode::Solid,
             bias: t3dd_gpu::DepthBias { constant: 0, slope: 0.0, clamp: 0.0 },

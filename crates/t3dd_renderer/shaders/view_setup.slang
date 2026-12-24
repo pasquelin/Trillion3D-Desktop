@@ -1,7 +1,7 @@
 // The cameras of the views eliminated together, one group per view, read where their owner wrote
 // them last, turned into what every other pass reads: no other pass reads a camera
 // (docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/004-vues-et-niveaux-de-detail.md
-// §3.8). It also empties the counts of each view.
+// §3.8). It also empties the counts of each view and the heads of its groups.
 //
 // The depth is reversed: one at the near plane, zero at the far one, at infinity in perspective.
 
@@ -11,6 +11,10 @@ struct ViewSetupPush
     uint cameras_at;
     uint views;
     uint counts;
+    uint heads;
+    uint reserved0;
+    uint reserved1;
+    uint reserved2;
 };
 
 #define T3DD_PUSH_BLOCK ViewSetupPush
@@ -26,7 +30,11 @@ static const uint CAMERA_HALF_HEIGHT = 11;
 static const uint CAMERA_NEAR = 12;
 static const uint CAMERA_DEPTH = 13;
 static const uint CAMERA_LAYERS = 14;
+static const uint CAMERA_EXTENT = 15;
 static const uint CAMERA_WORDS = 16;
+// Fixed (format): the bits of a side of the image.
+static const uint SIDE_BITS = 16;
+static const uint SIDE_MASK = (1 << SIDE_BITS) - 1;
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
@@ -71,9 +79,22 @@ void view_setup(uint3 group : SV_GroupID)
     write_float3(view, VIEW_FORWARD, -back);
     view[VIEW_FAR] = asuint(flat ? near + depth : 0);
 
+    uint extent = camera[CAMERA_EXTENT];
+    view[VIEW_EXTENT] = asuint(float(extent & SIDE_MASK));
+    view[VIEW_EXTENT + 1] = asuint(float(extent >> SIDE_BITS));
+
     Words counts = counts_at(push.counts, group.x);
     for (uint word = 0; word < COUNT_WORDS; word++)
     {
         counts[word] = 0;
+    }
+    Words groups = group_at(push.heads, group.x, 0);
+    for (uint word = 0; word < GROUPS * GROUP_WORDS; word++)
+    {
+        groups[word] = 0;
+    }
+    if (group.x == 0)
+    {
+        buffer_of(push.heads)[HEAD_ENTRIES] = 0;
     }
 }

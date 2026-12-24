@@ -16,11 +16,11 @@ design = "docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/00
 # t3dd_command through its set of commands; t3dd_ecs through the component, the resources and the
 # camera of a view; t3dd_frame through the channels, the consumer and the records of the steps;
 # t3dd_geometry through the shapes and their build; t3dd_gpu through the pipelines and the image of a
-# view; t3dd_journal through the level of its channel; t3dd_math through the sizes of the shared
+# view; t3dd_gpu_kernels through the pipelines of the shared kernels its views record; t3dd_journal through the level of its channel; t3dd_math through the sizes of the shared
 # structures; t3dd_module through the contract of a module; t3dd_reflect and t3dd_settings through what
 # they describe; t3dd_render_graph through the passes a view declares; bytemuck through the structures
 # sent as they are.
-public-deps = ["t3dd_alloc", "t3dd_base", "t3dd_collections", "t3dd_command", "t3dd_ecs", "t3dd_frame", "t3dd_geometry", "t3dd_gpu", "t3dd_journal", "t3dd_math", "t3dd_module", "t3dd_reflect", "t3dd_render_graph", "t3dd_settings", "bytemuck"]
+public-deps = ["t3dd_alloc", "t3dd_base", "t3dd_collections", "t3dd_command", "t3dd_ecs", "t3dd_frame", "t3dd_geometry", "t3dd_gpu", "t3dd_gpu_kernels", "t3dd_journal", "t3dd_math", "t3dd_module", "t3dd_reflect", "t3dd_render_graph", "t3dd_settings", "bytemuck"]
 # A module a project chooses: without it, a window shows what another module draws.
 kind = "module"
 

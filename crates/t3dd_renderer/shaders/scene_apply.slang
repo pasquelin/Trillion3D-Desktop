@@ -23,8 +23,6 @@ struct SceneApplyPush
 #include "words.slang"
 #include "placement.slang"
 
-// Fixed (format): the threads of a group, one per record.
-static const uint GROUP_THREADS = 64;
 // Fixed (format): the words of a move.
 static const uint MOVE_WORDS = 2;
 // Fixed (format): the flag of a record of placement: the entity is gone, or lost its placement.

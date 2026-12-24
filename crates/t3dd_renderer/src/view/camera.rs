@@ -160,8 +160,17 @@ impl Camera {
             near_m,
             depth_m,
             layers: self.layers,
-            reserved: 0,
+            extent: packed_extent(extent),
         }
+    }
+}
+
+/// The two sides of an image in one word, the width in the low bits; zero when one does not fit: the
+/// card then says nothing by the size of a pixel.
+fn packed_extent(extent: [u32; t3dd_math::PAIR_PARTS]) -> u32 {
+    match extent.map(u16::try_from) {
+        [Ok(width), Ok(height)] => (u32::from(height) << u16::BITS) | u32::from(width),
+        _ => 0,
     }
 }
 
@@ -211,6 +220,8 @@ mod tests {
         let block = camera.block([400, 100]);
         assert_eq!((block.half_width, block.half_height), (8.0, 2.0));
         assert_eq!(block.depth_m, 50.0);
+        assert_eq!(block.extent, 400 | (100 << 16));
+        assert_eq!(camera.block([1 << 16, 100]).extent, 0);
         camera.projection = Projection::Perspective {
             vertical_fov_rad: core::f32::consts::FRAC_PI_2,
             near_m: 0.05,

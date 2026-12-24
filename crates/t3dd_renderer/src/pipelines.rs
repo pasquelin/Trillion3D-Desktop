@@ -4,30 +4,39 @@
 
 use t3dd_base::{ErrorCode, HasErrorCode as _};
 use t3dd_gpu::{GpuDevice, OwnerHead, OwnerKey, PipelineId, PipelineState};
+use t3dd_gpu_kernels::{Kernel, ScanPipelines};
 use t3dd_shader::{AxisValues, Need, PipelineQuality, RecipeDecl, ShaderError, ShaderSystem};
 
 use crate::helpers::passes::HelperPipelines;
 use crate::scene::passes::ScenePipelines;
 use crate::shaders::generated::{
     RENDER_APPLY_MOVES, RENDER_APPLY_STEPS, RENDER_CULL_INSTANCES, RENDER_CULL_MESHLETS,
-    RENDER_GRID, RENDER_HELPERS, RENDER_RASTER_INSTANCES, RENDER_SHADE_PLAIN, RENDER_VIEW_SETUP,
-    RENDER_WRITE_DRAW, RENDER_WRITE_MESHLET_DISPATCH,
+    RENDER_GRID, RENDER_HELPERS, RENDER_RASTER_INSTANCES, RENDER_RASTER_TWO_SIDED,
+    RENDER_SHADE_PLAIN, RENDER_SORT_GROUPS, RENDER_VIEW_SETUP, RENDER_WRITE_GROUPS,
+    RENDER_WRITE_MESHLET_DISPATCH,
 };
 use crate::view::passes::ViewPipelines;
 
 /// Fixed (structure): the owner of the pipelines of the render in `shader`.
 pub(crate) const OWNER: OwnerKey = OwnerKey::new(OwnerHead::Render, 0);
 
-/// Fixed (structure): every recipe of the render.
-pub(crate) const RECIPES: [&RecipeDecl; 11] = [
+/// Fixed (structure): every recipe the render asks: its own, and those of the shared kernels it
+/// records.
+pub(crate) const RECIPES: [&RecipeDecl; 17] = [
     &RENDER_APPLY_MOVES,
     &RENDER_APPLY_STEPS,
     &RENDER_VIEW_SETUP,
     &RENDER_CULL_INSTANCES,
+    Kernel::ScanReduce.recipe(),
+    Kernel::ScanSpine.recipe(),
+    Kernel::ScanDownsweep.recipe(),
     &RENDER_WRITE_MESHLET_DISPATCH,
     &RENDER_CULL_MESHLETS,
-    &RENDER_WRITE_DRAW,
+    &RENDER_WRITE_GROUPS,
+    &RENDER_SORT_GROUPS,
+    Kernel::ArgsEncode.recipe(),
     &RENDER_RASTER_INSTANCES,
+    &RENDER_RASTER_TWO_SIDED,
     &RENDER_SHADE_PLAIN,
     &RENDER_HELPERS,
     &RENDER_GRID,
@@ -181,10 +190,16 @@ impl PipelineTable {
             apply_steps,
             view_setup,
             cull_instances,
+            reduce,
+            spine,
+            downsweep,
             write_meshlet_dispatch,
             cull_meshlets,
-            write_draw,
-            raster_instances,
+            write_groups,
+            sort_groups,
+            encode_draws,
+            one_sided,
+            two_sided,
             shade_plain,
             items,
             grid,
@@ -197,10 +212,17 @@ impl PipelineTable {
             views: ViewPipelines {
                 view_setup: view_setup?,
                 cull_instances: cull_instances?,
+                spread: ScanPipelines {
+                    reduce: reduce?,
+                    spine: spine?,
+                    downsweep: downsweep?,
+                },
                 write_meshlet_dispatch: write_meshlet_dispatch?,
                 cull_meshlets: cull_meshlets?,
-                write_draw: write_draw?,
-                raster_instances: raster_instances?,
+                write_groups: write_groups?,
+                sort_groups: sort_groups?,
+                encode_draws: encode_draws?,
+                raster: [one_sided?, two_sided?],
                 shade_plain: shade_plain?,
             },
             helpers: items

@@ -26,6 +26,7 @@ use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{
     DeviceOptions, EXTENT_AXES, GpuDevice, GpuError, PipelineId, RegionOutcome, TextureFormat,
 };
+use t3dd_gpu_kernels::ScanPipelines;
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_module::{BackgroundTicket, JobTraits, ServiceRequester};
 use t3dd_platform::WindowId;
@@ -49,9 +50,11 @@ use super::output::{
 };
 use super::scene::{Accounts, SceneMaking, WorldScene, array_names};
 use crate::component::RenderedMesh;
+use crate::cull::CullTests;
 use crate::helpers::card::{CardMaking, HelperCard};
 use crate::helpers::passes::HelperPipelines;
 use crate::pipelines::Pipelines;
+use crate::raster::groups::GROUPS;
 use crate::scene::delta::DeltaKind;
 use crate::scene::intake::{
     ImagesMade, IntakeOutput, IntakeSetup, SceneChannels, SceneIntake, SceneStep, ran,
@@ -61,10 +64,10 @@ use crate::scene::passes::ScenePipelines;
 use crate::scene::retry::RetryWaits;
 use crate::scene::table::Place;
 use crate::settings::{
-    RenderMeshSettings, RenderMeshletSettings, RenderPlainLightSettings, RenderSceneSettings,
-    RenderViewSettings, build_params,
+    RenderCullSettings, RenderMeshSettings, RenderMeshletSettings, RenderPlainLightSettings,
+    RenderSceneSettings, RenderViewSettings, build_params,
 };
-use crate::shaders::generated::{CullCounts, DrawDelta, PlainLight, ShadePush};
+use crate::shaders::generated::{CullCounts, DrawDelta, PlainLight};
 use crate::state::{CountsBook, ViewCounts};
 use crate::view::camera::{CameraPlace, Projection};
 use crate::view::contribution::LeftOut;
@@ -176,6 +179,8 @@ pub(super) struct Rules {
     pub(super) unified: Option<bool>,
     /// `render.cull.visible_capacity`.
     pub(super) visible_meshlets: Option<u32>,
+    /// `render.cull.backface_cone` and `render.cull.small_meshlets`.
+    pub(super) tests: CullTests,
 }
 
 impl Default for Rules {
@@ -191,6 +196,7 @@ impl Default for Rules {
             },
             unified: None,
             visible_meshlets: None,
+            tests: RenderCullSettings::default().tests(),
         }
     }
 }
@@ -342,7 +348,8 @@ fn graph_settings() -> GraphSettings {
 
 /// Pipelines of the reference, which run nothing: one stands for the computations, one for the draws.
 pub(super) fn unrun(device: &GpuDevice) -> Pipelines {
-    let push = t3dd_base::saturated_u32(size_of::<ShadePush>());
+    // The largest block a pass of the render pushes, that of the shared kernels.
+    let push = t3dd_gpu_kernels::format::PUSH_BYTES;
     let counted = account("render.tests");
     let pipeline: PipelineId =
         unrun_kernel(device, push, named("render.tests.unrun_kernel"), counted);
@@ -368,10 +375,17 @@ pub(super) fn unrun(device: &GpuDevice) -> Pipelines {
         views: ViewPipelines {
             view_setup: pipeline,
             cull_instances: pipeline,
+            spread: ScanPipelines {
+                reduce: pipeline,
+                spine: pipeline,
+                downsweep: pipeline,
+            },
             write_meshlet_dispatch: pipeline,
             cull_meshlets: pipeline,
-            write_draw: pipeline,
-            raster_instances: draws,
+            write_groups: pipeline,
+            sort_groups: pipeline,
+            encode_draws: pipeline,
+            raster: [draws; GROUPS],
             shade_plain: pipeline,
         },
         helpers: Some(HelperPipelines {
@@ -751,6 +765,7 @@ impl Rig {
                 .unified
                 .unwrap_or_else(|| self.device.adapter_info().unified_memory),
             max_triangles: RenderMeshletSettings::default().max_triangles,
+            tests: self.rules.tests,
         };
         for output in &mut self.outputs {
             let mut made = output.drawn.give(&making, &self.scenes);

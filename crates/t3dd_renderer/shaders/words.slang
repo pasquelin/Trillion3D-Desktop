@@ -89,6 +89,21 @@ uint rank_of(uint3 group, uint width)
     return group.y * width + group.x;
 }
 
+// Fixed (platform): the most groups on one axis of a dispatch, on every card.
+static const uint AXIS_GROUPS = 65535;
+// Fixed (format): the threads of a group that walks a list, one per item.
+static const uint GROUP_THREADS = 64;
+
+// Writes the arguments of a dispatch of one thread per item, `items` for each of the `layers` of its
+// third axis, on a grid as wide as one axis allows.
+void write_grid(Words arguments, uint items, uint layers)
+{
+    uint groups = items / GROUP_THREADS + (items % GROUP_THREADS != 0 ? 1 : 0);
+    arguments[0] = min(groups, AXIS_GROUPS);
+    arguments[1] = groups / AXIS_GROUPS + (groups % AXIS_GROUPS != 0 ? 1 : 0);
+    arguments[2] = layers;
+}
+
 // The vector `v` turned by the unit quaternion `q`.
 float3 turned(float4 q, float3 v)
 {

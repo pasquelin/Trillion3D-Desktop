@@ -16,6 +16,7 @@ use t3dd_present::{OutputShared, PAINTED_CONTRIBUTION, painted_alone};
 use t3dd_render_graph::{ContributionSink, OutputExtent, OutputOutcome, RenderOutputId};
 use t3dd_screen_pass::{ScreenPass, ScreenPassError};
 
+use crate::cull::CullTests;
 use crate::helpers::card::{CardMaking, CardServed, CardSlot, HelperCard, give_back_unused};
 use crate::helpers::feed::HelperFeed;
 use crate::module::scene::WorldScene;
@@ -224,6 +225,7 @@ pub(super) struct Making<'m> {
     pub(super) board: &'m ViewBoard,
     pub(super) unified: bool,
     pub(super) max_triangles: u32,
+    pub(super) tests: CullTests,
 }
 
 /// What a point of service did of the contribution of an output.
@@ -536,7 +538,7 @@ impl DrawnOutput {
             .zip(&self.worlds)
             .map(|(rank, world)| {
                 let scene = scenes.iter().find(|scene| scene.world == world.world)?;
-                scene.shapes(rank, making.unified, making.max_triangles)
+                scene.shapes(rank, making.unified, (making.max_triangles, making.tests))
             })
             .collect();
         let (Some(shapes), Some(pipelines)) = (shapes, making.pipelines) else {

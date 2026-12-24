@@ -39,8 +39,7 @@ static const uint LIGHT_EXPOSURE = 3;
 static const uint LIGHT_SUN = 4;
 static const uint LIGHT_SKY = 8;
 static const uint LIGHT_GROUND = 12;
-// Fixed (format): the word of the tint in the record of an instance, three values of 10 bits.
-static const uint RECORD_TINT = 5;
+// Fixed (format): the bits of a value of a tint, three in a word.
 static const uint TINT_BITS = 10;
 static const uint TINT_MASK = (1 << TINT_BITS) - 1;
 
@@ -95,6 +94,7 @@ void shade_plain(uint3 thread : SV_DispatchThreadID)
         Surface surface = surface_of(
             payload,
             scene,
+            view,
             instances_at(push.instances, push.first_instance),
             meshlets_at(push.list, push.first_meshlet));
         float facing = saturate(dot(surface.normal, float3_at(light, LIGHT_DIRECTION)));

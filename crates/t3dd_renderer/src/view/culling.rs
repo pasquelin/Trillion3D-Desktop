@@ -1,5 +1,5 @@
 //! The elimination of the views an output shows of one world: one pass of each kind for all of
-//! them, a dimension of its dispatch per view, their lists one after the other in the same buffers
+//! them, their lists one after the other in the same buffers
 //! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/004-vues-et-niveaux-de-detail.md`
 //! §3.8, §3.9). The processor records the same few commands whatever the scene and whatever the
 //! views: the card says how much there is.
@@ -16,30 +16,32 @@ use std::sync::Arc;
 
 use t3dd_base::{NameKey, saturated_u32, saturated_u64};
 use t3dd_gpu::PipelineId;
+use t3dd_gpu_kernels::{CompactPlan, KernelError, ScanPlan};
 use t3dd_render_graph::{
     BufferRead, BufferReadWrite, BufferWrite, CurrentTextures, DeclaredBuffer, DeclaredBufferDesc,
     ImageFacts, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp,
 };
 
-use super::passes::{
-    SAME_COMMANDS, ViewPipelines, ViewValues, arguments, begin, grid, names, of_rank, stamp_of,
-    upload,
+use super::passes::{ViewPipelines, ViewValues, begin, grid, names, of_rank, stamp_of, upload};
+use crate::cull::CullTests;
+use crate::cull::meshlet_spread::{ENTRY_BYTES, SpreadLists, WORD_BYTES, declare_meshlets};
+use crate::raster::groups::{
+    GROUP_COUNT, SortedLists, VIEW_GROUPS_BYTES, declare_groups, draws_bytes, heads_bytes,
+    records_bytes,
 };
 use crate::scene::intake::ImagesMade;
-use crate::shaders::generated::{CullCounts, CullInstancesPush, CullMeshletsPush, ViewSetupPush};
+use crate::shaders::generated::{CullCounts, CullInstancesPush, ViewSetupPush};
 
 /// Fixed (format): the slots a group of `cull_instances` tests.
 const SLOTS_PER_GROUP: u32 = 64;
 /// Fixed (format): the bytes of the constants of a view, its tail included.
-const VIEW_BYTES: u64 = 224;
+const VIEW_BYTES: u64 = 240;
 /// Fixed (format): the bytes of a visible instance.
 pub(crate) const VISIBLE_INSTANCE_BYTES: u64 = 48;
 /// Fixed (format): the bytes of a visible meshlet.
 pub(crate) const VISIBLE_MESHLET_BYTES: u64 = 8;
 /// Fixed (format): the bytes of the arguments of an indirect dispatch.
 const DISPATCH_BYTES: u64 = 12;
-/// Fixed (format): the bytes of the arguments of an indirect draw.
-pub(super) const DRAW_BYTES: u64 = 16;
 
 /// What the elimination of the views of one world is declared with. Another one asks a new
 /// contribution, off the image.
@@ -53,21 +55,30 @@ pub struct CullShape {
     pub visible_meshlets: u32,
     /// `render.meshlet.max_triangles`.
     pub max_triangles: u32,
+    /// The tests of a meshlet after that of the volume.
+    pub tests: CullTests,
 }
 
 /// Fixed (format): the hundredth of the memory of the card the state of the views holds in, by the
 /// rule of `render.views.max_per_image`.
 const BUDGET_PART: u64 = 100;
 
+/// Fixed (format): the most places of the visible instances of the views of a world: an entry names one
+/// under the bits of its group (`PLACE_BITS` of `shaders/view.slang`).
+const MOST_PLACES: u32 = 1 << 30;
+
+/// Fixed (structure): the lists of its visible meshlets a view takes: as the elimination leaves them,
+/// then by groups.
+const LISTS_OF_MESHLETS: u64 = 2;
+
 /// The most views whose state holds in a hundredth of `budget_bytes`, each with room for `slots`
 /// instances and `visible_meshlets` meshlets; at least one.
 pub fn most_views(budget_bytes: u64, slots: u32, visible_meshlets: u32) -> u32 {
     let state = VIEW_BYTES
         + saturated_u64(size_of::<CullCounts>())
-        + DRAW_BYTES
-        + DISPATCH_BYTES
-        + u64::from(slots) * VISIBLE_INSTANCE_BYTES
-        + u64::from(visible_meshlets) * VISIBLE_MESHLET_BYTES;
+        + VIEW_GROUPS_BYTES
+        + u64::from(slots) * (VISIBLE_INSTANCE_BYTES + ENTRY_BYTES)
+        + u64::from(visible_meshlets) * VISIBLE_MESHLET_BYTES * LISTS_OF_MESHLETS;
     t3dd_base::saturated_u32_of(budget_bytes / BUDGET_PART / state).max(1)
 }
 
@@ -101,13 +112,15 @@ pub struct CulledViews {
     pub instances: DeclaredBuffer,
     /// The visible meshlets.
     pub meshlets: DeclaredBuffer,
-    /// The arguments of the draw of each view.
+    /// The heads of the groups of each view: where the meshlets of a group start.
+    pub heads: DeclaredBuffer,
+    /// The arguments of the draws of each view, one per group.
     pub draws: DeclaredBuffer,
     /// What it was declared with.
     pub shape: CullShape,
 }
 
-/// The cameras read, the constants of the views written, their counts emptied.
+/// The cameras read, the constants of the views written, their counts and their groups emptied.
 struct SetupPass {
     pipeline: PipelineId,
     values: Box<[Arc<ViewValues>]>,
@@ -115,6 +128,7 @@ struct SetupPass {
     rests: Option<Arc<ImagesMade>>,
     views: BufferWrite,
     counts: BufferWrite,
+    heads: BufferWrite,
 }
 
 impl SetupPass {
@@ -152,6 +166,8 @@ impl PassRecord for SetupPass {
             cameras_at,
             views: ctx.bind(self.views.token()).0,
             counts: ctx.bind(self.counts.token()).0,
+            heads: ctx.bind(self.heads.token()).0,
+            ..ViewSetupPush::default()
         };
         begin(ctx, self.pipeline, &push)?;
         ctx.recorder()
@@ -169,7 +185,10 @@ struct InstancesPass {
     scene: BufferRead,
     views: BufferRead,
     counts: BufferReadWrite,
+    heads: BufferReadWrite,
     list: BufferWrite,
+    starts: BufferWrite,
+    owners: BufferWrite,
 }
 
 impl PassRecord for InstancesPass {
@@ -193,6 +212,9 @@ impl PassRecord for InstancesPass {
             views: ctx.bind(self.views.token()).0,
             counts: ctx.bind(self.counts.token()).0,
             list: ctx.bind(self.list.token()).0,
+            starts: ctx.bind(self.starts.token()).0,
+            owners: ctx.bind(self.owners.token()).0,
+            heads: ctx.bind(self.heads.token()).0,
             slots,
             grid_width: width,
             instance_capacity: self.instance_capacity,
@@ -204,110 +226,13 @@ impl PassRecord for InstancesPass {
     }
 }
 
-/// The arguments of the dispatch of the meshlets.
-struct DispatchPass {
-    pipeline: PipelineId,
-    views_shown: u32,
-    counts: BufferRead,
-    arguments: BufferWrite,
-}
-
-impl PassRecord for DispatchPass {
-    fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        SAME_COMMANDS
-    }
-
-    fn record(
-        &self,
-        ctx: &mut PassContext<'_>,
-        _items: core::ops::Range<u32>,
-    ) -> Result<(), RecordFault> {
-        let push = CullInstancesPush {
-            counts: ctx.bind(self.counts.token()).0,
-            arguments: ctx.bind(self.arguments.token()).0,
-            view_count: self.views_shown,
-            ..CullInstancesPush::default()
-        };
-        begin(ctx, self.pipeline, &push)?;
-        ctx.recorder().dispatch([1, 1, 1]);
-        Ok(())
-    }
-}
-
-/// The meshlets of the visible instances tested, one group per instance of a view.
-struct MeshletsPass {
-    pipeline: PipelineId,
-    shape: CullShape,
-    scene: BufferRead,
-    views: BufferRead,
-    instances: BufferRead,
-    dispatch: BufferRead,
-    counts: BufferReadWrite,
-    list: BufferWrite,
-}
-
-impl PassRecord for MeshletsPass {
-    fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        SAME_COMMANDS
-    }
-
-    fn record(
-        &self,
-        ctx: &mut PassContext<'_>,
-        _items: core::ops::Range<u32>,
-    ) -> Result<(), RecordFault> {
-        let push = CullMeshletsPush {
-            scene: ctx.bind(self.scene.token()).0,
-            views: ctx.bind(self.views.token()).0,
-            counts: ctx.bind(self.counts.token()).0,
-            instances: ctx.bind(self.instances.token()).0,
-            list: ctx.bind(self.list.token()).0,
-            meshlet_capacity: self.shape.visible_meshlets,
-            instance_capacity: self.shape.slots,
-            ..CullMeshletsPush::default()
-        };
-        let groups = arguments(ctx, self.dispatch)?;
-        begin(ctx, self.pipeline, &push)?;
-        ctx.recorder().dispatch_indirect(groups);
-        Ok(())
-    }
-}
-
-/// The records of the indirect draws, written by the card, one per view.
-struct DrawsPass {
-    pipeline: PipelineId,
-    shape: CullShape,
-    views_shown: u32,
-    counts: BufferReadWrite,
-    arguments: BufferWrite,
-}
-
-impl PassRecord for DrawsPass {
-    fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        SAME_COMMANDS
-    }
-
-    fn record(
-        &self,
-        ctx: &mut PassContext<'_>,
-        _items: core::ops::Range<u32>,
-    ) -> Result<(), RecordFault> {
-        let push = CullMeshletsPush {
-            counts: ctx.bind(self.counts.token()).0,
-            arguments: ctx.bind(self.arguments.token()).0,
-            meshlet_capacity: self.shape.visible_meshlets,
-            max_triangles: self.shape.max_triangles,
-            ..CullMeshletsPush::default()
-        };
-        begin(ctx, self.pipeline, &push)?;
-        ctx.recorder().dispatch([self.views_shown, 1, 1]);
-        Ok(())
-    }
-}
-
 /// Declares the elimination of the views of one world, after the section of the scene whose table
 /// is `scene`: `values` gives a camera per view, in the order of the parts of the buffers. With
 /// `rests`, an image where no view has anything new is off, and says so there. Off the image.
+///
+/// # Errors
+///
+/// `gpu_kernels.too_large` for more places than the prefix sum counts.
 pub fn declare_culling(
     set: &mut PassSetBuilder,
     scene: DeclaredBuffer,
@@ -315,7 +240,7 @@ pub fn declare_culling(
     values: &[Arc<ViewValues>],
     (reach, rests): (&Arc<SceneReach>, Option<&Arc<ImagesMade>>),
     pipelines: &ViewPipelines,
-) -> CulledViews {
+) -> Result<CulledViews, KernelError> {
     const COMPUTE: ReadStage = ReadStage::Compute;
     let named = |name: NameKey| of_rank(name, shape.world);
     let views_shown = saturated_u32(values.len());
@@ -343,13 +268,27 @@ pub fn declare_culling(
         names::MESHLETS,
         u64::from(shape.visible_meshlets) * VISIBLE_MESHLET_BYTES,
     );
-    let draws = buffer(names::DRAWS, DRAW_BYTES);
-    let dispatch = set.buffer(
-        named(names::DISPATCH),
-        &DeclaredBufferDesc {
-            bytes: DISPATCH_BYTES,
-        },
+    let unsorted = buffer(
+        names::UNSORTED,
+        u64::from(shape.visible_meshlets) * VISIBLE_MESHLET_BYTES,
     );
+    let starts = buffer(names::STARTS, u64::from(shape.slots) * WORD_BYTES);
+    let owners = buffer(names::OWNERS, u64::from(shape.slots) * WORD_BYTES);
+    let shown = views_shown.max(1);
+    let places = shape.slots.saturating_mul(shown);
+    if places > MOST_PLACES {
+        return Err(KernelError::TooLarge { capacity: places });
+    }
+    let spread = ScanPlan::new(places)?;
+    let encoded = CompactPlan::new(GROUP_COUNT.get().saturating_mul(shown))?;
+    let mut buffer =
+        |name: NameKey, bytes: u64| set.buffer(named(name), &DeclaredBufferDesc { bytes });
+    let heads = buffer(names::HEADS, heads_bytes(shown));
+    let spine = buffer(names::SPINE, u64::from(spread.spine_words()) * WORD_BYTES);
+    let records = buffer(names::DRAW_RECORDS, records_bytes(shown));
+    let draws = buffer(names::DRAWS, draws_bytes(shown));
+    let dispatch = buffer(names::DISPATCH, DISPATCH_BYTES);
+    let sort_dispatch = buffer(names::SORT_DISPATCH, DISPATCH_BYTES);
 
     let mut pass = set.pass(named(names::SETUP_PASS));
     pass.pipeline(pipelines.view_setup);
@@ -362,9 +301,11 @@ pub fn declare_culling(
         rests: rests.cloned(),
         views: pass.storage_write_buffer(views, COMPUTE),
         counts: pass.storage_write_buffer(counts, COMPUTE),
+        heads: pass.storage_write_buffer(heads, COMPUTE),
     };
     pass.full_write(record.views.token())
-        .full_write(record.counts.token());
+        .full_write(record.counts.token())
+        .full_write(record.heads.token());
     pass.record(Box::new(record));
 
     let mut pass = set.pass(named(names::CULL_INSTANCES_PASS));
@@ -377,59 +318,51 @@ pub fn declare_culling(
         scene: pass.storage_read_buffer(scene, COMPUTE),
         views: pass.storage_read_buffer(views, COMPUTE),
         counts: pass.storage_rw_buffer(counts, COMPUTE),
+        heads: pass.storage_rw_buffer(heads, COMPUTE),
         list: pass.storage_write_buffer(instances, COMPUTE),
+        starts: pass.storage_write_buffer(starts, COMPUTE),
+        owners: pass.storage_write_buffer(owners, COMPUTE),
     };
-    // Only the places the count of a view reaches are read: nothing of an older content shows.
-    pass.full_write(record.list.token());
+    // Only the places the counts reach are read: nothing of an older content shows.
+    pass.full_write(record.list.token())
+        .full_write(record.starts.token())
+        .full_write(record.owners.token());
     pass.record(Box::new(record));
 
-    let mut pass = set.pass(named(names::DISPATCH_PASS));
-    pass.pipeline(pipelines.write_meshlet_dispatch);
-    let record = DispatchPass {
-        pipeline: pipelines.write_meshlet_dispatch,
-        views_shown,
-        counts: pass.storage_read_buffer(counts, COMPUTE),
-        arguments: pass.storage_write_buffer(dispatch, COMPUTE),
+    let spread_lists = SpreadLists {
+        scene,
+        views,
+        counts,
+        heads,
+        instances,
+        starts,
+        owners,
+        spine,
+        dispatch,
+        unsorted,
     };
-    pass.full_write(record.arguments.token());
-    pass.record(Box::new(record));
-
-    let mut pass = set.pass(named(names::CULL_MESHLETS_PASS));
-    pass.pipeline(pipelines.cull_meshlets);
-    let record = MeshletsPass {
-        pipeline: pipelines.cull_meshlets,
-        shape,
-        scene: pass.storage_read_buffer(scene, COMPUTE),
-        views: pass.storage_read_buffer(views, COMPUTE),
-        instances: pass.storage_read_buffer(instances, COMPUTE),
-        dispatch: pass.indirect_args(dispatch),
-        counts: pass.storage_rw_buffer(counts, COMPUTE),
-        list: pass.storage_write_buffer(meshlets, COMPUTE),
+    declare_meshlets(set, &spread_lists, shape, spread, pipelines);
+    let sorted_lists = SortedLists {
+        counts,
+        heads,
+        unsorted,
+        sorted: meshlets,
+        records,
+        draws,
+        dispatch: sort_dispatch,
     };
-    pass.full_write(record.list.token());
-    pass.record(Box::new(record));
+    declare_groups(set, &sorted_lists, (shape, shown), encoded, pipelines);
 
-    let mut pass = set.pass(named(names::DRAWS_PASS));
-    pass.pipeline(pipelines.write_draw);
-    let record = DrawsPass {
-        pipeline: pipelines.write_draw,
-        shape,
-        views_shown,
-        counts: pass.storage_rw_buffer(counts, COMPUTE),
-        arguments: pass.storage_write_buffer(draws, COMPUTE),
-    };
-    pass.full_write(record.arguments.token());
-    pass.record(Box::new(record));
-
-    CulledViews {
+    Ok(CulledViews {
         scene,
         views,
         counts,
         instances,
         meshlets,
+        heads,
         draws,
         shape,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -441,12 +374,13 @@ mod tests {
     #[test]
     fn the_views_hold_in_a_hundredth_of_the_card() {
         let state = |slots: u32, meshlets: u32| {
-            u64::from(slots) * VISIBLE_INSTANCE_BYTES + u64::from(meshlets) * VISIBLE_MESHLET_BYTES
+            u64::from(slots) * (VISIBLE_INSTANCE_BYTES + ENTRY_BYTES)
+                + u64::from(meshlets) * VISIBLE_MESHLET_BYTES * LISTS_OF_MESHLETS
         };
         let budget = 8_u64 << 30;
         let most = most_views(budget, 100_000, 1_000_000);
         assert!(u64::from(most) * state(100_000, 1_000_000) <= budget / 100);
-        assert_eq!(most, 6);
+        assert_eq!(most, 3);
         assert_eq!(most_views(0, 1, 1), 1);
     }
 }

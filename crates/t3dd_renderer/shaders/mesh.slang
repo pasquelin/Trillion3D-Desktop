@@ -17,6 +17,7 @@ static const uint MESH_WORDS = 16;
 // Fixed (format): the words of the header of a meshlet, and where its fields start.
 static const uint HEADER_CENTER = 0;
 static const uint HEADER_RADIUS = 3;
+static const uint HEADER_CONE = 4;
 static const uint HEADER_FIRST_VERTEX = 5;
 static const uint HEADER_FIRST_TRIANGLE = 6;
 static const uint HEADER_COUNTS = 7;
@@ -26,6 +27,10 @@ static const uint HEADER_WORDS = 16;
 // triangles.
 static const uint HEADER_COUNT_BITS = 8;
 static const uint HEADER_COUNT_MASK = (1 << HEADER_COUNT_BITS) - 1;
+// Fixed (format): the bits of a code of the cone of a header: the two of its axis, then its sine
+// bound.
+static const uint CONE_CODE_BITS = 8;
+static const uint CONE_CODE_MASK = (1 << CONE_CODE_BITS) - 1;
 // Fixed (format): the bits of an offset of a vertex on the grid of its mesh.
 static const uint OFFSET_BITS = 16;
 static const uint OFFSET_MASK = (1 << OFFSET_BITS) - 1;
@@ -66,6 +71,24 @@ struct Meshlet
     uint triangle_count()
     {
         return ((words[HEADER_COUNTS] >> HEADER_COUNT_BITS) & HEADER_COUNT_MASK) + 1;
+    }
+    // The sine bound of its back-facing cone: one when it never faces away as a whole.
+    float cone_sine()
+    {
+        return float((words[HEADER_CONE] >> (2 * CONE_CODE_BITS)) & CONE_CODE_MASK) / float(CONE_CODE_MASK);
+    }
+    // The axis of that cone, unit, as the builder measured its bound from it.
+    float3 cone_axis()
+    {
+        uint packed = words[HEADER_CONE];
+        float2 code = float2(uint2(packed, packed >> CONE_CODE_BITS) & CONE_CODE_MASK);
+        float2 at = code / float(CONE_CODE_MASK) * 2 - 1;
+        float up = 1 - abs(at.x) - abs(at.y);
+        // Below the equator, the folded corners come back to the lower half.
+        float fold = max(-up, 0);
+        at.x += at.x >= 0 ? -fold : fold;
+        at.y += at.y >= 0 ? -fold : fold;
+        return normalize(float3(at, up));
     }
     int3 origin()
     {

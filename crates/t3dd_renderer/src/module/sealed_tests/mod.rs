@@ -19,6 +19,8 @@ use t3dd_gpu::{
     DeviceOptions, GpuDevice, PieceUse, PipelineDesc, PipelineFallbacks, PipelineId, PipelineKind,
     PipelineReads, PipelineState, SIGNATURE_BYTES, SealedArtifact, StageEntry,
 };
+use t3dd_gpu_kernels::format::GROUP_SIZE;
+use t3dd_gpu_kernels::shaders::generated::KernelPush;
 use t3dd_gpu_words::SealTable;
 use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
 use t3dd_shader::{RecipeDecl, ShaderError};
@@ -27,11 +29,12 @@ use t3dd_shader_package::format::Stage;
 use super::rig::probe::{DEPTH_GROUP_SIDE, DepthCopyPush, Seen};
 use super::rig::{Object, Pipes, Rig, Rules, Step, named};
 use crate::component::{DrawFlags, MeshShape, MeshSource, RenderedMesh};
+use crate::cull::CullTests;
 use crate::pipelines::{PipelineTable, Pipelines, Supply};
 use crate::settings::RenderSceneSettings;
 use crate::shaders::generated::{
     CullInstancesPush, CullMeshletsPush, HelperPush, RENDER_SHADE_PLAIN, RasterPush,
-    SceneApplyPush, ShadePush, ViewSetupPush,
+    SceneApplyPush, ShadePush, SortGroupsPush, ViewSetupPush,
 };
 use crate::view::camera::{CameraPlace, Projection};
 use crate::view::desc::{ViewKind, ViewOutputId};
@@ -57,6 +60,7 @@ const COPY_DEPTH: RecipeDecl = RecipeDecl {
 fn source_of(recipe: &RecipeDecl) -> (&'static str, [u32; 3], usize) {
     const ONE: [u32; 3] = [1, 1, 1];
     const SLOTS: [u32; 3] = [64, 1, 1];
+    const KERNELS: [u32; 3] = [GROUP_SIZE, 1, 1];
     match recipe.name {
         "render.apply_moves" | "render.apply_steps" => {
             ("render_scene_apply", SLOTS, size_of::<SceneApplyPush>())
@@ -74,11 +78,15 @@ fn source_of(recipe: &RecipeDecl) -> (&'static str, [u32; 3], usize) {
             let push = size_of::<CullMeshletsPush>();
             ("render_cull_meshlets", SLOTS, push)
         }
-        "render.write_draw" => {
-            let push = size_of::<CullMeshletsPush>();
-            ("render_cull_meshlets", ONE, push)
+        "gpu_kernels.scan_reduce"
+        | "gpu_kernels.scan_spine"
+        | "gpu_kernels.scan_downsweep"
+        | "gpu_kernels.args_encode" => ("kernels", KERNELS, size_of::<KernelPush>()),
+        "render.write_groups" => ("render_sort_groups", ONE, size_of::<SortGroupsPush>()),
+        "render.sort_groups" => ("render_sort_groups", SLOTS, size_of::<SortGroupsPush>()),
+        "render.raster_instances" | "render.raster_two_sided" => {
+            ("render_raster_instances", ONE, size_of::<RasterPush>())
         }
-        "render.raster_instances" => ("render_raster_instances", ONE, size_of::<RasterPush>()),
         "render.shade_plain" => ("render_shade_plain", [8, 8, 1], size_of::<ShadePush>()),
         "render.helpers" => ("render_helpers", ONE, size_of::<HelperPush>()),
         "render.grid" => ("render_grid", ONE, size_of::<HelperPush>()),
@@ -655,37 +663,262 @@ fn camera_is_read_by_address_in_every_pass() {
     });
 }
 
-/// A surface with two sides draws the side its triangles face, and is counted; its back shows
-/// nothing. Fault to see failing: the count left out.
+/// A plane of `half` metres cut in `cells` along each side, of one side or of two. It faces `+y`.
+fn plane(half: f32, cells: u16, two_sided: bool) -> RenderedMesh {
+    RenderedMesh {
+        mesh: MeshSource::Shape(MeshShape::Plane {
+            half: [half, half],
+            cells,
+        }),
+        flags: DrawFlags {
+            two_sided,
+            ..DrawFlags::default()
+        },
+        ..RenderedMesh::default()
+    }
+}
+
+/// `mesh` at `position`, its `+y` turned towards the camera, or away from it.
+fn facing(mesh: RenderedMesh, position: [f64; AXES], towards: bool) -> Object {
+    let quarter = core::f32::consts::FRAC_PI_2;
+    let angle = if towards { quarter } else { -quarter };
+    Object {
+        rotation: Quat::from_axis_angle(Vec3::X, angle),
+        ..Object::new(mesh, position)
+    }
+}
+
+/// A surface with two sides shows from its back as from its face, lit the same way; one of one side
+/// shows nothing from its back. Faults to see failing: the group of two sides drawn by the pipeline
+/// of one side; the normal of a back left as it is.
 #[test]
 #[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
-fn double_sided_surface_draws_one_sided_and_counts() {
+fn double_sided_surface_draws_both_sides() {
     within_limit(|| {
         let Some(mut rig) = open(wide()) else { return };
-        let plane = RenderedMesh {
-            mesh: MeshSource::Shape(MeshShape::Plane {
-                half: [0.8, 0.8],
-                cells: 4,
-            }),
-            flags: DrawFlags {
-                two_sided: true,
-                ..DrawFlags::default()
-            },
-            ..RenderedMesh::default()
+        let _ = rig.add(0, facing(plane(0.8, 4, true), [-2.0, 0.0, -5.0], true));
+        let _ = rig.add(1, facing(plane(0.8, 4, true), [2.0, 0.0, -5.0], false));
+        let _ = rig.add(2, facing(plane(0.8, 4, false), [0.0, 0.0, -5.0], false));
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let seen = rig.seen(0, view);
+        let shows = shown(&rig, &seen);
+        let drawn: Vec<u32> = shows.keys().copied().collect();
+        assert_eq!(drawn, [0, 1]);
+        let (face, back) = (shows[&0].0, shows[&1].0);
+        assert!(face.abs_diff(back) * 50 <= face, "{face}, {back}");
+        // The middle of each: the same normal, towards the viewer, so the same light.
+        let color = |column: f32| {
+            let at = [column as u32, seen.extent[1] / 2];
+            seen.color[seen.rank(at)]
         };
-        // A plane faces +y: turned towards the camera, then away from it.
-        let quarter = core::f32::consts::FRAC_PI_2;
-        for (index, (x, angle)) in (0..).zip([(-1.2, quarter), (1.2, -quarter)]) {
-            let rotation = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), angle);
-            let object = Object::new(plane, [x, 0.0, -5.0]);
-            let _ = rig.add(index, Object { rotation, ..object });
+        let (face, back) = (color(shows[&0].1), color(shows[&1].1));
+        for (face, back) in face.into_iter().zip(back) {
+            assert!((face - back).abs() <= COLOR_TOLERANCE, "{face}, {back}");
+        }
+        assert_eq!(seen.counts.draws, 1, "nothing is left of one side");
+    });
+}
+
+/// The meshlets of a view are put by groups, those of one side first, whatever the order of the
+/// objects, and none is lost: one draw per group. Faults to see failing: the cursor of a group
+/// started at that of the other; the groups exchanged.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn opaque_one_and_two_sided_groups_sort_in_order() {
+    within_limit(|| {
+        const OBJECTS: u32 = 240;
+        let Some(mut rig) = open(wide()) else { return };
+        for index in 0..OBJECTS {
+            let across = f64::from(index % 20) * 0.4 - 3.8;
+            let up = f64::from(index / 20) * 0.4 - 2.2;
+            let two_sided = index % 3 == 0;
+            let _ = rig.add(
+                index,
+                facing(plane(0.15, 24, two_sided), [across, up, -9.0], true),
+            );
         }
         let view = main_view(&mut rig, 0);
         rig.settle();
         let seen = rig.seen(0, view);
-        let drawn: Vec<u32> = shown(&rig, &seen).into_keys().collect();
-        assert_eq!(drawn, [0]);
-        assert_eq!(seen.counts.double_sided_as_one, 2);
+        let sides: Vec<bool> = seen
+            .meshlet_slots()
+            .into_iter()
+            .map(|slot| {
+                let entity = rig.entity_of(slot);
+                let entity = entity.unwrap_or_else(|| panic!("the object of the slot {slot}"));
+                rig.objects[&entity].mesh.flags.two_sided
+            })
+            .collect();
+        assert!(sides.is_sorted(), "those of one side, then those of two");
+        assert!(sides.contains(&false) && sides.contains(&true));
+        assert_eq!(seen.counts.meshlets_kept as usize, sides.len());
+        assert_eq!(shown(&rig, &seen).len(), OBJECTS as usize);
+        assert_eq!(seen.counts.draws, 2);
+    });
+}
+
+/// A thousand times more objects, and the card executes as many draws: one per group that holds a
+/// meshlet, four at most. Fault to see failing: a draw per object.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn draw_count_does_not_grow_with_the_scene() {
+    within_limit(|| {
+        let draws = |objects: u32| {
+            let mut rig = open(Rules {
+                scene: RenderSceneSettings::default(),
+                ..wide()
+            })?;
+            for index in 0..objects {
+                let place = |rank: u32| f64::from(rank) * 0.4 - 12.6;
+                let position = [place(index % 64), place(index / 64), -40.0];
+                let _ = rig.add(
+                    index,
+                    facing(plane(0.15, 1, index % 2 == 0), position, true),
+                );
+            }
+            let view = main_view(&mut rig, 0);
+            rig.settle();
+            let seen = rig.seen(0, view);
+            assert_eq!(seen.counts.instances_kept, objects);
+            Some(seen.counts.draws)
+        };
+        let (Some(few), Some(many)) = (draws(4), draws(4_000)) else {
+            return;
+        };
+        assert_eq!(few, many);
+        assert!(many <= 4, "{many} draws");
+    });
+}
+
+/// A mesh of ten thousand meshlets among small ones is spread over the threads as the others are:
+/// each of its meshlets is tested once, and it shows without a hole, as the small ones do. Faults to
+/// see failing: the owner of a thread looked for among the entries of its group alone; a thread per
+/// instance.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn meshlet_cull_balances_an_instance_with_many_meshlets() {
+    within_limit(|| {
+        const SMALL: u32 = 100;
+        const MANY: u32 = 10_000;
+        let Some(mut rig) = open(Rules {
+            visible_meshlets: Some(1 << 16),
+            ..wide()
+        }) else {
+            return;
+        };
+        let small = |index: u32| {
+            let across = f64::from(index % 20) * 0.4 - 3.8;
+            cube([across, f64::from(index / 20) * 0.4 + 0.6, -9.0])
+        };
+        for index in 0..SMALL / 2 {
+            let mesh = cuboid([0.12; AXES], [1.0; AXES]);
+            let _ = rig.add(
+                index,
+                Object {
+                    mesh,
+                    ..small(index)
+                },
+            );
+        }
+        // 810 x 810 cells: past ten thousand meshlets, of 124 triangles at most each.
+        let large = facing(plane(1.5, 810, false), [0.0, -1.6, -9.0], true);
+        let _ = rig.add(SMALL / 2, large);
+        for index in SMALL / 2 + 1..=SMALL {
+            let mesh = cuboid([0.12; AXES], [1.0; AXES]);
+            let _ = rig.add(
+                index,
+                Object {
+                    mesh,
+                    ..small(index - 1)
+                },
+            );
+        }
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let meshlets: u32 = rig.with_scene(|scene| {
+            let meshes = scene.model.meshes().iter();
+            meshes
+                .map(|(_, mesh)| mesh.record.meshlet_count)
+                .max()
+                .unwrap_or(0)
+        });
+        assert!(meshlets >= MANY, "{meshlets} meshlets");
+        let seen = rig.seen(0, view);
+        assert_eq!(seen.counts.meshlets_tested, meshlets + SMALL);
+        assert_eq!(seen.counts.meshlets_overflow, 0);
+        let shows = shown(&rig, &seen);
+        assert_eq!(shows.len(), SMALL as usize + 1);
+        // Three metres at nine metres, in an image of 240 lines and sixty degrees: 69 pixels a side.
+        let (pixels, _) = shows[&(SMALL / 2)];
+        assert!((68 * 68..=71 * 71).contains(&pixels), "{pixels} pixels");
+    });
+}
+
+/// The image without the two finer tests and the image with them are the same, pixel by pixel, on
+/// objects turned, stretched and mirrored, from near and from so far that a meshlet is under a pixel;
+/// and each test left something out. Faults to see failing: the cone taken without the radius of the
+/// sphere; the size rounded inwards.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn backface_cone_and_small_meshlet_never_drop_a_covered_pixel() {
+    within_limit(|| {
+        let picture = |tests: CullTests| {
+            let mut rig = open(Rules { tests, ..wide() })?;
+            let ball = |radius: f32, segments: u16| RenderedMesh {
+                mesh: MeshSource::Shape(MeshShape::Sphere { radius, segments }),
+                ..RenderedMesh::default()
+            };
+            let mut objects = first_scene();
+            for index in 0..60_u32 {
+                let across = f64::from(index % 12) - 5.5;
+                let position = [across * 1.3, f64::from(index / 12) * 1.7 - 3.4, -14.0];
+                let turn = Quat::from_axis_angle(Vec3::Y, index as f32 * 0.37);
+                let mirror = if index % 2 == 0 { 1.0 } else { -1.0 };
+                objects.push(Object {
+                    rotation: turn,
+                    scale: Vec3::new(mirror, 1.0, 1.0),
+                    ..Object::new(ball(0.45, 96), position)
+                });
+            }
+            for index in 0..40_u32 {
+                let position = [f64::from(index) * 3.0 - 58.0, 30.0, -90.0];
+                objects.push(Object::new(ball(0.8, 96), position));
+            }
+            for (index, object) in (0..).zip(objects) {
+                let _ = rig.add(index, object);
+            }
+            let view = main_view(&mut rig, 0);
+            rig.settle();
+            let seen = rig.seen(0, view);
+            let slots: Vec<Option<u32>> = seen.pixels().map(|at| seen.slot(at)).collect();
+            let entities: Vec<Option<u32>> = slots
+                .into_iter()
+                .map(|slot| slot.and_then(|slot| rig.entity_of(slot)))
+                .collect();
+            Some((entities, seen))
+        };
+        let without = CullTests {
+            backface_cone: false,
+            small_meshlets: false,
+        };
+        let with = CullTests {
+            backface_cone: true,
+            small_meshlets: true,
+        };
+        let (Some((whole, all)), Some((finer, less))) = (picture(without), picture(with)) else {
+            return;
+        };
+        assert_eq!(whole, finer, "the object of each pixel");
+        assert_eq!(all.depth, less.depth, "the depth of each pixel");
+        assert_eq!(all.counts.meshlets_by_cone, 0);
+        assert_eq!(all.counts.meshlets_by_size, 0);
+        assert!(less.counts.meshlets_by_cone > 0);
+        assert!(less.counts.meshlets_by_size > 0);
+        assert_eq!(
+            all.counts.meshlets_kept,
+            less.counts.meshlets_kept + less.counts.meshlets_by_cone + less.counts.meshlets_by_size
+        );
     });
 }
 

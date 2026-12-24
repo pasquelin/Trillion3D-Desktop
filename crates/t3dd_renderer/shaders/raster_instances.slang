@@ -1,5 +1,5 @@
-// The visibility buffer, by one indirect draw: an instance per visible meshlet, a vertex per corner
-// of its triangles, read by the vertex shader (docs/specs/P3-rendu-3d-editeur-et-personnages/
+// The visibility buffer, by one indirect draw per group of the view: an instance per meshlet of the
+// group, a vertex per corner of its triangles, read by the vertex shader (docs/specs/P3-rendu-3d-editeur-et-personnages/
 // 014-rendu-de-la-scene/005-groupes-de-tramage-et-dessins-indirects.md §3.13, §3.14). A triangle past
 // the count of its meshlet gets a position no pixel is in. The target is empty where the depth is
 // zero.
@@ -13,12 +13,12 @@ struct RasterPush
     uint view;
     uint first_instance;
     uint first_meshlet;
-    uint reserved;
+    uint heads;
     // The part of the target the view covers from its first corner, on each axis: one when it covers
     // it whole.
     float2 covered;
-    uint reserved1;
-    uint reserved2;
+    uint material_group;
+    uint reserved;
 };
 
 #define T3DD_PUSH_BLOCK RasterPush
@@ -34,8 +34,9 @@ struct RasterVertex
 };
 
 [shader("vertex")]
-RasterVertex raster_vertex(uint vertex : SV_VertexID, uint rank : SV_InstanceID)
+RasterVertex raster_vertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {
+    uint rank = group_at(push.heads, push.view, push.material_group)[GROUP_FIRST] + instance;
     Words list = meshlets_at(push.list, push.first_meshlet);
     SeenInstance seen = read_seen(instances_at(push.instances, push.first_instance), list[rank * VISIBLE_MESHLET_WORDS]);
     Mesh mesh = mesh_at(scene_at(push.scene), seen.mesh);

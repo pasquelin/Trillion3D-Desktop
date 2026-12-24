@@ -10,7 +10,7 @@ use t3dd_base::{NameKey, Nanos, TrackId};
 use t3dd_collections::{NameError, NameId, intern};
 use t3dd_gpu::{DeviceId, GpuDevice};
 
-use crate::cull::{MOST_VISIBLE, visible_capacity};
+use crate::cull::{CullTests, MOST_VISIBLE, visible_capacity};
 use crate::module::output::scene_key;
 use crate::scene::card::{ArrayName, CardScene, CardSetup, Generation};
 use crate::scene::intake::{DeviceScene, SceneRules, SceneServed, SharedScene};
@@ -234,7 +234,7 @@ impl WorldScene {
         &self,
         rank: u32,
         unified: bool,
-        max_triangles: u32,
+        (max_triangles, tests): (u32, CullTests),
     ) -> Option<(Arc<Generation>, SceneShape, CullShape)> {
         let generation = Arc::clone(self.declared.as_ref()?);
         let cull = CullShape {
@@ -242,6 +242,7 @@ impl WorldScene {
             slots: generation.room.slots,
             visible_meshlets: self.visible_capacity(),
             max_triangles,
+            tests,
         };
         let scene = SceneShape {
             world: rank,

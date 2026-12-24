@@ -130,7 +130,7 @@ struct CameraBlock
     float near_m;
     float depth_m;            // the depth of an orthographic view, zero in perspective
     uint layers;
-    uint reserved;
+    uint extent;              // of its image in pixels: bits 0-15 the width, 16-31 the height; zero for one past 16 bits
 };
 
 // What every pass of a view reads of its camera, written by view_setup: 192 bytes.
@@ -143,13 +143,15 @@ struct ViewConstants
     uint layers;
 };
 
-// The low part of the position of the camera and what else a view says: 32 bytes.
+// The low part of the position of the camera and what else a view says: 48 bytes.
 struct ViewTail
 {
     float3 position_low;
     float near_m;
     float3 forward;            // where the camera looks
     float far_m;               // zero: no far bound
+    float2 extent;             // of its image in pixels, zero when it is not known
+    uint2 reserved;
 };
 
 // An instance a view keeps, placed relative to its camera: 48 bytes.
@@ -162,7 +164,8 @@ struct VisibleInstance
     uint mesh;
 };
 
-// A meshlet a view keeps: 8 bytes, a place of the list of the visible meshlets.
+// A meshlet a view keeps: 8 bytes, a place of the list of the visible meshlets. Before the sort by
+// groups, bits 30-31 of `instance` are its group.
 struct VisibleMeshlet
 {
     uint instance;            // in the list of the visible instances
@@ -182,7 +185,9 @@ struct CullCounts
     uint meshlets_by_frustum;
     uint meshlets_overflow;
     uint triangles;
-    uint double_sided_as_one;
+    uint draws;                // the groups of the view that draw something
     uint mesh_pending;
-    uint4 reserved;
+    uint meshlets_by_cone;     // facing away as a whole
+    uint meshlets_by_size;     // over no centre of a pixel
+    uint2 reserved;
 };

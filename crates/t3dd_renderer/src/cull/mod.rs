@@ -2,9 +2,34 @@
 //! meshlets, off the image, and the counts read later
 //! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/005-groupes-de-tramage-et-dessins-indirects.md`
 //! §3.14, « La règle de la liste visible »). The culling itself is on the card
-//! (`shaders/cull_instances.slang`, `shaders/cull_meshlets.slang`).
+//! (`shaders/cull_instances.slang`, `shaders/cull_meshlets.slang`, `shaders/cull_fine.slang`), its
+//! meshlets spread by [`meshlet_spread`].
+
+pub mod meshlet_spread;
 
 use crate::scene::model::SceneModel;
+
+/// Fixed (format): the bits of the tests asked of the card (`TEST_CONE` and `TEST_SIZE` of
+/// `shaders/cull_fine.slang`).
+pub(crate) const TEST_CONE: u32 = 1 << 0;
+pub(crate) const TEST_SIZE: u32 = 1 << 1;
+
+/// The tests a meshlet takes after that of the volume of the view, `render.cull.*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CullTests {
+    /// `render.cull.backface_cone`: one that faces away as a whole is left out.
+    pub backface_cone: bool,
+    /// `render.cull.small_meshlets`: one over no centre of a pixel is left out.
+    pub small_meshlets: bool,
+}
+
+impl CullTests {
+    /// The same, as the card reads them.
+    pub(crate) const fn word(self) -> u32 {
+        (if self.backface_cone { TEST_CONE } else { 0 })
+            | (if self.small_meshlets { TEST_SIZE } else { 0 })
+    }
+}
 
 /// Fixed (format): the least room of the list of the visible meshlets.
 pub const LEAST_VISIBLE: u32 = 1 << 10;

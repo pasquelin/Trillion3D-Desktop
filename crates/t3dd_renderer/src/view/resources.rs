@@ -44,7 +44,9 @@ pub struct ViewResources {
     pub meshlets: DeclaredBuffer,
     /// The first of its visible meshlets.
     pub first_meshlet: u32,
-    /// The arguments of the draw of each view.
+    /// The heads of the groups of each view.
+    pub heads: DeclaredBuffer,
+    /// The arguments of the draws of each view, one per group.
     pub draws: DeclaredBuffer,
     /// Its visibility buffer.
     pub visibility: DeclaredTexture,
@@ -90,6 +92,7 @@ pub fn declare_resources(
         first_instance: shape.part.saturating_mul(culled.shape.slots),
         meshlets: culled.meshlets,
         first_meshlet: shape.part.saturating_mul(culled.shape.visible_meshlets),
+        heads: culled.heads,
         draws: culled.draws,
         visibility,
         depth,

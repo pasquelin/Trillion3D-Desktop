@@ -3,15 +3,21 @@
 
 use core::mem::{offset_of, size_of};
 
+use t3dd_base::saturated_u64;
 use t3dd_base::test_support::without_line_comment;
 use t3dd_frame::publish::TransformRecord;
 use t3dd_geometry::MeshletHeader;
+use t3dd_gpu_kernels::format::RECORD_WORDS;
+use t3dd_shader::RecipeDecl;
 
+use crate::cull::meshlet_spread::HEAD_ENTRIES;
+use crate::cull::{CullTests, TEST_CONE, TEST_SIZE};
+use crate::raster::groups::{GROUP_WORDS, GROUPS, HEAD_WORDS};
 use crate::scene::at;
 use crate::shaders::generated::{
     CameraBlock, CullCounts, CullInstancesPush, CullMeshletsPush, DrawDelta, GridRecord,
     HelperOrigin, HelperPush, HelperRecord, InstanceRecord, MeshRecord, PlacementMove, PlainLight,
-    RasterPush, SceneApplyPush, SceneTable, ShadePush, ViewSetupPush,
+    RasterPush, SceneApplyPush, SceneTable, ShadePush, SortGroupsPush, ViewSetupPush,
 };
 use crate::view::passes::AXIS_GROUPS;
 
@@ -22,12 +28,15 @@ const HELPERS: &str = include_str!("../shaders/helpers.slang");
 const GRID: &str = include_str!("../shaders/grid.slang");
 
 /// The other sources, which read the structures word by word.
-const READERS: [&str; 9] = [
+const READERS: [&str; 12] = [
+    include_str!("../shaders/words.slang"),
     include_str!("../shaders/placement.slang"),
     include_str!("../shaders/view.slang"),
     include_str!("../shaders/mesh.slang"),
     include_str!("../shaders/view_setup.slang"),
     include_str!("../shaders/cull_instances.slang"),
+    include_str!("../shaders/cull_fine.slang"),
+    include_str!("../shaders/sort_groups.slang"),
     include_str!("../shaders/scene_apply.slang"),
     include_str!("../shaders/shade_plain.slang"),
     HELPERS,
@@ -145,7 +154,7 @@ fn shared_structs_match_their_slang_source() {
         near_m,
         depth_m,
         layers,
-        reserved,
+        extent,
     });
     follows!(CullCounts {
         instances_tested,
@@ -158,8 +167,10 @@ fn shared_structs_match_their_slang_source() {
         meshlets_by_frustum,
         meshlets_overflow,
         triangles,
-        double_sided_as_one,
+        draws,
         mesh_pending,
+        meshlets_by_cone,
+        meshlets_by_size,
         reserved,
     });
     follows!(PlacementMove { from, to });
@@ -261,7 +272,11 @@ fn the_pushed_blocks_match_their_shaders() {
             cameras,
             cameras_at,
             views,
-            counts
+            counts,
+            heads,
+            reserved0,
+            reserved1,
+            reserved2,
         }
     );
     pushes!(
@@ -271,14 +286,14 @@ fn the_pushed_blocks_match_their_shaders() {
             views,
             counts,
             list,
+            starts,
+            owners,
+            heads,
             arguments,
             slots,
             grid_width,
             instance_capacity,
-            view_count,
-            reserved0,
-            reserved1,
-            reserved2,
+            total_word,
         }
     );
     pushes!(
@@ -288,11 +303,32 @@ fn the_pushed_blocks_match_their_shaders() {
             views,
             counts,
             instances,
+            starts,
+            owners,
+            heads,
+            spine,
             list,
-            arguments,
+            total_word,
             meshlet_capacity,
             instance_capacity,
+            tests,
+            reserved0,
+            reserved1,
+            reserved2,
+        }
+    );
+    pushes!(
+        "../shaders/sort_groups.slang",
+        SortGroupsPush {
+            counts,
+            heads,
+            list,
+            target,
+            records,
+            arguments,
+            meshlet_capacity,
             max_triangles,
+            view_count,
             reserved0,
             reserved1,
             reserved2,
@@ -308,10 +344,10 @@ fn the_pushed_blocks_match_their_shaders() {
             view,
             first_instance,
             first_meshlet,
-            reserved,
+            heads,
             covered,
-            reserved1,
-            reserved2,
+            material_group,
+            reserved,
         }
     );
     pushes!(
@@ -378,6 +414,7 @@ fn the_words_of_the_shaders_follow_the_structures() {
         ("ViewTail", "near_m", "VIEW_NEAR"),
         ("ViewTail", "forward", "VIEW_FORWARD"),
         ("ViewTail", "far_m", "VIEW_FAR"),
+        ("ViewTail", "extent", "VIEW_EXTENT"),
         ("CameraBlock", "position_high", "CAMERA_POSITION_HIGH"),
         ("CameraBlock", "position_low", "CAMERA_POSITION_LOW"),
         ("CameraBlock", "rotation", "CAMERA_ROTATION"),
@@ -386,6 +423,7 @@ fn the_words_of_the_shaders_follow_the_structures() {
         ("CameraBlock", "near_m", "CAMERA_NEAR"),
         ("CameraBlock", "depth_m", "CAMERA_DEPTH"),
         ("CameraBlock", "layers", "CAMERA_LAYERS"),
+        ("CameraBlock", "extent", "CAMERA_EXTENT"),
         ("TransformRecord", "position_high", "TRANSFORM_POSITION"),
         ("TransformRecord", "rotation", "TRANSFORM_ROTATION"),
         ("TransformRecord", "scale", "TRANSFORM_SCALE"),
@@ -420,8 +458,10 @@ fn the_words_of_the_shaders_follow_the_structures() {
         ),
         ("CullCounts", "meshlets_overflow", "COUNT_MESHLETS_OVERFLOW"),
         ("CullCounts", "triangles", "COUNT_TRIANGLES"),
-        ("CullCounts", "double_sided_as_one", "COUNT_DOUBLE_SIDED"),
+        ("CullCounts", "draws", "COUNT_DRAWS"),
         ("CullCounts", "mesh_pending", "COUNT_MESH_PENDING"),
+        ("CullCounts", "meshlets_by_cone", "COUNT_MESHLETS_CONE"),
+        ("CullCounts", "meshlets_by_size", "COUNT_MESHLETS_SIZE"),
         ("MeshRecord", "sphere_center", "MESH_CENTER"),
         ("MeshRecord", "sphere_radius", "MESH_RADIUS"),
         ("MeshRecord", "grid_step", "MESH_GRID_STEP"),
@@ -498,6 +538,7 @@ fn the_words_of_a_header_follow_the_geometry() {
     for (offset, constant) in [
         (offset_of!(MeshletHeader, sphere_center), "HEADER_CENTER"),
         (offset_of!(MeshletHeader, sphere_radius), "HEADER_RADIUS"),
+        (offset_of!(MeshletHeader, cone_and_flags), "HEADER_CONE"),
         (
             offset_of!(MeshletHeader, first_vertex),
             "HEADER_FIRST_VERTEX",
@@ -522,6 +563,28 @@ fn the_words_of_a_header_follow_the_geometry() {
 #[test]
 fn the_grid_of_a_dispatch_has_one_width() {
     assert_eq!(at(AXIS_GROUPS), word_of("AXIS_GROUPS"));
+}
+
+/// The shaders and the processor count the groups of a view alike, lay their heads and their records
+/// alike, and name the tests of a meshlet by the same bits. Faults to see failing: a group added on one
+/// side; the two tests exchanged.
+#[test]
+fn the_groups_and_the_tests_are_those_of_the_shaders() {
+    assert_eq!(GROUPS, word_of("GROUPS"));
+    assert_eq!(HEAD_WORDS, saturated_u64(word_of("HEAD_WORDS")));
+    assert_eq!(GROUP_WORDS, saturated_u64(word_of("GROUP_WORDS")));
+    assert_eq!(at(HEAD_ENTRIES), word_of("HEAD_ENTRIES"));
+    assert_eq!(at(RECORD_WORDS), word_of("DRAW_RECORD_WORDS"));
+    let both = CullTests {
+        backface_cone: true,
+        small_meshlets: true,
+    };
+    assert_eq!(both.word(), TEST_CONE | TEST_SIZE);
+    let fine = include_str!("../shaders/cull_fine.slang");
+    for (name, bit) in [("TEST_CONE", TEST_CONE), ("TEST_SIZE", TEST_SIZE)] {
+        let text = format!("static const uint {name} = 1 << {};", bit.trailing_zeros());
+        assert!(fine.contains(&text), "{text}");
+    }
 }
 
 /// The parts of the views follow one another at the size of the constants and their tail. Fault to
@@ -558,7 +621,9 @@ fn transform_record_layout_matches_its_shader_mirror() {
 #[test]
 fn the_recipes_are_those_of_the_manifest() {
     let manifest = include_str!("../shaders/manifest.toml");
-    let recipes = crate::pipelines::RECIPES;
+    // Those of the shared kernels are in the manifest of their crate.
+    let own = |recipe: &&RecipeDecl| recipe.name.starts_with("render.");
+    let recipes: Vec<_> = crate::pipelines::RECIPES.into_iter().filter(own).collect();
     assert_eq!(manifest.matches("[[recipe]]").count(), recipes.len());
     for recipe in recipes {
         let Some((_, rest)) = manifest.split_once(&format!("name = \"{}\"\n", recipe.name)) else {

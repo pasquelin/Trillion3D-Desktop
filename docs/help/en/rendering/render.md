@@ -19,7 +19,7 @@ position, the rotation and the scale of the entity give.
 | `materials` | the set of materials; none, the tint alone is seen |
 | `tint` | a linear colour, from 0 to 1, multiplied with the surface |
 | `layers` | the layers the entity is in; a view draws it when they have one in common |
-| `flags` | visible, casts a shadow, drawn from both sides (drawn with one for now, and counted in `double_sided_as_one`), hides what is behind, may be hidden |
+| `flags` | visible, casts a shadow, drawn from both sides, hides what is behind, may be hidden |
 | `motion` | what you know of its motion: `observe` (the default, the engine watches it), `still` or `moving` |
 | `lod` | the level of detail: chosen by the engine, biased, or fixed |
 | `draw_distance` | the nearest and the farthest distance it is drawn at |
@@ -146,7 +146,9 @@ moved, and the memory on the card and on the processor.
 
 `render.cull.read` gives, for each view, what the card kept and left out of the last image it is
 done with: instances and meshlets tested, kept, left out by their distance or by the field of view,
-triangles drawn. `overflow` is not zero when the list of the visible meshlets was too small: some
+triangles drawn. `meshlets_by_cone` counts those that show only their backs, `meshlets_by_size` those
+too small to touch the centre of a pixel. `draws` counts the draws that drew something: two at most
+for a view, the surfaces of one side and those of two sides, whatever the scene. `overflow` is not zero when the list of the visible meshlets was too small: some
 were not drawn. With `images`, it gives the last images of each view, the newest first, as many as
 `render.stats.history_ms` keeps.
 
@@ -178,6 +180,8 @@ for one that failed, the cause.
 | `render.scene.retry_least_ms` | 100 | the first wait before what the memory of the card or the upload ring refused is asked again, and before arrays the graph still holds are looked at again; each one lasts twice the one before |
 | `render.scene.retry_most_ms` | 4000 | the longest of these waits |
 | `render.cull.visible_capacity` | empty | the visible meshlets a view has room for; empty, those of every instance of the scene |
+| `render.cull.backface_cone` | on | leaves out the meshlets that show only their backs; a surface of two sides is never left out so |
+| `render.cull.small_meshlets` | on | leaves out the meshlets that touch the centre of no pixel |
 | `render.stats.history_ms` | 2000 | how long the counts of the images of a view are kept |
 | `render.meshlet.max_triangles` | 124 | the most triangles of a meshlet |
 | `render.meshlet.max_vertices` | 64 | the most vertices of a meshlet |

@@ -197,7 +197,8 @@ impl Contribution<'_> {
                 &values,
                 (&world.link.reach, all_rest.then_some(&world.images)),
                 &self.pipelines.views,
-            );
+            )
+            .map_err(refused)?;
             let mut images = Vec::with_capacity(world.views.len());
             for (part_rank, part) in (0_u32..).zip(&world.views) {
                 let shape = ViewShape {

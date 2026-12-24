@@ -8,12 +8,14 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use bytemuck::Pod;
 use t3dd_base::{HasErrorCode, NameKey};
 use t3dd_gpu::{BufferRange, PipelineId};
+use t3dd_gpu_kernels::ScanPipelines;
 use t3dd_render_graph::{BufferRead, PassContext, RecordFault, RenderGraphError, Stamp};
 
+use crate::raster::groups::GROUPS;
 use crate::shaders::generated::{CameraBlock, PlainLight};
 use crate::view::switches::ViewSwitch;
 
-/// Fixed (standard): the most groups on one axis of a dispatch, on every card.
+/// Fixed (platform): the most groups on one axis of a dispatch, on every card.
 pub(crate) const AXIS_GROUPS: u32 = 65_535;
 /// Fixed (format): the words of the camera, and of the light.
 pub(crate) const BLOCK_WORDS: usize = 16;
@@ -50,14 +52,24 @@ pub(crate) mod names {
         INSTANCES = "render_visible_instances";
         MESHLETS = "render_visible_meshlets";
         DISPATCH = "render_meshlet_dispatch";
+        HEADS = "render_group_heads";
+        STARTS = "render_meshlet_starts";
+        OWNERS = "render_meshlet_owners";
+        SPINE = "render_meshlet_spine";
+        UNSORTED = "render_unsorted_meshlets";
+        SORT_DISPATCH = "render_sort_dispatch";
+        DRAW_RECORDS = "render_draw_records";
         DRAWS = "render_meshlet_draws";
         VISIBILITY = "render_visibility";
         DEPTH = "render_depth";
         COLOR = "render_view_color";
         SETUP_PASS = "render_view_setup";
         CULL_INSTANCES_PASS = "render_cull_instances";
+        SPREAD_PASS = "render_spread_meshlets";
         DISPATCH_PASS = "render_write_dispatch";
         CULL_MESHLETS_PASS = "render_cull_meshlets";
+        GROUPS_PASS = "render_write_groups";
+        SORT_PASS = "render_sort_groups";
         DRAWS_PASS = "render_write_draws";
         RASTER_PASS = "render_raster_instances";
         SHADE_PASS = "render_shade_plain";
@@ -76,14 +88,21 @@ pub struct ViewPipelines {
     pub view_setup: PipelineId,
     /// `cull_instances`.
     pub cull_instances: PipelineId,
+    /// The prefix sum of the meshlets of the entries, of the shared kernels.
+    pub spread: ScanPipelines,
     /// `write_meshlet_dispatch`.
     pub write_meshlet_dispatch: PipelineId,
     /// `cull_meshlets`.
     pub cull_meshlets: PipelineId,
-    /// `write_draw`.
-    pub write_draw: PipelineId,
-    /// `raster_vertex` and `raster_fragment`: one side, the depth reversed.
-    pub raster_instances: PipelineId,
+    /// `write_groups`.
+    pub write_groups: PipelineId,
+    /// `sort_groups`.
+    pub sort_groups: PipelineId,
+    /// The encoding of the draws, of the shared kernels.
+    pub encode_draws: PipelineId,
+    /// `raster_vertex` and `raster_fragment`, the depth reversed: one per group, in their order; one
+    /// side, then two.
+    pub raster: [PipelineId; GROUPS],
     /// `shade_plain`.
     pub shade_plain: PipelineId,
 }

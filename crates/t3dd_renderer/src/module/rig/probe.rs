@@ -87,6 +87,16 @@ impl Seen {
         instances
     }
 
+    /// The slots of the instances of the visible meshlets, in the order of their list.
+    #[cfg(target_os = "macos")]
+    pub(in crate::module) fn meshlet_slots(&self) -> Vec<u32> {
+        let kept = crate::scene::at(self.counts.meshlets_kept - self.counts.meshlets_overflow);
+        let slot_of = |[instance, _]: &[u32; MESHLET_WORDS]| {
+            self.instances[crate::scene::at(*instance)][SLOT_WORD]
+        };
+        self.meshlets.iter().take(kept).map(slot_of).collect()
+    }
+
     /// Its pixels.
     pub(in crate::module) fn pixels(&self) -> impl Iterator<Item = [u32; EXTENT_AXES]> + use<> {
         let [width, height] = self.extent;

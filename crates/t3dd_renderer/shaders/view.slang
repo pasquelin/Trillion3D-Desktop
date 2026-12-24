@@ -13,7 +13,8 @@ static const uint VIEW_POSITION_LOW = 48;
 static const uint VIEW_NEAR = 51;
 static const uint VIEW_FORWARD = 52;
 static const uint VIEW_FAR = 55;
-static const uint VIEW_WORDS = 56;
+static const uint VIEW_EXTENT = 56;
+static const uint VIEW_WORDS = 60;
 // Fixed (math): the planes on the sides of the volume of a view.
 static const uint SIDE_PLANES = 4;
 
@@ -32,12 +33,29 @@ static const uint COUNT_MESHLETS_KEPT = 6;
 static const uint COUNT_MESHLETS_FRUSTUM = 7;
 static const uint COUNT_MESHLETS_OVERFLOW = 8;
 static const uint COUNT_TRIANGLES = 9;
-static const uint COUNT_DOUBLE_SIDED = 10;
+static const uint COUNT_DRAWS = 10;
 static const uint COUNT_MESH_PENDING = 11;
+static const uint COUNT_MESHLETS_CONE = 12;
+static const uint COUNT_MESHLETS_SIZE = 13;
 static const uint COUNT_WORDS = 16;
 
-// Fixed (platform): the most groups on one axis of a dispatch, on every card.
-static const uint AXIS_GROUPS = 65535;
+// Fixed (structure): the groups of a view, in the order they are drawn: the opaque surfaces of one
+// side, then those of two sides. A later lot adds its own at the end.
+static const uint GROUP_ONE_SIDED = 0;
+static const uint GROUP_TWO_SIDED = 1;
+static const uint GROUPS = 2;
+// Fixed (format): the bits of a place in a list of instances; above them, the group of what is there.
+static const uint PLACE_BITS = 30;
+static const uint PLACE_MASK = (1 << PLACE_BITS) - 1;
+// Fixed (format): the words of the heads of a world: how many instances its views keep together,
+// then, for each view, those of each of its groups: the meshlets drawn, the place of the first one in
+// the list of the view, the next place the sort gives.
+static const uint HEAD_ENTRIES = 0;
+static const uint HEAD_WORDS = 4;
+static const uint GROUP_DRAWN = 0;
+static const uint GROUP_FIRST = 1;
+static const uint GROUP_CURSOR = 2;
+static const uint GROUP_WORDS = 4;
 
 // Fixed (format): the low bits of a pixel of the visibility buffer, the triangle in its meshlet;
 // above them, the rank of the meshlet in the list of the view.
@@ -54,6 +72,12 @@ Words view_at(uint place, uint view)
 Words counts_at(uint place, uint view)
 {
     return buffer_of(place).from(view * COUNT_WORDS);
+}
+
+// The head of the group `material_group` of the view of rank `view`.
+Words group_at(uint place, uint view, uint material_group)
+{
+    return buffer_of(place).from(HEAD_WORDS + (view * GROUPS + material_group) * GROUP_WORDS);
 }
 
 // The list of the visible instances, from the place `first`: the first one of a view.

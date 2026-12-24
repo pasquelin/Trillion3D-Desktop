@@ -274,19 +274,17 @@ mod set {
         pub meshlets_kept: u32,
         /// Those out of the field of view.
         pub meshlets_by_frustum: u32,
+        /// Those facing away as a whole.
+        pub meshlets_by_cone: u32,
+        /// Those over no centre of a pixel.
+        pub meshlets_by_size: u32,
         /// Those the list had no room for: not drawn.
         pub overflow: u32,
         /// The triangles drawn.
         pub triangles: u32,
-        /// The indirect draws recorded.
+        /// The indirect draws that drew something: one per group of the view that holds a meshlet.
         pub draws: u32,
-        /// The instances with two sides drawn with one.
-        pub double_sided_as_one: u32,
     }
-
-    /// Fixed (structure): the indirect draws of a view: one, whatever the scene, while there is one
-    /// group of draws.
-    const DRAWS_PER_VIEW: u32 = 1;
 
     impl CullEntry {
         fn of(report: &ViewCounts) -> Self {
@@ -306,10 +304,11 @@ mod set {
                     .meshlets_kept
                     .saturating_sub(counts.meshlets_overflow),
                 meshlets_by_frustum: counts.meshlets_by_frustum,
+                meshlets_by_cone: counts.meshlets_by_cone,
+                meshlets_by_size: counts.meshlets_by_size,
                 overflow: counts.meshlets_overflow,
                 triangles: counts.triangles,
-                draws: DRAWS_PER_VIEW,
-                double_sided_as_one: counts.double_sided_as_one,
+                draws: counts.draws,
             }
         }
     }

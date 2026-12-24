@@ -1031,6 +1031,7 @@ impl Running {
             board,
             unified: self.rules.unified,
             max_triangles: self.rules.meshlet.max_triangles,
+            tests: self.rules.cull.tests(),
         };
         let mut left_out = Vec::new();
         let mut given = false;

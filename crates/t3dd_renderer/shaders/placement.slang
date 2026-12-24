@@ -9,6 +9,14 @@ static const uint SCENE_TABLE_WORDS = 8;
 static const uint RECORD_WORDS = 8;
 static const uint POSITION_WORDS = 6;
 static const uint ROTATION_SCALE_WORDS = 7;
+// Fixed (format): where the fields of the record of an instance start, and its flags.
+static const uint RECORD_MESH = 0;
+static const uint RECORD_LAYERS = 2;
+static const uint RECORD_FLAGS = 3;
+static const uint RECORD_DISTANCE = 4;
+static const uint RECORD_TINT = 5;
+static const uint FLAG_VISIBLE = 1 << 0;
+static const uint FLAG_TWO_SIDED = 1 << 2;
 // Fixed (format): the words of a record of placement, and where its fields start.
 static const uint TRANSFORM_WORDS = 16;
 static const uint TRANSFORM_POSITION = 2;

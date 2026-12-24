@@ -10,11 +10,11 @@ use t3dd_render_graph::{
     ReadStage, RecordFault, Stamp, TextureRead, TextureWrite,
 };
 
-use super::culling::DRAW_BYTES;
 use super::passes::{
     ViewPipelines, ViewValues, arguments, begin, names, of_rank, stamp_of, upload,
 };
 use super::resources::ViewResources;
+use crate::raster::groups::{GROUPS, draw_of};
 use crate::shaders::generated::{RasterPush, ShadePush};
 
 /// Fixed (format): the side of a group of `shade_plain`, in pixels.
@@ -48,15 +48,16 @@ impl ViewShape {
     }
 }
 
-/// The visibility buffer, by one indirect draw.
+/// The visibility buffer, by one indirect draw per group.
 struct RasterPass {
-    pipeline: PipelineId,
+    pipelines: [PipelineId; GROUPS],
     shape: ViewShape,
     view: ViewResources,
     scene: BufferRead,
     views: BufferRead,
     instances: BufferRead,
     list: BufferRead,
+    heads: BufferRead,
     draws: BufferRead,
 }
 
@@ -87,15 +88,21 @@ impl PassRecord for RasterPass {
             view: self.view.part,
             first_instance: self.view.first_instance,
             first_meshlet: self.view.first_meshlet,
+            heads: ctx.bind(self.heads.token()).0,
             // An image has at most 2^16 pixels a side: exact.
             covered: core::array::from_fn(|axis| view[axis] as f32 / target[axis].max(1) as f32),
             ..RasterPush::default()
         };
-        let mut draw = arguments(ctx, self.draws)?;
-        draw.offset += u64::from(self.view.part) * DRAW_BYTES;
-        draw.bytes = DRAW_BYTES;
-        begin(ctx, self.pipeline, &push)?;
-        ctx.recorder().draw_one_indirect(draw);
+        let draws = arguments(ctx, self.draws)?;
+        for (material_group, pipeline) in (0_u32..).zip(self.pipelines) {
+            let push = RasterPush {
+                material_group,
+                ..push
+            };
+            begin(ctx, pipeline, &push)?;
+            let draw = draw_of(draws, self.view.part, material_group);
+            ctx.recorder().draw_one_indirect(draw);
+        }
         Ok(())
     }
 }
@@ -109,7 +116,9 @@ pub fn declare_geometry(
 ) {
     const VERTEX: ReadStage = ReadStage::Vertex;
     let mut pass = set.pass(of_rank(names::RASTER_PASS, shape.rank));
-    pass.pipeline(pipelines.raster_instances);
+    for pipeline in pipelines.raster {
+        pass.pipeline(pipeline);
+    }
     if shape.rests {
         pass.optional();
     }
@@ -118,13 +127,14 @@ pub fn declare_geometry(
     pass.color(view.visibility, empty, StoreAction::Store);
     pass.depth(view.depth, empty, StoreAction::Store, true);
     let record = RasterPass {
-        pipeline: pipelines.raster_instances,
+        pipelines: pipelines.raster,
         shape: shape.clone(),
         view: *view,
         scene: pass.storage_read_buffer(view.scene, VERTEX),
         views: pass.storage_read_buffer(view.views, VERTEX),
         instances: pass.storage_read_buffer(view.instances, VERTEX),
         list: pass.storage_read_buffer(view.meshlets, VERTEX),
+        heads: pass.storage_read_buffer(view.heads, VERTEX),
         draws: pass.indirect_args(view.draws),
     };
     pass.record(Box::new(record));

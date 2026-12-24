@@ -7,6 +7,7 @@ use t3dd_geometry::{BuildParams, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Me
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingList, SettingSetDecl, Settings};
 
+use crate::cull::CullTests;
 use crate::helpers::GridLines;
 use crate::helpers::batch::{ENDS, INK_CHANNELS};
 use crate::helpers::given::HelperRules;
@@ -74,6 +75,28 @@ pub struct RenderCullSettings {
               origin = "reasoning: empty is the rule, every meshlet of the scene has its place",
               sources = "project, platform, user, session", writer = author)]
     pub visible_capacity: Option<u32>,
+
+    /// Whether a meshlet whose every triangle faces away from the view is left out before it is drawn.
+    #[setting(default = true, machine = none,
+              origin = "reasoning: a closed object shows half of its meshlets at most; a card that rejects triangles fast may gain without it, to measure by bench/rendu-1m-instances",
+              sources = "project, platform, user, session", writer = author)]
+    pub backface_cone: bool,
+
+    /// Whether a meshlet that covers no centre of a pixel is left out before it is drawn.
+    #[setting(default = true, machine = none,
+              origin = "reasoning: it would draw nothing, and a far scene is made of them; to measure by bench/rendu-1m-instances",
+              sources = "project, platform, user, session", writer = author)]
+    pub small_meshlets: bool,
+}
+
+impl RenderCullSettings {
+    /// The tests the card makes of a meshlet.
+    pub(crate) const fn tests(&self) -> CullTests {
+        CullTests {
+            backface_cone: self.backface_cone,
+            small_meshlets: self.small_meshlets,
+        }
+    }
 }
 
 /// The settings `render.stats.*`.

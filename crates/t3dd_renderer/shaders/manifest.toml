@@ -45,25 +45,31 @@ indices = ["scene", "records"]
 name = "ViewSetupPush"
 source = "view_setup.slang"
 push = true
-indices = ["cameras", "views", "counts"]
+indices = ["cameras", "views", "counts", "heads"]
 
 [[structure]]
 name = "CullInstancesPush"
 source = "cull_instances.slang"
 push = true
-indices = ["scene", "views", "counts", "list", "arguments"]
+indices = ["scene", "views", "counts", "list", "starts", "owners", "heads", "arguments"]
 
 [[structure]]
 name = "CullMeshletsPush"
 source = "cull_meshlets.slang"
 push = true
-indices = ["scene", "views", "counts", "instances", "list", "arguments"]
+indices = ["scene", "views", "counts", "instances", "starts", "owners", "heads", "spine", "list"]
+
+[[structure]]
+name = "SortGroupsPush"
+source = "sort_groups.slang"
+push = true
+indices = ["counts", "heads", "list", "target", "records", "arguments"]
 
 [[structure]]
 name = "RasterPush"
 source = "raster_instances.slang"
 push = true
-indices = ["scene", "views", "instances", "list"]
+indices = ["scene", "views", "instances", "list", "heads"]
 
 [[structure]]
 name = "ShadePush"
@@ -136,12 +142,20 @@ group = [64, 1, 1]
 push = "CullMeshletsPush"
 entries = [{ stage = "compute", source = "cull_meshlets.slang", name = "cull_meshlets" }]
 
+# The visible meshlets put by groups, a pipeline each.
 [[recipe]]
-name = "render.write_draw"
+name = "render.write_groups"
 sort = "compute"
 group = [1, 1, 1]
-push = "CullMeshletsPush"
-entries = [{ stage = "compute", source = "cull_meshlets.slang", name = "write_draw" }]
+push = "SortGroupsPush"
+entries = [{ stage = "compute", source = "sort_groups.slang", name = "write_groups" }]
+
+[[recipe]]
+name = "render.sort_groups"
+sort = "compute"
+group = [64, 1, 1]
+push = "SortGroupsPush"
+entries = [{ stage = "compute", source = "sort_groups.slang", name = "sort_groups" }]
 
 # One side, the depth reversed: the nearest is the greatest.
 [[recipe]]
@@ -154,6 +168,18 @@ entries = [
 ]
 targets = { colors = ["r32_uint"], depth = "depth32_float" }
 fixed = { cull = "back", depth = { compare = "greater", write = true } }
+
+# The same, for the surfaces of two sides.
+[[recipe]]
+name = "render.raster_two_sided"
+sort = "render"
+push = "RasterPush"
+entries = [
+    { stage = "vertex", source = "raster_instances.slang", name = "raster_vertex" },
+    { stage = "fragment", source = "raster_instances.slang", name = "raster_fragment" },
+]
+targets = { colors = ["r32_uint"], depth = "depth32_float" }
+fixed = { cull = "none", depth = { compare = "greater", write = true } }
 
 [[recipe]]
 name = "render.shade_plain"

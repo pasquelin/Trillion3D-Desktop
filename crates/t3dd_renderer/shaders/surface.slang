@@ -5,11 +5,11 @@ struct Surface
 {
     uint slot;                // of its instance
     float3 corners[3];        // relative to the camera, in the axes of the world
-    float3 normal;            // of the triangle, unit, outwards
+    float3 normal;            // of the triangle, unit: outwards, or towards the viewer for two sides
 };
 
 // The surface of the payload of a pixel that is not empty.
-Surface surface_of(uint payload, Scene scene, Words instances, Words list)
+Surface surface_of(uint payload, Scene scene, Words view, Words instances, Words list)
 {
     uint rank = payload >> TRIANGLE_BITS;
     uint triangle = payload & TRIANGLE_MASK;
@@ -24,5 +24,12 @@ Surface surface_of(uint payload, Scene scene, Words instances, Words list)
     }
     float3 normal = cross(surface.corners[1] - surface.corners[0], surface.corners[2] - surface.corners[0]);
     surface.normal = normalize(seen.is_mirrored() ? -normal : normal);
+    uint flags = scene.block(seen.slot)[scene.record_word(seen.slot) + RECORD_FLAGS];
+    // An orthographic view has one direction for all.
+    float3 ray = asfloat(view[VIEW_FAR]) > 0 ? float3_at(view, VIEW_FORWARD) : surface.corners[0];
+    if ((flags & FLAG_TWO_SIDED) != 0 && dot(surface.normal, ray) > 0)
+    {
+        surface.normal = -surface.normal;
+    }
     return surface;
 }
