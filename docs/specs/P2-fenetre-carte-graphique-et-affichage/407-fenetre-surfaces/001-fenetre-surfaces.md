@@ -51,7 +51,7 @@ Une « surface » est une petite fenêtre sans cadre, au-dessus d'une fenêtre d
 ## Précisions écrites par ce lot
 
 1. **Les contrats vivent dans `t3dd_system_ui`**, comme ceux des alertes. `place_raised` vit dans `t3dd_platform`, comme 14.1 le demande.
-2. **Windows répond `system_ui.unavailable`**, comme les services voisins. La question 12 (ouverte) tient la ligne du fil principal. Changer le propriétaire d'une fenêtre y demande aussi un `unsafe`.
+2. **Windows répond `system_ui.unavailable`**, aujourd'hui seulement, comme les services voisins. La ligne du fil principal n'y est pas encore écrite. Changer le propriétaire d'une fenêtre y demande aussi un `unsafe`.
 3. **Une surface se place tout de suite, depuis tout fil.** Le fil principal garde la place des fenêtres et la zone de travail des écrans. La réponse donne donc la place sans attendre.
 4. **Une surface a un numéro**, en plus de sa fenêtre : la réserve redonne la même fenêtre à la surface suivante.
 5. **La réserve se remplit après la première ouverture**, ou d'avance avec `prewarm`. Elle ne fait aucune fenêtre dans un programme qui n'ouvre aucune surface.
@@ -80,7 +80,7 @@ Les signatures ont été lues le 2026-12-24 dans les paquets `objc2-app-kit` 0.3
 
 ## Attend
 
-- **Windows** : la question 12 (ouverte), comme les services voisins, puis le dossier de l'`unsafe` pour le changement de propriétaire.
+- **Windows**, à écrire dans un lot suivant ; la question 12 est tranchée (boutons de Windows, spec 403) et ne retient plus rien ici. Il faut d'abord la ligne du fil principal, puis le dossier de l'`unsafe` pour le changement de propriétaire.
 - Question 16 (ouverte, Linux seulement) : sous Linux, avec Wayland, comment ouvrir les listes déroulantes et les petites fenêtres par-dessus le contenu ? Reportée (DEC-276) : posée au mainteneur au départ de ce lot. Rien de la part Linux ne se code avant sa réponse ; la part macOS et Windows n'en dépend pas.
 
 ## Rapport
