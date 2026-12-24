@@ -3235,8 +3235,9 @@ fn a_redraw_asked_by_the_system_copies_nothing() {
 
 /// `a_copy_switched_off_keeps_the_image_of_the_window` (P1.11): `render_graph.pass.disable` on the
 /// copy: the images asked say nothing shown, the output keeps its image, no form is blamed; the pass
-/// switched on again, the window presents again. Faults: a pass switched off taken for one that
-/// drew (its output presented as new); the copy not declared optional (the command refused).
+/// switched on again, the window presents again. Faults seen failing: a pass switched off taken for
+/// one that drew (its output presented as new); the copy not declared optional (the command
+/// refused).
 #[test]
 fn a_copy_switched_off_keeps_the_image_of_the_window() {
     let mut bench = Bench::new(true);
