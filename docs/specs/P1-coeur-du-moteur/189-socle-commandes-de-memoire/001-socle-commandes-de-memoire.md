@@ -48,7 +48,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - Une montée de pression déclenche un vidage. Une pression qui dure n'en déclenche pas d'autre. Une montée de `warning` à `critical` en déclenche un second.
 - Une pression qui oscille ne déclenche qu'un vidage par fenêtre `memory.arena.high_water_window_s` (10 s par défaut). Un retour au même niveau, ou à un niveau plus bas, attend la fin de la fenêtre. Le premier lot principal qui suit vide alors, si la pression dure encore. Un niveau plus haut vide tout de suite.
 - Un niveau lu qui change pendant une simulation est donné au service des réglages. `none` rend donc le dernier niveau lu.
-- Un vidage de pression refusé parce que trop de demandes attendent, ou perdu, est redemandé par le lot suivant.
+- Un vidage de pression refusé parce que trop de demandes attendent est redemandé par le lot suivant. Un vidage perdu est redemandé à la fin de la fenêtre.
 - La lecture au retour du lot principal n'emploie que des lectures atomiques. Un hôte sans piste la fait à la fin de son lot.
 - Une portée `allocator` refusée est remplacée par `all`, et le journal le dit.
 - Un hôte qui démarre efface un niveau simulé resté d'un hôte précédent du même processus.

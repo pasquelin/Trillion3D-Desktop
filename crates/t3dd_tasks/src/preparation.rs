@@ -1590,8 +1590,8 @@ mod tests {
         (window, set)
     }
 
-    /// A helper ends the stage of its arena before it sleeps: what its steps wrote goes, and a trim
-    /// asked is served, in a host that ends no stage. Fault posed: no `end_arena` in its turns.
+    /// A helper ends the stage of its arena before it sleeps, in a host that ends no stage: its
+    /// counts are published. Fault posed: no `end_arena` in its turns.
     #[test]
     fn a_helper_ends_its_arena_before_it_sleeps() {
         let mut config = crate::SchedulerConfig::for_tests(1, 1);

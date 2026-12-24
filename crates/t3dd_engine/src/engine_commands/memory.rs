@@ -420,6 +420,11 @@ impl TrimAsks {
         scope: TrimScope,
         job: Option<JobId>,
     ) -> Result<Arc<TrimTicket>, CommandError> {
+        let by_a_lot = scope.covers_pools() || scope.covers_buffers();
+        if by_a_lot && self.waiting.is_full() {
+            // Before the request: a trim refused moves no number of the arenas.
+            return Err(too_many());
+        }
         // Moves the request number of the arenas when the scope covers them.
         let release_on = self.values.locked().release_on;
         t3dd_alloc::request_trim(scope, release_on, memory_returns_to_system())
@@ -431,7 +436,7 @@ impl TrimAsks {
             nudge: OnceLock::new(),
         });
         let board = board_of(registry).ok();
-        match board.filter(|_| scope.covers_pools() || scope.covers_buffers()) {
+        match board.filter(|_| by_a_lot) {
             Some(board) => {
                 self.waiting
                     .push(Arc::clone(&ticket))
@@ -471,10 +476,10 @@ impl TrimAsks {
     ) {
         let served = matches!(outcome, TrimOutcome::Done { .. });
         if !served && ticket.job.is_none() {
-            // Nobody asks again the trim of the pressure: the next lot does, if it lasts.
-            let normal = MemoryPressure::Normal.byte();
-            self.handled.store(normal, Ordering::Relaxed);
-            self.trimmed.0.store(normal, Ordering::Relaxed);
+            // Nobody asks again the trim of the pressure: a lot does once the window of this one
+            // is over, if the pressure lasts.
+            self.handled
+                .store(MemoryPressure::Normal.byte(), Ordering::Relaxed);
         }
         if let TrimOutcome::Done { report, .. } = &outcome
             && let Some(topic) = registry.topic(super::set::MEMORY_TRIMMED.name)
