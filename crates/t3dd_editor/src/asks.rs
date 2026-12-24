@@ -68,6 +68,13 @@ pub(crate) fn answered_now<T: Send + 'static>(answer: T) -> Pending<T> {
     Pending(Box::pin(std::future::ready(answer)))
 }
 
+/// A question the system does not show: the self-test puts its answer ([`answered_now`]) in its
+/// place.
+#[cfg(feature = "self-test")]
+pub(crate) fn unanswered<T: Send + 'static>() -> Pending<T> {
+    Pending(Box::pin(std::future::pending()))
+}
+
 /// Shows `question` as an alert of the system attached to `parent`: its first button, the one
 /// Enter plays, keeps; its second acts. Answers `true` when the second was pressed.
 pub(crate) fn alert(question: &Question, parent: &SystemWindow) -> Pending<bool> {
