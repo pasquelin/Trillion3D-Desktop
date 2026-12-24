@@ -10,6 +10,7 @@ use t3dd_base::test_support::allocations_of;
 use t3dd_platform::{HeaderWindow, HeaderWindows, WindowId};
 
 use super::line::{MenusBridge, MenusLine};
+use crate::asked::Awaited as _;
 use crate::menu::tests::{Heard, ask, row, shared, window};
 use crate::menu::{
     ContextMenuState, MenuChoice, MenuFrom, MenuOrigin, MenuRow, MenuRowKind, MenuRows, MenuShared,

@@ -19,7 +19,7 @@ mod apple {
     use std::sync::{Arc, mpsc};
 
     use objc2::MainThreadMarker;
-    use objc2::rc::Retained;
+    use objc2::rc::{Retained, Weak, autoreleasepool};
     use objc2_app_kit::{
         NSApplication, NSControlStateValueOn, NSEventModifierFlags, NSMenu, NSMenuItem,
     };
@@ -114,7 +114,7 @@ mod apple {
     }
 
     /// A row as AppKit shows it.
-    #[derive(Clone, PartialEq, Debug, Default)]
+    #[derive(PartialEq, Debug)]
     struct Seen {
         words: String,
         separator: bool,
@@ -318,6 +318,7 @@ mod apple {
         written(&desk, &ui)?;
         taken_back(&desk, &ui, &theirs)?;
         beside(&desk)?;
+        let_go(&desk)?;
         over_nothing(&mut hosted)?;
 
         ask(&desk, &ui, None)?;
@@ -336,6 +337,13 @@ mod apple {
             NSApplication::sharedApplication(main).setMainMenu(Some(&theirs));
         })?;
         desk.on_main(bar)
+    }
+
+    /// Puts the bar of another owner over ours, and checks that it shows as `theirs`.
+    fn put_again(desk: &Desk, theirs: &(Vec<Seen>, [bool; 2])) -> Result<(), String> {
+        (put_theirs(desk)? == *theirs)
+            .then_some(())
+            .ok_or_else(|| "the bar of the other owner is not put".to_owned())
     }
 
     /// Whether AppKit holds a menu of the help. That of the windows says nothing: AppKit never lets
@@ -358,9 +366,7 @@ mod apple {
         // at once, then after a table.
         for shown_again in [false, true] {
             ask(desk, ui, Some(table()))?;
-            if put_theirs(desk)? != *theirs {
-                return Err("the bar of the other owner is not put".to_owned());
-            }
+            put_again(desk, theirs)?;
             if shown_again {
                 ask(desk, ui, Some(table()))?;
             }
@@ -378,9 +384,7 @@ mod apple {
         if helped(desk)? {
             return Err("the menu of the help taken away keeps its place".to_owned());
         }
-        if put_theirs(desk)? != *theirs {
-            return Err("the bar of the other owner is not put".to_owned());
-        }
+        put_again(desk, theirs)?;
         ask(desk, ui, Some(rows))?;
         let (shown, _) = desk.on_main(bar)?;
         if shown.first().is_none_or(|row| row.words != "App") {
@@ -471,6 +475,31 @@ mod apple {
         }
         if desk.on_main(bar)? != before {
             return Err("the menu of the right click changed the bar".to_owned());
+        }
+        Ok(())
+    }
+
+    /// A menu of the right click let go leaves nothing in memory: neither the menu, nor its rows, nor
+    /// the menu under one of them. One is made at each right click. Fault seen failing: a menu kept.
+    fn let_go(desk: &Desk) -> Result<(), String> {
+        let left = desk.on_main(|_| {
+            let (menus, rows) = autoreleasepool(|_| {
+                let menu = UnopenedMenu::new(6, &file(None))?;
+                let rows = items(&menu.native);
+                let mut menus = vec![Weak::from_retained(&menu.native)];
+                menus.extend(
+                    rows.iter()
+                        .filter_map(|row| Some(Weak::from_retained(&row.submenu()?))),
+                );
+                let rows: Vec<_> = rows.iter().map(|row| Weak::from_retained(row)).collect();
+                Some((menus, rows))
+            })?;
+            let menus_left = menus.iter().filter(|menu| menu.load().is_some()).count();
+            let rows_left = rows.iter().filter(|row| row.load().is_some()).count();
+            Some(([menus.len(), rows.len()], [menus_left, rows_left]))
+        })?;
+        if left != Some(([2, 7], [0, 0])) {
+            return Err(format!("made, then left once let go: {left:?}"));
         }
         Ok(())
     }

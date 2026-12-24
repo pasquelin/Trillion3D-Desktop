@@ -383,6 +383,23 @@ fn a_change_of_the_owner_or_a_box_of_the_system_closes_its_surfaces() {
     assert_eq!(bench.closed(), [(list, CloseCause::OwnerChanged)]);
 }
 
+/// An alert or a box of files is shown by the main thread, which a menu open holds: it closes the menu.
+/// Fault seen failing: the menu left open, and the box behind it.
+#[test]
+fn a_box_of_the_system_closes_the_menu_of_the_right_click() {
+    let bench = Bench::new(PopupSettings::default());
+    for kind in [SystemBoxKind::Alert, SystemBoxKind::Files] {
+        let request = crate::menu::tests::ask(&bench.ui.menus);
+        assert!(bench.ui.menus.take_asked(|_| false).is_some(), "open");
+        bench.ui.box_opened(kind);
+        assert_eq!(
+            bench.ui.context_menu(request),
+            Some(crate::ContextMenuState::Dismissed),
+            "{kind:?}"
+        );
+    }
+}
+
 /// Fault seen failing: a surface raised again left to the library of windows, which gives it the focus.
 #[test]
 fn a_surface_raised_again_is_shown_by_the_desktop() {

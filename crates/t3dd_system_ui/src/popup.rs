@@ -904,8 +904,13 @@ impl SystemUi {
         Some(open.placed)
     }
 
-    /// Closes the surfaces before `kind` comes over them: whether there was one.
+    /// Closes the surfaces before `kind` comes over them: whether there was one. A box closes the menu
+    /// of the right click too, which holds the main thread that shows the box; a menu that comes
+    /// closes the one before by itself.
     pub(crate) fn box_opened(&self, kind: SystemBoxKind) -> bool {
+        if kind != SystemBoxKind::Menu {
+            self.menus.dismiss_waiting();
+        }
         let closed = self.close_popups(|_| Some(CloseCause::SystemBoxOpened));
         self.popups.tell(PopupTold::BoxOpened(kind));
         closed > 0

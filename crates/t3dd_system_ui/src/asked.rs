@@ -227,19 +227,6 @@ impl<R: Asked> AskedShared<R> {
         self.requests.locked().of(request).cloned()
     }
 
-    /// Where `request` stands once it is answered, or after `timeout`; none when it is not kept.
-    pub(crate) fn waited(&self, request: u64, timeout: Duration) -> Option<R::State> {
-        let requests = self.requests.locked();
-        let (mut requests, _) =
-            self.answered
-                .wait_timeout_while_locked(requests, timeout, |requests| {
-                    requests
-                        .of(request)
-                        .is_some_and(|kept| R::waits(&kept.state))
-                });
-        requests.of(request).map(|kept| kept.state.clone())
-    }
-
     /// The box `request` is answered by `choice`, or by what loses nothing with none; written,
     /// then told. One answer alone is taken, the first.
     pub(crate) fn answer(
@@ -346,7 +333,15 @@ impl<R: Asked> Awaited for AskedShared<R> {
     type State = R::State;
 
     fn waited(&self, request: u64, timeout: Duration) -> Option<R::State> {
-        Self::waited(self, request, timeout)
+        let requests = self.requests.locked();
+        let (mut requests, _) =
+            self.answered
+                .wait_timeout_while_locked(requests, timeout, |requests| {
+                    requests
+                        .of(request)
+                        .is_some_and(|kept| R::waits(&kept.state))
+                });
+        requests.of(request).map(|kept| kept.state.clone())
     }
 
     fn waits(state: &R::State) -> bool {

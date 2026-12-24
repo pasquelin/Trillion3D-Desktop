@@ -395,7 +395,7 @@ pub(crate) mod tests {
     use t3dd_base::sync::MutexThroughPoison;
 
     use super::*;
-    use crate::asked::{WaitJob, WaitStep};
+    use crate::asked::{Awaited as _, WaitJob, WaitStep};
     use crate::settings::{OsDialogSettings, Values};
     use crate::state::Shared;
 

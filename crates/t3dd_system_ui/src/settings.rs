@@ -218,7 +218,7 @@ pub struct MenuSettings {
     /// How long `system_ui.context_menu.wait` waits at most, in milliseconds.
     #[reflect(range(0..=60_000), unit = "ms", editor(title = "Longest wait for a menu", category = "general"))]
     #[setting(default = 5000, machine = none,
-              origin = "reasoning: a wait holds a thread of work asleep; ask again past it",
+              origin = "reasoning: a caller hears soon that nothing is chosen yet; ask again past it",
               scope = global, sources = "user, session", writer = player)]
     pub wait_max_ms: u32,
 }
@@ -252,7 +252,7 @@ pub struct OsDialogSettings {
     /// milliseconds.
     #[reflect(range(0..=60_000), unit = "ms", editor(title = "Longest wait for an answer", category = "general"))]
     #[setting(default = 5000, machine = none,
-              origin = "reasoning: a wait holds a thread of work asleep; ask again past it",
+              origin = "reasoning: a caller hears soon that nothing is chosen yet; ask again past it",
               scope = global, sources = "user, session", writer = player)]
     pub wait_max_ms: u32,
 

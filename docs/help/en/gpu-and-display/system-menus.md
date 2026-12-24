@@ -10,7 +10,8 @@ follow the keyboard, and a screen reader reads them.
 | Windows | not available yet: the interface shows its own menus. `system_ui.status` says `app_menu: absent` and `context_menu: absent` |
 | Linux and the others | the same answers. Linux has no menu of the right click of its own: the interface of the engine will draw it |
 
-A new project does not take the module; it requires `window`. The editor does not use these menus yet:
+A new project does not take the module: add it with `t3dd project.module.add`
+([Modules](../engine-core/modules.md)). It requires `window`. The editor does not use these menus yet:
 it writes its own bar.
 
 ## The table
@@ -19,7 +20,7 @@ A table lists a menu before the rows that hang from it, and the rows in the orde
 
 | Field | Meaning |
 |-------|---------|
-| `id` | the number of the row, one of a kind in the table; a separator and a heading need none |
+| `id` | the number of the row, given to no other row of the table; a separator and a heading need none |
 | `under` | the number of the menu it hangs from; absent at the top |
 | `kind` | `action` (the default), `tick`, `separator`, `heading`, `menu`; at the top of the bar, `window_menu` and `help_menu` too |
 | `words` | what it says, already in the language of the person |
@@ -45,7 +46,8 @@ t3dd call system_ui.app_menu.set --args '{"rows":[
   it under the name of the application.
 - In a `window_menu` the system lists the windows; in a `help_menu` it puts its search.
 - Give the whole table at each change. The same rows in the same order, with the same
-  shortcuts, are written in place; another table makes the bar again.
+  shortcuts, the same words of the headings, and a picture where there was one, are written in place;
+  another table makes the bar again.
 - The tick shown is always the one of your table: the system changes none by itself.
 - No row (`{}`) gives back the bar that was there before. If another owner put its bar since, that one
   stays.
@@ -57,14 +59,15 @@ t3dd call system_ui.context_menu.create --args '{"window":"0v1","left_px":80,"to
 t3dd call system_ui.context_menu.wait --args '{"request":"1","timeout_ms":5000}'
 ```
 
-- The place is in pixels from the top left corner of the window. With a width and a height, the menu
-  opens under that rectangle: a button, a field. The menu stays on the screen.
+- The place is in pixels from the top left corner of the window. With `width_px` and `height_px`, the menu
+  opens under that rectangle: a button, a field. Without them, it opens at the point. The menu stays on the screen.
 - One menu at a time: a new one closes the one before. `system_ui.context_menu.list` says the one that
   waits: its request, its window, its rows, and whether it is open.
 - It closes the lists and bubbles raised over the windows ([system-popups.md](system-popups.md)). Asked
   over one of them, it opens at the same place of the screen, over the window under it.
 - Asked over a window that is not made yet, the menu waits for it. Over a window closed since, it is
   `dismissed`.
+- An alert or a box of files of the system closes it: the menu is `dismissed`, and the box shows.
 - `create` answers `path: system` and the number of the request, a text (`"1"`). Where the system has no such menu, it
   answers `path: absent` and the reason: show your own.
 - `wait` answers `chosen` and the row, `dismissed`, or `pending` when the delay passed: ask again. It holds
@@ -127,7 +130,9 @@ none: `ui.context_menu(request)` says `Dismissed`.
 - **One reader of the clicks a process.** The library of the menus tells every click to one place. In a
   program that sets its own (`muda::MenuEvent::set_event_handler`), as the editor does, the clicks of
   these menus go there, not here: no event comes, and the menu where a person chose a row stays
-  `pending` until the next one. `system_ui.menu.simulate` works all the same.
+  `pending` until the next one, or until `system_ui.context_menu.destroy`; the list still says it open.
+  In the bar, the system changes the tick of the row chosen, and nothing puts back the one of your
+  table. `system_ui.menu.simulate` works all the same.
 - On macOS `Meta+KeyA` is the shortcut of the letter `a`, wherever the keyboard has it: the system knows
   no place of a key.
 - `app_menu_shown` does not see a bar that another owner puts over yours. Give a table again to show it.

@@ -3,8 +3,6 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-#[cfg(any(target_os = "macos", test))]
-use core::time::Duration;
 use std::sync::Arc;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -184,9 +182,8 @@ impl Shared {
     /// When what cannot show at `now` is tried again (`system_ui.os_dialog.look_every_ms`).
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn next_look(&self, now: Nanos) -> Nanos {
-        let every = Duration::from_millis(self.values.load().os_dialog.look_every_ms).as_nanos();
-        let every = u64::try_from(every).unwrap_or(u64::MAX);
-        Nanos(now.0.saturating_add(every))
+        let every = self.values.load().os_dialog.look_every_ms;
+        now.saturating_add(t3dd_base::NanoDuration::from_millis(every))
     }
 
     fn slot(&self, window: WindowId) -> Option<&Slot> {

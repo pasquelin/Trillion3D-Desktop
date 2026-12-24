@@ -415,27 +415,17 @@ impl MenuShared {
         self.dismissal_said(request, was);
     }
 
+    /// The menu that waits for its answer, if any, ends without a choice.
+    pub(crate) fn dismiss_waiting(&self) {
+        let waiting = self.requests.locked().waiting().map(|kept| kept.request);
+        if let Some(request) = waiting {
+            self.dismiss(request);
+        }
+    }
+
     /// Where `request` stands; none when it is not kept.
     fn state(&self, request: u64) -> Option<ContextMenuState> {
         self.requests.locked().of(request).map(|kept| kept.state)
-    }
-
-    /// Where `request` stands once it is closed, or after `timeout`; none when it is not kept.
-    pub(crate) fn waited(&self, request: u64, timeout: Duration) -> Option<ContextMenuState> {
-        let requests = self.requests.locked();
-        let (mut requests, _) =
-            self.changed
-                .wait_timeout_while_locked(requests, timeout, |requests| {
-                    let pending = requests
-                        .of(request)
-                        .is_some_and(|kept| kept.state.pending());
-                    #[cfg(test)]
-                    {
-                        requests.awaited = pending;
-                    }
-                    pending
-                });
-        requests.of(request).map(|kept| kept.state)
     }
 
     /// The row `row` of `from` chosen by `origin`: written for the interface, then told. A menu of
@@ -458,12 +448,10 @@ impl MenuShared {
         }
         let choice = MenuChoice { from, row, origin };
         // Nobody reads them when the menus are driven by commands alone: the oldest goes.
-        let mut next = choice;
-        while let Err(back) = self.choices.push(next) {
+        while self.choices.push(choice).is_err() {
             if self.choices.pop().is_some() {
                 self.choices_lost.fetch_add(1, Ordering::Relaxed);
             }
-            next = back;
         }
         (self.tell)(MenuTold::Chosen(choice));
         true
@@ -474,10 +462,7 @@ impl MenuShared {
         self.ended.store(true, Ordering::Release);
         self.bar.store(None);
         self.asked.store(None);
-        let waiting = self.requests.locked().waiting().map(|kept| kept.request);
-        if let Some(request) = waiting {
-            self.dismiss(request);
-        }
+        self.dismiss_waiting();
     }
 }
 
@@ -485,7 +470,20 @@ impl Awaited for MenuShared {
     type State = ContextMenuState;
 
     fn waited(&self, request: u64, timeout: Duration) -> Option<ContextMenuState> {
-        Self::waited(self, request, timeout)
+        let requests = self.requests.locked();
+        let (mut requests, _) =
+            self.changed
+                .wait_timeout_while_locked(requests, timeout, |requests| {
+                    let pending = requests
+                        .of(request)
+                        .is_some_and(|kept| kept.state.pending());
+                    #[cfg(test)]
+                    {
+                        requests.awaited = pending;
+                    }
+                    pending
+                });
+        requests.of(request).map(|kept| kept.state)
     }
 
     fn waits(state: &ContextMenuState) -> bool {
@@ -544,8 +542,8 @@ impl MenuShared {
 
     /// The main thread was held `spent` by a menu.
     pub(crate) fn add_held(&self, spent: Duration) {
-        let spent = u64::try_from(spent.as_nanos()).unwrap_or(u64::MAX);
-        self.held_ns.fetch_add(spent, Ordering::Relaxed);
+        let spent = t3dd_base::NanoDuration::from_duration(spent);
+        self.held_ns.fetch_add(spent.0, Ordering::Relaxed);
     }
 }
 
