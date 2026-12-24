@@ -3,8 +3,11 @@
 //! §9), each declared once. A rule the text calls `auto`, "rule of the profile" or "empty" is an
 //! empty value.
 
-use t3dd_reflect::{Reflect, value_as};
-use t3dd_settings::{SettingSetDecl, Settings};
+use std::time::Duration;
+
+use t3dd_reflect::{Reflect, Reflected as _, value_as};
+use t3dd_settings::{SettingList, SettingSetDecl, Settings};
+use t3dd_shader_package::format::PackageApi;
 
 use crate::request::Optimization;
 
@@ -20,6 +23,43 @@ pub(crate) const CACHE_BYTES_MOST: u64 = 256 * GIB;
 /// Fixed (structure): the packages the rule of `shader_build.job_cache.max_bytes` keeps: that of
 /// the sources of today and three others.
 pub(crate) const CACHED_PACKAGES: u64 = 4;
+
+/// Setting bound (shader_build.job_cache.work_keep_s): two hours, twice the longest deadline of a
+/// compiler: a folder of work a job still writes in is never swept.
+pub(crate) const WORK_KEEP_S_LEAST: u32 = 7_200;
+/// Setting bound (shader_build.job_cache.work_keep_s): a year, past which nothing is ever swept.
+pub(crate) const WORK_KEEP_S_MOST: u32 = 31_536_000;
+
+/// Setting bound (shader_build.job.message_characters): the first lines of an error, its place
+/// with them.
+pub(crate) const MESSAGE_CHARACTERS_LEAST: u32 = 256;
+/// Setting bound (shader_build.job.message_characters): what a person still reads of one error.
+pub(crate) const MESSAGE_CHARACTERS_MOST: u32 = 65_536;
+
+/// An API the packages of the project are built for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, Reflect)]
+#[reflect(name = "shader_build.api_choice")]
+pub enum ApiChoice {
+    /// Metal.
+    Metal,
+    /// Vulkan.
+    Vulkan,
+    /// Direct3D 12.
+    Direct3d12,
+}
+
+/// Fixed (structure): the APIs there are to choose from, the longest list of `shader_build.apis`.
+const API_CHOICES: u32 = t3dd_base::exact_u32_of_usize(ApiChoice::TYPE_DESC.variants.len());
+
+impl From<ApiChoice> for PackageApi {
+    fn from(choice: ApiChoice) -> Self {
+        match choice {
+            ApiChoice::Metal => Self::Metal,
+            ApiChoice::Vulkan => Self::Vulkan,
+            ApiChoice::Direct3d12 => Self::Direct3d12,
+        }
+    }
+}
 
 /// The language a new source is written in.
 #[derive(
@@ -153,6 +193,21 @@ pub struct JobCacheSettings {
               origin = "reasoning: (§9): the sources of today and three changes of branch come back without a compilation",
               scope = user, sources = "user", writer = author)]
     pub max_bytes: Option<u64>,
+
+    /// How long the folder of work of a build stopped by force is kept before the trimming of the
+    /// cache sweeps it.
+    #[reflect(range(WORK_KEEP_S_LEAST..=WORK_KEEP_S_MOST), unit = "s")]
+    #[setting(default = 86_400, machine = none,
+              origin = "reasoning: a day: past the longest deadline of a compiler, and time to look at what a build stopped left",
+              scope = user, sources = "user", writer = author)]
+    pub work_keep_s: u32,
+}
+
+impl JobCacheSettings {
+    /// `shader_build.job_cache.work_keep_s`, as a time.
+    pub(crate) fn work_keep(&self) -> Duration {
+        Duration::from_secs(u64::from(self.work_keep_s))
+    }
 }
 
 /// The settings `shader_build.job.*`.
@@ -166,6 +221,13 @@ pub struct JobSettings {
               origin = "to_measure: shader-compilation",
               sources = "project, user", writer = author)]
     pub deadline_ms: u32,
+
+    /// The most characters kept of what a compiler says when it fails: past them, the end is cut.
+    #[reflect(range(MESSAGE_CHARACTERS_LEAST..=MESSAGE_CHARACTERS_MOST), unit = "count(characters)")]
+    #[setting(default = 4_096, machine = none,
+              origin = "reasoning: some tens of lines: the first errors, which the others follow from",
+              sources = "project, user", writer = author)]
+    pub message_characters: u32,
 }
 
 /// The settings `shader_build.tools.*`: a path, relative to the root of the project when it is
@@ -230,6 +292,23 @@ pub struct ShaderBuildSettings {
               origin = "fact: (§8): the version the texts of the engine were tried with, 2026-12-14",
               sources = "project", writer = author)]
     pub slang_version: String,
+
+    /// The APIs a build writes a package for when its call names none; one whose compilers are not
+    /// here is left out, and said.
+    #[reflect(length(1..=API_CHOICES))]
+    #[setting(default = SettingList::of(&[ApiChoice::Metal, ApiChoice::Vulkan,
+                                          ApiChoice::Direct3d12]),
+              machine = none,
+              origin = "reasoning: a new project runs on every system; one that aims at a single system compiles for it alone",
+              sources = "project, user", writer = author)]
+    pub apis: SettingList<ApiChoice>,
+}
+
+impl ShaderBuildSettings {
+    /// Whether a build whose call names no API writes the package of `api`.
+    pub(crate) fn builds_for(&self, api: PackageApi) -> bool {
+        self.apis.iter().any(|choice| PackageApi::from(choice) == api)
+    }
 }
 
 /// Every set of the settings `shader_build.*`, for the program that hosts the build.
@@ -261,7 +340,7 @@ pub struct BuildSettings {
     pub tools: ToolsSettings,
     /// `shader_build.key.*`.
     pub key: KeySettings,
-    /// `shader_build.max_processes`, `shader_build.slang_version`.
+    /// `shader_build.max_processes`, `shader_build.slang_version`, `shader_build.apis`.
     pub build: ShaderBuildSettings,
 }
 

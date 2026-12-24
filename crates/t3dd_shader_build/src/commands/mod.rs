@@ -332,7 +332,8 @@ pub(crate) fn findings(report: &BuildReport) -> Vec<String> {
 /// Keeps the cache under its bound, once a build ended.
 fn trim(serving: &Serving) -> Result<u64, CommandError> {
     let cache: JobCache = serving.cache().map_err(|error| refusal(&error))?;
-    Ok(cache.trim(serving.cache_bytes_most()))
+    let work_keep = serving.settings().job_cache.work_keep();
+    Ok(cache.trim(serving.cache_bytes_most(), work_keep))
 }
 
 /// The commands of the build.
@@ -360,9 +361,10 @@ pub mod shader_build {
     /// Each entry point is compiled by a process of its own, validated, then sealed by the key of
     /// the profile: the key of development of the machine, or the key of delivery
     /// (`shader_build.key.release_seed`). A result already in the cache of the jobs is taken from
-    /// it. Without `apis`, a package is written for each API whose compilers are here and answer,
-    /// and `blocked` says the others. `sources` are compiled first; a package is always whole. When
-    /// a job fails, no package is written, and the refusal says each failure with its file and line.
+    /// it. Without `apis`, a package is written for each API of the setting `shader_build.apis` whose
+    /// compilers are here and answer, and `blocked` says the others. `sources` are compiled first; a
+    /// package is always whole. When a job fails, no package is written, and the refusal says each
+    /// failure with its file and line.
     #[command(
         name = "shader_build.run",
         effect = persist,
@@ -965,7 +967,7 @@ pub mod shader_build {
         }
         if !ctx.dry_run() {
             let cache = serving.cache().map_err(|error| refusal(&error))?;
-            out.freed_bytes = cache.trim(0);
+            out.freed_bytes = cache.trim(0, serving.settings().job_cache.work_keep());
         }
         Ok(JobStep::Done)
     }

@@ -193,6 +193,7 @@ impl Serving {
                 .and_then(NonZeroU32::new)
                 .unwrap_or(host.allowed_units),
             deadline: Duration::from_millis(u64::from(settings.job.deadline_ms)),
+            message_characters: settings.job.message_characters,
             tools: ToolPaths {
                 slangc: settings.tools.slangc,
                 spirv_cross: settings.tools.spirv_cross,
@@ -238,8 +239,8 @@ impl Serving {
             .collect()
     }
 
-    /// The APIs of `asked`, or every API whose programs are all here when none is asked; and
-    /// those whose chain does not run here.
+    /// The APIs of `asked`, or, when none is asked, those of `shader_build.apis` whose programs are
+    /// all here; and those whose chain does not run here.
     pub(super) fn apis(
         &self,
         asked: &[String],
@@ -247,7 +248,11 @@ impl Serving {
     ) -> Result<(Vec<PackageApi>, Vec<BlockedApi>), BuildError> {
         let mut open = Vec::new();
         let mut blocked = Vec::new();
+        let build = self.settings().build;
         for api in APIS {
+            if asked.is_empty() && !build.builds_for(api) {
+                continue;
+            }
             match blocked_by(api, options) {
                 None => open.push(api),
                 Some(why) => blocked.push(BlockedApi { api, why }),

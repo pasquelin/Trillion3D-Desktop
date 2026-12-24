@@ -235,7 +235,7 @@ computation) and `texture_size`; each takes the index of its resource.
 
 | Command | What it does |
 |---------|--------------|
-| `shader_build.run` | writes the packages, `target/t3dd-shaders/<profile>/<api>.t3dshaders`; `sources` are compiled first, `apis` empty takes each API whose compilers are here and answer, and says why the others are left (`blocked`); an API asked by name whose compiler does not answer refuses the build; `profile` is `dev` or `release` |
+| `shader_build.run` | writes the packages, `target/t3dd-shaders/<profile>/<api>.t3dshaders`; `sources` are compiled first, `apis` empty takes each API of the setting `shader_build.apis` whose compilers are here and answer, and says why the others are left (`blocked`); an API asked by name whose compiler does not answer refuses the build; `profile` is `dev` or `release` |
 | `shader_build.check` | compiles and validates everything as for a delivery, compares the generated texts, and writes no package |
 | `shader_build.cancel` | stops the build and every compiler it launched |
 | `shader_build.status` | the compilers found, their versions and what is wrong with them, the APIs blocked, the cache, the build that runs |
@@ -257,8 +257,11 @@ refused before its start, failed or stopped, one cancelled before its first step
 | `shader_build.compile.debug_info` | empty: with in `dev`, without in `release` | what a debugger reads |
 | `shader_build.job_cache.dir`, `shader_build.job_cache.shared_dir` | empty: the folder of caches of the person; none | where the results are kept; a folder read and never written |
 | `shader_build.job_cache.max_bytes` | empty: four times the last packages, from 16 MiB to 256 GiB | the most bytes kept |
+| `shader_build.job_cache.work_keep_s` | 86,400 | how long the folder of work of a build stopped by force is kept, in seconds, from 7,200 to 31,536,000 |
 | `shader_build.job.deadline_ms` | 120,000 | how long a compiler may last before it is stopped with all it launched |
+| `shader_build.job.message_characters` | 4,096 | the most characters kept of what a compiler says when it fails, from 256 to 65,536 |
 | `shader_build.max_processes` | empty: the cores allowed | the compilers at once |
+| `shader_build.apis` | `metal`, `vulkan`, `direct3d12` | the APIs a build writes a package for when its call names none; one at least |
 | `shader_build.tools.slangc`, `spirv_cross`, `spirv_val`, `metal` | empty: looked for in the path of the system | the compilers |
 | `shader_build.slang_version` | `2026.24` | the version of `slangc` taken; another is refused (it comes from the releases of `shader-slang/slang`, under Apache-2.0 with the LLVM exception, and is never part of a game) |
 | `shader_build.key.release_seed` | empty | the file of the seed of the key of delivery |

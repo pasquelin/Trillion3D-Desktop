@@ -65,6 +65,7 @@ fn request(place: &Place, case: &str, route: MetalRoute) -> BuildRequest {
             shared_cache_dir: None,
             max_processes: NonZeroU32::MIN,
             deadline: place.deadline,
+            message_characters: settings.job.message_characters,
             tools: ToolPaths {
                 slangc_variable: std::env::var_os(t3dd_shader_build::signing::SLANGC_VARIABLE),
                 search: std::env::var_os("PATH"),
