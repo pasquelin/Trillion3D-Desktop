@@ -55,28 +55,73 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - Une fenêtre que le module refuse (table pleine, `window.max`) marche quand même. Le journal des événements dit la raison une fois. L'éditeur la redemande quand une autre fenêtre se ferme.
 - Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
 
-## Pas encore fait
+## Changer de projet sans fermer l'éditeur
 
-Le pas 8 n'est pas fini. Il reste, sur sa branche :
+Quand la personne ouvre un autre projet, le moteur redémarre avec ce projet. L'éditeur et ses fenêtres restent ouverts.
 
-- Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
+### Voie choisie et preuves
 
-### Pourquoi le redémarrage de l'hôte demande son propre lot
+L'éditeur garde la boucle du système, de son ouverture à sa fermeture. Le moteur sert sa boucle tour par tour. L'éditeur arrête un moteur, puis en démarre un autre.
 
-| Fait lu dans le code | Conséquence |
+| Fait lu | Conséquence |
 |---|---|
-| `MainThreadEngine::run` garde le fil principal, du départ de la boucle du système à sa fin (`t3dd_engine/src/run/main_thread.rs`) | Un second moteur ne reçoit pas le fil principal tant que la boucle du premier tourne |
-| `WinitBackend::run` prend la boucle du système et la rend finie ; le système n'en permet qu'une par processus | L'éditeur ne peut ni refaire sa boucle, ni l'appeler dans elle-même |
-| `run_app_on_demand` de `winit` relance une boucle, mais sa documentation dit qu'aucun état de fenêtre ne passe d'un tour à l'autre | Les fenêtres ouvertes de l'éditeur seraient hors du contrat de `winit` |
-| Le premier moteur ferme le fichier du journal après sa boucle (`after_the_end`) | Il fermerait le fichier du second, s'ils se recouvraient |
-| La session, l'en-tête, le débogage, l'accord d'une IA et l'écran tiennent le registre du moteur | Chacun doit lâcher l'ancien registre et prendre le nouveau, sans perdre ce qui n'est pas enregistré |
+| `winit` 0.30.13, `src/event_loop.rs` : la boucle se crée « only once per application » ; une seconde création rend `RecreationAttempt` | L'éditeur ne refait pas sa boucle |
+| `winit` 0.30.13, `src/platform/run_on_demand.rs` : « No Window state can be carried between separate runs of the event loop » ; iOS et le web n'ont pas cette extension | Relancer la boucle sort les fenêtres ouvertes de leur contrat : voie écartée |
+| `MainThreadEngine::run` garde le fil principal jusqu'à la fin de la boucle | L'éditeur prend la boucle du moteur et la sert lui-même |
+| Le moteur ferme le fichier du journal après sa boucle | Deux moteurs ne vivent jamais en même temps |
 
-Voie proposée, à valider par le mainteneur :
+### Ce qui change
 
-1. Le moteur donne sa boucle par pas : commencer, servir un tour, finir. Il ne garde plus le fil principal.
-2. L'éditeur fait tourner la boucle du système de son ouverture à sa fermeture. Il sert le moteur présent à chaque tour.
-3. À l'ouverture d'un projet, l'éditeur continue sur son propre registre, arrête l'ancien moteur hors de l'image, puis démarre l'autre.
-4. Quand le nouvel hôte sert, la session prend son registre. S'il ne démarre pas, l'éditeur continue seul et le dit.
+| Crate | Changement |
+|---|---|
+| `t3dd_module` | Une boucle du fil principal (`MainThreadLoop`) dit son type (`Any`). Celui qui la reçoit peut donc la reconnaître et la servir par tours. |
+| `t3dd_engine` | `MainThreadEngine` gagne une seconde façon de tourner : partir, prendre la boucle, savoir si le moteur a fini, rendre l'issue. `run` et `stop` ne changent pas. |
+| `t3dd_platform` | Le module `window` se sert aussi par tours : ouvrir, servir un tour, fermer. Les deux façons emploient les mêmes fonctions d'ouverture et de fermeture. |
+| `t3dd_editor` | L'éditeur fait tourner la boucle du système lui-même. Il sert le moteur présent, ou aucun. Un moteur prend la place d'un autre entre deux tours. |
+| `t3dd_command` | Une commande peut répondre `pending` et nommer la lecture qui dit son issue (`after_pending`). Ce champ existe déjà dans le format. |
+| `t3dd_cli` | Le relais de l'IA suit cette issue, à travers le changement de moteur. |
+
+Les deux dernières crates s'ajoutent à la liste de départ. Raison : sans elles, l'IA ne reçoit pas de réponse vraie.
+
+### Ce qui ne change pas pour un jeu livré
+
+- Un jeu appelle `Engine::run` ou `MainThreadEngine::run`, comme avant. Sa boucle ne passe par aucun détour de plus à chaque tour.
+- Le service par tours n'est appelé que par l'éditeur. Un jeu ne l'exécute jamais.
+- Au démarrage, un moteur qui donne le fil principal crée une cellule vide de plus. C'est le seul ajout, hors de toute image.
+
+### Déroulement
+
+| Étape | Ce que fait l'éditeur | Ce que voit la personne |
+|---|---|---|
+| Lecture | Lit le dossier hors de l'image. Le moteur présent tourne encore. | « Lecture du projet » |
+| Arrêt | Passe sur son propre registre, lâche tout ce qui tient l'ancien moteur, lui demande de s'arrêter, attend sa fin complète. | « Arrêt du moteur » |
+| Démarrage | Démarre le moteur sur le nouveau dossier, hors de l'image. | « Démarrage du moteur » |
+| Prêt | Prend le registre du nouveau moteur, lui prête ses fenêtres, ouvre la scène de départ. | La vue montre la scène |
+| Échec | Reste ouvert sans moteur. Dit la raison. Propose de réessayer, de revenir au projet d'avant ou de continuer sans moteur. | La raison et trois choix |
+
+- L'éditeur ne calcule ni n'attend rien dans une image : il regarde l'avancement à chaque tour.
+- Pendant l'arrêt et le démarrage, la vue cache l'image de la scène. Elle dit l'étape et le nom du projet. Raison : une image sans moteur serait fausse.
+- L'attente de la fin de l'ancien moteur a une borne : le délai d'arrêt de l'hôte, multiplié par `editor.engine_host.restart_wait_factor`. Après cette borne, l'éditeur dit l'échec. Il ne démarre jamais un second moteur à côté.
+- L'attente du démarrage a la borne du premier démarrage (`editor.engine_host.start_wait_ms`), avec le même multiple.
+- Ouvrir le projet déjà ouvert ne redémarre rien, si son moteur tourne.
+- Une seconde demande pendant un changement est refusée (`editor.changing_project`).
+
+### Travail non enregistré
+
+- La personne reçoit la question déjà présente de la fermeture d'une scène : enregistrer, abandonner, rester.
+- Une commande sans `discard` est refusée avec `editor.unsaved`. Avec `discard`, une IA demande l'accord déjà prévu pour un travail perdu.
+- L'éditeur refait ce contrôle après la lecture du dossier. Un travail fait entre-temps arrête le changement, qui se redemande.
+- La scène d'avant se ferme seulement après la lecture du nouveau dossier.
+
+### Réponse à une IA
+
+- `editor.project.open` répond `pending`, et nomme `editor.project.get_change`.
+- `editor.project.get_change` dit l'étape (`ready`, `reading`, `stopping`, `starting`, `failed`), le projet, celui d'avant et l'erreur.
+- L'arrêt de l'ancien moteur coupe la liaison de l'IA. Le nouveau moteur ouvre la sienne, avec un nouveau secret.
+- Le relais `t3dd` (terminal, MCP, UTCP) se rattache seul au même programme. Il lit l'étape jusqu'à la fin, puis rend l'issue : faite, ou en erreur. Il n'envoie jamais deux fois l'ouverture.
+- Sa borne est `cli.call_timeout_ms`. Passé ce délai, il dit que l'issue n'est pas connue et nomme la lecture.
+- Un accord donné à l'IA pour l'ancien moteur ne passe pas au nouveau : elle le redemande.
+- Après un échec, l'éditeur ouvre la liaison sur son propre registre. L'IA lit l'erreur et peut réessayer.
 
 ## Rapport
 
