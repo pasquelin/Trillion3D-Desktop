@@ -28,7 +28,7 @@
 //! `scripts/frame-lockstep.jsonl` asks lockstep of the main track at step 120, once the stage of
 //! trial is there; the track takes it once the version of the setting reached its world. Played on one worker of frame, then on eight,
 //! each step turning for a time drawn at random, the fingerprint of each image of the stage is the
-//! same, no image is skipped and no time is dropped: the image is a function of its number alone.
+//! same, no image is skipped, lockstep drops no time: the image is a function of its number alone.
 //! The way of offline rendering, where a frame advances a fixed time whatever the real time and
 //! the duration of the frame (Unity, `Time.captureDeltaTime`,
 //! <https://docs.unity3d.com/ScriptReference/Time-captureDeltaTime.html>), with one step more:
@@ -1054,6 +1054,10 @@ struct ImageByImage {
     /// steps left of that lot, `max_ticks_per_job` at most with the step of the boundary, still
     /// play in real time.
     settled: Option<u64>,
+    /// The main track as `frame.status` says it at the first step past `settled`. Real time drops
+    /// the lag of a loaded machine, as designed: what it dropped before the switch is told apart
+    /// from what lockstep would drop.
+    entered: Option<serde_json::Value>,
 }
 
 impl ImageByImage {
@@ -1064,10 +1068,16 @@ impl ImageByImage {
     /// images than the ring holds.
     fn at_step(&mut self, world: &World, tick: u64, registry: &Registry) {
         self.take_prints();
-        if self.settled.is_none() && lockstep_applied(world) {
-            self.settled = main_track(registry)
-                .and_then(|track| count_of(&track["max_ticks_per_job"]))
-                .map(|lot| tick + lot - 1);
+        match self.settled {
+            None if lockstep_applied(world) => {
+                self.settled = main_track(registry)
+                    .and_then(|track| count_of(&track["max_ticks_per_job"]))
+                    .map(|lot| tick + lot - 1);
+            }
+            Some(settled) if tick > settled && self.entered.is_none() => {
+                self.entered = main_track(registry);
+            }
+            _ => {}
         }
     }
 
@@ -1099,11 +1109,12 @@ fn lockstep_applied(world: &World) -> bool {
 
 /// What a run in lockstep showed: the fingerprint of each image, the fingerprints the ring of
 /// the stage let go, the last step that may have played in real time, and the main track as
-/// `frame.status` said it after the run.
+/// `frame.status` said it once in lockstep, then after the run.
 struct LockstepRun {
     prints: Vec<ShownPrint>,
     lost: u64,
     settled: Option<u64>,
+    entered: Option<serde_json::Value>,
     track: serde_json::Value,
 }
 
@@ -1161,6 +1172,7 @@ fn lockstep_run(images: u64, workers: &str, seed: u64, more: &[&str]) -> Lockste
             before: before.clone(),
             prints: Vec::new(),
             settled: None,
+            entered: None,
         }),
     });
     run_to_its_stop(engine);
@@ -1193,6 +1205,7 @@ fn lockstep_run(images: u64, workers: &str, seed: u64, more: &[&str]) -> Lockste
         prints: images.prints,
         lost,
         settled: images.settled,
+        entered: images.entered,
         track,
     }
 }
@@ -1227,8 +1240,8 @@ fn in_lockstep(run: &LockstepRun) -> Vec<(u64, u64, String)> {
 /// The script image by image played twice, `images` images in lockstep each, on one worker of
 /// frame then on eight, the durations of the steps drawn at random from another seed: the
 /// fingerprints of the images shown are the same to the bit, no image is skipped, each shows
-/// the end of its own steps, and no time is dropped (plan of tests, line 84). At 10⁵ images, each
-/// run takes some 55 seconds in a build for development, two runs: about two minutes.
+/// the end of its own steps, and lockstep drops no time (plan of tests, line 84). At 10⁵ images,
+/// each run takes some 55 seconds in a build for development, two runs: about two minutes.
 fn lockstep_output_is_a_function_of(images: u64) {
     let _alone = ENGINES.locked();
     let runs = [
@@ -1239,16 +1252,19 @@ fn lockstep_output_is_a_function_of(images: u64) {
         assert_eq!(run.track["clock_mode"], "lockstep", "{workers} workers");
         assert_eq!(run.lost, 0, "{workers} workers: no fingerprint lost");
         let count = |name: &str| count_of(&run.track[name]);
-        assert_eq!(
-            count("drops"),
-            Some(0),
-            "{workers} workers: no time dropped"
-        );
-        assert_eq!(
-            count("dropped_ticks"),
-            Some(0),
-            "{workers} workers: no step dropped"
-        );
+        let entered = run
+            .entered
+            .as_ref()
+            .unwrap_or_else(|| panic!("{workers} workers: the main track read in lockstep"));
+        for dropped in ["drops", "dropped_ticks"] {
+            let before = count_of(&entered[dropped]);
+            assert!(before.is_some(), "{workers} workers: {dropped} said");
+            assert_eq!(
+                count(dropped),
+                before,
+                "{workers} workers: {dropped}: nothing dropped in lockstep"
+            );
+        }
         assert_eq!(
             count("lockstep_substeps"),
             Some(STEPS_PER_IMAGE),
