@@ -54,8 +54,8 @@ moyen, repos par repos.
   conducteur, sous les trois sortes de charge. Il ajoute l'échéance de 20 ms de la trace de #143. Ces
   chiffres disent d'où vient le retard ; ils ne choisissent aucune voie.
 - **Pour finir la spec** : lancer les trois commandes, lancer la machine virtuelle, verser les résultats,
-  puis donner la voie au lot `frame-attente-precise` (spec 381). Aucune voie ne tient le budget : la
-  question va au mainteneur, chiffres à l'appui.
+  puis donner la voie au lot `frame-attente-precise` (spec 381). Aucune voie, témoins à part, ne tient le
+  budget : la question va au mainteneur, chiffres à l'appui.
 
 ## Rapport
 

@@ -181,7 +181,7 @@ atteint ou dépasse un pas.
 **Deuxième passe** (spec 380) : après ces lancements, sous la seule charge de même classe
 (chaque thread de charge en `critical`), la voie choisie tourne encore, seule, avec
 `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` attentes (10⁵) dans chaque série, échéance relative et
-grille. C'est la voie de moindre coût parmi celles qui tiennent le budget de Q-W1 (« Mesure du
+grille. C'est, témoins à part, la voie de moindre coût qui tient le budget de Q-W1 (« Mesure du
 retard du réveil »).
 
 ### Partie B
@@ -682,7 +682,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_A_DEADLINES_NS` | `500000,1000000,4000000,8333333,16666667,33333333,100000000` | échéances relatives, en ns | la demande |
 | `T3DD_PREP_FRAME_A_WAITS` | `1000` | attentes par forme et échéance relative ; au moins 1 000 hors essai ; une série qui en a moins publie son p99,9 à `null` | le plancher du p99,9 (une attente sur mille) ; la demande ne fixe pas de nombre |
 | `T3DD_PREP_FRAME_A_SERIES_LIMIT_S` | `40` | durée au plus des attentes d'une forme à une échéance relative | défaut de l'auteur du banc |
-| `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` | `100000` | attentes de chaque série de la deuxième passe de A, échéance relative et grille, pour la seule voie choisie (le moindre coût parmi celles qui tiennent le budget de Q-W1 à la première passe), sous la seule charge de même classe ; au moins 1 000 hors essai | les 10⁵ attentes par voie de `002-boucle-d-image` A22.7 ; la passe en deux temps, puis sa limite à la voie choisie, sont les choix du mainteneur du 2026-12-21 (spec 380) |
+| `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` | `100000` | attentes de chaque série de la deuxième passe de A, échéance relative et grille, pour la seule voie choisie (témoins à part, le moindre coût parmi celles qui tiennent le budget de Q-W1 à la première passe), sous la seule charge de même classe ; au moins 1 000 hors essai | les 10⁵ attentes par voie de `002-boucle-d-image` A22.7 ; la passe en deux temps, puis sa limite à la voie choisie, sont les choix du mainteneur du 2026-12-21 (spec 380) |
 | `T3DD_PREP_FRAME_A_RESUME` | non posé | nom de la reprise (lettres, chiffres, tirets) : la partie A tourne en morceaux, gardés dans `bench/resultats/brut/prep-frame-attente/resume-<nom>/` et repris par la même commande ; demandé avec une autre partie que A, il est refusé | en un seul passage, comme la mesure publiée |
 | `T3DD_PREP_FRAME_A_MINUTES` | `0` | temps, en minutes, après lequel une commande ne lance plus de morceau et s'arrête (sortie 3) ; `0` : aucune limite ; refusé sans `T3DD_PREP_FRAME_A_RESUME` | aucune limite : la commande va au bout |
 | `T3DD_PREP_FRAME_A_ROUND_WAITS` | `20` | attentes d'une forme par tour | défaut de l'auteur du banc |
@@ -829,7 +829,7 @@ d'un cœur à 120 Hz (`budget_by_form`). Le budget se lit sous les trois charges
 sous charge, cœurs saturés (A-charge-12, A22.7 et A22.8). La voie qui tient le budget au moindre
 coût devient le défaut (lot `frame-attente-precise`). Deux coûts dans le bruit se départagent
 par DEC-130 : la voie dont le retard est le plus bas au-delà du bruit est prise, quel que soit
-l'écart, sans seuil relatif (`002-boucle-d-image`, TM-F1). Aucune voie ne tient le budget : la
+l'écart, sans seuil relatif (`002-boucle-d-image`, TM-F1). Aucune voie, témoins à part, ne tient le budget : la
 question va au mainteneur, avec les chiffres de chaque voie et leur coût. Le banc choisit
 seulement la voie à reprendre en deuxième passe (`rules::chosen_way`). Le défaut du moteur
 reste au lot `frame-attente-precise`.
@@ -901,9 +901,9 @@ seule charge de même classe : sur toutes les voies qui tiennent le budget, elle
 6. Le résultat publie les deux passes : la première dans `result.a` et `result.questions`, la
    deuxième dans `result.a_second_pass`, avec Q-W1 relu sur elle seule (« Format du résultat »).
 
-Aucune voie, témoins à part, ne tient le budget à 1 000 attentes : la deuxième passe ne lance rien, et le résultat
-le dit. Les commandes 1 et 3 publient aussi `result.a_second_pass` : les voies qui tiennent, la
-voie qui serait choisie, et la raison pour laquelle rien n'est lancé.
+Aucune voie, témoins à part, ne tient le budget à 1 000 attentes : la deuxième passe ne lance
+rien, et le résultat le dit. Les commandes 1 et 3 publient aussi `result.a_second_pass` : les voies
+qui tiennent, et la raison pour laquelle rien n'est lancé.
 
 **Durée, estimée, pas mesurée.** Première passe, par commande : 7 formes × 3 classes = 21 séries
 par échéance. Aux échéances relatives, 1 000 attentes de 1 + 4 + 8,3 + 16,7 + 33,3 ms font 63 s,
@@ -1056,7 +1056,8 @@ classe qu'elle aurait dans un lancement entier (`grid_rates_before`).
 6. `result.conductor_class`, « Lecture des classes » : ce que la classe `critical` change.
 7. `energy_nj_per_frame` : lis-le sur A-repos.
 
-Aucune voie ne tient le budget : la question va au mainteneur, avec les chiffres de chaque voie.
+Aucune voie, témoins à part, ne tient le budget : la question va au mainteneur, avec les chiffres de
+chaque voie.
 
 ### Sur une machine macOS virtuelle
 
