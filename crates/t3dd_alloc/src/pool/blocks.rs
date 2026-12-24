@@ -4,7 +4,7 @@
 use t3dd_base::RawHandle;
 
 use super::PoolLimits;
-use super::slot::{NO_SLOT, Slot, free_run, is_spent};
+use super::slot::{NO_SLOT, Slot, free_run};
 use crate::account::MemoryAccount;
 
 /// One block of the table.
@@ -16,8 +16,12 @@ enum Block<T> {
         free: u32,
         retired: u32,
     },
-    /// Given back to the global allocator: only the generations of its slots are kept.
-    GivenBack { generations: Box<[u32]> },
+    /// Given back to the global allocator: only the generations of its slots are kept, and how
+    /// many of them are retired, so that a growth counts them without reading each slot.
+    GivenBack {
+        generations: Box<[u32]>,
+        retired: u32,
+    },
 }
 
 /// The storage of a pool by blocks.
@@ -229,7 +233,7 @@ impl<T> BlockStore<T> {
         let Some(entry) = self.blocks.get_mut(at) else {
             return false;
         };
-        let Block::GivenBack { generations } = entry else {
+        let Block::GivenBack { generations, .. } = entry else {
             return false;
         };
         *entry = Self::held_from(generations);
@@ -294,9 +298,13 @@ impl<T> BlockStore<T> {
             if *free + *retired != slots_per_block {
                 continue;
             }
-            let spent = *retired == slots_per_block;
+            let retired = *retired;
+            let spent = retired == slots_per_block;
             let generations: Box<[u32]> = slots.iter().map(Slot::generation).collect();
-            *block = Block::GivenBack { generations };
+            *block = Block::GivenBack {
+                generations,
+                retired,
+            };
             self.held -= 1;
             if !spent && let Ok(index) = u32::try_from(at) {
                 self.given_back.push(index);
@@ -332,13 +340,9 @@ impl<T> BlockStore<T> {
                     held += 1;
                     retired += u64::from(*r);
                 }
-                Block::GivenBack { generations } => {
+                Block::GivenBack { retired: r, .. } => {
                     given_back += 1;
-                    let spent = generations
-                        .iter()
-                        .filter(|generation| is_spent(**generation))
-                        .count();
-                    retired += u64::try_from(spent).unwrap_or(u64::MAX);
+                    retired += u64::from(*r);
                 }
             }
         }
