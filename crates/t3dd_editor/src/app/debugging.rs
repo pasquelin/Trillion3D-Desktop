@@ -7,7 +7,7 @@ use t3dd_controls::widgets;
 
 use super::{Drag, Running, within_click};
 use crate::command::{DebugSetArgs, LogLevel, LogTopic, SettingsOpenArgs, Source, commands};
-use crate::debug::reader::{Pace, Reader, Said};
+use crate::debug::reader::{Ended, Pace, Reader, Said};
 use crate::debug::rows::{self, Row, Section};
 use crate::debug::view::{DebugHit, Dropped};
 use crate::debug::{Cause, Debug, Shown};
@@ -109,7 +109,11 @@ impl Running {
                 }
             }
         }
+        self.session.debug.speak(self.language);
+        self.session.debug.hide(!seen);
         if !seen {
+            // Said to a program, and in a panel shown in a window of its own; nothing is read.
+            self.follow_debug();
             return None;
         }
         let period = self.debug_period();
@@ -124,6 +128,7 @@ impl Running {
             period,
             figures: Duration::from_millis(millis.unwrap_or_default()),
             steps: settings.step_images,
+            card: settings.card_readings,
             waits: self.movement.waits(),
         };
         self.session.debug.page = self
@@ -133,14 +138,12 @@ impl Running {
             .and_then(|page| usize::try_from(page).ok());
         self.session.debug.keep(images, readings);
         self.session.debug.show_images_in(unit);
-        self.session.debug.speak(self.language);
         self.follow_debug();
         let reader = self.debugging.reader.as_mut()?;
         reader.read(&mut self.session.debug, Instant::now(), pace);
-        let due = reader.due;
-        // What was answered at once is shown with the rest.
+        // What was answered at once is shown with the rest, and may ask the next reading.
         self.debug_answers();
-        due
+        self.debugging.reader.as_ref()?.due
     }
 
     /// Reads the answers that came: once those of a reading are all there, the panel and the pill
@@ -161,16 +164,19 @@ impl Running {
             } else if self.session.debug.to_measure(open) {
                 reader.measure(Instant::now(), period);
             }
-            if let Some(spent) = reader.ended() {
+            if let Some(ended) = reader.ended() {
                 self.session.debug.end();
-                // The panel put away is painted no more: its last painting costs nothing now.
-                let drawing = if open {
-                    self.session.debug.drawing
-                } else {
-                    Duration::ZERO
-                };
-                let cost = spent + drawing;
-                self.session.debug.cost(super::millis(cost));
+                reader.follow_card(&self.session.debug, Instant::now(), period);
+                if let Ended::Whole(spent) = ended {
+                    // The panel put away is painted no more: its last painting costs nothing now.
+                    let drawing = if open {
+                        self.session.debug.drawing
+                    } else {
+                        Duration::ZERO
+                    };
+                    let cost = spent + drawing;
+                    self.session.debug.cost(super::millis(cost));
+                }
             }
             self.follow_debug();
         }

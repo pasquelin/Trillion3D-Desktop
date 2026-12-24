@@ -35,8 +35,8 @@ The module is written; some of what this page describes waits for other parts of
 - **The safe area is not read yet**: `window.get` says it is absent, and why. The state of the
   surface of each window (`none`, `creating`, `presenting`, `releasing`, `revoked`) and its
   holders are listed.
-- **`window.set` cannot be undone yet.** Its answer says how many changes it asked; `window.get`
-  says what the system did.
+- **`window.set` cannot be undone yet.** Its answer says what it asked; `window.get` says what was
+  done, and what was refused.
 
 ## Choosing the module
 
@@ -96,9 +96,14 @@ t3dd call window.status
   minimises, maximises, brings to the front, or asks the attention of the player. A call changes
   at least one of them; without one it is refused (`command.invalid_arguments`). Every change of
   one call is checked before any is sent, then all go to the loop together and are applied at the
-  same turn; the answer says how many (`asked`), the values applied (`applied`) and those of
-  before (`before`), field by field (none of before for a window not created yet). The system may adjust or refuse a change: `window.get` says
-  what it did — a cursor mode the system refused leaves the mode in force. The system never gives
+  same turn; the answer says how many (`asked`), the values asked (`asked_values`) and those of
+  before (`before`), field by field (none of before for a window not created yet). The answer comes
+  before the loop serves the request. Then the system, or the program that holds the window, may
+  adjust a change or refuse it. Read `window.get`: while `waiting` is true, a request waits; once it
+  is false, the fields say what was done, and `refused` lists each change refused, with its `code`
+  and its reason (`message`). A refusal stays in the list until the same change is taken. The event
+  `window.change_refused` says at once how many changes of a request were refused. A cursor mode the
+  system refused leaves the mode in force. The system never gives
   the focus to a window hidden or minimised: such a `focus` is refused (`window.focus_refused`)
   unless the same call shows the window or gives it back. While an earlier creation or change of
   the window still waits for the loop, the focus is asked of the system, which decides.
@@ -114,6 +119,9 @@ t3dd call window.status
   A window being destroyed as the list reads it is not counted. Each window
   says the display its mode names (`display`) and the display the system gives it (`on_display`). A window being destroyed is no
   longer listed nor read.
+- `window.list` says `own_surface` for a window its program draws in by a surface of its own: the
+  engine presents nothing there. It says `own_close` for a window its program alone closes, as a
+  menu or a tooltip of the editor: `window.destroy` is refused for it (`window.program_closes`).
 - `window.destroy` answers the window as it was, from which `window.create` makes one equal in
   what it takes: its title, size, mode and display, frame and input of text. Its position, whether
   it was shown, minimised or maximised, and its cursor are given too, for `window.set` to apply

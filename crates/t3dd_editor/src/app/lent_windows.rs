@@ -304,8 +304,15 @@ fn title_of(known: &Known) -> std::cell::Ref<'_, str> {
     })
 }
 
+/// Whether `known` is a menu or a tooltip.
+fn floats(known: &Known) -> bool {
+    let child = known.asked().placement.child;
+    child.is_some_and(|child| child.role.floats())
+}
+
 /// What the module is asked for `known`, over `child`: as it is now, its size comprised, its header
-/// left to the system, for `system_ui` serves the one of the main window alone.
+/// left to the system, for `system_ui` serves the one of the main window alone. A menu and a tooltip
+/// have no button to close them: the editor alone does.
 fn lent_spec(known: &Known, child: Option<ChildWindow>) -> WindowSpec {
     let mut spec = known.asked().clone();
     spec.title = (*title_of(known)).into();
@@ -313,6 +320,7 @@ fn lent_spec(known: &Known, child: Option<ChildWindow>) -> WindowSpec {
     spec.header = WindowHeader::System;
     spec.placement.child = child;
     spec.placement.visible = known.is_visible();
+    spec.placement.own_close = floats(known);
     spec
 }
 
@@ -330,27 +338,52 @@ impl Lending<'_> {
         self.windows.holds(id).then_some(id)
     }
 
-    /// Whether the module changes `known` by `change`. What the editor just did of its own is known
-    /// already: nothing is asked of the system for it.
-    fn changes(known: &Known, change: &WindowChange) -> Result<bool, WindowError> {
-        let asked = known.asked();
-        let floats = asked
-            .placement
-            .child
-            .is_some_and(|child| child.role.floats());
+    /// What the system is asked for the module to change `known`, the main window or not (`main`), by
+    /// `change`: nothing for what the editor just did of its own, which is known already; a size
+    /// never under the least of the window.
+    ///
+    /// # Errors
+    ///
+    /// `window.system_refused`, with why.
+    fn changes(
+        known: &Known,
+        main: bool,
+        change: &WindowChange,
+    ) -> Result<Option<WindowChange>, WindowError> {
+        let placement = &known.asked().placement;
         match change {
-            WindowChange::Title(title) if **title == *title_of(known) => Ok(false),
-            WindowChange::Visible(on) if *on == known.is_visible() => Ok(false),
-            WindowChange::Focus | WindowChange::Position(_) | WindowChange::Place(_) if !floats => {
-                Ok(true)
+            WindowChange::Title(title) if **title == *title_of(known) => return Ok(None),
+            WindowChange::Visible(on) if *on == known.is_visible() => return Ok(None),
+            WindowChange::Title(_) => return Err(refused("it alone gives them their title")),
+            WindowChange::Visible(_) => return Err(refused("it alone shows and hides them")),
+            _ if floats(known) => {
+                return Err(refused("a menu and a tooltip stay as it opened them"));
+            }
+            WindowChange::Position(_) | WindowChange::Place(_) | WindowChange::Size(_)
+                if known.fills_screen() =>
+            {
+                return Err(refused(
+                    "this one fills the screen, which gives its place and its size",
+                ));
             }
             WindowChange::Size(_) | WindowChange::Minimized(_) | WindowChange::Maximized(_)
-                if asked.placement.resizable && !floats =>
+                if !placement.resizable =>
             {
-                Ok(true)
+                return Err(refused("this one keeps its size"));
             }
-            _ => Err(refused("its own commands change them")),
+            WindowChange::Mode(WindowMode::Windowed | WindowMode::Borderless { display: None })
+                if main => {}
+            WindowChange::Focus
+            | WindowChange::Position(_)
+            | WindowChange::Place(_)
+            | WindowChange::Minimized(_)
+            | WindowChange::Maximized(_) => {}
+            WindowChange::Size(size) => {
+                return Ok(Some(WindowChange::Size(known.size_within(*size))));
+            }
+            _ => return Err(refused("its own commands change them")),
         }
+        Ok(Some(change.clone()))
     }
 }
 
@@ -387,27 +420,18 @@ impl NativeWindows for Lending<'_> {
             .ok_or_else(|| refused("it lends its own windows alone"))
     }
 
-    /// Of the main window, what its header asks: the full screen, the size of the screen, the window
-    /// put away. Of the others with a frame, where they are, their size, the focus. The rest (a
-    /// title, a window hidden) is the editor's own.
+    /// Of a window with a frame, where it is, its size, the focus, the window put away; of the main
+    /// one, the full screen too, which its header asks. The rest (a title, a window hidden) is the
+    /// editor's own.
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
         let id = self.held(id).ok_or_else(|| refused("this is not one"))?;
-        if !self.windows.is_main(id) {
-            let known = self
-                .desk
-                .known(id)
-                .ok_or_else(|| refused("this one closes"))?;
-            return if Self::changes(&known, change)? {
-                self.natives.change(id, change)
-            } else {
-                Ok(())
-            };
-        }
-        match change {
-            WindowChange::Mode(WindowMode::Windowed | WindowMode::Borderless { display: None })
-            | WindowChange::Maximized(_)
-            | WindowChange::Minimized(_) => self.natives.change(id, change),
-            _ => Err(refused("its own commands change them")),
+        let known = self
+            .desk
+            .known(id)
+            .ok_or_else(|| refused("this one closes"))?;
+        match Self::changes(&known, self.windows.is_main(id), change)? {
+            Some(change) => self.natives.change(id, &change),
+            None => Ok(()),
         }
     }
 
@@ -467,7 +491,9 @@ mod tests {
 
     use t3dd_base::Nanos;
     use t3dd_math::PAIR_PARTS;
-    use t3dd_platform::conformance::{NativeLog, NativeOp, ReferenceBackend, one_display};
+    use t3dd_platform::conformance::{
+        NativeLog, NativeOp, ReferenceBackend, ReferenceNatives, one_display,
+    };
     use t3dd_platform::{HeaderMoment, LoopWaker, WindowBackend, WindowPlacement};
 
     use super::super::hosted::tests::{answered, beside_the_conductor_on};
@@ -766,6 +792,58 @@ mod tests {
         });
     }
 
+    /// The main window takes a place, a size never under its least, and the focus, as the others do;
+    /// neither place nor size while it fills the screen; its title stays the editor's. Faults posed:
+    /// the main window refused as before → no place taken; the least size forgotten → the size asked
+    /// goes to the system; the full screen not read → the place is taken.
+    #[test]
+    fn the_main_window_takes_a_place_a_size_and_the_focus() {
+        let log = NativeLog::default();
+        let mut natives = ReferenceNatives::new(log.clone(), vec![one_display()]);
+        let desk = Desk::default();
+        let mut asked = spec("main", None);
+        asked.placement.least_size_px = Some([200, 100]);
+        let made = LoopTurn::lending(&desk, &mut natives).create(&asked, None);
+        let window = made.unwrap_or_else(|why| panic!("{why}"));
+        let main = window.id();
+        let mut windows = LentWindows {
+            main: Some(main),
+            main_lent: true,
+            ..LentWindows::default()
+        };
+        let mut change = |change: &WindowChange| {
+            let mut lending = windows.lending(&desk, &mut natives);
+            lending.change(main, change).map_err(|why| why.to_string())
+        };
+        let moved = WindowChange::Position([30, 40]);
+        for asked in [&moved, &WindowChange::Size([10, 400]), &WindowChange::Focus] {
+            assert_eq!(change(asked), Ok(()), "{asked:?}");
+        }
+        assert!(change(&WindowChange::Title("other".into())).is_err());
+        let ops: Vec<_> = log.ops().into_iter().map(|(op, _)| op).collect();
+        let changes = [
+            moved.clone(),
+            WindowChange::Size([200, 400]),
+            WindowChange::Focus,
+        ];
+        let expected = changes.map(|change| NativeOp::Changed(main, change));
+        assert!(ops.ends_with(&expected), "{ops:?}");
+        let full = WindowChange::Mode(WindowMode::Borderless { display: None });
+        assert_eq!(change(&full), Ok(()));
+        desk.refresh(&mut natives);
+        let mut lending = windows.lending(&desk, &mut natives);
+        assert!(
+            lending.change(main, &moved).is_err(),
+            "the screen places it"
+        );
+        assert!(
+            lending
+                .change(main, &WindowChange::Size([300, 300]))
+                .is_err()
+        );
+        assert!(lending.change(main, &WindowChange::Focus).is_ok());
+    }
+
     /// The engine stops under the windows of the editor: the module lets go of them, none is closed
     /// nor asked to close, and each takes the changes of the editor still. Faults posed: a window
     /// destroyed closed by the module → closed before its change; those destroyed with the main one
@@ -808,7 +886,7 @@ mod tests {
 
     /// `window.list` says every window of the editor, its menus and its palettes comprised, with their
     /// titles, whether they are shown, and says those closed no more; `window.set` moves one and never
-    /// renames it; one destroyed by a program is closed by the editor, which may keep it open: it is
+    /// renames it, which `window.get` says with its reason; one destroyed by a program is closed by the editor, which may keep it open: it is
     /// listed again. A window opened as a menu closes, which the system gives the same identity, is
     /// another one. At rest, nothing is allocated. Faults posed: the windows not asked of the module →
     /// the main one alone listed; the title not told again → the one before listed; a window destroyed
@@ -882,9 +960,26 @@ mod tests {
                 .map(|(_, id, _)| id.clone())
                 .unwrap_or_default();
             let set = format!(r#"{{"id":"{settings}","title":"other","position_px":[30,40]}}"#);
-            let _asked = answered(link, "window.set", &set);
-            let destroy = format!(r#"{{"id":"{settings}"}}"#);
-            let _asked = answered(link, "window.destroy", &destroy);
+            let asked = answered(link, "window.set", &set);
+            assert_eq!(asked["result"]["asked"], 2, "taken by the module: {asked}");
+            let id = format!(r#"{{"id":"{settings}"}}"#);
+            let mut read = serde_json::Value::Null;
+            let served = until(|| {
+                read = answered(link, "window.get", &id);
+                read["result"]["waiting"] == false
+            });
+            assert!(served, "the request is served: {read}");
+            let refusals = read["result"]["refused"].as_array();
+            let refusals: Vec<_> = refusals.into_iter().flatten().collect();
+            let [refusal] = refusals.as_slice() else {
+                panic!("the title alone is refused: {read}");
+            };
+            assert_eq!(refusal["change"], "title");
+            assert_eq!(refusal["code"], "window.system_refused");
+            let why = refusal["message"].as_str().unwrap_or_default();
+            assert!(why.contains("title"), "its reason: {why}");
+            let destroyed = answered(link, "window.destroy", &id);
+            assert_eq!(destroyed["result"]["window"]["id"], *settings);
             let closed = played
                 .closes
                 .recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
@@ -902,6 +997,13 @@ mod tests {
                 ("editor", true),
                 (MENU, true),
             ]);
+            // A menu has no button: refused to a program, with its reason, never asked of the editor.
+            let menu = id_of(&with_menu, MENU).unwrap_or_default();
+            let refused = answered(link, "window.destroy", &format!(r#"{{"id":"{menu}"}}"#));
+            assert_eq!(
+                refused["error"]["code"], "window.program_closes",
+                "{refused}"
+            );
             // Closed, and another opened in the same turn.
             play(vec![
                 Step::Close(4),

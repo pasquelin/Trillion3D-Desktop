@@ -812,7 +812,8 @@ pub struct DebugState {
     pub size: String,
     /// What limits the image: `cpu`, `gpu`, `both` (both are late, either may wait for the other),
     /// `display`, `memory`, `nothing`, `still` (the view is still, the measures are of its last
-    /// images: the sentence says what limited them), `stopped` (the engine stopped, nothing is
+    /// images: the sentence says what limited them), `hidden` (the window is hidden: the editor
+    /// draws nothing, and the measures are paused), `stopped` (the engine stopped, nothing is
     /// measured) or `unknown` (not enough measures to say).
     #[reflect(trusted)]
     pub limited_by: String,

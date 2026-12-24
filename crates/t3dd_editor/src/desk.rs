@@ -133,6 +133,8 @@ pub(crate) struct Known {
     minimized: Cell<bool>,
     maximized: Cell<bool>,
     full_screen: Cell<bool>,
+    /// The least size of its content, as last asked: the system holds a person to it, not a program.
+    least: Cell<Option<[u32; t3dd_math::PAIR_PARTS]>>,
     /// Whether it may be elsewhere, or on another screen, since it was last read.
     moved: Cell<bool>,
     /// Whether an image of it is asked.
@@ -169,6 +171,21 @@ impl Known {
 
     pub(crate) fn is_minimized(&self) -> bool {
         self.minimized.get()
+    }
+
+    /// Whether it fills the screen, as last read.
+    pub(crate) fn fills_screen(&self) -> bool {
+        self.full_screen.get()
+    }
+
+    /// The size `asked` of its content, never under the least it was given.
+    pub(crate) fn size_within(
+        &self,
+        asked: [u32; t3dd_math::PAIR_PARTS],
+    ) -> [u32; t3dd_math::PAIR_PARTS] {
+        let [least_width, least_height] = self.least.get().unwrap_or_default();
+        let [width, height] = asked;
+        [width.max(least_width), height.max(least_height)]
     }
 
     /// What the module `window` is told of it as it is lent to it.
@@ -316,9 +333,14 @@ impl Desk {
                     if let Err(refused) = natives.change(id, &change) {
                         t3dd_base::say_error!("t3dd-editor: a window is not changed: {refused}");
                     }
-                    // The size the system gave, which no event says when it kept the one before.
-                    if let (WindowChange::Size(_), Some(known)) = (&change, self.known(id)) {
-                        self.read(&known, natives);
+                    if let Some(known) = self.known(id) {
+                        match change {
+                            // The size the system gave, which no event says when it kept the one
+                            // before.
+                            WindowChange::Size(_) => self.read(&known, natives),
+                            WindowChange::LeastSize(least) => known.least.set(least),
+                            _ => {}
+                        }
                     }
                 }
                 Ask::Close => natives.destroy(id),
@@ -353,6 +375,7 @@ impl Desk {
             minimized: Cell::new(created.minimized.unwrap_or(false)),
             maximized: Cell::new(false),
             full_screen: Cell::new(spec.mode != WindowMode::Windowed),
+            least: Cell::new(spec.placement.least_size_px),
             moved: Cell::new(false),
             redraw: Cell::new(false),
         });
@@ -517,7 +540,7 @@ impl SystemWindow {
 
     /// Whether it fills the screen, as the system last said it.
     pub(crate) fn fills_screen(&self) -> bool {
-        self.known.full_screen.get()
+        self.known.fills_screen()
     }
 
     /// Asks an image of it: the editor hears `PlatformEvent::RedrawRequested` at the next turn,

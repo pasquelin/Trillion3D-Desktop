@@ -69,6 +69,7 @@ pub(crate) enum Topic {
     SurfaceRevoked,
     SurfaceRestored,
     SurfaceReleaseSlow,
+    ChangeRefused,
 }
 
 // Its rank among the emitters (`rank`).
@@ -88,7 +89,8 @@ t3dd_base::define_choice_table!(pub(crate) Topic {
     WindowDisplayChanged,
     SurfaceRevoked,
     SurfaceRestored,
-    SurfaceReleaseSlow
+    SurfaceReleaseSlow,
+    ChangeRefused
 });
 
 /// The words of an event of the window `id`: its slot and its generation, then `second`, what the

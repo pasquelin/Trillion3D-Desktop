@@ -116,6 +116,8 @@ pub(crate) enum Cause {
     Stopped,
     /// The view is still: the measures are those of its last images.
     Still,
+    /// The window is hidden: the editor draws nothing, and nothing is read.
+    Hidden,
     /// Nothing: the image keeps the rate of the screen.
     Nothing,
     /// The graphics card takes more than the time of an image.
@@ -180,6 +182,7 @@ impl Cause {
             Self::Unknown => "unknown",
             Self::Stopped => "stopped",
             Self::Still => "still",
+            Self::Hidden => "hidden",
             Self::Nothing => "nothing",
             Self::Card => "gpu",
             Self::Processor => "cpu",
@@ -195,9 +198,12 @@ impl Cause {
             Self::Card => Section::Steps,
             Self::Processor | Self::Both => Section::Work,
             Self::Memory => Section::Memory,
-            Self::Unknown | Self::Stopped | Self::Still | Self::Nothing | Self::Display => {
-                Section::Image
-            }
+            Self::Unknown
+            | Self::Stopped
+            | Self::Still
+            | Self::Hidden
+            | Self::Nothing
+            | Self::Display => Section::Image,
         }
     }
 }
@@ -257,6 +263,11 @@ pub(crate) struct Debug {
     /// output, whose images are numbered again, and its number.
     history_at: Option<u64>,
     steps_at: Option<(u64, u64)>,
+    /// The last image the graphics card timed, by its number, and its whole time on it, in
+    /// milliseconds, when it gives one; none while it gives no time.
+    card_last: Option<(u64, Option<f64>)>,
+    /// Whether the graphics card answers what it timed.
+    card_answers: bool,
     lost_before: Option<f64>,
     at_screen_rate: bool,
     moving: bool,
@@ -264,6 +275,8 @@ pub(crate) struct Debug {
     still: bool,
     /// Whether the view is at rest: no image read last follows another.
     resting: bool,
+    /// Whether the window is hidden: it draws nothing, and nothing is read.
+    hidden: bool,
     /// Whether the last images say no delay of display.
     undelayed: bool,
     /// The times of the processor and of the card of the last reading alone, none kept of one
@@ -286,10 +299,9 @@ pub(crate) struct Debug {
     pub(crate) triangles_due: bool,
     pub(crate) cause: Cause,
     sentence: String,
-    /// What limited the image when the view last moved, and the sentence that said it: a person
-    /// stops to read it.
+    /// What limited the image when the view last moved, a person stopping to read it; at rest, as the
+    /// lines shown say it.
     last: Option<Cause>,
-    last_sentence: String,
     /// What a command pointed out, and whether only the lines to watch show.
     pub(crate) focus: Option<Focus>,
     pub(crate) only_problems: bool,
@@ -331,11 +343,14 @@ impl Debug {
             slowest: None,
             history_at: None,
             steps_at: None,
+            card_last: None,
+            card_answers: false,
             lost_before: None,
             at_screen_rate: false,
             moving: false,
             still: false,
             resting: false,
+            hidden: false,
             undelayed: false,
             work_now: [None; SIDES],
             followed: None,
@@ -348,7 +363,6 @@ impl Debug {
             cause: Cause::Unknown,
             sentence: String::new(),
             last: None,
-            last_sentence: String::new(),
             focus: None,
             only_problems: false,
             scroll: widgets::Scroller::default(),
@@ -442,14 +456,49 @@ impl Debug {
         &self.texts[row.rank()]
     }
 
-    /// The number of the line `row`, in its unit; the images a second of a view at rest are none.
+    /// The number of the line `row`, in its unit; the images a second of a view at rest or of a window
+    /// hidden are none.
     pub(crate) fn number(&self, row: Row) -> Option<f64> {
         self.numbers[row.rank()].filter(|_| !self.rests(row))
     }
 
-    /// Whether the line `row` reads that the view is at rest.
+    /// Whether the line `row` reads that no image is drawn: the view at rest, or its window hidden.
     fn rests(&self, row: Row) -> bool {
-        row == Row::Rate && self.resting && self.numbers[row.rank()].is_some()
+        row == Row::Rate && self.idle() && self.numbers[row.rank()].is_some()
+    }
+
+    /// Whether no image is drawn: the view is at rest, or its window hidden. The measures are those of
+    /// the last images.
+    const fn idle(&self) -> bool {
+        self.resting || self.hidden
+    }
+
+    /// What says that no image is drawn: in the line of the images a second, then in a sentence.
+    const fn idle_words(&self) -> (Label, Label) {
+        if self.hidden {
+            (Label::DebugPaused, Label::DebugLimitHidden)
+        } else {
+            (Label::DebugResting, Label::DebugLimitStill)
+        }
+    }
+
+    /// The window is `hidden`, or seen again: said at once, as nothing is read while it is. Hidden, the
+    /// view is at rest: seen again, it stays so until an image follows another.
+    pub(crate) fn hide(&mut self, hidden: bool) {
+        if std::mem::replace(&mut self.hidden, hidden) != hidden {
+            (self.resting, self.followed) = (true, None);
+            self.judge();
+        }
+    }
+
+    /// Whether the time of the last image on the graphics card is still to come: the card gives it a few
+    /// images after the image itself.
+    pub(crate) fn awaits_card(&self) -> bool {
+        self.card_answers
+            && self
+                .image_numbers
+                .back()
+                .is_some_and(|last| self.card_last.is_none_or(|(timed, _)| timed != *last))
     }
 
     /// Why the line of rank `row` stands as it does, or has no value, when there is more to say than
@@ -551,7 +600,6 @@ impl Debug {
         self.language = language;
         self.name_steps_again();
         self.write_slowest();
-        self.last = None;
         for spec in &ROWS {
             self.write(spec.row);
         }
@@ -589,7 +637,7 @@ impl Debug {
         out.clear();
         let rank = row.rank();
         match (ROWS[rank].unit, self.numbers[rank]) {
-            _ if self.rests(row) => out.push_str(Label::DebugResting.text(self.language)),
+            _ if self.rests(row) => out.push_str(self.idle_words().0.text(self.language)),
             (Unit::Words, _) if !self.words[rank].is_empty() => out.push_str(&self.words[rank]),
             (_, Some(number)) => write_number(&mut out, ROWS[rank].unit, number, self.language),
             _ => out.push_str(NO_VALUE),
@@ -710,6 +758,7 @@ impl Debug {
         self.image_unit = old.image_unit;
         (self.focus, self.only_problems) = (old.focus, old.only_problems);
         (self.scroll, self.wanted) = (old.scroll, old.wanted);
+        self.hidden = old.hidden;
         self.version = old.version + 1;
         self.cause = Cause::Stopped;
         self.name_steps_again();
@@ -769,6 +818,11 @@ impl Debug {
                 self.behind = false;
                 self.undelayed = false;
             }
+            // Its time never comes: nothing waits for it.
+            rows::TIMING => {
+                self.card_answers = false;
+                self.card_last = None;
+            }
             _ => {}
         }
     }
@@ -800,7 +854,6 @@ impl Debug {
         self.set_last(Row::WorstTime, millis_in(window, "worst_ns"));
         self.work_now = [millis_in(window, "cpu_ns"), millis_in(window, "gpu_ns")];
         self.set_last(Row::Processor, self.work_now[0]);
-        self.set_last(Row::Card, self.work_now[1]);
         let held = [
             number_in(window, "ram_bytes"),
             number_in(window, "gpu_bytes"),
@@ -859,6 +912,13 @@ impl Debug {
         let Some(images) = result["images"].as_array() else {
             return;
         };
+        self.card_answers = true;
+        // At rest, the last image is the last the history told: the images the editor draws to show
+        // these very measures would each ask another.
+        let last = self
+            .still
+            .then(|| self.image_numbers.back().copied())
+            .flatten();
         // The oldest first, those read already left out.
         let mut fresh: Vec<&Value> = images
             .iter()
@@ -866,11 +926,14 @@ impl Debug {
                 // An image the answer was cut in has lost its first steps.
                 image["complete"] != Value::Bool(false)
                     && place_of_image(image)
+                        .filter(|(_, number)| last.is_none_or(|last| *number <= last))
                         .is_some_and(|place| self.steps_at.is_none_or(|at| place > at))
             })
             .collect();
         fresh.sort_by_key(|image| place_of_image(image));
         for image in fresh {
+            self.card_last =
+                place_of_image(image).map(|(_, number)| (number, millis_in(image, "gpu_ns")));
             let passes = steps_of(image);
             if passes.is_empty() {
                 continue;
@@ -1047,6 +1110,14 @@ impl Debug {
         // new: a view at rest stays so.
         self.resting = self.still || self.followed.map_or(self.resting, |follows| !follows);
         self.write(Row::Rate);
+        // In a movement, the mean of its images; at rest, the time of the last one, whose steps are shown
+        // beside: one image, whatever the line read.
+        let card = self
+            .card_last
+            .filter(|_| self.resting)
+            .and_then(|(_, millis)| millis)
+            .or(self.work_now[1]);
+        self.set_last(Row::Card, card);
         let chart = theme::chart();
         let budget = self.budget();
         let against = |millis: Option<f64>, bounds| {
@@ -1070,25 +1141,48 @@ impl Debug {
         self.states[Row::ImageTime.rank()] = time;
         self.states[Row::Rate.rank()] = time.filter(|_| self.known(Row::Rate));
         self.states[Row::WorstTime.rank()] = against(self.number(Row::WorstTime), (late, late));
-        // The measures are of the last movement: nothing is slow in a view at rest.
-        if self.resting {
+        // The measures are of the last movement: nothing is slow in a view at rest, nor in a window
+        // hidden.
+        if self.idle() {
             for row in TIMES {
                 self.states[row.rank()] = None;
             }
         }
-        let [processor, card] = self.work_now;
-        let cause = Cause::of(
-            Measures {
-                moving: self.moving && !self.resting,
-                at_screen_rate: self.at_screen_rate,
-                processor,
-                card,
-                budget,
-                memory_short: self.state(Row::CardMemory) == Some(MeasureState::Bad),
-            },
-            chart.readout_over_budget,
-        );
-        self.cause = cause;
+        let over = chart.readout_over_budget;
+        // At rest, the lines shown are weighed, so that the sentence says what they say.
+        let [processor, card] = if self.resting {
+            [Row::Processor, Row::Card].map(|row| self.number(row))
+        } else {
+            self.work_now
+        };
+        let read = Measures {
+            moving: self.moving && !self.resting,
+            at_screen_rate: self.at_screen_rate,
+            processor,
+            card,
+            budget,
+            memory_short: self.state(Row::CardMemory) == Some(MeasureState::Bad),
+        };
+        let cause = Cause::of(read, over);
+        match cause {
+            Cause::Still if self.last.is_some() => {
+                // The last image may have been late in a movement that kept the rate of the screen.
+                let late = card
+                    .zip(budget)
+                    .is_some_and(|(card, budget)| card > budget * over);
+                let read = Measures {
+                    moving: true,
+                    at_screen_rate: self.at_screen_rate && !late,
+                    ..read
+                };
+                self.last = Some(Cause::of(read, over));
+            }
+            Cause::Nothing | Cause::Card | Cause::Processor | Cause::Both | Cause::Display => {
+                self.last = Some(cause);
+            }
+            Cause::Unknown | Cause::Stopped | Cause::Still | Cause::Hidden | Cause::Memory => {}
+        }
+        self.cause = if self.hidden { Cause::Hidden } else { cause };
         self.write_whys();
         self.write_sentence();
     }
@@ -1114,7 +1208,7 @@ impl Debug {
             };
             let (says, values): (_, [&str; REASONS]) = match trouble {
                 _ if self.cause == Cause::Stopped => (Label::EngineStopped, ["", ""]),
-                _ if timed && self.resting => (Label::DebugLimitStill, ["", ""]),
+                _ if timed && self.idle() => (self.idle_words().1, ["", ""]),
                 Some(MeasureState::Bad) if timed => (Label::DebugTooSlow, [self.text(row), given]),
                 Some(_) if timed => (Label::DebugNearLimit, [self.text(row), given]),
                 Some(_) if row == Row::CardMemory => (
@@ -1134,48 +1228,55 @@ impl Debug {
         self.whys = whys;
     }
 
-    /// Writes the sentence that says what limits the image, with its value and, for the graphics
-    /// card, its slowest step.
+    /// Writes the sentence that says what limits the image; of a view at rest, that it is, then what
+    /// limited it.
     fn write_sentence(&mut self) {
         let mut out = std::mem::take(&mut self.scratch);
         out.clear();
-        let values = match self.cause {
-            Cause::Unknown | Cause::Stopped | Cause::Still => ["", ""],
-            Cause::Nothing | Cause::Display => [self.text(Row::Rate), ""],
-            Cause::Card => [self.text(Row::Card), self.text(Row::SlowestStep)],
-            Cause::Processor => [self.text(Row::Processor), ""],
-            Cause::Both => [self.text(Row::Processor), self.text(Row::Card)],
-            Cause::Memory => [self.text(Row::CardMemory), self.text(Row::CardBudget)],
-        };
-        let said = match self.cause {
-            Cause::Unknown => Label::DebugLimitUnknown,
-            Cause::Stopped => Label::EngineStopped,
-            Cause::Still => Label::DebugLimitStill,
-            Cause::Nothing => Label::DebugLimitNothing,
-            Cause::Card => Label::DebugLimitCard,
-            Cause::Processor => Label::DebugLimitProcessor,
-            Cause::Both => Label::DebugLimitBoth,
-            Cause::Display => Label::DebugLimitDisplay,
-            Cause::Memory => Label::DebugLimitMemory,
-        };
-        labels::fill(&mut out, said.text(self.language), &values);
-        match self.cause {
-            Cause::Unknown | Cause::Stopped | Cause::Memory => {}
-            Cause::Still if self.last.is_some() => {
-                out.push(' ');
-                out.push_str(&self.last_sentence);
-            }
-            Cause::Still => {}
-            cause => {
-                self.last = Some(cause);
-                self.last_sentence.clone_from(&out);
-            }
+        self.say_cause(&mut out, self.cause);
+        if let Some(last) = self.last.filter(|_| self.cause == Cause::Still) {
+            out.push(' ');
+            self.say_cause(&mut out, last);
         }
         if out != self.sentence {
             self.version += 1;
             std::mem::swap(&mut out, &mut self.sentence);
         }
         self.scratch = out;
+    }
+
+    /// Writes in `out` that `cause` limits the image, with the values the lines show and, for the
+    /// graphics card, its slowest step.
+    fn say_cause(&self, out: &mut String, cause: Cause) {
+        // The images a second of a view at rest are no number: the rate of the screen it kept, or the
+        // time of its images, stand for them.
+        let (kept, waited) = if self.resting {
+            (Row::ScreenRate, Row::ImageTime)
+        } else {
+            (Row::Rate, Row::Rate)
+        };
+        let (says, values): (_, [&str; REASONS]) = match cause {
+            Cause::Unknown => (Label::DebugLimitUnknown, ["", ""]),
+            Cause::Stopped => (Label::EngineStopped, ["", ""]),
+            Cause::Still => (Label::DebugLimitStill, ["", ""]),
+            Cause::Hidden => (Label::DebugLimitHidden, ["", ""]),
+            Cause::Nothing => (Label::DebugLimitNothing, [self.text(kept), ""]),
+            Cause::Display => (Label::DebugLimitDisplay, [self.text(waited), ""]),
+            Cause::Card => (
+                Label::DebugLimitCard,
+                [self.text(Row::Card), self.text(Row::SlowestStep)],
+            ),
+            Cause::Processor => (Label::DebugLimitProcessor, [self.text(Row::Processor), ""]),
+            Cause::Both => (
+                Label::DebugLimitBoth,
+                [self.text(Row::Processor), self.text(Row::Card)],
+            ),
+            Cause::Memory => (
+                Label::DebugLimitMemory,
+                [self.text(Row::CardMemory), self.text(Row::CardBudget)],
+            ),
+        };
+        labels::fill(out, says.text(self.language), &values);
     }
 
     /// Points the sample of `chart` under the pointer, or none; whether that changed.

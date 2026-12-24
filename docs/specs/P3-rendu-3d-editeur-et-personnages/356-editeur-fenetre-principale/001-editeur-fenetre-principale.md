@@ -49,9 +49,11 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - Une palette qui ne change pas de taille n'a que le bouton qui ferme.
 - L'éditeur fait lui-même chaque fenêtre, puis la prête au module `window`, comme la principale. Raison : une fenêtre reste ouverte si le moteur s'arrête.
 - `window.list` dit donc toutes les fenêtres de l'éditeur. Un menu s'y nomme « menu », une bulle « tooltip » : ces fenêtres n'ont pas de titre.
-- Par `window.set`, un programme peut placer une fenêtre prêtée, lui donner le focus et, si elle change de taille, la redimensionner. Son titre et sa visibilité restent à l'éditeur. Un menu et une bulle ne changent pas.
-- Par `window.destroy`, un programme demande la fermeture d'une fenêtre, comme par son bouton. Si l'éditeur la garde ouverte, il la prête à nouveau. Un menu et une bulle n'ont pas de bouton : ils restent ouverts, et l'éditeur seul les ferme.
-- L'éditeur dessine lui-même dans ses fenêtres filles (`WindowPlacement::own_surface`). Le module `present` ne leur donne donc ni sortie, ni fil, ni image.
+- Par `window.set`, un programme peut placer une fenêtre prêtée, lui donner le focus et, si elle change de taille, la redimensionner. La fenêtre principale est comprise. Son titre et sa visibilité restent à l'éditeur. Un menu et une bulle ne changent pas.
+- Une taille demandée ne descend pas sous la taille minimale de la fenêtre. Une fenêtre en plein écran refuse une place et une taille : l'écran les donne.
+- `window.get` dit chaque changement refusé et sa raison (`refused`), quand `waiting` est faux. L'événement `window.change_refused` le dit aussitôt.
+- Par `window.destroy`, un programme demande la fermeture d'une fenêtre, comme par son bouton. Si l'éditeur la garde ouverte, il la prête à nouveau. Un menu et une bulle n'ont pas de bouton : l'éditeur seul les ferme. `window.destroy` les refuse avec sa raison (`window.program_closes`), et `window.list` le dit (`own_close`).
+- L'éditeur dessine lui-même dans toutes ses fenêtres sauf la principale (`WindowPlacement::own_surface`). Le module `present` ne leur donne donc ni sortie, ni fil, ni image. `window.list` le dit (`own_surface`).
 - Une fenêtre que le module refuse (table pleine, `window.max`) marche quand même. Le journal des événements dit la raison une fois. L'éditeur la redemande quand une autre fenêtre se ferme.
 - Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
 
@@ -80,14 +82,16 @@ L'éditeur garde la boucle du système, de son ouverture à sa fermeture. Le mot
 | `t3dd_editor` | L'éditeur fait tourner la boucle du système lui-même. Il sert le moteur présent, ou aucun. Un moteur prend la place d'un autre entre deux tours. |
 | `t3dd_command` | Une commande peut répondre `pending` et nommer la lecture qui dit son issue (`after_pending`). Ce champ existe déjà dans le format. |
 | `t3dd_cli` | Le relais de l'IA suit cette issue, à travers le changement de moteur. |
+| `t3dd_tasks` | Un fil attaché qui part après l'arrêt libère les graphes que l'arrêt lui a laissés. |
 
-Les deux dernières crates s'ajoutent à la liste de départ. Raison : sans elles, l'IA ne reçoit pas de réponse vraie.
+Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux premières, l'IA ne reçoit pas de réponse vraie. Sans la troisième, le moteur arrêté reste en mémoire.
 
 ### Ce qui ne change pas pour un jeu livré
 
 - Un jeu appelle `Engine::run` ou `MainThreadEngine::run`, comme avant. Sa boucle ne passe par aucun détour de plus à chaque tour.
 - Le service par tours n'est appelé que par l'éditeur. Un jeu ne l'exécute jamais.
-- Au démarrage, un moteur qui donne le fil principal crée une cellule vide de plus. C'est le seul ajout, hors de toute image.
+- Au démarrage, un moteur qui donne le fil principal crée une cellule vide de plus. C'est le seul ajout du démarrage, hors de toute image.
+- À l'arrêt, un fil qui se détache lit un mot de plus. Rien ne s'ajoute à une image.
 
 ### Déroulement
 
@@ -179,7 +183,7 @@ Essais à faire dans l'éditeur ouvert :
 2. Appelle `window.list`. Vérifie que chaque fenêtre ouverte a sa ligne, avec son titre.
 3. Ouvre un menu, puis appelle `window.list`. Vérifie la ligne « menu ». Ferme le menu : la ligne part.
 4. Appelle `window.set` avec une position pour les réglages. Vérifie que la fenêtre se déplace.
-5. Appelle `window.set` avec un titre pour les réglages. Vérifie le refus et sa raison.
+5. Appelle `window.set` avec un titre pour les réglages, puis `window.get`. Vérifie le refus et sa raison dans `refused`.
 6. Appelle `window.destroy` pour les réglages. Vérifie qu'ils se ferment comme par leur bouton.
 7. Agrandis la vue et déplace la caméra. Vérifie que l'image reste fluide et entière.
 8. Laisse l'éditeur au repos une minute. Vérifie dans le Moniteur d'activité qu'il ne calcule presque rien.
@@ -189,3 +193,44 @@ Essais à faire dans l'éditeur ouvert :
 12. Rends illisible `settings/project.toml` d'un projet, puis ouvre-le. Vérifie l'erreur, « Réessayer » et « Revenir au projet précédent ».
 13. Change de projet dix fois. Vérifie dans le Moniteur d'activité que la mémoire et les fils ne montent pas.
 14. Lance `t3dd call editor.project.open '{"folder":"<dossier>"}'`. Vérifie que la réponse arrive quand le projet est prêt.
+
+**Changer de projet sans fermer l'éditeur, 2026-12-24.** Le troisième point de la ligne 242.
+
+| Promesse | État | Fichier | Essai |
+|---|---|---|---|
+| Le moteur redémarre avec le nouveau projet, sans fermer l'éditeur ni ses fenêtres | tenue | `t3dd_editor/src/app/engine_change.rs`, `app/hosted.rs` | `projects_opened_in_turn_leave_nothing_of_the_engines_before` |
+| Une seule boucle du système sert plusieurs moteurs, l'un après l'autre | tenue | `t3dd_platform/src/module.rs`, `t3dd_engine/src/run/main_thread.rs` | `one_loop_serves_the_modules_of_two_engines_in_turn`, `an_engine_is_served_turn_by_turn_and_another_takes_its_place` |
+| Une boucle inconnue est refusée | tenue | `t3dd_platform/src/module.rs` | `another_loop_than_the_one_of_the_windows_is_not_served` |
+| Rien ne reste de l'ancien moteur : fils, mémoire, fichiers, liaison | tenue | `t3dd_tasks/src/graph/table.rs`, `participant/attached.rs` | `a_thread_detached_after_the_stop_frees_the_graphs_it_kept` et les deux essais de changement |
+| Rien ne reste sur la carte graphique | en partie : les objets partent avec leur moteur ; la mémoire de la carte n'est pas mesurée | `t3dd_editor/src/app/hosted.rs` | essai 13 ci-dessus |
+| L'éditeur répond et dit l'étape pendant le changement | tenue | `t3dd_editor/src/project_change.rs`, `app/engine_change.rs` | `a_change_says_where_it_is_and_what_it_goes_back_to` |
+| Un projet qui ne démarre pas laisse l'éditeur ouvert, avec la raison et trois choix | tenue | `t3dd_editor/src/app/engine_change.rs` | `a_project_that_does_not_start_is_said_and_another_opens` |
+| Un travail non enregistré n'est jamais perdu sans accord | tenue | `t3dd_editor/src/app/closing.rs`, `command.rs` | `another_project_asks_for_the_scene_and_says_where_its_end_is_read`, `changes_made_after_the_call_are_not_admitted` |
+| Une seconde demande pendant un changement est refusée | tenue | `t3dd_editor/src/command.rs` | `another_project_asks_for_the_scene_and_says_where_its_end_is_read` |
+| L'IA reçoit une réponse vraie, à travers le changement de liaison | tenue | `t3dd_cli/src/relay.rs`, `remote.rs`, `t3dd_command/src/gate.rs` | `a_change_of_project_ends_as_the_editor_says`, `a_host_that_opens_its_entry_point_again_is_reached_again`, `an_end_read_later_is_pending_and_names_its_reader` |
+
+Fautes posées sur une branche supprimée depuis, sous Linux et macOS. Toutes sont rouges :
+
+| Faute | Ce que l'essai dit |
+|---|---|
+| Le fil détaché après l'arrêt ne libère pas les graphes | « nothing holds the registry of the engine left » : cinq prises au lieu de zéro ; « nothing holds the one before » |
+| Le moteur suivant démarre avant la fin du précédent | « a host runs already in this process » |
+| L'éditeur n'ouvre pas sa liaison après un échec | aucune liaison annoncée |
+| Une scène non enregistrée n'est pas contrôlée | l'ouverture passe au lieu d'`editor.unsaved` |
+| Un changement fait après l'appel est admis | l'essai refuse de le perdre |
+| L'ouverture répond « faite » tout de suite | « faite » au lieu de « en attente » |
+| Une seconde demande passe pendant un changement | « one change at a time » |
+| Un échec garde l'étape en cours | « asked again » |
+| La réponse en attente ne nomme pas sa lecture | aucune lecture nommée |
+| Le relais prend la lecture du dossier pour la fin | « faite » au lieu de rien |
+| Le relais garde l'ancien secret | « the token of the session is wrong » |
+| La boucle servie laisse ses fenêtres ouvertes | « its window closed with it » |
+| Une boucle inconnue est acceptée | aucun refus |
+
+- **Défaut trouvé et corrigé** : un moteur arrêté restait en mémoire. Le fil de la fenêtre part après l'arrêt. Il
+  empêchait l'arrêt de libérer les graphes remplacés, qui tiennent le registre des commandes, donc tout le moteur.
+  Le défaut existait avant ce lot ; un seul moteur par programme le cachait.
+- **GitHub** : le passage de la tête de la branche dit l'état final, sous macOS, Linux et Windows.
+- **Pas essayé** : aucune fenêtre n'a été ouverte. La mémoire de la carte graphique n'a pas été mesurée. Les essais
+  9 à 14 ci-dessus restent à faire dans l'éditeur ouvert.
+- **Relecture complète** et **conformité** : à faire par des agents neufs.

@@ -304,6 +304,11 @@ the file of the journal closed; at 0, it does not wait, and the lines not yet wr
 `engine.stop.system_signals` off (on by default) leaves the signals to the program that holds the engine: the system's default then
 ends the process. All three are read when the host starts.
 
+The editor listens for its whole life, its engine running or not: the first signal closes it in order,
+its changes not saved kept in a rescue copy ([editor.md](../editor/editor.md)). `engine.stop` stops its
+engine alone. A program of yours that outlives its engine does the same with
+`t3dd_engine::ProgramStopWatch`.
+
 ```sh
 kill -TERM <pid>   # the engine stops in order, as engine.stop
 ```

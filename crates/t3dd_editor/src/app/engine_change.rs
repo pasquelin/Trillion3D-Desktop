@@ -192,7 +192,10 @@ impl App {
                 running.change_goes_on(ChangeStep::Starting);
                 self.change = Some(change);
             }
-            Look::Serves(joined) => return running.join_next(*joined),
+            Look::Serves(joined) => {
+                self.system_stop.follow_next_host();
+                return running.join_next(*joined);
+            }
             Look::Fails(ends, why) => {
                 running.host_ends.extend(ends);
                 let why = why.unwrap_or_else(|| {
@@ -664,9 +667,8 @@ mod tests {
     /// Several projects are opened one after the other in one loop: each engine is over, its
     /// registry let go of whole and its entry point gone, before the next serves; the loop turns and
     /// answers its commands meanwhile; the session, what is not saved comprised, outlives them all.
-    /// Faults posed: the link of the host before kept → its registry never let go; the next host
-    /// started before the end of the one before → refused by the facade; the change waited for in a
-    /// turn → no turn meanwhile.
+    /// Faults posed: the graphs the stop left kept as the thread of the loop detaches → the registry
+    /// never let go; the next host started before the end of the one before → refused by the facade.
     #[test]
     fn projects_opened_in_turn_leave_nothing_of_the_engines_before() {
         const OPENED: usize = 3;
@@ -694,9 +696,8 @@ mod tests {
 
     /// A project whose engine does not start leaves the loop alive, says why, and lets a program read
     /// it and the person open another: the entry point the editor opens itself answers
-    /// `editor.project.get_change`, and is gone once the next engine serves. Faults posed: the
-    /// failure that keeps the change → the next project never opens; no entry point of its own →
-    /// nothing answers.
+    /// `editor.project.get_change`, and is gone once the next engine serves. Fault posed: no entry
+    /// point of its own → nothing answers.
     #[test]
     fn a_project_that_does_not_start_is_said_and_another_opens() {
         let mut turn = host_turn();

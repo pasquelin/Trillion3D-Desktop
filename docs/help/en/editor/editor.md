@@ -367,11 +367,16 @@ measure and are never saved.
   preferences, never in the project; the file of the scene is not touched. It does the same when it
   closes before a saving is finished. If the disk finishes that saving after all, the copy is
   removed and you are not asked.
+  It does the same when the system asks the editor to stop (`kill`, Ctrl+C in its terminal, a terminal
+  closed): it closes in order and asks nothing, as nobody may be there. `engine.stop.system_signals`
+  off leaves the signals to the system, which ends the editor at once, with no copy. A second signal
+  ends it `engine.stop.second_signal_exit_ms` later at most. The command `engine.stop` stops the
+  engine alone: the editor stays open.
   The next time you open
   the project, it asks: Restore, Delete the Copy or Later. It says so when the file of the scene
   changed since the copy. A scene restored is marked as changed, and the copy stays until you save
   it. A damaged copy is never offered: it is put aside, its name ending in `.unread`, and the log
-  says why. An editor killed, or a cut of the power, writes no copy.
+  says why. An editor killed by force (`kill -9`), or a cut of the power, writes no copy.
 - **A secondary window that fails** (the settings, a panel taken out, a menu): it closes alone, and
   the log says which and why. Open it again to get a new one.
 
@@ -409,8 +414,11 @@ registry of commands (`t3dd_command`), the host of the engine (`t3dd_engine`), w
 starts on the project it opens and whose registry of settings the window of settings reads and
 writes, its conductor of images, whose module `window` runs the loop of the editor (`window.list`
 shows every window of the editor: the main one, the settings, the palettes, a menu or a bubble of help
-while it is open; `window.set` moves one, gives it a size or the focus, `window.destroy` asks the editor to
-close it, as its button does; a menu and a bubble, which have none, stay the editor's to close; the title and what a window shows stay the editor's), and the bridge to Metal. Not of the engine: the image
+while it is open; `window.set` moves one, the main one too, gives it a size, never under its least, or the
+focus; while a window fills the screen, its place and its size are refused; `window.destroy` asks the editor
+to close it, as its button does; a menu and a bubble, which have none, stay the editor's to close, and
+`window.destroy` is refused for them; the title and whether a window is shown stay the editor's;
+`window.get` says each change refused and why), and the bridge to Metal. Not of the engine: the image
 of the interface, drawn on the processor;
 the panels and their pieces, the text and the icons, the editor's own (the engine has no interface
 nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design
