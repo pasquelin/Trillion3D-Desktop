@@ -646,7 +646,7 @@ mod tests {
     };
     use crate::client::{
         ChildRole, ChildWindow, PumpShared, WindowChange, WindowClient, WindowId, WindowMode,
-        WindowPlace, WindowPlacement, WindowSpec,
+        WindowPlace, WindowPlacement, WindowRaise, WindowSpec,
     };
     use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey};
@@ -1908,6 +1908,42 @@ mod tests {
             vec![WindowNotice::SurfaceRestored { id }],
             "given back at Resumed"
         );
+    }
+
+    /// A hidden child whose surface was taken back is raised over another window: its surface is
+    /// given back, it goes with its new parent and no more with the first. Fault seen failing: the
+    /// parent kept as it was, the child closed with the window that raised it first.
+    #[test]
+    fn a_child_raised_again_goes_with_its_new_parent() {
+        let mut driven = Driven::new(2);
+        let (first, second) = (driven.ids[0], driven.ids[1]);
+        let list = child_of(&mut driven, first, ChildRole::Menu);
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let _ = heard_of(&heard);
+        let away = [WindowChange::Visible(false), WindowChange::Surface(false)];
+        assert!(driven.client.request_changes(list, &away).is_ok());
+        driven.turn();
+        let raise = WindowRaise {
+            over: second,
+            passes_pointer: false,
+            size_px: [120, 80],
+            place: WindowPlace::Desktop([10, 20]),
+        };
+        assert!(driven.client.request_raise(list, raise).is_ok());
+        driven.turn();
+        let (revoked, restored) = (
+            WindowNotice::SurfaceRevoked { id: list },
+            WindowNotice::SurfaceRestored { id: list },
+        );
+        assert_eq!(heard_of(&heard), [revoked, restored]);
+        assert!(driven.client.request_destroy(first).is_ok());
+        driven.turn();
+        assert_eq!(destroyed(&driven), [Driven::native(0)]);
+        assert!(driven.client.request_destroy(second).is_ok());
+        driven.turn();
+        let all = [Driven::native(0), Driven::native(2), Driven::native(1)];
+        assert_eq!(destroyed(&driven), all);
     }
 
     #[test]
