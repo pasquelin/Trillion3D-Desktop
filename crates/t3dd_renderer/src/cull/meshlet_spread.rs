@@ -1,6 +1,6 @@
 //! The meshlets of the visible instances spread over the threads of the card, whatever the mesh each
 //! belongs to
-//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/005-groupes-de-tramage-et-dessins-indirects.md`
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/004-vues-et-niveaux-de-detail.md`
 //! §3.10): the prefix sum of the meshlets of the entries, by the shared kernels, says how many threads
 //! there are and which meshlet each one holds. A mesh of ten thousand meshlets takes its share of the
 //! groups, never one group for itself.

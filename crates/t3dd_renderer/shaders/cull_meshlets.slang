@@ -1,6 +1,6 @@
 // The meshlets each view draws: one dispatch for the views eliminated together, one thread per meshlet
 // of the instances they keep, whatever the mesh each belongs to (docs/specs/
-// P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/005-groupes-de-tramage-et-dessins-indirects.md
+// P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/004-vues-et-niveaux-de-detail.md
 // §3.10). The prefix sum of the meshlets of the entries says which one a thread holds: the last whose
 // first meshlet is not past it. Each meshlet kept takes a place of the list of its view, with its
 // group; `sort_groups` then puts the groups one after the other.

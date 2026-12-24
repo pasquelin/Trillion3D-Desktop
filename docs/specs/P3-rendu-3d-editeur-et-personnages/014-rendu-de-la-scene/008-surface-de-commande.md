@@ -14,8 +14,8 @@ commandes sous le même domaine, et elles n'existent que s'ils sont pris.
 | `render.instance.get` | `entity` | place, maillage, jeu de matières, drapeaux, mobilité réelle, bloc, niveau retenu et visibilité par vue | lecture | non | — |
 | `render.mesh.list` | `page` | maillages, état (en construction, prêt, en échec), propriétaires | lecture | non | — |
 | `render.mesh.get` | `mesh` (clé ou nom) | niveaux, erreurs, paquets, triangles, remplissage moyen des paquets, mémoire | lecture | non | — |
-| `render.mesh.register` | `name`, `shape` ou `generator` (`{recipe, seed, size}`, pour les bancs et les mires) | clé du maillage | construit en fond, puis écrit au point de service | non | `render.mesh_ready`, `render.mesh_failed` |
-| `render.mesh.unregister` | `name` | — | rendu après le dernier propriétaire et les images en vol | oui (les instances qui le nomment ne se dessinent plus, comptées) | — |
+| `render.mesh.create` | `name`, `shape` ou `generator` (`{recipe, seed, size}`, pour les bancs et les mires) | clé du maillage | construit en fond, puis écrit au point de service | non | `render.mesh_ready`, `render.mesh_failed` |
+| `render.mesh.destroy` | `name` | — | rendu après le dernier propriétaire et les images en vol | oui (les instances qui le nomment ne se dessinent plus, comptées) | — |
 | `render.view.list` | `output?` | vues, sorte, sortie, étendue, image dernière | lecture | non | — |
 | `render.view.get` | `view` | description, règles, sections et leurs crochets, ressources, coût de la dernière image par passe | lecture | non | — |
 | `render.view.open` | `ViewDesc` (sortie, sorte, projection, caméra, étendue, calques, règles) | `ViewOutputId` | dépose la contribution, recompilée en fond | non | `render.view_opened` |
@@ -71,9 +71,9 @@ capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; `geometry.*
 
   | Commande | Ce qu'elle rend déjà, en plus des comptes | Ce qui reste | Lot |
   |----------|-------------------------------------------|--------------|-----|
-  | `render.status` | l'état de chaque pipeline, les chemins retenus et leur raison, `policy` (`unmeasured`), `changes_applied`, `waiting`, `mesh_pending`, `overflow`, les passes toujours enregistrées | la table mesurée (`RenderPolicy`) ; les mobiles | `rendu-L2` ; `rendu-mobiles` |
+  | `render.status` | l'état de chaque pipeline, les chemins retenus et leur raison, `policy` (`unmeasured`), `changes_applied`, `waiting`, `mesh_pending`, `overflow`, les passes toujours enregistrées | les mobiles | `rendu-mobiles` |
   | `render.scene.get` | `triangles`, `visible_capacity`, `sent_bytes` (la dernière image partie), la mémoire par tableau | les parts immobile et mobile des instances | `rendu-mobiles` |
-  | `render.view.get` | `resources` (textures et listes, leur place, leurs octets), `drawn_px` | le coût de la dernière image par passe | `rendu-L2`, avec `render.stats.read` ; il attend les temps de la carte (`metal-L2`, #179) |
+  | `render.view.get` | `resources` (textures et listes, leur place, leurs octets), `drawn_px` | le coût de la dernière image par passe | les temps de la carte (`metal-L2`, #179) |
   | `render.cull.read` | `images?` : les dernières images, la plus récente d'abord ; une seule sans cet argument | les blocs ; les comptes par phase | `rendu-blocs` ; `rendu-occlusion` |
 - **Nom de la lecture de l'élimination** : `render.cull.read`. Le dernier mot d'une commande est un verbe de la
   liste fermée (`t3dd_command::grammar::VERBS`) ; « stats » n'en est pas un, et la compilation le refuse.
@@ -86,6 +86,24 @@ capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; `geometry.*
 - `render.view.get` et `render.view.list` donnent `image_texture`, que `gpu.texture.export` accepte. Un script
   capture ainsi la vue avant `render.view.capture`.
 - Le module `render` demande `present`, `render_graph`, `screen_pass` et `shader`.
+
+#### Précisions de réalisation des commandes (`rendu-L2`)
+
+- **Écrites** : `render.instance.list`, `render.instance.get`, `render.mesh.get`, `render.mesh.create`,
+  `render.mesh.destroy`, `render.scene.trim`, `render.stats.read`, `render.policy.list`, `render.policy.set`.
+- **Noms** : cette spec disait `render.mesh.register` et `render.mesh.unregister`. Ces verbes ne sont pas dans
+  la liste fermée (`t3dd_command::grammar::VERBS`). `create` et `destroy` y sont, avec le même sens.
+- `render.mesh.create` garde la forme sous son nom. Le maillage se construit quand une entité le nomme.
+- **`render.instance.list`** avance par `cursor`, sans attendre une image. Une page peut rendre moins
+  d'instances que demandé avant la dernière. Le filtre par mobilité vient avec `rendu-mobiles`.
+- **Visibilité par vue** : `may_show` dit si les calques et les drapeaux permettent de voir l'instance. La
+  carte ne rend pas encore ce qu'elle a écarté, instance par instance : les bits viennent avec `rendu-occlusion`.
+- `level` vaut 0 et `mobility` vaut `not_ranged`, tant que les niveaux et les mobiles n'existent pas.
+- **`render.scene.trim`** refait les tableaux de la scène à leur juste taille. Les objets reviennent à
+  l'image à mesure que les tableaux s'envoient.
+- **`render.stats.read`** compte par sortie : changements, octets envoyés, passes enregistrées, gardées et
+  sautées, images perdues. Les temps de la carte sont vides, et `card_why` dit pourquoi (#179).
+- **`render.policy.set`** force une ligne pour la session. Elle refuse un choix que rien ne dessine encore.
 
 ### Réglages
 

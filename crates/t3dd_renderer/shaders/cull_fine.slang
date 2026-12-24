@@ -1,5 +1,5 @@
 // The finer elimination of a meshlet, after its volume (docs/specs/P3-rendu-3d-editeur-et-personnages/
-// 014-rendu-de-la-scene/005-groupes-de-tramage-et-dessins-indirects.md §3.10): the cone of its
+// 014-rendu-de-la-scene/004-vues-et-niveaux-de-detail.md §3.10): the cone of its
 // normals, for a meshlet that faces away as a whole, and its size on the screen, for one over no
 // centre of a pixel. Neither is ever wrong about a meshlet a pixel shows.
 

@@ -144,13 +144,9 @@ retenu dans une liste compacte (une somme préfixe sur les nombres de paquets, n
 §3.15, puis une recherche dichotomique par fil de paquet : la répartition de travail variable sans
 fil persistant).
 
-**Au premier lot** (`rendu-L1`, DEC-316), avant le noyau commun de la somme préfixe (`noyaux-L1`) : la
-passe des instances ajoute chaque instance visible à la liste transitoire par un compteur atomique et
-écrit les arguments d'un **lancement indirect d'un groupe par instance visible** ; chaque groupe
-parcourt les paquets de son instance par pas de la largeur du groupe. C'est juste, sans retard et sans
-lecture ; c'est moins équilibré quand une instance a beaucoup de paquets (RE Engine mesure de 0,54 à
-0,05 ms en passant à une répartition plus fine, REAC 2025, §8) : `rendu-L2` remplace ce lancement par la
-forme ci-dessus, dans le même fichier, sans rien garder de l'ancienne.
+**Au premier lot** (`rendu-L1`, DEC-316), un groupe de fils parcourait seul les paquets de chaque
+instance. `rendu-L2` a remplacé ce lancement par la forme ci-dessus, sans rien garder de l'ancienne. RE
+Engine mesure de 0,54 à 0,05 ms en passant à une répartition plus fine (REAC 2025, §8).
 
 **Niveau 3 : les paquets.** Pour chaque paquet candidat : tronc (sphère), **cône de faces arrière**,
 taille à l'écran (un paquet qui ne couvre aucun centre de pixel est éliminé, dans le respect de la
@@ -252,6 +248,50 @@ qu'à partir d'Apple11 (fiche des capacités de Metal du 23 octobre 2026, https:
 n'en ont pas besoin, et rien n'en est écrit ; P10 ajoutera à la table de politique (§3.13) une ligne
 `traversal` (`levels`, ou `persistent` seulement là où la capacité `forward_progress` de `gpu.md` §3.5
 est lue), remplie par la mesure.
+
+#### Précision de réalisation de l'élimination (`rendu-L2`)
+
+`rendu-L2` réalise les instances et les paquets. Les blocs, les niveaux de détail et l'occlusion
+restent aux lots `rendu-blocs`, `rendu-niveaux` et `rendu-occlusion`.
+
+**La répartition des paquets** (`cull_instances.slang`, `cull_meshlets.slang`). Une passe commune sert
+toutes les vues d'un monde.
+
+1. Chaque instance gardée écrit une entrée : son nombre de paquets, puis sa place et son groupe.
+2. Le noyau commun fait la somme préfixe de ces nombres, sur place.
+3. Un lancement indirect donne un fil à chaque paquet, par groupes de 64 fils.
+4. Le premier fil d'un groupe cherche son entrée par dichotomie. Les autres cherchent à partir d'elle :
+   une entrée a au moins un paquet, donc le fil n est au plus n entrées plus loin.
+5. Les fils d'une même vue prennent leurs places dans la liste par une seule addition atomique.
+
+C'est la recherche de *load balancing* de moderngpu, sans sa seconde borne par diagonales
+(https://moderngpu.github.io/loadbalance.html).
+
+**Le cône de faces arrière** (`cull_fine.slang`). Le test est celui de meshoptimizer, pour une sphère :
+`dot(centre, axe) > longueur(centre) × sinus + rayon × (1 + sinus)`. Le terme en plus rend le test juste
+pour tout point de la sphère
+(https://raw.githubusercontent.com/zeux/meshoptimizer/master/src/meshoptimizer.h). Le gain connu est au
+plus d'un quart des triangles (https://zeux.io/2023/04/28/triangle-backface-culling/). Le banc du lot le mesure.
+
+- Le cône ne sert pas à une surface à deux faces.
+- Il ne sert pas non plus si les trois axes de l'échelle diffèrent : les normales tournent alors autrement.
+- Une vue orthographique compare l'axe à sa direction, la même partout.
+
+**La taille d'un paquet.** La sphère est projetée exactement sur chaque axe de l'image, par les deux
+tangentes issues de l'œil (Mara et McGuire, *2D Polyhedral Bounds of a Clipped, Perspective-Projected 3D
+Sphere*, JCGT 2013 ; https://zeux.io/2023/01/12/approximate-projected-bounds/). Un paquet sort s'il ne
+couvre aucun centre de pixel, sur l'un des deux axes. Les échantillons sont aux centres
+(https://docs.vulkan.org/spec/latest/chapters/primsrast.html). Une marge d'un seizième de pixel couvre
+l'arrondi des sommets par la carte. Une sphère qui coupe le plan proche reste toujours. La gigue n'existe pas
+encore : le lot qui l'apporte la donnera à ce test.
+
+**Les deux tests sont des réglages** : `render.cull.backface_cone` et `render.cull.small_meshlets`.
+`render.cull.read` compte les paquets écartés par chacun.
+
+**Bornes de cette forme** :
+
+- les vues d'un monde ont ensemble au plus 2³⁰ places d'instances ; au-delà, la déclaration est refusée ;
+- les paquets candidats des vues d'un monde tiennent ensemble dans 32 bits ; rien ne le vérifie encore.
 
 ### 3.11 La pyramide de profondeur
 

@@ -5,7 +5,7 @@ Index : [Sommaire et validation](001-renderer-sommaire-et-validation.md)
 
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
-| C-S1 1 M d'instances, 10 k maillages | 10⁶ instances de 10⁴ maillages générés (`render.mesh.register` avec générateur), une vue, définition et réglages figés dans la fiche ; images par seconde moyennes et au 1 % le plus lent ; temps processeur des nœuds du rendu ; temps de la carte par passe | `bench/rendu-1m-instances` | ≥ 60 images par seconde (brief) ; **cible proposée 120** (le double, DEC-069) ; processeur ≤ 50 µs par image plus 5 µs par vue |
+| C-S1 1 M d'instances, 10 k maillages | 10⁶ instances de 10⁴ maillages générés (`render.mesh.create` avec générateur), une vue, définition et réglages figés dans la fiche ; images par seconde moyennes et au 1 % le plus lent ; temps processeur des nœuds du rendu ; temps de la carte par passe | `bench/rendu-1m-instances` | ≥ 60 images par seconde (brief) ; **cible proposée 120** (le double, DEC-069) ; processeur ≤ 50 µs par image plus 5 µs par vue |
 | C-5 scène immobile | une vraie scène (`cmp-objets-dynamiques` à l'arrêt, puis une ville de `scale-render`), caméra immobile, puis caméra seule qui bouge | `bench/scene-immobile-gpu` | immobile : **zéro passe de la vue soumise**, temps de carte de la vue nul ; caméra seule : zéro octet envoyé, processeur constant |
 | C-10 avance sur l'app de référence | scènes CMP-1 (objets dynamiques) et CMP-2 (géométrie massive, **en deux scènes** : « beaucoup d'instances de maillages moyens » et « un énorme maillage », §13.2) reconstruites des deux côtés, la fiche disant si la géométrie virtualisée de l'app de référence est allumée, mêmes fonctions de rendu (ni ombres, ni ciel, ni post-traitement en P3), l'app de référence dans son meilleur réglage raisonnable ; lancé par le mainteneur côté de l'app de référence (DEC-068) | `bench/cmp-objets-dynamiques`, `bench/cmp-geometrie-massive` | plancher : plus d'images par seconde, en moyenne et sur le 1 % le plus lent ; cible : le double ; captures côte à côte publiées (C-11 non mesuré en P3, DEC-074) |
 | C-2 zéro allocation | allocateur qui compte, 10⁴ mouvements et 10³ ajouts par image dans la marge, quatre vues | `image_allocates_nothing_once_warm` | 0 |
@@ -36,7 +36,7 @@ Index : [Sommaire et validation](001-renderer-sommaire-et-validation.md)
   objet à chaque pixel, hors arêtes) ; `extent_change_under_capacity_recompiles_nothing` ;
   `view_image_change_requests_a_redraw_without_dirtying_the_ui` ;
   `plain_light_is_declared_only_without_the_lighting_module` ; `scene_memory_is_its_arrays` ; `visible_overflow_is_counted_and_said` ;
-  `double_sided_surface_draws_one_sided_and_counts` ;
+  `double_sided_surface_draws_both_sides` ;
   **pour deux sorties à des instants différents** : `two_outputs_at_different_instants_each_show_their_own` (deux sorties d'un même appareil,
   deux τ différents : chacune montre son instant, la scène n'applique chaque pas qu'une fois) et
   `a_step_is_applied_once_per_device` ; **pour les disparitions et les publications complètes** : `vanished_instance_stops_drawing`,
@@ -62,7 +62,7 @@ Index : [Sommaire et validation](001-renderer-sommaire-et-validation.md)
   `added_mesh_on_a_still_entity_gets_its_placement`. **Sur Metal seulement** (une image ou un résultat
   de shader est lu) : `first_image_matches_the_reference_rasterizer`,
   `relative_position_is_millimetric_at_1e7_m`, `camera_is_read_by_address_in_every_pass` (le bloc relu
-  par chaque passe), `double_sided_surface_draws_one_sided_and_counts`,
+  par chaque passe), `double_sided_surface_draws_both_sides`,
   `two_outputs_at_different_instants_each_show_their_own`, `vanished_instance_stops_drawing`,
   `complete_publication_replaces_without_interpolating`, `visible_overflow_is_counted_and_said`,
   `mesh_pending_draws_nothing_and_counts` (aucun dessin). La
@@ -75,6 +75,10 @@ Index : [Sommaire et validation](001-renderer-sommaire-et-validation.md)
   **interrupteurs** : `a_still_view_is_switched_off_by_processor_facts_only` (aucun interrupteur ne lit
   un compte de la carte), `view_histories_do_not_advance_while_the_view_is_off` ; la table de politique :
   `unmeasured_policy_row_says_so`.
+  **Où tournent ces essais** : dans `R/src/module/switch_tests.rs`, sur la référence, pour les interrupteurs ;
+  dans `R/src/module/sealed_tests/`, sur une vraie carte, pour les images et les listes. Le banc d'essai du
+  module est interne à la crate : un fichier `R/tests/socle.rs` ne pourrait pas l'atteindre.
+  `double_sided_surface_draws_both_sides` remplace l'essai du premier lot, qui attendait une seule face.
 - `rendu-tardif` : `late_presented_instance_reads_the_late_block`, `late_out_returns_to_interpolation`.
 - `geometrie-L1` : `meshlets_respect_their_limits` ; `quantized_positions_hold_the_requested_precision` ;
   `shared_vertices_quantize_identically` (aucune fissure) ; `oversized_meshlet_is_split_or_its_grid_coarsened` ; `bounds_and_cones_are_conservative` ;

@@ -27,14 +27,29 @@ un enregistrement neutre par groupe, indice de pipeline compris, que le noyau co
 forme de l'API (demande de `gpu.md` §3.15). **Le processeur enregistre, par vue et par phase, au plus
 quatre dessins indirects**, toujours les mêmes, que le graphe garde (bandes gardées) : huit par vue.
 
-**Au premier lot** (`rendu-L1`, DEC-316) : un seul groupe, opaque à une face. Sans second groupe, il
-n'y a rien à trier : la passe des paquets ajoute chaque paquet gardé à la liste visible par un compteur
-atomique, et **écrit elle-même l'enregistrement du dessin indirect** (sommets, instances, premier
-sommet, première instance : la même forme sous Metal, Vulkan et Direct3D 12, §8) ; le processeur
-enregistre **un** dessin indirect par vue. Une surface marquée « deux faces » se trame à une face, le
-compte le dit (`render.cull.read`, `double_sided_as_one`). `rendu-L2` apporte le groupe à deux faces,
-le tri par comptage et l'encodage par le noyau commun, et retire l'écriture directe (aucun code gardé
-pour rien).
+**Précision de réalisation (`rendu-L2`).** Une vue a deux groupes : opaque à une face, puis opaque à deux
+faces. Les groupes à découpe viendront avec les matières. `rendu-L1` écrivait lui-même son seul dessin ;
+rien n'en reste.
+
+1. L'élimination compte les paquets de chaque groupe en même temps qu'elle les garde.
+2. `write_groups` (`sort_groups.slang`) additionne ces comptes : la première place de chaque groupe. Il
+   écrit aussi un enregistrement neutre par groupe.
+3. `sort_groups` range les paquets. Un groupe de fils prend ses places d'une seule addition atomique par
+   groupe de tramage.
+4. Le noyau commun de l'encodage écrit les arguments des dessins. Le processeur enregistre deux dessins par vue.
+
+- La liste d'avant le tri double la mémoire des paquets visibles.
+- L'ordre des paquets dans un groupe peut changer d'une image à l'autre. L'image n'en dépend pas : la
+  profondeur décide.
+- Un paquet au-delà de la capacité est compté et n'est pas dessiné, comme au premier lot.
+- Un groupe sans paquet dessine zéro sommet.
+- `render.cull.read` ne donne plus `double_sided_as_one` : les deux faces sont dessinées.
+
+**Précision de réalisation de la table (`rendu-L2`).** `RenderPolicy` a quatre lignes : le chemin de
+tramage, le stockage de la visibilité, l'élimination par triangle, la forme de l'occlusion. Chaque ligne dit
+`unmeasured` et donne le choix par défaut. L'élimination par triangle est éteinte sur une carte à tuiles.
+`render.policy.set` force un choix pour la session. Le moteur refuse un choix que rien ne dessine encore.
+`render.policy.measure` vient avec les bancs de chemins.
 
 **Trois chemins de tramage, une interface** (T-RND-2, `etude-rendu.md` §2.2.3, B-GPU-6). Les trois
 lisent la même liste et le même format de paquet ; la **table de politique du renderer**
