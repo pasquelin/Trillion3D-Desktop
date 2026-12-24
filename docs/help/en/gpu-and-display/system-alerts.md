@@ -19,7 +19,7 @@ t3dd call system_ui.alert.create --args '{"level":"warning","title":"Delete the 
   "message":"It cannot be undone.","buttons":[
   {"words":"Delete","role":"destructive"},
   {"words":"Cancel","role":"cancel"}]}'
-t3dd call system_ui.alert.wait --args '{"request":1,"timeout_ms":5000}'
+t3dd call system_ui.alert.wait --args '{"request":"1","timeout_ms":5000}'
 ```
 
 To tell something, give the title alone: the system adds its own button (OK, in the language of the

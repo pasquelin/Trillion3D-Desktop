@@ -24,6 +24,10 @@ pub struct NotificationRequest {
     pub body: String,
 }
 
+/// Fixed (format): the word of a program without a bundle, in an event; before it, 0 for the setting off
+/// and 1 for a system not served.
+const NO_BUNDLE_WORD: u64 = 2;
+
 /// Why the system shows no notification.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NotificationRefusal {
@@ -45,12 +49,12 @@ impl NotificationRefusal {
         }
     }
 
-    /// Fixed (format): its word in an event.
+    /// Its word in an event.
     pub const fn word(self) -> u64 {
         match self {
             Self::Disabled => 0,
             Self::Unavailable => 1,
-            Self::NoBundle => 2,
+            Self::NoBundle => NO_BUNDLE_WORD,
         }
     }
 }

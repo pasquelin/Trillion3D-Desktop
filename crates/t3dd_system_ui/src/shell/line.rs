@@ -1,16 +1,18 @@
-//! The one line the module hands the loop of the windows: the headers first, then the alerts.
+//! The one line the module hands the loop of the windows: the headers first, then the other
+//! parts.
 
 use t3dd_base::Nanos;
 use t3dd_math::PAIR_PARTS;
 use t3dd_platform::{HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowId};
 
-use super::alert::line::AlertsLine;
+use super::SystemPart;
 use super::header::line::ButtonsLine;
 
 /// The line of the module `system_ui`.
 pub(crate) struct SystemLine {
     pub(crate) header: ButtonsLine,
-    pub(crate) alerts: AlertsLine,
+    /// The others, in the order they are served.
+    pub(crate) parts: Vec<Box<dyn SystemPart>>,
 }
 
 impl HeaderLine for SystemLine {
@@ -22,7 +24,9 @@ impl HeaderLine for SystemLine {
         now: Nanos,
     ) {
         if moment == HeaderMoment::Closing {
-            self.alerts.closing(id);
+            for part in &mut self.parts {
+                part.closing(id);
+            }
         }
         self.header.moment(id, moment, window, now);
     }
@@ -46,17 +50,17 @@ impl HeaderLine for SystemLine {
 
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
         self.header.serve(windows, now);
-        self.alerts.serve(windows, now);
+        for part in &mut self.parts {
+            part.serve(windows, now);
+        }
     }
 
     fn due(&self) -> Option<Nanos> {
-        [self.header.due(), self.alerts.due()]
-            .into_iter()
-            .flatten()
-            .min()
+        let parts = self.parts.iter().filter_map(|part| part.due());
+        parts.chain(self.header.due()).min()
     }
 
     fn ended(&self) -> bool {
-        self.header.ended() && self.alerts.ended()
+        self.header.ended() && self.parts.iter().all(|part| part.ended())
     }
 }

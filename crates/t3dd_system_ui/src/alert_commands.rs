@@ -345,7 +345,7 @@ mod set {
         priority = interactive,
         prepared_at_boundary = alert_wait_prepare,
         errors(ALERT_UNKNOWN),
-        example(args = "{\"request\":1,\"timeout_ms\":1000}"),
+        example(args = "{\"request\":\"1\",\"timeout_ms\":1000}"),
     )]
     fn system_ui_alert_wait(
         args: &AlertWaitArgs,
@@ -403,7 +403,7 @@ mod set {
         scope = global,
         idempotent,
         errors(ALERT_UNKNOWN),
-        example(args = "{\"request\":1}"),
+        example(args = "{\"request\":\"1\"}"),
     )]
     fn system_ui_alert_destroy(
         args: &AlertDestroyArgs,

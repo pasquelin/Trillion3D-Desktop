@@ -233,7 +233,10 @@ fn serve(client: &WindowClient, ui: &SystemUi, events: Events) -> Result<(), Eng
                     event.emit([slot, u64::from(generation), sends, 0, 0, 0]);
                 }),
             );
-            Box::new(SystemLine { header, alerts })
+            Box::new(SystemLine {
+                header,
+                parts: vec![Box::new(alerts)],
+            })
         }))
         .map_err(|error| error.0)
 }

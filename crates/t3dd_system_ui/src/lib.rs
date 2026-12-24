@@ -27,11 +27,6 @@
 
 pub mod alert;
 pub(crate) mod alert_commands;
-#[cfg(all(
-    target_os = "macos",
-    any(test, all(feature = "test-support", debug_assertions))
-))]
-pub mod alert_test_support;
 pub(crate) mod commands;
 pub mod module;
 #[cfg(test)]
@@ -42,6 +37,11 @@ pub mod settings;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod shell;
 pub mod state;
+#[cfg(all(
+    target_os = "macos",
+    any(test, all(feature = "test-support", debug_assertions))
+))]
+pub mod test_support;
 
 pub use alert::{
     AlertAnswer, AlertButton, AlertLevel, AlertOrigin, AlertRequest, AlertRole, AlertState,

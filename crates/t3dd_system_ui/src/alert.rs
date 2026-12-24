@@ -20,6 +20,7 @@ use t3dd_base::{EngineError, ErrorMessage};
 use t3dd_platform::WindowId;
 
 use crate::codes;
+use crate::settings::OsDialogSettings;
 use crate::state::SystemUi;
 
 /// Fixed (structure): the most buttons of an alert: past three, a person no longer reads them.
@@ -185,6 +186,10 @@ impl AlertRequest {
     }
 }
 
+/// Fixed (format): the word of an answer the system gave, in an event; before it, 0 for a person and 1
+/// for a command.
+const SYSTEM_WORD: u64 = 2;
+
 /// Who answered an alert.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AlertOrigin {
@@ -206,12 +211,12 @@ impl AlertOrigin {
         }
     }
 
-    /// Fixed (format): its word in an event.
+    /// Its word in an event.
     pub const fn word(self) -> u64 {
         match self {
             Self::Person => 0,
             Self::Command => 1,
-            Self::System => 2,
+            Self::System => SYSTEM_WORD,
         }
     }
 }
@@ -329,15 +334,15 @@ impl AlertShared {
         parent: Option<WindowId>,
         alert: AlertRequest,
         state: AlertState,
-        [queue, answers_kept]: [u32; 2],
+        rooms: &OsDialogSettings,
     ) -> Result<u64, EngineError> {
         let mut requests = self.requests.locked();
         let pending = requests.pending().count();
-        if t3dd_base::saturated_u32(pending) >= queue {
+        if t3dd_base::saturated_u32(pending) >= rooms.queue {
             return Err(busy());
         }
         let mut answers = requests.kept.len() - pending;
-        while t3dd_base::saturated_u32(answers) >= answers_kept.max(1) {
+        while t3dd_base::saturated_u32(answers) >= rooms.answers_kept.max(1) {
             let oldest = requests
                 .kept
                 .iter()
@@ -357,6 +362,10 @@ impl AlertShared {
         });
         drop(requests);
         self.changed.store(true, Ordering::Release);
+        // The module stopped meanwhile: nothing would answer it any more.
+        if self.ended.load(Ordering::Acquire) {
+            self.answer(request, None, AlertOrigin::System);
+        }
         Ok(request)
     }
 
@@ -489,7 +498,9 @@ impl SystemUi {
         } else {
             AlertState::Absent
         };
-        let request = self.alerts.ask(parent, alert, state, self.alert_rooms())?;
+        let request =
+            self.alerts
+                .ask(parent, alert, state, &self.shared.values.load().os_dialog)?;
         self.windows.wake_loop();
         Ok(request)
     }
@@ -501,7 +512,8 @@ impl SystemUi {
     ) -> Result<Option<WindowId>, EngineError> {
         self.running()?;
         alert.checked()?;
-        self.alerts.has_room(self.alert_rooms()[0])?;
+        let queue = self.shared.values.load().os_dialog.queue;
+        self.alerts.has_room(queue)?;
         if let Some(parent) = alert.parent {
             self.known(parent)?;
             return Ok(Some(parent));
@@ -580,12 +592,6 @@ impl SystemUi {
             Err(unknown_alert())
         }
     }
-
-    /// `system_ui.os_dialog.queue` and `system_ui.os_dialog.answers_kept`.
-    fn alert_rooms(&self) -> [u32; 2] {
-        let values = self.shared.values.load();
-        [values.os_dialog.queue, values.os_dialog.answers_kept]
-    }
 }
 
 #[cfg(test)]
@@ -626,10 +632,19 @@ pub(crate) mod tests {
     }
 
     /// Asks `alert` over the window of the slot `window`; four wait at most, two answers kept.
+    /// Four alerts may wait, two answers are kept.
+    fn rooms() -> OsDialogSettings {
+        OsDialogSettings {
+            queue: 4,
+            answers_kept: 2,
+            ..OsDialogSettings::default()
+        }
+    }
+
     pub(crate) fn ask(alerts: &AlertShared, window: u32, alert: AlertRequest) -> u64 {
         let window = WindowId::from_raw(t3dd_base::test_support::handle_at(window));
         alerts
-            .ask(Some(window), alert, AlertState::Asked, [4, 2])
+            .ask(Some(window), alert, AlertState::Asked, &rooms())
             .unwrap_or_else(|error| panic!("the alert: {error}"))
     }
 
@@ -743,7 +758,7 @@ pub(crate) mod tests {
         for _ in 0..3 {
             ask(&alerts, 0, delete(false));
         }
-        let refused = alerts.ask(None, delete(false), AlertState::Asked, [4, 2]);
+        let refused = alerts.ask(None, delete(false), AlertState::Asked, &rooms());
         assert_eq!(refused.map_err(|error| error.code), Err(codes::BUSY));
         assert_eq!(alerts.pending().len(), 4);
     }

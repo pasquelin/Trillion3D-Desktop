@@ -11,6 +11,7 @@ use t3dd_base::Nanos;
 use t3dd_platform::{HeaderWindow, HeaderWindows, WindowId};
 
 use crate::alert::{AlertOrigin, AlertRequest, AlertShared, AlertState};
+use crate::shell::SystemPart;
 use crate::state::Shared;
 
 /// What became of an alert to show.
@@ -71,37 +72,6 @@ impl AlertsLine {
         }
     }
 
-    pub(crate) fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
-        if self.alerts.ended() {
-            for (request, _) in self.open.drain(..) {
-                self.bridge.close(request);
-            }
-            self.ended = true;
-            return;
-        }
-        let changed = self.alerts.take_changed();
-        if !changed && self.open.is_empty() && self.again.is_none() {
-            return;
-        }
-        let (alerts, bridge) = (&self.alerts, &mut self.bridge);
-        let mut closed = false;
-        self.open.retain(|&(request, window)| {
-            if windows.window(window).is_none() {
-                alerts.answer(request, None, AlertOrigin::System);
-            }
-            let stays = alerts.waits(request);
-            if !stays {
-                bridge.close(request);
-                closed = true;
-            }
-            stays
-        });
-        if changed || closed || self.again.is_some_and(|again| again <= now) {
-            self.again = None;
-            self.open_next(windows, now);
-        }
-    }
-
     /// Shows the first alert that waits over each window that has none.
     fn open_next(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
         let mut taken: Vec<WindowId> = self.open.iter().map(|&(_, window)| window).collect();
@@ -146,9 +116,42 @@ impl AlertsLine {
             }
         }
     }
+}
 
-    /// The window `window` is about to close: its alert goes before it.
-    pub(crate) fn closing(&mut self, window: WindowId) {
+impl SystemPart for AlertsLine {
+    /// Allocates nothing while nothing changed.
+    fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
+        if self.alerts.ended() {
+            for (request, _) in self.open.drain(..) {
+                self.bridge.close(request);
+            }
+            self.ended = true;
+            return;
+        }
+        let changed = self.alerts.take_changed();
+        if !changed && self.open.is_empty() && self.again.is_none() {
+            return;
+        }
+        let (alerts, bridge) = (&self.alerts, &mut self.bridge);
+        let mut closed = false;
+        self.open.retain(|&(request, window)| {
+            if windows.window(window).is_none() {
+                alerts.answer(request, None, AlertOrigin::System);
+            }
+            let stays = alerts.waits(request);
+            if !stays {
+                bridge.close(request);
+                closed = true;
+            }
+            stays
+        });
+        if changed || closed || self.again.is_some_and(|again| again <= now) {
+            self.again = None;
+            self.open_next(windows, now);
+        }
+    }
+
+    fn closing(&mut self, window: WindowId) {
         let (alerts, bridge) = (&self.alerts, &mut self.bridge);
         self.open.retain(|&(request, of)| {
             if of == window {
@@ -159,11 +162,11 @@ impl AlertsLine {
         });
     }
 
-    pub(crate) fn due(&self) -> Option<Nanos> {
+    fn due(&self) -> Option<Nanos> {
         self.again
     }
 
-    pub(crate) fn ended(&self) -> bool {
+    fn ended(&self) -> bool {
         self.ended
     }
 }

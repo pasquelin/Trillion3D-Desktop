@@ -13,6 +13,7 @@ use super::line::{AlertsBridge, AlertsLine, Opening, Pressed};
 use crate::alert::tests::{Heard, ask, delete, shared};
 use crate::alert::{AlertAnswer, AlertOrigin, AlertRequest, AlertShared, AlertState};
 use crate::settings::Values;
+use crate::shell::SystemPart;
 use crate::state::Shared;
 
 /// What the system of the tests was asked, and what it answers.
