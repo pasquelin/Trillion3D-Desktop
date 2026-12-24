@@ -15,11 +15,14 @@ use t3dd_platform::WindowId;
 
 use crate::codes;
 use crate::settings::OsDialogSettings;
-use crate::state::SystemUi;
+use crate::state::{Shared, SystemUi};
 
 /// Fixed (format): the word of an answer the system gave, in an event; before it, 0 for a person and 1
 /// for a command.
 const SYSTEM_WORD: u64 = 2;
+
+/// Fixed (format): the state a `wait` command gives of a box not answered yet.
+pub(crate) const PENDING: &str = "pending";
 
 /// Who answered a box of the system.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,6 +114,15 @@ impl<R: Asked> Requests<R> {
     fn pending(&self) -> impl Iterator<Item = &Kept<R>> {
         self.kept.iter().filter(|kept| R::waits(&kept.state))
     }
+
+    /// How many wait for an answer; one more is refused when `queue` of them do.
+    fn room(&self, queue: u32) -> Result<usize, EngineError> {
+        let pending = self.pending().count();
+        if t3dd_base::saturated_u32(pending) >= queue {
+            return Err(busy());
+        }
+        Ok(pending)
+    }
 }
 
 /// What the threads share of the boxes of one kind.
@@ -154,10 +166,7 @@ impl<R: Asked> AskedShared<R> {
         rooms: &OsDialogSettings,
     ) -> Result<u64, EngineError> {
         let mut requests = self.requests.locked();
-        let pending = requests.pending().count();
-        if t3dd_base::saturated_u32(pending) >= rooms.queue {
-            return Err(busy());
-        }
+        let pending = requests.room(rooms.queue)?;
         let mut answers = requests.kept.len() - pending;
         while t3dd_base::saturated_u32(answers) >= rooms.answers_kept.max(1) {
             let oldest = requests.kept.iter().position(|kept| !R::waits(&kept.state));
@@ -185,11 +194,13 @@ impl<R: Asked> AskedShared<R> {
 
     /// Refuses one more when `queue` of them wait for an answer.
     pub(crate) fn has_room(&self, queue: u32) -> Result<(), EngineError> {
-        let pending = self.requests.locked().pending().count();
-        if t3dd_base::saturated_u32(pending) >= queue {
-            return Err(busy());
-        }
+        self.requests.locked().room(queue)?;
         Ok(())
+    }
+
+    /// How many wait for an answer.
+    pub(crate) fn waiting(&self) -> u32 {
+        t3dd_base::saturated_u32(self.requests.locked().pending().count())
     }
 
     /// Where `request` stands; none when it is not kept.
@@ -234,6 +245,16 @@ impl<R: Asked> AskedShared<R> {
         true
     }
 
+    /// Closes the box `request` for a command, by what loses nothing; nothing when it is answered
+    /// already. Whether it is kept.
+    pub(crate) fn close(&self, request: u64) -> bool {
+        let kept = self.requests.locked().of(request).is_some();
+        if kept {
+            self.answer(request, None, AnswerOrigin::Command);
+        }
+        kept
+    }
+
     /// The requests that wait for an answer, the oldest first.
     pub(crate) fn pending(&self) -> Vec<Kept<R>> {
         self.requests.locked().pending().cloned().collect()
@@ -270,7 +291,33 @@ impl<R: Asked> AskedShared<R> {
 
     /// Whether `request` still waits for an answer.
     pub(crate) fn waits(&self, request: u64) -> bool {
-        self.view(request).is_some_and(|kept| R::waits(&kept.state))
+        let mut requests = self.requests.locked();
+        requests
+            .of(request)
+            .is_some_and(|kept| R::waits(&kept.state))
+    }
+}
+
+/// What the preparation of a `wait` command hands its job: the boxes of one kind, and the longest wait.
+pub(crate) struct WaitJob<R: Asked> {
+    asked: Arc<AskedShared<R>>,
+    wait_max: Duration,
+}
+
+impl<R: Asked> WaitJob<R> {
+    pub(crate) fn new(asked: &Arc<AskedShared<R>>, shared: &Shared) -> Self {
+        let wait_max = shared.values.load().os_dialog.wait_max_ms;
+        Self {
+            asked: Arc::clone(asked),
+            wait_max: Duration::from_millis(u64::from(wait_max)),
+        }
+    }
+
+    /// Where `request` stands once it is answered, or after `timeout_ms`, the longest wait at most;
+    /// none when it is not kept.
+    pub(crate) fn waited(&self, request: u64, timeout_ms: u32) -> Option<R::State> {
+        let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.wait_max);
+        self.asked.waited(request, timeout)
     }
 }
 

@@ -58,7 +58,10 @@ impl SheetsBridge<AlertRequest> for Double {
     }
 }
 
-impl HeaderWindow for Double {
+/// A window of the tests, which no box of the system reads.
+pub(crate) struct StillWindow;
+
+impl HeaderWindow for StillWindow {
     fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
         None
     }
@@ -81,7 +84,7 @@ impl HeaderWindows for Double {
         if self.0.borrow().gone.contains(&id.raw().index()) {
             return None;
         }
-        Some(self)
+        Some(&StillWindow)
     }
 }
 

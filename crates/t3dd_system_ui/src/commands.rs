@@ -1,7 +1,8 @@
 //! The commands of the domain `system_ui` and its event.
 
 pub(crate) use set::{
-    BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, file_dialog_path, path_name, window_of,
+    BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, file_dialog_path, path_name, planned,
+    window_of,
 };
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
@@ -32,6 +33,14 @@ mod set {
     /// `blocked`: the interface draws none in its place.
     pub(crate) const fn file_dialog_path(served: bool) -> &'static str {
         if served { "system" } else { "blocked" }
+    }
+
+    /// The plan of a command, which `summary` says whole.
+    pub(crate) fn planned(summary: &str) -> Plan {
+        Plan {
+            summary: summary.to_owned(),
+            ..Plan::default()
+        }
     }
 
     /// An exit from the full screen a command asked, not finished yet.
@@ -116,9 +125,9 @@ mod set {
                 available,
                 reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
                 alert: path_name(available).to_owned(),
-                alerts_waiting: t3dd_base::saturated_u32(state.ui.alerts().len()),
+                alerts_waiting: state.ui.alerts.waiting(),
                 file_dialog: file_dialog_path(available).to_owned(),
-                file_dialogs_waiting: t3dd_base::saturated_u32(state.ui.file_dialogs().len()),
+                file_dialogs_waiting: state.ui.file_dialogs.waiting(),
                 buttons_unplaced: count(&counts.unplaced),
                 full_screen_unheld: count(&counts.unheld),
                 full_screen_bar_not_hidden: count(&counts.bar_not_hidden),
@@ -321,15 +330,11 @@ mod set {
     ) -> Result<Plan, CommandError> {
         let (_, row) =
             ctx.with_module_state::<SystemUiState, _>(|state| args.checked(&state.ui))??;
-        let summary = if row.is_some() {
+        Ok(planned(if row.is_some() {
             "the buttons of the system would be centred in the row"
         } else {
             "the buttons would go back where the system puts them"
-        };
-        Ok(Plan {
-            summary: summary.to_owned(),
-            ..Plan::default()
-        })
+        }))
     }
 
     /// One zone of a header, as `system_ui.header.get` says it.

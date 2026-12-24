@@ -10,6 +10,7 @@ mod set {
 
     use crate::alert_commands::{MESSAGE_MAX_BYTES, NAME_MAX_BYTES, TITLE_MAX_BYTES, level_of};
     use crate::codes::{NOTIFICATION_INVALID, UNAVAILABLE};
+    use crate::commands::planned;
     use crate::module::SystemUiState;
     use crate::notification::{NotificationAnswer, NotificationRequest};
 
@@ -91,11 +92,9 @@ mod set {
             state.ui.checked_notification(&notification)
         })?
         .map_err(CommandError)?;
-        Ok(Plan {
-            summary: "the notification would be refused: system_ui.notification.status says why"
-                .to_owned(),
-            ..Plan::default()
-        })
+        Ok(planned(
+            "the notification would be refused: system_ui.notification.status says why",
+        ))
     }
 
     /// What `system_ui.notification.status` answers.

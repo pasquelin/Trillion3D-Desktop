@@ -342,11 +342,11 @@ impl SystemUi {
     ///
     /// `system_ui.alert.unknown`.
     pub fn close_alert(&self, request: u64) -> Result<(), EngineError> {
-        if self.alerts.view(request).is_none() {
-            return Err(unknown_alert());
+        if self.alerts.close(request) {
+            Ok(())
+        } else {
+            Err(unknown_alert())
         }
-        self.alerts.answer(request, None, AlertOrigin::Command);
-        Ok(())
     }
 
     /// Answers an alert the system does not show, by the button `button` of the dialog the interface

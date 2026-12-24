@@ -4,20 +4,19 @@ pub(crate) use set::{ANSWERED, CANCELLED, SET};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
-    use core::time::Duration;
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, JobCtx, JobStep, NoResult, ObserveCtx,
         Plan, Prepared,
     };
 
+    use crate::asked::{PENDING, WaitJob};
     use crate::codes::{BUSY, FILE_DIALOG_INVALID, FILE_DIALOG_UNKNOWN, UNAVAILABLE};
-    use crate::commands::{WINDOW_MAX_BYTES, file_dialog_path, window_of};
+    use crate::commands::{WINDOW_MAX_BYTES, file_dialog_path, planned, window_of};
     use crate::file_dialog::{
-        FileDialogKind, FileDialogRequest, FileDialogShared, FileDialogState, FileDialogView,
-        FileFilter, unknown_file_dialog,
+        FileDialogKind, FileDialogRequest, FileDialogState, FileDialogView, FileFilter,
+        unknown_file_dialog,
     };
     use crate::module::SystemUiState;
 
@@ -155,13 +154,6 @@ mod set {
         Ok(Applied::Done)
     }
 
-    fn planned(summary: &str) -> Plan {
-        Plan {
-            summary: summary.to_owned(),
-            ..Plan::default()
-        }
-    }
-
     /// What `system_ui.file_dialog.create` would show: the box and its window checked.
     #[plan]
     fn system_ui_file_dialog_create_plan(
@@ -285,18 +277,9 @@ mod set {
         #[reflect(path)]
         pub paths: Vec<String>,
         /// Who answered: `person`, `command` when the box was closed by one, or `system` when its
-        /// window closed.
+        /// window closed, the module stopped, or the system took it away.
         #[reflect(trusted)]
         pub origin: Option<String>,
-    }
-
-    /// Fixed (format): the state of a box of files not answered yet.
-    const PENDING: &str = "pending";
-
-    /// What the preparation hands the job: the boxes of files, and the longest wait.
-    struct FileDialogsOfJob {
-        file_dialogs: Arc<FileDialogShared>,
-        wait_max: Duration,
     }
 
     /// Wait until a box of files is answered, at most a delay; answers the paths and who chose them.
@@ -318,19 +301,11 @@ mod set {
         result: &mut FileDialogWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let handed = ctx
+        let state = ctx
             .handed()
-            .and_then(|handed| handed.downcast_ref::<FileDialogsOfJob>());
-        let state = handed.and_then(
-            |FileDialogsOfJob {
-                 file_dialogs,
-                 wait_max,
-             }| {
-                let timeout = Duration::from_millis(u64::from(args.timeout_ms)).min(*wait_max);
-                file_dialogs.waited(args.request, timeout)
-            },
-        );
-        let state = state.ok_or_else(|| CommandError(unknown_file_dialog()))?;
+            .and_then(|handed| handed.downcast_ref::<WaitJob<FileDialogRequest>>())
+            .and_then(|job| job.waited(args.request, args.timeout_ms))
+            .ok_or_else(|| CommandError(unknown_file_dialog()))?;
         let name = if let FileDialogState::Answered(answer) = &state {
             let text = |path: &PathBuf| path.to_string_lossy().into_owned();
             result.paths = answer.paths.iter().map(text).collect();
@@ -349,11 +324,10 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<Prepared, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| {
-            let wait_max = state.ui.shared.values.load().os_dialog.wait_max_ms;
-            Prepared::Job(Box::new(FileDialogsOfJob {
-                file_dialogs: Arc::clone(&state.ui.file_dialogs),
-                wait_max: Duration::from_millis(u64::from(wait_max)),
-            }))
+            Prepared::Job(Box::new(WaitJob::new(
+                &state.ui.file_dialogs,
+                &state.ui.shared,
+            )))
         })
     }
 
@@ -408,8 +382,7 @@ mod set {
 
     /// A box of files is closed, nothing chosen.
     ///
-    /// Its words: the request, then who closed it: 0 a person, 1 a command, 2 the system, whose window
-    /// closed.
+    /// Its words: the request, then who closed it: 0 a person, 1 a command, 2 the system.
     #[event_topic(name = "system_ui.file_dialog.cancelled")]
     pub(crate) type Cancelled;
 }

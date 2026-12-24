@@ -303,12 +303,11 @@ impl SystemUi {
     ///
     /// `system_ui.file_dialog.unknown`.
     pub fn close_file_dialog(&self, request: u64) -> Result<(), EngineError> {
-        if self.file_dialogs.view(request).is_none() {
-            return Err(unknown_file_dialog());
+        if self.file_dialogs.close(request) {
+            Ok(())
+        } else {
+            Err(unknown_file_dialog())
         }
-        self.file_dialogs
-            .answer(request, None, AnswerOrigin::Command);
-        Ok(())
     }
 }
 
