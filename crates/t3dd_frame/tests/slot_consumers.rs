@@ -1790,6 +1790,43 @@ fn a_consumer_added_late_gets_a_complete_publication() {
     });
 }
 
+/// Slots published before a consumer was inscribed still wait for its stage: each says only what
+/// moved in a scene it never received. It is given none of them, and the complete publication first
+/// (issue #309). Fault: those slots given (the first says a few rows, an incomplete scene shown).
+#[test]
+fn a_consumer_is_given_nothing_before_its_complete_publication() {
+    within(|| {
+        let (world, truth, _) = scene(8);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, probe) =
+            add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
+        trial::play(&mut rig, start, 0..FIRST_HOP);
+        // Two steps, each with its jump, published for a stage that asks for no image.
+        probe.stalled.store(true, Ordering::Release);
+        let images = probe.images.load(Ordering::Acquire);
+        let stalled = FIRST_HOP + 2;
+        trial::play(&mut rig, start, FIRST_HOP..stalled);
+        let now = start.saturating_add(NanoDuration(stalled * STEP_120));
+        let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), now);
+        assert_eq!(
+            probe.images.load(Ordering::Acquire),
+            images,
+            "the slots still wait"
+        );
+        probe.stalled.store(false, Ordering::Release);
+        trial::play(&mut rig, start, stalled..stalled + 30);
+        let seen = consumer.seen();
+        assert_eq!(
+            seen.slots.first().and_then(|slot| slot.completes.first()),
+            Some(&true),
+            "the complete publication first: {:?}",
+            seen.slots
+        );
+        assert_eq!(seen.completes, 1, "one complete publication");
+        assert_eq!(seen.rows, truth, "it holds every row");
+    });
+}
+
 #[test]
 fn late_channel_is_handed_to_every_consumer() {
     within(|| {

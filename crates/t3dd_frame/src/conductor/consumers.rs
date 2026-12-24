@@ -412,6 +412,9 @@ pub(crate) struct ConsumerEntry {
     pub(crate) generation: u32,
     tracks: ConsumerTracks,
     taking: Taking,
+    /// The tracks that published before it was inscribed, whose complete publication asked for it
+    /// has not come yet: it is given nothing of them before.
+    awaited: Vec<TrackId>,
     images: u64,
     steps: u64,
     /// Whether its last image lent it a slot, its reserve short: said once, when the image is
@@ -441,6 +444,9 @@ impl ConsumerEntry {
         let mut steps = 0_u32;
         for (at, slot) in taken.iter_mut().enumerate() {
             if !self.tracks.follows(slot.track()) {
+                continue;
+            }
+            if awaits_complete(&mut self.awaited, &self.taking, slot) {
                 continue;
             }
             let Ok(at) = u16::try_from(at) else {
@@ -506,6 +512,14 @@ impl ConsumerEntry {
         report.steps_given = report.steps_given.saturating_add(steps);
     }
 
+    /// The complete publication of `track` was asked for it: until it comes, a step that says only
+    /// what moved is not given to it. Off the image: it allocates.
+    pub(crate) fn await_complete(&mut self, track: TrackId) {
+        if self.tracks.follows(track) && !self.awaited.contains(&track) {
+            self.awaited.push(track);
+        }
+    }
+
     /// Whether it takes channels, and not the placements: its key marks a slot that holds no lane
     /// of them apart (`FrameSlot::mark_had`).
     #[inline]
@@ -536,6 +550,7 @@ impl ConsumerEntry {
     /// Forgets what the tracks `lives` says gone asked of its packages
     /// (`ConsumerReserve::keep_tracks`). Off the image.
     pub(crate) fn keep_tracks(&mut self, lives: &dyn Fn(TrackId) -> bool) {
+        self.awaited.retain(|track| lives(*track));
         self.consumer.reserve().keep_tracks(lives);
     }
 
@@ -543,6 +558,25 @@ impl ConsumerEntry {
     pub(crate) fn take_gone(&mut self, gone: &mut GoneLanes) {
         self.consumer.reserve().take_gone(gone);
     }
+}
+
+/// Whether `slot` comes before the complete publication a consumer that takes `taking` still awaits,
+/// `awaited` its tracks: published by a lot already on its way, or waiting for its stage, as it was
+/// inscribed. It says what moved in a scene the consumer never received: left to the other
+/// consumers. The slot that holds the complete publication ends the wait. A slot its key had whole
+/// already is given as ever, by the numbers of its steps. On the path of an image: one read once
+/// nothing is awaited, no allocation.
+#[inline]
+fn awaits_complete(awaited: &mut Vec<TrackId>, taking: &Taking, slot: &FrameSlot) -> bool {
+    let Some(at) = awaited.iter().position(|track| *track == slot.track()) else {
+        return false;
+    };
+    let steps = slot.step_index();
+    if steps.iter().any(|step| step.complete) {
+        awaited.swap_remove(at);
+        return false;
+    }
+    !(0..steps.len()).all(|step| slot.had_at(step, taking))
 }
 
 /// The entries `slots` slots taken of `steps` steps each give a consumer at most: a run per step at
@@ -963,6 +997,7 @@ impl ConsumerHall {
             generation,
             tracks: wants.tracks,
             taking,
+            awaited: Vec::new(),
             images: 0,
             steps: 0,
             short_image: false,
@@ -1491,6 +1526,7 @@ mod tests {
             generation: 0,
             tracks: ConsumerTracks::All,
             taking: JOINED_TAKING,
+            awaited: Vec::new(),
             images: 0,
             steps: 0,
             short_image: false,
