@@ -61,7 +61,7 @@ impl Desk for Double {
         self.active.get()
     }
     fn show(&self, _: &dyn HeaderWindow) -> bool {
-        false
+        true
     }
     fn publish_appearance(&mut self) {}
 }
@@ -345,6 +345,13 @@ fn a_change_of_the_owner_or_a_box_of_the_system_closes_its_surfaces() {
     bench.line.closed(owner);
     bench.serve(0);
     assert_eq!(bench.closed(), [(list, CloseCause::OwnerChanged)]);
+}
+
+/// Fault seen failing: a surface raised again left to the library of windows, which gives it the focus.
+#[test]
+fn a_surface_raised_again_is_shown_by_the_desktop() {
+    let mut bench = Bench::new(PopupSettings::default());
+    assert!(bench.line.show_raised(&StillWindow));
 }
 
 /// The settings of a pool of one window.

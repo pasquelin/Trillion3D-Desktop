@@ -1966,9 +1966,12 @@ mod tests {
             let list = child_of(&mut driven, own, ChildRole::Menu);
             let shown = |driven: &Driven| {
                 let ops = driven.log.ops();
-                let visible = |op: &&NativeOp| {
-                    matches!(op, NativeOp::Changed(_, WindowChange::Visible(true)))
-                };
+                ops.iter()
+                    .filter(|(op, _)| {
+                        matches!(op, NativeOp::Changed(_, WindowChange::Visible(true)))
+                    })
+                    .count()
+            };
                 ops.iter().filter(visible).count()
             };
             for on in [false, true, false] {
