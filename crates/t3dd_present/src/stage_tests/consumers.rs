@@ -451,6 +451,17 @@ impl Bench {
         last
     }
 
+    /// The first call of `watched` since it was inscribed that took a step, played until it comes:
+    /// a call made while the inscription ended counts, whatever the machine's load made of it.
+    #[track_caller]
+    fn first_steps(&mut self, watched: &Watched) -> CallSeen {
+        let first = |watched: &Watched| {
+            let seen = watched.seen.locked();
+            seen.iter().find(|call| !call.taken.is_empty()).cloned()
+        };
+        first(watched).unwrap_or_else(|| self.next_steps(watched))
+    }
+
     /// The stage of `window`, once published.
     fn stage_of(&self, window: WindowId) -> Option<OutputId> {
         self.output_of(window)
@@ -507,7 +518,7 @@ fn a_window_feeds_its_consumer_before_the_plan() {
     let work = OtherWork {
         recorded: Some(Box::new({
             let (reads, watched) = (Arc::clone(&reads), Arc::clone(&watched));
-            move || {
+            move |_| {
                 let drawn = shared.image.load(Ordering::Acquire);
                 let count = if watched.image.load(Ordering::Acquire) == drawn {
                     &reads.0
@@ -908,11 +919,10 @@ fn a_consumer_leaves_and_comes_back_without_the_window() {
     );
     assert_eq!(watched.calls(), calls, "no call after it left");
     let (_lease, again) = bench.inscribe(window, "scene");
-    let received = bench.next_steps(&again);
-    assert_eq!(
-        received.taken.first().map(|(_, complete)| *complete),
-        Some(true),
-        "a complete publication first"
+    let received = bench.first_steps(&again);
+    assert!(
+        received.whole,
+        "a complete publication at the first image that gives a step: {received:?}"
     );
     assert_eq!(bench.stage_of(window), Some(stage), "the stage kept");
     assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
@@ -995,11 +1005,10 @@ fn a_reload_of_present_drops_the_consumer_and_feeds_the_next_whole() {
     bench.switch_present(SwitchSense::On, ModuleState::On);
     assert!(bench.stage_added(window).is_some(), "{}", bench.status());
     let (_lease, again) = bench.inscribe(window, "scene");
-    let received = bench.next_steps(&again);
-    assert_eq!(
-        received.taken.first().map(|(_, complete)| *complete),
-        Some(true),
-        "a complete publication first"
+    let received = bench.first_steps(&again);
+    assert!(
+        received.whole,
+        "a complete publication at the first image that gives a step: {received:?}"
     );
 }
 
