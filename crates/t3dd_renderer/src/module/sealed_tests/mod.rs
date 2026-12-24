@@ -792,17 +792,23 @@ fn draw_count_does_not_grow_with_the_scene() {
 }
 
 /// A mesh of ten thousand meshlets among small ones is spread over the threads as the others are:
-/// each of its meshlets is tested once, and it shows without a hole, as the small ones do. Faults to
-/// see failing: the owner of a thread looked for among the entries of its group alone; a thread per
-/// instance.
+/// the list of the visible meshlets holds each meshlet of each instance once, as a thread per
+/// instance wrote it, and the mesh shows without a hole, as the small ones do. Faults to see failing:
+/// the owner of a thread looked for among the entries of its group alone; a meshlet written twice in
+/// the place of its neighbour.
 #[test]
 #[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
 fn meshlet_cull_balances_an_instance_with_many_meshlets() {
     within_limit(|| {
         const SMALL: u32 = 100;
         const MANY: u32 = 10_000;
+        // Without the two finer tests, everything in the field of view is in the list.
         let Some(mut rig) = open(Rules {
             visible_meshlets: Some(1 << 16),
+            tests: CullTests {
+                backface_cone: false,
+                small_meshlets: false,
+            },
             ..wide()
         }) else {
             return;
@@ -847,6 +853,18 @@ fn meshlet_cull_balances_an_instance_with_many_meshlets() {
         let seen = rig.seen(0, view);
         assert_eq!(seen.counts.meshlets_tested, meshlets + SMALL);
         assert_eq!(seen.counts.meshlets_overflow, 0);
+        let mut listed: Vec<(u32, u32)> = seen.visible_meshlets().collect();
+        listed.sort_unstable();
+        let expected: Vec<(u32, u32)> = rig.with_scene(|scene| {
+            let meshlets_of = |slot| {
+                let mesh = scene.model.instance(slot)?.record.mesh;
+                Some(scene.model.meshes().get(mesh)?.record.meshlet_count)
+            };
+            (0..scene.model.reached())
+                .flat_map(|slot| (0..meshlets_of(slot).unwrap_or(0)).map(move |rank| (slot, rank)))
+                .collect()
+        });
+        assert!(listed == expected, "each meshlet once");
         let shows = shown(&rig, &seen);
         assert_eq!(shows.len(), SMALL as usize + 1);
         // Three metres at nine metres, in an image of 240 lines and sixty degrees: 69 pixels a side.

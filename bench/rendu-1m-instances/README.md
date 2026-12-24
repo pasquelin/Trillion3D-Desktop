@@ -36,7 +36,8 @@ image va dans une sortie sans fenêtre, celle de l'exemple `p3-premiere-scene`.
 
 Il ne mesure pas :
 
-- le temps de la carte par passe : la couche de la carte ne rend pas encore ses instants ;
+- le temps de la carte par passe : `gpu.timing.get` le donne sous Metal 4, mais le banc ne le lit pas
+  encore (#319) ;
 - l'image montrée dans une fenêtre : la cadence de l'écran cacherait celle de la carte ;
 - les instances qui bougent : d'autres bancs du plan le font ;
 - la tête de l'image, qui applique les changements de la scène : la scène est figée. Le temps

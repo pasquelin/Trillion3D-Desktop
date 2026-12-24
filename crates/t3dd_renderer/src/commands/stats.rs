@@ -4,8 +4,7 @@ use crate::scene::at;
 use crate::state::{ImageStats, RenderModule};
 
 /// Fixed (format): why no time of the card is given.
-const NO_CARD_TIME: &str =
-    "the times of the graphics card per pass are measured, but not read back from it yet";
+const NO_CARD_TIME: &str = "the times of the graphics card are not joined to these images yet; under Metal 4, gpu.timing.get gives them by pass";
 
 /// The arguments of `render.stats.read`.
 #[t3dd_command::command_args]
@@ -67,7 +66,8 @@ impl StatsEntry {
 pub(crate) struct StatsReadResult {
     /// The images of the outputs, the newest first.
     pub images: Vec<StatsEntry>,
-    /// The times of the graphics card per pass, in nanoseconds; empty until they are read back.
+    /// The times of the graphics card per pass, in nanoseconds; empty: `gpu.timing.get` gives
+    /// them, not joined to these images yet.
     pub card_ns: Vec<u64>,
     /// Why there are none.
     pub card_why: String,

@@ -73,7 +73,7 @@ capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; `geometry.*
   |----------|-------------------------------------------|--------------|-----|
   | `render.status` | l'état de chaque pipeline, les chemins retenus et leur raison, `policy` (`unmeasured`), `changes_applied`, `waiting`, `mesh_pending`, `overflow`, les passes toujours enregistrées | les mobiles | `rendu-mobiles` |
   | `render.scene.get` | `triangles`, `visible_capacity`, `sent_bytes` (la dernière image partie), la mémoire par tableau | les parts immobile et mobile des instances | `rendu-mobiles` |
-  | `render.view.get` | `resources` (textures et listes, leur place, leurs octets), `drawn_px` | le coût de la dernière image par passe | les temps de la carte (`metal-L2`, #179) |
+  | `render.view.get` | `resources` (textures et listes, leur place, leurs octets), `drawn_px` | le coût de la dernière image par passe | les temps de la carte, que `gpu.timing.get` donne déjà par passe sous Metal 4 (#319) |
   | `render.cull.read` | `images?` : les dernières images, la plus récente d'abord ; une seule sans cet argument | les blocs ; les comptes par phase | `rendu-blocs` ; `rendu-occlusion` |
 - **Nom de la lecture de l'élimination** : `render.cull.read`. Le dernier mot d'une commande est un verbe de la
   liste fermée (`t3dd_command::grammar::VERBS`) ; « stats » n'en est pas un, et la compilation le refuse.
@@ -102,8 +102,14 @@ capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; `geometry.*
 - **`render.scene.trim`** refait les tableaux de la scène à leur juste taille. Les objets reviennent à
   l'image à mesure que les tableaux s'envoient.
 - **`render.stats.read`** compte par sortie : changements, octets envoyés, passes enregistrées, gardées et
-  sautées, images perdues. Les temps de la carte sont vides, et `card_why` dit pourquoi (#179).
+  sautées, images perdues. Les temps de la carte y sont vides, et `card_why` dit pourquoi. Sous Metal 4,
+  `gpu.timing.get` donne déjà le temps de chaque passe. Le relier aux images du rendu reste à faire (#319).
 - **`render.policy.set`** force une ligne pour la session. Elle refuse un choix que rien ne dessine encore.
+- **`render.policy.list`** ne rend pas encore la date de la mesure, que le tableau promet. Aucune ligne n'est
+  mesurée aujourd'hui. La date vient avec `render.policy.measure`, dans le lot `rendu-occlusion`.
+- **`render.mesh.create`** rend le nom et la forme, et non la clé du maillage que le tableau promet. Le nom
+  suffit à `render.mesh.get`, à `render.mesh.destroy` et aux entités. La place du maillage n'existe pas encore
+  à ce moment : `render.mesh.get` la donne quand une vue montre le monde. Rendre la clé reste à faire (#323).
 
 ### Réglages
 

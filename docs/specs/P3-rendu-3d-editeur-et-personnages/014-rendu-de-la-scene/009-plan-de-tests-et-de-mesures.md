@@ -71,13 +71,15 @@ Index : [Sommaire et validation](001-renderer-sommaire-et-validation.md)
 - `rendu-L2` (le socle complet) : `still_view_submits_none_of_its_passes` ;
   `draw_count_does_not_grow_with_the_scene` ; `opaque_one_and_two_sided_groups_sort_in_order` ;
   `meshlet_cull_balances_an_instance_with_many_meshlets` (un maillage de 10⁴ paquets parmi des petits :
-  même liste visible que la forme du premier lot) ; `more_meshlets_than_a_sum_holds_are_refused` ; `backface_cone_and_small_meshlet_never_drop_a_covered_pixel` ;
+  même liste visible que la forme du premier lot : chaque paquet de chaque objet, une fois) ; `more_meshlets_than_a_sum_holds_are_refused` ; `backface_cone_and_small_meshlet_never_drop_a_covered_pixel` ;
   **interrupteurs** : `a_still_view_is_switched_off_by_processor_facts_only` (aucun interrupteur ne lit
   un compte de la carte), `view_histories_do_not_advance_while_the_view_is_off` ; la table de politique :
   `unmeasured_policy_row_says_so`.
   **Où tournent ces essais** : dans `R/src/module/switch_tests.rs`, sur la référence, pour les interrupteurs ;
   dans `R/src/module/sealed_tests/`, sur une vraie carte, pour les images et les listes. Le banc d'essai du
   module est interne à la crate : un fichier `R/tests/socle.rs` ne pourrait pas l'atteindre.
+  Les commandes se jouent par le registre dans `R/src/module/command_tests.rs`, un essai par commande
+  (`scene_trim_is_played_through_the_registry` et les cinq suivants).
   `double_sided_surface_draws_both_sides` remplace l'essai du premier lot, qui attendait une seule face.
 - `rendu-tardif` : `late_presented_instance_reads_the_late_block`, `late_out_returns_to_interpolation`.
 - `geometrie-L1` : `meshlets_respect_their_limits` ; `quantized_positions_hold_the_requested_precision` ;

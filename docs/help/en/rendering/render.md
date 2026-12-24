@@ -171,8 +171,9 @@ asks it). Each path says how it was decided (`policy`).
 
 `render.stats.read` gives what the last images did: the changes applied, the bytes sent, the passes
 recorded, taken again and left out, the images lost. An entry counts one image, or several when they
-followed one another too fast (`images`). The times of the graphics card per pass are not read back
-yet: `card_ns` is empty, and `card_why` says it.
+followed one another too fast (`images`). The times of the graphics card per pass are not joined
+to these images yet: `card_ns` is empty, and `card_why` says it. Under Metal 4, `gpu.timing.get` gives them
+(see [The time of the graphics card](../gpu-and-display/gpu-timing.md)).
 
 `render.instance.list` gives the instances by pages: give `next_cursor` as `cursor` until it is 0. A
 page may be empty before the last one. `mesh`, `layers`, `device` and `view` keep only some.
