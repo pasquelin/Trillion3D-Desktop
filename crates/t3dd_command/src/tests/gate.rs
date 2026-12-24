@@ -49,7 +49,7 @@ fn module_states_reported() -> Outcome {
 #[test]
 fn an_end_read_later_is_pending_and_names_its_reader() -> Outcome {
     let registry = registry()?;
-    let mut envelope = crate::envelope::Envelope::link_interrupted(InvocationId::NONE);
+    let mut envelope = crate::envelope::Envelope::link_interrupted(crate::ids::InvocationId::NONE);
     envelope.error = None;
     crate::gate::finish(&mut envelope, Ok(Applied::ReadLater("demo.get")));
     let written: serde_json::Value = serde_json::from_str(&envelope.to_json(&registry))?;
