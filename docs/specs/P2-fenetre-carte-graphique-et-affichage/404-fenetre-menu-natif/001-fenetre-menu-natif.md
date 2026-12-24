@@ -58,7 +58,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 8. **L'origine** dit une personne ou une commande. Une commande choisit une ligne par `system_ui.menu.simulate`. Une ligne grisée est refusée, comme à une personne.
 9. **Les images des lignes** se donnent en Rust seulement. Une commande ne les porte pas. Une image dont les pixels ne remplissent pas le carré est refusée.
 10. **Le temps du fil principal** est dit par `system_ui.status` (`context_menu_held_ms`), et non par `window.main_busy_ms` (14.7) : cette mesure n'existe pas, et le module `window` appartient à un autre lot.
-11. **Le réglage `system_ui.app_menu.layout`** (14.8) n'est pas déclaré : il ne sert que Windows et Linux, et attend la question 13.
+11. **Le réglage `system_ui.app_menu.layout`** (14.8) n'est pas déclaré : il ne sert que Windows et Linux, et viendra avec leur part.
 12. **Aucun `unsafe` neuf.** `muda` ouvre un menu en un point par un appel `unsafe`. Le service reprend donc le menu à AppKit : il le pose comme barre, le relit, puis remet la barre d'avant, dans le même tour. AppKit l'ouvre ensuite par un appel sûr.
 13. **Le menu reste sur l'écran** qui contient le point demandé : son coin est ramené dans la partie visible.
 14. **Ouvre le menu au relâcher du bouton.** Le menu du système prend tous les gestes de la souris. Ouvert à l'appui, il garde le relâcher, et l'interface croit le bouton tenu.
@@ -74,14 +74,23 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 3. La barre : [`mainMenu`](https://developer.apple.com/documentation/appkit/nsapplication/mainmenu), que l'application lit et change.
 4. La bibliothèque des menus : [`muda`](https://docs.rs/muda), version 0.21 déjà prise par le dépôt ; un seul lecteur des clics par processus.
 
+## Choix du mainteneur
+
+| Date | Question | Ses mots | Ce que cela fixe |
+|------|----------|----------|------------------|
+| 2026-12-24 | 13 : où va le menu de l'application sous Windows et Linux | « Icône à gauche (Recommandé) » | Choix (a). Une icône, à gauche de notre en-tête, ouvre le menu de fenêtre de Windows. Fichier, Édition… y sont ajoutés en sous-menus. Sous Linux : la barre du haut de l'écran sur KDE, notre propre menu sur GNOME. |
+| 2026-12-24 | 19 : les surfaces du système sous Linux | « Les nôtres (Recommandé) » | Sous Linux, nous dessinons les menus du clic droit. |
+
+Ce lot n'écrit aucun code pour Windows ni pour Linux. Sa ligne du plan reste ouverte pour cette part.
+
 ## Attend
 
-- Question 13 (ouverte, Windows et Linux seulement) : où va le menu de l'application (Fichier, Édition, Fenêtre…) maintenant que l'en-tête est le nôtre ? Reportée (DEC-276) : posée au mainteneur au départ de ce lot. Rien de la part Windows et Linux ne se code avant sa réponse ; la part macOS n'en dépend pas.
+- Question 13 : répondue le 2026-12-24 (voir « Choix du mainteneur »). La part Windows et Linux reste à écrire.
 - Ce lot et `apple-pont-L1` et `win32-pont-L1` se partagent `src/shell/**` des deux ponts (`002-boucle-d-image` A14, selon le tableau des fichiers possédés).
 
 ## Rapport
 
-**La part macOS est codée. Aucun menu ne s'est encore ouvert dans une vraie fenêtre.** Les parts Windows et Linux ne sont pas faites : elles attendent la question 13. Là, le service répond « non disponible » par son nom.
+**La part macOS est codée. Aucun menu ne s'est encore ouvert dans une vraie fenêtre.** Les parts Windows et Linux ne sont pas faites : le mainteneur a choisi leur forme le 2026-12-24 (« Choix du mainteneur »). Là, le service répond « non disponible » par son nom.
 
 | Critère de fin | Résultat |
 |----------------|----------|
@@ -120,4 +129,4 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 8. Grise un menu dont une ligne active a un raccourci. Vérifie que ce raccourci ne choisit rien.
 9. Avec deux écrans, pose la fenêtre à cheval. Vérifie que le menu s'ouvre sous le pointeur, de chaque côté.
 
-**Reste** : la passe en fenêtre vraie ; les parts Windows et Linux (question 13) ; l'emploi par l'éditeur (spec 358).
+**Reste** : la passe en fenêtre vraie ; les parts Windows et Linux, à écrire selon « Choix du mainteneur » ; l'emploi par l'éditeur (spec 358).
