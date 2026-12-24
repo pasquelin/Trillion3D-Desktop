@@ -903,7 +903,7 @@ pub(crate) mod tool_commands {
             words.extend(context.private_folder_words.iter().cloned());
         } else if let Some(named) = host.and_then(|host| {
             host.remote()
-                .map(|remote| crate::hosts::lasting_name(remote.announcement()))
+                .map(|remote| crate::hosts::lasting_name(&remote.announcement()))
         }) {
             words.push(format!("--{}", crate::terminal::ATTACH));
             words.push(named);

@@ -850,7 +850,7 @@ fn serve_server(
         let _told = stopped.send(());
     }));
     let (announcement, no_host) = match attach(context, asked, identity_of(&cli, false), &cli) {
-        Ok(remote) => (Some(remote.announcement().clone()), None),
+        Ok(remote) => (Some(remote.announcement()), None),
         Err(refused) if asked.is_some() => {
             let envelope = refused_envelope(served, refused);
             output.write(&envelope);
@@ -1650,7 +1650,7 @@ fn serve_mcp(
     let Some(gate) = open_gate(served, source, &settings, &threads) else {
         return exit_status::FAILED;
     };
-    let announcement = remote.as_ref().map(|remote| remote.announcement().clone());
+    let announcement = remote.as_ref().map(|remote| remote.announcement());
     let host = Arc::new(ToolHost::new(
         Box::new(gate.clone()),
         served.commands(),

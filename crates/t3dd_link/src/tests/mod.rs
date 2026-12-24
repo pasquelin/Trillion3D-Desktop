@@ -227,13 +227,9 @@ pub(crate) fn new_folder(kind: &str) -> TestFolder {
 
 /// `settings`, their folder set to the private folder of the endpoint of a test in `scratch`.
 fn settings_in(scratch: &TestFolder, settings: LinkSettings) -> Outcome<LinkSettings> {
-    Ok(LinkSettings {
-        socket_dir: private_dir(scratch)
-            .to_str()
-            .ok_or("the temporary folder is not text")?
-            .to_owned(),
-        ..settings
-    })
+    let dir = private_dir(scratch);
+    let dir = dir.to_str().ok_or("the temporary folder is not text")?;
+    Ok(settings.with_socket_dir(dir.to_owned()))
 }
 
 /// The host the endpoints of the tests describe.

@@ -3,12 +3,13 @@
 //! call in flight, so that no lock is held while a call waits for its answer; the catalogue read
 //! once per fingerprint and kept on the disk; the bound of the host compared to the tool's. When
 //! the tool stops, every call in flight is cut ([`RemoteHost::cut`]): none waits for its answer
-//! past the stop.
+//! past the stop. A process that opened its entry point again (an editor whose project changed) is
+//! reached again by itself.
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -35,8 +36,8 @@ const CACHED_SUFFIX: &str = t3dd_base::JSON_EXTENSION;
 
 /// A host reached through the link.
 pub(crate) struct RemoteHost {
-    announcement: HostAnnouncement,
-    token: SessionToken,
+    /// Where it is reached today: replaced when its process opened its entry point again.
+    reach: Mutex<Arc<Reach>>,
     identity: ClientIdentity,
     /// How long a call waits for its answer.
     timeout: Duration,
@@ -54,6 +55,29 @@ pub(crate) struct RemoteHost {
     next_call: AtomicU64,
     /// Cut: every call in flight was cut, every call after is refused `Interrupted`.
     cut: AtomicBool,
+}
+
+/// An entry point of the host: what it announced, and its token.
+struct Reach {
+    announcement: HostAnnouncement,
+    token: SessionToken,
+    /// The generations of the catalogue the entry points before it had reached: one opened after
+    /// counts from nothing again, and the generation the tool reads never goes back.
+    before: u64,
+}
+
+impl Reach {
+    /// A connection welcomed here as `identity`, and what cuts it.
+    fn connected(&self, identity: &ClientIdentity) -> Result<(LinkClient, LinkCutter), LinkError> {
+        let client = LinkClient::attach_as(&self.announcement, &self.token, identity)?;
+        let cutter = client.cutter()?;
+        Ok((client, cutter))
+    }
+
+    /// The generation of the catalogue the welcome of `client` said.
+    fn generation(&self, client: &LinkClient) -> u64 {
+        self.before.saturating_add(client.generation())
+    }
 }
 
 /// A call in flight.
@@ -75,7 +99,7 @@ fn place_of(cancelled: &AtomicBool) -> usize {
 impl std::fmt::Debug for RemoteHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteHost")
-            .field("pid", &self.announcement.pid)
+            .field("pid", &self.announcement().pid)
             .field("generation", &self.generation.load(Ordering::Acquire))
             .finish_non_exhaustive()
     }
@@ -94,13 +118,16 @@ impl RemoteHost {
         timeout: Duration,
     ) -> Result<Self, LinkError> {
         let token = announcement.read_token()?;
-        let first = LinkClient::attach_as(&announcement, &token, &identity)?;
-        let generation = AtomicU64::new(first.generation());
-        let person_wait = Mutex::new(first.person_wait());
-        let first_cutter = first.cutter()?;
-        Ok(Self {
+        let reach = Reach {
             announcement,
             token,
+            before: 0,
+        };
+        let (first, first_cutter) = reach.connected(&identity)?;
+        let generation = AtomicU64::new(reach.generation(&first));
+        let person_wait = Mutex::new(first.person_wait());
+        Ok(Self {
+            reach: Mutex::new(Arc::new(reach)),
             identity,
             timeout,
             idle: Mutex::new(vec![(first, first_cutter)]),
@@ -137,9 +164,62 @@ impl RemoteHost {
         }
     }
 
-    /// What the host announced.
-    pub(crate) fn announcement(&self) -> &HostAnnouncement {
-        &self.announcement
+    /// Where the host is reached today.
+    fn reach(&self) -> Arc<Reach> {
+        Arc::clone(&self.reach.locked())
+    }
+
+    /// What the host announced last.
+    pub(crate) fn announcement(&self) -> HostAnnouncement {
+        self.reach().announcement.clone()
+    }
+
+    /// Whether the tool stopped its calls ([`Self::cut`]).
+    pub(crate) fn is_cut(&self) -> bool {
+        self.cut.load(Ordering::Acquire)
+    }
+
+    /// A connection made now, and where. Refused where the host was reached last, its process may
+    /// have opened its entry point again, under the same name with another token: its announcement
+    /// is read again, once, and the connections made before are let go of.
+    ///
+    /// # Errors
+    ///
+    /// The host is reached neither where it was nor where it announces itself now: the first
+    /// refusal.
+    fn connected(&self) -> Result<(Arc<Reach>, LinkClient, LinkCutter), LinkError> {
+        let known = self.reach();
+        let refused = match known.connected(&self.identity) {
+            Ok((client, cutter)) => {
+                self.welcomed(&known, &client);
+                return Ok((known, client, cutter));
+            }
+            Err(refused) => refused,
+        };
+        let Some((reach, (client, cutter))) = self.announced_again(&known) else {
+            return Err(refused);
+        };
+        let reach = Arc::new(reach);
+        *self.reach.locked() = Arc::clone(&reach);
+        self.idle.locked().clear();
+        *self.person_wait.locked() = client.person_wait();
+        self.welcomed(&reach, &client);
+        Ok((reach, client, cutter))
+    }
+
+    /// Where the process of `known` announces itself now, and a connection made there.
+    fn announced_again(&self, known: &Reach) -> Option<(Reach, (LinkClient, LinkCutter))> {
+        let folder = known.announcement.token_file.parent()?;
+        let file = folder.join(t3dd_link::announcement_file_name(known.announcement.pid));
+        let announcement = HostAnnouncement::read(&file).ok()?;
+        let token = announcement.read_token().ok()?;
+        let reach = Reach {
+            announcement,
+            token,
+            before: self.generation().saturating_add(1),
+        };
+        let connected = reach.connected(&self.identity).ok()?;
+        Some((reach, connected))
     }
 
     /// The generation of the catalogue of the host, as its last welcome said it.
@@ -149,7 +229,7 @@ impl RemoteHost {
 
     /// The longest message the host reads (`link.max_message_bytes`).
     pub(crate) fn max_message_bytes(&self) -> u64 {
-        self.announcement.max_message_bytes
+        self.reach().announcement.max_message_bytes
     }
 
     /// How long a call may wait for the person in front of the host; `None` when the host asks no
@@ -165,9 +245,7 @@ impl RemoteHost {
         if let Some(wait) = self.person_wait() {
             return Some(wait);
         }
-        let fresh = LinkClient::attach_as(&self.announcement, &self.token, &self.identity).ok()?;
-        let cutter = fresh.cutter().ok()?;
-        self.welcomed(&fresh);
+        let (_, fresh, cutter) = self.connected().ok()?;
         let wait = fresh.person_wait();
         let mut idle = self.idle.locked();
         if wait.is_some() {
@@ -181,10 +259,10 @@ impl RemoteHost {
         wait
     }
 
-    /// Keeps what the welcome of `client` said of the host.
-    fn welcomed(&self, client: &LinkClient) {
+    /// Keeps what the welcome of `client`, made at `reach`, said of the host.
+    fn welcomed(&self, reach: &Reach, client: &LinkClient) {
         self.generation
-            .fetch_max(client.generation(), Ordering::AcqRel);
+            .fetch_max(reach.generation(client), Ordering::AcqRel);
         if let Some(wait) = client.person_wait() {
             *self.person_wait.locked() = Some(wait);
         }
@@ -220,16 +298,11 @@ impl RemoteHost {
         if self.cut.load(Ordering::Acquire) {
             return Err(LinkError::Interrupted);
         }
+        let reach = self.reach();
         let taken = self.idle.locked().pop();
-        let (mut client, cutter) = match taken {
-            Some(pair) => pair,
-            None => {
-                let client =
-                    LinkClient::attach_as(&self.announcement, &self.token, &self.identity)?;
-                self.welcomed(&client);
-                let cutter = client.cutter()?;
-                (client, cutter)
-            }
+        let (reach, mut client, cutter) = match taken {
+            Some((client, cutter)) => (reach, client, cutter),
+            None => self.connected()?,
         };
         let held = person.and(client.person_wait()).unwrap_or_default();
         let most = self.timeout.saturating_add(more).saturating_add(held);
@@ -259,7 +332,9 @@ impl RemoteHost {
             let mut idle = self.idle.locked();
             // One welcomed before the host showed its requests to a person would never wait for her.
             let outdated = client.person_wait().is_none() && self.person_wait().is_some();
-            if !outdated && !self.cut.load(Ordering::Acquire) {
+            // Nor would one made at an entry point closed since reach the host.
+            let elsewhere = !Arc::ptr_eq(&reach, &self.reach.locked());
+            if !outdated && !elsewhere && !self.cut.load(Ordering::Acquire) {
                 idle.push((client, cutter));
             }
         }
@@ -540,6 +615,72 @@ mod tests {
         );
         keep(&path, b"{}")?;
         assert_eq!(std::fs::read(&path)?, b"{}");
+        Ok(())
+    }
+
+    /// An entry point of a registry of its own, served on a thread of its own in `folder`.
+    struct Served {
+        handle: t3dd_link::EndpointHandle,
+        thread: std::thread::JoinHandle<Result<(), LinkError>>,
+        announcement: HostAnnouncement,
+        _doorbell: t3dd_link::LinkDoorbell,
+    }
+
+    impl Served {
+        fn open(folder: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+            let registry =
+                t3dd_command::test_support::test_registry(&[&t3dd_command::CORE_SET], Vec::new())?;
+            let registry = Arc::new(registry);
+            // The endpoint makes its private folder itself.
+            let private = folder.join("run").to_string_lossy().into_owned();
+            let settings = t3dd_link::LinkSettings::default().with_socket_dir(private);
+            let doorbell = t3dd_link::LinkDoorbell::new()?;
+            doorbell.install_in(&registry)?;
+            let host = t3dd_link::HostDescription::of(&registry);
+            let endpoint =
+                t3dd_link::Endpoint::open(Arc::clone(&registry), &settings, &host, &doorbell)?;
+            let handle = endpoint.handle();
+            let announcement = endpoint.announcement().clone();
+            Ok(Self {
+                handle,
+                thread: std::thread::spawn(move || endpoint.serve()),
+                announcement,
+                _doorbell: doorbell,
+            })
+        }
+
+        fn stop(self) {
+            self.handle.stop();
+            assert!(self.thread.join().is_ok_and(|ended| ended.is_ok()));
+        }
+    }
+
+    /// A process that closes its entry point and opens another (an editor whose project changed) is
+    /// reached again by itself, its catalogue read again. Fault posed: the token of the first
+    /// attach kept for ever → every call after refused.
+    #[test]
+    fn a_host_that_opens_its_entry_point_again_is_reached_again() -> t3dd_base::test_support::Outcome
+    {
+        let folder = TestFolder::new("cr");
+        let first = Served::open(folder.path())?;
+        let timeout = t3dd_base::test_support::TEST_WAIT_LIMIT;
+        let identity = ClientIdentity::default();
+        let host = RemoteHost::attach(first.announcement.clone(), identity, timeout)?;
+        let read = ClientCall::new(COMMAND_GET_CATALOG, FINGERPRINT_ONLY);
+        assert!(host.call(&read).is_ok());
+        let generation = host.generation();
+        first.stop();
+        assert!(host.call(&read).is_err(), "nothing serves");
+        let second = Served::open(folder.path())?;
+        // The connections of before are cut: at most one call each finds it out.
+        let answered = host.call(&read).or_else(|_| host.call(&read));
+        assert!(answered.is_ok(), "{answered:?}");
+        assert!(
+            host.generation() > generation,
+            "its catalogue is read again"
+        );
+        host.cut();
+        second.stop();
         Ok(())
     }
 

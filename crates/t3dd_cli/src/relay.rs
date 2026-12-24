@@ -24,7 +24,7 @@ use t3dd_base::MessageTemplate;
 use t3dd_command::grammar::{TOOL_NAME, domain_of, is_tool_domain};
 use t3dd_command::{
     CALL_BY_NAME, Catalog, CatalogCommand, CommandError, Effect, Envelope, InvocationId, RUN_BATCH,
-    Registry, Script, ScriptLine, codes, take_catalog_commands,
+    Registry, Script, ScriptLine, Status, WrittenEnvelope, codes, take_catalog_commands,
 };
 use t3dd_link::{ClientCall, LinkError};
 use t3dd_mcp::{HostCall, McpHost, McpSettings};
@@ -33,7 +33,7 @@ use t3dd_utcp::{UtcpSettings, refusal_of};
 
 use t3dd_base::sync::MutexThroughPoison;
 
-use crate::codes::HOST_UNREACHABLE;
+use crate::codes::{HOST_PROJECT_NOT_OPENED, HOST_UNREACHABLE};
 use crate::commands::tool_commands::HostListCommand;
 use crate::local_gate::LiveGrants;
 use crate::remote::RemoteHost;
@@ -57,6 +57,21 @@ const PATH_FIELD: &str = "path";
 const SETTING_NAME_FIELDS: [&str; 3] = ["name", "names", "prefix"];
 /// Fixed (format): the domain of the commands of the settings.
 const SETTING_DOMAIN: &str = "setting";
+/// Fixed (format): the command that opens another project in an editor, whose link is cut while its
+/// engine starts, and the one that reads where the change is: the tool follows it to its end.
+const PROJECT_OPEN: &str = "editor.project.open";
+/// Fixed (format): see [`PROJECT_OPEN`].
+const PROJECT_CHANGE: &str = "editor.project.get_change";
+/// Fixed (format): the fields of the result of [`PROJECT_CHANGE`] the tool reads: where the change
+/// is, and why the project did not open.
+const CHANGE_FIELDS: (&str, &str) = ("state", "error");
+/// Fixed (format): the states of [`PROJECT_CHANGE`] that end a change: the project open, or not.
+const CHANGE_ENDS: (&str, &str) = ("ready", "failed");
+/// Fixed (format): the fields of an envelope the end of a change writes again: its status, and what
+/// told the caller to read that end.
+const STATUS_FIELD: &str = "status";
+/// Fixed (format): see [`STATUS_FIELD`].
+const HINT_FIELDS: [&str; 3] = ["hint", "hint_command", "hint_args"];
 /// Fixed (structure): the sets of the settings the tool holds itself, whose domains its commands
 /// `setting.*` read and write even with a host attached: those of its surfaces, read from their
 /// declarations.
@@ -134,6 +149,8 @@ pub(crate) struct ToolHost {
     surface_grants: Option<LiveGrants>,
     /// How long a catalogue of the host that could not be read is not read again.
     catalog_retry: Duration,
+    /// The pause between two looks at a change of project (`cli.launch_look_ms`).
+    change_look: Duration,
     /// Without a host: the refusal said for a command no registry of the tool knows.
     no_host: Option<CommandError>,
     merged: Mutex<Option<Arc<Merged>>>,
@@ -235,6 +252,14 @@ static REFUSED: MessageTemplate = MessageTemplate::checked(
     ),
     &["command", "code", "message"],
     None,
+    None,
+);
+
+/// The end of a change of project that failed.
+static PROJECT_NOT_OPENED: MessageTemplate = MessageTemplate::checked(
+    "the project did not open: {why}",
+    &["why"],
+    Some("open it again, or another: the editor stays open meanwhile"),
     None,
 );
 
@@ -404,6 +429,7 @@ impl ToolHost {
             cache: cli.catalog_cache_dir(),
             surface_grants,
             catalog_retry: cli.catalog_retry(),
+            change_look: cli.launch_look(),
             no_host,
             merged: Mutex::new(None),
         }
@@ -617,9 +643,48 @@ impl ToolHost {
         // A call that reads is not cut: its answer names its job, which the cancellation needs.
         let person = waits.person.then_some(call.cancelled);
         match remote.call_waiting(&sent, read, person) {
+            Ok(envelope) if called == PROJECT_OPEN => self.change_followed(remote, call, envelope),
             Ok(envelope) => envelope,
             Err(error) => self.link_failed(called, error),
         }
+    }
+
+    /// The end of the change of project `call` began, `envelope` its answer: the editor opens its
+    /// entry point again once the engine of the project serves, and is reached there. Looked at
+    /// for as long as a call waits (`cli.call_timeout_ms`); past it, or once its client gives it up,
+    /// the answer stays `pending`, which names what reads the end. The call is never sent again.
+    fn change_followed(
+        &self,
+        remote: &RemoteHost,
+        call: &HostCall<'_>,
+        envelope: Vec<u8>,
+    ) -> Vec<u8> {
+        let begun = serde_json::from_slice::<Value>(&envelope).unwrap_or_default();
+        if begun["hint_command"] != PROJECT_CHANGE {
+            return envelope;
+        }
+        let until = Instant::now() + remote.timeout();
+        let read = ClientCall::new(PROJECT_CHANGE, "{}");
+        while Instant::now() < until && !remote.is_cut() {
+            let given_up = |flag: &AtomicBool| flag.load(std::sync::atomic::Ordering::Acquire);
+            if call.cancelled.is_some_and(given_up) {
+                break;
+            }
+            // Cut while the engine changes: looked at again.
+            let end = remote.call(&read).ok().and_then(|read| change_end(&read));
+            match end {
+                Some(Ok(())) => return change_done(begun).unwrap_or(envelope),
+                Some(Err(why)) => {
+                    return self.refused(refusal_of(
+                        HOST_PROJECT_NOT_OPENED,
+                        &PROJECT_NOT_OPENED,
+                        vec![("why", why)],
+                    ));
+                }
+                None => std::thread::sleep(self.change_look),
+            }
+        }
+        envelope
     }
 
     /// The envelope of a call the link did not carry to its answer.
@@ -683,6 +748,29 @@ impl ToolHost {
         self.answered_here(route, call, &called, &called_args)
             .unwrap_or_else(|| self.local.call(call))
     }
+}
+
+/// How the change of project ended, as `read` ([`PROJECT_CHANGE`]) says it: the project open, or why
+/// not; nothing while it goes on, or for an answer that does not say.
+fn change_end(read: &[u8]) -> Option<Result<(), String>> {
+    let read = WrittenEnvelope::read(read)?;
+    let (state, error) = CHANGE_FIELDS;
+    let (ready, failed) = CHANGE_ENDS;
+    match read.result_text(state)? {
+        end if end == ready => Some(Ok(())),
+        end if end == failed => Some(Err(read.result_text(error).unwrap_or_default().to_owned())),
+        _ => None,
+    }
+}
+
+/// The envelope `begun`, `pending`, once what it began is done.
+fn change_done(mut begun: Value) -> Option<Vec<u8>> {
+    let fields = begun.as_object_mut()?;
+    fields.insert(STATUS_FIELD.to_owned(), Status::Done.as_str().into());
+    for hint in HINT_FIELDS {
+        fields.remove(hint);
+    }
+    serde_json::to_vec(&begun).ok()
 }
 
 /// The envelope of a refusal made by the tool, of no call, written by `registry`.
@@ -998,6 +1086,33 @@ mod tests {
         );
         assert_eq!(judged_code(read_only, SESSION_INFO, &Value::Null)?, None);
         Ok(())
+    }
+
+    /// A change of project ends as the editor says: done once its engine serves, refused with its
+    /// reason when it does not start; nothing while it goes on. Faults posed: `reading` taken for an
+    /// end → a program told the project open before it is; a failure taken for a success.
+    #[test]
+    fn a_change_of_project_ends_as_the_editor_says() {
+        let read = |state: &str, error: &str| {
+            let read = serde_json::json!({"format": t3dd_command::RESULT_FORMAT, "status": "done",
+                "result": {"state": state, "error": error}});
+            change_end(read.to_string().as_bytes())
+        };
+        for going_on in ["reading", "stopping", "starting"] {
+            assert_eq!(read(going_on, ""), None, "{going_on}");
+        }
+        assert_eq!(read("ready", ""), Some(Ok(())));
+        assert_eq!(read("failed", "no disk"), Some(Err("no disk".to_owned())));
+        assert_eq!(change_end(b"cut"), None);
+        let begun = serde_json::json!({"format": t3dd_command::RESULT_FORMAT, "status": "pending",
+            "invocation": "0000000000000001", "hint": "read it", "hint_command": PROJECT_CHANGE,
+            "hint_args": {"invocation": "1"}});
+        let done = change_done(begun).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&done).unwrap_or_default(),
+            serde_json::json!({"format": t3dd_command::RESULT_FORMAT, "status": "done",
+                "invocation": "0000000000000001"})
+        );
     }
 
     /// The settings of the tool's surfaces are read by the tool, whatever host it is attached

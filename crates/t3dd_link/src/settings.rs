@@ -362,6 +362,15 @@ impl LinkSettings {
         (!self.socket_dir.is_empty()).then(|| PathBuf::from(&self.socket_dir))
     }
 
+    /// These settings, their private folder `dir`.
+    #[must_use]
+    pub fn with_socket_dir(self, dir: String) -> Self {
+        Self {
+            socket_dir: dir,
+            ..self
+        }
+    }
+
     /// The way to the host.
     pub fn local_transport(&self) -> LocalTransport {
         self.local_transport
