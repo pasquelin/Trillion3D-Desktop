@@ -53,12 +53,14 @@ pub trait WindowBackend {
 pub trait PumpHost {                                           // what the shared code gives the realisation, on the main thread
     fn on_event(&mut self, event: &PlatformEvent, received: Nanos);      // dated at receipt, written to its ring
     fn take_requests(&mut self, out: &mut dyn NativeWindows);           // create, change, destroy, lend-back of a surface (Apple)
+    fn client(&self) -> Option<WindowClient> { None }                    // for a realisation that makes its own windows and lends them to the module it is the host of
 }
 pub trait NativeWindows { fn create(&mut self, spec: &WindowSpec) -> Result<NativeWindowId, WindowError>; fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError>; fn destroy(&mut self, id: NativeWindowId); }
 // What an interface of the engine receives (§3.9.1); a game reads the rings of the input.
 pub struct WindowPlacement { pub place: Option<WindowPlace>, pub child: Option<ChildWindow>, pub least_size_px: Option<[u32; 2]>, pub resizable: bool,
                              pub visible: bool, pub transparent: bool, pub active: bool, pub dark: Option<bool>,
-                             pub own_surface: bool }   // `WindowSpec::placement`; `own_surface`: its program draws in it, `present` gives it no output
+                             pub own_surface: bool, pub own_close: bool }   // `WindowSpec::placement`; `own_surface`: its program draws in it, `present` gives it no output;
+                             // `own_close`: its program alone closes it, `window.destroy` is refused (`window.program_closes`)
 pub enum WindowPlace { Desktop([i32; 2]), OnDisplay { display: DisplayKey, at_px: [i32; 2] }, InParent([i32; 2]), CentredOnParent }
 pub struct ChildWindow { pub parent: WindowId, pub role: ChildRole }
 pub enum ChildRole { Palette, Menu, Tooltip }

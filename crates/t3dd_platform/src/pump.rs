@@ -29,7 +29,7 @@ use crate::backend::{
 };
 use crate::client::{
     LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode,
-    WindowPlace, WindowSpec,
+    WindowPlace, WindowSpec, header_conflict, unknown_display,
 };
 use crate::cursor::CursorMode;
 use crate::display::{DisplayChanges, DisplayKeeper, DisplayKey};
@@ -1254,6 +1254,7 @@ impl PumpCore {
                 );
                 set_flag(&mut flags, flag::OWN_HEADER, own_header);
                 set_flag(&mut flags, flag::OWN_SURFACE, spec.placement.own_surface);
+                set_flag(&mut flags, flag::OWN_CLOSE, spec.placement.own_close);
                 let mut described = Described {
                     size_px: created.size_px,
                     position_px: created.position_px,
@@ -1309,7 +1310,8 @@ impl PumpCore {
     }
 
     /// Changes the window `id`, every change of one request in order; what the system did comes
-    /// back by its events.
+    /// back by its events, and what was refused is kept with its reason for the commands
+    /// (`WindowBoard::refuse`), then told once.
     fn change(&mut self, id: WindowId, changes: &[WindowChange], out: &mut dyn NativeWindows) {
         let Some((slot, native)) = self.table.native_of(id) else {
             return;
@@ -1322,6 +1324,11 @@ impl PumpCore {
         let own_header = described.flags & flag::OWN_HEADER != 0;
         let was_hidden = flag::hidden(described.flags);
         let mut applied = false;
+        let mut refused: u32 = 0;
+        let mut refuse = |change: &WindowChange, error: &WindowError| {
+            self.shared.board.refuse(id, change.name(), error);
+            refused += 1;
+        };
         let mut title = None;
         let mut visible = None;
         let mut mode_changed = false;
@@ -1330,10 +1337,12 @@ impl PumpCore {
             if let WindowChange::Mode(mode) = change
                 && !mode.names_one_of(self.displays.kept())
             {
+                refuse(change, &unknown_display());
                 continue;
             }
             // A header of the interface's leaves the window no frame to give or to take.
             if own_header && matches!(change, WindowChange::Decorations(_)) {
+                refuse(change, &header_conflict());
                 continue;
             }
             // The full screen of a window whose header is the interface's: left by the line that
@@ -1350,9 +1359,11 @@ impl PumpCore {
                 && out
                     .header_window(native)
                     .is_some_and(|window| window.full_screen());
-            if !left_by_line && out.change(native, change).is_err() {
+            if !left_by_line && let Err(error) = out.change(native, change) {
+                refuse(change, &error);
                 continue;
             }
+            self.shared.board.took(id, change.name());
             let full_screen = match change {
                 WindowChange::Mode(WindowMode::Windowed) => {
                     (was_full && !left_by_line).then_some(HeaderMoment::FullScreenLeft)
@@ -1421,6 +1432,9 @@ impl PumpCore {
         }
         if mode_changed {
             self.tell(facts::Topic::ModeChanged, id, 0);
+        }
+        if refused != 0 {
+            self.tell(facts::Topic::ChangeRefused, id, u64::from(refused));
         }
     }
 

@@ -111,5 +111,8 @@ pub mod codes {
         /// This system puts no menu nor tooltip over a window where it is asked: draw it inside the
         /// window.
         pub CHILD_UNAVAILABLE = "window.child_unavailable";
+        /// The program that asked this window alone closes it, as a menu or a tooltip it opened:
+        /// `window.list` says so (`own_close`).
+        pub PROGRAM_CLOSES = "window.program_closes";
     }
 }

@@ -49,15 +49,17 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - Une palette qui ne change pas de taille n'a que le bouton qui ferme.
 - L'éditeur fait lui-même chaque fenêtre, puis la prête au module `window`, comme la principale. Raison : une fenêtre reste ouverte si le moteur s'arrête.
 - `window.list` dit donc toutes les fenêtres de l'éditeur. Un menu s'y nomme « menu », une bulle « tooltip » : ces fenêtres n'ont pas de titre.
-- Par `window.set`, un programme peut placer une fenêtre prêtée, lui donner le focus et, si elle change de taille, la redimensionner. Son titre et sa visibilité restent à l'éditeur. Un menu et une bulle ne changent pas.
-- Par `window.destroy`, un programme demande la fermeture d'une fenêtre, comme par son bouton. Si l'éditeur la garde ouverte, il la prête à nouveau. Un menu et une bulle n'ont pas de bouton : ils restent ouverts, et l'éditeur seul les ferme.
-- L'éditeur dessine lui-même dans ses fenêtres filles (`WindowPlacement::own_surface`). Le module `present` ne leur donne donc ni sortie, ni fil, ni image.
+- Par `window.set`, un programme peut placer une fenêtre prêtée, lui donner le focus et, si elle change de taille, la redimensionner. La fenêtre principale est comprise. Son titre et sa visibilité restent à l'éditeur. Un menu et une bulle ne changent pas.
+- Une taille demandée ne descend pas sous la taille minimale de la fenêtre. Une fenêtre en plein écran refuse une place et une taille : l'écran les donne.
+- `window.get` dit chaque changement refusé et sa raison (`refused`), quand `waiting` est faux. L'événement `window.change_refused` le dit aussitôt.
+- Par `window.destroy`, un programme demande la fermeture d'une fenêtre, comme par son bouton. Si l'éditeur la garde ouverte, il la prête à nouveau. Un menu et une bulle n'ont pas de bouton : l'éditeur seul les ferme. `window.destroy` les refuse avec sa raison (`window.program_closes`), et `window.list` le dit (`own_close`).
+- L'éditeur dessine lui-même dans toutes ses fenêtres sauf la principale (`WindowPlacement::own_surface`). Le module `present` ne leur donne donc ni sortie, ni fil, ni image. `window.list` le dit (`own_surface`).
 - Une fenêtre que le module refuse (table pleine, `window.max`) marche quand même. Le journal des événements dit la raison une fois. L'éditeur la redemande quand une autre fenêtre se ferme.
 - Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
 
 ## Pas encore fait
 
-Le pas 8 n'est pas fini. Il reste, sur sa branche :
+Le pas 8 n'est pas fini. Il reste, sur la branche `lot/editeur-changer-de-projet` :
 
 - Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
 
@@ -134,7 +136,7 @@ Essais à faire dans l'éditeur ouvert :
 2. Appelle `window.list`. Vérifie que chaque fenêtre ouverte a sa ligne, avec son titre.
 3. Ouvre un menu, puis appelle `window.list`. Vérifie la ligne « menu ». Ferme le menu : la ligne part.
 4. Appelle `window.set` avec une position pour les réglages. Vérifie que la fenêtre se déplace.
-5. Appelle `window.set` avec un titre pour les réglages. Vérifie le refus et sa raison.
+5. Appelle `window.set` avec un titre pour les réglages, puis `window.get`. Vérifie le refus et sa raison dans `refused`.
 6. Appelle `window.destroy` pour les réglages. Vérifie qu'ils se ferment comme par leur bouton.
 7. Agrandis la vue et déplace la caméra. Vérifie que l'image reste fluide et entière.
 8. Laisse l'éditeur au repos une minute. Vérifie dans le Moniteur d'activité qu'il ne calcule presque rien.

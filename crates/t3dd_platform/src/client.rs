@@ -135,6 +135,9 @@ pub struct WindowPlacement {
     /// Whether the program that asks it draws in it by a surface of its own: the module that presents
     /// gives it no output.
     pub own_surface: bool,
+    /// Whether the program that asks it alone closes it, as a menu it opened: the command
+    /// `window.destroy` is refused for it (`window.program_closes`).
+    pub own_close: bool,
 }
 
 impl WindowPlacement {
@@ -156,6 +159,7 @@ impl Default for WindowPlacement {
             active: true,
             dark: None,
             own_surface: false,
+            own_close: false,
         }
     }
 }
@@ -278,6 +282,31 @@ pub enum WindowChange {
     Focus,
     /// Asks the attention of the player.
     Attention(AttentionKind),
+}
+
+impl WindowChange {
+    /// Its name, the one of the argument of `window.set` that asks it when there is one.
+    pub(crate) const fn name(&self) -> &'static str {
+        match self {
+            Self::Title(_) => "title",
+            Self::Size(_) => "size_px",
+            Self::Position(_) => "position_px",
+            Self::Place(_) => "place",
+            Self::LeastSize(_) => "least_size_px",
+            Self::CompositionArea { .. } => "composition_area",
+            Self::DocumentEdited(_) => "document_edited",
+            Self::Mode(_) => "mode",
+            Self::Cursor(_) => "cursor",
+            Self::CursorIcon(_) => "cursor_icon",
+            Self::Ime(_) => "ime",
+            Self::Decorations(_) => "decorations",
+            Self::Visible(_) => "visible",
+            Self::Minimized(_) => "minimized",
+            Self::Maximized(_) => "maximized",
+            Self::Focus => "focus",
+            Self::Attention(_) => "attention",
+        }
+    }
 }
 
 /// What a thread asks of the loop.
@@ -868,6 +897,24 @@ pub(crate) fn no_display() -> WindowError {
     )
 }
 
+/// The refusal of a display no display of the list has.
+pub(crate) fn unknown_display() -> WindowError {
+    WindowError::new(
+        codes::UNKNOWN_DISPLAY,
+        t3dd_base::message!("no display has this key; window.display.list says which exist";
+            hint_command = "window.display.list"),
+    )
+}
+
+/// The refusal of a frame of the system given to a window whose header is the interface's.
+pub(crate) fn header_conflict() -> WindowError {
+    WindowError::new(
+        codes::HEADER_CONFLICT,
+        t3dd_base::message!("a window whose header is own has no frame drawn by the system";
+            hint = "give header own without decorations, or header system"),
+    )
+}
+
 /// The refusal of a loop that left on a fault.
 pub(crate) fn loop_failed() -> WindowError {
     WindowError::new(
@@ -922,6 +969,10 @@ pub struct WindowView {
     pub surface: SurfaceState,
     /// Whether its program draws in it by a surface of its own (`WindowPlacement::own_surface`).
     pub own_surface: bool,
+    /// Whether the program that asked it alone closes it (`WindowPlacement::own_close`).
+    pub own_close: bool,
+    /// Whether its creation, or a change asked of it, still waits for the loop.
+    pub waiting: bool,
 }
 
 /// What a thread other than the main thread holds of the windows: `Send + Sync`, never calls the
@@ -960,9 +1011,7 @@ impl WindowClient {
             }
         }
         let id = self.shared.board.claim().ok_or_else(table_full)?;
-        if spec.header == WindowHeader::Own {
-            self.shared.board.ask_own_header(id);
-        }
+        self.shared.board.ask_flags(id, spec);
         let request = Request::Create {
             id,
             spec: spec.clone(),
