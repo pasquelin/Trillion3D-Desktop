@@ -26,14 +26,15 @@
 //!
 //! Image by image (design §3.16 point 2, plan of tests line 84): the script
 //! `scripts/frame-lockstep.jsonl` asks lockstep of the main track at step 120, once the stage of
-//! trial is there; the track takes it once the version of the setting reached its world. Played on one worker of frame, then on eight,
-//! each step turning for a time drawn at random, the fingerprint of each image of the stage is the
-//! same, no image is skipped, lockstep drops no time: the image is a function of its number alone.
-//! The way of offline rendering, where a frame advances a fixed time whatever the real time and
-//! the duration of the frame (Unity, `Time.captureDeltaTime`,
-//! <https://docs.unity3d.com/ScriptReference/Time-captureDeltaTime.html>), with one step more:
-//! the mode is taken at a boundary while the game plays, where a movie mode that cannot be
-//! toggled while the project runs asks a restart (Godot, "Creating movies",
+//! trial is there; the track takes it once the version of the setting reached its world. Played on
+//! one worker of frame, then on eight, each step turning for a time drawn at random, the
+//! fingerprint of each image of the stage is the same, no image is skipped, lockstep drops no
+//! time: the image is a function of its number alone. The way of offline rendering, where a frame
+//! advances a fixed time whatever the real time and the duration of the frame (Unity,
+//! `Time.captureDeltaTime`,
+//! <https://docs.unity3d.com/ScriptReference/Time-captureDeltaTime.html>), with one step more: the
+//! mode is taken at a boundary while the game plays, where a movie mode that cannot be toggled
+//! while the project runs asks a restart (Godot, "Creating movies",
 //! <https://docs.godotengine.org/en/stable/tutorials/animation/creating_movies.html>).
 //!
 //! When two fingerprints differ, the test does not stop at "somewhere in these 100 steps": it
