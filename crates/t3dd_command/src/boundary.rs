@@ -5343,7 +5343,9 @@ pub fn run_sent_erased(
         match outcome {
             Ok(crate::decl::Applied::Done) => Status::Done,
             Ok(crate::decl::Applied::Unchanged) => Status::Unchanged,
-            Ok(crate::decl::Applied::Pending) => Status::Pending,
+            Ok(crate::decl::Applied::Pending | crate::decl::Applied::ReadLater(_)) => {
+                Status::Pending
+            }
             Err(_) => Status::Failed,
         },
     );

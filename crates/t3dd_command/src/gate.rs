@@ -2549,6 +2549,10 @@ pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandEr
         Ok(Applied::Done) => envelope.status = Status::Done,
         Ok(Applied::Unchanged) => envelope.status = Status::Unchanged,
         Ok(Applied::Pending) => envelope.status = Status::Pending,
+        Ok(Applied::ReadLater(reader)) => {
+            envelope.status = Status::Pending;
+            envelope.after_pending = Some(reader);
+        }
         Err(error) => envelope.fail(error),
     }
 }

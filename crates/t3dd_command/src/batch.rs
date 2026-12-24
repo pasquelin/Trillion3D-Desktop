@@ -538,7 +538,7 @@ pub(crate) fn run_batch(
                         status: match applied {
                             Applied::Done => "done",
                             Applied::Unchanged => "unchanged",
-                            Applied::Pending => "pending",
+                            Applied::Pending | Applied::ReadLater(_) => "pending",
                         }
                         .to_owned(),
                         result: value.to_string(),

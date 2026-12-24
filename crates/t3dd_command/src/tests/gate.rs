@@ -43,6 +43,23 @@ fn module_states_reported() -> Outcome {
     Ok(())
 }
 
+/// A handler whose end no job follows answers `pending` and names the command that reads it, its
+/// call given: nothing waits for it. Fault posed: `done` written → a caller takes the start for the
+/// end.
+#[test]
+fn an_end_read_later_is_pending_and_names_its_reader() -> Outcome {
+    let registry = registry()?;
+    let mut envelope = crate::envelope::Envelope::link_interrupted(InvocationId::NONE);
+    envelope.error = None;
+    crate::gate::finish(&mut envelope, Ok(Applied::ReadLater("demo.get")));
+    let written: serde_json::Value = serde_json::from_str(&envelope.to_json(&registry))?;
+    assert_eq!(written["status"], "pending", "{written}");
+    assert_eq!(written["hint_command"], "demo.get", "{written}");
+    assert!(written["hint_args"]["invocation"].is_string(), "{written}");
+    assert!(written.get("answer_follows").is_none(), "{written}");
+    Ok(())
+}
+
 #[test]
 fn invalid_arguments_name_the_field_and_the_range() -> Outcome {
     let registry = registry()?;

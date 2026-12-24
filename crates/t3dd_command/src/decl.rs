@@ -280,6 +280,12 @@ pub enum Applied {
     /// The answer comes later, under the same invocation: a bounded wait registered with
     /// the source of the call.
     Pending,
+    /// The effect is under way, off the call, which ends here: its status is `pending`, and the
+    /// `observe` command named says its outcome, now and later. For what outlives the boundary,
+    /// and even the registry that plays the call (another engine taking the place of this one):
+    /// no answer comes under the invocation again. The command named takes an argument
+    /// `invocation`, as the hint of the answer writes it.
+    ReadLater(&'static str),
 }
 
 /// What a handler answers.
