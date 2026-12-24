@@ -35,6 +35,7 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - Le module `window` reçoit la fenêtre principale par la seule demande de l'éditeur. S'il la lâche, l'éditeur la redemande aussitôt.
 - Les panneaux détachés s'ouvrent après la fenêtre principale.
 - Le travail qui fait un monde, celui qui lâche l'ancien, la lecture d'un projet et la lecture d'un dossier sont des tâches de l'ordonnanceur de l'hôte. Sans hôte, si l'ordonnanceur refuse, ou si la tâche d'avant travaille encore, un fil nommé fait le travail. Raison : un disque muet ne retient pas l'ouverture d'une scène.
+- Les bandes de la vue sont des tâches de l'ordonnanceur de l'hôte. Le fil principal dessine aussi : il n'attend que les bandes déjà commencées. Sans hôte, ou si l'ordonnanceur s'arrête, des fils de l'éditeur aident à la place.
 - À la fermeture, l'éditeur attend la fin du moteur au plus le délai d'arrêt de l'hôte (`engine.stop.user_files_budget_ms` et `editor.engine_host.stop_margin_ms`). Après ce délai, le programme finit et le dit : un disque muet ne le garde pas ouvert sans fenêtre.
 - Un hôte démarré sur un autre projet que celui de l'éditeur s'arrête avant le suivant. Son moteur ne tourne pas encore : l'éditeur ne lui demande rien et n'attend aucune réponse.
 - L'éditeur entend chaque événement de sa boucle avant le module `window`. Il ne donne au module que l'état de la fenêtre prêtée : taille, échelle, place, focus, visibilité.
@@ -57,8 +58,7 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 
 Le pas 8 n'est pas fini. Il reste, chacun sur sa branche :
 
-1. Mettre les bandes de la vue et les autres fils dédiés du §5 sur l'ordonnanceur.
-2. Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
+1. Redémarrer l'hôte pendant que l'éditeur tourne, à l'ouverture d'un autre projet (`editor.project.open`). D'ici là, l'hôte démarre sur ce projet à l'ouverture suivante de l'éditeur.
 
 ## Rapport
 

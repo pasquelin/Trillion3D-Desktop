@@ -180,7 +180,7 @@ opening),
 presentation, how many times a thread woken late still sends an image again when another window
 holds the queue of the graphics card, the longest a window sleeps waiting for that queue before it
 tries again, the window that holds it waking it sooner, and the end of the device) and
-`editor.view.bands`, `threads_most` and `bands_per_thread` (the threads of the view). Some lines
+`editor.view.bands`, `threads_most` and `bands_per_thread` (how the view the processor draws is cut and shared among the workers of the engine). Some lines
 are greyed, and say why: the lines of a set the engine declares but the editor does not apply
 yet, those the build fixes, and those only a platform or a scene sets; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
 `editor.tooltip.host` says that the engine has not the system's bubbles yet: with it, no bubble
