@@ -84,10 +84,9 @@ mod apple {
             .find_map(|window| window.attachedSheet())
     }
 
-    /// Presses a key in the alert on the screen, which hands it to its buttons: the application of the
-    /// test is not in front, and only the window in front takes what the keyboard types.
+    /// Presses a key in the alert on the screen, which hands it to its buttons.
     fn press((typed, place): (&'static str, u16)) -> Result<(), String> {
-        // An alert that just opened takes no key while it unrolls.
+        // Only the window in front takes a key: the alert is put there, as by a click on it.
         until(
             &format!("a button of the alert takes the key {place}"),
             || {
@@ -95,6 +94,7 @@ mod apple {
                     let Some(sheet) = sheet(main) else {
                         return false;
                     };
+                    sheet.makeKeyWindow();
                     let typed = NSString::from_str(typed);
                     let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                 NSEventType::KeyDown,

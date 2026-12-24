@@ -26,8 +26,9 @@ fn code_of(place: u32) -> NSModalResponse {
     NSAlertFirstButtonReturn.saturating_add(place)
 }
 
-/// The button `code` names, among `count`; none for an alert taken away. The one button the system adds to
-/// an alert without any has a code of its own.
+/// The button `code` names, among `count`; none for an alert taken away. The one button of the system,
+/// for an alert that gives none, answers zero (read on macOS 2026-12-24), and an alert taken away a code
+/// below zero.
 fn place_of(code: NSModalResponse, count: u32) -> Option<u32> {
     if count == 0 {
         return (!code.is_negative()).then_some(0);
