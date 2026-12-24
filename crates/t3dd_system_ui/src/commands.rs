@@ -1,6 +1,6 @@
 //! The commands of the domain `system_ui` and its event.
 
-pub(crate) use set::{BUTTONS_CHANGED, EXIT_GIVEN_UP, SET};
+pub(crate) use set::{BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, path_name, window_of};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
@@ -17,7 +17,14 @@ mod set {
     use crate::state::{ExitAsked, SystemUi};
 
     /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window.
-    const WINDOW_MAX_BYTES: u32 = t3dd_base::exact_u32_of_usize(t3dd_base::RAW_HANDLE_TEXT_BYTES);
+    pub(crate) const WINDOW_MAX_BYTES: u32 =
+        t3dd_base::exact_u32_of_usize(t3dd_base::RAW_HANDLE_TEXT_BYTES);
+
+    /// Fixed (format): the way a thing of the system takes, in a command: `system` where it is
+    /// served, else `absent`.
+    pub(crate) const fn path_name(served: bool) -> &'static str {
+        if served { "system" } else { "absent" }
+    }
 
     /// An exit from the full screen a command asked, not finished yet.
     #[t3dd_command::command_result]
@@ -44,6 +51,11 @@ mod set {
         /// Why it is not; absent when it is.
         #[reflect(trusted)]
         pub reason: Option<String>,
+        /// The way an alert takes: `system`, or `absent` where the interface shows its own dialog.
+        #[reflect(trusted)]
+        pub alert: String,
+        /// The alerts that wait for an answer.
+        pub alerts_waiting: u32,
         /// The rows the system refused, or moved the buttons off.
         pub buttons_unplaced: u64,
         /// The full screens in which the header could not be held.
@@ -78,7 +90,9 @@ mod set {
         }
     }
 
-    /// The headers drawn by the interface: served on this system or not, and what did not go.
+    /// The headers of the interface and the alerts of the system: served or not.
+    ///
+    /// Then what did not go as asked.
     #[command(name = "system_ui.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn system_ui_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Status, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| {
@@ -88,6 +102,8 @@ mod set {
             Status {
                 available,
                 reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
+                alert: path_name(available).to_owned(),
+                alerts_waiting: t3dd_base::saturated_u32(state.ui.alerts().len()),
                 buttons_unplaced: count(&counts.unplaced),
                 full_screen_unheld: count(&counts.unheld),
                 full_screen_bar_not_hidden: count(&counts.bar_not_hidden),
@@ -142,7 +158,7 @@ mod set {
     }
 
     /// The window `text` names: a text that does not read as one is a bad argument.
-    fn window_of(text: &str) -> Result<WindowId, CommandError> {
+    pub(crate) fn window_of(text: &str) -> Result<WindowId, CommandError> {
         WindowId::parse(text).map_err(|_| {
             CommandError::new(
                 t3dd_command::codes::INVALID_ARGUMENTS,

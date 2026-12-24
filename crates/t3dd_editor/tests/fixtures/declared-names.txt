@@ -1183,6 +1183,11 @@ setting system_ui.full_screen.settle_looks
 setting system_ui.header.double_click
 setting system_ui.header.map_slots
 setting system_ui.header.zones_max
+setting system_ui.notification.enabled
+setting system_ui.os_dialog.answers_kept
+setting system_ui.os_dialog.look_every_ms
+setting system_ui.os_dialog.queue
+setting system_ui.os_dialog.wait_max_ms
 setting task.attached_inbox_slots
 setting task.attached_participants_max
 setting task.background.pause_at_thermal

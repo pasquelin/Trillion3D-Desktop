@@ -4306,7 +4306,9 @@ version = "0.0.0"
 dependencies = [
  "allocation-counter",
  "arc-swap",
+ "dispatch2",
  "libtest-mimic",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
@@ -4321,6 +4323,7 @@ dependencies = [
  "t3dd_profiling",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_system_ui",
  "t3dd_tasks",
  "t3dd_topology",
  "t3dd_window_buttons_plan",

@@ -1,0 +1,236 @@
+//! Alerts of the system over a real window, without the harness: they live on the main thread
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md`).
+//!
+//! **Run only when asked**: it opens two windows, and alerts it answers itself. Leave the mouse and the
+//! keyboard alone meanwhile. To run it, on a machine with a screen:
+//!
+//! ```text
+//! T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_alert
+//! ```
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+#[cfg(all(debug_assertions, target_os = "macos"))]
+#[path = "common/hosted.rs"]
+mod hosted;
+
+/// The name of the one test of the binary.
+const NAME: &str = "window_alert";
+
+#[cfg(all(debug_assertions, target_os = "macos"))]
+mod apple {
+    use std::sync::mpsc;
+
+    use dispatch2::DispatchQueue;
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
+    use objc2_foundation::{NSPoint, NSString};
+    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::{HostKind, HostSet};
+    use t3dd_module::PresentModule;
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
+    use t3dd_platform::winit_backend::WinitBackend;
+    use t3dd_platform::{WindowClient, WindowHeader, WindowId};
+    use t3dd_system_ui::{
+        AlertAnswer, AlertButton, AlertOrigin, AlertRequest, AlertRole, AlertState, SystemUi,
+        system_ui,
+    };
+
+    use crate::hosted::{Hosted, client, run_loop};
+
+    static SYSTEM_UI: PresentModule = PresentModule::new(
+        t3dd_system_ui::MODULE_NAME,
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &t3dd_system_ui::MODULE,
+    );
+
+    /// Fixed (format): the keys pressed: what they type, and their place on the keyboard.
+    const ENTER: (&str, u16) = ("\r", 36);
+    const ESCAPE: (&str, u16) = ("\u{1b}", 53);
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) -> Result<(), String> {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || done())
+            .then_some(())
+            .ok_or_else(|| what.to_owned())
+    }
+
+    /// What `act` gives on the main thread, whose loop an alert never holds.
+    fn on_main<T: Send + 'static>(
+        act: impl FnOnce(MainThreadMarker) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let (give, given) = mpsc::channel();
+        DispatchQueue::main().exec_async(move || {
+            if let Some(main) = MainThreadMarker::new() {
+                let _heard = give.send(act(main));
+            }
+        });
+        given
+            .recv_timeout(TEST_WAIT_LIMIT)
+            .map_err(|error| format!("the main thread: {error}"))
+    }
+
+    /// The alert attached to a window of the application.
+    fn sheet(main: MainThreadMarker) -> Option<Retained<NSWindow>> {
+        let windows = NSApplication::sharedApplication(main).windows();
+        windows
+            .to_vec()
+            .iter()
+            .find_map(|window| window.attachedSheet())
+    }
+
+    /// Presses `key` in the alert on the screen: whether there was one.
+    fn press((typed, place): (&'static str, u16)) -> Result<bool, String> {
+        on_main(move |main| {
+            let Some(sheet) = sheet(main) else {
+                return false;
+            };
+            let typed = NSString::from_str(typed);
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown,
+                NSPoint::new(0.0, 0.0),
+                NSEventModifierFlags::empty(),
+                0.0,
+                sheet.windowNumber(),
+                None,
+                &typed,
+                &typed,
+                false,
+                place,
+            );
+            if let Some(event) = &event {
+                sheet.sendEvent(event);
+            }
+            event.is_some()
+        })
+    }
+
+    fn button(words: &str, role: AlertRole) -> AlertButton {
+        AlertButton {
+            words: words.to_owned(),
+            role,
+            enter: false,
+        }
+    }
+
+    /// « Supprimer / Annuler » over `parent`, for a person only.
+    fn delete(parent: WindowId) -> AlertRequest {
+        AlertRequest {
+            parent: Some(parent),
+            title: "Supprimer le niveau ?".to_owned(),
+            message: "The test of the alerts answers by itself.".to_owned(),
+            buttons: vec![
+                button("Supprimer", AlertRole::Destructive),
+                button("Annuler", AlertRole::Cancel),
+            ],
+            person_only: true,
+            ..AlertRequest::default()
+        }
+    }
+
+    /// Asks `alert` and waits until the system shows it.
+    fn shown(ui: &SystemUi, alert: AlertRequest) -> Result<u64, String> {
+        let request = ui.open_alert(alert).map_err(|error| format!("{error:?}"))?;
+        until("the alert shows", || {
+            ui.alert(request) == Some(AlertState::Open)
+        })?;
+        Ok(request)
+    }
+
+    /// Checks that `request` is answered by `button`, given by `origin`, and leaves the screen.
+    fn check(
+        ui: &SystemUi,
+        what: &str,
+        request: u64,
+        (button, origin): (u32, AlertOrigin),
+    ) -> Result<(), String> {
+        let answer = || ui.alert(request).and_then(AlertState::answer);
+        until(what, || answer().is_some())?;
+        if answer() != Some(AlertAnswer { button, origin }) {
+            return Err(format!("{what}: {:?}", answer()));
+        }
+        until("the alert leaves the screen", || {
+            on_main(|main| sheet(main).is_none()) == Ok(true)
+        })?;
+        eprintln!("{what}: button {button}, {}", origin.name());
+        Ok(())
+    }
+
+    fn drive(client: WindowClient) -> Result<(), String> {
+        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
+        let ui = system_ui(&hosted.world).ok_or("the module runs")?;
+        let window = hosted.window(WindowHeader::System);
+
+        // Enter keeps the work; the loop opens another window meanwhile, which a box that holds the
+        // main thread would not let it do.
+        let request = shown(&ui, delete(window))?;
+        let other = hosted.window(WindowHeader::Own);
+        if ui.alert(request) != Some(AlertState::Open) {
+            return Err("the alert did not stay open".to_owned());
+        }
+        press(ENTER)?;
+        check(&ui, "Enter", request, (1, AlertOrigin::Person))?;
+
+        let request = shown(&ui, delete(window))?;
+        press(ESCAPE)?;
+        check(&ui, "Escape", request, (1, AlertOrigin::Person))?;
+
+        // The button of the system alone, in its language.
+        let told = AlertRequest {
+            parent: Some(window),
+            title: "The import is done".to_owned(),
+            ..AlertRequest::default()
+        };
+        let request = shown(&ui, told)?;
+        press(ENTER)?;
+        check(&ui, "OK", request, (0, AlertOrigin::Person))?;
+
+        let request = shown(&ui, delete(window))?;
+        hosted.call(
+            "system_ui.alert.destroy",
+            &format!("{{\"request\":{request}}}"),
+        );
+        check(
+            &ui,
+            "a command closes it",
+            request,
+            (1, AlertOrigin::Command),
+        )?;
+
+        for closing in [window, other] {
+            let request = shown(&ui, delete(closing))?;
+            client
+                .request_destroy(closing)
+                .map_err(|error| format!("{error:?}"))?;
+            let ended = (1, AlertOrigin::System);
+            check(&ui, "its window closes", request, ended)?;
+            until("the window closes", || client.window(closing).is_err())?;
+        }
+        eprintln!("{}", hosted.call("system_ui.status", "{}"));
+        Ok(())
+    }
+
+    pub(crate) fn run() -> Ran {
+        if !window_loop_tests_asked() {
+            return Ok(Some(WINDOW_LOOP_NOT_ASKED));
+        }
+        let backend = WinitBackend::new()
+            .map_err(|refused| format!("the loop of winit is refused: {refused}"))?;
+        let client = client();
+        let driven = client.clone();
+        // `Hosted` asks the loop to leave as it drops, a panic included.
+        let driver = std::thread::spawn(move || drive(driven));
+        run_loop(&client, Box::new(backend));
+        driver
+            .join()
+            .unwrap_or_else(|_| Err("the driver panicked".to_owned()))
+            .map(|()| None)
+    }
+}
+
+one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);

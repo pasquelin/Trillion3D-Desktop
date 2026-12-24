@@ -160,7 +160,10 @@ fn system_ui_off_costs_nothing() {
     let own = hosted.window(WindowHeader::Own);
     let kept = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
     // The service kept here is the last to hold what the line shared.
-    let line_gone = || std::sync::Arc::strong_count(&kept.shared) == 1;
+    let line_gone = || {
+        std::sync::Arc::strong_count(&kept.shared) == 1
+            && std::sync::Arc::strong_count(&kept.alerts) == 1
+    };
     assert!(!line_gone());
     let _ = hosted
         .host
@@ -180,5 +183,155 @@ fn system_ui_off_costs_nothing() {
     // What was given before says it serves no more, instead of doing nothing.
     let refused = kept.set_row(own, None).map_err(|error| error.code);
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
+    let alert = crate::alert::tests::delete(false);
+    let refused = kept.open_alert(alert).map_err(|error| error.code);
+    assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     assert_own_refused(&hosted, t3dd_platform::codes::HEADER_NEEDS_SYSTEM_UI);
+}
+
+/// An alert that a person alone may answer.
+const ALERT: &str = "{\"level\":\"warning\",\"title\":\"Delete the level?\",\"person_only\":true,\
+    \"buttons\":[{\"words\":\"Delete\",\"role\":\"destructive\"},\
+    {\"words\":\"Cancel\",\"role\":\"cancel\"}]}";
+
+/// Asks [`ALERT`], and waits until it is left to the interface: the windows of the reference loop are
+/// none of the system, which shows no alert over them.
+fn absent_alert(hosted: &mut Hosted) -> (crate::SystemUi, u64) {
+    let asked = hosted.call("system_ui.alert.create", ALERT);
+    assert!(asked.contains("\"request\":\"1\""), "{asked}");
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    let of = ui.clone();
+    hosted.serves_until("the alert is left to the interface", |_| {
+        of.alert(1) == Some(crate::AlertState::Absent)
+    });
+    (ui, 1)
+}
+
+/// An alert the system does not show is an answer, `absent`, never a refusal: the dialog of the
+/// interface answers the same request, with the origin of its event.
+#[test]
+fn alerts_answer_on_every_system() {
+    let mut hosted = Hosted::new();
+    let _window = hosted.window(WindowHeader::System);
+    let served = cfg!(target_os = "macos");
+    let path = if served { "system" } else { "absent" };
+    let status = hosted.call("system_ui.status", "{}");
+    assert!(
+        status.contains(&format!("\"alert\":\"{path}\"")),
+        "{status}"
+    );
+    let (ui, request) = absent_alert(&mut hosted);
+    let list = hosted.call("system_ui.alert.list", "{}");
+    for said in [
+        "Delete the level?",
+        "\"destructive\"",
+        "\"state\":\"absent\"",
+    ] {
+        assert!(list.contains(said), "{said}: {list}");
+    }
+    let person = crate::AlertOrigin::Person;
+    let unknown = ui.answer_absent_alert(request, 2, person);
+    assert_eq!(
+        unknown.map_err(|error| error.code),
+        Err(crate::codes::ALERT_UNKNOWN),
+        "it has two buttons"
+    );
+    ui.answer_absent_alert(request, 0, person)
+        .unwrap_or_else(|error| panic!("the answer: {error}"));
+    let waited = hosted.call(
+        "system_ui.alert.wait",
+        "{\"request\":1,\"timeout_ms\":60000}",
+    );
+    for said in [
+        "\"state\":\"answered\"",
+        "\"button\":0",
+        "\"origin\":\"person\"",
+    ] {
+        assert!(waited.contains(said), "{said}: {waited}");
+    }
+    let list = hosted.call("system_ui.alert.list", "{}");
+    assert!(!list.contains("Delete the level?"), "{list}");
+    for command in ["system_ui.alert.wait", "system_ui.alert.destroy"] {
+        let unknown = hosted.call(command, "{\"request\":9}");
+        assert!(
+            unknown.contains(crate::codes::ALERT_UNKNOWN.as_str()),
+            "{unknown}"
+        );
+    }
+}
+
+/// What a command does never chooses a button of an alert for a person only: not through the dialog
+/// of the interface, where a simulated event keeps its origin, nor by a command of the alerts, whose
+/// one answer is the button that loses nothing.
+#[test]
+fn simulated_input_never_answers_a_person_only_alert() {
+    let mut hosted = Hosted::new();
+    let _window = hosted.window(WindowHeader::System);
+    let (ui, request) = absent_alert(&mut hosted);
+    let simulated = ui.answer_absent_alert(request, 0, crate::AlertOrigin::Command);
+    assert_eq!(
+        simulated.map_err(|error| error.code),
+        Err(crate::codes::ALERT_PERSON_ONLY)
+    );
+    let waited = hosted.call("system_ui.alert.wait", "{\"request\":1}");
+    assert!(waited.contains("\"state\":\"pending\""), "{waited}");
+    hosted.call("system_ui.alert.destroy", "{\"request\":1}");
+    let answer = crate::AlertAnswer {
+        button: 1,
+        origin: crate::AlertOrigin::Command,
+    };
+    assert_eq!(ui.alert(request), Some(crate::AlertState::Answered(answer)));
+}
+
+#[test]
+fn a_wrong_alert_is_refused_on_every_system() {
+    let mut hosted = Hosted::new();
+    let _window = hosted.window(WindowHeader::System);
+    for (code, wrong) in [
+        (
+            crate::codes::ALERT_DESTRUCTIVE_DEFAULT,
+            ALERT.replace("\"destructive\"", "\"destructive\",\"enter\":true"),
+        ),
+        (
+            crate::codes::ALERT_INVALID,
+            ALERT.replace("\"cancel\"", "\"button\""),
+        ),
+        (
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            ALERT.replace("\"warning\"", "\"grave\""),
+        ),
+    ] {
+        let refused = hosted.call("system_ui.alert.create", &wrong);
+        assert!(refused.contains(code.as_str()), "{refused}");
+    }
+    let list = hosted.call("system_ui.alert.list", "{}");
+    assert!(!list.contains("Delete the level?"), "{list}");
+}
+
+/// A notification the system does not show is said refused, with its reason; no window opens in its
+/// place.
+#[test]
+fn notification_refusal_is_said_never_drawn() {
+    let mut hosted = Hosted::new();
+    let reason = if cfg!(target_os = "macos") {
+        crate::codes::NOTIFICATION_NO_BUNDLE
+    } else {
+        crate::codes::UNAVAILABLE
+    };
+    let asked = "{\"title\":\"The import is done\"}";
+    for (command, args) in [
+        ("system_ui.notification.create", asked),
+        ("system_ui.notification.status", "{}"),
+    ] {
+        let said = hosted.call(command, args);
+        assert!(said.contains("\"path\":\"refused\""), "{said}");
+        assert!(said.contains(reason.as_str()), "{said}");
+    }
+    let untitled = hosted.call("system_ui.notification.create", "{}");
+    assert!(!untitled.contains("\"path\":\"refused\""), "{untitled}");
+    let mut windows = Vec::new();
+    let _being_written = hosted.client.windows(&mut windows);
+    assert!(windows.is_empty(), "nothing drawn");
+    let list = hosted.call("system_ui.alert.list", "{}");
+    assert!(!list.contains("The import is done"), "{list}");
 }

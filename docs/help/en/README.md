@@ -90,6 +90,7 @@ with the paths of the code it describes, for the developers of the engine.
 | [Input](gpu-and-display/input.md) | choose the module, read the devices from a terminal, the events of the devices, inject keys, touches and texts |
 | [Windows](gpu-and-display/window.md) | choose the module, open and change windows from a terminal, the focus and the keys, closing, the displays, the settings that matter |
 | [The header of a window](gpu-and-display/window-header.md) | the module `system_ui`: draw the header of a window yourself, with the buttons of the system on it (macOS), the zones that drag the window, the double click, the full screen, the settings `system_ui.*` |
+| [The alerts and the notifications of the system](gpu-and-display/system-alerts.md) | the module `system_ui`: ask a person a question in an alert of the system (macOS), who may answer, the notifications and why they are refused, the settings `system_ui.os_dialog.*` and `system_ui.notification.*` |
 | [Presentation](gpu-and-display/present.md) | the module present, what happens to the surface of a window, its commands, events and settings, the test of a real window |
 
 ### Rendering

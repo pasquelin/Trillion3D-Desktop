@@ -1,5 +1,5 @@
-//! The settings of the module `system_ui`: `system_ui.buttons.*`, `system_ui.header.*` and
-//! `system_ui.full_screen.*`.
+//! The settings of the module `system_ui`: `system_ui.buttons.*`, `system_ui.header.*`,
+//! `system_ui.full_screen.*`, `system_ui.os_dialog.*` and `system_ui.notification.*`.
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingChoice, Settings};
@@ -182,10 +182,70 @@ pub struct FullScreenSettings {
     pub settle_every_ms: u64,
 }
 
+/// The alerts and the boxes of the system (`system_ui.os_dialog.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "system_ui.os_dialog_settings",
+    version = 1,
+    default,
+    editor(title = "Alerts of the system", category = "general")
+)]
+#[settings(domain = "system_ui.os_dialog", group = none)]
+pub struct OsDialogSettings {
+    /// The most alerts that wait for an answer; past it, one more is refused.
+    #[reflect(range(1..=256), unit = "count(alerts)", editor(title = "Alerts waiting", category = "general"))]
+    #[setting(default = 8, machine = none,
+              origin = "reasoning: a few alerts asked while one is open (011-presentation 14.8)",
+              scope = global, sources = "user, session", writer = player)]
+    pub queue: u32,
+
+    /// The alerts answered whose answer is kept, the newest first.
+    #[reflect(range(1..=256), unit = "count(alerts)", editor(title = "Answers of the alerts kept", category = "general"))]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: twice the alerts that may wait, for a slow reader",
+              scope = global, sources = "user, session", writer = player)]
+    pub answers_kept: u32,
+
+    /// How long `system_ui.alert.wait` waits at most, in milliseconds.
+    #[reflect(range(0..=60_000), unit = "ms", editor(title = "Longest wait for an alert", category = "general"))]
+    #[setting(default = 5000, machine = none,
+              origin = "reasoning: a wait holds a thread of work asleep; ask again past it",
+              scope = global, sources = "user, session", writer = player)]
+    pub wait_max_ms: u32,
+
+    /// How often an alert that cannot show yet is tried again, in milliseconds: a button of the mouse
+    /// is held, or another sheet of the system is on the window.
+    #[reflect(range(10..=1000), unit = "ms", editor(title = "Period of the tries of an alert", category = "general"))]
+    #[setting(default = 50, machine = none,
+              origin = "reasoning: a person does not see a twentieth of a second, and nothing turns otherwise",
+              scope = global, sources = "user, session", writer = player)]
+    pub look_every_ms: u64,
+}
+
+/// The notifications of the system (`system_ui.notification.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "system_ui.notification_settings",
+    version = 1,
+    default,
+    editor(title = "Notifications of the system", category = "general")
+)]
+#[settings(domain = "system_ui.notification", group = none)]
+pub struct NotificationSettings {
+    /// Whether the system may be asked to show a notification.
+    #[reflect(editor(title = "Notifications of the system", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: a person in another program learns that a long work is done (011-presentation 14.8)",
+              scope = user, sources = "user, session", writer = player)]
+    pub enabled: bool,
+}
+
 /// The settings of the module, as its last change left them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Values {
     pub(crate) buttons: ButtonsSettings,
     pub(crate) header: HeaderSettings,
     pub(crate) full_screen: FullScreenSettings,
+    pub(crate) os_dialog: OsDialogSettings,
+    pub(crate) notification: NotificationSettings,
 }

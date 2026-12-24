@@ -13,7 +13,9 @@ use t3dd_platform::{
     WindowPartCell, WindowPartWriter,
 };
 
+use crate::alert::AlertShared;
 use crate::codes;
+use crate::notification::NotificationShared;
 use crate::settings::{BandFill, Values};
 
 /// Where the buttons of a window are.
@@ -273,10 +275,13 @@ impl Shared {
     }
 }
 
-/// The headers of the windows, as the interface asks them from any thread.
+/// The headers of the windows, the alerts and the notifications of the system, as the interface asks
+/// them from any thread.
 #[derive(Clone, Debug)]
 pub struct SystemUi {
     pub(crate) shared: Arc<Shared>,
+    pub(crate) alerts: Arc<AlertShared>,
+    pub(crate) notifications: Arc<NotificationShared>,
     pub(crate) windows: WindowClient,
     pub(crate) available: bool,
 }
@@ -393,6 +398,18 @@ impl SystemUi {
             .map_err(|error| error.0)
     }
 
+    /// Whether the module still runs: refused once it was switched off.
+    pub(crate) fn running(&self) -> Result<(), EngineError> {
+        if self.serves() {
+            return Ok(());
+        }
+        Err(EngineError::new(
+            codes::UNAVAILABLE,
+            t3dd_base::message!("the module system_ui was switched off since this was given";
+                hint = "switch it on, then ask for its service again"),
+        ))
+    }
+
     /// Whether the header of `window` is ours, on a system served.
     fn own(&self, window: WindowId) -> Result<(), EngineError> {
         if !self.available {
@@ -402,13 +419,7 @@ impl SystemUi {
                     hint = "the windows keep the header of the system"),
             ));
         }
-        if self.shared.stopping.load(Ordering::Acquire) {
-            return Err(EngineError::new(
-                codes::UNAVAILABLE,
-                t3dd_base::message!("the module system_ui was switched off since this was given";
-                    hint = "switch it on, then ask for its service again"),
-            ));
-        }
+        self.running()?;
         let view = self.windows.window(window).map_err(|error| error.0)?;
         if view.header == WindowHeader::Own {
             return Ok(());
