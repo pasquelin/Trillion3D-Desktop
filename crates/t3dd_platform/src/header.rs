@@ -209,8 +209,10 @@ pub trait HeaderWindow {
 
 /// The windows whose header is ours, lent to a line at a batch of requests.
 pub trait HeaderWindows {
-    /// The window `id`; `None` once it is gone.
+    /// The window `id`; `None` before it is made (`asked`), and once it is gone.
     fn window(&mut self, id: WindowId) -> Option<&dyn HeaderWindow>;
+    /// Whether the window `id` was asked, and is not made yet: it is not lent, and is not gone.
+    fn asked(&self, id: WindowId) -> bool;
 }
 
 /// A moment the buttons of the system may no longer be where the header wants them.
@@ -228,7 +230,8 @@ pub enum HeaderMoment {
     /// Its exit from the full screen was asked of the system layer, which says the window left as
     /// soon as its animation starts.
     FullScreenLeft,
-    /// It closes: nothing is lent of it any more after this call.
+    /// It closes: nothing is lent of it any more after this call. Told of every window, its header
+    /// ours or not.
     Closing,
 }
 
@@ -248,7 +251,8 @@ pub enum HeaderPress {
 }
 
 /// What serves the headers of the interface, called on the main thread for the windows whose
-/// header is ours alone; every call returns without waiting.
+/// header is ours alone, but for the end of a window (`HeaderMoment::Closing`), told of all; every
+/// call returns without waiting.
 pub trait HeaderLine {
     /// A moment of the window `id`.
     fn moment(&mut self, id: WindowId, moment: HeaderMoment, window: &dyn HeaderWindow, now: Nanos);

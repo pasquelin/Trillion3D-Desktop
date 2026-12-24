@@ -216,7 +216,8 @@ pub struct OsDialogSettings {
     pub wait_max_ms: u32,
 
     /// How often an alert or a box of files that cannot show yet is tried again, in milliseconds: a
-    /// button of the mouse is held, or another sheet of the system is on the window.
+    /// button of the mouse is held, or another sheet of the system is on the window. Also the longest
+    /// step of a `wait` command, which gives its thread back between two.
     #[reflect(range(10..=1000), unit = "ms", editor(title = "Period of the tries of a box", category = "general"))]
     #[setting(default = 50, machine = none,
               origin = "reasoning: a person does not see a twentieth of a second, and nothing turns otherwise",

@@ -30,7 +30,8 @@ mod apple {
     use t3dd_platform::winit_backend::WinitBackend;
     use t3dd_platform::{WindowClient, WindowHeader, WindowId};
     use t3dd_system_ui::{
-        AnswerOrigin, FileDialogKind, FileDialogRequest, FileDialogState, SystemUi, system_ui,
+        AlertRequest, AlertState, AnswerOrigin, FileDialogKind, FileDialogRequest, FileDialogState,
+        SystemUi, system_ui,
     };
 
     use crate::hosted::{Hosted, args, client, run_loop};
@@ -48,17 +49,21 @@ mod apple {
             .ok_or_else(|| what.to_owned())
     }
 
-    /// Asks a box of `kind` over `parent`, and waits until the system shows it.
-    fn shown(ui: &SystemUi, parent: WindowId, kind: FileDialogKind) -> Result<u64, String> {
+    /// Asks a box of `kind` over `parent`.
+    fn asked(ui: &SystemUi, parent: WindowId, kind: FileDialogKind) -> Result<u64, String> {
         let dialog = FileDialogRequest {
             parent: Some(parent),
             kind,
             title: "The test of the boxes of files closes it by itself.".to_owned(),
             ..FileDialogRequest::default()
         };
-        let request = ui
-            .open_file_dialog(dialog)
-            .map_err(|error| format!("{error:?}"))?;
+        ui.open_file_dialog(dialog)
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    /// Asks a box of `kind` over `parent`, and waits until the system shows it.
+    fn shown(ui: &SystemUi, parent: WindowId, kind: FileDialogKind) -> Result<u64, String> {
+        let request = asked(ui, parent, kind)?;
         until("the box shows", || {
             ui.file_dialog(request) == Some(FileDialogState::Open)
         })?;
@@ -115,7 +120,31 @@ mod apple {
             eprintln!("{}: shown, then closed by a command", kind.name());
         }
 
-        let request = shown(&ui, window, FileDialogKind::Open)?;
+        // A box waits for the end of an alert of the same window, then shows.
+        let alert = ui
+            .open_alert(AlertRequest {
+                parent: Some(window),
+                title: "The test of the boxes of files closes it by itself.".to_owned(),
+                ..AlertRequest::default()
+            })
+            .map_err(|error| format!("{error:?}"))?;
+        until("the alert shows", || {
+            ui.alert(alert) == Some(AlertState::Open)
+        })?;
+        let request = asked(&ui, window, FileDialogKind::Open)?;
+        // A window opened after the box was asked: the loop came to the box, and left it to its turn.
+        let other = hosted.window(WindowHeader::System);
+        if ui.file_dialog(request) != Some(FileDialogState::Asked) {
+            return Err("the box did not wait for the alert".to_owned());
+        }
+        ui.close_alert(alert)
+            .map_err(|error| format!("{error:?}"))?;
+        until("the box shows after the alert", || {
+            ui.file_dialog(request) == Some(FileDialogState::Open)
+        })?;
+        client
+            .request_destroy(other)
+            .map_err(|error| format!("{error:?}"))?;
         client
             .request_destroy(window)
             .map_err(|error| format!("{error:?}"))?;

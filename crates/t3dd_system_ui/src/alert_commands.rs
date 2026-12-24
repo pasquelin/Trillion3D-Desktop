@@ -13,7 +13,7 @@ mod set {
         AlertButton, AlertLevel, AlertRequest, AlertRole, AlertState, AlertView, BUTTONS_MOST,
         unknown_alert,
     };
-    use crate::asked::{PENDING, WaitJob};
+    use crate::asked::{PENDING, WaitJob, WaitStep};
     use crate::codes::{
         ALERT_DESTRUCTIVE_DEFAULT, ALERT_INVALID, ALERT_UNKNOWN, BUSY, UNAVAILABLE,
     };
@@ -310,7 +310,8 @@ mod set {
         /// The number of the button in the request, from zero.
         pub button: Option<u32>,
         /// Who answered: `person`, `command` when the alert was closed by one, or `system` when its
-        /// window closed, the module stopped, or the system took it away.
+        /// window closed, the module stopped, or the system took it away. An `absent` alert outlives its
+        /// window: the interface answers it.
         #[reflect(trusted)]
         pub origin: Option<String>,
     }
@@ -334,11 +335,11 @@ mod set {
         result: &mut AlertWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let state = ctx
-            .handed()
-            .and_then(|handed| handed.downcast_ref::<WaitJob<AlertRequest>>())
-            .and_then(|job| job.waited(args.request, args.timeout_ms))
-            .ok_or_else(|| CommandError(unknown_alert()))?;
+        let state = match WaitJob::<AlertRequest>::step(ctx, args.request, args.timeout_ms) {
+            WaitStep::Again => return Ok(JobStep::Continue),
+            WaitStep::Over(state) => state,
+            WaitStep::Unknown => return Err(CommandError(unknown_alert())),
+        };
         let name = if let AlertState::Answered(answer) = state {
             result.button = Some(answer.button);
             result.origin = Some(answer.origin.name().to_owned());

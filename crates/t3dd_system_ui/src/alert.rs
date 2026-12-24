@@ -95,7 +95,8 @@ pub struct AlertButton {
 /// An alert to show.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct AlertRequest {
-    /// The window it is attached to; none for the window in use, else the first one open.
+    /// The window it is attached to; none for the window in use, else that of the last box
+    /// that waits, else the first one a person sees.
     pub parent: Option<WindowId>,
     /// How grave it is.
     pub level: AlertLevel,
@@ -391,7 +392,9 @@ pub(crate) mod tests {
     use t3dd_base::sync::MutexThroughPoison;
 
     use super::*;
-    use crate::settings::OsDialogSettings;
+    use crate::asked::{WaitJob, WaitStep};
+    use crate::settings::{OsDialogSettings, Values};
+    use crate::state::Shared;
 
     pub(crate) fn button(words: &str, role: AlertRole) -> AlertButton {
         AlertButton {
@@ -556,6 +559,36 @@ pub(crate) mod tests {
         let refused = alerts.ask(None, delete(false), AlertState::Asked, &rooms());
         assert_eq!(refused.map_err(|error| error.code), Err(codes::BUSY));
         assert_eq!(alerts.pending().len(), 4);
+    }
+
+    /// An alert answered late is a new answer, however old its request: the older answers go first.
+    #[test]
+    fn the_answers_forgotten_are_the_oldest_given_not_the_oldest_asked() {
+        let (alerts, _) = shared();
+        let first = ask(&alerts, 0, delete(false));
+        let others = [(); 2].map(|()| ask(&alerts, 0, delete(false)));
+        for request in others.into_iter().chain([first]) {
+            assert!(alerts.answer(request, None, AlertOrigin::Command));
+        }
+        ask(&alerts, 0, delete(false));
+        assert!(alerts.view(first).is_some(), "the last answer given");
+        assert!(alerts.view(others[0]).is_none(), "the first answer given");
+    }
+
+    /// A wait gives its thread back between two steps, so that a job cancelled ends: the engine that
+    /// stops never waits for a person.
+    #[test]
+    fn a_wait_is_cut_in_steps() {
+        let (alerts, _) = shared();
+        let request = ask(&alerts, 0, delete(false));
+        let mut values = Values::default();
+        values.os_dialog.look_every_ms = 1;
+        let mut job = WaitJob::new(&alerts, &Shared::new(1, values));
+        assert!(matches!(job.waited(request, u32::MAX), WaitStep::Again));
+        alerts.answer(request, Some(0), AlertOrigin::Person);
+        let over = job.waited(request, u32::MAX);
+        assert!(matches!(over, WaitStep::Over(AlertState::Answered(_))));
+        assert!(matches!(job.waited(9, 0), WaitStep::Unknown));
     }
 
     #[test]

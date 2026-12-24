@@ -264,6 +264,26 @@ fn alerts_answer_on_every_system() {
     }
 }
 
+/// The box open took the keyboard from its window: one asked meanwhile without a window follows it there,
+/// not on the first window open.
+#[test]
+fn an_alert_without_a_window_follows_the_one_that_waits() {
+    let mut hosted = Hosted::new();
+    let _first = hosted.window(WindowHeader::System);
+    let second = hosted.window(WindowHeader::System);
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    let mut alert = crate::AlertRequest {
+        title: "The import is done".to_owned(),
+        parent: Some(second),
+        ..crate::AlertRequest::default()
+    };
+    assert_eq!(ui.open_alert(alert.clone()).ok(), Some(1));
+    alert.parent = None;
+    assert_eq!(ui.open_alert(alert).ok(), Some(2));
+    let parents: Vec<_> = ui.alerts().iter().map(|view| view.parent).collect();
+    assert_eq!(parents, [Some(second); 2]);
+}
+
 /// What a command does never chooses a button of an alert for a person only: not through the dialog
 /// of the interface, where a simulated event keeps its origin, nor by a command of the alerts, whose
 /// one answer is the button that loses nothing.

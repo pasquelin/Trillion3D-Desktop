@@ -57,7 +57,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 9. **`blocked` ne crée aucune demande.** Le moteur ne dessine pas de boîte à la place : rien ne répondrait. En Rust, `open_file_dialog` rend alors `system_ui.unavailable`.
 10. **Une boîte que le système ne peut pas montrer** (aucune fenêtre du système) est annulée, avec l'origine « système ». Elle n'attend jamais sans fin. Une boîte que le système retire lui-même reçoit la même réponse : seuls ses deux boutons disent « une personne ».
 11. **Le titre s'écrit dans le message de la boîte** : une feuille de macOS n'a pas de barre de titre.
-12. **Les filtres s'additionnent sous macOS** : la boîte grise les autres fichiers, et ne montre pas le nom d'un filtre.
+12. **Les filtres s'additionnent sous macOS** : la boîte grise les autres fichiers, et ne montre pas le nom d'un filtre. macOS lit une extension comme un type de fichier : `jpg` accepte aussi `jpeg`.
 13. **Les réglages sont ceux des alertes** (`system_ui.os_dialog.*`). Leurs bornes comptent les alertes et les boîtes de fichiers à part.
 14. **Une boîte attend la fin d'une alerte de la même fenêtre** : elle s'essaie de nouveau toutes les `look_every_ms`. La boucle ne se réveille pour cela que pendant cette attente.
 15. **La réponse se lit par le numéro de la demande** (`SystemUi::file_dialog`), et un événement la dit. L'anneau de texte de l'interface (`FilesChosen`, 14.6) n'existe pas encore : les chemins y passeront quand il existera.

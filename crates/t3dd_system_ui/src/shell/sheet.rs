@@ -98,18 +98,21 @@ impl<R: Shown> SheetsLine<R> {
             if kept.state != R::ASKED {
                 continue;
             }
-            let Some(window) = windows.window(id) else {
+            let asked = windows.asked(id);
+            let window = windows.window(id);
+            if window.is_none() && !asked {
                 self.asked.answer(kept.request, None, AnswerOrigin::System);
                 continue;
-            };
-            let opening = if kept.asked.after_release() && self.bridge.mouse_held() {
-                Opening::Busy
-            } else {
+            }
+            let held = kept.asked.after_release() && self.bridge.mouse_held();
+            let opening = if let Some(window) = window.filter(|_| !held) {
                 let (asked, request) = (Arc::clone(&self.asked), kept.request);
                 let chosen = Box::new(move |choice, origin| {
                     asked.answer(request, choice, origin);
                 });
                 self.bridge.open(request, window, &kept.asked, chosen)
+            } else {
+                Opening::Busy
             };
             match opening {
                 Opening::Open => {

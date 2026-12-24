@@ -31,7 +31,7 @@ person).
 | `message` | the rest |
 | `level` | `info` (the default), `warning`, `error` |
 | `buttons` | three at most; each has `words`, a `role` and `enter` |
-| `parent` | the window the alert is attached to; absent, the window in use, else the first one open |
+| `parent` | the window the alert is attached to; absent, the window in use, else that of the last box that waits, else the first one a person sees |
 | `person_only` | a person alone may answer |
 
 | Role | Meaning |
@@ -135,7 +135,7 @@ written.
 | `system_ui.os_dialog.queue` | 1 to 256 | 8 | the most alerts that wait for an answer |
 | `system_ui.os_dialog.answers_kept` | 1 to 256 | 16 | the alerts whose answer is kept |
 | `system_ui.os_dialog.wait_max_ms` | 0 to 60000 | 5000 | the longest wait of `system_ui.alert.wait` |
-| `system_ui.os_dialog.look_every_ms` | 10 to 1000 | 50 | how often an alert that cannot show yet is tried again |
+| `system_ui.os_dialog.look_every_ms` | 10 to 1000 | 50 | how often an alert that cannot show yet is tried again; also the longest step of `system_ui.alert.wait`, which gives its thread back between two |
 | `system_ui.notification.enabled` | true, false | true | whether the system may be asked to show a notification |
 
 ## Cost

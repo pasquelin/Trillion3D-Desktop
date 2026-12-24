@@ -53,6 +53,9 @@ impl HeaderWindows for Double {
     fn window(&mut self, _: WindowId) -> Option<&dyn HeaderWindow> {
         Some(&StillWindow)
     }
+    fn asked(&self, _: WindowId) -> bool {
+        false
+    }
 }
 
 /// The answers told: the request, and the answer.

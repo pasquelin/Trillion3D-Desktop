@@ -8,9 +8,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use t3dd_base::EngineError;
 use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
+use t3dd_command::JobCtx;
 use t3dd_platform::WindowId;
 
 use crate::codes;
@@ -100,7 +102,8 @@ impl<R: Asked> Clone for Kept<R> {
 /// What tells the other threads an answer: the request, then the answer.
 pub(crate) type Tell<R> = Box<dyn Fn(u64, <R as Asked>::Answer) + Send + Sync>;
 
-/// The requests: the last number given, and those kept, the oldest first.
+/// The requests: the last number given, and those kept: the answers in the order they came, and what
+/// waits in the order it was asked.
 struct Requests<R: Asked> {
     last: u64,
     kept: VecDeque<Kept<R>>,
@@ -113,6 +116,21 @@ impl<R: Asked> Requests<R> {
 
     fn pending(&self) -> impl Iterator<Item = &Kept<R>> {
         self.kept.iter().filter(|kept| R::waits(&kept.state))
+    }
+
+    /// Answers `request` by `choice` when it still waits, and puts it after the answers before it.
+    fn answer(
+        &mut self,
+        request: u64,
+        choice: Option<R::Choice>,
+        origin: AnswerOrigin,
+    ) -> Option<R::Answer> {
+        let waits = |kept: &Kept<R>| kept.request == request && R::waits(&kept.state);
+        let mut kept = self.kept.remove(self.kept.iter().position(waits)?)?;
+        let answer = kept.asked.answer(choice, origin);
+        kept.state = R::answered(answer.clone());
+        self.kept.push_back(kept);
+        Some(answer)
     }
 
     /// How many wait for an answer; one more is refused when `queue` of them do.
@@ -229,20 +247,20 @@ impl<R: Asked> AskedShared<R> {
         choice: Option<R::Choice>,
         origin: AnswerOrigin,
     ) -> bool {
-        let answer = {
-            let mut requests = self.requests.locked();
-            let kept = requests.of(request).filter(|kept| R::waits(&kept.state));
-            let Some(kept) = kept else {
-                return false;
-            };
-            let answer = kept.asked.answer(choice, origin);
-            kept.state = R::answered(answer.clone());
-            answer
+        let answer = self.requests.locked().answer(request, choice, origin);
+        let Some(answer) = answer else {
+            return false;
         };
         self.answered.notify_all();
         self.changed.store(true, Ordering::Release);
         (self.tell)(request, answer);
         true
+    }
+
+    /// The window of the last box asked that waits for an answer.
+    fn last_parent(&self) -> Option<WindowId> {
+        let requests = self.requests.locked();
+        requests.pending().filter_map(|kept| kept.parent).last()
     }
 
     /// Closes the box `request` for a command, by what loses nothing; nothing when it is answered
@@ -298,26 +316,59 @@ impl<R: Asked> AskedShared<R> {
     }
 }
 
-/// What the preparation of a `wait` command hands its job: the boxes of one kind, and the longest wait.
+/// Where a step of a `wait` command leaves its job.
+pub(crate) enum WaitStep<S> {
+    /// Not answered yet, and time is left: the job is taken again.
+    Again,
+    /// The wait is over: the box is answered, or the delay passed.
+    Over(S),
+    /// The request is not kept.
+    Unknown,
+}
+
+/// What the preparation of a `wait` command hands its job: the boxes of one kind, the longest wait, and
+/// the longest step of it.
+///
+/// A wait is cut in steps: between two, the thread serves the other jobs, and a job cancelled ends. The
+/// engine that stops never waits for a person.
 pub(crate) struct WaitJob<R: Asked> {
     asked: Arc<AskedShared<R>>,
     wait_max: Duration,
+    step_max: Duration,
+    /// When the wait ends, known at its first step.
+    until: Option<Instant>,
 }
 
 impl<R: Asked> WaitJob<R> {
     pub(crate) fn new(asked: &Arc<AskedShared<R>>, shared: &Shared) -> Self {
-        let wait_max = shared.values.load().os_dialog.wait_max_ms;
+        let values = shared.values.load();
         Self {
             asked: Arc::clone(asked),
-            wait_max: Duration::from_millis(u64::from(wait_max)),
+            wait_max: Duration::from_millis(u64::from(values.os_dialog.wait_max_ms)),
+            step_max: Duration::from_millis(values.os_dialog.look_every_ms),
+            until: None,
         }
     }
 
-    /// Where `request` stands once it is answered, or after `timeout_ms`, the longest wait at most;
-    /// none when it is not kept.
-    pub(crate) fn waited(&self, request: u64, timeout_ms: u32) -> Option<R::State> {
+    /// One step of the job `ctx`, which waits for the answer of `request` for `timeout_ms`, the longest
+    /// wait at most.
+    pub(crate) fn step(ctx: &mut JobCtx<'_>, request: u64, timeout_ms: u32) -> WaitStep<R::State> {
+        let handed = ctx.handed();
+        let job = handed.and_then(|handed| handed.downcast_mut::<Self>());
+        job.map_or(WaitStep::Unknown, |job| job.waited(request, timeout_ms))
+    }
+
+    /// One step of the wait.
+    pub(crate) fn waited(&mut self, request: u64, timeout_ms: u32) -> WaitStep<R::State> {
+        let now = Instant::now();
         let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.wait_max);
-        self.asked.waited(request, timeout)
+        let until = *self.until.get_or_insert(now + timeout);
+        let left = until.saturating_duration_since(now);
+        match self.asked.waited(request, left.min(self.step_max)) {
+            None => WaitStep::Unknown,
+            Some(state) if R::waits(&state) && left > self.step_max => WaitStep::Again,
+            Some(state) => WaitStep::Over(state),
+        }
     }
 }
 
@@ -331,8 +382,9 @@ fn busy() -> EngineError {
 }
 
 impl SystemUi {
-    /// The window a box is attached to: `asked` when it is known, else the window in use, else the
-    /// first one open. None when none is open.
+    /// The window a box is attached to: `asked` when it is known, else the window in use, else that of
+    /// the last box that waits, which took the keyboard from its window, else the first one a person
+    /// sees, else the first one open. None when none is open.
     ///
     /// # Errors
     ///
@@ -348,8 +400,12 @@ impl SystemUi {
         let mut windows = Vec::new();
         let _being_written = self.windows.windows(&mut windows);
         let open = || windows.iter().filter(|window| window.created);
+        let last = self.alerts.last_parent();
+        let last = last.or_else(|| self.file_dialogs.last_parent());
         Ok(open()
             .find(|window| window.focused)
+            .or_else(|| open().find(|window| Some(window.id) == last))
+            .or_else(|| open().find(|window| window.visible && !window.minimized))
             .or_else(|| open().next())
             .map(|window| window.id))
     }

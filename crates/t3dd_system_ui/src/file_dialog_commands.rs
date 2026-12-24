@@ -11,7 +11,7 @@ mod set {
         Plan, Prepared,
     };
 
-    use crate::asked::{PENDING, WaitJob};
+    use crate::asked::{PENDING, WaitJob, WaitStep};
     use crate::codes::{BUSY, FILE_DIALOG_INVALID, FILE_DIALOG_UNKNOWN, UNAVAILABLE};
     use crate::commands::{WINDOW_MAX_BYTES, file_dialog_path, planned, window_of};
     use crate::file_dialog::{
@@ -301,11 +301,11 @@ mod set {
         result: &mut FileDialogWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let state = ctx
-            .handed()
-            .and_then(|handed| handed.downcast_ref::<WaitJob<FileDialogRequest>>())
-            .and_then(|job| job.waited(args.request, args.timeout_ms))
-            .ok_or_else(|| CommandError(unknown_file_dialog()))?;
+        let state = match WaitJob::<FileDialogRequest>::step(ctx, args.request, args.timeout_ms) {
+            WaitStep::Again => return Ok(JobStep::Continue),
+            WaitStep::Over(state) => state,
+            WaitStep::Unknown => return Err(CommandError(unknown_file_dialog())),
+        };
         let name = if let FileDialogState::Answered(answer) = &state {
             let text = |path: &PathBuf| path.to_string_lossy().into_owned();
             result.paths = answer.paths.iter().map(text).collect();
