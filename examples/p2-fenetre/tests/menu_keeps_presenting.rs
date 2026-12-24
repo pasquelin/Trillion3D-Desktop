@@ -2,9 +2,10 @@
 //! and the images go on (`docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md`).
 //!
 //! The facade runs a game with the modules `gpu`, `input`, `window`, `render_graph`, `present` and
-//! `system_ui`: a real window, a real menu, the thread that presents of the module. A module of the test gives the output of the window the test pattern again and again, as a game that
-//! draws does, and reads the images `present` counts as presented: before the menu, then while it is
-//! open.
+//! `system_ui`: a real window, a real menu, the thread of `present` that presents.
+//! A module of the test gives the output of the window the test pattern again and again, as a game
+//! that draws does, and reads the images `present` counts as presented: before the menu, then while
+//! it is open.
 //!
 //! On a machine whose card meets the floor of the engine, the images reach the screen by Metal. On
 //! another one, as the machines of the check, the reference backend takes them: the conductor, the
