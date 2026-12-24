@@ -465,6 +465,9 @@ fn run_turns(
                 super::wake_service_for_shelf(shared);
             }
         }
+        // What its steps wrote in the arena goes, and a trim asked is served: a helper may see no
+        // stage end.
+        stage.end_arena(arena, &slot.state);
         // Its sleep: its mark, a barrier, a last look, then `park` until a wake takes its mark.
         let asleep = &held.asleep[start.index];
         asleep.store(true, Ordering::SeqCst);

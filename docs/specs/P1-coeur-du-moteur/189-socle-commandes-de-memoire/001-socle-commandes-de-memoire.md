@@ -28,12 +28,13 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 | `crates/t3dd_engine/src/run/sink.rs`, `service_only/mod.rs` | les valeurs de `memory.*` remises à la file, et la pression suivie dans un hôte sans piste |
 | `crates/t3dd_alloc/src/settings.rs`, `trim.rs`, `pressure.rs` | `memory.trim.on_pressure` et `memory.trim.scope_on_pressure` gardés en vigueur, lus sans verrou au retour du lot |
 | `crates/t3dd_alloc/src/account.rs`, `pool/blocks.rs` | un compte relu de l'annuaire des pools ; les emplacements retirés d'un bloc rendu gardés en un nombre, pour qu'une croissance ne relise pas chaque emplacement |
-| `crates/t3dd_tasks/src/participant/attached.rs` | le fil attaché termine aussi une étape d'arène |
+| `crates/t3dd_tasks/src/participant/attached.rs`, `preparation/helpers.rs`, `preparation.rs` (l'essai) | le fil attaché, le gardien du temps et les aides de préparation terminent aussi une étape d'arène |
 | `crates/t3dd_settings/src/commands/mod.rs`, `set.rs`, `admin_writes.rs` | les fonctions partagées rendues publiques : effet, plan et contrôle de confirmation |
 | les essais de ces crates | |
 
 ### `memory.trim`
 
+- Une aide de préparation et le gardien du temps terminent aussi une étape d'arène : une demande de vidage y est servie.
 - C'est un travail de fond (`phase = background`). Il dort pendant le vidage ; aucun lot ne l'attend. L'arrêt du moteur ou une annulation lui répond comme à tout travail.
 - Les demandes sont servies une à une, dans leur ordre. Deux portées différentes reçoivent chacune leur réponse. Une demande de plus que 64 en attente est refusée.
 - Un vidage des modules que le budget du lot coupe reprend au lot suivant. La réponse attend la fin et compte chaque lot une fois.
@@ -47,6 +48,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - Une montée de pression déclenche un vidage. Une pression qui dure n'en déclenche pas d'autre. Une montée de `warning` à `critical` en déclenche un second.
 - Une pression qui oscille ne déclenche qu'un vidage par fenêtre `memory.arena.high_water_window_s` (10 s par défaut). Un retour au même niveau, ou à un niveau plus bas, attend la fin de la fenêtre. Le premier lot principal qui suit vide alors, si la pression dure encore. Un niveau plus haut vide tout de suite.
 - Un niveau lu qui change pendant une simulation est donné au service des réglages. `none` rend donc le dernier niveau lu.
+- Un vidage de pression refusé parce que trop de demandes attendent, ou perdu, est redemandé par le lot suivant.
 - La lecture au retour du lot principal n'emploie que des lectures atomiques. Un hôte sans piste la fait à la fin de son lot.
 - Une portée `allocator` refusée est remplacée par `all`, et le journal le dit.
 - Un hôte qui démarre efface un niveau simulé resté d'un hôte précédent du même processus.

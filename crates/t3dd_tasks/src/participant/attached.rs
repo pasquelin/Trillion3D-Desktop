@@ -574,8 +574,9 @@ impl AttachedThread {
                         super::caller::unmarked_task(|| {
                             run_due(shared, place, arena, kind, payload);
                         });
-                        // What the timers wrote in the arena goes (amendment 24 point 1).
-                        arena.end_stage(None);
+                        // What the timers wrote in the arena goes (amendment 24 point 1), and a
+                        // trim asked is served.
+                        self.stage.end_arena(arena, &shared.slots[place].state);
                     }
                 }
                 deadline => {

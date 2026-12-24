@@ -1062,10 +1062,21 @@ pub fn simulate_facts(
     let set = facts_of(service.registry(), facts)?;
     let level = simulated_level(&set)?;
     let result = facts_result(service.simulate_facts(call, set))?;
-    if level.is_some() {
-        t3dd_alloc::simulate_pressure(level);
+    Ok(match level {
+        Some(_) => put_simulated_pressure(level, result),
+        None => result,
+    })
+}
+
+/// Puts `level` in the one simulated pressure. A fact equal to the one read applies nothing in
+/// the settings, yet the simulation changed what the trims see: it then counts in `result`.
+fn put_simulated_pressure(level: Option<MemoryPressure>, mut result: FactsResult) -> FactsResult {
+    let (_read, before) = t3dd_alloc::pressure_parts();
+    t3dd_alloc::simulate_pressure(level);
+    if before != level && result.applied == 0 && result.waiting == 0 {
+        result.applied = 1;
     }
-    Ok(result)
+    result
 }
 
 /// The plan of `simulate_facts`: the facts replaced and the settings that read them.
@@ -1134,7 +1145,7 @@ pub fn clear_facts(
         .iter()
         .any(|(name, _)| **name == *fact_names::MEMORY_PRESSURE)
     {
-        t3dd_alloc::simulate_pressure(None);
+        return Ok(put_simulated_pressure(None, result));
     }
     Ok(result)
 }

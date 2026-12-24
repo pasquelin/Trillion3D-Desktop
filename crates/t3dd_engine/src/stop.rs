@@ -310,6 +310,10 @@ pub fn stop(
         signals.stop_asking();
     }
     let threads = ask_threads_to_end(threads);
+    // Whether a lot is left to run or not: the end of the workers waits for the nudge.
+    if let Some(trims) = service_loop.trims() {
+        trims.close();
+    }
     // One due for every wait of the stop: the files of the player first, the last stacks of
     // panics with what is left.
     let clock = service_loop.clock;

@@ -5025,6 +5025,15 @@ fn a_pressure_that_comes_and_goes_trims_once_a_window() {
             simulated = simulate_level(lent, "none").and_then(|()| simulate_level(lent, "warning"));
             simulated.is_err() || trims() >= 3
         })?;
+        simulated?;
+        // A pressure that never leaves the levels that trim: it rises again all the same.
+        let trimmed_so_far = trims();
+        let mut simulated = Ok(());
+        wait_until(lent, "a rise from warning to critical trims", |lent| {
+            simulated =
+                simulate_level(lent, "critical").and_then(|()| simulate_level(lent, "warning"));
+            simulated.is_err() || trims() >= trimmed_so_far + 2
+        })?;
         simulated
     });
 }
@@ -5117,7 +5126,15 @@ fn pressure_simulate_is_fact_simulate() {
         let said = simulate(r#"{"level": "critical"}"#)?;
         assert_eq!(said["result"]["previous"], "warning", "{said}");
         let _back = simulate(r#"{"level": "none"}"#)?;
-        assert_eq!(pressure_said(lent), (read, String::new()));
+        assert_eq!(pressure_said(lent), (read.clone(), String::new()));
+        // Simulating the level read changes no fact, yet holds the pressure: said done.
+        let facts = format!(r#"{{"facts":[{{"name":"memory.pressure","value":"{read}"}}]}}"#);
+        for status in ["done", "unchanged"] {
+            let said = final_answer(lent, FactSimulateCommand::NAME, &facts, false, &mut || ())?;
+            assert_eq!(said["status"], status, "{said}");
+        }
+        assert_eq!(pressure_said(lent), (read.clone(), read));
+        let _back = simulate(r#"{"level": "none"}"#)?;
         let refused = simulate("{}")?;
         assert_eq!(
             refused["error"]["code"], "command.invalid_arguments",

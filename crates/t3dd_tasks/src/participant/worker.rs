@@ -511,6 +511,10 @@ pub(crate) fn spawn_worker(
                 .store(super::STAYING, Ordering::Release);
             // Nothing made yet in this place: its new worker says when it made what it keeps.
             slot.state.provisioned.store(0, Ordering::Release);
+            // The arena of a worker gone is not shown as that of the new one.
+            slot.state.arena_capacity.store(0, Ordering::Relaxed);
+            slot.state.arena_high_water.store(0, Ordering::Relaxed);
+            slot.state.arena_resets.store(0, Ordering::Relaxed);
             // Born at rest, a worker of service; a worker of frame has no mark, nothing reads it.
             if family == Family::Service {
                 slot.state.resting.store(true, Ordering::Release);

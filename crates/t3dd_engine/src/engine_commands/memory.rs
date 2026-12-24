@@ -360,9 +360,8 @@ pub(crate) struct TrimAsks {
     registry: OnceLock<Weak<Registry>>,
     /// The level last told by `memory.pressure.changed`, by its byte.
     told: AtomicU8,
-    /// The level that set off the last trim since the pressure last called for none, by its
-    /// byte; `normal`, which sets off no trim, when none did. A pressure that lasts trims once,
-    /// one that rises again trims again.
+    /// The level whose trim is asked, by its byte, lowered with the pressure: a pressure that
+    /// lasts trims once, one that rises again trims again. `normal` when none is owed.
     handled: AtomicU8,
     /// The level of the last trim the pressure set off, by its byte, and when it was asked on
     /// `clock`; `normal` when none was. A pressure that comes and goes trims at most once per
@@ -471,6 +470,12 @@ impl TrimAsks {
         outcome: TrimOutcome,
     ) {
         let served = matches!(outcome, TrimOutcome::Done { .. });
+        if !served && ticket.job.is_none() {
+            // Nobody asks again the trim of the pressure: the next lot does, if it lasts.
+            let normal = MemoryPressure::Normal.byte();
+            self.handled.store(normal, Ordering::Relaxed);
+            self.trimmed.0.store(normal, Ordering::Relaxed);
+        }
         if let TrimOutcome::Done { report, .. } = &outcome
             && let Some(topic) = registry.topic(super::set::MEMORY_TRIMMED.name)
         {
@@ -533,6 +538,14 @@ impl TrimAsks {
                     }
                 }),
             )
+            .inspect_err(|refused| {
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "the nudge of the allocator after a trim is refused: {}",
+                    refused.to_string()
+                );
+            })
             .is_ok()
     }
 
@@ -599,7 +612,11 @@ impl TrimAsks {
                 .store(MemoryPressure::Normal.byte(), Ordering::Relaxed);
             return;
         };
-        if self.handled.load(Ordering::Relaxed) >= level.byte() {
+        let handled = self.handled.load(Ordering::Relaxed);
+        if handled >= level.byte() {
+            if handled != level.byte() {
+                self.handled.store(level.byte(), Ordering::Relaxed);
+            }
             return;
         }
         let now = self.clock.now();
@@ -610,11 +627,11 @@ impl TrimAsks {
         {
             return;
         }
-        last_level.store(level.byte(), Ordering::Relaxed);
-        last_at.store(now.0, Ordering::Relaxed);
-        self.handled.store(level.byte(), Ordering::Relaxed);
-        // The allocator refused: the rest of the scope is still given back.
-        let asked = self.ask(registry, scope, None).or_else(|refused| {
+        let mut asked = self.ask(registry, scope, None);
+        if let Err(refused) = &asked
+            && refused.code() == t3dd_alloc::codes::RELEASE_UNAVAILABLE
+        {
+            // The allocator refused: the rest of the scope is still given back.
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -622,15 +639,13 @@ impl TrimAsks {
                 scope.as_str(),
                 refused.to_string()
             );
-            self.ask(registry, TrimScope::All, None)
-        });
-        if let Err(refused) = asked {
-            t3dd_journal::journal!(
-                warn,
-                crate::CHANNEL,
-                "the trim set off by the memory pressure is refused: {}",
-                refused.to_string()
-            );
+            asked = self.ask(registry, TrimScope::All, None);
+        }
+        // Refused, too many trims wait: asked again at the next lot.
+        if asked.is_ok() {
+            last_level.store(level.byte(), Ordering::Relaxed);
+            last_at.store(now.0, Ordering::Relaxed);
+            self.handled.store(level.byte(), Ordering::Relaxed);
         }
     }
 }
@@ -765,7 +780,7 @@ pub(super) fn trim_plan(registry: &Registry, args: &MemoryTrimArgs) -> Result<Pl
             .map(|arena| arena.capacity_bytes.saturating_sub(arena.high_water_bytes))
             .sum();
         changes.push(format!(
-            "arenas: at most {bytes} bytes above their high water"
+            "arenas: about {bytes} bytes above their high water, at their last stage"
         ));
     }
     if scope.covers_pools() || scope.covers_buffers() {

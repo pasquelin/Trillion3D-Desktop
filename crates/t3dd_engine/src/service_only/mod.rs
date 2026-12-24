@@ -744,7 +744,7 @@ impl ServiceOnlyLoop {
     }
 
     /// The trims asked of the host.
-    fn trims(&self) -> Option<&Arc<TrimAsks>> {
+    pub(crate) fn trims(&self) -> Option<&Arc<TrimAsks>> {
         t3dd_command::published(&self.commands)
     }
 
@@ -987,9 +987,6 @@ impl ServiceOnlyLoop {
     /// stop asked meanwhile is not taken, the lots end on `done` alone.
     pub(crate) fn run_at_the_stop(&mut self, done: &dyn Fn(&Self) -> bool) {
         let _disarm = DisarmOnExit;
-        if let Some(trims) = self.trims() {
-            trims.close();
-        }
         self.run_lots(done, false);
     }
 
