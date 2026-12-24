@@ -47,6 +47,9 @@ moyen, repos par repos.
   deuxième passe, et nomme la voie choisie et les morceaux pris hors du calme. La personne vérifie la voie
   dans les résultats des commandes 1 et 3, puis relance la même ligne. Deux morceaux pris sous une autre
   version du système, une autre source de courant ou un autre mode d'énergie ne se mêlent pas.
+- *Précision (même lot, 2026-12-24)* : un témoin n'est jamais la voie choisie. Les témoins sont W2, W4 et
+  la classe `unset`. Aucun autre thread ne réveille W2 ni W4. Les voies de A22.7 posent la classe du
+  conducteur ; `unset` sert à les comparer. Le banc publie quand même le budget de chaque témoin.
 - *Précision (même lot)* : sur la machine virtuelle, le banc rejoue W1 et W2, avec et sans la classe du
   conducteur, sous les trois sortes de charge. Il ajoute l'échéance de 20 ms de la trace de #143. Ces
   chiffres disent d'où vient le retard ; ils ne choisissent aucune voie.

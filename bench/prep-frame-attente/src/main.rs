@@ -190,9 +190,9 @@ impl PrepFrame {
 
     /// The second pass of part A (`second_pass.rs`): under the load of the same class only
     /// (command 2), the one way chosen on the first pass `a` (the least cost among the ways whose
-    /// budget of Q-W1 holds) runs again with `a_second_pass_waits` waits in every series, and Q-W1
-    /// is read on it. Under another load, or when no way holds, no launch, and the result says
-    /// why.
+    /// budget of Q-W1 holds, the witnesses left out) runs again with `a_second_pass_waits` waits in
+    /// every series, and Q-W1 is read on it. Under another load, or when no such way holds, no
+    /// launch, and the result says why.
     fn second_pass(
         &self,
         context: &Context,
@@ -220,13 +220,13 @@ impl PrepFrame {
                 "not run: the second pass runs only under the load of the same class (every load thread in critical, command 2)"
             }
             (true, None) => {
-                "no way that another thread can wake is known to hold the budget on the first pass (missed, or not measured: see budget_by_form): no second pass"
+                "no way but a witness is known to hold the budget on the first pass (missed, or not measured: see budget_by_form): no second pass"
             }
             (true, Some(_)) => "the way chosen on the first pass, read again on the second pass",
         };
         let classes: Vec<&str> = way.iter().map(|w| w.class.as_str()).collect();
         Ok(json!({
-            "rule": "spec 380, the choices of the maintainer of 2026-12-21: every way runs the first pass; under the load of the same class only (every load thread in critical, command 2), the one way that becomes the default runs again, once, under every load, with waits_per_series waits in every series, relative deadline and grid alike, only those Q-W1 reads (a deadline or a grid step of 1 to 33 ms); that way is the least cost (the share of a core at the step rate, the highest of the loads the budget reads) among the ways whose budget of Q-W1 holds on the first pass (Q-W1, budget_by_form, holds), but W2 and W4, witnesses that no other thread can wake; two costs in the noise (DEC-130; one value each, no spread published, so in the noise only when equal), the lower worst 99.9th percentile, then the lower worst 99th, then the earlier in the order asked; the series limit is lifted so that no series is cut short, and each deadline and each grid runs in a launch of its own, a grid for the least whole seconds that hold that many steps at its rate; Q-W1 is read again on the second pass alone",
+            "rule": "spec 380, the choices of the maintainer of 2026-12-21: every way runs the first pass; under the load of the same class only (every load thread in critical, command 2), the one way that becomes the default runs again, once, under every load, with waits_per_series waits in every series, relative deadline and grid alike, only those Q-W1 reads (a deadline or a grid step of 1 to 33 ms); that way is the least cost (the share of a core at the step rate, the highest of the loads the budget reads) among the ways whose budget of Q-W1 holds on the first pass (Q-W1, budget_by_form, holds), the witnesses left out (W2 and W4, that no other thread can wake, and the class unset); two costs in the noise (DEC-130; one value each, no spread published, so in the noise only when equal), the lower worst 99.9th percentile, then the lower worst 99th, then the earlier in the order asked; the series limit is lifted so that no series is cut short, and each deadline and each grid runs in a launch of its own, a grid for the least whole seconds that hold that many steps at its rate; Q-W1 is read again on the second pass alone",
             "waits_per_series": s.a_second_pass_waits,
             "runs_under_load_classes": second_pass::SAME_CLASS_LOAD,
             "ways_holding_the_budget": holding.iter().map(second_pass::Way::published).collect::<Vec<_>>(),

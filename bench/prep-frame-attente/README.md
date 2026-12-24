@@ -885,7 +885,8 @@ seule charge de même classe : sur toutes les voies qui tiennent le budget, elle
    celles dont le budget tient (`holds` vrai) à la première passe de la commande 2. Le coût est
    la part d'un cœur au pas (120 Hz), la plus haute des trois charges, comme le budget la lit
    (`cpu_share_of_a_core_at_step_rate`). Un budget manqué ou non mesuré ne passe pas.
-   W2 et W4 ne sont jamais choisies : aucun autre thread ne peut les réveiller.
+   Un témoin n'est jamais choisi : W2 et W4, qu'aucun autre thread ne peut réveiller, et la classe
+   `unset`, que le conducteur du moteur ne garde pas. Son budget est publié comme les autres.
 4. Deux coûts se comparent par la règle du bruit (DEC-130, `noise_gap_of_means` de
    `bench/shared`). Chaque coût est une seule valeur, sans écart interquartile publié : deux coûts
    sont donc dans le bruit seulement s'ils sont égaux. Dans le bruit, le pire p99,9 le plus bas
@@ -900,7 +901,7 @@ seule charge de même classe : sur toutes les voies qui tiennent le budget, elle
 6. Le résultat publie les deux passes : la première dans `result.a` et `result.questions`, la
    deuxième dans `result.a_second_pass`, avec Q-W1 relu sur elle seule (« Format du résultat »).
 
-Aucune voie ne tient le budget à 1 000 attentes : la deuxième passe ne lance rien, et le résultat
+Aucune voie, témoins à part, ne tient le budget à 1 000 attentes : la deuxième passe ne lance rien, et le résultat
 le dit. Les commandes 1 et 3 publient aussi `result.a_second_pass` : les voies qui tiennent, la
 voie qui serait choisie, et la raison pour laquelle rien n'est lancé.
 
@@ -1009,7 +1010,7 @@ résultats des commandes 1 et 3 disent avant elle si cette voie tient aussi sous
 3. La commande 2 finit une fois par « paused before the second pass … » (sortie 3). Le message nomme la
    voie choisie et chaque morceau pris hors du calme. Efface d'abord les fichiers de ces morceaux, s'il y
    en a. Cherche ensuite la voie dans les résultats des commandes 1 et 3, `budget_by_form[]`. `holds` y vaut
-   `true`, et la voie n'est pas en `unset` (le témoin) : relance la même ligne. Sinon, arrête-toi : la question va au mainteneur.
+   `true` : relance la même ligne. Sinon, arrête-toi : la question va au mainteneur.
 4. Elle finit par `result …` (sortie 0) : passe à la ligne suivante.
 5. Un autre message est un refus ou une faute : lis-le et corrige sa cause, puis relance.
 6. Les trois résultats écrits : déplace-les sous leurs noms de « Résultats », puis committe-les.

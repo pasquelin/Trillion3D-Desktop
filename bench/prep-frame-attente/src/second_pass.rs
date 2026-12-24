@@ -1,7 +1,7 @@
 //! The second pass of part A (spec 380, the choices of the maintainer of 2026-12-21): one way,
 //! the one that becomes the default (the least cost among the ways that hold the budget of Q-W1 on
-//! the first pass), runs again once, with `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` waits in every
-//! series (10⁵ by default, `002-boucle-d-image` A22.7), and only under the load of the same class
+//! the first pass, the witnesses left out, [`rules::chosen_way`]), runs again once, with
+//! `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` waits in every series (10⁵ by default, `002-boucle-d-image` A22.7), and only under the load of the same class
 //! (command 2 of the fiche). A way is a form of one class of the waiting thread.
 
 use crate::pieces::{Launch, numbers, under};

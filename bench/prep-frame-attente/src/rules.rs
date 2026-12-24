@@ -1161,11 +1161,12 @@ const WITNESS_FORMS: [&str; 3] = [fields::W2, fields::W4_DEFAULT, fields::W4_SPI
 
 /// The way that becomes the default (spec 380, `002-boucle-d-image` TM-F1), the one the second
 /// pass runs: among `ways`, the least cost, ties read by DEC-130 ([`wins_over`]), the witnesses
-/// ([`WITNESS_FORMS`]) left out. None holds: none.
+/// left out: the forms of [`WITNESS_FORMS`], and the class of a new thread ([`UNPOSED_CLASS`]), which
+/// the conductor of the engine does not keep. None holds: none.
 pub fn chosen_way(ways: &[Way]) -> Option<&Way> {
     let engine_ways = ways
         .iter()
-        .filter(|way| !WITNESS_FORMS.contains(&way.form.as_str()));
+        .filter(|way| way.class != UNPOSED_CLASS && !WITNESS_FORMS.contains(&way.form.as_str()));
     engine_ways.fold(None, |kept, way| match kept {
         Some(kept) if !wins_over(way, kept) => Some(kept),
         _ => Some(way),
@@ -2033,7 +2034,9 @@ mod tests {
         let witness = way("critical", "W2", 0.0001, 1_000.0, 1_000.0);
         assert_eq!(chosen(std::slice::from_ref(&witness)), None);
         let w5 = way("critical", "W5", 0.004, 500_000.0, 90_000.0);
-        assert_eq!(chosen(&[witness, w5]), named("critical", "W5"));
+        // No class posed: a witness too.
+        let unposed = way("unset", "W1", 0.0001, 1_000.0, 1_000.0);
+        assert_eq!(chosen(&[unposed, witness, w5]), named("critical", "W5"));
         assert_eq!(chosen(&[]), None);
     }
 
