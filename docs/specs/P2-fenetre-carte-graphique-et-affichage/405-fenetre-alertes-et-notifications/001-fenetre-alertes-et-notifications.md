@@ -27,7 +27,8 @@ Choisis par questionnaire, le 2026-12-24.
 3. **Les boîtes natives du système, sans `rfd` sous macOS.** Question posée : pour les alertes et les boîtes « Ouvrir / Enregistrer » de macOS, appeler directement macOS (AppKit), sans la bibliothèque `rfd` ? Réponse, mot pour mot : « 1 mais pas uniquement pour mac faut tout gerer comme OS mais l'option native oui 1 ».
    - Sous macOS, le moteur appelle directement le système.
    - Windows et Linux sont à servir aussi, chacun avec ses boîtes natives (voir « Attend »).
-   - Cette réponse ne dit rien des bibliothèques `ashpd` et `zbus`, ni de la question 19 : ces points restent ouverts.
+4. **Question 19, les surfaces de Linux : « Les nôtres (Recommandé) ».** Sous Linux, l'interface montre l'alerte dans son propre dialogue : `system_ui.alert.create` y rend `absent`. Le moteur n'emprunte pas la bibliothèque d'interface du bureau. Les notifications restent celles du bureau.
+5. **Les bibliothèques `ashpd` et `zbus` sous Linux : « Oui, les deux (Recommandé) ».** Condition : le contrôle des licences passe, pour elles et pour ce qu'elles tirent. Elles demandent au bureau ses vraies notifications.
 
 ## Contenu, tiré de la présentation validée
 
@@ -79,7 +80,7 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 10. **`create` rend un numéro sur chaque chemin**, `absent` compris. L'interface répond par `SystemUi::answer_absent_alert`, un appel en Rust, avec l'origine de l'événement. Une alerte `person_only` y refuse tout choix qui ne vient pas d'une personne.
 11. **Une alerte que le système ne peut pas montrer** (aucune fenêtre du système) devient `absent` : elle ne se perd pas.
 12. **Les réglages communs aux boîtes du système** sont `system_ui.os_dialog.queue`, `.answers_kept`, `.wait_max_ms` et `.look_every_ms`. Les boîtes de fichiers les suivent aussi (spec 406). `.look_every_ms` borne aussi chaque pas d'une commande `wait` : le fil se libère entre deux pas, et l'arrêt du moteur n'attend personne. L'éditeur les suit, page « Général ». `system_ui.os_dialog_class` et `system_ui.alert.linux` arrivent avec Windows et Linux.
-13. **Windows répond `absent` pour toute alerte, aujourd'hui seulement.** La ligne du fil principal n'y est pas encore servie (question 12). La promesse de 14.6 reste entière : la boîte du système, avec les boutons aux mots du système (Oui, Non, Annuler), ne demande aucun manifeste. Seule une alerte `person_only` y reste `absent` sans manifeste. Des boutons à nos mots exigent ce manifeste (14.13, livraison).
+13. **Windows répond `absent` pour toute alerte, aujourd'hui seulement.** La ligne du fil principal n'y est pas encore écrite. La promesse de 14.6 reste entière : la boîte du système, avec les boutons aux mots du système (Oui, Non, Annuler), ne demande aucun manifeste. Seule une alerte `person_only` y reste `absent` sans manifeste. Des boutons à nos mots exigent ce manifeste (14.13, livraison).
 14. **Une notification est toujours refusée aujourd'hui**, sous macOS aussi. Les raisons, dans l'ordre : réglage éteint, programme hors d'un paquet, système non servi. Aucun appel au centre de notifications n'est écrit.
 15. **Pas encore écrits, promesses gardées** : `system_ui.notification.list`, `.wait`, `.destroy` et `.clear` ; les événements `system_ui.notification.activated` et `system_ui.notification.dismissed` ; l'identifiant rendu par `system_ui.notification.create` ; la capacité `[notification]` dans `system_ui.status` ; les champs `replaces` et `action` ; l'autorisation dans `.status` ; les réglages `system_ui.app_id` et `system_ui.notification.dev_bundle` ; les essais `notification_delivered_while_editor_is_behind`, `dev_bundle_removed_by_clear`, `person_only_alert_never_uses_zenity` et `macos_sheet_ignores_a_press_begun_before_it`. De ce dernier, le lot prouve seulement l'attente du relâché (`a_person_only_alert_waits_for_the_release_of_the_mouse`). Il ne prouve pas qu'AppKit ignore un appui commencé avant la feuille.
 16. **Trois boutons au plus par alerte.** 14.8 ne donne pas de borne. Au-delà de trois, une personne ne lit plus les choix. La boîte de message de Windows n'a que des jeux fixes, de trois boutons au plus (Oui, Non, Annuler). La même demande convient ainsi à chaque système.
@@ -99,12 +100,12 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 
 - L'envoi des notifications sous macOS, à écrire après la fusion de ce lot : le paquet local, la commande qui le retire, et la bibliothèque. Les deux choix du mainteneur (ci-dessus) le permettent. La ligne du plan reste ouverte pour lui.
 - La crate de frontière du délégué des notifications (`apple-pont-L2`, FA8) : elle reçoit le clic, et montre la notification quand le programme est devant.
-- **Windows** : la question 12 (ouverte) tient la ligne du fil principal, donc la fenêtre parente d'une boîte.
+- **Windows**, à écrire dans un lot suivant ; la question 12 est tranchée (boutons de Windows, spec 403) et ne retient plus rien ici. Il faut d'abord la ligne du fil principal, qui donne la fenêtre parente d'une boîte.
   - Alertes : la boîte de message du système, sur son fil `t3dd-os-dialog` (14.7), avec le réglage `system_ui.os_dialog_class`. 14.6 nomme `rfd` 0.18, déjà dans le dépôt.
-  - Notifications : les projections de `windows` 0.62.2, déjà dans le dépôt, et l'inscription par `windows-registry` 0.100.0. Son téléchargement attend l'accord du mainteneur (14.12, DEC-276 (4)).
-- **Linux** : rien n'y est encore accordé.
-  - Alertes : la question 19 (ouverte) dit si le moteur emprunte la bibliothèque du bureau. Le réglage `system_ui.alert.linux` et la voie `zenity` arrivent avec cette part, jamais pour une alerte `person_only`.
-  - Notifications : le service du bureau par `zbus` 6.5.0, ou le portail par `ashpd` 0.14.3 sous un bac à sable. Leur téléchargement attend l'accord du mainteneur.
+  - Notifications : les projections de `windows` 0.62.2, déjà dans le dépôt, et l'inscription par `windows-registry` 0.100.0. Le mainteneur n'a pas encore répondu sur cette bibliothèque (14.12, DEC-276 (4)) : l'accord se demande avant de la télécharger.
+- **Linux**, à écrire dans un lot suivant ; aucune réponse ne manque.
+  - Alertes : le dialogue de l'interface, dans sa propre fenêtre (choix 4). Le service répond déjà `absent`. Le réglage `system_ui.alert.linux` et sa voie `zenity`, éteinte par défaut, restent à écrire, jamais pour une alerte `person_only`.
+  - Notifications : le service du bureau par `zbus` 6.5.0, ou le portail par `ashpd` 0.14.3 sous un bac à sable (choix 5). `cargo deny` contrôle d'abord les licences.
 
 ## Rapport
 

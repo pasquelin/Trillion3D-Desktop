@@ -25,7 +25,7 @@ Choisi par questionnaire, le 2026-12-24.
 1. **Les boîtes natives du système, sans `rfd` sous macOS.** Question posée : pour les alertes et les boîtes « Ouvrir / Enregistrer » de macOS, appeler directement macOS (AppKit), sans la bibliothèque `rfd` ? Réponse, mot pour mot : « 1 mais pas uniquement pour mac faut tout gerer comme OS mais l'option native oui 1 ».
    - Sous macOS, le moteur appelle directement le système.
    - Windows et Linux sont à servir aussi, chacun avec ses boîtes natives (voir « Attend »).
-   - Cette réponse ne dit rien des bibliothèques `ashpd` et `zbus`, ni de la question 19 : ces points restent ouverts.
+2. **Les bibliothèques `ashpd` et `zbus` sous Linux : « Oui, les deux (Recommandé) ».** Condition : le contrôle des licences passe, pour elles et pour ce qu'elles tirent. Elles demandent au bureau ses vraies boîtes de fichiers : sous Linux, le moteur ne montre pas la sienne.
 
 ## Contenu, tiré de la présentation validée
 
@@ -83,8 +83,8 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 
 La ligne du plan reste ouverte pour Windows et pour Linux : leurs boîtes natives sont à écrire.
 
-- **Windows** : la question 12 (ouverte) tient la ligne du fil principal sous Windows. Sans elle, une boîte n'a pas de fenêtre parente. Le fil `t3dd-os-dialog`, le réglage `system_ui.os_dialog_class` et le refus `system_ui.os_box_not_closable` (14.7, 14.8) arrivent avec cette part.
-- **Linux** : l'accord de téléchargement d'`ashpd` 0.14.3 et de `zbus` 6.5.0, critère de départ du lot (14.12, DEC-276 (4)). Le portail du bureau, puis `zenity`, en dépendent.
+- **Windows**, à écrire dans un lot suivant ; la question 12 est tranchée (boutons de Windows, spec 403) et ne retient plus rien ici. Il faut d'abord la ligne du fil principal : sans elle, une boîte n'a pas de fenêtre parente. Le fil `t3dd-os-dialog`, le réglage `system_ui.os_dialog_class` et le refus `system_ui.os_box_not_closable` (14.7, 14.8) arrivent avec cette part.
+- **Linux**, à écrire dans un lot suivant : le portail du bureau par `ashpd` 0.14.3 et `zbus` 6.5.0 (choix 2), puis `zenity` sans portail. `cargo deny` contrôle d'abord les licences ; une licence hors de la liste blanche arrête le lot et revient au mainteneur.
 - L'événement `system_ui.os_box_opened` (14.6, demande 26 (g)) appartient à `fenetre-surfaces`.
 
 ## Rapport
