@@ -31,10 +31,6 @@ const FOLDER_DIGITS: usize = 2;
 /// its place.
 const FRESH_FILE: &str = "entry";
 
-/// Fixed (structure): the age past which a folder of work belongs to no job: a day, when the
-/// longest deadline of a compiler is an hour.
-const WORK_LASTS: Duration = Duration::from_secs(24 * 60 * 60);
-
 /// The count of the folders of work this process made, so that no two bear one name.
 static MADE: AtomicU64 = AtomicU64::new(0);
 
@@ -218,8 +214,9 @@ impl JobCache {
             })
     }
 
-    /// Removes the folders of work a build stopped by force left: those no job can still write in.
-    fn sweep_work(&self) {
+    /// Removes the folders of work a build stopped by force left, older than `work_keep`: those no
+    /// job can still write in.
+    fn sweep_work(&self, work_keep: Duration) {
         for entry in fs::read_dir(self.dir.join(WORK_FOLDER))
             .into_iter()
             .flatten()
@@ -230,7 +227,7 @@ impl JobCache {
                 .and_then(|metadata| metadata.modified())
                 .ok()
                 .and_then(|made| made.elapsed().ok());
-            if age.is_some_and(|age| age > WORK_LASTS) {
+            if age.is_some_and(|age| age > work_keep) {
                 // One that cannot be removed now is tried again by the next trimming.
                 let _removed = fs::remove_dir_all(entry.path()).is_ok();
             }
@@ -238,9 +235,10 @@ impl JobCache {
     }
 
     /// Removes the entries used the longest ago until the folder holds `most` bytes at most: the
-    /// bytes given back. An entry that cannot be removed is left, and not counted.
-    pub(crate) fn trim(&self, most: u64) -> u64 {
-        self.sweep_work();
+    /// bytes given back. An entry that cannot be removed is left, and not counted. The folders of
+    /// work older than `work_keep` go too.
+    pub(crate) fn trim(&self, most: u64, work_keep: Duration) -> u64 {
+        self.sweep_work(work_keep);
         let mut entries = self.entries();
         entries.sort_unstable();
         let mut held: u64 = entries.iter().map(|(_, bytes, _)| *bytes).sum();
