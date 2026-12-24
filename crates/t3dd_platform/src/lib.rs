@@ -73,8 +73,8 @@ pub use keepalive::{HeldWindow, WindowKeepAlive};
 pub use keys::{KeyModifiers, KeyPlace, LogicalKey, NamedKey};
 pub use line::{LineWindows, NoticeRing, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};
-pub use module::{BackendMaker, MODULE, MODULE_NAME, WindowModule, window_client};
-pub use pump::{PumpOutlets, PumpProducers, WindowPump, WindowSettings};
+pub use module::{BackendMaker, MODULE, MODULE_NAME, ServedPump, WindowModule, window_client};
+pub use pump::{LoopTraits, PumpOutlets, PumpProducers, WindowPump, WindowSettings};
 
 /// The error codes of the domain `window`.
 pub mod codes {

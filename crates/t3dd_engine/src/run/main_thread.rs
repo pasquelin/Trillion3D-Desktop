@@ -11,9 +11,9 @@
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, RecvError, Sender, TryRecvError, channel};
+use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{EngineError, HostProfile, message};
 use t3dd_frame::conductor::ConductorStop;
@@ -31,6 +31,34 @@ use crate::stop;
 
 /// Fixed (format): the name of the thread of the conductor.
 const CONDUCTOR_THREAD: &str = "t3dd-conductor";
+
+/// What wakes the main thread of a program that serves the engine turn by turn, from any thread.
+pub type TurnsWake = Box<dyn Fn() + Send + Sync>;
+
+/// The cell of what wakes the main thread, set by an engine served turn by turn
+/// ([`AwayEngine::begin`]) and empty for ever otherwise: the main thread then sleeps on its queue.
+#[derive(Clone, Default)]
+struct WakeCell(Arc<OnceLock<TurnsWake>>);
+
+impl WakeCell {
+    /// Wakes the main thread, when it serves the engine turn by turn.
+    fn wake(&self) {
+        if let Some(wake) = self.0.get() {
+            wake();
+        }
+    }
+}
+
+/// Wakes the main thread as it is let go: the last field of the last word, so that a main thread
+/// woken by it finds the body of the thread of the conductor ended.
+struct WakesAtTheEnd(WakeCell);
+
+impl Drop for WakesAtTheEnd {
+    fn drop(&mut self) {
+        // Caught, as the request to leave is: nothing unwinds out of the end of the thread.
+        let _woken = catch_unwind(AssertUnwindSafe(|| self.0.wake()));
+    }
+}
 
 /// What the door and the thread of the conductor tell the main thread.
 enum ToMain {
@@ -57,6 +85,7 @@ pub(crate) struct MainThreadWait {
     to_main: Sender<ToMain>,
     queue: Receiver<ToMain>,
     leave: LeaveAsker,
+    wake: WakeCell,
 }
 
 /// Whether a loop of the system takes the main thread: the module `window` present, on at the
@@ -78,14 +107,20 @@ pub(crate) fn takes_the_main_thread(
     }
     let (to_main, queue) = channel();
     let posting = to_main.clone();
-    let (door, leave) =
-        MainThreadDoor::new(Box::new(move |run| posting.send(ToMain::Loop(run)).is_ok()));
+    let wake = WakeCell::default();
+    let woken = wake.clone();
+    let (door, leave) = MainThreadDoor::new(Box::new(move |run| {
+        let taken = posting.send(ToMain::Loop(run)).is_ok();
+        woken.wake();
+        taken
+    }));
     Some((
         door,
         MainThreadWait {
             to_main,
             queue,
             leave,
+            wake,
         },
     ))
 }
@@ -151,8 +186,8 @@ fn drive(parts: StartParts, word: &LastWord, orders: &Receiver<Order>) -> AwayEn
 /// The last word of the thread of the conductor, made in its body and sent as it is let go: at
 /// the end of the body, or as a panic of the body unwinds, so that the main thread is always told.
 /// As it is let go, it asks the loop to leave (a panic of that request caught), then lets go of
-/// that request, and only then sends the word; its hold of `alive` goes last, which tells the main
-/// thread the body ended. The queue of the orders, a local of the body made after it, is let go
+/// that request, and only then sends the word; its hold of `alive` goes next, which tells the main
+/// thread the body ended, and a main thread that serves turn by turn is woken last. The queue of the orders, a local of the body made after it, is let go
 /// before it.
 struct LastWord {
     to_main: Sender<ToMain>,
@@ -164,6 +199,7 @@ struct LastWord {
     run_state: Arc<AtomicU8>,
     leave: Option<LeaveAsker>,
     _alive: Sender<()>,
+    _woken: WakesAtTheEnd,
 }
 
 /// Fixed (structure): the run of the conductor not ended (or not ordered yet), no request of the
@@ -232,6 +268,7 @@ pub(super) fn start_away(
         to_main,
         queue,
         leave,
+        wake,
     } = wait;
     let registry = parts.service.registry();
     let spec = DedicatedSpec {
@@ -252,6 +289,7 @@ pub(super) fn start_away(
     let run_state = Arc::new(AtomicU8::new(RUN_ON));
     let journal_file = Arc::new(AtomicBool::new(false));
     let (state, file) = (Arc::clone(&run_state), Arc::clone(&journal_file));
+    let woken = WakesAtTheEnd(wake.clone());
     let made = scheduler.spawn_dedicated(
         spec,
         Box::new(move |_thread| {
@@ -262,6 +300,7 @@ pub(super) fn start_away(
                 run_state: state,
                 leave: Some(leave),
                 _alive: alive_held,
+                _woken: woken,
             };
             // Made after the word: let go before it, a panic unwinding included.
             let orders = taken;
@@ -302,6 +341,7 @@ pub(super) fn start_away(
                     waiting,
                     loop_fault: RefCell::new(None),
                     end: RefCell::new(None),
+                    wake,
                 });
             }
             Ok(ToMain::Ended(end)) => {
@@ -374,10 +414,12 @@ pub(crate) struct AwayEngine {
     loop_fault: RefCell<Option<EngineError>>,
     /// The last word of the thread of the conductor; none while it runs.
     end: RefCell<Option<AwayEnd>>,
+    /// What wakes this thread when it serves the engine turn by turn.
+    wake: WakeCell,
 }
 
 /// The stop of the engine, lent to a loop on the main thread.
-struct MainEnd<'a>(&'a AwayEngine);
+pub(super) struct MainEnd<'a>(pub(super) &'a AwayEngine);
 
 impl EngineEnd for MainEnd<'_> {
     fn ask_stop(&self) {
@@ -420,6 +462,63 @@ impl AwayEngine {
             }
             self.after_the_end();
         }
+        self.outcome()
+    }
+
+    /// Orders the run and returns: the caller serves the engine turn by turn, from its own loop.
+    /// `wake` wakes it when a loop is given ([`Self::take_loop`]) and once the engine is over
+    /// ([`Self::over`]); what came before is found by a look right after. A second call does
+    /// nothing.
+    pub(super) fn begin(&mut self, wake: TurnsWake) {
+        if self.ran || self.end.get_mut().is_some() {
+            return;
+        }
+        let _first = self.wake.0.set(wake);
+        // Refused, the thread has ended: its last word is in the queue.
+        let _ordered = self.orders.send(Order::Run);
+        self.ran = true;
+    }
+
+    /// The loop a module gave the main thread, when one waits; none once the last word came: the
+    /// engine stops, and a loop that comes then is dropped. Waits for nothing.
+    pub(super) fn take_loop(&mut self) -> Option<Box<dyn MainThreadLoop>> {
+        while self.end.get_mut().is_none() {
+            match self.queue.try_recv() {
+                Ok(ToMain::Loop(run)) => self.waiting = Some(run),
+                Ok(said) => self.take_end(Ok(said)),
+                Err(TryRecvError::Empty) => return self.waiting.take(),
+                Err(TryRecvError::Disconnected) => self.take_end(Err(RecvError)),
+            }
+        }
+        self.waiting = None;
+        None
+    }
+
+    /// Whether the engine is over: its last word came, and the thread of the conductor ended.
+    /// Waits for nothing.
+    pub(super) fn over(&self) -> bool {
+        self.ended_meanwhile() && matches!(self.alive.try_recv(), Err(TryRecvError::Disconnected))
+    }
+
+    /// The loop taken by [`Self::take_loop`] left, on `ran`: the engine is asked to stop, a fault
+    /// said and kept for the outcome, as after a loop run here. Waits for nothing.
+    pub(super) fn loop_left(&self, ran: Result<(), EngineError>) {
+        if let Err(fault) = ran {
+            self.keep_fault(fault);
+        }
+        self.ask_conductor_stop();
+    }
+
+    /// The outcome of an engine served turn by turn, once it is over; waited for otherwise, the
+    /// stop asked.
+    pub(super) fn finish_run(mut self) -> Result<ExitReport, EngineError> {
+        self.finish();
+        self.outcome()
+    }
+
+    /// The outcome of the run, once the last word came: that of the conductor, or the fault the
+    /// loop left on when the run of the conductor ended well.
+    fn outcome(&mut self) -> Result<ExitReport, EngineError> {
         let fault = self.loop_fault.get_mut().take();
         self.end
             .get_mut()
@@ -460,13 +559,7 @@ impl AwayEngine {
         match ran {
             Ok(Ok(())) => self.stop_and_wait(),
             Ok(Err(fault)) => {
-                t3dd_journal::journal!(
-                    warn,
-                    crate::CHANNEL,
-                    "the loop of the main thread left on a fault, the engine stops: {}",
-                    fault.to_string()
-                );
-                *self.loop_fault.borrow_mut() = Some(fault);
+                self.keep_fault(fault);
                 self.stop_and_wait();
             }
             Err(panic) => {
@@ -475,6 +568,17 @@ impl AwayEngine {
                 resume_unwind(panic);
             }
         }
+    }
+
+    /// Says `fault`, on which the loop left, and keeps it for the outcome of the run.
+    fn keep_fault(&self, fault: EngineError) {
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the loop of the main thread left on a fault, the engine stops: {}",
+            fault.to_string()
+        );
+        *self.loop_fault.borrow_mut() = Some(fault);
     }
 
     /// Asks the conductor to stop, then waits for its last word; at once once it came.

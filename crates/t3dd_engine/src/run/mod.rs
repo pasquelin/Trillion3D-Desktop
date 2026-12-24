@@ -37,6 +37,7 @@ use t3dd_settings::SettingSetDecl;
 use t3dd_settings::commands::{SettingsService, UserSave};
 use t3dd_tasks::{DedicatedThread, Scheduler, codes as scheduler_codes};
 
+pub use main_thread::TurnsWake;
 pub(crate) use main_thread::{MainThreadWait, takes_the_main_thread};
 pub(crate) use modules::{
     DeclaredModules, born_before_freeze, born_on_resolved, check_stop_waits, inscribe_modules,
@@ -386,9 +387,57 @@ impl MainThreadEngine {
         self.0.run()
     }
 
+    /// Runs the conductor and returns at once: in place of [`Self::run`], for a program whose own
+    /// loop of the system outlives the engine — an editor, whose windows stay open while one
+    /// engine takes the place of another. That program looks at the engine at each of its turns:
+    /// it serves the loop a module gave ([`Self::take_loop`]), says when that loop left
+    /// ([`Self::loop_left`]), and takes the outcome once the engine is over ([`Self::over`],
+    /// [`Self::finish_run`]). `wake` wakes its loop, from any thread, when one of these changed.
+    pub fn begin(&mut self, wake: TurnsWake) {
+        self.0.begin(wake);
+    }
+
+    /// The loop a module gave the main thread, when one waits. Waits for nothing.
+    pub fn take_loop(&mut self) -> Option<Box<dyn t3dd_module::MainThreadLoop>> {
+        self.0.take_loop()
+    }
+
+    /// Says that the loop taken left, on `ran`: the engine is asked to stop, as when
+    /// [`Self::run`] sees its loop leave. Waits for nothing.
+    pub fn loop_left(&self, ran: Result<(), EngineError>) {
+        self.0.loop_left(ran);
+    }
+
+    /// Whether the engine is over: the host stopped in order, the thread of the conductor ended.
+    /// Waits for nothing.
+    pub fn over(&self) -> bool {
+        self.0.over()
+    }
+
+    /// The outcome of an engine begun ([`Self::begin`]), the file of its journal closed; asks the
+    /// stop of an engine that is not over, and waits for its end.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Engine::run`].
+    pub fn finish_run(self) -> Result<ExitReport, EngineError> {
+        (*self.0).finish_run()
+    }
+
     /// Stops the host in order, unless its run did: as [`Engine::stop`].
     pub fn stop(self) -> ExitReport {
         (*self.0).stop()
+    }
+}
+
+/// What a loop served turn by turn stops the engine with.
+impl t3dd_module::EngineEnd for MainThreadEngine {
+    fn ask_stop(&self) {
+        main_thread::MainEnd(&self.0).ask_stop();
+    }
+
+    fn stop_and_wait(&self) {
+        main_thread::MainEnd(&self.0).stop_and_wait();
     }
 }
 

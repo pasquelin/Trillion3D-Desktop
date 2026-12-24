@@ -5,6 +5,7 @@
 //! asks that loop to leave. The facade names no type of the module: the loop comes to it through
 //! these traits.
 
+use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{EngineError, ModuleName};
@@ -22,7 +23,11 @@ pub const MAIN_THREAD_MODULE: ModuleName = ModuleName("window");
 /// keeps serving its events and what is posted to it, until it is asked to leave, which comes
 /// once the modules stopped: the stop of the module of the window closes what it holds through
 /// the loop.
-pub trait MainThreadLoop: Send {
+///
+/// A loop says its type ([`Any`]): a program that runs the loop of the system itself — the
+/// editor, whose windows outlive an engine — takes the loop given in place of running it, knows
+/// it by its type, and serves it turn by turn in its own.
+pub trait MainThreadLoop: Any + Send {
     /// Runs on the main thread until the loop leaves. To stop the engine, the loop calls
     /// `end.ask_stop()` and goes on serving until it is asked to leave. A loop that never returns
     /// (iOS, the Web) calls `end.stop_and_wait()` in its callback of exit, once it closed itself

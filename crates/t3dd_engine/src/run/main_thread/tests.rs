@@ -429,6 +429,72 @@ fn an_engine_started_elsewhere_runs_its_loop_on_the_thread_it_is_given_to() {
     assert!(kept.stop().stop.is_some());
 }
 
+/// Waits, woken by `woken` alone, until `reached` gives a value; fails past `LEAVE_BOUND`.
+fn once_woken<T>(
+    woken: &std::sync::mpsc::Receiver<()>,
+    mut reached: impl FnMut() -> Option<T>,
+) -> T {
+    loop {
+        if let Some(value) = reached() {
+            return value;
+        }
+        assert!(
+            woken.recv_timeout(LEAVE_BOUND).is_ok(),
+            "the main thread is woken within {LEAVE_BOUND:?}"
+        );
+    }
+}
+
+/// An engine served turn by turn: the loop a module gave is handed to the caller, which it is
+/// woken for; the stop asked by its end asks the loop to leave; the engine is over once its
+/// thread ended, the caller woken by that end; its outcome and its stop are those of a run. A
+/// second engine takes its place at once, on the same thread, and a loop that left on a fault
+/// gives that fault. Faults posed: no wake as the thread ends → the wait passes its bound; `over`
+/// that reads the last word alone → the thread is still listed once.
+#[test]
+fn an_engine_is_served_turn_by_turn_and_another_takes_its_place() {
+    let _alone = ONE_AT_A_TIME.locked();
+    for (name, fails) in [("turns", false), ("turns-next", true)] {
+        PROBE.ready(Leaving::WhenAsked);
+        let (engine, _folder) = started(name, HostProfile::Development, &WITH_WINDOW);
+        let mut engine = engine
+            .given_to_main()
+            .unwrap_or_else(|_| panic!("the conductor left the thread"));
+        let (wakes, woken) = std::sync::mpsc::channel();
+        engine.begin(Box::new(move || {
+            let _heard = wakes.send(());
+        }));
+        let run = once_woken(&woken, || engine.take_loop());
+        let known: Box<dyn std::any::Any> = run;
+        assert!(known.is::<ProbeLoop>(), "{name}: the loop says its type");
+        assert!(engine.take_loop().is_none(), "{name}: one loop per engine");
+        assert!(!engine.over(), "{name}: the engine runs");
+        if fails {
+            engine.loop_left(Err(EngineError::new(
+                t3dd_module::codes::STEP_FAILED,
+                t3dd_base::message!("the loop of the test fails"),
+            )));
+        } else {
+            engine.ask_stop();
+        }
+        let awaited = ENDS_AWAITED.load(Ordering::SeqCst);
+        once_woken(&woken, || engine.over().then_some(()));
+        assert_eq!(PROBE.asked_to_leave.load(Ordering::SeqCst), 1, "{name}");
+        assert_eq!(ENDS_AWAITED.load(Ordering::SeqCst), awaited, "{name}");
+        match engine.finish_run() {
+            Ok(report) => {
+                assert!(!fails, "{name}: the fault of the loop is given");
+                assert_eq!(report.cause, ExitCause::Asked);
+            }
+            Err(fault) => {
+                assert!(fails, "{name}: {}", crate::error_text(&fault));
+                assert_eq!(fault.code.as_str(), "module.step_failed");
+            }
+        }
+        assert_eq!(PROBE.seen.locked().ran_on, None, "{name}: never run here");
+    }
+}
+
 /// A stop asked as `engine.stop` asks it, or by the end lent to the loop, which serves on, ends
 /// the run of the conductor; the host stops in order while the loop still runs, then the facade
 /// asks the loop to leave, and the run returns.

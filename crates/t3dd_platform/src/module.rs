@@ -27,7 +27,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_base::{EngineError, HasErrorCode, MonotonicClock};
+use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, Nanos};
 use t3dd_ecs::{EcsError, World};
 use t3dd_module::{
     EngineEnd, HeldResource, LoopLeave, MainThreadDoor, MainThreadLoop, ModuleDeclarations,
@@ -37,13 +37,14 @@ use t3dd_module::{
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
-use crate::backend::{WindowBackend, WindowError};
+use crate::backend::{NativeWindows, PumpHost, WindowBackend, WindowError};
 use crate::client::{DisplaysSeen, LoopLink, PumpShared, WindowClient, loop_failed};
 use crate::codes;
 use crate::commands::{self, STATE_RESOURCE, TOPICS, WINDOW_RESOURCES, WindowState};
 use crate::facts::FACTS;
 use crate::pump::{
-    LifeState, PumpOutlets, PumpProducers, WindowPump, WindowSettings, apply_settings,
+    LifeState, LoopTraits, PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump,
+    WindowSettings, apply_settings,
 };
 use crate::settings::{WindowBaseSettings, WindowDisplaySettings, WindowScrollSettings};
 
@@ -339,6 +340,97 @@ impl MainThreadLoop for PumpLoop {
     }
 }
 
+/// The module served turn by turn by a program that runs the loop of the system itself — the
+/// editor, whose loop and windows outlive an engine: the loop the module gave the main thread,
+/// taken in place of being run ([`Self::begin`]), served at each turn of the loop of the program
+/// ([`Self::serve`]), and left once it is asked to ([`Self::leave_asked`], [`Self::leave`]). It is
+/// the same state and the same steps as a loop that runs, but for who holds the loop of the
+/// system.
+pub struct ServedPump {
+    core: PumpCore,
+    /// Falls after `core`: the lives left in the link dropped, whatever path the service ends by.
+    _left: LivesDropped,
+}
+
+impl ServedPump {
+    /// Serves `run`, the loop the module `window` gave the main thread, from the loop of the
+    /// system that is `traits`, on this thread, which is the main one. None when it was asked to
+    /// leave before: it attached nothing.
+    ///
+    /// # Errors
+    ///
+    /// `run` is not the loop of the module; the refusal of the scheduler to attach the main
+    /// thread. The clients of the module refuse then (`window.loop_failed`).
+    pub fn begin(
+        run: Box<dyn MainThreadLoop>,
+        traits: &LoopTraits,
+    ) -> Result<Option<Self>, EngineError> {
+        let run: Box<dyn core::any::Any> = run;
+        let Ok(given) = run.downcast::<PumpLoop>() else {
+            return Err(EngineError::new(
+                codes::LOOP_FAILED,
+                t3dd_base::message!(
+                    "the loop given the main thread is not the one of the windows";
+                    hint = "serve the loop of the module `window`, or run the other with the engine"
+                ),
+            ));
+        };
+        let PumpLoop { life, clock, .. } = *given;
+        let link = Arc::clone(&life.client.shared.link);
+        let left = LivesDropped(Arc::clone(&link));
+        if link.leave.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let attached = life.attach_main_thread().inspect_err(|_| {
+            link.failed.store(true, Ordering::Release);
+        })?;
+        let core = PumpCore::attached_by(attached, life, clock);
+        if !core.begins_on(traits) {
+            return Ok(None);
+        }
+        Ok(Some(Self { core, _left: left }))
+    }
+
+    /// The module for one call of the loop of the program, `end` stopping its engine.
+    pub fn serve<'a>(&'a mut self, end: &'a dyn EngineEnd) -> impl PumpHost + 'a {
+        RunningHost {
+            core: &mut self.core,
+            end,
+        }
+    }
+
+    /// The nearest turn the module asks, on the clock of its engine; none: it waits for an event.
+    pub fn next_turn_due(&self) -> Option<Nanos> {
+        self.core.next_turn_due()
+    }
+
+    /// The clock of its engine, read now.
+    pub fn now(&self) -> Nanos {
+        self.core.now()
+    }
+
+    /// What asks windows of the module.
+    pub fn client(&self) -> WindowClient {
+        self.core.client()
+    }
+
+    /// Whether the engine asks this service to leave: its modules stopped.
+    pub fn leave_asked(&self) -> bool {
+        self.core.leave_asked()
+    }
+
+    /// Leaves: every window of the module closed through `out`, the main thread given back.
+    ///
+    /// # Errors
+    ///
+    /// The main thread refused by a next life of the module, which would have attached it.
+    pub fn leave(mut self, out: &mut dyn NativeWindows) -> Result<(), EngineError> {
+        self.core.close_and_finish(out);
+        self.core.left(Ok(()))?;
+        Ok(())
+    }
+}
+
 /// Drops the lives left in the link as the loop leaves, whatever path it leaves by.
 struct LivesDropped(Arc<LoopLink>);
 
@@ -484,7 +576,7 @@ mod tests {
     use t3dd_base::NO_MODULES;
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
-    use t3dd_base::{HostKind, HostProfile, HostSet, ModuleName, MonotonicClock};
+    use t3dd_base::{HostKind, HostProfile, HostSet, ModuleName, MonotonicClock, Nanos};
     use t3dd_command::{HostFacts, Registry};
     use t3dd_ecs::test_support::test_world;
     use t3dd_module::test_support::{
@@ -500,8 +592,10 @@ mod tests {
     use t3dd_topology::CpuTopology;
     use t3dd_topology::test_support::TEST_CORES;
 
-    use super::{MAIN_THREAD_CAPABILITY, WindowModule};
-    use crate::backend::{WindowBackend, WindowError};
+    use super::{LoopTraits, MAIN_THREAD_CAPABILITY, ServedPump, WindowModule};
+    use crate::backend::{
+        NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WindowBackend, WindowError,
+    };
     use crate::client::WindowSpec;
     use crate::commands::WindowState;
     use crate::conformance::{NativeLog, ReferenceBackend};
@@ -1208,5 +1302,163 @@ mod tests {
             "said once to the journal"
         );
         leave(&mut host, &mut ctx, asker, main, scheduler)
+    }
+
+    /// What the program of [`Outliving`] is told by its test.
+    enum Told {
+        /// The loop an engine gave the main thread, to serve.
+        Serve(Box<dyn MainThreadLoop>),
+        /// Leave the loop of the system.
+        Close,
+    }
+
+    /// A program whose loop of the system outlives the engines it serves one after another.
+    struct Outliving {
+        traits: LoopTraits,
+        told: std::sync::mpsc::Receiver<Told>,
+        pump: Option<ServedPump>,
+        /// Whether each service that ended left without an error.
+        left: std::sync::mpsc::Sender<bool>,
+        closes: bool,
+        clock: MonotonicClock,
+    }
+
+    impl PumpHost for Outliving {
+        fn on_event(&mut self, event: &PlatformEvent<'_>, received: Nanos) {
+            if let Some(pump) = self.pump.as_mut() {
+                pump.serve(&NoEnd).on_event(event, received);
+            }
+        }
+
+        fn take_requests(&mut self, out: &mut dyn NativeWindows) {
+            while let Ok(told) = self.told.try_recv() {
+                match told {
+                    Told::Serve(run) => match ServedPump::begin(run, &self.traits) {
+                        Ok(pump) => self.pump = pump,
+                        Err(why) => panic!("{why}"),
+                    },
+                    Told::Close => self.closes = true,
+                }
+            }
+            if let Some(pump) = self.pump.as_mut() {
+                pump.serve(&NoEnd).take_requests(out);
+            }
+            if let Some(pump) = self.pump.take_if(|pump| pump.leave_asked()) {
+                let _told = self.left.send(pump.leave(out).is_ok());
+            }
+        }
+
+        fn header_moment(
+            &mut self,
+            _: &mut dyn NativeWindows,
+            _: NativeWindowId,
+            _: crate::header::HeaderMoment,
+        ) {
+        }
+
+        fn header_pointer(
+            &mut self,
+            _: &mut dyn NativeWindows,
+            _: NativeWindowId,
+            _: Option<[f64; t3dd_math::PAIR_PARTS]>,
+        ) {
+        }
+
+        fn header_pressed(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId) -> bool {
+            false
+        }
+
+        fn displays_notified(&mut self) {}
+
+        fn next_turn_due(&self) -> Option<Nanos> {
+            self.pump.as_ref().and_then(ServedPump::next_turn_due)
+        }
+
+        fn now(&self) -> Nanos {
+            self.pump
+                .as_ref()
+                .map_or_else(|| self.clock.now(), ServedPump::now)
+        }
+
+        fn leave_asked(&self) -> bool {
+            self.closes
+        }
+
+        fn exiting(&mut self, _: &mut dyn NativeWindows) {}
+    }
+
+    /// One loop of the system serves the modules of two engines, one after the other: the module
+    /// of each opens a window through it, and closes it as it leaves; the main thread is given
+    /// back each time, attached again by the next. Faults posed: the main thread kept attached
+    /// (`left` that keeps `attached`) → the scheduler waits for its place; the windows left open
+    /// as the service leaves → no destruction written.
+    #[test]
+    fn one_loop_serves_the_modules_of_two_engines_in_turn() -> Outcome {
+        let log = NativeLog::default();
+        let written = log.clone();
+        let (tell, told) = std::sync::mpsc::channel();
+        let (left, has_left) = std::sync::mpsc::channel();
+        let (give_waker, waker) = std::sync::mpsc::channel();
+        let main = std::thread::spawn(move || {
+            let displays = vec![crate::conformance::one_display()];
+            let backend = Box::new(ReferenceBackend::new(log, displays).0);
+            let _given = give_waker.send(backend.waker());
+            let mut program = Outliving {
+                traits: LoopTraits::of(&*backend),
+                told,
+                pump: None,
+                left,
+                closes: false,
+                clock: MonotonicClock::start(),
+            };
+            backend.run(&mut program).is_ok()
+        });
+        let waker = waker.recv()?;
+        for (served, title) in ["the first", "the second"].into_iter().enumerate() {
+            let (mut host, given, asker, scheduler) = prepared(true, true)?;
+            let mut world = test_world(types_of(&host))?;
+            let mut ctx = ServiceContext::main(&mut world);
+            assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
+            tell.send(Told::Serve(given_loop(&given)?))?;
+            waker.wake();
+            let client = ctx.world.resource::<WindowState>()?.client.clone();
+            let id = client
+                .request_create(&small_spec(title))
+                .map_err(|refused| refused.to_string())?;
+            assert!(
+                until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || client
+                    .window(id)
+                    .is_ok_and(|view| view.created)),
+                "{title}: the loop serves the module"
+            );
+            assert!(client.shared.link.main_class().is_some(), "{title}");
+            ask_leave(asker)?;
+            assert!(has_left.recv_timeout(TEST_WAIT_LIMIT)?, "{title}");
+            let closed = written
+                .ops()
+                .iter()
+                .filter(|(op, _)| matches!(op, crate::conformance::NativeOp::Destroyed(_)))
+                .count();
+            assert_eq!(closed, served + 1, "{title}: its window closed with it");
+            stop(&mut host, &mut ctx, scheduler);
+        }
+        tell.send(Told::Close)?;
+        waker.wake();
+        assert!(main.join().unwrap_or(false), "the loop leaves at the end");
+        Ok(())
+    }
+
+    /// A loop that is not the one of the module is refused, never served.
+    #[test]
+    fn another_loop_than_the_one_of_the_windows_is_not_served() {
+        struct Other;
+        impl MainThreadLoop for Other {
+            fn run(self: Box<Self>, _: &dyn EngineEnd) -> Result<(), t3dd_base::EngineError> {
+                Ok(())
+            }
+        }
+        let backend = ReferenceBackend::new(NativeLog::default(), Vec::new()).0;
+        let refused = ServedPump::begin(Box::new(Other), &LoopTraits::of(&backend)).err();
+        assert_eq!(refused.map(|why| why.code), Some(crate::codes::LOOP_FAILED));
     }
 }

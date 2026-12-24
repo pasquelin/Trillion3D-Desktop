@@ -25,7 +25,8 @@ use t3dd_settings::FactValue;
 use t3dd_tasks::{AttachedThread, DedicatedClass, TaskError};
 
 use crate::backend::{
-    NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
+    LoopWaker, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit, WindowBackend,
+    WindowError,
 };
 use crate::client::{
     LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode,
@@ -192,6 +193,32 @@ fn attach_refused() -> t3dd_base::ErrorMessage {
     )
 }
 
+/// What the loop of the system that serves the module does: what wakes it, and what its system
+/// does of a child window and of a window hidden. Read once of its realisation
+/// ([`WindowBackend`]); kept by a program that runs that loop itself, for each engine it serves.
+#[derive(Clone)]
+pub struct LoopTraits {
+    waker: Arc<dyn LoopWaker>,
+    floats_children: bool,
+    hides_windows: bool,
+}
+
+impl LoopTraits {
+    /// Those of the loop of `backend`.
+    pub fn of(backend: &dyn WindowBackend) -> Self {
+        Self {
+            waker: backend.waker(),
+            floats_children: backend.floats_children(),
+            hides_windows: backend.hides_windows(),
+        }
+    }
+
+    /// What wakes that loop, from any thread.
+    pub fn waker(&self) -> Arc<dyn LoopWaker> {
+        Arc::clone(&self.waker)
+    }
+}
+
 /// The loop given the main thread.
 pub struct WindowPump {
     backend: Box<dyn WindowBackend>,
@@ -241,9 +268,10 @@ impl WindowPump {
         life: LifeState,
         clock: MonotonicClock,
     ) -> Self {
-        let mut core = PumpCore::new(life, clock);
-        core.attached = attached;
-        Self { backend, core }
+        Self {
+            backend,
+            core: PumpCore::attached_by(attached, life, clock),
+        }
     }
 
     /// Puts the writer of the tests in place of the line of the hook of the main thread (16.17
@@ -266,16 +294,7 @@ impl WindowPump {
     /// life that would have attached it.
     pub fn run(self, end: &dyn EngineEnd) -> Result<(), WindowError> {
         let Self { backend, mut core } = self;
-        let link = Arc::clone(&core.shared.link);
-        link.no_floating
-            .store(!backend.floats_children(), Ordering::Release);
-        link.no_hiding
-            .store(!backend.hides_windows(), Ordering::Release);
-        // The waker set, a fence, then the request to leave read: one of the two sides sees the
-        // other (`LoopLink::ask_leave` stores, fences, then reads the waker).
-        let _set = link.waker.set(backend.waker());
-        core::sync::atomic::fence(Ordering::SeqCst);
-        if link.leave.load(Ordering::SeqCst) {
+        if !core.begins_on(&LoopTraits::of(&*backend)) {
             return Ok(());
         }
         let mut host = RunningHost {
@@ -283,17 +302,7 @@ impl WindowPump {
             end,
         };
         let ran = backend.run(&mut host);
-        core.finish();
-        drop(core.attached.take());
-        link.leave_for_good();
-        let ran = match core.fault.take() {
-            Some(fault) => ran.and(Err(fault)),
-            None => ran,
-        };
-        if ran.is_err() {
-            link.failed.store(true, Ordering::Release);
-        }
-        ran
+        core.left(ran)
     }
 }
 
@@ -396,6 +405,83 @@ impl PumpCore {
             due: Vec::with_capacity(settings.max.get()),
             shared,
         }
+    }
+
+    /// The loop of the life `life`, on the main thread `attached`.
+    pub(crate) fn attached_by(
+        attached: Option<AttachedThread>,
+        life: LifeState,
+        clock: MonotonicClock,
+    ) -> Self {
+        let mut core = Self::new(life, clock);
+        core.attached = attached;
+        core
+    }
+
+    /// Links this state to the loop of the system that is `traits`, about to serve it; false when
+    /// the loop was asked to leave before it served anything.
+    pub(crate) fn begins_on(&self, traits: &LoopTraits) -> bool {
+        let link = &self.shared.link;
+        link.no_floating
+            .store(!traits.floats_children, Ordering::Release);
+        link.no_hiding
+            .store(!traits.hides_windows, Ordering::Release);
+        // The waker set, a fence, then the request to leave read: one of the two sides sees the
+        // other (`LoopLink::ask_leave` stores, fences, then reads the waker).
+        let _set = link.waker.set(Arc::clone(&traits.waker));
+        core::sync::atomic::fence(Ordering::SeqCst);
+        !link.leave.load(Ordering::SeqCst)
+    }
+
+    /// The end of the service, the loop of the system having ended on `ran`: the devices detached,
+    /// the main thread given back, every life left in the link dropped; the fault of the loop, or
+    /// of an attachment a next life was refused, said to every client.
+    pub(crate) fn left(mut self, ran: Result<(), WindowError>) -> Result<(), WindowError> {
+        self.finish();
+        drop(self.attached.take());
+        let link = Arc::clone(&self.shared.link);
+        link.leave_for_good();
+        let ran = match self.fault.take() {
+            Some(fault) => ran.and(Err(fault)),
+            None => ran,
+        };
+        if ran.is_err() {
+            link.failed.store(true, Ordering::Release);
+        }
+        ran
+    }
+
+    /// The nearest turn a window, a window that closes, the header or the line of the events asks.
+    pub(crate) fn next_turn_due(&self) -> Option<Nanos> {
+        let header = self.header.as_ref().and_then(|line| line.due());
+        let events = self.events.as_ref().and_then(|line| line.due());
+        [self.table.nearest(), self.closing_due(), header, events]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The clock of the engine, read now.
+    pub(crate) fn now(&self) -> Nanos {
+        self.clock.now()
+    }
+
+    /// What asks windows of the life served.
+    pub(crate) fn client(&self) -> WindowClient {
+        WindowClient {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Whether the loop is asked to leave.
+    pub(crate) fn leave_asked(&self) -> bool {
+        self.shared.link.leave.load(Ordering::Acquire)
+    }
+
+    /// Closes every window, then detaches the devices: what the loop does before it leaves.
+    pub(crate) fn close_and_finish(&mut self, out: &mut dyn NativeWindows) {
+        self.close_all(out);
+        self.finish();
     }
 
     /// The first passage of a life: the devices of the window attached on its ring.
@@ -1851,36 +1937,23 @@ impl PumpHost for RunningHost<'_> {
     }
 
     fn next_turn_due(&self) -> Option<Nanos> {
-        let header = self.core.header.as_ref().and_then(|line| line.due());
-        let events = self.core.events.as_ref().and_then(|line| line.due());
-        [
-            self.core.table.nearest(),
-            self.core.closing_due(),
-            header,
-            events,
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        self.core.next_turn_due()
     }
 
     fn now(&self) -> Nanos {
-        self.core.clock.now()
+        self.core.now()
     }
 
     fn client(&self) -> Option<WindowClient> {
-        Some(WindowClient {
-            shared: Arc::clone(&self.core.shared),
-        })
+        Some(self.core.client())
     }
 
     fn leave_asked(&self) -> bool {
-        self.core.shared.link.leave.load(Ordering::Acquire)
+        self.core.leave_asked()
     }
 
     fn exiting(&mut self, out: &mut dyn NativeWindows) {
-        self.core.close_all(out);
-        self.core.finish();
+        self.core.close_and_finish(out);
         // A loop that never returns (iOS): the stop of the engine is waited for here, once the
         // windows are closed on this thread. Elsewhere the loop returns, and the facade stops the
         // engine after it.
