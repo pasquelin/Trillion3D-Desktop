@@ -1196,7 +1196,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     right = button.x - between;
     // The tasks under way, shown only while one runs (another project opening, a world being made).
     let making = state.editor.making.map(|_| Label::TaskOne);
-    if let Some(said) = state.editor.change.step().said().or(making) {
+    if let Some(said) = state.editor.change.step().task().or(making) {
         let task = StatusItem {
             icon: Icon::Gauge,
             words: Some(paint.word(said)),

@@ -40,8 +40,16 @@ impl ChangeStep {
         matches!(self, Self::Reading | Self::Stopping | Self::Starting)
     }
 
-    /// What the view and the status bar say while no engine draws the scene for a change; nothing
-    /// at any other step.
+    /// What the status bar says while a change is under way: from the reading of the folder on, the
+    /// view still the one of the project before.
+    pub(crate) fn task(self) -> Option<Label> {
+        match self {
+            Self::Reading => Some(Label::ProjectStarting),
+            step => step.said(),
+        }
+    }
+
+    /// What the view says while no engine draws the scene for a change; nothing at any other step.
     pub(crate) fn said(self) -> Option<Label> {
         match self {
             Self::Stopping => Some(Label::ProjectStopping),
@@ -148,6 +156,7 @@ mod tests {
         change.ask("/two".to_owned(), point);
         assert_eq!(change.step().name(), "reading");
         assert!(change.step().said().is_none(), "the engine still draws");
+        assert!(change.step().task().is_some(), "the status bar says it");
         for step in [ChangeStep::Stopping, ChangeStep::Starting] {
             change.goes_on(step);
             assert!(change.step().under_way() && change.no_engine());

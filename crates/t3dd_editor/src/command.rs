@@ -1266,14 +1266,14 @@ pub mod commands {
         ViewStatus,
     };
     use super::{
+        ChangeArgs, FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs,
+        ProjectChangeState, RankResult, SettingsOpenArgs, ViewToolArgs,
+    };
+    use super::{
         CloseArgs, RescueArgs, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState,
         TabCloseArgs,
     };
     use super::{DebugImage, DebugLine, DebugSetArgs, DebugState, DebugStep};
-    use super::{
-        FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
-        ViewToolArgs,
-    };
     use crate::engine_settings::Refusal;
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};

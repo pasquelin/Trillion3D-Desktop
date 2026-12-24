@@ -12,7 +12,6 @@
 //! does not start, on its own registry of commands ([`crate::session::Host::go_on_alone`]), or serves
 //! the engine of another project ([`super::engine_change`]). It leaves when the person closes it.
 
-use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -638,8 +637,8 @@ pub(crate) mod tests {
 
     thread_local! {
         /// The loop a test gives the module in place of the one of the editor, on its thread.
-        pub(super) static GIVEN_LOOP: RefCell<Option<Box<dyn WindowBackend>>> =
-            const { RefCell::new(None) };
+        pub(super) static GIVEN_LOOP: std::cell::RefCell<Option<Box<dyn WindowBackend>>> =
+            const { std::cell::RefCell::new(None) };
     }
 
     /// The host of the editor started beside the conductor on the project of `folder`, with the
