@@ -182,7 +182,7 @@ impl Bench {
     }
 }
 
-/// Faults seen failing: a press in a list that closes the list; a chooser of colours closed with it.
+/// Fault seen failing: a press in a list closes the list.
 #[test]
 fn a_press_closes_what_is_not_under_it() {
     let mut bench = Bench::new(PopupSettings::default());
@@ -322,7 +322,7 @@ fn reclaimed_window_is_said_to_the_interface() {
     assert_eq!(bench.closed(), expected, "past the bytes allowed, at once");
 }
 
-/// Fault seen failing: the time counted from the opening.
+/// Fault seen failing: the time counted from the start of the program.
 #[test]
 fn hidden_pool_releases_its_surface_after_keep() {
     let mut bench = Bench::new(one_window());

@@ -171,8 +171,7 @@ mod tests {
         }
     }
 
-    /// Faults seen failing: the edge of the screen read in place of the one of the work area; a flip
-    /// to a side with less room.
+    /// Fault seen failing: a flip to a side with less room.
     #[test]
     fn popup_flips_at_the_work_area_edge() {
         let rules = under(RaisedSide::Below, RaisedAlign::Start);
