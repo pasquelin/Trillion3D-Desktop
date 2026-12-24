@@ -26,9 +26,14 @@ fn code_of(place: u32) -> NSModalResponse {
     NSAlertFirstButtonReturn.saturating_add(place)
 }
 
-/// The button `code` names, among `count`; none for an alert taken away.
+/// The button `code` names, among `count`; none for an alert taken away. The one button of the system,
+/// for an alert that gives none, answers a code of its own: every one above zero is a press, those of an
+/// alert taken away are not.
 fn place_of(code: NSModalResponse, count: u32) -> Option<u32> {
-    (0..count.max(1)).find(|&place| code_of(place) == code)
+    if count == 0 {
+        return code.is_positive().then_some(0);
+    }
+    (0..count).find(|&place| code_of(place) == code)
 }
 
 /// The alert of the system `alert` asks, not shown.
@@ -77,9 +82,7 @@ impl AlertsBridge for AppKitAlerts {
         };
         let count = t3dd_base::saturated_u32(alert.buttons.len());
         let ended = Box::new(move |code| {
-            if let Some(place) = place_of(code, count) {
-                pressed(place);
-            }
+            pressed(place_of(code, count));
         });
         match open_alert_sheet(&handle, main, made(alert, main), ended) {
             Ok(AlertOpening::Open(sheet)) => {

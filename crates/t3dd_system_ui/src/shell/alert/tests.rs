@@ -124,7 +124,7 @@ impl Tried {
     fn press(&self, button: u32) {
         let system = self.system.0.borrow();
         let (_, pressed) = system.shown.first().unwrap_or_else(|| panic!("an alert"));
-        pressed(button);
+        pressed(Some(button));
     }
 
     fn state(&self, request: u64) -> Option<AlertState> {
@@ -188,6 +188,19 @@ fn an_alert_closed_by_a_command_leaves_the_screen_and_a_late_press_is_nothing() 
     tried.serve_at(5);
     assert!(tried.shown().is_empty());
     assert_eq!(tried.system.0.borrow().closed, [request]);
+}
+
+/// The system takes the alert away itself, no button pressed: it never waits for ever.
+#[test]
+fn an_alert_that_leaves_without_a_press_answers_the_button_that_loses_nothing() {
+    let mut tried = Tried::new();
+    let request = ask(&tried.alerts, 0, delete(true));
+    tried.serve_at(5);
+    tried.system(|system| {
+        let (_, pressed) = system.shown.pop().unwrap_or_else(|| panic!("an alert"));
+        pressed(None);
+    });
+    assert_eq!(tried.state(request), answered(1, AlertOrigin::System));
 }
 
 /// A window gone, before its alert shows, while it shows, or said about to close.

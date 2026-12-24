@@ -25,8 +25,9 @@ pub(crate) enum Opening {
     Absent,
 }
 
-/// What receives the place of the button a person pressed.
-pub(crate) type Pressed = Box<dyn Fn(u32)>;
+/// What receives the place of the button a person pressed; none when the alert left the screen without
+/// one.
+pub(crate) type Pressed = Box<dyn Fn(Option<u32>)>;
 
 /// The calls to the system for the alerts, on the main thread.
 pub(crate) trait AlertsBridge {
@@ -91,8 +92,10 @@ impl AlertsLine {
                 Opening::Busy
             } else {
                 let (alerts, request) = (Arc::clone(&self.alerts), asked.request);
-                let pressed = Box::new(move |button| {
-                    alerts.answer(request, Some(button), AlertOrigin::Person);
+                let pressed = Box::new(move |button: Option<u32>| {
+                    // An alert never waits for an answer that cannot come any more.
+                    let origin = button.map_or(AlertOrigin::System, |_| AlertOrigin::Person);
+                    alerts.answer(request, button, origin);
                 });
                 self.bridge.open(request, window, &asked.alert, pressed)
             };
