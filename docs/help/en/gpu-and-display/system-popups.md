@@ -6,7 +6,7 @@ bubble. It may go past the edges of its window, and it stays whole on the screen
 | System | Surfaces over a window |
 |--------|------------------------|
 | macOS | served |
-| Windows, Linux and the others | not available yet: `system_ui.unavailable`; draw the list inside its window |
+| Windows, Linux and the others | not available yet: `system_ui.unavailable`; the list stays closed, set the value by its field or its command |
 
 A new project does not take the module; it requires `window`. The editor does not use these surfaces yet:
 it opens its own.
@@ -95,7 +95,7 @@ closed: read it at each turn, or follow the event.
 | `system_ui.popup.invalid` | the anchor or the size is not one | give four finite numbers, and a size above zero |
 | `system_ui.popup.owner_not_shown` | the owner is hidden, minimised, or not on the screen yet | show it, or retry |
 | `system_ui.popup.unknown` | no surface of this number is raised | read `system_ui.popup.list` |
-| `system_ui.unavailable` | the engine raises none on this system yet, or the module was switched off | draw the list inside its window, or switch the module on |
+| `system_ui.unavailable` | the engine raises none on this system yet, or the module was switched off | set the value by its field or its command, or switch the module on |
 | `window.table_full` | every place of `window.max` is taken | close a window, or raise `window.max` |
 
 The fact `platform.appearance.scrollbars` says when the system shows its bars of scrolling: `always` or

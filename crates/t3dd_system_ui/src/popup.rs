@@ -825,7 +825,7 @@ impl SystemUi {
             return Err(EngineError::new(
                 codes::UNAVAILABLE,
                 t3dd_base::message!("the engine raises no window over another on this system yet";
-                    hint = "draw the list inside its window"),
+                    hint = "leave the list closed, and set the value by its field or its command"),
             ));
         }
         self.running()

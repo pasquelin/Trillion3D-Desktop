@@ -70,6 +70,9 @@ Une « surface » est une petite fenêtre sans cadre, au-dessus d'une fenêtre d
 18. **Une fenêtre peut changer de propriétaire, laisser passer le pointeur et rendre sa surface** : trois changements neufs de `t3dd_platform`, employés par la réserve seule. Aucune commande de `window.*` ne les offre.
 19. **Une ancre hors de tout écran prend l'écran le plus proche.** Une fenêtre peut dépasser du bord : sa liste ne part pas sur un autre écran.
 20. **`system_ui.popup.create` et `.set` n'ont pas d'image** : ce que la surface montre vient de l'interface (spec 358). Jusque-là, la fenêtre est transparente et vide.
+21. **`system_ui.popup.destroy` ne rend pas la cause de la fermeture** : l'événement la donne, pour cette surface comme pour les autres.
+22. **`system_ui.popup.list` ne donne pas la taille des fenêtres en réserve**, et `system_ui.status` ne donne pas le nombre de fils. 14.8 les demandait : la part Windows et Linux les ajoute, ou dit pourquoi non.
+23. **Les enregistrements `SystemUiAnswer`, `RaisedPlaced` et `RaisedClosed` de 14.1 n'existent pas** : les événements du service les remplacent.
 
 ## Sources (macOS, API publiques seulement)
 
@@ -84,8 +87,15 @@ Les signatures ont été lues le 2026-12-24 dans les paquets `objc2-app-kit` 0.3
 - **Windows**, à écrire dans un lot suivant ; la question 12 est tranchée (boutons de Windows, spec 403) et ne retient plus rien ici. Il faut d'abord la ligne du fil principal, puis le dossier de l'`unsafe` pour le changement de propriétaire.
 - Question 19, répondue le 2026-12-24 : « Les nôtres (Recommandé) ». Sous Linux, nous dessinons les menus du clic droit, les alertes, les bulles et les boutons.
 - Question 13, répondue le 2026-12-24 : « Icône à gauche (Recommandé) ». Elle ne retient rien ici.
-- Question 16 (ouverte, Linux seulement) : sous Linux, avec Wayland, comment ouvrir les listes déroulantes et les petites fenêtres par-dessus le contenu ? Reportée (DEC-276) : posée au mainteneur au départ de ce lot. Rien de la part Linux ne se code avant sa réponse ; la part macOS et Windows n'en dépend pas.
+- Question 16 (ouverte, Linux seulement) : sous Linux, avec Wayland, comment ouvrir les listes déroulantes et les petites fenêtres par-dessus le contenu ? Reportée (DEC-276) : à poser au mainteneur au départ de la part Linux. Rien de la part Linux ne se code avant sa réponse ; la part macOS et Windows n'en dépend pas.
+
+- **Deux écrans réels d'échelles différentes** : essai non fait. La machine de GitHub n'a qu'un écran. Seuls des essais simulés couvrent ce cas. Il se fait à la main avec la spec 358, quand l'éditeur ouvre ces listes.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+PAS FAIT ; la part macOS est faite. Relecture complète et conformité faites le 2026-12-24, chacune par un agent neuf.
+
+- **Contrôles** : 51623539675 (macOS et Linux verts), 51639161762 (Windows et Linux verts).
+- **Fautes vues rouges** : 51623548211. Treize fautes rouges sans fenêtre, trois rouges avec de vraies fenêtres sous macOS.
+- **Vraie fenêtre sous macOS** : `window_popup` vert six fois sur six, dans le même passage.
+- **Reste** : Windows, Linux, le banc B11, l'essai sur deux écrans, le dessin dans les surfaces (spec 358).

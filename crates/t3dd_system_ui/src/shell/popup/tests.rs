@@ -362,7 +362,8 @@ fn one_window() -> PopupSettings {
     }
 }
 
-/// The interface is told that a window it may still name gave back what drew it.
+/// The interface is told that a window it may still name gave back what drew it. Fault seen failing:
+/// what drew it taken back, and nothing said.
 #[test]
 fn reclaimed_window_is_said_to_the_interface() {
     let mut bench = Bench::new(PopupSettings {
@@ -395,6 +396,7 @@ fn hidden_pool_releases_its_surface_after_keep() {
 }
 
 /// Once the windows of the pool gave back what draws them, a turn asks nothing and allocates nothing.
+/// Fault seen failing: a turn asked for ever.
 #[test]
 fn hidden_pool_costs_no_wake() {
     let mut bench = Bench::new(PopupSettings {
