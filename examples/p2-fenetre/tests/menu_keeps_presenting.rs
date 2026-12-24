@@ -372,10 +372,8 @@ mod apple {
             .arguments(arguments)
             .modules(&MODULES, NO_MODULES, BuildMark(""))
             .start()
-            .map_err(|error| format!("{}", error_text(&error)))?;
-        let run = engine
-            .run()
-            .map_err(|error| format!("{}", error_text(&error)))?;
+            .map_err(|error| error_text(&error))?;
+        let run = engine.run().map_err(|error| error_text(&error))?;
         engine.stop();
         if run.cause != ExitCause::Asked {
             return Err(format!("the engine stopped by itself: {:?}", run.cause));
