@@ -57,6 +57,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          # GitHub keeps 10 GB of caches for the whole repository and drops the oldest: the branches
+          # of a fault or of a measure, read once then deleted, keep none, so that the caches of
+          # develop stay (issue #305).
+          save-if: ${{ !endsWith(github.ref_name, '-faute') && !endsWith(github.ref_name, '-mesure') }}
       - name: Install cargo-nextest
         run: cargo install cargo-nextest --version "$CARGO_NEXTEST_VERSION" --locked
         env:

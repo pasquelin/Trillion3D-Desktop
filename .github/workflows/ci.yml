@@ -148,7 +148,9 @@ jobs:
   build:
     name: Lints, tests, documentation (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: &build-timeout 120
+    # A bound for a job that hangs. Windows without a cache needs more than two hours, and a job cut
+    # there keeps no cache: the next one would be cut as well (issue #305).
+    timeout-minutes: &build-timeout 200
     strategy:
       fail-fast: false
       matrix:
