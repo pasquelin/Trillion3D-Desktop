@@ -149,12 +149,12 @@ fn flags_of(word: u16) -> Vec<String> {
 }
 
 /// Whether `view` may show `held`, of its world.
-fn may_show(view: &ViewDesc, held: &HeldInstance<'_>) -> bool {
+fn may_show(view: &ViewDesc, held: &HeldInstance) -> bool {
     held.record.flags() & flags::VISIBLE != 0 && held.record.layers & view.layers != 0
 }
 
 /// The entity that holds an instance.
-fn entity_of(held: &HeldInstance<'_>) -> Option<EntityHandle> {
+fn entity_of(held: &HeldInstance) -> Option<EntityHandle> {
     let generation = NonZeroU32::new(held.generation)?;
     Some(EntityHandle::from_raw(RawHandle::new(
         held.index, generation,
@@ -173,7 +173,7 @@ fn views_of(render: &RenderModule) -> Vec<(ViewOutputId, ViewDesc)> {
 fn entry(
     scene: &HeldScene,
     (slot, block_slots): (u32, u32),
-    held: &HeldInstance<'_>,
+    held: &HeldInstance,
     views: &[(ViewOutputId, ViewDesc)],
 ) -> InstanceEntry {
     let record = held.record;
@@ -211,19 +211,19 @@ fn busy() -> CommandError {
     )
 }
 
-/// The slots of `model` that hold an instance `wanted` keeps, from `first` on, `most` at most, with
+/// The instances of `model` that `wanted` keeps, each with its slot, from `first` on, `most` at most, with
 /// where the page after starts; `None` after the last slot.
 fn page_of(
     model: &SceneModel,
     (first, most): (u32, usize),
-    wanted: impl Fn(&HeldInstance<'_>) -> bool,
-) -> (Vec<u32>, Option<u32>) {
+    wanted: impl Fn(&HeldInstance) -> bool,
+) -> (Vec<(u32, HeldInstance)>, Option<u32>) {
     let end = model.reached();
     let looked_at: Range<u32> = first..end.min(first.saturating_add(SLOTS_LOOKED_AT));
     let mut found = Vec::new();
     for slot in looked_at.clone() {
-        if model.instance(slot).is_some_and(|held| wanted(&held)) {
-            found.push(slot);
+        if let Some(held) = model.instance(slot).filter(&wanted) {
+            found.push((slot, held));
             if found.len() >= most {
                 return (found, Some(slot + 1).filter(|next| *next < end));
             }
@@ -266,7 +266,7 @@ pub(crate) fn list(
         return Ok(InstanceListResult::default());
     };
     let most = if args.limit == 0 { PAGE } else { args.limit };
-    let wanted = |held: &HeldInstance<'_>| {
+    let wanted = |held: &HeldInstance| {
         args.mesh.is_none_or(|mesh| mesh == held.record.mesh)
             && args
                 .layers
@@ -274,19 +274,16 @@ pub(crate) fn list(
             && view.is_none_or(|view| may_show(&view, held))
     };
     let shared = scene.shared.upgrade().ok_or_else(busy)?;
+    // An image misses the scene meanwhile: read here, written after.
     let read = shared.scene.with(|held| {
-        let model = &held.model;
-        let (slots, next) = page_of(model, (slot, at(most)), wanted);
-        let instances = slots
-            .into_iter()
-            .filter_map(|slot| {
-                let held = model.instance(slot)?;
-                Some(entry(scene, (slot, model.block_slots()), &held, &views))
-            })
-            .collect();
-        (instances, next)
+        let page = page_of(&held.model, (slot, at(most)), wanted);
+        (page, held.model.block_slots())
     });
-    let (instances, next) = read.ok_or_else(busy)?;
+    let ((found, next), block_slots) = read.ok_or_else(busy)?;
+    let instances = found
+        .iter()
+        .map(|(slot, held)| entry(scene, (*slot, block_slots), held, &views))
+        .collect();
     let next = match next {
         Some(slot) => Some((slot, rank)),
         None => Some((0, rank + 1)).filter(|(_, rank)| at(*rank) < scenes.len()),

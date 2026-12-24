@@ -4,7 +4,7 @@
 use core::f64::consts::TAU;
 
 use t3dd_ecs::spatial::Placement;
-use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_math::{HALF_WIDE, Quat, Vec3, WorldPosition};
 use t3dd_renderer::commands::{MeshGenerator, MeshRecipe};
 
 /// Fixed (structure): the metres between two neighbours of the square: an instance is a metre high,
@@ -12,8 +12,6 @@ use t3dd_renderer::commands::{MeshGenerator, MeshRecipe};
 const STEP_M: f64 = 3.0;
 /// Fixed (structure): half the height of a mesh, in metres.
 const HALF_HEIGHT_M: f32 = 0.5;
-/// Fixed (math): a half.
-const HALF: f64 = 0.5;
 /// Fixed (structure): the height of the cameras, in metres: the far rows are seen over the near ones.
 const CAMERA_HEIGHT_M: f64 = 30.0;
 /// Fixed (structure): how far the cameras look down, in radians, about ten degrees: the ground fills
@@ -22,18 +20,14 @@ const CAMERA_DOWN: f32 = 0.17;
 
 /// The instances along a side of the square of `objects`.
 pub fn side(objects: u32) -> u32 {
-    objects.isqrt() + u32::from(!is_square(objects))
-}
-
-fn is_square(objects: u32) -> bool {
     let root = objects.isqrt();
-    root * root == objects
+    root + u32::from(root * root < objects)
 }
 
 /// Where the instance `rank` of `objects` stands.
 pub fn placement(rank: u32, objects: u32) -> Placement {
     let side = side(objects).max(1);
-    let half = f64::from(side) * HALF;
+    let half = f64::from(side) * HALF_WIDE;
     let along = |cell: u32| (f64::from(cell) - half) * STEP_M;
     Placement {
         position: WorldPosition::from_array([
@@ -57,7 +51,7 @@ pub fn mesh(seed: u32) -> MeshGenerator {
 /// The camera of the view `rank` of `views`: all at the middle of one edge; the first looks across
 /// the square, the others turn around, each as far from the next.
 pub fn camera(rank: u32, views: u32, objects: u32) -> Placement {
-    let edge = f64::from(side(objects)) * HALF * STEP_M;
+    let edge = f64::from(side(objects)) * HALF_WIDE * STEP_M;
     let turn = f64::from(rank) / f64::from(views.max(1)) * TAU;
     let yaw = Quat::from_axis_angle(Vec3::Y, turn as f32);
     let pitch = Quat::from_axis_angle(Vec3::X, -CAMERA_DOWN);

@@ -42,6 +42,15 @@ struct Words
 #endif
         return before;
     }
+
+    // The same, `value` often zero: nothing is written then, and no other group waits for it.
+    void count(uint at, uint value)
+    {
+        if (value != 0)
+        {
+            add(at, value);
+        }
+    }
 };
 
 // The buffer at `place` of the table of the resources.

@@ -155,7 +155,7 @@ void cull_meshlets(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     }
 
     GroupMemoryBarrierWithGroupSync();
-    if (thread == 0)
+    if (thread == 0 && group_kept > 0)
     {
         first_place = counts_at(push.counts, group_view).add(COUNT_MESHLETS_KEPT, group_kept);
     }
@@ -186,13 +186,13 @@ void cull_meshlets(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (thread == 0)
     {
         Words shared_counts = counts_at(push.counts, group_view);
-        shared_counts.add(COUNT_MESHLETS_FRUSTUM, tallies[TALLY_FRUSTUM]);
-        shared_counts.add(COUNT_MESHLETS_CONE, tallies[TALLY_CONE]);
-        shared_counts.add(COUNT_MESHLETS_SIZE, tallies[TALLY_SIZE]);
-        shared_counts.add(COUNT_TRIANGLES, tallies[TALLY_TRIANGLES]);
+        shared_counts.count(COUNT_MESHLETS_FRUSTUM, tallies[TALLY_FRUSTUM]);
+        shared_counts.count(COUNT_MESHLETS_CONE, tallies[TALLY_CONE]);
+        shared_counts.count(COUNT_MESHLETS_SIZE, tallies[TALLY_SIZE]);
+        shared_counts.count(COUNT_TRIANGLES, tallies[TALLY_TRIANGLES]);
         for (uint rank = 0; rank < GROUPS; rank++)
         {
-            group_at(push.heads, group_view, rank).add(GROUP_DRAWN, tallies[TALLY_DRAWN + rank]);
+            group_at(push.heads, group_view, rank).count(GROUP_DRAWN, tallies[TALLY_DRAWN + rank]);
         }
     }
 }

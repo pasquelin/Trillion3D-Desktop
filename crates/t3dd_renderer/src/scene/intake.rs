@@ -144,6 +144,8 @@ pub struct SceneServed {
     pub republish: bool,
     /// Whether to say that the budget refuses a growth, for the first time.
     pub over_budget: bool,
+    /// Whether the card refuses the growth asked now: `due` says when it is asked again.
+    pub growth_refused: bool,
     /// Whether an image is needed for the card to have what waits.
     pub wants_image: bool,
     /// Whether something waits for a later point of service.
@@ -502,6 +504,7 @@ impl DeviceScene {
             .room
             .serve(least, self.rules.headroom_permille, &mut |_| !refused);
         served.over_budget = served.model.over_budget || repair.over_budget;
+        served.growth_refused = refused;
         self.region_bytes = device.upload_ring().region_bytes();
         served.republish = served.model.republish || repair.republish;
         self.left_out |= link.take_missed();

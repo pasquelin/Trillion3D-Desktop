@@ -142,13 +142,13 @@ pub struct Served {
 
 /// An instance that holds a slot.
 #[derive(Clone, Copy, Debug)]
-pub struct HeldInstance<'m> {
+pub struct HeldInstance {
     /// The index of its entity.
     pub index: u32,
     /// The generation of its entity.
     pub generation: u32,
     /// What the card reads of it.
-    pub record: &'m InstanceRecord,
+    pub record: InstanceRecord,
 }
 
 /// How much the arrays of the scene hold, on the processor as on the card.
@@ -349,7 +349,7 @@ impl SceneModel {
     }
 
     /// The instance that holds `slot`: its entity and its record; `None` for a slot nobody holds.
-    pub fn instance(&self, slot: u32) -> Option<HeldInstance<'_>> {
+    pub fn instance(&self, slot: u32) -> Option<HeldInstance> {
         let owner = self.owner(slot);
         if !owner.is(state::LIVE) {
             return None;
@@ -357,7 +357,7 @@ impl SceneModel {
         Some(HeldInstance {
             index: owner.index,
             generation: owner.generation,
-            record: self.record(slot)?,
+            record: *self.record(slot)?,
         })
     }
 

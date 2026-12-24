@@ -289,11 +289,6 @@ struct Running {
     next_look: Option<Nanos>,
 }
 
-/// `lasts` on the clock of the engine.
-fn nanos(lasts: Duration) -> NanoDuration {
-    NanoDuration(u64::try_from(lasts.as_nanos()).unwrap_or(u64::MAX))
-}
-
 impl Running {
     /// Registers the meshes and the hook, once the render is there. Whether they are.
     fn prepare_render(&mut self, world: &mut World) -> Result<bool, String> {
@@ -392,9 +387,13 @@ impl Running {
             .image(output)
             .ok_or("the output of the scene is gone")?;
         let mut cpu = Vec::new();
-        image.timings(usize::MAX, nanos(self.asked.measure).0, |timing| {
-            cpu.push((timing.plan_ns + timing.record_ns + timing.gather_ns) as f64);
-        });
+        image.timings(
+            usize::MAX,
+            NanoDuration::from_duration(self.asked.measure).0,
+            |timing| {
+                cpu.push((timing.plan_ns + timing.record_ns + timing.gather_ns) as f64);
+            },
+        );
         cpu.sort_by(f64::total_cmp);
         figures[WHOLE_AFTER_MS] =
             json!(whole.saturating_since(self.started).0 as f64 / NANOS_PER_MILLI);
@@ -421,11 +420,15 @@ impl Running {
         }
         match self.step {
             Step::Waiting if self.holds_the_scene(ctx.world) => {
-                let until = now.saturating_add(nanos(self.asked.warmup));
+                let until = now.saturating_add(NanoDuration::from_duration(self.asked.warmup));
                 self.step = Step::Warming { whole: now, until };
             }
             Step::Waiting => {
-                if now >= self.started.saturating_add(nanos(self.asked.limit)) {
+                if now
+                    >= self
+                        .started
+                        .saturating_add(NanoDuration::from_duration(self.asked.limit))
+                {
                     return Err(format!(
                         "no image held the whole scene within {} s",
                         self.asked.limit.as_secs()
@@ -434,7 +437,7 @@ impl Running {
             }
             Step::Warming { whole, until } if now >= until => {
                 self.log.restart();
-                let until = now.saturating_add(nanos(self.asked.measure));
+                let until = now.saturating_add(NanoDuration::from_duration(self.asked.measure));
                 self.step = Step::Counting { whole, until };
             }
             Step::Counting { whole, until } if now >= until => {

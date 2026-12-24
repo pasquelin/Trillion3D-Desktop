@@ -180,22 +180,19 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     if (thread == 0)
     {
-        counts.add(COUNT_INSTANCES_TESTED, tallies[COUNT_INSTANCES_TESTED]);
-        counts.add(COUNT_INSTANCES_HIDDEN, tallies[COUNT_INSTANCES_HIDDEN]);
-        counts.add(COUNT_INSTANCES_DISTANCE, tallies[COUNT_INSTANCES_DISTANCE]);
-        counts.add(COUNT_INSTANCES_FRUSTUM, tallies[COUNT_INSTANCES_FRUSTUM]);
-        counts.add(COUNT_MESH_PENDING, tallies[TALLY_MESH_PENDING]);
+        counts.count(COUNT_INSTANCES_TESTED, tallies[COUNT_INSTANCES_TESTED]);
+        counts.count(COUNT_INSTANCES_HIDDEN, tallies[COUNT_INSTANCES_HIDDEN]);
+        counts.count(COUNT_INSTANCES_DISTANCE, tallies[COUNT_INSTANCES_DISTANCE]);
+        counts.count(COUNT_INSTANCES_FRUSTUM, tallies[COUNT_INSTANCES_FRUSTUM]);
+        counts.count(COUNT_MESH_PENDING, tallies[TALLY_MESH_PENDING]);
         uint low = tallies[TALLY_MESHLETS_LOW];
         uint high = tallies[TALLY_MESHLETS_HIGH] + (low >> HALF_BITS);
         uint meshlets = (high << HALF_BITS) | (low & HALF_MASK);
-        counts.add(COUNT_MESHLETS_TESTED, meshlets);
+        counts.count(COUNT_MESHLETS_TESTED, meshlets);
         Words heads = buffer_of(push.heads);
         uint before = heads.add(HEAD_MESHLETS, meshlets);
         uint past = (high >> HALF_BITS) + (before + meshlets < before ? 1 : 0);
-        if (past > 0)
-        {
-            heads.add(HEAD_MESHLETS_PAST, past);
-        }
+        heads.count(HEAD_MESHLETS_PAST, past);
     }
 }
 

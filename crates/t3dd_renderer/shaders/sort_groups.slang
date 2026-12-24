@@ -104,7 +104,7 @@ void sort_groups(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     }
 
     GroupMemoryBarrierWithGroupSync();
-    if (thread < GROUPS)
+    if (thread < GROUPS && group_drawn[thread] > 0)
     {
         first_places[thread] = group_at(push.heads, group.z, thread).add(GROUP_CURSOR, group_drawn[thread]);
     }

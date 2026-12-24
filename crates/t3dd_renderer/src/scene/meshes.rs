@@ -312,10 +312,13 @@ impl MeshTable {
             Some(_) => {}
             None => entry.users = entry.users.saturating_add(1),
         }
+        // Wanted already, it is listed. One listed twice, its name forgotten then given again, is
+        // handed once: being built then, it is no longer wanted.
+        let listed = matches!(entry.state, MeshState::Wanted(_));
         entry.registered = Some((name, shape));
         entry.state = MeshState::Wanted(shape);
         self.revision = self.revision.wrapping_add(1);
-        if !self.wanted.contains(&mesh) {
+        if !listed {
             self.wanted.push(mesh);
         }
         Ok(mesh)
@@ -345,12 +348,15 @@ impl MeshTable {
             gone(mesh);
             self.release(mesh);
         }
-        let mut all = true;
+        let before = self.refused;
         for (name, shape) in names.iter() {
             // Two names of one fingerprint are refused where they are registered.
-            all &= self.register(name, shape) != Err(RegisterRefused::Full);
+            let _ = self.register(name, shape);
         }
-        all
+        // The same names, asked again until they have a place, ask no more room each time.
+        let unplaced = self.refused.saturating_sub(before);
+        self.refused = before.max(unplaced);
+        unplaced == 0
     }
 
     /// Hands the meshes to build to `f`, each now being built. Off the image.
@@ -568,7 +574,7 @@ mod tests {
     /// A scene takes the names there are, once each whatever the points of service, and lets go one
     /// taken away: an instance that names it draws nothing, and its place stays while one does.
     /// Faults to see failing: the mesh built again at each point of service; the record of the card
-    /// left as it was.
+    /// left as it was; a name without a place counted once more at each point of service.
     #[test]
     fn a_scene_follows_the_names_registered() {
         let Ok(name) = NameKey::new("rock") else {
@@ -577,7 +583,10 @@ mod tests {
         let mut names = NamedMeshes::default();
         assert_eq!(names.set(name, MeshShape::sphere(1.0)), Ok(()));
         let mut full = MeshTable::default();
-        assert!(!full.follow_names(&names, |_| ()), "no room yet");
+        for _ in 0..3 {
+            assert!(!full.follow_names(&names, |_| ()), "no room yet");
+            assert_eq!(full.refused(), 1, "one name asks one place");
+        }
         let mut meshes = table(4);
         assert!(meshes.follow_names(&names, |_| ()));
         let mesh = meshes.acquire(MeshKey::of_name(name));

@@ -151,6 +151,14 @@ pub struct ViewCounts {
 /// The counts of the images of one view, the newest first, each with when it was read.
 type CountsHistory = VecDeque<(Nanos, ViewCounts)>;
 
+/// Lets go what `held` noted more than `kept` before `now`, the newest left out.
+fn forget_old<T>(held: &mut VecDeque<(Nanos, T)>, (now, kept): (Nanos, NanoDuration)) {
+    let is_old = |(noted, _): &(Nanos, T)| noted.saturating_add(kept) < now;
+    while held.len() > 1 && held.back().is_some_and(is_old) {
+        held.pop_back();
+    }
+}
+
 /// The counts of the views that drew an image.
 #[derive(Debug, Default)]
 pub(crate) struct CountsBook(Vec<CountsHistory>);
@@ -182,13 +190,7 @@ impl CountsBook {
             Some((_, held)) if held.image == next.image => *held = next,
             _ => images.insert(place, (now, next)),
         }
-        while images.len() > 1
-            && images
-                .back()
-                .is_some_and(|(read, _)| read.saturating_add(kept) < now)
-        {
-            images.pop_back();
-        }
+        forget_old(images, (now, kept));
         place == 0 && next.counts.meshlets_overflow > 0 && !overflowed
     }
 
@@ -302,12 +304,13 @@ impl StatsBook {
         (changes_applied, sent_bytes): (u64, u64),
         (now, kept): (Nanos, NanoDuration),
     ) {
-        let rank = self.counted.iter().position(|(held, _)| *held == output);
-        let before = rank.map_or_else(ImageTotals::default, |rank| self.counted[rank].1);
-        match rank {
-            Some(rank) => self.counted[rank].1 = totals,
-            None => self.counted.push((output, totals)),
-        }
+        let known = self.counted.iter_mut().find(|(held, _)| *held == output);
+        let before = if let Some((_, held)) = known {
+            core::mem::replace(held, totals)
+        } else {
+            self.counted.push((output, totals));
+            ImageTotals::default()
+        };
         let did = totals.since(before);
         if did.images > 0 {
             self.images.push_front((
@@ -321,14 +324,7 @@ impl StatsBook {
                 },
             ));
         }
-        while self.images.len() > 1
-            && self
-                .images
-                .back()
-                .is_some_and(|(noted, _)| noted.saturating_add(kept) < now)
-        {
-            self.images.pop_back();
-        }
+        forget_old(&mut self.images, (now, kept));
     }
 
     /// Forgets what the outputs `open` does not say open had counted.

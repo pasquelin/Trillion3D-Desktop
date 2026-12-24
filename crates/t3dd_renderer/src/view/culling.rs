@@ -24,12 +24,13 @@ use t3dd_render_graph::{
 
 use super::passes::{ViewPipelines, ViewValues, begin, grid, names, of_rank, stamp_of, upload};
 use crate::cull::CullTests;
-use crate::cull::meshlet_spread::{ENTRY_BYTES, SpreadLists, WORD_BYTES, declare_meshlets};
+use crate::cull::meshlet_spread::{ENTRY_BYTES, SpreadLists, declare_meshlets};
 use crate::raster::groups::{
     GROUP_COUNT, SortedLists, VIEW_GROUPS_BYTES, declare_groups, draws_bytes, heads_bytes,
     records_bytes,
 };
 use crate::scene::intake::ImagesMade;
+use crate::scene::model::WORD_BYTES;
 use crate::shaders::generated::{CullCounts, CullInstancesPush, ViewSetupPush};
 
 /// Fixed (format): the slots a group of `cull_instances` tests.

@@ -868,7 +868,8 @@ impl Running {
             // Without passes, an image would bring the card nothing.
             let drawn = outputs.iter().any(DrawnOutput::is_given);
             wants_image |= drawn && (moved || did.wants_image || (did.again && silent));
-            self.come_back |= did.again || did.under_way || unnamed;
+            // Refused by the memory of the card, the growth is asked again at `due`, not before.
+            self.come_back |= did.again || did.under_way || (unnamed && !did.growth_refused);
             self.retry_at = self.retry_at.into_iter().chain(did.due).min();
         }
         wants_image

@@ -44,6 +44,19 @@ impl NamedMeshes {
         Ok(())
     }
 
+    /// Whether [`Self::set`] would take `name`; nothing is changed.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::set`].
+    pub fn check(&self, name: NameKey) -> Result<(), NameKey> {
+        let rank = self.ranks.get(&MeshKey::of_name(name)).copied();
+        match rank.and_then(|rank| self.names.get(rank)) {
+            Some((held, _)) if *held != name => Err(*held),
+            _ => Ok(()),
+        }
+    }
+
     /// Forgets `name`. The shape it had; `None` when nothing is registered under it.
     pub fn remove(&mut self, name: NameKey) -> Option<MeshShape> {
         let rank = self.rank(name)?;

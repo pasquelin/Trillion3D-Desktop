@@ -14,6 +14,7 @@ use t3dd_render_graph::{
     PassSetBuilder, ReadStage, RecordFault, Stamp,
 };
 
+use crate::scene::model::WORD_BYTES;
 use crate::shaders::generated::SortGroupsPush;
 use crate::view::culling::CullShape;
 use crate::view::passes::{SAME_COMMANDS, ViewPipelines, arguments, begin, fault, names, of_rank};
@@ -24,8 +25,6 @@ pub(crate) const GROUPS: usize = 2;
 /// Fixed (structure): the same, as the card counts them; never zero.
 pub(crate) const GROUP_COUNT: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
 const _: () = assert!(GROUP_COUNT.get() as usize == GROUPS);
-/// Fixed (format): the bytes of a word.
-const WORD_BYTES: u64 = 4;
 /// Fixed (format): the words before the heads of the groups (`HEAD_WORDS` of `shaders/view.slang`).
 pub(crate) const HEAD_WORDS: u64 = 4;
 /// Fixed (format): the words of the head of a group (`GROUP_WORDS` of `shaders/view.slang`).

@@ -18,12 +18,8 @@ const P99: &str = "p99";
 /// Fixed (structure): the images a second the room of the log is made for: past any card on a scene
 /// of a thousand instances.
 const MOST_IMAGES_PER_SECOND: u64 = 20_000;
-/// Fixed (math): the milliseconds of a second.
-const MILLIS_PER_SECOND: u64 = 1_000;
 /// Fixed (math): the nanoseconds of a second.
 const NANOS_PER_SECOND: f64 = 1e9;
-/// Fixed (math): the quantile one image in a hundred is over.
-const NINETY_NINE: f64 = 0.99;
 /// Fixed (math): the images the slowest one of is read: a hundred.
 const HUNDRED: usize = 100;
 
@@ -38,7 +34,7 @@ pub struct ImageLog {
 impl ImageLog {
     /// With room for `lasts_ms` milliseconds of images: nothing is allocated as they come.
     pub fn new(lasts_ms: u64) -> Self {
-        let room = lasts_ms.div_ceil(MILLIS_PER_SECOND) * MOST_IMAGES_PER_SECOND;
+        let room = lasts_ms.div_ceil(bench_runner::MILLIS_PER_SECOND) * MOST_IMAGES_PER_SECOND;
         Self {
             returned: (0..room).map(|_| AtomicU64::new(0)).collect(),
             images: AtomicUsize::new(0),
@@ -105,7 +101,7 @@ fn figures_of(at: &[u64]) -> Result<Value, String> {
     let figure = centiles(&intervals);
     // The longest hundredth, one interval at least.
     let slowest = &intervals[intervals.len() - intervals.len().div_ceil(HUNDRED)..];
-    let mean = mean_of(&intervals);
+    let mean = bench_runner::mean(&intervals);
     let squares: Vec<f64> = intervals
         .iter()
         .map(|each| (each - mean) * (each - mean))
@@ -113,22 +109,17 @@ fn figures_of(at: &[u64]) -> Result<Value, String> {
     Ok(json!({
         IMAGES: at.len(),
         fields::FPS_MEAN: intervals.len() as f64 * NANOS_PER_SECOND / last.saturating_sub(*first) as f64,
-        fields::FPS_LOW: NANOS_PER_SECOND / mean_of(slowest),
-        DEVIATION_NS: mean_of(&squares).sqrt(),
+        fields::FPS_LOW: NANOS_PER_SECOND / bench_runner::mean(slowest),
+        DEVIATION_NS: bench_runner::mean(&squares).sqrt(),
         fields::INTERVAL_NS: figure,
     }))
-}
-
-/// The mean of `values`, one at least.
-fn mean_of(values: &[f64]) -> f64 {
-    values.iter().sum::<f64>() / values.len() as f64
 }
 
 /// The median and the 99th centile of `sorted`.
 pub fn centiles(sorted: &[f64]) -> Value {
     json!({
         fields::MEDIAN: bench_runner::quantile(sorted, bench_runner::MEDIAN),
-        P99: bench_runner::quantile(sorted, NINETY_NINE),
+        P99: bench_runner::quantile(sorted, bench_runner::P99),
     })
 }
 

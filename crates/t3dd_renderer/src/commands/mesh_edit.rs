@@ -2,7 +2,7 @@
 
 use t3dd_base::NameKey;
 use t3dd_command::CommandError;
-use t3dd_math::draw;
+use t3dd_math::{HALF, draw};
 use t3dd_reflect::Reflect;
 
 use super::forms::MeshEntry;
@@ -19,8 +19,6 @@ const MORE_SEGMENTS: u16 = 84;
 /// Fixed (structure): the least part of its size a generated shape keeps on an axis its seed
 /// narrows.
 const LEAST_PART: f32 = 0.4;
-/// Fixed (math): a half.
-const HALF: f32 = 0.5;
 /// Fixed (structure): the kinds a varied mesh is drawn among.
 const KINDS: u32 = 5;
 
@@ -280,8 +278,10 @@ pub(crate) fn planned(
     args: &MeshCreateArgs,
 ) -> Result<NamedMesh, CommandError> {
     let (name, shape) = asked(args)?;
-    let mut names = render.named_meshes().clone();
-    names.set(name, shape).map_err(same_fingerprint)?;
+    render
+        .named_meshes()
+        .check(name)
+        .map_err(same_fingerprint)?;
     Ok(NamedMesh {
         name: args.name.clone(),
         shape,

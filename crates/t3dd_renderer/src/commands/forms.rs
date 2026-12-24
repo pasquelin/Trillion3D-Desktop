@@ -79,26 +79,23 @@ impl PathEntry {
         [
             (
                 "raster",
-                "instances",
                 "the path every graphics card has",
                 PolicyKey::RasterPath,
             ),
             (
                 "visibility",
-                "two_planes",
                 "the storage every graphics card has",
                 PolicyKey::VisibilityStorage,
             ),
             (
                 "occlusion",
-                "off",
                 "this build leaves nothing out for being hidden",
                 PolicyKey::OcclusionShape,
             ),
         ]
-        .map(|(choice, path, reason, key)| Self {
+        .map(|(choice, reason, key)| Self {
             choice: choice.to_owned(),
-            path: path.to_owned(),
+            path: key.drawn_with().unwrap_or("off").to_owned(),
             reason: reason.to_owned(),
             policy: policy
                 .map_or(PolicyChoice::Unmeasured, |policy| policy.line(key).1)

@@ -21,8 +21,6 @@ use crate::view::passes::{SAME_COMMANDS, ViewPipelines, arguments, begin, fault,
 pub(crate) const HEAD_ENTRIES: u32 = 0;
 /// Fixed (format): the bytes an entry takes: its meshlets, its owner.
 pub(crate) const ENTRY_BYTES: u64 = 8;
-/// Fixed (format): the bytes of a word of a list.
-pub(crate) const WORD_BYTES: u64 = 4;
 
 /// The prefix sum of the meshlets of the entries, in place.
 struct SpreadPass {
