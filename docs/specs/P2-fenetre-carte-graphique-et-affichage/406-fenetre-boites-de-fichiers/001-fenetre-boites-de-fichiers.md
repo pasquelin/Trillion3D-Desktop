@@ -1,7 +1,7 @@
 # 406 — `fenetre-boites-fichiers`
 
 - **Famille** : P2
-- **État** : PAS FAIT
+- **État** : PAS FAIT ; la part macOS est faite (fusionnée le 2026-12-24)
 - **Ce que c'est** : le temps de la fenêtre pour le service « boîtes de fichiers » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
@@ -89,4 +89,8 @@ La ligne du plan reste ouverte pour Windows et pour Linux : leurs boîtes native
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Les boîtes de fichiers sont faites sous macOS. Les parts Windows et Linux ne sont pas faites** : la ligne du plan reste ouverte pour elles.
+
+- **Relecture complète** : faite par un agent neuf. Ses défauts sont corrigés : une attente recréée sans fin, un arrêt du moteur retardé, une boîte posée sur la mauvaise fenêtre.
+- **Conformité** : aucun écart bloquant. Les écarts relevés sont corrigés, ou écrits dans les précisions.
+- **Contrôles sur GitHub** : 51602292248 (macOS et Linux) ; 51584922165 (macOS, Linux et Windows) ; 51580516317 (essais en vraie fenêtre sous macOS, et six fautes vues rouges).

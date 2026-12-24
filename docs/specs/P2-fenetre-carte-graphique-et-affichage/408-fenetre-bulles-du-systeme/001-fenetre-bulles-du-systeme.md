@@ -21,7 +21,7 @@ Source :
 ## Attend
 
 - Aucune question propre : la question des bulles d'aide est posée une seule fois, par la spec de l'interface (sa question 14) ; la réponse du mainteneur du 2026-12-03 est citée par le découpage de l'éditeur (le défaut d'`editor.tooltip.host` passe de `own` à `system` sous macOS et Windows).
-- Le volet Linux dépend de la question 19 (voir `fenetre-en-tete`), qui cite les bulles.
+- Question 19, répondue le 2026-12-24 : « Les nôtres (Recommandé) ». Sous Linux, nous dessinons les bulles, chacune dans une petite fenêtre à part.
 
 ## Rapport
 
