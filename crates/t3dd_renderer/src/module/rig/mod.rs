@@ -20,7 +20,7 @@ use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration, Nanos, Ra
 use t3dd_collections::{NameId, intern};
 use t3dd_ecs::EntityHandle;
 use t3dd_frame::publish::{TransformRecord, flags};
-use t3dd_geometry::build_shape;
+use t3dd_geometry::{BuildParams, BuiltMesh, GeometryError, ShapeDesc, build_shape};
 use t3dd_gpu::conformance::{open_reference_with, service_point, unrun_kernel, unrun_pipeline};
 use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{
@@ -169,6 +169,9 @@ pub(super) type Pipes = Box<dyn Fn(&GpuDevice) -> Pipelines>;
 /// How a device is opened: `None` where there is none at the floor.
 type Open<'o> = &'o dyn Fn() -> Result<Option<GpuDevice>, GpuError>;
 
+/// How a shape is built.
+pub(super) type BuildShape = fn(&ShapeDesc, &BuildParams) -> Result<BuiltMesh, GeometryError>;
+
 /// What a rig is made with.
 #[derive(Clone)]
 pub(super) struct Rules {
@@ -183,6 +186,8 @@ pub(super) struct Rules {
     pub(super) tests: CullTests,
     /// `render.meshlet.*`: how the shapes are cut.
     pub(super) meshlet: RenderMeshletSettings,
+    /// What builds the shapes: the engine's own, unless a test wants a surface no shape gives.
+    pub(super) build: BuildShape,
 }
 
 impl Default for Rules {
@@ -200,6 +205,7 @@ impl Default for Rules {
             visible_meshlets: None,
             tests: RenderCullSettings::default().tests(),
             meshlet: RenderMeshletSettings::default(),
+            build: build_shape,
         }
     }
 }
@@ -735,7 +741,7 @@ impl Rig {
                 .unwrap_or_else(|| panic!("no head holds the scene at a point of service"));
             assert!(!did.over_budget, "the memory of the tests is never short");
             for work in &did.wanted {
-                let built = build_shape(&work.shape.desc(), &params)
+                let built = (self.rules.build)(&work.shape.desc(), &params)
                     .unwrap_or_else(|error| panic!("a shape of the tests: {error:?}"));
                 let _ = scene
                     .shared

@@ -12,6 +12,9 @@ use std::rc::Rc;
 
 use t3dd_base::test_support::within_limit;
 use t3dd_collections::{ContentHash, NameId};
+use t3dd_geometry::{
+    BuildParams, BuiltMesh, GeometryError, MeshData, MeshPart, ShapeDesc, build_mesh, build_shape,
+};
 use t3dd_gpu::conformance::{
     NO_ADAPTER_AT_THE_FLOOR, NO_TEST_SHADERS, TEST_SHADERS_VARIABLE, open_auto_device,
 };
@@ -873,16 +876,66 @@ fn meshlet_cull_balances_an_instance_with_many_meshlets() {
     });
 }
 
+/// The shapes of the engine, but a plane bent into an open bowl, hollow on its `+y` side: seen from
+/// behind its middle, its far edge still shows its face. No shape of the engine does: closed, it hides
+/// what it has hollow.
+fn bowl(shape: &ShapeDesc, params: &BuildParams) -> Result<BuiltMesh, GeometryError> {
+    /// Fixed (test): how deep the bowl is, for a half side of one.
+    const DEPTH: f32 = 0.6;
+    let ShapeDesc::Plane { half, cells } = *shape else {
+        return build_shape(shape, params);
+    };
+    let across = |rank: u16| f32::from(rank) / f32::from(cells) * 2.0 - 1.0;
+    let positions: Vec<[f32; AXES]> = (0..=cells)
+        .flat_map(|row| (0..=cells).map(move |column| (across(column), across(row))))
+        .map(|(x, z)| [x * half[0], DEPTH * half[0] * (x * x + z * z), z * half[1]])
+        .collect();
+    let (side, line) = (u32::from(cells), u32::from(cells) + 1);
+    let indices: Vec<u32> = (0..side * side)
+        .flat_map(|cell| {
+            let first = cell / side * line + cell % side;
+            let (right, below) = (first + 1, first + line);
+            [first, below, right, right, below, below + 1]
+        })
+        .collect();
+    let parts = [MeshPart {
+        first_index: 0,
+        index_count: t3dd_base::saturated_u32(indices.len()),
+        material_slot: 0,
+    }];
+    let data = MeshData {
+        positions: &positions,
+        normals: None,
+        tangents: None,
+        uvs: &[],
+        colors: None,
+        indices: &indices,
+        parts: &parts,
+    };
+    build_mesh(&data, params)
+}
+
+/// Bowls of one meshlet each: two so close that their sphere is wide from the eye, seen from behind
+/// their middle, whose far edge still shows; one far away, seen from behind as a whole.
+fn bowls() -> Vec<Object> {
+    [(-0.5, -1.0, -0.75), (0.5, -1.0, -0.85), (0.0, -9.0, -1.5)]
+        .into_iter()
+        .map(|(across, ahead, angle)| Object {
+            rotation: Quat::from_axis_angle(Vec3::X, angle),
+            ..Object::new(plane(0.5, 7, false), [across, 0.0, ahead])
+        })
+        .collect()
+}
+
 /// The image without the two finer tests and the image with them are the same, pixel by pixel, on
-/// objects turned, stretched and mirrored, from near and from so far that a meshlet is under a pixel;
-/// and each test left something out. Faults to see failing: the cone taken without the radius of the
+/// objects turned, stretched and mirrored, from near and from so far that a meshlet is under a pixel,
+/// and on open bowls seen from behind; and each test left something out. Faults to see failing: the cone taken without the radius of the
 /// sphere; the size rounded inwards.
 #[test]
 #[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
 fn backface_cone_and_small_meshlet_never_drop_a_covered_pixel() {
     within_limit(|| {
-        let picture = |tests: CullTests| {
-            let mut rig = open(Rules { tests, ..wide() })?;
+        let spread = || {
             let ball = |radius: f32, segments: u16| RenderedMesh {
                 mesh: MeshSource::Shape(MeshShape::Sphere { radius, segments }),
                 ..RenderedMesh::default()
@@ -903,6 +956,14 @@ fn backface_cone_and_small_meshlet_never_drop_a_covered_pixel() {
                 let position = [f64::from(index) * 3.0 - 58.0, 30.0, -90.0];
                 objects.push(Object::new(ball(0.8, 96), position));
             }
+            objects
+        };
+        let picture = |tests: CullTests, objects: Vec<Object>| {
+            let mut rig = open(Rules {
+                tests,
+                build: bowl,
+                ..wide()
+            })?;
             for (index, object) in (0..).zip(objects) {
                 let _ = rig.add(index, object);
             }
@@ -924,19 +985,25 @@ fn backface_cone_and_small_meshlet_never_drop_a_covered_pixel() {
             backface_cone: true,
             small_meshlets: true,
         };
-        let (Some((whole, all)), Some((finer, less))) = (picture(without), picture(with)) else {
-            return;
-        };
-        assert_eq!(whole, finer, "the object of each pixel");
-        assert_eq!(all.depth, less.depth, "the depth of each pixel");
-        assert_eq!(all.counts.meshlets_by_cone, 0);
-        assert_eq!(all.counts.meshlets_by_size, 0);
-        assert!(less.counts.meshlets_by_cone > 0);
-        assert!(less.counts.meshlets_by_size > 0);
-        assert_eq!(
-            all.counts.meshlets_kept,
-            less.counts.meshlets_kept + less.counts.meshlets_by_cone + less.counts.meshlets_by_size
-        );
+        let mut by_size = 0;
+        for objects in [spread(), bowls()] {
+            let pictures = (picture(without, objects.clone()), picture(with, objects));
+            let (Some((whole, all)), Some((finer, less))) = pictures else {
+                return;
+            };
+            assert!(whole == finer, "the object of each pixel");
+            assert!(all.depth == less.depth, "the depth of each pixel");
+            assert_eq!(all.counts.meshlets_by_cone, 0);
+            assert_eq!(all.counts.meshlets_by_size, 0);
+            let (by_cone, small) = (less.counts.meshlets_by_cone, less.counts.meshlets_by_size);
+            assert!(by_cone > 0);
+            by_size += small;
+            assert_eq!(
+                all.counts.meshlets_kept,
+                less.counts.meshlets_kept + by_cone + small
+            );
+        }
+        assert!(by_size > 0);
     });
 }
 
