@@ -16,8 +16,25 @@ vitesse sur le GPU, puis choisit.
 | **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; B-GPU-8 (comparaison sans GPU des chaînes de Metal, §3.3 de la spec des shaders ; le choix revient à la ligne 235, spec 332), T-GPU-8 (chaque chaîne sait-elle écrire une fonction de tuile), EX-4 (octets identiques d'une compilation à l'autre), EX-12 (disposition scalaire) ; EX-16 (une chaîne par plateforme) : préparé ici, tranché à la ligne 235 |
 | **Chantier d'introduction** | P3 (banc préparatoire de la spec des shaders, avant `shader-build-L1`) |
 | **Commande** | depuis la racine du dépôt, arbre propre : `cargo run --locked --manifest-path bench/prep-shaders-metal/Cargo.toml --target-dir target/bench/prep-shaders-metal --` |
+| **Comptes exacts sans le Mac** | le contrôle `.github/workflows/shader-chains.yml`, à chaque envoi d'une branche `lot/bench-prep-shaders-metal…` ; il ne publie aucune durée |
 | **Sortie** | `bench/resultats/P3/prep-shaders-metal.json` ; un essai (`--trial`) écrit sous `bench/resultats/brut/prep-shaders-metal/` |
 | **Durée** | estimation d'un essai, pas une mesure : un tour compile 108 cas. L'essai du 2026-12-21 (commande ci-dessus suivie de `--trial`, un tour, commit `8a53e5eb3`) a donné 23,6 s de compilation (somme des temps), machine chargée, 18 cas de la chaîne 3 arrêtés à leur échec (corrigé au commit `aa5f2deef`). Un essai plus ancien donnait 40 s par tour de 90 cas. Estimation : environ 50 s par tour, 17 tours par défaut (2 d'échauffement, 15 gardés), soit environ 14 min ; plus la pause de 60 s après la préparation et l'attente d'une machine calme (au plus 600 s) |
+
+## Deux parties : les comptes exacts et les durées
+
+| Partie du résultat | Contenu | Où elle vaut |
+|--------------------|---------|--------------|
+| `exact` | fonctions refusées, octets, instructions, empreinte du code, disposition, lecture de la tuile, fonction de tuile | sur toute machine qui a les mêmes versions d'outils (`tools`) |
+| `durations` | temps de compilation, par cas et par outil, et leur comparaison | sur la machine du résultat seulement |
+
+- **Comptes exacts.** GitHub les produit. Le contrôle lance un essai de deux tours, puis publie
+  `exact` seul (fichier `prep-shaders-metal-exact` et tableau du passage).
+- **Durées.** Une machine de GitHub ne vaut pas mesure (`docs/regles/08-machine-de-reference.md`).
+  Lance la commande ci-dessus sur le Mac, sans `--trial`, machine au calme et sur secteur.
+- **Outils du contrôle.** `slangc` 2026.24 : archive publiée, empreinte SHA-256 vérifiée.
+  `spirv-cross` : compilé depuis le commit `9386697e` de l'étiquette `vulkan-sdk-1.4.370.0`. Les
+  outils de Metal sont ceux de l'image de GitHub : le contrôle ne les télécharge pas. Leur version
+  peut donc différer de celle du Mac ; `tools` la dit.
 
 ## Ce que le banc mesure
 
@@ -175,14 +192,20 @@ Niveau de rendu : sans objet.
 
 ## Métriques
 
-Par cas (`cases`) :
+Par cas, dans `durations.cases` :
 
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
 | `compile_ms` | ms | temps écoulé de toutes les étapes d'une compilation, lancements compris ; dispersion sur les tours gardés |
 | `tool_ms` | ms | même temps, par outil (`slangc`, `spirv-cross`, `metal`, `metallib`), ses étapes additionnées |
+
+Par cas, dans `exact.cases` :
+
+| Métrique | Unité | Définition exacte |
+|----------|-------|-------------------|
+| `refused_functions` | noms | points d'entrée absents de la bibliothèque : la chaîne échoue (`failure` dit pourquoi) ou les omet |
 | `library_bytes` | octets | taille de la bibliothèque Metal |
-| `library_bytes_same_every_round` | oui ou non | une seule empreinte des octets de la bibliothèque sur tous les tours |
+| `library_bytes_same_every_round` | oui ou non | une seule empreinte des octets de la bibliothèque sur tous les tours ; `null` après une seule compilation, qui ne prouve rien |
 | `air.entry_instructions` | nombre | lignes d'instruction de l'AIR de chaque point d'entrée (lignes indentées du corps, sans commentaire ni étiquette) |
 | `air.all_instructions` | nombre | même compte sur toutes les fonctions du module |
 | `air.code_hash` | empreinte | FNV-1a 64 bits du texte de l'AIR, lignes du fichier et nom de l'initialiseur retirés |
@@ -191,13 +214,19 @@ Par cas (`cases`) :
 | `air.tile_read` | oui ou non | sonde `fetch` : un argument porte `air.render_target` (lecture de la cible dans la tuile) |
 | `air.tile_function` | oui ou non | sonde `tile` : un argument porte `air.imageblock` (une fonction de tuile) |
 
-Par chaîne, version et niveau (`chains`) : toutes les sondes compilent, octets identiques à chaque tour,
-somme des temps médians, somme des instructions des points d'entrée, les quatre lectures ;
-`tile_function_why_not` dit pourquoi la chaîne n'écrit pas de fonction de tuile, quand elle n'en
-écrit pas. Ce texte est lu à la main le 2026-12-21, pour les versions qu'il nomme ; le passage ne le
-relit pas.
-Par paire de chaînes (`comparisons`) : verdict de la règle du bruit sur le temps, même code AIR ou
-non, instructions des points d'entrée.
+Par chaîne, version et niveau, toutes les sondes ensemble :
+
+- `exact.chains` : toutes les sondes compilent, fonctions refusées, octets, octets identiques à
+  chaque tour, instructions des points d'entrée, les quatre lectures. Une somme vaut `null` quand
+  une fonction manque : elle ne compte jamais pour zéro. `tile_function_why_not` dit pourquoi la
+  chaîne n'écrit pas de fonction de tuile. Ce texte est lu à la main le 2026-12-21, pour les
+  versions qu'il nomme ; le passage ne le relit pas.
+- `durations.chains` : somme des temps médians.
+
+Par paire de chaînes :
+
+- `exact.comparisons` : même code AIR ou non, instructions des points d'entrée, octets.
+- `durations.comparisons` : verdict de la règle du bruit sur le temps.
 
 ## Comparaison avec l'app de référence
 
@@ -206,10 +235,9 @@ Sans objet : banc préparatoire, sans scène `cmp-*`.
 ## Format du résultat
 
 Le JSON de `bench/shared/` : machine, OS, commit, commande, date, réglages, conditions avant et
-après, charge. Sous `result` : `tools` (versions lues), `chain_chosen` (aucune : le choix revient à la ligne
-235), `chains`, `comparisons`,
-`cases`, `designed_not_measured_here` (la chaîne (4), la vitesse sur le GPU, rust-gpu, le
-temps de création du pipeline par le pilote, les hôtes autres que macOS).
+après, charge. Sous `result` : `tools` (versions lues), `chain_chosen` (aucune : le choix revient à
+la ligne 235), `exact`, `durations`, `designed_not_measured_here` (la chaîne (4), la vitesse sur le
+GPU, rust-gpu, le temps de création du pipeline par le pilote, les hôtes autres que macOS).
 
 ## Seuils
 
@@ -234,7 +262,27 @@ le 2026-12-21 :
 | `spirv-cross` 1.4.370.0 | Apache-2.0 | fichier `LICENSE` du paquet Homebrew ; dépôt [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) |
 | `metal`, `metallib`, `metal-objdump` (chaîne d'outils Metal 27.3), `xcrun` | licence de Xcode : « Xcode and Apple SDKs Agreement » (identifiant `EA2002` de `LicenseInfo.plist`) | `Xcode.app/Contents/Resources/en.lproj/License.rtf`. Le §2.2 A (i) permet d'employer les outils de développement de Xcode pour essayer et développer un logiciel, sur un ordinateur Apple. Le §2.7 interdit de les redistribuer et de les lancer sur un autre matériel. La chaîne d'outils Metal, téléchargée par Xcode, n'a aucun fichier de licence à elle. |
 
+## Sources officielles
+
+Lues le 2026-12-24, à la version exacte des outils quand la source en a une.
+
+| Fait | Source |
+|------|--------|
+| Les niveaux `-O0` à `-O3` de `slangc` ; `-capability` ajoute des capacités à une cible ; `-fvk-use-scalar-layout` met les tampons en disposition scalaire pour SPIR-V ; `-fvk-use-entrypoint-name` garde le nom du point d'entrée | [options de `slangc`, v2026.24](https://github.com/shader-slang/slang/blob/v2026.24/docs/command-line-slangc-reference.md) |
+| La liste des étapes de `slangc` n'a aucune étape de tuile | même page, section « stage » |
+| Sous Metal : `register(bN)` devient `[[buffer(N)]]` ; `SubpassInput` devient `[[color(N)]]`, dans un fragment seulement ; une constante de spécialisation devient une `function_constant` | [guide de Slang pour Metal, v2026.24](https://github.com/shader-slang/slang/blob/v2026.24/docs/user-guide/a2-02-metal-target-specific.md) |
+| `--msl-version <MMmmpp>`, `--msl-framebuffer-fetch`, `--msl-decoration-binding` de `spirv-cross` | [`main.cpp`, commit 9386697e](https://github.com/KhronosGroup/SPIRV-Cross/blob/9386697ee5848b5244ebd39009568822a9d915bb/main.cpp) |
+| Le texte `spirv_msl.cpp`, qui écrit Metal, ne nomme ni `TileShading` ni `TileAttachment` | [`spirv_msl.cpp`, commit 9386697e](https://github.com/KhronosGroup/SPIRV-Cross/blob/9386697ee5848b5244ebd39009568822a9d915bb/spirv_msl.cpp) |
+| Un shader de tuile est une fonction de calcul ou de fragment lancée dans une passe de rendu ; il lit et écrit la mémoire de la tuile par un `imageblock` | [Apple, rendu par tuiles](https://developer.apple.com/documentation/metal/tailor-your-apps-for-apple-gpus-and-tile-based-deferred-rendering) |
+| Metal 3.1 part de macOS 14.0, Metal 4.0 de macOS 26.0 | [Apple, `version3_1`](https://developer.apple.com/documentation/metal/mtllanguageversion/version3_1), [`version4_0`](https://developer.apple.com/documentation/metal/mtllanguageversion/version4_0) |
+
+Apple ne documente ni le texte de l'AIR, ni les marques `air.*`, ni l'option `-d` de
+`metal-objdump`. Le banc s'appuie sur ce que la machine de mesure a montré.
+
 ## Pièges connus
+
+- Le `spirv-cross` de Homebrew ne dit pas son commit (`--revision` le laisse vide) : le résultat ne
+  porte que sa date de compilation. Lis la version par `brew list --versions spirv-cross`.
 
 - Le premier lancement d'un outil le lit sur le disque : l'échauffement l'écarte.
 - `xcrun` cherche ses outils à chaque appel : le banc les trouve une fois (`xcrun -f`) et lance le

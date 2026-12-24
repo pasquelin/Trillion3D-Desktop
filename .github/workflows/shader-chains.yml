@@ -1,0 +1,101 @@
+# The bench of the chains from Slang to Metal (bench/prep-shaders-metal, spec 324), on a machine of
+# GitHub: the check of a lot (lot.yml) reads only the lock of a bench. This one builds it, lints
+# it, runs its tests, then runs it as a trial and publishes the exact part of its result: functions
+# refused, bytes, instructions, layout. Its durations are never published: those of a hosted machine
+# are no measure (docs/regles/08-machine-de-reference.md).
+#
+# Every tool downloaded has a fixed version and a fixed hash. The compiler of Metal is that of the
+# image of the machine; the result says its version.
+name: shader chains
+
+on:
+  push:
+    branches: ["lot/bench-prep-shaders-metal**"]
+  workflow_dispatch:
+
+concurrency:
+  group: shader-chains-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  BENCH: bench/prep-shaders-metal
+  # The version the setting `slang_version` of the engine pins (crates/t3dd_shader_build/src/settings.rs).
+  SLANG_VERSION: "2026.24"
+  SLANG_SHA256: 6cff7c443e2e670bf166d300501c9061ce7627685046be6951aecd22098c284b
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  chains:
+    name: Check of the bench, then its exact counts (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            bench/prep-shaders-metal
+            bench/prep-memoire
+      # The arguments of `dev.bench.check` for one project. `prep-memoire` reads its text settings
+      # through the same piece of `bench/shared`.
+      - name: Format, lints and tests of the bench
+        run: |
+          for project in "$BENCH" bench/prep-memoire; do
+            cargo fmt --manifest-path "$project/Cargo.toml" --check
+            cargo clippy --locked --manifest-path "$project/Cargo.toml" --all-targets -- -D warnings
+            cargo test --locked --manifest-path "$project/Cargo.toml"
+          done
+      - name: slangc, its hash checked
+        run: |
+          mkdir -p target/tools/slang
+          archive="slang-$SLANG_VERSION-macos-aarch64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "target/tools/$archive" \
+            "https://github.com/shader-slang/slang/releases/download/v$SLANG_VERSION/$archive"
+          echo "$SLANG_SHA256  target/tools/$archive" | shasum -a 256 --check
+          tar -xzf "target/tools/$archive" -C target/tools/slang
+      # The commit of the tag `vulkan-sdk-1.4.370.0`.
+      - uses: actions/checkout@v7
+        with:
+          repository: KhronosGroup/SPIRV-Cross
+          ref: 9386697ee5848b5244ebd39009568822a9d915bb
+          path: target/tools/spirv-cross
+      - name: spirv-cross, built from its commit
+        run: |
+          cmake -S target/tools/spirv-cross -B target/tools/spirv-cross/build \
+            -DCMAKE_BUILD_TYPE=Release -DSPIRV_CROSS_ENABLE_TESTS=OFF
+          cmake --build target/tools/spirv-cross/build --target spirv-cross --parallel
+      # Two rounds: one alone says nothing of the bytes from one compilation to the next.
+      - name: The exact counts of every chain
+        env:
+          T3DD_PREP_SHADERS_METAL_SAMPLES: "2"
+        run: |
+          # Set by the cache action; the bench refuses a variable that changes its build.
+          unset CARGO_INCREMENTAL
+          export T3DD_PREP_SHADERS_METAL_SLANGC="$PWD/target/tools/slang/bin/slangc"
+          export T3DD_PREP_SHADERS_METAL_SPIRV_CROSS="$PWD/target/tools/spirv-cross/build/spirv-cross"
+          cargo run --locked --manifest-path "$BENCH/Cargo.toml" \
+            --target-dir target/bench/prep-shaders-metal -- --trial
+          jq '{commit, tools: .result.tools, exact: .result.exact}' \
+            bench/resultats/brut/prep-shaders-metal/trial.json > exact.json
+          jq -r '
+            "| Chain | Metal | Level | Refused functions | Bytes | Instructions | Same bytes |",
+            "|---|---|---|---|---:|---:|---|",
+            (.exact.chains[] | [.chain, .version, .optimization, (.refused_functions | join(", ")),
+              .library_bytes, .entry_instructions, .library_bytes_same_every_round]
+              | map(tostring) | "| " + join(" | ") + " |")
+          ' exact.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: prep-shaders-metal-exact
+          path: exact.json
+          if-no-files-found: error

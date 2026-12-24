@@ -17,6 +17,10 @@
 //! (`chains.rs`); it reads the AIR of each library once (`air.rs`) and the hash of its bytes at
 //! every round. It links no crate of the engine and runs nothing on the GPU. Nothing is written
 //! but the result: the folder of the compilations is removed at the end.
+//!
+//! The result keeps apart what is counted and what is timed: `exact` (functions refused, bytes,
+//! instructions, layout) depends on the versions of the tools alone and holds on any machine;
+//! `durations` holds on the machine of measure alone.
 
 mod air;
 mod chains;
@@ -115,18 +119,44 @@ struct Record {
     tool_times: BTreeMap<Tool, Vec<f64>>,
     /// The hash of the bytes of the library at every round, warm-up included.
     library_hashes: BTreeSet<u64>,
+    /// The compilations that gave a library, warm-up included.
+    compilations: u64,
     /// The bytes of the library, at its first compilation.
     library_bytes: Option<u64>,
     /// The AIR read, at its first compilation.
     air: Option<Value>,
     /// The hash of the code of the AIR.
     code_hash: Option<u64>,
-    /// The instructions of the entry points, summed.
+    /// The instructions of the entry points, summed; none when the library lacks one of them.
     entry_instructions: Option<u64>,
     /// The steps of a compilation, as lines.
     lines: Vec<String>,
     /// Why the case does not compile; no round after it.
     failure: Option<String>,
+}
+
+impl Record {
+    /// Whether every compilation gave the same bytes; none when fewer than two compilations can
+    /// tell, or when the case does not compile.
+    fn same_bytes(&self) -> Option<bool> {
+        (self.failure.is_none() && self.compilations > 1).then_some(self.library_hashes.len() == 1)
+    }
+
+    /// The entry points of `probe` the chain refused: those the library does not hold.
+    fn refused(&self, probe: &Probe) -> Vec<&'static str> {
+        probe
+            .entries
+            .iter()
+            .map(|entry| entry.name)
+            .filter(|name| {
+                self.failure.is_some()
+                    || self
+                        .air
+                        .as_ref()
+                        .is_none_or(|air| air["entry_instructions"][name].is_null())
+            })
+            .collect()
+    }
 }
 
 /// The time of the steps of one compilation, in milliseconds: the whole and each tool.
@@ -200,7 +230,7 @@ fn read_air(
     tools: &tools::Tools,
     case: &Case,
     library: &Path,
-) -> Result<(Value, u64, u64), String> {
+) -> Result<(Value, u64, Option<u64>), String> {
     let library_text = library.to_string_lossy();
     let printed = bench_runner::output_of(
         &tools.objdump.display().to_string(),
@@ -208,10 +238,10 @@ fn read_air(
     )?;
     let air = air::read(&printed);
     let mut entries = Map::new();
-    let mut entry_total = 0;
+    let mut entry_total = Some(0);
     for entry in case.probe.entries {
         let count = air.functions.get(entry.name).copied();
-        entry_total += count.unwrap_or_default();
+        entry_total = entry_total.zip(count).map(|(total, count)| total + count);
         entries.insert(entry.name.to_owned(), json!(count));
     }
     let mut read = json!({
@@ -283,59 +313,121 @@ fn cases(s: &Settings) -> Result<Vec<Case>, Stop> {
     Ok(cases)
 }
 
-/// What the run writes of one case.
-fn written_case(case: &Case, record: &Record) -> Value {
+/// `more` written after what names `case`.
+fn named_case(case: &Case, more: Value) -> Value {
+    let mut written = json!({
+        "chain": case.chain.name,
+        "version": case.version.name,
+        "optimization": case.optimization.name,
+        "probe": case.probe.name,
+    });
+    add(&mut written, more);
+    written
+}
+
+/// The fields of the object `more` added to the object `written`.
+fn add(written: &mut Value, more: Value) {
+    if let (Value::Object(written), Value::Object(more)) = (written, more) {
+        written.extend(more);
+    }
+}
+
+/// What the run counts of one case.
+fn exact_case(case: &Case, record: &Record) -> Value {
+    named_case(
+        case,
+        json!({
+            "compiles": record.failure.is_none(),
+            "failure": record.failure,
+            "refused_functions": record.refused(case.probe),
+            "steps": record.lines,
+            "library_bytes": record.library_bytes,
+            "compilations": record.compilations,
+            "library_bytes_same_every_round": record.same_bytes(),
+            "distinct_libraries": record.library_hashes.len(),
+            "air": record.air,
+        }),
+    )
+}
+
+/// What the run times of one case.
+fn timed_case(case: &Case, record: &Record) -> Value {
     let tools: Map<String, Value> = record
         .tool_times
         .iter()
         .map(|(tool, times)| (tool.name().to_owned(), spread(times)))
         .collect();
-    json!({
-        "chain": case.chain.name,
-        "version": case.version.name,
-        "optimization": case.optimization.name,
-        "probe": case.probe.name,
-        "compiles": record.failure.is_none(),
-        "failure": record.failure,
-        "steps": record.lines,
-        "compile_ms": spread(&record.times),
-        "tool_ms": tools,
-        "library_bytes": record.library_bytes,
-        "library_bytes_same_every_round": record.failure.is_none().then_some(record.library_hashes.len() == 1),
-        "distinct_libraries": record.library_hashes.len(),
-        "air": record.air,
-    })
+    named_case(
+        case,
+        json!({ "compile_ms": spread(&record.times), "tool_ms": tools }),
+    )
 }
 
-/// The comparisons of every two chains on the same version, level and probe: the time by the noise
-/// rule, whether the code of the AIR is the same, the instructions of the entry points.
-/// `spreads` holds the median and interquartile range of each record.
-fn comparisons(cases: &[Case], records: &[Record], spreads: &[(f64, f64)]) -> Vec<Value> {
-    let mut out = Vec::new();
-    for (i, (a, ra)) in cases.iter().zip(records).enumerate() {
-        for (j, (b, rb)) in cases.iter().zip(records).enumerate().skip(i + 1) {
-            if !a.same_but_the_chain(b) {
-                continue;
+/// Every two chains on the same version, level and probe, by their places in `cases`.
+fn pairs(cases: &[Case]) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    for (i, a) in cases.iter().enumerate() {
+        for (j, b) in cases.iter().enumerate().skip(i + 1) {
+            if a.same_but_the_chain(b) {
+                pairs.push((i, j));
             }
-            let gap = noise_gap(spreads[i], spreads[j], None);
-            out.push(json!({
-                "version": a.version.name,
-                "optimization": a.optimization.name,
-                "probe": a.probe.name,
-                "first": a.chain.name,
-                "second": b.chain.name,
-                "compile_time": gap.words("first faster", "second faster"),
-                "same_air_code": ra.code_hash.zip(rb.code_hash).map(|(x, y)| x == y),
-                "entry_instructions": [ra.entry_instructions, rb.entry_instructions],
-            }));
         }
     }
-    out
+    pairs
 }
 
-/// What the run writes of each chain, every probe of each version and level taken together. `spreads`
-/// holds the median and interquartile range of each record.
-fn chain_summaries(cases: &[Case], records: &[Record], spreads: &[(f64, f64)]) -> Vec<Value> {
+/// `more` written after what names the pair of `first` and `second`.
+fn named_pair(first: &Case, second: &Case, more: Value) -> Value {
+    let mut written = json!({
+        "version": first.version.name,
+        "optimization": first.optimization.name,
+        "probe": first.probe.name,
+        "first": first.chain.name,
+        "second": second.chain.name,
+    });
+    add(&mut written, more);
+    written
+}
+
+/// The counts of every two chains: whether the code of the AIR is the same, the instructions of
+/// the entry points, the bytes of the library.
+fn exact_comparisons(cases: &[Case], records: &[Record]) -> Vec<Value> {
+    pairs(cases)
+        .into_iter()
+        .map(|(i, j)| {
+            let (a, b) = (&records[i], &records[j]);
+            named_pair(
+                &cases[i],
+                &cases[j],
+                json!({
+                    "same_air_code": a.code_hash.zip(b.code_hash).map(|(x, y)| x == y),
+                    "entry_instructions": [a.entry_instructions, b.entry_instructions],
+                    "library_bytes": [a.library_bytes, b.library_bytes],
+                }),
+            )
+        })
+        .collect()
+}
+
+/// The times of every two chains, by the noise rule. `spreads` holds the median and
+/// interquartile range of each record.
+fn timed_comparisons(cases: &[Case], spreads: &[(f64, f64)]) -> Vec<Value> {
+    pairs(cases)
+        .into_iter()
+        .map(|(i, j)| {
+            let gap = noise_gap(spreads[i], spreads[j], None);
+            named_pair(
+                &cases[i],
+                &cases[j],
+                json!({ "compile_time": gap.words("first faster", "second faster") }),
+            )
+        })
+        .collect()
+}
+
+/// The places of the cases of each chain, version and level, every probe together, each group
+/// written by `write` after what names it.
+fn by_chain(cases: &[Case], write: impl Fn(&Chain, &[usize]) -> Value) -> Vec<Value> {
     // The number of a chain is its place in `CHAINS`, which the spec numbers in order.
     let mut by_key: BTreeMap<(u32, &str, &str), Vec<usize>> = BTreeMap::new();
     for (at, case) in cases.iter().enumerate() {
@@ -346,40 +438,110 @@ fn chain_summaries(cases: &[Case], records: &[Record], spreads: &[(f64, f64)]) -
     }
     by_key
         .into_iter()
-        .map(|((_, version, optimization), ats)| {
+        .map(|((number, version, optimization), ats)| {
             let chain = cases[ats[0]].chain;
-            let all = |f: &dyn Fn(&Record) -> bool| ats.iter().all(|at| f(&records[*at]));
-            let reading = |key: &str| -> Value {
-                ats.iter()
-                    .filter_map(|at| records[*at].air.as_ref().map(|air| &air[key]))
-                    .find(|v| !v.is_null())
-                    .cloned()
-                    .unwrap_or(Value::Null)
-            };
-            let tile_function = reading("tile_function");
-            let medians: Option<f64> = ats.iter().map(|at| {
-                let (median, _) = spreads[*at];
-                median.is_finite().then_some(median)
-            }).sum();
-            json!({
+            let mut written = json!({
                 "chain": chain.name,
-                "number": chain.number,
-                "said": chain.said,
+                "number": number,
                 "version": version,
                 "optimization": optimization,
-                "compiles_every_probe": all(&|r| r.failure.is_none()),
-                "library_bytes_same_every_round": all(&|r| r.failure.is_none() && r.library_hashes.len() == 1),
-                "sum_of_median_compile_ms": medians,
-                "entry_instructions": ats.iter().map(|at| records[*at].entry_instructions).sum::<Option<u64>>(),
-                "function_constants": reading("function_constants"),
-                "layout": reading("layout"),
-                "tile_read": reading("tile_read"),
-                "tile_function": tile_function,
-                "tile_function_why_not": (tile_function == Value::Bool(false))
-                    .then_some(chain.no_tile_function),
-            })
+            });
+            add(&mut written, write(chain, &ats));
+            written
         })
         .collect()
+}
+
+/// What the run counts of each chain, every probe of each version and level taken together.
+fn exact_chains(cases: &[Case], records: &[Record]) -> Vec<Value> {
+    by_chain(cases, |chain, ats| {
+        let reading = |key: &str| -> Value {
+            ats.iter()
+                .filter_map(|at| records[*at].air.as_ref().map(|air| &air[key]))
+                .find(|v| !v.is_null())
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        let sum = |of: &dyn Fn(&Record) -> Option<u64>| {
+            ats.iter().map(|at| of(&records[*at])).sum::<Option<u64>>()
+        };
+        let refused: Vec<&str> = ats
+            .iter()
+            .flat_map(|at| records[*at].refused(cases[*at].probe))
+            .collect();
+        let same_bytes: Option<Vec<bool>> =
+            ats.iter().map(|at| records[*at].same_bytes()).collect();
+        let tile_function = reading("tile_function");
+        json!({
+            "said": chain.said,
+            "compiles_every_probe": ats.iter().all(|at| records[*at].failure.is_none()),
+            "refused_functions": refused,
+            "library_bytes": sum(&|r| r.library_bytes),
+            "library_bytes_same_every_round": same_bytes.map(|same| same.iter().all(|s| *s)),
+            "entry_instructions": sum(&|r| r.entry_instructions),
+            "function_constants": reading("function_constants"),
+            "layout": reading("layout"),
+            "tile_read": reading("tile_read"),
+            "tile_function": tile_function,
+            "tile_function_why_not": (tile_function == Value::Bool(false))
+                .then_some(chain.no_tile_function),
+        })
+    })
+}
+
+/// What the run times of each chain, every probe of each version and level taken together.
+/// `spreads` holds the median and interquartile range of each record.
+fn timed_chains(cases: &[Case], spreads: &[(f64, f64)]) -> Vec<Value> {
+    by_chain(cases, |_, ats| {
+        let medians: Option<f64> = ats
+            .iter()
+            .map(|at| {
+                let (median, _) = spreads[*at];
+                median.is_finite().then_some(median)
+            })
+            .sum();
+        json!({ "sum_of_median_compile_ms": medians })
+    })
+}
+
+/// What the run counts: no time in it.
+fn exact(cases: &[Case], records: &[Record]) -> Value {
+    let written: Vec<Value> = cases
+        .iter()
+        .zip(records)
+        .map(|(case, record)| exact_case(case, record))
+        .collect();
+    json!({
+        "holds_on": "any machine with the versions of `tools`: counts, never a time",
+        "chains": exact_chains(cases, records),
+        "comparisons": exact_comparisons(cases, records),
+        "cases": written,
+    })
+}
+
+/// What the run times.
+fn durations(cases: &[Case], records: &[Record]) -> Value {
+    let written: Vec<Value> = cases
+        .iter()
+        .zip(records)
+        .map(|(case, record)| timed_case(case, record))
+        .collect();
+    // The median and interquartile range of each case, read from the spread it writes: the
+    // times sorted once.
+    let spreads: Vec<(f64, f64)> = written
+        .iter()
+        .map(|case| {
+            bench_runner::written_median_iqr(&case["compile_ms"]).unwrap_or((f64::NAN, f64::NAN))
+        })
+        .collect();
+    json!({
+        "holds_on": "the machine of this result alone",
+        "unit": "milliseconds of wall time per compilation, one program launched per step",
+        "noise_rule": bench_runner::noise_rule_text(),
+        "chains": timed_chains(cases, &spreads),
+        "comparisons": timed_comparisons(cases, &spreads),
+        "cases": written,
+    })
 }
 
 /// What the spec names that this run does not measure, and why (DEC-142).
@@ -475,6 +637,7 @@ impl Bench for PrepShadersMetal {
                         let library = work.join(chains::LIBRARY_FILE);
                         let bytes = fs::read(&library)
                             .map_err(|e| Stop::Failed(format!("{}: {e}", library.display())))?;
+                        record.compilations += 1;
                         record
                             .library_hashes
                             .insert(fnv1a(bench_runner::FNV_OFFSET_BASIS, &bytes));
@@ -484,7 +647,7 @@ impl Bench for PrepShadersMetal {
                                 read_air(tools, case, &library).map_err(Stop::Failed)?;
                             record.air = Some(air);
                             record.code_hash = Some(hash);
-                            record.entry_instructions = Some(entries);
+                            record.entry_instructions = entries;
                         }
                         if kept {
                             record.times.push(total);
@@ -500,28 +663,11 @@ impl Bench for PrepShadersMetal {
             fs::remove_dir_all(&work_root)
                 .map_err(|e| Stop::Failed(format!("{}: {e}", work_root.display())))?;
         }
-        let written: Vec<Value> = cases
-            .iter()
-            .zip(&records)
-            .map(|(case, record)| written_case(case, record))
-            .collect();
-        // The median and interquartile range of each case, read from the spread it writes: the
-        // times sorted once.
-        let spreads: Vec<(f64, f64)> = written
-            .iter()
-            .map(|case| {
-                bench_runner::written_median_iqr(&case["compile_ms"])
-                    .unwrap_or((f64::NAN, f64::NAN))
-            })
-            .collect();
         Ok(json!({
-            "unit": "milliseconds of wall time per compilation, one program launched per step",
-            "noise_rule": bench_runner::noise_rule_text(),
             "tools": tools.versions,
             "chain_chosen": NO_CHOICE,
-            "chains": chain_summaries(&cases, &records, &spreads),
-            "comparisons": comparisons(&cases, &records, &spreads),
-            "cases": written,
+            "exact": exact(&cases, &records),
+            "durations": durations(&cases, &records),
             bench_runner::DESIGNED_NOT_MEASURED_HERE: not_measured_here(),
         }))
     }
@@ -538,6 +684,71 @@ mod tests {
         for tool in [Tool::Slangc, Tool::SpirvCross, Tool::Metal, Tool::Metallib] {
             assert!(PROGRAMS.contains(&tool.name()), "{}", tool.name());
         }
+    }
+
+    /// Two chains on the probe `material`, whose two entry points are compiled: the first holds
+    /// both, the second lacks the fragment. One compilation of the first, two of the second.
+    fn two_records() -> (Vec<Case>, Vec<Record>) {
+        let cases = probes::probe("material")
+            .into_iter()
+            .flat_map(|probe| {
+                chains::CHAINS.iter().take(2).map(move |chain| Case {
+                    chain,
+                    version: &chains::VERSIONS[0],
+                    optimization: &chains::OPTIMIZATIONS[0],
+                    probe,
+                })
+            })
+            .collect();
+        let record = |fragment: Option<u64>, compilations: u64| Record {
+            times: vec![2.0; 3],
+            tool_times: BTreeMap::from([(Tool::Slangc, vec![2.0; 3])]),
+            library_hashes: BTreeSet::from([1]),
+            compilations,
+            library_bytes: Some(10),
+            air: Some(json!({
+                "entry_instructions": { "material_vertex": 4, "material_fragment": fragment },
+            })),
+            entry_instructions: fragment.map(|count| count + 4),
+            ..Record::default()
+        };
+        (cases, vec![record(Some(5), 1), record(None, 2)])
+    }
+
+    /// An entry point the library lacks is named as refused, and no sum of instructions counts
+    /// it as zero.
+    #[test]
+    fn a_function_the_library_lacks_is_refused() {
+        let (cases, records) = two_records();
+        let exact = exact(&cases, &records);
+        assert_eq!(exact["chains"][0]["refused_functions"], json!([]));
+        assert_eq!(exact["chains"][0]["entry_instructions"], json!(9));
+        assert_eq!(
+            exact["chains"][1]["refused_functions"],
+            json!(["material_fragment"])
+        );
+        assert_eq!(exact["chains"][1]["entry_instructions"], Value::Null);
+    }
+
+    /// One compilation says nothing of the bytes from one compilation to the next.
+    #[test]
+    fn one_compilation_says_nothing_of_the_same_bytes() {
+        let (cases, records) = two_records();
+        let exact = exact(&cases, &records);
+        let same = |at: usize| exact["chains"][at]["library_bytes_same_every_round"].clone();
+        assert_eq!(same(0), Value::Null);
+        assert_eq!(same(1), json!(true));
+    }
+
+    /// The exact part holds no time: it is published from a machine whose times are no measure.
+    #[test]
+    fn the_exact_part_holds_no_time() {
+        let (cases, records) = two_records();
+        let exact = exact(&cases, &records).to_string();
+        assert!(!exact.contains("_ms\""), "{exact}");
+        assert!(!exact.contains("compile_time"), "{exact}");
+        let durations = durations(&cases, &records).to_string();
+        assert!(durations.contains("compile_ms\""), "{durations}");
     }
 
     /// A step that fails names the sources and the folder of the compilations by their short
