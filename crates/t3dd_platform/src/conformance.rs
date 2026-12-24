@@ -101,6 +101,8 @@ pub enum NativeOp {
     CreatedOver(NativeWindowId, NativeWindowId),
     /// Changed.
     Changed(NativeWindowId, WindowChange),
+    /// Put over the second, whose child it is from now on.
+    PutOver(NativeWindowId, NativeWindowId),
     /// Destroyed.
     Destroyed(NativeWindowId),
     /// Dragged by the pointer.
@@ -275,6 +277,11 @@ impl NativeWindows for ReferenceNatives {
         }
         self.log.write(NativeOp::Changed(id, change.clone()));
         Ok(())
+    }
+
+    fn put_over(&mut self, id: NativeWindowId, parent: NativeWindowId) -> bool {
+        self.log.write(NativeOp::PutOver(id, parent));
+        true
     }
 
     fn destroy(&mut self, id: NativeWindowId) {

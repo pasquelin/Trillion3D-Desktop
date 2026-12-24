@@ -1300,8 +1300,26 @@ impl NativeWindows for Natives<'_> {
                 AttentionKind::Informational => UserAttentionType::Informational,
                 AttentionKind::Critical => UserAttentionType::Critical,
             })),
+            WindowChange::PassesPointer(on) => window
+                .set_cursor_hittest(!on)
+                .map_err(|error| system_refused(&error))?,
+            // The shared code applies these two itself.
+            WindowChange::Over(_) | WindowChange::Surface(_) => {}
         }
         Ok(())
+    }
+
+    /// Where the level of a child alone keeps it over its parent; elsewhere the system ties the two as
+    /// the child is made.
+    fn put_over(&mut self, id: NativeWindowId, parent: NativeWindowId) -> bool {
+        if !system::LEVEL_KEEPS_CHILDREN {
+            return false;
+        }
+        let Some(entry) = self.windows.get_mut(&winit_id(id)) else {
+            return false;
+        };
+        entry.parent = Some(winit_id(parent));
+        true
     }
 
     fn destroy(&mut self, id: NativeWindowId) {
