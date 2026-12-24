@@ -33,7 +33,7 @@ mod apple {
         AnswerOrigin, FileDialogKind, FileDialogRequest, FileDialogState, SystemUi, system_ui,
     };
 
-    use crate::hosted::{Hosted, client, run_loop};
+    use crate::hosted::{Hosted, args, client, run_loop};
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -93,9 +93,14 @@ mod apple {
             FileDialogKind::Folder,
         ] {
             let request = shown(&ui, window, kind)?;
-            // The loop opens another window meanwhile, which a box that holds the main thread would
-            // not let it do.
-            let other = hosted.window(WindowHeader::System);
+            // The loop opens another window and answers for it meanwhile, which a box that holds the
+            // main thread would not let it do.
+            let other = hosted.window(WindowHeader::Own);
+            let row = ",\"top_pt\":8.0,\"height_pt\":24.0,\"left_pt\":12.0";
+            let placed = hosted.call("system_ui.buttons.set", &args(other, row));
+            if placed.contains("\"failed\"") {
+                return Err(format!("the buttons of the other window: {placed}"));
+            }
             if ui.file_dialog(request) != Some(FileDialogState::Open) {
                 return Err("the box did not stay open".to_owned());
             }
