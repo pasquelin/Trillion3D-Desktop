@@ -10,6 +10,7 @@
 use crate::held::held_by;
 use crate::room_to_free::RoomToFree;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use t3dd_base::{FieldPath, RawHandle};
@@ -17,6 +18,7 @@ use t3dd_tasks::BlockOutput;
 
 use crate::deferred::hooks::SystemId;
 use crate::deferred::plan::Ending;
+use crate::deferred::reach::Reach;
 use crate::deferred::sent::SentQueue;
 use crate::deferred::values::{ValueQueue, raise_room};
 use crate::deferred::writer::QueryFilter;
@@ -196,8 +198,13 @@ pub(crate) enum Op {
     },
     /// The arguments `index` of the command of the queue `slot` sent.
     Send { slot: u32, index: u32 },
-    /// The event `index` of the type `event` emitted.
-    Emit { event: EventKey, index: u32 },
+    /// The event `index` of the type `event` emitted; `declared` when the emission is among the
+    /// accesses of the system.
+    Emit {
+        event: EventKey,
+        index: u32,
+        declared: bool,
+    },
 }
 
 /// What one lane holds besides the values: the records, the values of the creations, the
@@ -478,6 +485,13 @@ pub(crate) struct Writer {
     /// The room of the largest of each list among its lanes, which every lane is raised to
     /// (`Writer::raise_lanes`): borrowed by the node of application alone.
     pub(crate) marks: AtomicRefCell<LaneMarks>,
+    /// What its system says its changes reach, from the preparation that named it; `None` for a
+    /// writer only ever added by hand, whose records are not checked against anything.
+    pub(crate) reach: Option<Arc<Reach>>,
+    /// The number of a round that waited while its rank was prepared again, the name of the
+    /// system that wrote it and what it says it reaches: its records are judged by it and said
+    /// under its name, never by the declaration of another.
+    waiting_said: Option<(u64, &'static str, Option<Arc<Reach>>)>,
 }
 
 /// The room of the largest of each list, and of each queue of values, among the lanes of a
@@ -622,6 +636,16 @@ impl Writer {
     /// begun since the last point with nothing recorded yet.
     pub(crate) fn in_round(&self, points: u64) -> bool {
         matches!(self.state_at(points), round::WRITTEN | round::OPEN)
+    }
+
+    /// The name of the system that wrote its round, and what it says it reaches.
+    pub(crate) fn round_said(&self) -> (&'static str, Option<&Arc<Reach>>) {
+        match &self.waiting_said {
+            Some((round, name, reach)) if *round == self.round.load(Ordering::Acquire) => {
+                (*name, reach.as_ref())
+            }
+            _ => (self.name, self.reach.as_ref()),
+        }
     }
 
     /// Whether it waits for something: its round open (`in_round`), or the boundary for the
@@ -848,6 +872,9 @@ pub(crate) struct RekeyedDeferred {
     /// The empty cells of the values and of the events of each lane of each writer, in the
     /// order of the table and of the lanes: they take the queues of that lane.
     lanes: Vec<LaneCells>,
+    /// What the system of each writer says it reaches, at the new keys, in the order of the
+    /// table.
+    reaches: Vec<Option<Arc<Reach>>>,
 }
 
 /// The cells of the values and of the events of a lane, one per type, empty.
@@ -888,7 +915,11 @@ impl DeferredCells {
     /// of them may hold a reference, and the cells of the values and of the events of each lane, empty, made
     /// beside the world for its types given new keys (`World::rekey`): its first phase, which
     /// changes nothing. Out of a frame: one allocation per table, and a fixed few per lane.
-    pub(crate) fn rekeyed(&self, types: &FrozenTypes) -> Result<RekeyedDeferred, EcsError> {
+    pub(crate) fn rekeyed(
+        &self,
+        types: &FrozenTypes,
+        map: &KeyMap,
+    ) -> Result<RekeyedDeferred, EcsError> {
         let components = types.len();
         let events = types.events().len();
         let table = self.writers.try_borrow().map_err(|_| EcsError::Busy)?;
@@ -898,6 +929,14 @@ impl DeferredCells {
             .flat_map(|writer| writer.lanes.iter())
             .map(|_| LaneCells::new(components, events))
             .collect();
+        let reaches = table
+            .writers
+            .iter()
+            .map(|writer| {
+                let reach = writer.reach.as_deref();
+                reach.map(|reach| Arc::new(reach.rekeyed(map)))
+            })
+            .collect();
         Ok(RekeyedDeferred {
             store_ops: (0..components)
                 .map(|_| AtomicRefCell::new(Vec::new()))
@@ -905,6 +944,7 @@ impl DeferredCells {
             sinks: (0..components).map(|_| AtomicRefCell::new(None)).collect(),
             any_references: any_references(types),
             lanes,
+            reaches,
         })
     }
 
@@ -920,12 +960,14 @@ impl DeferredCells {
             sinks,
             any_references,
             lanes,
+            reaches,
         } = rekeyed;
         map.take_components(&mut self.store_ops, store_ops);
         map.take_components(&mut self.sinks, sinks);
         self.any_references = any_references;
         let table = self.writers.get_mut();
-        for writer in &mut table.writers {
+        for (writer, reach) in table.writers.iter_mut().zip(reaches) {
+            writer.reach = reach;
             let marks = writer.marks.get_mut();
             marks
                 .values
@@ -1021,16 +1063,17 @@ impl World {
     /// graph is bound; a system registered again keeps its writer. The API of low level of the
     /// graph 0; `prepare_systems` (lot L6a) registers the writers of any graph.
     pub fn add_writer(&mut self, system: SystemId) -> Result<WriterId, EcsError> {
-        self.add_graph_writer(GraphSlot::default(), system, "")
+        self.add_graph_writer(GraphSlot::default(), system, "", None)
     }
 
     /// Registers the writer of the node of rank `system` of the graph `graph`, the system of
-    /// stable name `name`, as `add_writer`.
+    /// stable name `name`, which says it reaches `reach`, as `add_writer`.
     pub(crate) fn add_graph_writer(
         &mut self,
         graph: GraphSlot,
         system: SystemId,
         name: &'static str,
+        reach: Option<Arc<Reach>>,
     ) -> Result<WriterId, EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
@@ -1043,6 +1086,7 @@ impl World {
             .writers
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
+        let points = self.cells.deferred.points();
         // The rank of a writer retired is no rank of a graph.
         if system == RETIRED {
             return Err(EcsError::Full);
@@ -1050,11 +1094,26 @@ impl World {
         if let Some((found, generation)) = table.find(graph, system) {
             let index = u32::try_from(found).map_err(|_| EcsError::Full)?;
             // A name given replaces the one kept; a writer asked again by hand
-            // (`World::add_writer`, no name) keeps the name its preparation gave.
+            // (`World::add_writer`, no name) keeps the name its preparation gave, and what its
+            // system says it reaches.
             if !name.is_empty()
                 && let Some(writer) = table.writers.get_mut(found)
             {
-                writer.name = name;
+                let before = (
+                    core::mem::replace(&mut writer.name, name),
+                    core::mem::replace(&mut writer.reach, reach),
+                );
+                if writer.waits(points) {
+                    let round = writer.round.load(Ordering::Acquire);
+                    // Prepared twice meanwhile: the first kept is the one that wrote.
+                    if writer
+                        .waiting_said
+                        .as_ref()
+                        .is_none_or(|(kept, ..)| *kept != round)
+                    {
+                        writer.waiting_said = Some((round, before.0, before.1));
+                    }
+                }
             }
             return Ok(WriterId(index, generation));
         }
@@ -1071,6 +1130,8 @@ impl World {
             opened: AtomicU64::new(0),
             sent: AtomicBool::new(false),
             marks: AtomicRefCell::new(LaneMarks::default()),
+            reach,
+            waiting_said: None,
         };
         // The place of a writer retired is taken first: the table never grows past the writers
         // the graphs name at once.
@@ -1142,6 +1203,8 @@ impl World {
             // compare the generation alone.
             writer.generation = writer.generation.wrapping_add(1);
             writer.lanes = Vec::new();
+            writer.reach = None;
+            writer.waiting_said = None;
             *writer.cases.get_mut() = BlockOutput::with_capacity(0, BlockSpan::default);
             writer.state.store(round::IDLE, Ordering::Release);
             let id = u32::try_from(at).map_err(|_| EcsError::Full)?;

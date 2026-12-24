@@ -25,6 +25,7 @@ use t3dd_tasks::{
 use crate::change::WorldVersion;
 use crate::change::step::{NodeRewind, one_version};
 use crate::deferred::AuthorityCheck;
+use crate::deferred::reach::Reach;
 use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::event::EventKey;
@@ -948,6 +949,8 @@ pub(crate) struct ExclusiveSystem {
     run: ExclusiveRun,
     /// Where its runs note their version: what the view of the systems reads.
     rewind: Arc<NodeRewind>,
+    /// What its declaration says it reaches: the world holds it while the system runs.
+    reach: Arc<Reach>,
 }
 
 impl ExclusiveSystem {
@@ -961,7 +964,10 @@ impl ExclusiveSystem {
             world.enter_node(version)?;
         }
         self.rewind.note_planned(version.0);
-        (self.run)(world)
+        world.running = Some(Arc::clone(&self.reach));
+        let ran = (self.run)(world);
+        world.running = None;
+        ran
     }
 }
 
@@ -1012,6 +1018,7 @@ pub fn build_exclusive(
         keys_of(decl.touches, setup.types)?,
         keys_of(decl.destroys_with, setup.types)?,
     );
+    let reach = Arc::new(Reach::of(decl.name, decl.classes, &accesses));
     let authority_only = !decl.classes.predicted;
     // An exclusive node asks no deadline and reads no inbox: its rewind only keeps the version
     // of its last run.
@@ -1033,6 +1040,7 @@ pub fn build_exclusive(
             authority: setup.authority,
             run,
             rewind: Arc::clone(&rewind),
+            reach,
         }),
         readers: EventReaders::default(),
         world: setup.world,
