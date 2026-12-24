@@ -74,6 +74,10 @@ impl HeaderLine for SystemLine {
         self.header.leave_full_screen(id, window, now)
     }
 
+    fn show_raised(&mut self, _id: WindowId, window: &dyn HeaderWindow) -> bool {
+        self.parts.iter_mut().any(|part| part.show_raised(window))
+    }
+
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
         self.header.serve(windows, now);
         for part in &mut self.parts {

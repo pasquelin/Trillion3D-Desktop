@@ -33,7 +33,7 @@ Une « surface » est une petite fenêtre sans cadre, au-dessus d'une fenêtre d
 
 **Limite avec `fenetre-bulles-systeme`** (spec 408, ligne 410 du plan). Ce lot-ci sert la bulle **dessinée par l'interface**, dans une fenêtre de la réserve qui laisse passer le pointeur. La spec 408 garde la bulle **dessinée par le système**, sa capacité `[tooltip]` et le défaut de `editor.tooltip.host`. Ce lot-ci ne touche à aucun des trois.
 
-**Fichiers** : `crates/t3dd_platform/src/raised.rs`, et les demandes neuves de `client.rs`, `pump.rs`, `header.rs`, `winit_backend.rs` ; `crates/t3dd_system_ui/` (`src/popup.rs`, `src/popup_commands.rs`, `src/shell/popup/`) ; `crates/t3dd_settings/src/fact.rs` ; `crates/t3dd_editor/src/engine_settings.rs` ; `docs/help/en/gpu-and-display/system-popups.md` ; `tools/crates.tsv` et la carte des crates.
+**Fichiers** : `crates/t3dd_platform/src/raised.rs`, et les demandes neuves de `client.rs`, `pump.rs`, `header.rs`, `winit_backend.rs` ; `crates/t3dd_metal_bridge/src/system_sheet.rs` (F39) ; `crates/t3dd_system_ui/` (`src/popup.rs`, `src/popup_commands.rs`, `src/shell/popup/`) ; `crates/t3dd_settings/src/fact.rs` ; `crates/t3dd_editor/src/engine_settings.rs` ; `docs/help/en/gpu-and-display/system-popups.md` ; `tools/crates.tsv` et la carte des crates.
 
 **Dépend de** : `fenetre-en-tete` (spec 403) ; `fenetre-alertes-notifications` (spec 405) et `fenetre-boites-fichiers` (spec 406), dont une boîte ferme les surfaces.
 
@@ -62,13 +62,14 @@ Une « surface » est une petite fenêtre sans cadre, au-dessus d'une fenêtre d
 10. **Échap ferme les bulles et la dernière surface ouverte.** Un second appui ferme la suivante.
 11. **La touche Échap et le clic arrivent aussi à l'interface.** Le service ferme la surface d'abord.
 12. **`system_ui.popup.focus_settle_ms` s'ajoute aux réglages.** Le système retire le clavier à une fenêtre un peu avant de le donner à la suivante. Sans ce délai, une liste se fermerait en s'ouvrant.
-13. **Une surface qui prend le clavier le rend à sa fenêtre** (macOS le donne à la fenêtre cliquée).
+13. **La fenêtre propriétaire garde le clavier.** winit le donnerait à chaque fenêtre qu'il montre de nouveau. AppKit montre donc la surface, par la fonction F39 de `t3dd_metal_bridge`, sans `unsafe` neuf. Un clic dans la surface lui donne encore le clavier : le service le rend aussitôt à sa fenêtre.
 14. **Une boîte du système ferme les surfaces dès qu'elle est demandée**, et non quand elle s'affiche. L'événement `system_ui.os_box_opened` part au même moment. Une boîte ne s'attache jamais à une surface, mais à la fenêtre au-dessous.
 15. **Le fait `platform.appearance.scrollbars` se lit au départ, puis à chaque retour dans le programme.** L'avis du système demanderait un `unsafe`. La personne change ce choix dans les réglages du système, donc hors du programme.
 16. **La zone de travail se relit à chaque ouverture et fermeture d'une surface, à chaque retour dans le programme et à chaque changement d'écran.** Une surface mal placée est alors replacée.
 17. **Deux fonctions de plus dans `objc2-app-kit`** : `NSScreen` (zone de travail) et `NSScroller` (barres de défilement) ; `NSGeometry` dans `objc2-foundation`. Aucun paquet neuf, tous les appels sont sûrs.
 18. **Une fenêtre peut changer de propriétaire, laisser passer le pointeur et rendre sa surface** : trois changements neufs de `t3dd_platform`, employés par la réserve seule. Aucune commande de `window.*` ne les offre.
-19. **`system_ui.popup.create` et `.set` n'ont pas d'image** : ce que la surface montre vient de l'interface (spec 358). Jusque-là, la fenêtre est transparente et vide.
+19. **Une ancre hors de tout écran prend l'écran le plus proche.** Une fenêtre peut dépasser du bord : sa liste ne part pas sur un autre écran.
+20. **`system_ui.popup.create` et `.set` n'ont pas d'image** : ce que la surface montre vient de l'interface (spec 358). Jusque-là, la fenêtre est transparente et vide.
 
 ## Sources (macOS, API publiques seulement)
 
@@ -81,6 +82,8 @@ Les signatures ont été lues le 2026-12-24 dans les paquets `objc2-app-kit` 0.3
 ## Attend
 
 - **Windows**, à écrire dans un lot suivant ; la question 12 est tranchée (boutons de Windows, spec 403) et ne retient plus rien ici. Il faut d'abord la ligne du fil principal, puis le dossier de l'`unsafe` pour le changement de propriétaire.
+- Question 19, répondue le 2026-12-24 : « Les nôtres (Recommandé) ». Sous Linux, nous dessinons les menus du clic droit, les alertes, les bulles et les boutons.
+- Question 13, répondue le 2026-12-24 : « Icône à gauche (Recommandé) ». Elle ne retient rien ici.
 - Question 16 (ouverte, Linux seulement) : sous Linux, avec Wayland, comment ouvrir les listes déroulantes et les petites fenêtres par-dessus le contenu ? Reportée (DEC-276) : posée au mainteneur au départ de ce lot. Rien de la part Linux ne se code avant sa réponse ; la part macOS et Windows n'en dépend pas.
 
 ## Rapport

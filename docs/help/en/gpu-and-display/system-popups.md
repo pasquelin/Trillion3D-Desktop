@@ -39,8 +39,8 @@ and its `placement`.
 | `side` | the side it is on |
 | `display`, `scale` | its screen, and the scale to draw at: not always the one of the owner |
 
-The surface keeps clear of the menu bar and of the Dock. It never takes the keyboard: the keys go to its
-owner.
+The surface keeps clear of the menu bar and of the Dock. It opens without the keyboard: the keys go to
+its owner. A press in it takes the keyboard, and the module gives it back at once.
 
 ## What closes it
 

@@ -13,7 +13,7 @@ pub(crate) mod popup;
 pub(crate) mod sheet;
 
 use t3dd_base::Nanos;
-use t3dd_platform::{HeaderWindows, PlatformEvent, WindowId};
+use t3dd_platform::{HeaderWindow, HeaderWindows, PlatformEvent, WindowId};
 
 /// What the line of the module serves beside the headers, on the main thread.
 pub(crate) trait SystemPart {
@@ -21,12 +21,17 @@ pub(crate) trait SystemPart {
     fn closing(&mut self, window: WindowId);
     /// The window `window` opened, or was open already.
     fn opened(&mut self, _window: WindowId) {}
-    /// An event of the system, of the window `window` when it is one of ours. Allocates nothing.
+    /// An event of the system, of the window `window` when it is one of ours. Allocates nothing
+    /// but while a surface is open.
     fn event(&mut self, _window: Option<WindowId>, _event: &PlatformEvent<'_>) {}
     /// The header of `window` took a press, which no event tells.
     fn pressed(&mut self, _window: WindowId) {}
     /// The window `window` is gone.
     fn closed(&mut self, _window: WindowId) {}
+    /// Shows `window`, a child raised again, without the focus: whether it did.
+    fn show_raised(&mut self, _window: &dyn HeaderWindow) -> bool {
+        false
+    }
     /// A turn of the main thread.
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos);
     /// When it asks another turn; none while it waits for nothing.

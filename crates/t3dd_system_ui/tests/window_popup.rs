@@ -22,6 +22,8 @@ const NAME: &str = "window_popup";
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
+    use std::time::{Duration, Instant};
+
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{HostKind, HostSet};
     use t3dd_math::Rect;
@@ -33,6 +35,9 @@ mod apple {
     use t3dd_system_ui::{RaisedWindowPlaced, RaisedWindowRequest, SystemUi, system_ui};
 
     use crate::hosted::{Hosted, args, client, run_loop};
+
+    /// How long the focus is looked at after a surface is raised again.
+    const FOCUS_LOOKED_AT: Duration = Duration::from_millis(500);
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -68,12 +73,30 @@ mod apple {
             opened.is_some()
         })?;
         let (id, placed) = opened.ok_or("a surface")?;
+        in_place(client, &placed)?;
+        Ok((id, placed))
+    }
+
+    /// Waits until the surface is where `placed` says.
+    fn in_place(client: &WindowClient, placed: &RaisedWindowPlaced) -> Result<(), String> {
         let seen = || client.window(placed.window);
         until("the surface is in its place", || {
-            seen().is_ok_and(|view| is_there(&view, &placed))
+            seen().is_ok_and(|view| is_there(&view, placed))
         })
-        .map_err(|error| format!("{error}: {placed:?}, {:?}", seen()))?;
-        Ok((id, placed))
+        .map_err(|error| format!("{error}: {placed:?}, {:?}", seen()))
+    }
+
+    /// Looks at the focus without a pause for longer than the system takes to move it: whether `owner`
+    /// had it all along.
+    fn keeps_focus(client: &WindowClient, owner: WindowId) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < FOCUS_LOOKED_AT {
+            if !client.window(owner).is_ok_and(|view| view.focused) {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
     }
 
     fn drive(client: WindowClient) -> Result<(), String> {
@@ -99,9 +122,20 @@ mod apple {
             client.window(first.window).is_ok_and(|view| !view.visible)
         })?;
 
-        // The same window again, at another place; then with its owner, which goes.
+        // The same window again, at another place, the keyboard never taken; then with its owner, which
+        // goes. Fault seen failing: the window shown by the library of windows.
+        until("the keyboard stays with the owner", || {
+            client.window(owner).is_ok_and(|view| view.focused)
+        })?;
         let below = Rect::of([200.0, 100.0, 100.0, 20.0]);
-        let (list, second) = raised(&ui, &client, owner, below)?;
+        let request = RaisedWindowRequest::new(owner, below, [200, 300]);
+        let (list, second) = ui
+            .open_popup(request)
+            .map_err(|error| format!("{error:?}"))?;
+        if !keeps_focus(&client, owner) {
+            return Err("the surface raised again took the keyboard".to_owned());
+        }
+        in_place(&client, &second)?;
         if second.window != first.window {
             return Err("the window did not come from the pool".to_owned());
         }
@@ -111,7 +145,13 @@ mod apple {
         until("the surface closes with its owner", || {
             ui.popup(list).is_none() && client.window(second.window).is_err()
         })?;
+        // Over another window, and still raised as the loop is asked to leave: it holds nothing back.
+        let other = hosted.window(WindowHeader::System);
+        let (list, _) = raised(&ui, &client, other, button)?;
         eprintln!("{}", hosted.call("system_ui.popup.list", "{}"));
+        if ui.popup(list).is_none() {
+            return Err("the last surface closed by itself".to_owned());
+        }
         Ok(())
     }
 

@@ -1352,9 +1352,13 @@ impl PumpCore {
         let Some((slot, native)) = self.table.native_of(id) else {
             return;
         };
+        let mut raised = false;
         for change in changes {
             match change {
-                WindowChange::Over(parent) => self.put_over(id, *parent, out),
+                WindowChange::Over(parent) => {
+                    raised = true;
+                    self.put_over(id, *parent, out);
+                }
                 // The surfaces the system holds back stay so until it gives them back.
                 WindowChange::Surface(held) if !(*held && self.suspended) => {
                     self.revoke_surface(slot, id, !held);
@@ -1401,7 +1405,14 @@ impl PumpCore {
                 && out
                     .header_window(native)
                     .is_some_and(|window| window.full_screen());
-            if !left_by_line && out.change(native, change).is_err() {
+            // A child raised again never takes the focus of its parent.
+            let shown_by_line = raised
+                && *change == WindowChange::Visible(true)
+                && self.header.as_mut().is_some_and(|line| {
+                    out.header_window(native)
+                        .is_some_and(|window| line.show_raised(id, window))
+                });
+            if !left_by_line && !shown_by_line && out.change(native, change).is_err() {
                 continue;
             }
             let full_screen = match change {

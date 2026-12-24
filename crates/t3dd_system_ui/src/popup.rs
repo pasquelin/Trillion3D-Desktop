@@ -179,6 +179,16 @@ pub(crate) struct Screen {
     pub(crate) scale: f64,
 }
 
+impl Screen {
+    /// The square of the distance from `at` to the screen; zero inside.
+    fn far_from(&self, [x, y]: [f64; PAIR_PARTS]) -> f64 {
+        let past = |at: f64, start: f64, end: f64| (start - at).max(at - end).max(0.0);
+        let across = past(x, self.whole.left, self.whole.right());
+        let down = past(y, self.whole.top, self.whole.bottom());
+        across * across + down * down
+    }
+}
+
 /// A surface raised.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Popup {
@@ -266,11 +276,10 @@ impl Popups {
         let [left, top, width, height] = request.anchor_px.parts().map(|part| part / scale);
         let anchor = Rect::of([owner.left + left, owner.top + top, width, height]);
         let centre = anchor.centre();
-        let screen = *self
-            .screens
-            .iter()
-            .find(|screen| screen.whole.contains(centre))
-            .or_else(|| self.screens.first())?;
+        // The one the anchor is on; the nearest for an anchor whose window goes past the screens.
+        let far = |screen: &Screen| screen.far_from(centre);
+        let nearest = |one: &&Screen, other: &&Screen| far(one).total_cmp(&far(other));
+        let screen = *self.screens.iter().min_by(nearest)?;
         // Whole pixels of its screen: the window has no others.
         let size = request
             .size_px
@@ -513,7 +522,9 @@ impl PopupShared {
             }
             why.is_none()
         });
-        for (popup, _) in &closed {
+        // The last raised first: a window destroyed past the pool takes along those over it, hidden
+        // ones comprised, so the first to go must be over no other.
+        for (popup, _) in closed.iter().rev() {
             if !popup.lost {
                 state.pool.push(Pooled {
                     window: popup.placed.window,
@@ -1012,6 +1023,40 @@ pub(crate) mod tests {
             again.map(|(id, placed)| (id, placed.window)),
             Some((2, first.window))
         );
+    }
+
+    /// An anchor past every screen, its window half out of the second one. Fault seen failing: the list
+    /// on the first screen.
+    #[test]
+    fn a_surface_beside_an_anchor_off_the_screens_takes_the_nearest() {
+        let (client, ids) = windows(1);
+        let shared = over(ids[0]);
+        let below = Rect::of([600.0, 1460.0, 100.0, 40.0]);
+        let list = RaisedWindowRequest::new(ids[0], below, [100, 200]);
+        let (_, placed) = opened(&shared, &client, list);
+        assert_eq!(placed.display, DisplayKey(2));
+        assert_eq!(placed.rect_px, Rect::of([1200.0, 700.0, 50.0, 100.0]));
+    }
+
+    /// The window that goes past the pool is the one of the innermost list: that of its parent would take
+    /// it along. Fault seen failing: the windows given back in the order they were raised.
+    #[test]
+    fn the_pool_keeps_the_parent_of_the_window_that_goes() {
+        let (client, ids) = windows(1);
+        let shared = over(ids[0]);
+        let settings = PopupSettings {
+            pool: 1,
+            ..PopupSettings::default()
+        };
+        let list = RaisedWindowRequest::new(ids[0], Rect::of([0.0; 4]), [10, 10]);
+        let (_, first) = opened(&shared, &client, list);
+        let inner = RaisedWindowRequest {
+            owner: first.window,
+            ..list
+        };
+        let _ = opened(&shared, &client, inner);
+        let _ = shared.close_where(&client, &settings, |_| Some(CloseCause::Command));
+        assert!(shared.state().pooled(first.window));
     }
 
     /// Past the pool a window is made, counted, and destroyed as its surface closes.

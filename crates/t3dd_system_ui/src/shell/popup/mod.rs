@@ -14,7 +14,9 @@ use std::sync::Arc;
 
 use t3dd_base::Nanos;
 use t3dd_math::Rect;
-use t3dd_platform::{HeaderWindows, LogicalKey, NamedKey, PlatformEvent, WindowClient, WindowId};
+use t3dd_platform::{
+    HeaderWindow, HeaderWindows, LogicalKey, NamedKey, PlatformEvent, WindowClient, WindowId,
+};
 
 use super::SystemPart;
 use crate::popup::{CloseCause, Owner, Popup, PopupShared, PopupTold, Screen};
@@ -32,6 +34,8 @@ pub(crate) trait Desk {
     fn focused(&self, window: WindowId) -> bool;
     /// Whether the program is the one in use, whichever of its windows has the focus.
     fn active(&self) -> bool;
+    /// Shows `window` without the focus: whether it did.
+    fn show(&self, window: &dyn HeaderWindow) -> bool;
     /// Publishes what the person chose in the settings of the system, when it changed.
     fn publish_appearance(&mut self);
 }
@@ -45,6 +49,8 @@ struct Focus {
     moved: bool,
     /// Whether the program was last told in use.
     active: bool,
+    /// Whether no window has had it since it was taken as gone.
+    left: bool,
     /// When it is taken as gone, once no window has it.
     gone_at: Option<Nanos>,
 }
@@ -85,7 +91,10 @@ impl PopupsLine {
             desk,
             moved: Vec::with_capacity(slots),
             rescaled: Vec::with_capacity(slots),
-            focus: Focus::default(),
+            focus: Focus {
+                left: true,
+                ..Focus::default()
+            },
             due: None,
             started: false,
             ended: false,
@@ -173,7 +182,8 @@ impl PopupsLine {
         self.moved = moved;
     }
 
-    /// Closes the surfaces whose window went away: with their owner, or alone.
+    /// Closes the surfaces whose window went away, with their owner or alone, and those asked over a
+    /// window that went before they were raised.
     fn close_lost(&self) {
         if !self.popups.any_open() {
             return;
@@ -186,13 +196,10 @@ impl PopupsLine {
                 .collect()
         };
         self.close(|open| {
-            open.lost().then(|| {
-                if owners.contains(&open.request.owner) {
-                    CloseCause::WindowLost
-                } else {
-                    CloseCause::OwnerChanged
-                }
-            })
+            if !owners.contains(&open.request.owner) {
+                return Some(CloseCause::OwnerChanged);
+            }
+            open.lost().then_some(CloseCause::WindowLost)
         });
     }
 
@@ -204,10 +211,12 @@ impl PopupsLine {
             if !core::mem::take(&mut self.focus.moved) {
                 return false;
             }
-            if !core::mem::replace(&mut self.focus.active, true) {
+            if core::mem::take(&mut self.focus.left) {
                 self.desk.publish_appearance();
                 // The person may have changed the bars of the system meanwhile.
                 self.popups.note_changed();
+            }
+            if !core::mem::replace(&mut self.focus.active, true) {
                 self.popups.tell(PopupTold::Active(true));
             }
             let (root, raised) = {
@@ -238,7 +247,7 @@ impl PopupsLine {
             return self.focus.moved;
         }
         self.focus.moved = false;
-        if !self.focus.active {
+        if self.focus.left {
             return false;
         }
         let settle = self.shared.values.load().popup.focus_settle();
@@ -247,11 +256,12 @@ impl PopupsLine {
             return false;
         }
         self.focus.gone_at = None;
-        self.focus.active = false;
+        self.focus.left = true;
         // A box of the system took the focus, and the program is still the one in use.
         if self.desk.active() {
             return false;
         }
+        self.focus.active = false;
         self.popups.tell(PopupTold::Active(false));
         self.close(|open| unless_stays(open, CloseCause::AppDeactivated));
         false
@@ -306,7 +316,10 @@ impl SystemPart for PopupsLine {
                 synthetic: false,
                 ..
             } if self.popups.any_open() => self.escape(),
-            PlatformEvent::Wheel { .. } if self.popups.any_open() => {
+            // Two fingers put on a trackpad tell a wheel that did not turn.
+            PlatformEvent::Wheel { delta, .. }
+                if delta.iter().any(|&turned| turned != 0.0) && self.popups.any_open() =>
+            {
                 let inside = window.is_some_and(|window| self.popups.state().raised(window));
                 if !inside && self.shared.values.load().popup.close_on_outside_wheel {
                     self.close(|open| unless_stays(open, CloseCause::Wheel));
@@ -354,6 +367,10 @@ impl SystemPart for PopupsLine {
     }
 
     fn closing(&mut self, _window: WindowId) {}
+
+    fn show_raised(&mut self, window: &dyn HeaderWindow) -> bool {
+        self.desk.show(window)
+    }
 
     /// Allocates nothing while nothing changed.
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {

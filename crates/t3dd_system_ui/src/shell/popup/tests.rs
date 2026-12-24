@@ -60,6 +60,9 @@ impl Desk for Double {
     fn active(&self) -> bool {
         self.active.get()
     }
+    fn show(&self, _: &dyn HeaderWindow) -> bool {
+        false
+    }
     fn publish_appearance(&mut self) {}
 }
 
@@ -95,6 +98,13 @@ const WHEEL: PlatformEvent<'static> = PlatformEvent::Wheel {
     window: NATIVE,
     delta: [0.0, 1.0],
     unit: WheelUnit::Lines,
+};
+
+/// What macOS tells as two fingers rest on the trackpad.
+const STILL_WHEEL: PlatformEvent<'static> = PlatformEvent::Wheel {
+    window: NATIVE,
+    delta: [0.0, 0.0],
+    unit: WheelUnit::Pixels,
 };
 
 const ESCAPE: PlatformEvent<'static> = PlatformEvent::Key {
@@ -220,6 +230,7 @@ fn escape_closes_the_bubbles_and_the_last_surface() {
     assert_eq!(bench.closed(), [(list, escape)]);
 }
 
+/// Fault seen failing: a wheel that did not turn closes the list.
 #[test]
 fn the_wheel_closes_a_surface_from_elsewhere_only() {
     for closes in [true, false] {
@@ -230,6 +241,8 @@ fn the_wheel_closes_a_surface_from_elsewhere_only() {
         let (list, window) = bench.open(bench.windows[0], |_| {});
         bench.line.event(Some(window), &WHEEL);
         assert!(bench.closed().is_empty());
+        bench.event(0, &STILL_WHEEL);
+        assert!(bench.closed().is_empty(), "two fingers that do not move");
         bench.event(0, &WHEEL);
         let expected = [(list, CloseCause::Wheel)];
         assert_eq!(
@@ -265,6 +278,40 @@ fn surfaces_close_when_the_focus_leaves_their_owner() {
     bench.serve(settle);
     assert!(bench.told.locked().contains(&PopupTold::Active(false)));
     assert_eq!(bench.closed(), [(list, CloseCause::AppDeactivated)]);
+}
+
+/// A box of the system takes the focus and gives it back: the program was in use all along. Fault seen
+/// failing: its return told as a change.
+#[test]
+fn a_box_of_the_system_is_no_change_of_the_program_in_use() {
+    let settle = PopupSettings::default().focus_settle().0;
+    let mut bench = Bench::new(PopupSettings::default());
+    let cases: [(bool, &[bool]); 2] = [(true, &[]), (false, &[false, true])];
+    for (active, told) in cases {
+        bench.desk.active.set(active);
+        bench.event(0, &focus(false));
+        bench.serve(0);
+        bench.serve(settle);
+        bench.event(0, &focus(true));
+        bench.serve(settle);
+        let said = core::mem::take(&mut *bench.told.locked());
+        let said = said.iter().filter_map(|said| match said {
+            PopupTold::Active(on) => Some(*on),
+            _ => None,
+        });
+        assert_eq!(said.collect::<Vec<_>>(), told);
+    }
+}
+
+/// A list asked over a window that went before the loop raised it. Fault seen failing: it stays, over
+/// nothing.
+#[test]
+fn a_surface_over_a_window_gone_meanwhile_closes() {
+    let mut bench = Bench::new(PopupSettings::default());
+    let (list, _) = bench.open(bench.windows[0], |_| {});
+    bench.line.closed(bench.windows[0]);
+    bench.serve(0);
+    assert_eq!(bench.closed(), [(list, CloseCause::OwnerChanged)]);
 }
 
 #[test]

@@ -922,6 +922,8 @@ mod tests {
         press: Option<HeaderPress>,
         served: u32,
         leaves: bool,
+        shows: bool,
+        shown: Vec<WindowId>,
         due: Option<Nanos>,
         ends: bool,
     }
@@ -941,6 +943,11 @@ mod tests {
         }
         fn leave_full_screen(&mut self, _: WindowId, _: &dyn HeaderWindow, _: Nanos) -> bool {
             self.0.locked().leaves
+        }
+        fn show_raised(&mut self, id: WindowId, _: &dyn HeaderWindow) -> bool {
+            let mut told = self.0.locked();
+            told.shown.push(id);
+            told.shows
         }
         fn serve(&mut self, _: &mut dyn HeaderWindows, _: Nanos) {
             self.0.locked().served += 1;
@@ -1946,6 +1953,42 @@ mod tests {
         driven.turn();
         let all = [Driven::native(0), Driven::native(2), Driven::native(1)];
         assert_eq!(destroyed(&driven), all);
+    }
+
+    /// The line shows a child raised again, and the system layer then does not, which would give it the
+    /// focus; a window shown by a request of its own is the system layer's. Fault seen failing: the
+    /// child shown by both.
+    #[test]
+    fn a_child_raised_again_is_shown_by_the_line() {
+        for shows in [true, false] {
+            let (mut driven, own, told) = with_headers();
+            told.locked().shows = shows;
+            let list = child_of(&mut driven, own, ChildRole::Menu);
+            let shown = |driven: &Driven| {
+                let ops = driven.log.ops();
+                let visible = |op: &&NativeOp| {
+                    matches!(op, NativeOp::Changed(_, WindowChange::Visible(true)))
+                };
+                ops.iter().filter(visible).count()
+            };
+            for on in [false, true, false] {
+                let change = [WindowChange::Visible(on)];
+                assert!(driven.client.request_changes(list, &change).is_ok());
+                driven.turn();
+            }
+            assert_eq!((shown(&driven), told.locked().shown.len()), (1, 0));
+            let raise = WindowRaise {
+                over: own,
+                passes_pointer: false,
+                size_px: [120, 80],
+                place: WindowPlace::Desktop([10, 20]),
+            };
+            assert!(driven.client.request_raise(list, raise).is_ok());
+            driven.turn();
+            assert_eq!(told.locked().shown, [list]);
+            assert_eq!(shown(&driven), if shows { 1 } else { 2 });
+            assert!(driven.client.window(list).is_ok_and(|view| view.visible));
+        }
     }
 
     #[test]

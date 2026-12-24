@@ -3,9 +3,9 @@
 
 use objc2_app_kit::{NSApplication, NSScreen, NSScroller, NSScrollerStyle};
 use t3dd_math::{PAIR_PARTS, Rect};
-use t3dd_metal_bridge::main_thread;
+use t3dd_metal_bridge::{main_thread, show_without_focus};
 use t3dd_module::FactOutbox;
-use t3dd_platform::{DisplayInfo, WindowClient, WindowId};
+use t3dd_platform::{DisplayInfo, HeaderWindow, WindowClient, WindowId};
 use t3dd_settings::{FactValue, fact_names};
 
 use super::Desk;
@@ -105,6 +105,13 @@ impl Desk for AppKitDesk {
 
     fn active(&self) -> bool {
         main_thread().is_ok_and(|main| NSApplication::sharedApplication(main).isActive())
+    }
+
+    fn show(&self, window: &dyn HeaderWindow) -> bool {
+        let (Ok(main), Some(handle)) = (main_thread(), window.handle()) else {
+            return false;
+        };
+        show_without_focus(&handle, main).unwrap_or(false)
     }
 
     fn publish_appearance(&mut self) {

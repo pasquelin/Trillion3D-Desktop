@@ -1315,10 +1315,13 @@ impl NativeWindows for Natives<'_> {
         if !system::LEVEL_KEEPS_CHILDREN {
             return false;
         }
+        let front = self.is_front();
         let Some(entry) = self.windows.get_mut(&winit_id(id)) else {
             return false;
         };
         entry.parent = Some(winit_id(parent));
+        // The line of the headers may show it in place of `change`, which writes the level.
+        write_level(&entry.window, opening_level(front, entry.floats));
         true
     }
 
