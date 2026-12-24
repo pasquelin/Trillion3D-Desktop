@@ -264,21 +264,17 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     Cette question vous est posée avec la question 10, au départ du lot `entrees-gameinput`, avant
     tout code ; le lot ne fusionne pas avant votre réponse.
 
-12. **(amendement `014-les-surfaces-du-systeme-dec-275`, repris après sa conformité, puis à la passe courte du 30 novembre ; ouverte ;
+12. **(amendement `014-les-surfaces-du-systeme-dec-275`, repris après sa conformité, puis à la passe courte du 30 novembre ; répondue le 2026-12-24 ;
     Windows et Linux seulement.) Sous Windows et sous Linux, qui dessine les trois boutons d'une
     fenêtre (fermer, réduire, agrandir) dans notre en-tête ?**
 
-    **Reportée (DEC-276) : posée au mainteneur au départ du lot `fenetre-en-tete`, avec la mesure du
-    choix (a) faite sur une machine Windows ; rien de la part Windows et Linux de ce lot ne se code
-    avant sa réponse ; la part macOS n'en dépend pas.**
+    **Réponse du mainteneur (2026-12-24) : « Ceux de Windows (Recommandé) », le choix (a).** Le retard
+    se mesure sur une machine Windows avant de coder. S'il est réel, la question revient avec le
+    chiffre. Avec Vulkan, et sous Linux, nous dessinons les boutons, comme en (b).
 
     **Ce que cela change pour vous.** L'aspect et le comportement des trois boutons en haut de chaque
     fenêtre de l'éditeur, sous Windows et sous Linux. Sur Mac, rien ne change : ce sont ceux du
     système, comme vous l'avez demandé.
-
-    **Cette réponse peut attendre.** Rien n'est écrit pour cette question avant le travail propre à
-    Windows (ou à Linux) ; la machine d'aujourd'hui est un Mac et ne peut rien en montrer. Vous pouvez
-    répondre au début de ce travail (choix e).
 
     **Ce dont il s'agit.** Vous avez demandé que chaque fenêtre de l'éditeur ait notre en-tête, sans
     la barre de titre du système, **avec les boutons du système dedans**. Sur Mac, c'est possible
@@ -320,20 +316,16 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     pour Linux ; sur Mac, les boutons du système, déjà comme vous l'avez demandé. *Ce que cela change* :
     rien aujourd'hui ; la mesure du choix (a) sera faite d'ici là, et vous déciderez avec le chiffre.
 
-13. **(amendement `014-les-surfaces-du-systeme-dec-275`, repris après sa conformité, puis à la passe courte du 30 novembre ; ouverte ;
+13. **(amendement `014-les-surfaces-du-systeme-dec-275`, repris après sa conformité, puis à la passe courte du 30 novembre ; répondue le 2026-12-24 ;
     Windows et Linux seulement ; elle remplace aussi les questions 3 et 10 du design de l'interface.)
     Sous Windows et sous Linux, où va le menu de l'application (Fichier, Édition, Fenêtre…)
     maintenant que l'en-tête est le nôtre ?**
 
-    **Reportée (DEC-276) : posée au mainteneur au départ du lot `fenetre-menu-natif` ; rien de la part
-    Windows et Linux de ce lot ne se code avant sa réponse ; la part macOS n'en dépend pas.**
+    **Réponse du mainteneur (2026-12-24) : « Icône à gauche (Recommandé) », le choix (a).** La part
+    Windows et Linux du menu peut s'écrire.
 
     **Ce que cela change pour vous.** Où vous trouvez Fichier, Édition, Fenêtre… dans l'éditeur sous
     Windows et sous Linux. Sur Mac, rien ne change : le menu est dans la barre tout en haut de l'écran.
-
-    **Cette réponse peut attendre.** Rien n'est écrit pour cette question avant le travail propre à
-    Windows (ou à Linux) ; la machine d'aujourd'hui est un Mac et ne peut rien en montrer. Vous pouvez
-    répondre au début de ce travail (choix e).
 
     **Ce qu'il faut savoir d'abord.** Vous avez décidé le 30 novembre deux choses : « le menu doit
     être celui du système, jamais dessiné dans l'en-tête », et « un en-tête à nous, sans la barre de
