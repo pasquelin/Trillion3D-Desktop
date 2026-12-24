@@ -153,11 +153,12 @@ pub(crate) fn warnings_of(
 pub(crate) fn write(
     service: &mut SettingsService,
     call: InvocationId,
+    commands: &t3dd_command::Registry,
     args: &SetArgs,
     source: Source,
 ) -> Result<WriteOutcome, CommandError> {
     let request = write_request(service.registry(), &args.name, &args.value, source)?;
-    match service.apply_call(call, SettingsEntry::Write(request)) {
+    match service.apply_call(call, commands, SettingsEntry::Write(request)) {
         ReplyOutcome::Written(Ok(outcome)) => Ok(outcome),
         ReplyOutcome::Written(Err(refusal)) => {
             Err(refusal_error(service.registry(), &args.name, &refusal))
@@ -817,6 +818,7 @@ fn clear_name(request: &ClearRequest) -> &str {
 pub(crate) fn clear_one(
     service: &mut SettingsService,
     call: InvocationId,
+    commands: &t3dd_command::Registry,
     name: Box<str>,
     source: Source,
 ) -> Option<ClearOutcome> {
@@ -824,7 +826,7 @@ pub(crate) fn clear_one(
         what: ClearWhat::One(SettingTarget::Name(name)),
         source,
     };
-    match service.apply_call(call, SettingsEntry::Clear(request)) {
+    match service.apply_call(call, commands, SettingsEntry::Clear(request)) {
         ReplyOutcome::Cleared(Ok(cleared)) => Some(cleared),
         _ => None,
     }
@@ -836,6 +838,7 @@ pub(crate) fn clear_one(
 pub(crate) fn clear(
     service: &mut SettingsService,
     call: InvocationId,
+    commands: &t3dd_command::Registry,
     args: &NamesArgs,
     source: Source,
 ) -> Result<(Cleared, Said), CommandError> {
@@ -856,7 +859,7 @@ pub(crate) fn clear(
     let mut refused_keys: HashSet<SettingKey> = HashSet::new();
     for request in requests {
         let name = String::from(clear_name(&request));
-        match service.apply_call(call, SettingsEntry::Clear(request)) {
+        match service.apply_call(call, commands, SettingsEntry::Clear(request)) {
             ReplyOutcome::Cleared(Ok(ClearOutcome {
                 removed: count,
                 refused: lines,
@@ -1056,12 +1059,13 @@ fn simulated_level(facts: &FactSet) -> Result<Option<MemoryPressure>, CommandErr
 pub fn simulate_facts(
     service: &mut SettingsService,
     call: InvocationId,
+    commands: &t3dd_command::Registry,
     facts: &[FactArg],
 ) -> Result<FactsResult, CommandError> {
     development_only(service.registry())?;
     let set = facts_of(service.registry(), facts)?;
     let level = simulated_level(&set)?;
-    let result = facts_result(service.simulate_facts(call, set))?;
+    let result = facts_result(service.simulate_facts(call, commands, set))?;
     Ok(match level {
         Some(_) => put_simulated_pressure(level, result),
         None => result,
@@ -1137,9 +1141,10 @@ pub(crate) fn simulate_plan(
 pub fn clear_facts(
     service: &mut SettingsService,
     call: InvocationId,
+    commands: &t3dd_command::Registry,
     names: &[String],
 ) -> Result<FactsResult, CommandError> {
-    let result = facts_result(service.clear_simulated(call, names))?;
+    let result = facts_result(service.clear_simulated(call, commands, names))?;
     let held = service.simulated_facts();
     if !held
         .iter()

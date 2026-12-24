@@ -616,9 +616,10 @@ mod handlers {
               errors = WRITE)]
     fn set(args: &SetArgs, result: &mut Written, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
+        let commands = ctx.site().registry();
         let outcome = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                let outcome = session::write(service, call, args, Source::Session)?;
+                let outcome = session::write(service, call, commands, args, Source::Session)?;
                 *result = session::written(service.registry(), &args.name, &outcome);
                 Ok::<_, CommandError>(outcome)
             })
@@ -675,10 +676,11 @@ mod handlers {
               errors = READ_ERRORS)]
     fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
+        let commands = ctx.site().registry();
         let said;
         (*result, said) = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                session::clear(service, call, args, Source::Session)
+                session::clear(service, call, commands, args, Source::Session)
             })
             .map_err(|_| no_service())??;
         for code in said.codes() {
@@ -708,9 +710,10 @@ mod handlers {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let call = ctx.site().invocation();
+        let commands = ctx.site().registry();
         *result = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                session::simulate_facts(service, call, &args.facts)
+                session::simulate_facts(service, call, commands, &args.facts)
             })
             .map_err(|_| no_service())??;
         Ok(facts_applied(result))
@@ -735,9 +738,10 @@ mod handlers {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let call = ctx.site().invocation();
+        let commands = ctx.site().registry();
         *result = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                session::clear_facts(service, call, &args.names)
+                session::clear_facts(service, call, commands, &args.names)
             })
             .map_err(|_| no_service())??;
         Ok(facts_applied(result))

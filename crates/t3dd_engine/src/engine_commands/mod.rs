@@ -939,14 +939,21 @@ mod set {
     ) -> HandlerResult {
         let fact = simulated_fact(args)?;
         let call = ctx.site().invocation();
+        let commands = ctx.site().registry();
         let (_read, before) = t3dd_alloc::pressure_parts();
         ctx.with_module_state::<SettingsService, _>(|service| match &fact {
-            Some(fact) => {
-                t3dd_settings::commands::simulate_facts(service, call, core::slice::from_ref(fact))
-            }
-            None => {
-                t3dd_settings::commands::clear_facts(service, call, &[MEMORY_PRESSURE.to_owned()])
-            }
+            Some(fact) => t3dd_settings::commands::simulate_facts(
+                service,
+                call,
+                commands,
+                core::slice::from_ref(fact),
+            ),
+            None => t3dd_settings::commands::clear_facts(
+                service,
+                call,
+                commands,
+                &[MEMORY_PRESSURE.to_owned()],
+            ),
         })
         .map_err(|_| {
             CommandError::new(
