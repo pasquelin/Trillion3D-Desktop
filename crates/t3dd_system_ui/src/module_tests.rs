@@ -275,10 +275,10 @@ fn a_menu_of_the_right_click_is_awaited_by_a_command() {
     assert!(opened.contains("\"request\":\"1\""), "{opened}");
     let waited = hosted.call(
         "system_ui.context_menu.wait",
-        "{\"request\":1,\"timeout_ms\":60000}",
+        "{\"request\":\"1\",\"timeout_ms\":60000}",
     );
     assert!(waited.contains("\"state\":\"dismissed\""), "{waited}");
-    let again = hosted.call("system_ui.context_menu.destroy", "{\"request\":1}");
+    let again = hosted.call("system_ui.context_menu.destroy", "{\"request\":\"1\"}");
     assert!(
         !again.contains(crate::codes::MENU_UNKNOWN.as_str()),
         "closed already: {again}"
@@ -287,7 +287,7 @@ fn a_menu_of_the_right_click_is_awaited_by_a_command() {
         "system_ui.context_menu.wait",
         "system_ui.context_menu.destroy",
     ] {
-        let unknown = hosted.call(command, "{\"request\":9}");
+        let unknown = hosted.call(command, "{\"request\":\"9\"}");
         assert!(
             unknown.contains(crate::codes::MENU_UNKNOWN.as_str()),
             "{unknown}"

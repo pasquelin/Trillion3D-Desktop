@@ -377,7 +377,7 @@ mod set {
         priority = interactive,
         prepared_at_boundary = context_menu_wait_prepare,
         errors(MENU_UNKNOWN),
-        example(args = "{\"request\":1,\"timeout_ms\":1000}"),
+        example(args = "{\"request\":\"1\",\"timeout_ms\":1000}"),
     )]
     fn system_ui_context_menu_wait(
         args: &ContextMenuWaitArgs,
@@ -430,7 +430,7 @@ mod set {
         scope = global,
         idempotent,
         errors(MENU_UNKNOWN),
-        example(args = "{\"request\":1}"),
+        example(args = "{\"request\":\"1\"}"),
     )]
     fn system_ui_context_menu_destroy(
         args: &ContextMenuDestroyArgs,

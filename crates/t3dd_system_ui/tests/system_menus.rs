@@ -362,7 +362,6 @@ mod apple {
         let before = place(desk)?;
         let mut rows = table();
         rows[3].words = "Save all".into();
-        rows[3].keys = None;
         rows[4].kind = MenuRowKind::Tick(false);
         rows[7].greyed = false;
         ask(desk, ui, Some(rows.clone()))?;
@@ -370,17 +369,22 @@ mod apple {
         let file = &shown[1].under;
         if place(desk)? != before
             || file[0].words != "Save all"
-            || !file[0].keys.is_empty()
             || file[1].ticked
             || !file[4].enabled
         {
             return Err(format!("the rows are not written in place: {file:#?}"));
         }
         rows.pop();
+        rows[3].keys = None;
         ask(desk, ui, Some(rows))?;
         let (shown, _) = desk.on_main(bar)?;
-        if place(desk)? == before || !shown[3].under.is_empty() {
-            return Err(format!("the row taken away stays: {shown:#?}"));
+        if place(desk)? == before
+            || !shown[3].under.is_empty()
+            || !shown[1].under[0].keys.is_empty()
+        {
+            return Err(format!(
+                "the row or the shortcut taken away stays: {shown:#?}"
+            ));
         }
         Ok(())
     }
@@ -412,7 +416,7 @@ mod apple {
         hosted.call("system_ui.context_menu.create", &args(window, rows));
         let waited = hosted.call(
             "system_ui.context_menu.wait",
-            "{\"request\":1,\"timeout_ms\":5000}",
+            "{\"request\":\"1\",\"timeout_ms\":5000}",
         );
         waited
             .contains("\"state\":\"dismissed\"")

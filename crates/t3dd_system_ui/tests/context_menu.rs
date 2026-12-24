@@ -113,10 +113,10 @@ mod apple {
         if gap > IMAGE_GAP_MAX {
             return Err(format!("the images waited for the menu: {gap:?}"));
         }
-        let closed = hosted.call("system_ui.context_menu.destroy", "{\"request\":1}");
+        let closed = hosted.call("system_ui.context_menu.destroy", "{\"request\":\"1\"}");
         let waited = hosted.call(
             "system_ui.context_menu.wait",
-            "{\"request\":1,\"timeout_ms\":1000}",
+            "{\"request\":\"1\",\"timeout_ms\":1000}",
         );
         if !waited.contains("\"state\":\"dismissed\"") {
             return Err(format!("{closed} then {waited}"));
@@ -127,7 +127,7 @@ mod apple {
         eprintln!("{}", hosted.call("system_ui.status", "{}"));
 
         open(&mut hosted, &ui, window, 2)?;
-        hosted.call("system_ui.menu.simulate", "{\"request\":2,\"row\":2}");
+        hosted.call("system_ui.menu.simulate", "{\"request\":\"2\",\"row\":2}");
         let wanted = MenuChoice {
             from: MenuFrom::Context(2),
             row: 2,

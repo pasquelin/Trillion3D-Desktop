@@ -43,8 +43,8 @@ t3dd call system_ui.app_menu.set --args '{"rows":[
 - The top of the bar holds menus alone. The first one is the menu of the application: the system shows
   it under the name of the application.
 - In a `window_menu` the system lists the windows; in a `help_menu` it puts its search.
-- Give the whole table at each change. The same rows in the same order are written in place; only what
-  changed is written.
+- Give the whole table at each change. The same rows in the same order, with the same
+  shortcuts, are written in place; another table makes the bar again.
 - The tick shown is always the one of your table: the system changes none by itself.
 - No row (`{}`) gives back the bar that was there before. If another owner put its bar since, that one
   stays.
@@ -53,13 +53,13 @@ t3dd call system_ui.app_menu.set --args '{"rows":[
 
 ```text
 t3dd call system_ui.context_menu.create --args '{"window":"0v1","left_px":80,"top_px":60,"rows":[{"id":1,"words":"Copy"}]}'
-t3dd call system_ui.context_menu.wait --args '{"request":1,"timeout_ms":5000}'
+t3dd call system_ui.context_menu.wait --args '{"request":"1","timeout_ms":5000}'
 ```
 
 - The place is in pixels from the top left corner of the window. With a width and a height, the menu
   opens under that rectangle: a button, a field. The menu stays on the screen.
 - One menu at a time: a new one closes the one before.
-- `create` answers `path: system` and the number of the request. Where the system has no such menu, it
+- `create` answers `path: system` and the number of the request, a text (`"1"`). Where the system has no such menu, it
   answers `path: absent` and the reason: show your own.
 - `wait` answers `chosen` and the row, `dismissed`, or `pending` when the delay passed: ask again.
 

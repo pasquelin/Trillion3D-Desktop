@@ -31,7 +31,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | 14.8 | Commandes `system_ui.context_menu.create`, `.wait` et `.destroy`. `system_ui.status` dit le chemin de chaque menu. Là où rien n'est servi, `create` répond `absent` et sa raison. |
 | 14.10 | L'ouverture d'un menu en un point d'une fenêtre passe par la crate de frontière. |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/menu.rs`, `src/menu_commands.rs`, `src/shell/line.rs`, `src/shell/menu/`, `src/test_support.rs`, `tests/system_menus.rs`, `tests/context_menu.rs`) ; `crates/t3dd_metal_bridge/src/system_menu.rs` ; `docs/help/en/gpu-and-display/system-menus.md` ; `tools/crates.tsv` et la carte des crates ; les deux listes de réglages tenues par les essais de l'éditeur (`tests/fixtures/declared-names.txt` et `engine-sets.txt`).
+**Fichiers** : `crates/t3dd_system_ui/` (`src/menu.rs`, `src/menu_commands.rs`, `src/shell/line.rs`, `src/shell/menu/`, `src/test_support.rs`, `tests/system_menus.rs`, `tests/context_menu.rs`) ; `crates/t3dd_metal_bridge/src/system_menu.rs` ; `docs/help/en/gpu-and-display/system-menus.md` ; `tools/crates.tsv` et la carte des crates ; dans l'éditeur, la section des réglages seulement (`src/engine_settings.rs` et les deux listes de `tests/fixtures/`).
 
 **Dépend de** : `fenetre-en-tete` (spec 403), fusionné : le module, sa ligne sur le fil principal.
 
@@ -50,7 +50,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 
 1. **Les contrats vivent dans `t3dd_system_ui`**, et non dans `t3dd_platform` (14.1). La boucle des fenêtres n'en lit aucun. `t3dd_platform` ne change pas.
 2. **La table est plate.** Chaque ligne nomme le menu qui la porte (`under`). Elle sert la barre et le clic droit. Ses sortes : action, coche, trait, titre de groupe, menu, menu « Fenêtre », menu « Aide ».
-3. **La table est donnée entière à chaque changement.** Les mêmes lignes dans le même ordre s'écrivent sur place : un menu ouvert ne se ferme pas. Une autre forme refait la barre.
+3. **La table est donnée entière à chaque changement.** Les mêmes lignes dans le même ordre s'écrivent sur place : un menu ouvert ne se ferme pas. Une autre forme, ou un autre raccourci, refait la barre : `muda` ne retire jamais un raccourci d'une ligne déjà faite.
 4. **La coche montrée est celle de la table.** Le système coche une ligne de lui-même au clic : le service remet la coche de la table.
 5. **La barre d'avant revient** quand la table est retirée ou le module éteint. Si un autre propriétaire a mis la sienne entre-temps, elle reste.
 6. **Un seul menu du clic droit à la fois.** Un nouveau ferme celui d'avant, dit « fermé sans choix ».
@@ -64,7 +64,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 14. **Ouvre le menu au relâcher du bouton.** Le menu du système prend tous les gestes de la souris. Ouvert à l'appui, il garde le relâcher, et l'interface croit le bouton tenu.
 15. **Après un menu, la boucle fait un tour de plus.** La bibliothèque des fenêtres perd les réveils envoyés pendant que le menu est ouvert.
 16. **Limite : un seul lecteur des clics par processus.** `muda` donne tous les clics à un seul endroit. L'éditeur pose le sien : dans l'éditeur, les clics de ces menus vont chez lui jusqu'à la spec 358.
-17. **Quatre réglages** : `system_ui.menu.rows_max`, `.answers_kept`, `.choices_max` et `.wait_max_ms`.
+17. **Quatre réglages** : `system_ui.menu.rows_max`, `.answers_kept`, `.choices_max` et `.wait_max_ms`. L'éditeur les montre dans sa page « Général ».
 18. **`context_menu_keeps_presenting` ne présente pas d'image** : la crate est sous le module `present`. Un fil y lit la fenêtre au rythme des images, et mesure l'attente la plus longue pendant que le menu est ouvert. L'image à l'écran se vérifie à l'œil, dans l'essai à la main du rapport.
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)

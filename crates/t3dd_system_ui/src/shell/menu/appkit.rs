@@ -200,9 +200,6 @@ impl Item {
         if before.kind != row.kind {
             self.tick(row);
         }
-        if before.keys != row.keys {
-            self.hold(row.keys.as_deref());
-        }
         if before.picture != row.picture
             && let (Self::Pictured(item), Some(picture)) = (self, &row.picture)
         {
@@ -219,7 +216,8 @@ impl Item {
 }
 
 /// Whether the items of `before` can be written into those of `rows`: the same rows, in the same
-/// order, of the same kinds, a heading of the same words.
+/// order, of the same kinds, a heading of the same words. The shortcuts too: `muda` never takes one
+/// away from an item made.
 fn same_shape(before: &[MenuRow], rows: &[MenuRow]) -> bool {
     let same = |(before, row): (&MenuRow, &MenuRow)| {
         let kind = |row: &MenuRow| match row.kind {
@@ -229,6 +227,7 @@ fn same_shape(before: &[MenuRow], rows: &[MenuRow]) -> bool {
         before.id == row.id
             && before.under == row.under
             && kind(before) == kind(row)
+            && before.keys == row.keys
             && before.picture.is_some() == row.picture.is_some()
             && (row.kind != MenuRowKind::Heading || before.words == row.words)
     };
