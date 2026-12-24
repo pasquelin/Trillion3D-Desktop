@@ -223,6 +223,9 @@ Essais à faire dans l'éditeur ouvert :
 12. Rends illisible `settings/project.toml` d'un projet, puis ouvre-le. Vérifie l'erreur, « Réessayer » et « Revenir au projet précédent ».
 13. Change de projet dix fois. Vérifie dans le Moniteur d'activité que la mémoire et les fils ne montent pas.
 14. Lance `t3dd call editor.project.open '{"folder":"<dossier>"}'`. Vérifie que la réponse arrive quand le projet est prêt.
+15. Laisse ouverte l'alerte d'une IA, puis change de projet. Accepte ensuite l'alerte. Vérifie que l'éditeur dit que rien n'est fait.
+16. Réduis la fenêtre pendant l'ouverture d'un projet. Rouvre-la. Vérifie que le nouveau projet est là.
+17. Lance l'éditeur avec `--scene`, ouvre un autre projet, puis reviens au premier. Vérifie que la scène revient avec lui seul.
 
 **Changer de projet sans fermer l'éditeur, 2026-12-24.** Le troisième point de la ligne 242.
 
@@ -262,5 +265,29 @@ Fautes posées sur une branche supprimée depuis, sous Linux et macOS. Toutes so
   Le défaut existait avant ce lot ; un seul moteur par programme le cachait.
 - **GitHub** : le passage de la tête de la branche dit l'état final, sous macOS, Linux et Windows.
 - **Pas essayé** : aucune fenêtre n'a été ouverte. La mémoire de la carte graphique n'a pas été mesurée. Les essais
-  9 à 14 ci-dessus restent à faire dans l'éditeur ouvert.
-- **Relecture complète** et **conformité** : à faire par des agents neufs.
+  9 à 17 ci-dessus restent à faire dans l'éditeur ouvert.
+- **Relecture complète** : faite par un agent neuf, en trois tours. **Conformité** : à faire par un agent neuf.
+- **Défauts trouvés à la relecture et corrigés** :
+  - un dossier relu avant la demande faisait avancer le changement ;
+  - la scène de `--scene` s'ouvrait dans un autre projet ;
+  - une liaison refusée après un échec ne se rouvrait plus ;
+  - cette liaison rendait à une IA les droits que la personne lui avait retirés ;
+  - le relais pouvait dire « faite » pour le changement d'un autre programme ;
+  - une alerte d'IA sans réponse retenait le changement sans fin ;
+  - une fenêtre cachée ne finissait pas le changement après la fermeture d'une boîte.
+- **Établi par lecture seule**, sans essai : les deux derniers défauts de cette liste.
+
+Fautes posées à la relecture, sur une branche supprimée depuis :
+
+| Faute | Essai rouge |
+|---|---|
+| Tout dossier lu fait avancer le changement | `a_folder_read_before_the_change_does_not_end_it` |
+| La scène de `--scene` suit dans un autre projet | `the_scene_of_the_launch_opens_in_no_other_project` |
+| La liaison refusée est perdue | `an_entry_point_that_did_not_open_opens_at_the_next_try` |
+| Les droits retirés reviennent | `a_project_that_does_not_start_is_said_and_another_opens` |
+| Le numéro de l'appel n'est pas gardé | `a_change_says_where_it_is_and_what_it_goes_back_to` |
+| Le relais ne compare pas ce numéro | `a_change_of_project_ends_as_the_editor_says` |
+| La scène de `--scene` ne revient pas avec son projet | `the_scene_of_the_launch_opens_in_no_other_project` |
+| Deux changements ne se distinguent pas | `a_change_says_where_it_is_and_what_it_goes_back_to` |
+| `waits_for` reste après la lecture | `a_folder_read_before_the_change_does_not_end_it` |
+| Le dossier de la liaison suit un réglage qui attend un redémarrage | `the_values_kept_follow_all_but_the_folder` |
