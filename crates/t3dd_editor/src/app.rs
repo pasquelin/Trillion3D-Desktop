@@ -1538,8 +1538,8 @@ struct Running {
     hand: Hand,
     /// The flight of the camera on the keys while a button holds it (`navigation.rs`).
     flight: Flight,
-    /// Another document came in front, or a world was made, since the last boundary: the rows of
-    /// the menus, the hand and the choice follow.
+    /// Another document came in front, a world was made, or a setting of the host moved, since the
+    /// last boundary: the rows of the menus, the hand, the choice and what follows a setting do.
     moved_outside: bool,
     /// The entity whose name the field of the properties is typed for: the one chosen when its edit
     /// began, which the name kept names again.
@@ -2713,8 +2713,8 @@ impl Running {
         self.session.editor.scroll_ends = self.inputs.scroll_ends;
         let before = self.shown_by_panels();
         self.fly();
-        // Another document came in front, or a world was made, since: the rows of the menus
-        // follow it.
+        // Another document came in front, a world was made or a setting moved, since: what shows
+        // or follows them does.
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.apply_calls();
         // What shows what is kept follows it only when a write moved it (a count, never a
@@ -7504,6 +7504,9 @@ impl Running {
     fn read_host(&mut self) {
         if host_woken(self, Self::serve_settings, Self::follow_link) {
             self.follow_language();
+            // Followed at the next image, with no command to wait for: a value followed later, by the
+            // step of a flight, would end that flight, which its change came before.
+            self.moved_outside = true;
             self.woken = true;
         }
         self.debug_answers();
