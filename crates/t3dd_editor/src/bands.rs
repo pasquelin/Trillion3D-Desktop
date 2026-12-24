@@ -747,6 +747,8 @@ mod tests {
                 }
                 board.help(false);
             });
+            // The values of the theme read once before, as by the image before.
+            let _read = crate::theme::chart().view_band_wait_ms;
             let mut got = Err(String::new());
             let counted = allocation_counter::measure(|| {
                 got = bands.gather(&mut image, split, out);

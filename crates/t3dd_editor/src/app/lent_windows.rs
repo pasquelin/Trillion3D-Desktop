@@ -467,14 +467,19 @@ mod tests {
         }
 
         fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
-            Box::new(self.backend).run(&mut DeskHost {
+            let Self {
+                backend,
+                steps,
+                asked_to_close,
+            } = *self;
+            Box::new(backend).run(&mut DeskHost {
                 host,
                 desk: Desk::default(),
                 windows: LentWindows::default(),
                 held: Vec::new(),
                 main: None,
-                steps: self.steps,
-                asked_to_close: self.asked_to_close,
+                steps,
+                asked_to_close,
             })
         }
     }
