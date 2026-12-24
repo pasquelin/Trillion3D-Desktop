@@ -404,8 +404,10 @@ behaviour (`editor.*`: the history, the readout, the bubbles of help, a click, t
 window, the project, the font, the presentation, the view, the measures, the navigation and the
 camera), its appearance (`editor.look.theme`, `.density`, `.reduce_motion`, with the accent of the
 controls, `controls.look.accent`), its chart (`editor.chart.*`, `editor.chart_light.*`,
-`editor.chart_compact.*`), the header of its window (`system_ui.buttons.*`,
-`system_ui.header.*`, `system_ui.full_screen.*`) and the menus of the system (`system_ui.menu.*`): four
+`editor.chart_compact.*`) and those of the module `system_ui`: the header of its
+window (`system_ui.buttons.*`, `system_ui.header.*`, `system_ui.full_screen.*`), the menus
+(`system_ui.menu.*`), the alerts and the boxes of files (`system_ui.os_dialog.*`) and the notifications
+(`system_ui.notification.*`) of the system, six
 sections of the page General. The three
 settings `editor.system_buttons.*` of before are now `system_ui.full_screen.pointer_recalls`,
 `.settle_looks` and `.settle_every_ms`: a value you kept under a former name is read under the new

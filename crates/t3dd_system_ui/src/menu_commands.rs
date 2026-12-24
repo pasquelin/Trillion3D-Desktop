@@ -4,21 +4,16 @@ pub(crate) use set::{BAR_CHOSEN, CONTEXT_CHOSEN, CONTEXT_DISMISSED, SET};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
-    use core::time::Duration;
-    use std::sync::Arc;
-
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, JobCtx, JobStep, NoArgs, NoResult,
         ObserveCtx, Plan, Prepared,
     };
     use t3dd_math::Rect;
 
+    use crate::asked::{WaitJob, WaitStep};
     use crate::codes::{MENU_UNKNOWN, ROWS_INVALID, UNAVAILABLE};
-    use crate::commands::{WINDOW_MAX_BYTES, window_of};
-    use crate::menu::{
-        ABSENT_PATH, ContextMenuState, MenuRow, MenuRowKind, MenuShared, SYSTEM_PATH,
-        unknown_request,
-    };
+    use crate::commands::{WINDOW_MAX_BYTES, path_name, planned, window_of};
+    use crate::menu::{ContextMenuState, MenuRow, MenuRowKind, MenuShared, unknown_request};
     use crate::module::SystemUiState;
 
     /// Fixed (structure): the most rows a call carries, the upper bound of
@@ -84,7 +79,7 @@ mod set {
             .collect()
     }
 
-    /// A row of the bar, as it is said.
+    /// A row of a menu, as it is said.
     #[t3dd_command::command_result]
     #[reflect(name = "system_ui.menu_row_said", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -177,8 +172,9 @@ mod set {
 
     /// Show rows in the bar of menus of the application, or give back the bar of before.
     ///
-    /// The whole table each time: the same numbers in the same order write only what changed. Applied
-    /// by the main thread at its next turn; `system_ui.app_menu.get` says when it shows.
+    /// The whole table each time: the same rows in the same order, with the same shortcuts, write only
+    /// what changed; another shortcut makes the bar again. Applied by the main thread at its next turn;
+    /// `system_ui.app_menu.get` says when it shows.
     #[command(
         name = "system_ui.app_menu.set",
         effect = control,
@@ -216,13 +212,6 @@ mod set {
             "the bar of menus of before would come back"
         };
         Ok(planned(summary))
-    }
-
-    fn planned(summary: &str) -> Plan {
-        Plan {
-            summary: summary.to_owned(),
-            ..Plan::default()
-        }
     }
 
     /// The arguments of `system_ui.context_menu.create`.
@@ -282,7 +271,7 @@ mod set {
         name = "system_ui.context_menu.create",
         effect = control,
         scope = global,
-        errors(ROWS_INVALID),
+        errors(UNAVAILABLE, ROWS_INVALID),
         example(args = "{\"window\":\"0v1\",\"left_px\":40,\"top_px\":60,\"rows\":[{\"id\":1,\"words\":\"Copy\"}]}"),
     )]
     fn system_ui_context_menu_create(
@@ -295,7 +284,7 @@ mod set {
             if !state.ui.available() {
                 return Ok(ContextMenuCreateResult {
                     request: None,
-                    path: ABSENT_PATH.to_owned(),
+                    path: path_name(false).to_owned(),
                     reason: Some(UNAVAILABLE.as_str().to_owned()),
                 });
             }
@@ -305,7 +294,7 @@ mod set {
                 .map_err(CommandError)?;
             Ok::<_, CommandError>(ContextMenuCreateResult {
                 request: Some(request),
-                path: SYSTEM_PATH.to_owned(),
+                path: path_name(true).to_owned(),
                 reason: None,
             })
         })??;
@@ -336,6 +325,55 @@ mod set {
         }))
     }
 
+    /// A menu of the right click that waits for its answer.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.context_menu_said", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ContextMenu {
+        /// The number of its request.
+        pub request: u64,
+        /// Its window, as `window.list` writes it.
+        #[reflect(trusted)]
+        pub window: String,
+        /// Whether it is open; else the main thread has not opened it yet.
+        pub open: bool,
+        /// Its rows.
+        pub rows: Vec<Row>,
+    }
+
+    /// What `system_ui.context_menu.list` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.context_menu_list_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ContextMenuList {
+        /// The menus that wait for an answer: one at most, a new one closes the one before.
+        pub menus: Vec<ContextMenu>,
+    }
+
+    /// The menu of the right click that waits for an answer: its request, its window, its rows.
+    ///
+    /// `system_ui.menu.simulate` chooses one of these rows, and `system_ui.context_menu.destroy` closes
+    /// the menu.
+    #[command(name = "system_ui.context_menu.list", effect = observe, scope = global, idempotent, example(args = "{}"))]
+    fn system_ui_context_menu_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ContextMenuList, CommandError> {
+        ctx.with_module_state::<SystemUiState, _>(|state| ContextMenuList {
+            menus: state
+                .ui
+                .waiting_context_menu()
+                .into_iter()
+                .map(|menu| ContextMenu {
+                    request: menu.request,
+                    window: menu.window.to_string(),
+                    open: menu.state == ContextMenuState::Open,
+                    rows: said(&menu.rows),
+                })
+                .collect(),
+        })
+    }
+
     /// The arguments of `system_ui.context_menu.wait`.
     #[t3dd_command::command_args]
     #[reflect(name = "system_ui.context_menu_wait_args", default)]
@@ -360,12 +398,6 @@ mod set {
         pub row: Option<u32>,
     }
 
-    /// What the preparation hands the job: the menus, and the longest wait.
-    struct MenusOfJob {
-        menus: Arc<MenuShared>,
-        wait_max: Duration,
-    }
-
     /// Wait until a menu of the right click closes, at most a delay; answers the row chosen.
     ///
     /// A background job, never on a thread of the image. The delay passed is an answer (`pending`),
@@ -385,14 +417,11 @@ mod set {
         result: &mut ContextMenuWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let handed = ctx
-            .handed()
-            .and_then(|handed| handed.downcast_ref::<MenusOfJob>());
-        let state = handed.and_then(|MenusOfJob { menus, wait_max }| {
-            let timeout = Duration::from_millis(u64::from(args.timeout_ms)).min(*wait_max);
-            menus.waited(args.request, timeout)
-        });
-        let state = state.ok_or_else(|| CommandError(unknown_request()))?;
+        let state = match WaitJob::<MenuShared>::step(ctx, args.request, args.timeout_ms) {
+            WaitStep::Again => return Ok(JobStep::Continue),
+            WaitStep::Over(state) => state,
+            WaitStep::Unknown => return Err(CommandError(unknown_request())),
+        };
         state.name().clone_into(&mut result.state);
         result.row = match state {
             ContextMenuState::Chosen(row) => Some(row),
@@ -407,11 +436,7 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<Prepared, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| {
-            let wait_max = state.ui.shared.values.load().menu.wait_max_ms;
-            Prepared::Job(Box::new(MenusOfJob {
-                menus: Arc::clone(&state.ui.menus),
-                wait_max: Duration::from_millis(u64::from(wait_max)),
-            }))
+            Prepared::Job(Box::new(WaitJob::new(&state.ui.menus, &state.ui.shared)))
         })
     }
 

@@ -1,6 +1,9 @@
 //! The commands of the domain `system_ui` and its event.
 
-pub(crate) use set::{BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, window_of};
+pub(crate) use set::{
+    BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, file_dialog_path, path_name, planned,
+    window_of,
+};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
@@ -13,13 +16,32 @@ mod set {
     use t3dd_platform::{SystemButtonsRow, WindowId};
 
     use crate::codes::{HEADER_NOT_OWN, ROW_INVALID, UNAVAILABLE};
-    use crate::menu::{ABSENT_PATH, SYSTEM_PATH};
     use crate::module::SystemUiState;
     use crate::state::{ExitAsked, SystemUi};
 
     /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window.
     pub(crate) const WINDOW_MAX_BYTES: u32 =
         t3dd_base::exact_u32_of_usize(t3dd_base::RAW_HANDLE_TEXT_BYTES);
+
+    /// Fixed (format): the way a thing of the system takes, in a command: `system` where it is
+    /// served, else `absent`.
+    pub(crate) const fn path_name(served: bool) -> &'static str {
+        if served { "system" } else { "absent" }
+    }
+
+    /// Fixed (format): the way a box of files takes, in a command: `system` where it is served, else
+    /// `blocked`: the interface draws none in its place.
+    pub(crate) const fn file_dialog_path(served: bool) -> &'static str {
+        if served { "system" } else { "blocked" }
+    }
+
+    /// The plan of a command, which `summary` says whole.
+    pub(crate) fn planned(summary: &str) -> Plan {
+        Plan {
+            summary: summary.to_owned(),
+            ..Plan::default()
+        }
+    }
 
     /// An exit from the full screen a command asked, not finished yet.
     #[t3dd_command::command_result]
@@ -56,6 +78,18 @@ mod set {
         pub context_menu: String,
         /// How long menus of the right click held the main thread, in milliseconds.
         pub context_menu_held_ms: u64,
+        /// The rows chosen that nobody read in time, gone past `system_ui.menu.choices_max`.
+        pub menu_choices_lost: u64,
+        /// The way an alert takes: `system`, or `absent` where the interface shows its own dialog.
+        #[reflect(trusted)]
+        pub alert: String,
+        /// The alerts that wait for an answer.
+        pub alerts_waiting: u32,
+        /// The way a box of files takes: `system`, or `blocked` where the engine shows none yet.
+        #[reflect(trusted)]
+        pub file_dialog: String,
+        /// The boxes of files that wait for an answer.
+        pub file_dialogs_waiting: u32,
         /// The rows the system refused, or moved the buttons off.
         pub buttons_unplaced: u64,
         /// The full screens in which the header could not be held.
@@ -90,7 +124,7 @@ mod set {
         }
     }
 
-    /// The headers of the interface and the menus of the system: served or not.
+    /// The headers of the interface, the menus, the alerts and the boxes of files of the system: served or not.
     ///
     /// Then what did not go as asked.
     #[command(name = "system_ui.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
@@ -99,7 +133,7 @@ mod set {
             let counts = &state.ui.shared.counts;
             let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
             let available = state.ui.available();
-            let path = if available { SYSTEM_PATH } else { ABSENT_PATH };
+            let path = path_name(available);
             Status {
                 available,
                 reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
@@ -107,6 +141,11 @@ mod set {
                 app_menu_shown: state.ui.app_menu_shown(),
                 context_menu: path.to_owned(),
                 context_menu_held_ms: state.ui.menus.held_ms(),
+                menu_choices_lost: state.ui.menus.choices_lost(),
+                alert: path.to_owned(),
+                alerts_waiting: state.ui.alerts.waiting(),
+                file_dialog: file_dialog_path(available).to_owned(),
+                file_dialogs_waiting: state.ui.file_dialogs.waiting(),
                 buttons_unplaced: count(&counts.unplaced),
                 full_screen_unheld: count(&counts.unheld),
                 full_screen_bar_not_hidden: count(&counts.bar_not_hidden),
@@ -309,15 +348,11 @@ mod set {
     ) -> Result<Plan, CommandError> {
         let (_, row) =
             ctx.with_module_state::<SystemUiState, _>(|state| args.checked(&state.ui))??;
-        let summary = if row.is_some() {
+        Ok(planned(if row.is_some() {
             "the buttons of the system would be centred in the row"
         } else {
             "the buttons would go back where the system puts them"
-        };
-        Ok(Plan {
-            summary: summary.to_owned(),
-            ..Plan::default()
-        })
+        }))
     }
 
     /// One zone of a header, as `system_ui.header.get` says it.

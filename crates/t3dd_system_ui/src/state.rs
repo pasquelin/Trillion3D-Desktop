@@ -3,6 +3,8 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(any(target_os = "macos", test))]
+use core::time::Duration;
 use std::sync::Arc;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -13,8 +15,11 @@ use t3dd_platform::{
     WindowPartCell, WindowPartWriter,
 };
 
+use crate::alert::AlertShared;
 use crate::codes;
+use crate::file_dialog::FileDialogShared;
 use crate::menu::MenuShared;
+use crate::notification::NotificationShared;
 use crate::settings::{BandFill, Values};
 
 /// Where the buttons of a window are.
@@ -175,6 +180,14 @@ impl Shared {
         }
     }
 
+    /// When what cannot show at `now` is tried again (`system_ui.os_dialog.look_every_ms`).
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn next_look(&self, now: Nanos) -> Nanos {
+        let every = Duration::from_millis(self.values.load().os_dialog.look_every_ms).as_nanos();
+        let every = u64::try_from(every).unwrap_or(u64::MAX);
+        Nanos(now.0.saturating_add(every))
+    }
+
     fn slot(&self, window: WindowId) -> Option<&Slot> {
         let at = usize::try_from(window.raw().index()).ok()?;
         self.slots.get(at)
@@ -274,12 +287,15 @@ impl Shared {
     }
 }
 
-/// The headers of the windows and the menus of the system, as the interface asks them from any
-/// thread.
+/// The headers of the windows, the menus, the alerts, the boxes of files and the notifications of the
+/// system, as the interface asks them from any thread.
 #[derive(Clone, Debug)]
 pub struct SystemUi {
     pub(crate) shared: Arc<Shared>,
     pub(crate) menus: Arc<MenuShared>,
+    pub(crate) alerts: Arc<AlertShared>,
+    pub(crate) file_dialogs: Arc<FileDialogShared>,
+    pub(crate) notifications: Arc<NotificationShared>,
     pub(crate) windows: WindowClient,
     pub(crate) available: bool,
 }
@@ -396,6 +412,18 @@ impl SystemUi {
             .map_err(|error| error.0)
     }
 
+    /// Whether the module still runs: refused once it was switched off.
+    pub(crate) fn running(&self) -> Result<(), EngineError> {
+        if self.serves() {
+            return Ok(());
+        }
+        Err(EngineError::new(
+            codes::UNAVAILABLE,
+            t3dd_base::message!("the module system_ui was switched off since this was given";
+                hint = "switch it on, then ask for its service again"),
+        ))
+    }
+
     /// Whether `what` is served here and now.
     pub(crate) fn serving(&self, what: &'static str) -> Result<(), EngineError> {
         if !self.available {
@@ -405,14 +433,7 @@ impl SystemUi {
                     hint = "read system_ui.status: the interface shows its own meanwhile"),
             ));
         }
-        if self.shared.stopping.load(Ordering::Acquire) {
-            return Err(EngineError::new(
-                codes::UNAVAILABLE,
-                t3dd_base::message!("the module system_ui was switched off since this was given";
-                    hint = "switch it on, then ask for its service again"),
-            ));
-        }
-        Ok(())
+        self.running()
     }
 
     /// Whether the header of `window` is ours, on a system served.

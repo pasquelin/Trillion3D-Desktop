@@ -7,7 +7,7 @@ use std::sync::Arc;
 use t3dd_base::Nanos;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::allocations_of;
-use t3dd_platform::{DisplayKey, HeaderWindow, HeaderWindows, WindowId};
+use t3dd_platform::{HeaderWindow, HeaderWindows, WindowId};
 
 use super::line::{MenusBridge, MenusLine};
 use crate::menu::tests::{Heard, ask, row, shared};
@@ -15,6 +15,10 @@ use crate::menu::{
     ContextMenuState, MenuChoice, MenuFrom, MenuOrigin, MenuRow, MenuRowKind, MenuRows, MenuShared,
     MenuTold,
 };
+use crate::settings::Values;
+use crate::shell::SystemPart;
+use crate::shell::alert::tests::StillWindow;
+use crate::state::Shared;
 
 /// What the system of the tests was asked, and what it answers.
 #[derive(Default)]
@@ -29,6 +33,8 @@ struct System {
     names_late: bool,
     clicks: Vec<(MenuFrom, u32)>,
     no_window: bool,
+    /// The window that is not there is asked, and not made yet.
+    unmade: bool,
 }
 
 #[derive(Clone, Default)]
@@ -61,30 +67,15 @@ impl MenusBridge for Double {
     }
 }
 
-impl HeaderWindow for Double {
-    fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
-        None
-    }
-    fn scale(&self) -> f64 {
-        2.0
-    }
-    fn full_screen(&self) -> bool {
-        false
-    }
-    fn maximized(&self) -> bool {
-        false
-    }
-    fn display(&self) -> Option<DisplayKey> {
-        None
-    }
-}
-
 impl HeaderWindows for Double {
     fn window(&mut self, _: WindowId) -> Option<&dyn HeaderWindow> {
         if self.0.borrow().no_window {
             return None;
         }
-        Some(self)
+        Some(&StillWindow)
+    }
+    fn asked(&self, _: WindowId) -> bool {
+        self.0.borrow().unmade
     }
 }
 
@@ -100,8 +91,9 @@ impl Tried {
     fn new() -> Self {
         let (menus, told, _) = shared(4);
         let system = Double::default();
+        let values = Arc::new(Shared::new(1, Values::default()));
         Self {
-            line: MenusLine::new(Arc::clone(&menus), Box::new(system.clone())),
+            line: MenusLine::new(Arc::clone(&menus), values, Box::new(system.clone())),
             system,
             menus,
             told,
@@ -109,7 +101,11 @@ impl Tried {
     }
 
     fn serve(&mut self) {
-        self.line.serve(&mut self.system.clone(), Nanos(5));
+        self.serve_at(5);
+    }
+
+    fn serve_at(&mut self, now: u64) {
+        self.line.serve(&mut self.system.clone(), Nanos(now));
     }
 
     fn system(&self, change: impl FnOnce(&mut System)) {
@@ -213,6 +209,36 @@ fn a_menu_without_a_choice_or_without_a_window_is_dismissed() {
             tried.system.0.borrow().opened.len(),
             usize::from(!no_window)
         );
+    }
+}
+
+/// A menu asked over a window the loop has not made yet waits for it, instead of closing without a
+/// choice; closed meanwhile, it asks no other turn.
+#[test]
+fn a_menu_waits_for_a_window_that_is_not_made_yet() {
+    for closed in [false, true] {
+        let mut tried = Tried::new();
+        tried.system(|system| (system.no_window, system.unmade) = (true, true));
+        let request = ask(&tried.menus);
+        tried.serve();
+        assert!(tried.menus.pending(request));
+        assert!(tried.told.locked().is_empty());
+        let due = tried.line.due().unwrap_or_else(|| panic!("another turn"));
+        assert!(due > Nanos(5), "not at once");
+        if closed {
+            tried.menus.dismiss(request);
+        } else {
+            tried.system(|system| (system.no_window, system.unmade) = (false, false));
+        }
+        tried.serve_at(due.0);
+        assert_eq!(
+            tried.system.0.borrow().opened.len(),
+            usize::from(!closed),
+            "opened once its window is made"
+        );
+        assert_eq!(*tried.told.locked(), [MenuTold::Dismissed(request)]);
+        tried.serve_at(due.0);
+        assert_eq!(tried.line.due(), None);
     }
 }
 

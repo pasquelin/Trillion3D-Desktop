@@ -1,6 +1,6 @@
 //! The module `system_ui`: a module a project chooses, which requires `window`. Its installation
-//! hands the loop of the windows the line of the headers and of the menus, or says the system is not
-//! served; its stop asks that line to give everything back to the system. It has no point of service.
+//! hands the loop of the windows the line of the headers, of the boxes and of the menus, or says the
+//! system is not served; its stop asks that line to give everything back to the system. It has no point of service.
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -15,8 +15,14 @@ use t3dd_platform::WindowClient;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
+use crate::alert::AlertShared;
+use crate::file_dialog::FileDialogShared;
 use crate::menu::{MenuFrom, MenuShared, MenuTold};
-use crate::settings::{ButtonsSettings, FullScreenSettings, HeaderSettings, MenuSettings, Values};
+use crate::notification::NotificationShared;
+use crate::settings::{
+    ButtonsSettings, FullScreenSettings, HeaderSettings, MenuSettings, NotificationSettings,
+    OsDialogSettings, Values,
+};
 use crate::state::{Shared, SystemUi};
 
 /// Fixed (format): the name a project takes the module under, its domain of commands.
@@ -74,6 +80,8 @@ impl ModuleDefinition for SystemUiModule {
             HeaderSettings::DECL,
             FullScreenSettings::DECL,
             MenuSettings::DECL,
+            OsDialogSettings::DECL,
+            NotificationSettings::DECL,
         ] {
             declared.settings(set);
         }
@@ -81,6 +89,9 @@ impl ModuleDefinition for SystemUiModule {
         declared.resources(&SYSTEM_UI_RESOURCES);
         declared.commands(&crate::commands::SET);
         declared.commands(&crate::menu_commands::SET);
+        declared.commands(&crate::alert_commands::SET);
+        declared.commands(&crate::file_dialog_commands::SET);
+        declared.commands(&crate::notification_commands::SET);
         Ok(declared)
     }
 
@@ -95,6 +106,8 @@ impl ModuleDefinition for SystemUiModule {
                 header: context.settings_or_default(HeaderSettings::DECL),
                 full_screen: context.settings_or_default(FullScreenSettings::DECL),
                 menu: context.settings_or_default(MenuSettings::DECL),
+                os_dialog: context.settings_or_default(OsDialogSettings::DECL),
+                notification: context.settings_or_default(NotificationSettings::DECL),
             },
             events: Events {
                 buttons_changed: context.emitter(crate::commands::BUTTONS_CHANGED.name)?,
@@ -105,6 +118,10 @@ impl ModuleDefinition for SystemUiModule {
                 context_chosen: context.emitter(crate::menu_commands::CONTEXT_CHOSEN.name)?,
                 context_dismissed: context.emitter(crate::menu_commands::CONTEXT_DISMISSED.name)?,
             },
+            alert_answered: context.emitter(crate::alert_commands::ANSWERED.name)?,
+            file_dialog_answered: context.emitter(crate::file_dialog_commands::ANSWERED.name)?,
+            file_dialog_cancelled: context.emitter(crate::file_dialog_commands::CANCELLED.name)?,
+            notification_refused: context.emitter(crate::notification_commands::REFUSED.name)?,
         }))
     }
 }
@@ -115,6 +132,10 @@ struct Prepared {
     values: Values,
     events: Events,
     menu_events: MenuEvents,
+    alert_answered: TopicEmitter,
+    file_dialog_answered: TopicEmitter,
+    file_dialog_cancelled: TopicEmitter,
+    notification_refused: TopicEmitter,
 }
 
 /// What emits the events of the module.
@@ -193,9 +214,37 @@ impl PreparedModule for Prepared {
             Box::new(close_menu),
         ));
         let shared = Arc::new(Shared::new(client.slots(), self.values));
+        let (answered, loop_client) = (self.alert_answered, client.clone());
+        let alerts = Arc::new(AlertShared::new(Box::new(move |request, answer| {
+            let (button, origin) = (u64::from(answer.button), answer.origin.word());
+            answered.emit([request, button, origin, 0, 0, 0]);
+            // The interface reads the answer, the main thread shows the next alert.
+            loop_client.wake_loop();
+        })));
+        let (chosen, cancelled) = (self.file_dialog_answered, self.file_dialog_cancelled);
+        let loop_client = client.clone();
+        let file_dialogs = Arc::new(FileDialogShared::new(Box::new(move |request, answer| {
+            if answer.cancelled() {
+                cancelled.emit([request, answer.origin.word(), 0, 0, 0, 0]);
+            } else {
+                let count = t3dd_base::saturated_u32(answer.paths.len());
+                chosen.emit([request, u64::from(count), 0, 0, 0, 0]);
+            }
+            loop_client.wake_loop();
+        })));
+        let refused = self.notification_refused;
+        let notifications = Arc::new(NotificationShared::new(
+            bundle_identifier(),
+            Box::new(move |refusal| {
+                refused.emit([refusal.word(), 0, 0, 0, 0, 0]);
+            }),
+        ));
         let ui = SystemUi {
             shared,
             menus,
+            alerts,
+            file_dialogs,
+            notifications,
             windows: client.clone(),
             available: cfg!(target_os = "macos"),
         };
@@ -208,24 +257,53 @@ impl PreparedModule for Prepared {
         Ok(Box::new(Running {
             shared: ui.shared,
             menus: ui.menus,
+            alerts: ui.alerts,
+            file_dialogs: ui.file_dialogs,
             client,
         }))
     }
 }
 
-/// Hands the loop the line of the headers and of the menus.
+/// The identifier of the bundle the program runs from; none where the system has no bundle.
+fn bundle_identifier() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::shell::bundle::identifier()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Hands the loop the line of the headers, of the alerts, of the boxes of files and of the menus.
 #[cfg(target_os = "macos")]
 fn serve(client: &WindowClient, ui: &SystemUi, events: Events) -> Result<(), EngineError> {
+    use crate::shell::appkit::AppKitSheets;
     use crate::shell::header::{
         appkit,
         line::{ButtonsLine, Told},
     };
     use crate::shell::line::SystemLine;
     use crate::shell::menu::{appkit::AppKitMenus, line::MenusLine};
+    use crate::shell::sheet::SheetsLine;
 
     let (shared, menus) = (Arc::clone(&ui.shared), Arc::clone(&ui.menus));
+    let (alerts, file_dialogs) = (Arc::clone(&ui.alerts), Arc::clone(&ui.file_dialogs));
     client
         .serve_headers(Box::new(move || {
+            let alerts = SheetsLine::new(
+                alerts,
+                Arc::clone(&shared),
+                Box::new(AppKitSheets::default()),
+            );
+            let file_dialogs = SheetsLine::new(
+                file_dialogs,
+                Arc::clone(&shared),
+                Box::new(AppKitSheets::default()),
+            );
+            let menus =
+                MenusLine::new(menus, Arc::clone(&shared), Box::new(AppKitMenus::default()));
             let header = ButtonsLine::new(
                 shared,
                 Box::new(appkit::boxed),
@@ -239,8 +317,11 @@ fn serve(client: &WindowClient, ui: &SystemUi, events: Events) -> Result<(), Eng
                     event.emit([slot, u64::from(generation), sends, 0, 0, 0]);
                 }),
             );
-            let menus = MenusLine::new(menus, Box::new(AppKitMenus::default()));
-            Box::new(SystemLine { header, menus })
+            Box::new(SystemLine {
+                header,
+                // The menus last: one that opens holds the main thread.
+                parts: vec![Box::new(alerts), Box::new(file_dialogs), Box::new(menus)],
+            })
         }))
         .map_err(|error| error.0)
 }
@@ -256,6 +337,8 @@ fn serve(client: &WindowClient, _ui: &SystemUi, _events: Events) -> Result<(), E
 struct Running {
     shared: Arc<Shared>,
     menus: Arc<MenuShared>,
+    alerts: Arc<AlertShared>,
+    file_dialogs: Arc<FileDialogShared>,
     client: WindowClient,
 }
 
@@ -278,16 +361,23 @@ impl RunningModule for Running {
             next.full_screen = full_screen.clone();
         } else if let Some(menu) = value_as::<MenuSettings>(values) {
             next.menu = menu.clone();
+        } else if let Some(os_dialog) = value_as::<OsDialogSettings>(values) {
+            next.os_dialog = os_dialog.clone();
+        } else if let Some(notification) = value_as::<NotificationSettings>(values) {
+            next.notification = notification.clone();
         }
         self.shared.values.store(Arc::new(next));
         self.client.wake_loop();
     }
 
-    /// The loop told that the headers are served no more, the line asked to give everything back; a
+    /// The loop told that the headers are served no more, the line asked to give everything back; an
+    /// alert that waits is answered by the button that loses nothing, a box of files is cancelled; a
     /// menu open closes, which lets the main thread go.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         self.client.headers_absent();
         self.shared.stopping.store(true, Ordering::Release);
+        self.alerts.end();
+        self.file_dialogs.end();
         self.menus.end();
         self.client.wake_loop();
         context.remove_resource(STATE_RESOURCE);

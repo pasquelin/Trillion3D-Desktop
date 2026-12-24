@@ -6,7 +6,7 @@
 //!
 //! A table is given whole and never written again: another one takes its place. The mutex is taken
 //! when a menu is asked, answered or closed alone, never at an image; at rest the main thread reads
-//! two pointers.
+//! two pointers, and the queue of the clicks of `muda` while a menu of ours lives.
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,13 +21,10 @@ use t3dd_collections::BoundedQueue;
 use t3dd_math::Rect;
 use t3dd_platform::WindowId;
 
+use crate::asked::Awaited;
 use crate::codes;
+use crate::settings::Values;
 use crate::state::SystemUi;
-
-/// Fixed (format): the way a menu takes, in a command: the menu of the system.
-pub(crate) const SYSTEM_PATH: &str = "system";
-/// Fixed (format): the way a menu takes, in a command, where the system has none.
-pub(crate) const ABSENT_PATH: &str = "absent";
 
 /// What a row of a menu is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -203,6 +200,19 @@ impl ContextMenuState {
     }
 }
 
+/// A menu of the right click that waits for its answer.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ContextMenuView {
+    /// The number of the request.
+    pub request: u64,
+    /// The window it opens over.
+    pub window: WindowId,
+    /// Where it stands.
+    pub state: ContextMenuState,
+    /// Its rows.
+    pub rows: MenuRows,
+}
+
 /// What the menus tell, by an event.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MenuTold {
@@ -232,9 +242,10 @@ pub(crate) struct ContextAsked {
     pub(crate) rows: MenuRows,
 }
 
-/// A request kept: its state, and the rows it showed.
+/// A request kept: its window, its state, and the rows it showed.
 struct Kept {
     request: u64,
+    window: WindowId,
     state: ContextMenuState,
     rows: MenuRows,
 }
@@ -255,11 +266,8 @@ impl Requests {
     }
 
     /// The request that waits for its answer: one at most, a new one closes the one before.
-    fn waiting(&self) -> Option<u64> {
-        self.kept
-            .iter()
-            .find(|kept| kept.state.pending())
-            .map(|kept| kept.request)
+    fn waiting(&self) -> Option<&Kept> {
+        self.kept.iter().find(|kept| kept.state.pending())
     }
 
     /// Puts `state` in place of that of `request` when it is pending: the one before.
@@ -280,6 +288,8 @@ pub(crate) struct MenuShared {
     /// Told at each change of a request.
     changed: Condvar,
     choices: BoundedQueue<MenuChoice>,
+    /// The choices gone before anybody read them.
+    choices_lost: AtomicU64,
     /// How long menus of the right click held the main thread, in nanoseconds.
     held_ns: AtomicU64,
     ended: AtomicBool,
@@ -302,6 +312,7 @@ impl MenuShared {
             requests: Mutex::default(),
             changed: Condvar::new(),
             choices: BoundedQueue::new(sized(choices_max)),
+            choices_lost: AtomicU64::new(0),
             held_ns: AtomicU64::new(0),
             ended: AtomicBool::new(false),
             tell,
@@ -330,6 +341,11 @@ impl MenuShared {
         self.bar.load().as_ref().map(Arc::as_ptr) == shown.map(Arc::as_ptr)
     }
 
+    /// The choices gone before anybody read them, since the module started.
+    pub(crate) fn choices_lost(&self) -> u64 {
+        self.choices_lost.load(Ordering::Relaxed)
+    }
+
     /// How long menus of the right click held the main thread, in milliseconds.
     pub(crate) fn held_ms(&self) -> u64 {
         let held = Duration::from_nanos(self.held_ns.load(Ordering::Relaxed));
@@ -345,7 +361,7 @@ impl MenuShared {
         answers_kept: u32,
     ) -> u64 {
         let mut requests = self.requests.locked();
-        let before = requests.waiting();
+        let before = requests.waiting().map(|kept| kept.request);
         let was = before.and_then(|before| requests.ends(before, ContextMenuState::Dismissed));
         requests.last += 1;
         let request = requests.last;
@@ -356,6 +372,7 @@ impl MenuShared {
         }
         requests.kept.push_back(Kept {
             request,
+            window,
             state: ContextMenuState::Asked,
             rows: Arc::clone(&rows),
         });
@@ -438,7 +455,9 @@ impl MenuShared {
         // Nobody reads them when the menus are driven by commands alone: the oldest goes.
         let mut next = choice;
         while let Err(back) = self.choices.push(next) {
-            let _oldest = self.choices.pop();
+            if self.choices.pop().is_some() {
+                self.choices_lost.fetch_add(1, Ordering::Relaxed);
+            }
             next = back;
         }
         (self.tell)(MenuTold::Chosen(choice));
@@ -450,10 +469,26 @@ impl MenuShared {
         self.ended.store(true, Ordering::Release);
         self.bar.store(None);
         self.asked.store(None);
-        let waiting = self.requests.locked().waiting();
+        let waiting = self.requests.locked().waiting().map(|kept| kept.request);
         if let Some(request) = waiting {
             self.dismiss(request);
         }
+    }
+}
+
+impl Awaited for MenuShared {
+    type State = ContextMenuState;
+
+    fn waited(&self, request: u64, timeout: Duration) -> Option<ContextMenuState> {
+        Self::waited(self, request, timeout)
+    }
+
+    fn waits(state: &ContextMenuState) -> bool {
+        state.pending()
+    }
+
+    fn wait_max_ms(values: &Values) -> u32 {
+        values.menu.wait_max_ms
     }
 }
 
@@ -471,19 +506,30 @@ impl MenuShared {
     }
 
     /// The menu to open, once, its request open from now on; none when nothing is asked, or when it
-    /// was closed before.
-    pub(crate) fn take_asked(&self) -> Option<Arc<ContextAsked>> {
+    /// was closed before. One whose window is `unmade` stays asked.
+    pub(crate) fn take_asked(
+        &self,
+        unmade: impl FnOnce(WindowId) -> bool,
+    ) -> Option<Arc<ContextAsked>> {
         if self.asked.load().is_none() {
             return None;
         }
-        let asked = self.asked.swap(None)?;
+        // Under the lock no other menu is asked: the one read is the one taken.
         let mut requests = self.requests.locked();
+        let asked = self.asked.load_full()?;
         let kept = requests
             .of(asked.request)
-            .filter(|kept| kept.state == ContextMenuState::Asked)?;
-        kept.state = ContextMenuState::Open;
-        drop(requests);
-        Some(asked)
+            .filter(|kept| kept.state == ContextMenuState::Asked);
+        if let Some(kept) = kept {
+            if unmade(asked.window) {
+                return None;
+            }
+            kept.state = ContextMenuState::Open;
+            self.asked.store(None);
+            return Some(asked);
+        }
+        self.asked.store(None);
+        None
     }
 
     /// Whether the menu `request` still waits for its answer.
@@ -623,8 +669,9 @@ impl SystemUi {
     /// with none, gives back the bar that was there before. The rows before.
     ///
     /// The menus are the rows at the top, the first one under the name of the application. A new
-    /// table of the same shape (the same numbers, in the same order, of the same kinds) writes only
-    /// the rows that changed.
+    /// table of the same shape (the same numbers, in the same order, of the same kinds, with the same
+    /// shortcuts and the same words of the headings) writes only the rows that changed; another one
+    /// makes the bar again.
     ///
     /// # Errors
     ///
@@ -704,6 +751,17 @@ impl SystemUi {
         self.menus.state(request)
     }
 
+    /// The menu of the right click that waits for its answer; none when none does.
+    pub fn waiting_context_menu(&self) -> Option<ContextMenuView> {
+        let requests = self.menus.requests.locked();
+        requests.waiting().map(|kept| ContextMenuView {
+            request: kept.request,
+            window: kept.window,
+            state: kept.state,
+            rows: Arc::clone(&kept.rows),
+        })
+    }
+
     /// Closes the menu of the right click `request` without a choice; nothing when it is closed.
     ///
     /// # Errors
@@ -756,11 +814,14 @@ impl SystemUi {
         if may_choose(&rows, row) {
             return Ok(());
         }
-        Err(EngineError::new(
-            codes::MENU_UNKNOWN,
+        let why = if request.is_some() {
             t3dd_base::message!("the menu has no row of this number to choose now";
-                hint = "read the rows by system_ui.app_menu.get: a greyed row is never chosen"),
-        ))
+                hint = "read the rows by system_ui.context_menu.list: a greyed row is never chosen")
+        } else {
+            t3dd_base::message!("the bar has no row of this number to choose now";
+                hint = "read the rows by system_ui.app_menu.get: a greyed row is never chosen")
+        };
+        Err(EngineError::new(codes::MENU_UNKNOWN, why))
     }
 
     /// `system_ui.menu.rows_max` and `system_ui.menu.answers_kept`.
@@ -786,6 +847,8 @@ pub(crate) mod tests {
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 
     use super::*;
+    use crate::asked::{WaitJob, WaitStep};
+    use crate::state::Shared;
 
     /// A row of `kind` under `under`, its words from its number.
     pub(crate) fn row(id: u32, under: Option<u32>, kind: MenuRowKind) -> MenuRow {
@@ -816,11 +879,15 @@ pub(crate) mod tests {
         (Arc::new(menus), told, closed)
     }
 
+    /// The window of the menus of the tests.
+    fn window() -> WindowId {
+        WindowId::from_raw(t3dd_base::test_support::handle_at(0))
+    }
+
     /// Asks a menu of one action of number 7.
     pub(crate) fn ask(menus: &MenuShared) -> u64 {
         let rows = Arc::new(vec![row(7, None, MenuRowKind::Action)]);
-        let window = WindowId::from_raw(t3dd_base::test_support::handle_at(0));
-        menus.ask(window, [20.0, 40.0], rows, 1)
+        menus.ask(window(), [20.0, 40.0], rows, 1)
     }
 
     impl MenuShared {
@@ -839,8 +906,12 @@ pub(crate) mod tests {
             let request = requests.last;
             requests.kept.push_back(Kept {
                 request,
+                window: window(),
                 state: ContextMenuState::Asked,
-                rows: MenuRows::default(),
+                rows: Arc::new(vec![MenuRow {
+                    greyed: true,
+                    ..row(7, None, MenuRowKind::Action)
+                }]),
             });
             request
         }
@@ -941,7 +1012,7 @@ pub(crate) mod tests {
         let first = ask(&menus);
         assert!(
             menus
-                .take_asked()
+                .take_asked(|_| false)
                 .is_some_and(|asked| asked.request == first)
         );
         assert_eq!(menus.state(first), Some(ContextMenuState::Open));
@@ -966,7 +1037,7 @@ pub(crate) mod tests {
         let (menus, _, _) = shared(4);
         let request = ask(&menus);
         menus.dismiss(request);
-        assert!(menus.take_asked().is_none());
+        assert!(menus.take_asked(|_| false).is_none());
         assert!(!menus.chosen(MenuFrom::Context(request), 7, MenuOrigin::Person));
         assert_eq!(menus.choices.pop(), None);
     }
@@ -975,7 +1046,7 @@ pub(crate) mod tests {
     fn menu_choice_arrives_as_a_record() {
         let (menus, told, _) = shared(2);
         let request = ask(&menus);
-        let _open = menus.take_asked();
+        let _open = menus.take_asked(|_| false);
         assert!(menus.chosen(MenuFrom::Bar, 3, MenuOrigin::Person));
         assert!(menus.chosen(MenuFrom::Context(request), 7, MenuOrigin::Person));
         assert!(
@@ -1001,11 +1072,13 @@ pub(crate) mod tests {
             "in order"
         );
         assert_eq!(menus.state(request), Some(ContextMenuState::Chosen(7)));
-        // Nobody reads them: the oldest goes, the newest stays.
+        assert_eq!(menus.choices_lost(), 0);
+        // Nobody reads them: the oldest goes, counted, the newest stays.
         for row in 1..=3 {
             assert!(menus.chosen(MenuFrom::Bar, row, MenuOrigin::Person));
         }
         assert_eq!(menus.choices.pop().map(|choice| choice.row), Some(2));
+        assert_eq!(menus.choices_lost(), 1);
     }
 
     #[test]
@@ -1013,7 +1086,7 @@ pub(crate) mod tests {
         let (menus, _, closed) = shared(4);
         for origin in [MenuOrigin::Person, MenuOrigin::Command] {
             let request = ask(&menus);
-            let _open = menus.take_asked();
+            let _open = menus.take_asked(|_| false);
             assert!(menus.chosen(MenuFrom::Context(request), 7, origin));
             assert_eq!(
                 menus.choices.pop().map(|choice| choice.origin),
@@ -1024,6 +1097,22 @@ pub(crate) mod tests {
             assert_eq!(closed.locked().len(), asked);
         }
         assert_ne!(MenuOrigin::Person.word(), MenuOrigin::Command.word());
+    }
+
+    /// Between two steps the job gives its thread back.
+    #[test]
+    fn a_wait_for_a_menu_is_cut_in_steps() {
+        let (menus, _, _) = shared(4);
+        let request = ask(&menus);
+        let mut values = Values::default();
+        values.os_dialog.look_every_ms = 1;
+        values.menu.wait_max_ms = u32::MAX;
+        let mut job = WaitJob::new(&menus, &Shared::new(1, values));
+        assert!(matches!(job.waited(request, u32::MAX), WaitStep::Again));
+        menus.dismiss(request);
+        let over = job.waited(request, u32::MAX);
+        assert!(matches!(over, WaitStep::Over(ContextMenuState::Dismissed)));
+        assert!(matches!(job.waited(9, 0), WaitStep::Unknown));
     }
 
     #[test]
