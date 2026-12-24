@@ -16,7 +16,7 @@ use t3dd_module::{
     BuildMark, EngineEnd, InitialState, LoopLeave, MainThreadDoor, MainThreadLoop,
     ModuleDefinition, PrepareContext, PreparedModule, PresentModule, RunningModule,
 };
-use t3dd_tasks::{AttachedRole, DedicatedRole, SchedulerHandle, ThreadKind};
+use t3dd_tasks::{AttachedRole, CoreOccupancy, DedicatedRole, SchedulerHandle, ThreadKind};
 
 use super::{CONDUCTOR_THREAD, ExitCause, ExitReport};
 use crate::engine_commands::StopAsk;
@@ -450,7 +450,8 @@ fn once_woken<T>(
 /// thread ended, the caller woken by that end; its outcome and its stop are those of a run. A
 /// second engine takes its place at once, on the same thread, and a loop that left on a fault
 /// gives that fault. Faults posed: no wake as the thread ends → the wait passes its bound; `over`
-/// that reads the last word alone → the thread is still listed once.
+/// that reads the last word alone → the thread is still listed once; the graphs the stop leaves to
+/// the thread attached, not freed as it detaches → the registry is held for good.
 #[test]
 fn an_engine_is_served_turn_by_turn_and_another_takes_its_place() {
     let _alone = ONE_AT_A_TIME.locked();
@@ -466,7 +467,19 @@ fn an_engine_is_served_turn_by_turn_and_another_takes_its_place() {
         }));
         let run = once_woken(&woken, || engine.take_loop());
         let known: Box<dyn std::any::Any> = run;
-        assert!(known.is::<ProbeLoop>(), "{name}: the loop says its type");
+        let Ok(probe) = known.downcast::<ProbeLoop>() else {
+            panic!("{name}: the loop says its type");
+        };
+        // Attached as a loop of windows attaches it, until the loop leaves: after the stop.
+        let attached = probe
+            .scheduler
+            .and_then(|handle| handle.scheduler().ok())
+            .and_then(|scheduler| {
+                scheduler
+                    .attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)
+                    .ok()
+            });
+        assert!(attached.is_some(), "{name}: the thread attached");
         assert!(engine.take_loop().is_none(), "{name}: one loop per engine");
         assert!(!engine.over(), "{name}: the engine runs");
         if fails {
@@ -480,6 +493,7 @@ fn an_engine_is_served_turn_by_turn_and_another_takes_its_place() {
         let awaited = ENDS_AWAITED.load(Ordering::SeqCst);
         once_woken(&woken, || engine.over().then_some(()));
         assert_eq!(PROBE.asked_to_leave.load(Ordering::SeqCst), 1, "{name}");
+        drop(attached);
         assert_eq!(ENDS_AWAITED.load(Ordering::SeqCst), awaited, "{name}");
         match engine.finish_run() {
             Ok(report) => {
@@ -492,6 +506,12 @@ fn an_engine_is_served_turn_by_turn_and_another_takes_its_place() {
             }
         }
         assert_eq!(PROBE.seen.locked().ran_on, None, "{name}: never run here");
+        let registry = PROBE.commands.locked().take();
+        assert_eq!(
+            registry.map(|registry| registry.strong_count()),
+            Some(0),
+            "{name}: nothing holds the registry of the engine left"
+        );
     }
 }
 

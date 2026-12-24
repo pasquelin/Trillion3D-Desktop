@@ -999,9 +999,31 @@ impl GraphRuntime {
     /// still in place holds (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 1 (a)): the frame workers gone, the workers of
     /// service at rest clean of every installation or gone, the attached threads detached. By
     /// the same function as the task of retirement; a body some participant still holds — a
-    /// worker the wait did not see leave — stays for it.
+    /// worker the wait did not see leave — stays for it. A thread still attached as the stop
+    /// waited — the main thread of a host, whose loop leaves last — calls it as it detaches: no
+    /// task of retirement runs any more, and a body holds the registry of the commands, which
+    /// holds the state of the scheduler. Of the two, the one that puts a body back reads the
+    /// announcements again after a strong fence (`round_again`), so that none is left by both.
     pub(crate) fn free_retired_at_stop(&self, shared: &Shared) {
-        let _left = self.free_clean(shared);
+        while !self.free_clean(shared)
+            && round_again::<Hardware>(&self.install_epoch, |newest| {
+                self.behind(shared, newest).next().is_some()
+            })
+        {}
+    }
+
+    /// The places of the occupied participants whose caches are not said clean up to the
+    /// installation `newest`.
+    fn behind<'s>(&'s self, shared: &'s Shared, newest: u64) -> impl Iterator<Item = usize> + 's {
+        shared
+            .slots
+            .iter()
+            .zip(self.announced.iter())
+            .enumerate()
+            .filter(move |(_, (slot, announced))| {
+                slot.occupant() != Occupant::Free && announced.load(Ordering::Acquire) < newest
+            })
+            .map(|(place, _)| place)
     }
 
     /// Frees each body retired every occupied participant has said its cache is clean of, the
@@ -1062,16 +1084,10 @@ impl GraphRuntime {
             // replacement, never in steady state.
             let again = round_again::<Hardware>(&self.install_epoch, |newest| {
                 let mut behind = false;
-                for (place, (slot, announced)) in
-                    shared.slots.iter().zip(self.announced.iter()).enumerate()
-                {
-                    if slot.occupant() != Occupant::Free
-                        && announced.load(Ordering::Acquire) < newest
-                    {
-                        behind = true;
-                        self.retire_wakes.fetch_add(1, Ordering::Relaxed);
-                        crate::participant::unpark_participant(shared, place);
-                    }
+                for place in self.behind(shared, newest) {
+                    behind = true;
+                    self.retire_wakes.fetch_add(1, Ordering::Relaxed);
+                    crate::participant::unpark_participant(shared, place);
                 }
                 behind
             });
@@ -1579,6 +1595,42 @@ mod tests {
             "the stop freed the body retired, on its thread"
         );
         assert!(graphs.retired.is_empty());
+    }
+
+    /// A body replaced while a thread is attached, which may hold it: a stop that waits from
+    /// another thread leaves it, and the thread attached frees it as it detaches, the scheduler
+    /// still held. Fault posed: nothing freed at the detachment → the body, and what it holds,
+    /// outlive the scheduler for as long as its state is held.
+    #[test]
+    fn a_thread_detached_after_the_stop_frees_the_graphs_it_kept() {
+        let topology = one_level_machine(1);
+        let Ok(scheduler) =
+            start_without_workers(&topology, Box::new(crate::threads::NativeThreads))
+        else {
+            panic!("no scheduler");
+        };
+        let (slot, dropped) = sentinel_installed(&scheduler);
+        let attached = match scheduler.attach_current_thread(
+            AttachedRole::Participant("test.launcher"),
+            CoreOccupancy::Sleeping,
+        ) {
+            Ok(attached) => attached,
+            Err(error) => panic!("not attached: {error}"),
+        };
+        install_finishes(&scheduler, slot);
+        std::thread::scope(|scope| {
+            let _stopped = scope.spawn(|| scheduler.stop_here());
+        });
+        assert!(
+            !dropped.load(Ordering::Acquire),
+            "a thread attached may hold the body"
+        );
+        drop(attached);
+        assert!(
+            dropped.load(Ordering::Acquire),
+            "the thread detached freed the body"
+        );
+        assert!(scheduler.shared.graphs.retired.is_empty());
     }
 
     /// A scheduler whose one worker of service ran a node of a graph — the only worker, the

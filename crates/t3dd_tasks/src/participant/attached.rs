@@ -1263,6 +1263,10 @@ impl Drop for AttachedThread {
             slot.state
                 .occupant
                 .store(Occupant::Free.byte(), Ordering::Release);
+            // The scheduler stopped while this thread was attached: what the stop left for it.
+            if super::rest::stop_seen_at_work::<crate::atomics::Hardware>(&shared.stopping) {
+                shared.graphs.free_retired_at_stop(shared);
+            }
         } else if self.owns_listing {
             shared.threads.release(self.thread_place);
         }
