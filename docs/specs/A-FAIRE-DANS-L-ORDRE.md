@@ -42,7 +42,6 @@
 | 266 | [Socle : étalonnage du chronomètre hors démarrage](P1-coeur-du-moteur/172-socle-etalonnage-du-chronometre-hors-demarrage) |
 | 267 | [Commandes : l'arrêt garde le travail non enregistré](P1-coeur-du-moteur/188-commandes-arret-garde-le-travail-non-enregistre) |
 | 241 | [Scènes : commandes et module](P1-coeur-du-moteur/119-scenes-commandes-et-module) |
-| 268 | [Socle : commandes de mémoire](P1-coeur-du-moteur/189-socle-commandes-de-memoire) |
 | 270 | [Commandes : plan de confirmation](P1-coeur-du-moteur/229-commandes-plan-de-confirmation) |
 | 271 | [Commandes : parité des outils](P1-coeur-du-moteur/239-commandes-parite-des-outils) |
 | 272 | [Commandes : essai de bout en bout](P1-coeur-du-moteur/240-commandes-essai-de-bout-en-bout) |

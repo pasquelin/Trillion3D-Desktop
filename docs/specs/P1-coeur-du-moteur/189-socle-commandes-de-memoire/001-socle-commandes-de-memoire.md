@@ -1,7 +1,7 @@
 # 189 — `socle-commandes-memoire`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-24)
 - **Ce que c'est** : les quatre commandes du socle que core-L7b n'écrit pas, chacune telle que le §9 de core.md
 
 ## La ligne du plan, telle qu'écrite
@@ -41,7 +41,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - Une portée sans tampons laisse les emplacements libres de l'anneau. Une portée sans pools laisse les blocs des magasins. Un vidage après une pointe garde son comportement et ne répond à personne.
 - Les octets des arènes ne sont pas dans la réponse : chaque worker vide la sienne à la fin de son étape ou à son repos. `parts` dit `asked` ; `memory.arena.list` montre le résultat.
 - Le vidage au repos est neuf. Aucun code du moteur n'appelle `Scheduler::advance_stage` : sans lui, une demande sur les arènes n'était jamais servie.
-- Le plan rend `bytes_removed` à zéro. L'estimation est dans `changes`, car `Plan` n'a pas de champ propre pour elle.
+- Le plan rend `bytes_removed` à zéro. L'estimation est dans `changes`, car `Plan` n'a pas de champ propre pour elle. La spec 186 ajoute ce champ.
 
 ### La pression
 
@@ -57,8 +57,15 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 - Une seule valeur simulée. `setting.fact.simulate` et `setting.fact.clear` changent aussi celle que lisent les vidages.
 - Un fait `memory.pressure` simulé qui n'est pas un niveau est refusé (`setting.argument_invalid`).
-- Le résultat rend `previous`, le niveau simulé d'avant ou `none`. La déclaration `undone_by = result` n'est pas écrite : la macro des commandes ne la permet pas pour un effet `control`.
+- Le résultat rend `previous`, le niveau simulé d'avant ou `none`. La déclaration `undone_by = result` n'est pas encore écrite : son mécanisme arrive avec la spec 186, qui la posera sur cette commande.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Les quatre commandes `memory.arena.list`, `memory.pool.list`, `memory.trim` et `memory.pressure.simulate` répondent dans un hôte avec ou sans piste.
+
+- **Relecture complète** : faite par un agent neuf, trois tours, le dernier sans défaut réel. Elle a corrigé les réponses perdues, l'arrêt trop lent, les vidages répétés d'une pression qui oscille et les arènes jamais vidées des aides de préparation.
+- **Conformité** : faite par un autre agent neuf. Le code est conforme, avec deux promesses en partie tenues, portées à la spec 186 : `undone_by = result` et les octets du plan dans leur champ.
+- **Contrôles** : GitHub vert sur macOS, Linux et Windows (passages 51508348565 et 51508348893, tête `49d8c298b`).
+- **Essais vus rouges** : huit, sur leur faute posée. `a_trim_never_served_is_lost_and_one_too_many_is_refused` n'a pas été vu rouge.
+- **Reste** : un worker qui ne se repose jamais ne vide pas son arène (#317) ; deux essais manquent (#318). `memory.pool.list` rend une liste vide tant qu'aucun module ne crée de pool. Le premier qui en crée un appelle `Pool::publish_counts` à son point de service.
+- **Non mesuré** : aucun banc n'a tourné. Le coût dans une image est prouvé par lecture et par essais.

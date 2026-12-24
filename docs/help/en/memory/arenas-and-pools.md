@@ -158,8 +158,8 @@ tells each change of the level in force.
 
 ## Trimming
 
-A trim asks each owner to give back what it holds: modules at their `trim` step, arenas at the
-end of the next stage. What owners give back returns to the global allocator. That the allocator
+A trim asks each owner to give back what it holds: modules at their `trim` step, each arena
+at the next stage or rest of its worker. What owners give back returns to the global allocator. That the allocator
 gives it on to the system is not certain, so there is a *release nudge*, behind
 `memory.release.on`. Where memory never returns to the system, or `memory.release.on` is
 `never`, the nudge is refused with `memory.release_unavailable`.
@@ -308,9 +308,6 @@ zero.
 - An insertion into a pool with room, and a push under the high-water mark, allocate nothing and
   count nothing.
 - A handle of a pool never becomes valid again after its object is removed.
-- Not served as commands yet: a trim on demand, a release on demand, a pressure simulation, and
-  a list of the pools. They are in the Rust interface only (`request_trim`,
-  `simulate_pressure`, `Pool::stats`). See `docs/specs/000-suivi/058-doc-technique.md`.
 
 ## Code
 
