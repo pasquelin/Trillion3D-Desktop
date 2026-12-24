@@ -151,6 +151,7 @@ T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_alert
 
 ## For the developers of the engine
 
-`crates/t3dd_system_ui/src/alert.rs` (the request, its checks, the answers), `src/shell/alert/` (the main
-thread and AppKit), `src/notification.rs`, `crates/t3dd_metal_bridge/src/system_alert.rs` (the alert
-attached to a window).
+`crates/t3dd_system_ui/src/alert.rs` (the request, its checks, the answers), `src/asked.rs` and
+`src/shell/sheet.rs` (the requests kept and the main thread, shared with the boxes of files),
+`src/shell/alert/` (AppKit), `src/notification.rs`, `crates/t3dd_metal_bridge/src/system_sheet.rs` (the
+alert attached to a window).

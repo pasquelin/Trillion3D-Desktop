@@ -15,6 +15,7 @@ use t3dd_platform::{
 
 use crate::alert::AlertShared;
 use crate::codes;
+use crate::file_dialog::FileDialogShared;
 use crate::notification::NotificationShared;
 use crate::settings::{BandFill, Values};
 
@@ -275,12 +276,13 @@ impl Shared {
     }
 }
 
-/// The headers of the windows, the alerts and the notifications of the system, as the interface asks
-/// them from any thread.
+/// The headers of the windows, the alerts, the boxes of files and the notifications of the system, as
+/// the interface asks them from any thread.
 #[derive(Clone, Debug)]
 pub struct SystemUi {
     pub(crate) shared: Arc<Shared>,
     pub(crate) alerts: Arc<AlertShared>,
+    pub(crate) file_dialogs: Arc<FileDialogShared>,
     pub(crate) notifications: Arc<NotificationShared>,
     pub(crate) windows: WindowClient,
     pub(crate) available: bool,

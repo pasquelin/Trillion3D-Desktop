@@ -40,8 +40,8 @@
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`); and the presentation layer of a window; under macOS, the place of the three buttons
 //! of the system of that window, in a row of its own header (F35), and, in the full screen of the
 //! system, the head of that window held whole: the detached title bar hidden, three buttons made by
-//! AppKit on the row and their signs, the band of the menu bar read (F36); an alert of the system
-//! attached to a window (F38).
+//! AppKit on the row and their signs, the band of the menu bar read (F36); an alert or a box of files
+//! of the system attached to a window (F38).
 //!
 //! **Every `unsafe` of the crate** is a native call of the audit (its `// SAFETY:` names the line
 //! P of the audit it rests on and what holds it), or a mark `Send` or `Sync` of the `unsafe` of
@@ -84,7 +84,7 @@ mod seal;
 mod sealed_tests;
 mod surface;
 #[cfg(target_os = "macos")]
-mod system_alert;
+mod system_sheet;
 mod table;
 mod times;
 mod upload;
@@ -147,7 +147,7 @@ pub use surface::{
     media_time,
 };
 #[cfg(target_os = "macos")]
-pub use system_alert::{AlertEnded, AlertOpening, AlertSheet, open_alert_sheet};
+pub use system_sheet::{Sheet, SheetEnded, SheetOpening, SystemBox, open_sheet};
 #[cfg(feature = "table-measure")]
 pub use table::take_table_time;
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};

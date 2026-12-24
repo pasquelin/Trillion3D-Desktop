@@ -1,0 +1,310 @@
+//! What is asked of a person through a box of the system, an alert or a box of files: the requests kept,
+//! which the threads share. The main thread shows them (`shell::sheet`).
+//!
+//! Nothing waits for an answer but the `wait` commands, on a thread of work. The mutex is taken when a
+//! box is asked, answered or read alone, never at an image; at rest the main thread reads one flag.
+
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::time::Duration;
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
+
+use t3dd_base::EngineError;
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
+use t3dd_platform::WindowId;
+
+use crate::codes;
+use crate::state::SystemUi;
+
+/// Who answered a box of the system.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AnswerOrigin {
+    /// A person, in the box.
+    Person,
+    /// The program or a command, which closed it.
+    Command,
+    /// Nobody: its window closed, or the module stopped.
+    System,
+}
+
+impl AnswerOrigin {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Command => "command",
+            Self::System => "system",
+        }
+    }
+
+    /// Fixed (format): its word in an event.
+    pub const fn word(self) -> u64 {
+        match self {
+            Self::Person => 0,
+            Self::Command => 1,
+            Self::System => 2,
+        }
+    }
+}
+
+/// A box a person answers: an alert, a box of files.
+pub(crate) trait Asked: 'static {
+    /// What a person chooses in it.
+    type Choice: 'static;
+    /// Its answer, with who gave it.
+    type Answer: Clone;
+    /// Where it stands.
+    type State: Clone + PartialEq;
+
+    /// The answer `choice` makes; with none, the one that chooses nothing and loses nothing.
+    fn answer(&self, choice: Option<Self::Choice>, origin: AnswerOrigin) -> Self::Answer;
+
+    /// Where it stands once answered.
+    fn answered(answer: Self::Answer) -> Self::State;
+
+    /// Whether `state` still waits for an answer.
+    fn waits(state: &Self::State) -> bool;
+}
+
+/// A request kept.
+pub(crate) struct Kept<R: Asked> {
+    /// The number of the request.
+    pub(crate) request: u64,
+    /// Where it stands.
+    pub(crate) state: R::State,
+    /// The window it is attached to; none when no window was open and the system shows no box.
+    pub(crate) parent: Option<WindowId>,
+    /// What was asked.
+    pub(crate) asked: Arc<R>,
+}
+
+impl<R: Asked> Clone for Kept<R> {
+    fn clone(&self) -> Self {
+        Self {
+            request: self.request,
+            state: self.state.clone(),
+            parent: self.parent,
+            asked: Arc::clone(&self.asked),
+        }
+    }
+}
+
+/// What tells the other threads an answer: the request, then the answer.
+pub(crate) type Tell<R> = Box<dyn Fn(u64, <R as Asked>::Answer) + Send + Sync>;
+
+/// The requests: the last number given, and those kept, the oldest first.
+struct Requests<R: Asked> {
+    last: u64,
+    kept: VecDeque<Kept<R>>,
+}
+
+impl<R: Asked> Requests<R> {
+    fn of(&mut self, request: u64) -> Option<&mut Kept<R>> {
+        self.kept.iter_mut().find(|kept| kept.request == request)
+    }
+
+    fn pending(&self) -> impl Iterator<Item = &Kept<R>> {
+        self.kept.iter().filter(|kept| R::waits(&kept.state))
+    }
+}
+
+/// What the threads share of the boxes of one kind.
+pub(crate) struct AskedShared<R: Asked> {
+    requests: Mutex<Requests<R>>,
+    /// Told at each answer.
+    answered: Condvar,
+    /// Something changed since the main thread last looked.
+    changed: AtomicBool,
+    ended: AtomicBool,
+    tell: Tell<R>,
+}
+
+impl<R: Asked> core::fmt::Debug for AskedShared<R> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AskedShared").finish_non_exhaustive()
+    }
+}
+
+impl<R: Asked> AskedShared<R> {
+    pub(crate) fn new(tell: Tell<R>) -> Self {
+        Self {
+            requests: Mutex::new(Requests {
+                last: 0,
+                kept: VecDeque::new(),
+            }),
+            answered: Condvar::new(),
+            changed: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            tell,
+        }
+    }
+
+    /// Asks `asked` over `parent`, in `state`: the number of the request. At most `queue` of them wait
+    /// for an answer; the oldest answers past `answers_kept` are forgotten.
+    pub(crate) fn ask(
+        &self,
+        parent: Option<WindowId>,
+        asked: R,
+        state: R::State,
+        [queue, answers_kept]: [u32; 2],
+    ) -> Result<u64, EngineError> {
+        let mut requests = self.requests.locked();
+        let pending = requests.pending().count();
+        if t3dd_base::saturated_u32(pending) >= queue {
+            return Err(busy());
+        }
+        let mut answers = requests.kept.len() - pending;
+        while t3dd_base::saturated_u32(answers) >= answers_kept.max(1) {
+            let oldest = requests.kept.iter().position(|kept| !R::waits(&kept.state));
+            if let Some(oldest) = oldest {
+                requests.kept.remove(oldest);
+            }
+            answers -= 1;
+        }
+        requests.last += 1;
+        let request = requests.last;
+        requests.kept.push_back(Kept {
+            request,
+            state,
+            parent,
+            asked: Arc::new(asked),
+        });
+        drop(requests);
+        self.changed.store(true, Ordering::Release);
+        // The module stopped meanwhile: nothing would answer it any more.
+        if self.ended.load(Ordering::Acquire) {
+            self.answer(request, None, AnswerOrigin::System);
+        }
+        Ok(request)
+    }
+
+    /// Refuses one more when `queue` of them wait for an answer.
+    pub(crate) fn has_room(&self, queue: u32) -> Result<(), EngineError> {
+        let pending = self.requests.locked().pending().count();
+        if t3dd_base::saturated_u32(pending) >= queue {
+            return Err(busy());
+        }
+        Ok(())
+    }
+
+    /// Where `request` stands; none when it is not kept.
+    pub(crate) fn view(&self, request: u64) -> Option<Kept<R>> {
+        self.requests.locked().of(request).cloned()
+    }
+
+    /// Where `request` stands once it is answered, or after `timeout`; none when it is not kept.
+    pub(crate) fn waited(&self, request: u64, timeout: Duration) -> Option<R::State> {
+        let requests = self.requests.locked();
+        let (mut requests, _) =
+            self.answered
+                .wait_timeout_while_locked(requests, timeout, |requests| {
+                    requests
+                        .of(request)
+                        .is_some_and(|kept| R::waits(&kept.state))
+                });
+        requests.of(request).map(|kept| kept.state.clone())
+    }
+
+    /// The box `request` is answered by `choice`, or by what loses nothing with none; written,
+    /// then told. One answer alone is taken, the first.
+    pub(crate) fn answer(
+        &self,
+        request: u64,
+        choice: Option<R::Choice>,
+        origin: AnswerOrigin,
+    ) -> bool {
+        let answer = {
+            let mut requests = self.requests.locked();
+            let kept = requests.of(request).filter(|kept| R::waits(&kept.state));
+            let Some(kept) = kept else {
+                return false;
+            };
+            let answer = kept.asked.answer(choice, origin);
+            kept.state = R::answered(answer.clone());
+            answer
+        };
+        self.answered.notify_all();
+        self.changed.store(true, Ordering::Release);
+        (self.tell)(request, answer);
+        true
+    }
+
+    /// The requests that wait for an answer, the oldest first.
+    pub(crate) fn pending(&self) -> Vec<Kept<R>> {
+        self.requests.locked().pending().cloned().collect()
+    }
+
+    /// The module stops: every box is answered by what loses nothing.
+    pub(crate) fn end(&self) {
+        self.ended.store(true, Ordering::Release);
+        for view in self.pending() {
+            self.answer(view.request, None, AnswerOrigin::System);
+        }
+    }
+}
+
+/// What the main thread reads and writes.
+#[cfg(any(target_os = "macos", test))]
+impl<R: Asked> AskedShared<R> {
+    /// Whether the module stopped.
+    pub(crate) fn ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
+    }
+
+    /// Whether something changed since the last call. Allocates nothing.
+    pub(crate) fn take_changed(&self) -> bool {
+        self.changed.load(Ordering::Acquire) && self.changed.swap(false, Ordering::AcqRel)
+    }
+
+    /// Writes that `request` is `state` now, unless it was answered meanwhile: whether it was not.
+    pub(crate) fn say(&self, request: u64, state: R::State) -> bool {
+        let mut requests = self.requests.locked();
+        let kept = requests.of(request).filter(|kept| R::waits(&kept.state));
+        kept.map(|kept| kept.state = state).is_some()
+    }
+
+    /// Whether `request` still waits for an answer.
+    pub(crate) fn waits(&self, request: u64) -> bool {
+        self.view(request).is_some_and(|kept| R::waits(&kept.state))
+    }
+}
+
+/// The refusal of one box too many.
+fn busy() -> EngineError {
+    EngineError::new(
+        codes::BUSY,
+        t3dd_base::message!("too many boxes of the system wait for an answer";
+            hint = "answer or close one, or raise system_ui.os_dialog.queue"),
+    )
+}
+
+impl SystemUi {
+    /// The window a box is attached to: `asked` when it is known, else the window in use, else the
+    /// first one open. None when none is open.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of `WindowClient::window`.
+    pub(crate) fn parent_of(
+        &self,
+        asked: Option<WindowId>,
+    ) -> Result<Option<WindowId>, EngineError> {
+        if let Some(parent) = asked {
+            self.known(parent)?;
+            return Ok(Some(parent));
+        }
+        let mut windows = Vec::new();
+        let _being_written = self.windows.windows(&mut windows);
+        let open = || windows.iter().filter(|window| window.created);
+        Ok(open()
+            .find(|window| window.focused)
+            .or_else(|| open().next())
+            .map(|window| window.id))
+    }
+
+    /// `system_ui.os_dialog.queue` and `system_ui.os_dialog.answers_kept`.
+    pub(crate) fn asked_rooms(&self) -> [u32; 2] {
+        let values = self.shared.values.load();
+        [values.os_dialog.queue, values.os_dialog.answers_kept]
+    }
+}

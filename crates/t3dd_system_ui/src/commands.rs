@@ -1,6 +1,8 @@
 //! The commands of the domain `system_ui` and its event.
 
-pub(crate) use set::{BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, path_name, window_of};
+pub(crate) use set::{
+    BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, file_dialog_path, path_name, window_of,
+};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
@@ -24,6 +26,12 @@ mod set {
     /// served, else `absent`.
     pub(crate) const fn path_name(served: bool) -> &'static str {
         if served { "system" } else { "absent" }
+    }
+
+    /// Fixed (format): the way a box of files takes, in a command: `system` where it is served, else
+    /// `blocked`: the interface draws none in its place.
+    pub(crate) const fn file_dialog_path(served: bool) -> &'static str {
+        if served { "system" } else { "blocked" }
     }
 
     /// An exit from the full screen a command asked, not finished yet.
@@ -56,6 +64,11 @@ mod set {
         pub alert: String,
         /// The alerts that wait for an answer.
         pub alerts_waiting: u32,
+        /// The way a box of files takes: `system`, or `blocked` where the engine shows none yet.
+        #[reflect(trusted)]
+        pub file_dialog: String,
+        /// The boxes of files that wait for an answer.
+        pub file_dialogs_waiting: u32,
         /// The rows the system refused, or moved the buttons off.
         pub buttons_unplaced: u64,
         /// The full screens in which the header could not be held.
@@ -90,7 +103,7 @@ mod set {
         }
     }
 
-    /// The headers of the interface and the alerts of the system: served or not.
+    /// The headers of the interface, the alerts and the boxes of files of the system: served or not.
     ///
     /// Then what did not go as asked.
     #[command(name = "system_ui.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
@@ -104,6 +117,8 @@ mod set {
                 reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
                 alert: path_name(available).to_owned(),
                 alerts_waiting: t3dd_base::saturated_u32(state.ui.alerts().len()),
+                file_dialog: file_dialog_path(available).to_owned(),
+                file_dialogs_waiting: t3dd_base::saturated_u32(state.ui.file_dialogs().len()),
                 buttons_unplaced: count(&counts.unplaced),
                 full_screen_unheld: count(&counts.unheld),
                 full_screen_bar_not_hidden: count(&counts.bar_not_hidden),

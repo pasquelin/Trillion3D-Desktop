@@ -9,17 +9,18 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::allocations_of;
 use t3dd_platform::{DisplayKey, HeaderWindow, HeaderWindows, WindowId};
 
-use super::line::{AlertsBridge, AlertsLine, Opening, Pressed};
 use crate::alert::tests::{Heard, ask, delete, shared};
 use crate::alert::{AlertAnswer, AlertOrigin, AlertRequest, AlertShared, AlertState};
 use crate::settings::Values;
+use crate::shell::SystemPart;
+use crate::shell::sheet::{Chosen, Opening, SheetsBridge, SheetsLine};
 use crate::state::Shared;
 
 /// What the system of the tests was asked, and what it answers.
 #[derive(Default)]
 struct System {
     /// The alerts on the screen, and what receives their button.
-    shown: Vec<(u64, Pressed)>,
+    shown: Vec<(u64, Chosen<AlertRequest>)>,
     /// The alerts taken away.
     closed: Vec<u64>,
     /// The answer to an alert to show, when it is not that it shows.
@@ -32,13 +33,13 @@ struct System {
 #[derive(Clone, Default)]
 struct Double(Rc<RefCell<System>>);
 
-impl AlertsBridge for Double {
+impl SheetsBridge<AlertRequest> for Double {
     fn open(
         &mut self,
         request: u64,
         _: &dyn HeaderWindow,
         _: &AlertRequest,
-        pressed: Pressed,
+        pressed: Chosen<AlertRequest>,
     ) -> Opening {
         let mut system = self.0.borrow_mut();
         if let Some(refuses) = system.refuses {
@@ -86,7 +87,7 @@ impl HeaderWindows for Double {
 
 /// The line over the double.
 struct Tried {
-    line: AlertsLine,
+    line: SheetsLine<AlertRequest>,
     system: Double,
     alerts: Arc<AlertShared>,
     heard: Heard,
@@ -98,7 +99,7 @@ impl Tried {
         let system = Double::default();
         let values = Arc::new(Shared::new(1, Values::default()));
         Self {
-            line: AlertsLine::new(Arc::clone(&alerts), values, Box::new(system.clone())),
+            line: SheetsLine::new(Arc::clone(&alerts), values, Box::new(system.clone())),
             system,
             alerts,
             heard,
@@ -123,7 +124,7 @@ impl Tried {
     fn press(&self, button: u32) {
         let system = self.system.0.borrow();
         let (_, pressed) = system.shown.first().unwrap_or_else(|| panic!("an alert"));
-        pressed(button);
+        pressed(Some(button));
     }
 
     fn state(&self, request: u64) -> Option<AlertState> {

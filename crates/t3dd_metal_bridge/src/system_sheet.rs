@@ -1,0 +1,98 @@
+//! A box of the system attached to a window, as a sheet: an alert
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md`)
+//! or a box of files
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md`).
+//!
+//! The box is made by the caller; this module attaches it to the window and takes it away. Every
+//! message is a safe method of `objc2-app-kit`, on the main thread; the view is taken from the handle
+//! by the one conversion the surface uses (P169, P170), and no `unsafe` is here.
+
+use block2::RcBlock;
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_app_kit::{NSAlert, NSModalResponse, NSModalResponseAbort, NSSavePanel, NSWindow};
+use raw_window_handle::{RawWindowHandle, WindowHandle};
+
+use crate::BridgeError;
+use crate::surface::{appkit_view, view_of};
+
+/// What receives the code of the end of a box, on the main thread.
+pub type SheetEnded = Box<dyn Fn(NSModalResponse)>;
+
+/// A box of the system to attach.
+#[derive(Debug)]
+pub enum SystemBox {
+    /// An alert.
+    Alert(Retained<NSAlert>),
+    /// A box to save a file, or to open files or a folder, which AppKit makes of the same class.
+    Files(Retained<NSSavePanel>),
+}
+
+/// A box attached to its window: it keeps both alive until [`Sheet::close`].
+#[derive(Debug)]
+pub struct Sheet {
+    shown: SystemBox,
+    parent: Retained<NSWindow>,
+}
+
+impl Sheet {
+    /// Takes the box away from its window, if the system still shows it: its end is then told with a
+    /// code no choice of a person has.
+    pub fn close(self) {
+        match &self.shown {
+            SystemBox::Alert(alert) => end(&self.parent, &alert.window()),
+            SystemBox::Files(panel) => end(&self.parent, panel),
+        }
+    }
+}
+
+/// Ends `sheet`, if it is still attached to `parent`.
+fn end(parent: &NSWindow, sheet: &NSWindow) {
+    if sheet.sheetParent().is_some() {
+        parent.endSheet_returnCode(sheet, NSModalResponseAbort);
+    }
+}
+
+/// What became of a box to attach.
+#[derive(Debug)]
+pub enum SheetOpening {
+    /// It shows.
+    Open(Sheet),
+    /// Another sheet is on the window: nothing is asked, try again once it is gone.
+    Busy,
+    /// The view is in no window.
+    NoWindow,
+}
+
+/// Attaches `shown` to `window` and returns at once; `ended` receives the code of its end.
+///
+/// The run loop enters no special mode: the main thread is not held. Refused: a handle of another
+/// kind than AppKit (`gpu.surface.window_kind_unsupported`).
+pub fn open_sheet(
+    window: &WindowHandle<'_>,
+    _main: MainThreadMarker,
+    shown: SystemBox,
+    ended: SheetEnded,
+) -> Result<SheetOpening, BridgeError> {
+    let RawWindowHandle::AppKit(handle) = window.as_raw() else {
+        return Err(BridgeError::WindowKindUnsupported);
+    };
+    let view = appkit_view(view_of(handle.ns_view, window))?;
+    let Some(parent) = view.window() else {
+        return Ok(SheetOpening::NoWindow);
+    };
+    if parent.attachedSheet().is_some() {
+        return Ok(SheetOpening::Busy);
+    }
+    // AppKit copies the block, and lets it go once it is called.
+    let ended = RcBlock::new(move |code: NSModalResponse| ended(code));
+    match &shown {
+        SystemBox::Alert(alert) => {
+            alert.beginSheetModalForWindow_completionHandler(&parent, Some(&ended));
+        }
+        SystemBox::Files(panel) => {
+            panel.beginSheetModalForWindow_completionHandler(&parent, &ended);
+        }
+    }
+    Ok(SheetOpening::Open(Sheet { shown, parent }))
+}

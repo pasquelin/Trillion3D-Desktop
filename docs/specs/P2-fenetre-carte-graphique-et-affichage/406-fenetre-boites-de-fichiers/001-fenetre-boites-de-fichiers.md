@@ -2,7 +2,7 @@
 
 - **Famille** : P2
 - **État** : PAS FAIT
-- **Ce que c'est** : le temps de la fenêtre pour le service « boîtes de fichiers » de `system_ui` (contenu non décrit dans le découpage)
+- **Ce que c'est** : le temps de la fenêtre pour le service « boîtes de fichiers » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
 
@@ -12,15 +12,69 @@ Source :
 - `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/033-presentation-questions-pour-le-mainteneur.md`
 
 - **Lot** : `fenetre-boites-fichiers`
-- **Contenu** : non dit dans le découpage. Ce que l'éditeur en attend : « chaque service de `system_ui` remplace l'écriture de l'éditeur, dans le même temps » ; le service ici : boîtes de fichiers.
-- **Fichiers** : non dit dans le découpage
-- **Dépend de** : non dit dans le découpage
-- **Critère de fin** : non dit dans le découpage
+- **Contenu** : non dit dans le découpage ; écrit ci-dessous. Ce que l'éditeur en attend : « chaque service de `system_ui` remplace l'écriture de l'éditeur, dans le même temps » ; le service ici : boîtes de fichiers.
+- **Fichiers** : non dit dans le découpage ; écrit ci-dessous
+- **Dépend de** : non dit dans le découpage ; écrit ci-dessous
+- **Critère de fin** : non dit dans le découpage ; écrit ci-dessous
 - **Débloque** : la spec 244 du plan (`editeur-services-systeme`, un temps par service)
+
+## Contenu, tiré de la présentation validée
+
+Les renvois 14.x nomment des parties validées de la présentation (`011-affichage-a-l-ecran-et-latence`). Leur texte complet a été retiré par le commit `6e98e0341`. Lis-le par `git show 6e98e0341^:<dossier de la spec 011>/amendements/014-…`.
+
+| Partie | Ce que ce lot en fait |
+|--------|------------------------|
+| 14.1 | Le service vit dans le module `system_ui`. Éteint, il ne coûte rien. |
+| 14.6 | macOS : la boîte du système pour ouvrir, enregistrer ou choisir un dossier, en feuille de la fenêtre. Ailleurs : `blocked`, avec sa raison. Le moteur ne dessine jamais la sienne. |
+| 14.7 | Une boîte ouverte ne tient pas le fil principal. Une seule par fenêtre, les autres en file bornée. |
+| 14.8 | Commandes `system_ui.file_dialog.create`, `.wait` et `.destroy` ; leurs deux événements ; `system_ui.status` dit le chemin pris. |
+| 14.16 | Chaque réponse porte son origine. |
+
+**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/file_dialog_test_support.rs`, `src/asked.rs`, `src/shell/sheet.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` ; `tools/crates.tsv` et la carte des crates.
+
+**Dépend de** : `fenetre-alertes-notifications` (spec 405) : les réglages communs, la ligne du fil principal, la file des demandes.
+
+**Essais nommés** (14.7 et 14.12) : `file_dialog_never_blocks_the_main_loop`, `file_dialog_answer_carries_its_origin`.
+
+## Critère de fin
+
+1. Une boîte de fichiers du système s'ouvre en feuille sous macOS (14.12), pour chacune des trois sortes.
+2. Chaque essai nommé est vert, et sa faute a été vue rouge.
+3. Au repos, le service n'alloue rien et ne demande aucun réveil.
+4. Aucun `unsafe` neuf.
+5. Sous Windows et Linux, tout compile. Le service répond `blocked` et sa raison.
+
+## Précisions écrites par ce lot
+
+1. **La boîte est faite par AppKit, sans `rfd`** (14.6 nommait `rfd`). `rfd` 0.18 ne sait pas fermer une boîte par une commande, ce que 14.8 exige. Les appels sont tous sûrs : aucun `unsafe` neuf.
+2. **Une ligne de plus dans les dépendances** : `objc2-uniform-type-identifiers` 0.3.2, qui nomme les sortes de fichiers permises. `rfd` la tire déjà : aucun paquet neuf à télécharger. Licence : Zlib, Apache-2.0 ou MIT.
+3. **La file des demandes et la ligne des feuilles servent les alertes et les boîtes de fichiers** (`src/asked.rs`, `src/shell/sheet.rs`), écrites une fois. Les types publics et les commandes des alertes ne changent pas.
+4. **Les contrats vivent dans `t3dd_system_ui`**, et non dans `t3dd_platform` (14.1), comme ceux des alertes.
+5. **`kind` vaut `open`, `save` ou `folder`.** `many` permet plusieurs fichiers, avec `open` seulement. Sans aucun champ, la commande demande un fichier à ouvrir.
+6. **Aucune commande ne choisit un fichier.** Une commande demande une boîte, la lit, l'attend ou la ferme. Des chemins viennent toujours d'une personne. Une IA qui connaît le chemin le donne à la commande qui ouvre ou enregistre, sans boîte.
+7. **La boîte ne lit et n'écrit aucun fichier.** Le système demande lui-même l'accord de la personne avant de prendre le nom d'un fichier qui existe.
+8. **`system_ui.file_dialog.list`** s'ajoute à la table de 14.8, comme pour les alertes : une IA lit ainsi ce qui attend une personne (PIL-4).
+9. **`blocked` ne crée aucune demande.** Le moteur ne dessine pas de boîte à la place : rien ne répondrait. En Rust, `open_file_dialog` rend alors `system_ui.unavailable`.
+10. **Une boîte que le système ne peut pas montrer** (aucune fenêtre du système) est annulée, avec l'origine « système ». Elle n'attend jamais sans fin.
+11. **Le titre s'écrit dans le message de la boîte** : une feuille de macOS n'a pas de barre de titre.
+12. **Les filtres s'additionnent sous macOS** : la boîte grise les autres fichiers, et ne montre pas le nom d'un filtre.
+13. **Les réglages sont ceux des alertes** (`system_ui.os_dialog.*`). Leurs bornes comptent les alertes et les boîtes de fichiers à part.
+14. **Une boîte attend la fin d'une alerte de la même fenêtre** : elle s'essaie de nouveau toutes les `look_every_ms`. La boucle ne se réveille pour cela que pendant cette attente.
+15. **La réponse se lit par le numéro de la demande** (`SystemUi::file_dialog`), et un événement la dit. L'anneau de texte de l'interface (`FilesChosen`, 14.6) n'existe pas encore : les chemins y passeront quand il existera.
+
+## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
+
+1. La feuille : [`beginSheetModal(for:completionHandler:)`](https://developer.apple.com/documentation/appkit/nssavepanel/beginsheetmodal(for:completionhandler:)). « The completion handler block runs after the user dismisses the panel ».
+2. Ouvrir : [`NSOpenPanel`](https://developer.apple.com/documentation/appkit/nsopenpanel). Le système dessine la boîte dans un autre processus, et donne au programme l'accès au fichier choisi.
+3. Les chemins : [`urls`](https://developer.apple.com/documentation/appkit/nsopenpanel/urls) pour ouvrir, [`url`](https://developer.apple.com/documentation/appkit/nssavepanel/url) pour enregistrer.
+4. Les sortes de fichiers : [`allowedContentTypes`](https://developer.apple.com/documentation/appkit/nssavepanel/allowedcontenttypes) (macOS 11 et plus).
+5. La fermer : [`endSheet(_:returnCode:)`](https://developer.apple.com/documentation/appkit/nswindow/endsheet(_:returncode:)).
 
 ## Attend
 
-- Aucune question au mainteneur n'est citée pour ce lot dans les fichiers lus.
+- **Windows** : la question 12 (ouverte) tient la ligne du fil principal sous Windows. Sans elle, une boîte n'a pas de fenêtre parente. Le fil `t3dd-os-dialog`, le réglage `system_ui.os_dialog_class` et le refus `system_ui.os_box_not_closable` (14.7, 14.8) arrivent avec cette part.
+- **Linux** : l'accord de téléchargement d'`ashpd` 0.14.3 et de `zbus` 6.5.0, critère de départ du lot (14.12, DEC-276 (4)). Le portail du bureau, puis `zenity`, en dépendent.
+- L'événement `system_ui.os_box_opened` (14.6, demande 26 (g)) appartient à `fenetre-surfaces`.
 
 ## Rapport
 

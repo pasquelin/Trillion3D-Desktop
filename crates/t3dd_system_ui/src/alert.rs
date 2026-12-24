@@ -1,24 +1,19 @@
 //! The alerts of the system
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md`):
 //! a question or a word to a person, in a box the system draws over a window. Here are the request,
-//! its checks, and what the threads share; the main thread shows it (`shell::alert`).
+//! its checks and its answers; the main thread shows it (`shell::alert`).
 //!
 //! Two rules hold for each alert. The button Enter presses never loses work. No command chooses a
 //! button: a command reads an alert or closes it, which answers the button that loses nothing.
 //!
-//! Nothing waits for an answer but `system_ui.alert.wait`, on a thread of work. The mutex is taken when
-//! an alert is asked, answered or read alone, never at an image; at rest the main thread reads one
-//! flag.
+//! What waits, and for how long an answer is kept: `asked`.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-use core::time::Duration;
-use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 
-use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_base::{EngineError, ErrorMessage};
 use t3dd_platform::WindowId;
 
+use crate::asked::{AnswerOrigin, Asked, AskedShared, Kept};
 use crate::codes;
 use crate::state::SystemUi;
 
@@ -186,35 +181,7 @@ impl AlertRequest {
 }
 
 /// Who answered an alert.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum AlertOrigin {
-    /// A person, on a button of the alert.
-    Person,
-    /// The program or a command, which closed it.
-    Command,
-    /// Nobody: its window closed, or the module stopped.
-    System,
-}
-
-impl AlertOrigin {
-    /// Fixed (format): its name in a command.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Person => "person",
-            Self::Command => "command",
-            Self::System => "system",
-        }
-    }
-
-    /// Fixed (format): its word in an event.
-    pub const fn word(self) -> u64 {
-        match self {
-            Self::Person => 0,
-            Self::Command => 1,
-            Self::System => 2,
-        }
-    }
-}
+pub type AlertOrigin = AnswerOrigin;
 
 /// The answer to an alert.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -272,194 +239,29 @@ pub struct AlertView {
     pub alert: Arc<AlertRequest>,
 }
 
-/// What tells the other threads an answer: the request, then the answer.
-pub(crate) type AlertTell = Box<dyn Fn(u64, AlertAnswer) + Send + Sync>;
+impl Asked for AlertRequest {
+    type Choice = u32;
+    type Answer = AlertAnswer;
+    type State = AlertState;
 
-/// The requests: the last number given, and those kept, the oldest first.
-#[derive(Default)]
-struct Requests {
-    last: u64,
-    kept: VecDeque<AlertView>,
-}
-
-impl Requests {
-    fn of(&mut self, request: u64) -> Option<&mut AlertView> {
-        self.kept.iter_mut().find(|kept| kept.request == request)
+    fn answer(&self, button: Option<u32>, origin: AlertOrigin) -> AlertAnswer {
+        AlertAnswer {
+            button: button.unwrap_or_else(|| self.safe_button()),
+            origin,
+        }
     }
 
-    fn pending(&self) -> impl Iterator<Item = &AlertView> {
-        self.kept
-            .iter()
-            .filter(|kept| kept.state.answer().is_none())
+    fn answered(answer: AlertAnswer) -> AlertState {
+        AlertState::Answered(answer)
+    }
+
+    fn waits(state: &AlertState) -> bool {
+        state.answer().is_none()
     }
 }
 
 /// What the threads share of the alerts.
-pub(crate) struct AlertShared {
-    requests: Mutex<Requests>,
-    /// Told at each answer.
-    answered: Condvar,
-    /// Something changed since the main thread last looked.
-    changed: AtomicBool,
-    ended: AtomicBool,
-    tell: AlertTell,
-}
-
-impl core::fmt::Debug for AlertShared {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("AlertShared").finish_non_exhaustive()
-    }
-}
-
-impl AlertShared {
-    pub(crate) fn new(tell: AlertTell) -> Self {
-        Self {
-            requests: Mutex::default(),
-            answered: Condvar::new(),
-            changed: AtomicBool::new(false),
-            ended: AtomicBool::new(false),
-            tell,
-        }
-    }
-
-    /// Asks `alert` over `parent`, in `state`: the number of the request. At most `queue` alerts wait
-    /// for an answer; the oldest answers past `answers_kept` are forgotten.
-    fn ask(
-        &self,
-        parent: Option<WindowId>,
-        alert: AlertRequest,
-        state: AlertState,
-        [queue, answers_kept]: [u32; 2],
-    ) -> Result<u64, EngineError> {
-        let mut requests = self.requests.locked();
-        let pending = requests.pending().count();
-        if t3dd_base::saturated_u32(pending) >= queue {
-            return Err(busy());
-        }
-        let mut answers = requests.kept.len() - pending;
-        while t3dd_base::saturated_u32(answers) >= answers_kept.max(1) {
-            let oldest = requests
-                .kept
-                .iter()
-                .position(|kept| kept.state.answer().is_some());
-            if let Some(oldest) = oldest {
-                requests.kept.remove(oldest);
-            }
-            answers -= 1;
-        }
-        requests.last += 1;
-        let request = requests.last;
-        requests.kept.push_back(AlertView {
-            request,
-            state,
-            parent,
-            alert: Arc::new(alert),
-        });
-        drop(requests);
-        self.changed.store(true, Ordering::Release);
-        Ok(request)
-    }
-
-    /// Refuses one more alert when `queue` of them wait for an answer.
-    fn has_room(&self, queue: u32) -> Result<(), EngineError> {
-        let pending = self.requests.locked().pending().count();
-        if t3dd_base::saturated_u32(pending) >= queue {
-            return Err(busy());
-        }
-        Ok(())
-    }
-
-    /// Where `request` stands; none when it is not kept.
-    pub(crate) fn view(&self, request: u64) -> Option<AlertView> {
-        self.requests.locked().of(request).cloned()
-    }
-
-    /// Where `request` stands once it is answered, or after `timeout`; none when it is not kept.
-    pub(crate) fn waited(&self, request: u64, timeout: Duration) -> Option<AlertState> {
-        let requests = self.requests.locked();
-        let (mut requests, _) =
-            self.answered
-                .wait_timeout_while_locked(requests, timeout, |requests| {
-                    requests
-                        .of(request)
-                        .is_some_and(|kept| kept.state.answer().is_none())
-                });
-        requests.of(request).map(|kept| kept.state)
-    }
-
-    /// The alert `request` is answered by the button `button`, or by the one that loses nothing with
-    /// none; written, then told. One answer alone is taken, the first.
-    pub(crate) fn answer(&self, request: u64, button: Option<u32>, origin: AlertOrigin) -> bool {
-        let answer = {
-            let mut requests = self.requests.locked();
-            let kept = requests
-                .of(request)
-                .filter(|kept| kept.state.answer().is_none());
-            let Some(kept) = kept else {
-                return false;
-            };
-            let button = button.unwrap_or_else(|| kept.alert.safe_button());
-            let answer = AlertAnswer { button, origin };
-            kept.state = AlertState::Answered(answer);
-            answer
-        };
-        self.answered.notify_all();
-        self.changed.store(true, Ordering::Release);
-        (self.tell)(request, answer);
-        true
-    }
-
-    /// The alerts that wait for an answer, the oldest first.
-    pub(crate) fn pending(&self) -> Vec<AlertView> {
-        self.requests.locked().pending().cloned().collect()
-    }
-
-    /// The module stops: every alert is answered by the button that loses nothing.
-    pub(crate) fn end(&self) {
-        self.ended.store(true, Ordering::Release);
-        for view in self.pending() {
-            self.answer(view.request, None, AlertOrigin::System);
-        }
-    }
-}
-
-/// What the main thread reads and writes.
-#[cfg(any(target_os = "macos", test))]
-impl AlertShared {
-    /// Whether the module stopped.
-    pub(crate) fn ended(&self) -> bool {
-        self.ended.load(Ordering::Acquire)
-    }
-
-    /// Whether something changed since the last call. Allocates nothing.
-    pub(crate) fn take_changed(&self) -> bool {
-        self.changed.load(Ordering::Acquire) && self.changed.swap(false, Ordering::AcqRel)
-    }
-
-    /// Writes that `request` is `state` now, unless it was answered meanwhile: whether it was not.
-    pub(crate) fn say(&self, request: u64, state: AlertState) -> bool {
-        let mut requests = self.requests.locked();
-        let kept = requests
-            .of(request)
-            .filter(|kept| kept.state.answer().is_none());
-        kept.map(|kept| kept.state = state).is_some()
-    }
-
-    /// Whether `request` still waits for an answer.
-    pub(crate) fn waits(&self, request: u64) -> bool {
-        self.view(request)
-            .is_some_and(|kept| kept.state.answer().is_none())
-    }
-}
-
-/// The refusal of one alert too many.
-fn busy() -> EngineError {
-    EngineError::new(
-        codes::BUSY,
-        t3dd_base::message!("too many alerts wait for an answer";
-            hint = "answer or close one, or raise system_ui.os_dialog.queue"),
-    )
-}
+pub(crate) type AlertShared = AskedShared<AlertRequest>;
 
 /// The refusal of a request that is not kept, or answered.
 pub(crate) fn unknown_alert() -> EngineError {
@@ -489,7 +291,7 @@ impl SystemUi {
         } else {
             AlertState::Absent
         };
-        let request = self.alerts.ask(parent, alert, state, self.alert_rooms())?;
+        let request = self.alerts.ask(parent, alert, state, self.asked_rooms())?;
         self.windows.wake_loop();
         Ok(request)
     }
@@ -501,18 +303,8 @@ impl SystemUi {
     ) -> Result<Option<WindowId>, EngineError> {
         self.running()?;
         alert.checked()?;
-        self.alerts.has_room(self.alert_rooms()[0])?;
-        if let Some(parent) = alert.parent {
-            self.known(parent)?;
-            return Ok(Some(parent));
-        }
-        let mut windows = Vec::new();
-        let _being_written = self.windows.windows(&mut windows);
-        let open = || windows.iter().filter(|window| window.created);
-        let parent = open()
-            .find(|window| window.focused)
-            .or_else(|| open().next())
-            .map(|window| window.id);
+        self.alerts.has_room(self.asked_rooms()[0])?;
+        let parent = self.parent_of(alert.parent)?;
         if parent.is_none() && self.available {
             return Err(EngineError::new(
                 codes::ALERT_INVALID,
@@ -531,7 +323,13 @@ impl SystemUi {
 
     /// The alerts that wait for an answer, the oldest first.
     pub fn alerts(&self) -> Vec<AlertView> {
-        self.alerts.pending()
+        let view = |kept: Kept<AlertRequest>| AlertView {
+            request: kept.request,
+            state: kept.state,
+            parent: kept.parent,
+            alert: kept.asked,
+        };
+        self.alerts.pending().into_iter().map(view).collect()
     }
 
     /// Closes the alert `request`: its answer is the button that loses nothing. Nothing when it is
@@ -562,12 +360,12 @@ impl SystemUi {
         origin: AlertOrigin,
     ) -> Result<(), EngineError> {
         let view = self.alerts.view(request).ok_or_else(unknown_alert)?;
-        let count = t3dd_base::saturated_u32(view.alert.count());
+        let count = t3dd_base::saturated_u32(view.asked.count());
         if view.state != AlertState::Absent || button >= count {
             return Err(unknown_alert());
         }
-        let chosen = button != view.alert.safe_button();
-        if view.alert.person_only && chosen && origin != AlertOrigin::Person {
+        let chosen = button != view.asked.safe_button();
+        if view.asked.person_only && chosen && origin != AlertOrigin::Person {
             return Err(EngineError::new(
                 codes::ALERT_PERSON_ONLY,
                 t3dd_base::message!("a person alone may choose this button";
@@ -580,16 +378,15 @@ impl SystemUi {
             Err(unknown_alert())
         }
     }
-
-    /// `system_ui.os_dialog.queue` and `system_ui.os_dialog.answers_kept`.
-    fn alert_rooms(&self) -> [u32; 2] {
-        let values = self.shared.values.load();
-        [values.os_dialog.queue, values.os_dialog.answers_kept]
-    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use core::time::Duration;
+    use std::sync::Mutex;
+
+    use t3dd_base::sync::MutexThroughPoison;
+
     use super::*;
 
     pub(crate) fn button(words: &str, role: AlertRole) -> AlertButton {

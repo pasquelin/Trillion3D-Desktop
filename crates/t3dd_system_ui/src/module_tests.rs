@@ -163,6 +163,7 @@ fn system_ui_off_costs_nothing() {
     let line_gone = || {
         std::sync::Arc::strong_count(&kept.shared) == 1
             && std::sync::Arc::strong_count(&kept.alerts) == 1
+            && std::sync::Arc::strong_count(&kept.file_dialogs) == 1
     };
     assert!(!line_gone());
     let _ = hosted
@@ -185,6 +186,9 @@ fn system_ui_off_costs_nothing() {
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     let alert = crate::alert::tests::delete(false);
     let refused = kept.open_alert(alert).map_err(|error| error.code);
+    assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
+    let files = kept.open_file_dialog(crate::FileDialogRequest::default());
+    let refused = files.map_err(|error| error.code);
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     assert_own_refused(&hosted, t3dd_platform::codes::HEADER_NEEDS_SYSTEM_UI);
 }
@@ -334,4 +338,66 @@ fn notification_refusal_is_said_never_drawn() {
     assert!(windows.is_empty(), "nothing drawn");
     let list = hosted.call("system_ui.alert.list", "{}");
     assert!(!list.contains("The import is done"), "{list}");
+}
+
+/// Where the system is served, a box of files is asked, and one that cannot show (the windows of the
+/// reference loop are none of the system) is cancelled by the system. Elsewhere it is blocked, by its
+/// name, and nothing is asked.
+#[test]
+fn a_box_of_files_answers_on_every_system() {
+    let mut hosted = Hosted::new();
+    let _window = hosted.window(WindowHeader::System);
+    let served = cfg!(target_os = "macos");
+    let path = if served { "system" } else { "blocked" };
+    let status = hosted.call("system_ui.status", "{}");
+    assert!(
+        status.contains(&format!("\"file_dialog\":\"{path}\"")),
+        "{status}"
+    );
+    let asked = hosted.call("system_ui.file_dialog.create", "{\"kind\":\"folder\"}");
+    assert!(asked.contains(&format!("\"path\":\"{path}\"")), "{asked}");
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    if served {
+        assert!(asked.contains("\"request\":\"1\""), "{asked}");
+        let of = ui.clone();
+        hosted.serves_until("the box is cancelled", |_| {
+            of.file_dialog(1)
+                .is_some_and(|state| state.answer().is_some())
+        });
+        let waited = hosted.call(
+            "system_ui.file_dialog.wait",
+            "{\"request\":1,\"timeout_ms\":60000}",
+        );
+        for said in ["\"state\":\"cancelled\"", "\"origin\":\"system\""] {
+            assert!(waited.contains(said), "{said}: {waited}");
+        }
+    } else {
+        let reason = crate::codes::UNAVAILABLE.as_str();
+        assert!(asked.contains(reason), "{asked}");
+        assert!(!asked.contains("\"request\":\"1\""), "{asked}");
+    }
+    assert!(ui.file_dialogs().is_empty());
+    for command in [
+        "system_ui.file_dialog.wait",
+        "system_ui.file_dialog.destroy",
+    ] {
+        let unknown = hosted.call(command, "{\"request\":9}");
+        assert!(
+            unknown.contains(crate::codes::FILE_DIALOG_UNKNOWN.as_str()),
+            "{unknown}"
+        );
+    }
+    for (code, wrong) in [
+        (
+            crate::codes::FILE_DIALOG_INVALID,
+            "{\"kind\":\"folder\",\"many\":true}",
+        ),
+        (
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            "{\"kind\":\"print\"}",
+        ),
+    ] {
+        let refused = hosted.call("system_ui.file_dialog.create", wrong);
+        assert!(refused.contains(code.as_str()), "{refused}");
+    }
 }

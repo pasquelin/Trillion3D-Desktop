@@ -16,6 +16,7 @@ use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
 use crate::alert::AlertShared;
+use crate::file_dialog::FileDialogShared;
 use crate::notification::NotificationShared;
 use crate::settings::{
     ButtonsSettings, FullScreenSettings, HeaderSettings, NotificationSettings, OsDialogSettings,
@@ -86,6 +87,7 @@ impl ModuleDefinition for SystemUiModule {
         declared.resources(&SYSTEM_UI_RESOURCES);
         declared.commands(&crate::commands::SET);
         declared.commands(&crate::alert_commands::SET);
+        declared.commands(&crate::file_dialog_commands::SET);
         declared.commands(&crate::notification_commands::SET);
         Ok(declared)
     }
@@ -108,6 +110,8 @@ impl ModuleDefinition for SystemUiModule {
                 exit_given_up: context.emitter(crate::commands::EXIT_GIVEN_UP.name)?,
             },
             alert_answered: context.emitter(crate::alert_commands::ANSWERED.name)?,
+            file_dialog_answered: context.emitter(crate::file_dialog_commands::ANSWERED.name)?,
+            file_dialog_cancelled: context.emitter(crate::file_dialog_commands::CANCELLED.name)?,
             notification_refused: context.emitter(crate::notification_commands::REFUSED.name)?,
         }))
     }
@@ -119,6 +123,8 @@ struct Prepared {
     values: Values,
     events: Events,
     alert_answered: TopicEmitter,
+    file_dialog_answered: TopicEmitter,
+    file_dialog_cancelled: TopicEmitter,
     notification_refused: TopicEmitter,
 }
 
@@ -162,6 +168,17 @@ impl PreparedModule for Prepared {
             // The interface reads the answer, the main thread shows the next alert.
             loop_client.wake_loop();
         })));
+        let (chosen, cancelled) = (self.file_dialog_answered, self.file_dialog_cancelled);
+        let loop_client = client.clone();
+        let file_dialogs = Arc::new(FileDialogShared::new(Box::new(move |request, answer| {
+            if answer.cancelled() {
+                cancelled.emit([request, answer.origin.word(), 0, 0, 0, 0]);
+            } else {
+                let count = t3dd_base::saturated_u32(answer.paths.len());
+                chosen.emit([request, u64::from(count), 0, 0, 0, 0]);
+            }
+            loop_client.wake_loop();
+        })));
         let refused = self.notification_refused;
         let notifications = Arc::new(NotificationShared::new(
             bundle_identifier(),
@@ -172,6 +189,7 @@ impl PreparedModule for Prepared {
         let ui = SystemUi {
             shared,
             alerts,
+            file_dialogs,
             notifications,
             windows: client.clone(),
             available: cfg!(target_os = "macos"),
@@ -185,6 +203,7 @@ impl PreparedModule for Prepared {
         Ok(Box::new(Running {
             shared: ui.shared,
             alerts: ui.alerts,
+            file_dialogs: ui.file_dialogs,
             client,
         }))
     }
@@ -202,23 +221,30 @@ fn bundle_identifier() -> Option<String> {
     }
 }
 
-/// Hands the loop the line of the headers and of the alerts.
+/// Hands the loop the line of the headers, of the alerts and of the boxes of files.
 #[cfg(target_os = "macos")]
 fn serve(client: &WindowClient, ui: &SystemUi, events: Events) -> Result<(), EngineError> {
-    use crate::shell::alert::{appkit::AppKitAlerts, line::AlertsLine};
+    use crate::shell::appkit::AppKitSheets;
     use crate::shell::header::{
         appkit,
         line::{ButtonsLine, Told},
     };
     use crate::shell::line::SystemLine;
+    use crate::shell::sheet::SheetsLine;
 
     let (shared, alerts) = (Arc::clone(&ui.shared), Arc::clone(&ui.alerts));
+    let file_dialogs = Arc::clone(&ui.file_dialogs);
     client
         .serve_headers(Box::new(move || {
-            let alerts = AlertsLine::new(
+            let alerts = SheetsLine::new(
                 alerts,
                 Arc::clone(&shared),
-                Box::new(AppKitAlerts::default()),
+                Box::new(AppKitSheets::default()),
+            );
+            let file_dialogs = SheetsLine::new(
+                file_dialogs,
+                Arc::clone(&shared),
+                Box::new(AppKitSheets::default()),
             );
             let header = ButtonsLine::new(
                 shared,
@@ -233,7 +259,10 @@ fn serve(client: &WindowClient, ui: &SystemUi, events: Events) -> Result<(), Eng
                     event.emit([slot, u64::from(generation), sends, 0, 0, 0]);
                 }),
             );
-            Box::new(SystemLine { header, alerts })
+            Box::new(SystemLine {
+                header,
+                parts: vec![Box::new(alerts), Box::new(file_dialogs)],
+            })
         }))
         .map_err(|error| error.0)
 }
@@ -249,6 +278,7 @@ fn serve(client: &WindowClient, _ui: &SystemUi, _events: Events) -> Result<(), E
 struct Running {
     shared: Arc<Shared>,
     alerts: Arc<AlertShared>,
+    file_dialogs: Arc<FileDialogShared>,
     client: WindowClient,
 }
 
@@ -279,11 +309,12 @@ impl RunningModule for Running {
     }
 
     /// The loop told that the headers are served no more, the line asked to give everything back; an
-    /// alert that waits is answered by the button that loses nothing.
+    /// alert that waits is answered by the button that loses nothing, a box of files is cancelled.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         self.client.headers_absent();
         self.shared.stopping.store(true, Ordering::Release);
         self.alerts.end();
+        self.file_dialogs.end();
         self.client.wake_loop();
         context.remove_resource(STATE_RESOURCE);
     }
