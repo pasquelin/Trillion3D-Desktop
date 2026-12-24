@@ -109,21 +109,17 @@ Index : [presentation.md](011-presentation-sommaire-et-validation.md)
     dans vos décisions ; l'aperçu garde ses manques (listes dessinées, pas de menu du clic droit du
     système) jusque-là.
 
-19. **(amendement `014-les-surfaces-du-systeme-dec-275`, ajoutée à la reprise, reprise à la passe courte du 30 novembre ; ouverte ; Linux
+19. **(amendement `014-les-surfaces-du-systeme-dec-275`, ajoutée à la reprise, reprise à la passe courte du 30 novembre ; répondue le 2026-12-24 ; Linux
     seulement.) Sous Linux, emprunte-t-on la bibliothèque d'interface du bureau pour avoir les vrais
     menus, alertes, bulles et boutons de fenêtre du système ?**
 
-    **Reportée (DEC-276) : posée au mainteneur au départ du premier lot qu'elle touche,
-    `fenetre-en-tete` (avec la question 12) ; rien de la part Linux de ce lot ne se code avant sa
-    réponse ; la part macOS n'en dépend pas.**
+    **Réponse du mainteneur (2026-12-24) : « Les nôtres (Recommandé) », le choix (a).** Les boîtes de
+    fichiers et les notifications restent celles du bureau, par `ashpd` et `zbus`, qu'il accepte le
+    même jour (« Oui, les deux (Recommandé) ») si le contrôle des licences passe.
 
     **Ce que cela change pour vous.** L'aspect des menus du clic droit, des alertes, des bulles d'aide
     et des trois boutons de fenêtre de l'éditeur sous Linux : celui de l'éditeur web, ou celui du
     bureau GNOME.
-
-    **Cette réponse peut attendre.** Rien n'est écrit pour cette question avant le travail propre à
-    Linux ; la machine d'aujourd'hui est un Mac et ne peut rien en montrer. Vous pouvez répondre au
-    début de ce travail (choix c).
 
     **Pourquoi la question.** Sous Linux, les menus du clic droit, les alertes, les bulles et les
     boutons de fenêtre « du système » ne sont pas fournis par le système lui-même, mais par la
