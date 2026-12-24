@@ -327,6 +327,9 @@ cette position.
 **Les fenêtres filles** (`WindowPlacement::child`). Une fille nomme sa mère et son rôle. Elle se ferme avant
 sa mère, sa surface rendue d'abord. Une fille dont la mère est partie est refusée.
 
+**Une fenêtre que son programme dessine** (`WindowPlacement::own_surface`). Le module `present` ne lui donne
+aucune sortie. Les fenêtres filles de l'éditeur sont dans ce cas.
+
 | Système | Palette | Menu et bulle d'aide | Au-dessus de la mère par |
 |---|---|---|---|
 | Windows | oui | oui | la fenêtre propriétaire du système |
