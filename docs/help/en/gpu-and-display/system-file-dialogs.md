@@ -86,7 +86,7 @@ An answer wakes the loop: read it at each turn, and wait for nothing.
 | Command | Effect |
 |---------|--------|
 | `system_ui.file_dialog.create`, `.wait`, `.destroy` | ask a box, await its answer, close it with nothing chosen |
-| `system_ui.file_dialog.list` | the boxes that wait: what they ask, where they stand |
+| `system_ui.file_dialog.list` | the boxes that wait: what they ask, the first folder (`start_dir`) and the first name (`name`) included, and where they stand |
 | `system_ui.status` | `file_dialog`: `system` or `blocked`; `file_dialogs_waiting` |
 
 | Event | Its words |

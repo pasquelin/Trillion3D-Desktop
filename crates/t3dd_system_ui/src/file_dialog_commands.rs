@@ -4,7 +4,7 @@ pub(crate) use set::{ANSWERED, CANCELLED, SET};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, JobCtx, JobStep, NoResult, ObserveCtx,
@@ -209,6 +209,15 @@ mod set {
         pub title: String,
         /// The ends of the files that may be chosen; none for every file.
         pub extensions: Vec<String>,
+        /// The folder shown first, by its whole path; absent, the last one the person used.
+        #[reflect(path)]
+        pub start_dir: Option<String>,
+        /// The name written first, with `save`; empty when none was given.
+        pub name: String,
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
     }
 
     fn said(view: &FileDialogView) -> FileDialog {
@@ -225,6 +234,8 @@ mod set {
                 .iter()
                 .flat_map(|filter| filter.extensions.iter().cloned())
                 .collect(),
+            start_dir: dialog.start_dir.as_deref().map(text),
+            name: dialog.name.clone(),
         }
     }
 
@@ -309,8 +320,7 @@ mod set {
             WaitStep::Unknown => return Err(CommandError(unknown_file_dialog())),
         };
         let name = if let FileDialogState::Answered(answer) = &state {
-            let text = |path: &PathBuf| path.to_string_lossy().into_owned();
-            result.paths = answer.paths.iter().map(text).collect();
+            result.paths = answer.paths.iter().map(|path| text(path)).collect();
             result.origin = Some(answer.origin.name().to_owned());
             state.name()
         } else {
