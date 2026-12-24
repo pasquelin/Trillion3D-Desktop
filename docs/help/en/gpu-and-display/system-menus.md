@@ -24,7 +24,7 @@ A table lists a menu before the rows that hang from it, and the rows in the orde
 | `words` | what it says, already in the language of the person |
 | `on` | whether a `tick` is ticked |
 | `greyed` | shown, never chosen, with what hangs from it |
-| `keys` | its shortcut: `Shift+Meta+KeyS` names the place of the key, `Meta+s` the sign it types |
+| `keys` | its shortcut: `Shift+Meta+KeyS` names the place of the key (on macOS, its letter), `Meta+s` the sign it types |
 
 From Rust, an action also takes a picture (`MenuPicture`): a square of pixels, four bytes each. A picture that is
 not full is refused. A command cannot give one: `system_ui.app_menu.get` does not say it.

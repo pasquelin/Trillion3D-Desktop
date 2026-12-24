@@ -355,15 +355,22 @@ mod apple {
         ui: &SystemUi,
         theirs: &(Vec<Seen>, [bool; 2]),
     ) -> Result<(), String> {
-        // The menus of the windows and of the help of ours are still in their places here.
-        ask(desk, ui, Some(table()))?;
-        if put_theirs(desk)? != *theirs {
-            return Err("the bar of the other owner is not put".to_owned());
-        }
-        ask(desk, ui, Some(table()))?;
-        ask(desk, ui, None)?;
-        if desk.on_main(bar)? != *theirs || places(desk)? != [false, false] {
-            return Err("the menus of our bar stay in the bar given back".to_owned());
+        // The menus of the windows and of the help of ours are still in their places as the other
+        // bar comes: none is asked at once, then after a table.
+        for shown_again in [false, true] {
+            ask(desk, ui, Some(table()))?;
+            if put_theirs(desk)? != *theirs {
+                return Err("the bar of the other owner is not put".to_owned());
+            }
+            if shown_again {
+                ask(desk, ui, Some(table()))?;
+            }
+            ask(desk, ui, None)?;
+            if desk.on_main(bar)? != *theirs || places(desk)? != [false, false] {
+                return Err(format!(
+                    "a menu of ours stays with the bar given back, shown again: {shown_again}"
+                ));
+            }
         }
 
         ask(desk, ui, Some(table()))?;

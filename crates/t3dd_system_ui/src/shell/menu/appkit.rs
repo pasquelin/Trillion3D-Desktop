@@ -313,38 +313,52 @@ impl AppKitMenus {
     }
 
     /// The menus of `application`, the bar of another owner in it. That owner may have put its bar
-    /// alone: a menu of ours still in its place is not one to give back, the one before it is.
+    /// alone: a menu of ours still in its place is not one to give back. The one before it is, when
+    /// that bar has it.
     fn before_of(&self, application: &NSApplication) -> Before {
+        let main = application.mainMenu();
         let ours = self.bar.as_ref().and_then(|bar| bar.native.as_ref());
+        // Not found, the place is below zero.
+        let has = |bar: Option<&Retained<NSMenu>>, menu: &Retained<NSMenu>| {
+            bar.is_some_and(|bar| bar.indexOfItemWithSubmenu(Some(menu)) >= 0)
+        };
         let theirs = |now: Option<Retained<NSMenu>>, was: Option<&Retained<NSMenu>>| {
-            let is_ours = now.as_ref().zip(ours).is_some_and(|(now, ours)| {
-                // Not found, its place is below zero.
-                ours.indexOfItemWithSubmenu(Some(now)) >= 0
-            });
-            if is_ours { was.cloned() } else { now }
+            if now.as_ref().is_some_and(|now| has(ours, now)) {
+                was.filter(|was| has(main.as_ref(), was)).cloned()
+            } else {
+                now
+            }
         };
         let was = self.before.as_ref();
+        let windows = theirs(
+            application.windowsMenu(),
+            was.and_then(|was| was.windows.as_ref()),
+        );
+        let help = theirs(
+            application.helpMenu(),
+            was.and_then(|was| was.help.as_ref()),
+        );
         Before {
-            main: application.mainMenu(),
-            windows: theirs(
-                application.windowsMenu(),
-                was.and_then(|was| was.windows.as_ref()),
-            ),
-            help: theirs(
-                application.helpMenu(),
-                was.and_then(|was| was.help.as_ref()),
-            ),
+            main,
+            windows,
+            help,
         }
     }
 
-    /// Gives back the bar the system had, unless another owner put its own since.
+    /// Gives back the bar the system had; the one another owner put since stays, and our menus leave
+    /// their places all the same.
     fn give_back(&mut self, main: MainThreadMarker) {
+        if self.bar.is_none() {
+            return;
+        }
         let application = NSApplication::sharedApplication(main);
-        let holds = self.holds(&application);
-        self.bar = None;
-        if let Some(before) = self.before.take()
-            && holds
-        {
+        let before = if self.holds(&application) {
+            self.before.take()
+        } else {
+            Some(self.before_of(&application))
+        };
+        (self.bar, self.before) = (None, None);
+        if let Some(before) = before {
             application.setMainMenu(before.main.as_deref());
             application.setWindowsMenu(before.windows.as_deref());
             application.setHelpMenu(before.help.as_deref());

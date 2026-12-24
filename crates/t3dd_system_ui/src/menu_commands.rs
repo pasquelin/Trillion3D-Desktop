@@ -51,7 +51,7 @@ mod set {
         pub on: bool,
         /// Whether it shows greyed, never chosen.
         pub greyed: bool,
-        /// Its shortcut, as `Shift+Meta+KeyS` (the place of the key) or `Meta+s` (the sign typed).
+        /// Its shortcut, as `Shift+Meta+KeyS` (the place of the key; on macOS, its letter) or `Meta+s` (the sign typed).
         #[reflect(length(1..=KEYS_MAX_BYTES))]
         pub keys: Option<String>,
     }
