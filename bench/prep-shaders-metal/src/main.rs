@@ -35,6 +35,7 @@ use serde_json::{Map, Value, json};
 use settings::Settings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
@@ -599,15 +600,15 @@ fn not_measured_here() -> Vec<Value> {
 }
 
 /// Compiles every case once per round, in an order drawn from the seed, under `work_root`. A case
-/// that fails, its library or its AIR not read included, is recorded so and leaves the rounds
-/// after it: the others go on.
+/// whose chain fails is recorded so and leaves the rounds after it: the others go on. A library
+/// written and not read stops the run: it says nothing of the chain.
 fn compile_rounds(
     s: &Settings,
     tools: &tools::Tools,
     cases: &[Case],
     shaders: &Path,
     work_root: &Path,
-) -> Vec<Record> {
+) -> Result<Vec<Record>, Stop> {
     let shown = Shown::new(shaders, work_root);
     let mut records: Vec<Record> = cases.iter().map(|_| Record::default()).collect();
     let mut order: Vec<usize> = (0..cases.len()).collect();
@@ -627,16 +628,18 @@ fn compile_rounds(
             if record.lines.is_empty() {
                 record.lines = shown.lines(&case.steps(tools, &source, &work), &work);
             }
-            if let Err(why) = compile_once(tools, case, &source, &work, &shown, record, kept) {
+            let failure = compile_once(tools, case, &source, &work, &shown, record, kept)?;
+            if let Some(why) = failure {
                 record.fail(why);
             }
         }
     }
-    records
+    Ok(records)
 }
 
 /// One compilation of `case`, kept in `record`: its library at every round, its AIR at the
-/// first, its times when `kept`.
+/// first, its times when `kept`. Gives why the chain fails, if it does: a tool that fails, or
+/// tools that end well and write no library.
 fn compile_once(
     tools: &tools::Tools,
     case: &Case,
@@ -645,11 +648,23 @@ fn compile_once(
     shown: &Shown,
     record: &mut Record,
     kept: bool,
-) -> Result<(), String> {
-    let (total, by_tool) = compile(tools, case, source, work, shown, &record.lines)?;
+) -> Result<Option<String>, Stop> {
+    let (total, by_tool) = match compile(tools, case, source, work, shown, &record.lines) {
+        Ok(timed) => timed,
+        Err(why) => return Ok(Some(why)),
+    };
     let library = work.join(chains::LIBRARY_FILE);
-    let bytes =
-        fs::read(&library).map_err(|e| shown.text(&format!("{}: {e}", library.display())))?;
+    let bytes = match fs::read(&library) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            let why = shown.text(&format!("{}: {e}", library.display()));
+            return if e.kind() == ErrorKind::NotFound {
+                Ok(Some(why))
+            } else {
+                Err(Stop::Failed(why))
+            };
+        }
+    };
     record.compilations += 1;
     record
         .library_hashes
@@ -657,7 +672,7 @@ fn compile_once(
     if record.air.is_none() {
         record.library_bytes = Some(bytes.len() as u64);
         let (air, hash, entries) =
-            read_air(tools, case, &library).map_err(|why| shown.text(&why))?;
+            read_air(tools, case, &library).map_err(|why| Stop::Failed(shown.text(&why)))?;
         record.air = Some(air);
         record.code_hash = Some(hash);
         record.entry_instructions = entries;
@@ -668,7 +683,7 @@ fn compile_once(
             record.tool_times.entry(tool).or_default().push(ms);
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 impl PrepShadersMetal {
@@ -711,6 +726,7 @@ impl Bench for PrepShadersMetal {
             fs::remove_dir_all(&work_root)
                 .map_err(|e| Stop::Failed(format!("{}: {e}", work_root.display())))?;
         }
+        let records = records?;
         Ok(json!({
             "tools": tools.versions,
             "chain_chosen": NO_CHOICE,
@@ -817,20 +833,46 @@ mod tests {
             metallib: done,
             ..tools::Tools::default()
         };
-        let (cases, _) = two_records();
-        let settings = settings::read(true);
-        assert!(settings.is_ok());
-        let shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join(SHADERS_FOLDER);
-        let work_root = folder.join(WORK_FOLDER);
-        if let Ok(s) = &settings {
-            let records = compile_rounds(s, &tools, &cases, &shaders, &work_root);
-            assert_eq!(records.len(), cases.len());
-            for record in &records {
-                let failure = record.failure.as_deref().unwrap_or_default();
-                assert!(failure.starts_with("work/"), "{failure}");
-                assert!(failure.contains(chains::LIBRARY_FILE), "{failure}");
-            }
+        let records = rounds(&folder, &tools).unwrap_or_default();
+        assert_eq!(records.len(), 2);
+        for record in &records {
+            let failure = record.failure.as_deref().unwrap_or_default();
+            assert!(failure.starts_with("work/"), "{failure}");
+            assert!(failure.contains(chains::LIBRARY_FILE), "{failure}");
         }
+    }
+
+    /// The rounds of a trial on the cases of [`two_records`], run by `tools` in `folder`, their
+    /// sources in an empty folder of it.
+    #[cfg(unix)]
+    fn rounds(folder: &Path, tools: &tools::Tools) -> Result<Vec<Record>, Stop> {
+        let shaders = folder.join(SHADERS_FOLDER);
+        fs::create_dir_all(&shaders).map_err(|e| Stop::Failed(e.to_string()))?;
+        let (cases, _) = two_records();
+        let settings = settings::read(true)?;
+        compile_rounds(
+            &settings,
+            tools,
+            &cases,
+            &shaders,
+            &folder.join(WORK_FOLDER),
+        )
+    }
+
+    /// A reader of the libraries that fails stops the run: no chain is said to refuse a function
+    /// for it.
+    #[cfg(unix)]
+    #[test]
+    fn a_reader_that_fails_stops_the_run() {
+        let folder = TestFolder::new("prep-shaders-metal-reader");
+        let tools = tools::Tools {
+            // The chain of one step writes its library: `touch` makes a file of each argument.
+            slangc: PathBuf::from("/usr/bin/touch"),
+            objdump: PathBuf::from("/usr/bin/false"),
+            ..tools::Tools::default()
+        };
+        let stopped = rounds(&folder, &tools);
+        assert!(matches!(stopped, Err(Stop::Failed(_))));
     }
 
     /// One compilation says nothing of the bytes from one compilation to the next.

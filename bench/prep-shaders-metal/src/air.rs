@@ -326,6 +326,8 @@ define void @layout_main(<3 x i32> noundef %0, %struct.Shared_natural_0 addrspac
         assert_eq!(air.pointee_bytes("layout_main", 1), None);
         assert_eq!(air.pointee_bytes("layout_main", 2), Some(vec![48]));
         assert_eq!(air.pointee_bytes("layout_main", 3), None);
+        let half = PRINTED.replace("nocapture %1,", "nocapture %1, ptr addrspace(1) %9,");
+        assert_eq!(read(&half).pointee_bytes("layout_main", 1), None);
     }
 
     /// A function defined in two modules of the library counts the instructions of both.

@@ -224,7 +224,8 @@ Par chaîne, version et niveau, toutes les sondes ensemble :
 - `durations.chains` : somme des temps médians.
 
 Un cas qui échoue à un tour, même tard, ne garde ni compte ni temps : `failure` dit pourquoi. Les
-autres cas continuent.
+autres cas continuent. Une bibliothèque écrite que `metal-objdump` ne lit pas arrête le banc : ce
+défaut n'est pas celui d'une chaîne.
 
 Par paire de chaînes :
 
