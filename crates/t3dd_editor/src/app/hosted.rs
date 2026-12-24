@@ -354,6 +354,7 @@ impl PumpHost for Hosted<'_> {
             .is_some_and(|window| window.id().is_some());
         let (host, mut lending) = self.lending(&mut *out);
         host.take_requests(&mut lending);
+        self.windows.tell_focus(&self.desk, &mut *self.host);
         let refused = self.windows.served();
         if let Some(running) = self.app.running.as_mut() {
             running.note_not_lent(refused);

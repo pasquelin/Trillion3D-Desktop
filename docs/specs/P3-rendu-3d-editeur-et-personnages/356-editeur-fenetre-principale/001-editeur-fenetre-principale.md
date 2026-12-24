@@ -50,9 +50,9 @@ L'éditeur et le conducteur du moteur vivent dans un seul hôte. Les modules qui
 - L'éditeur fait lui-même chaque fenêtre, puis la prête au module `window`, comme la principale. Raison : une fenêtre reste ouverte si le moteur s'arrête.
 - `window.list` dit donc toutes les fenêtres de l'éditeur. Un menu s'y nomme « menu », une bulle « tooltip » : ces fenêtres n'ont pas de titre.
 - Par `window.set`, un programme peut placer une fenêtre prêtée, lui donner le focus et, si elle change de taille, la redimensionner. Son titre et sa visibilité restent à l'éditeur. Un menu et une bulle ne changent pas.
-- Par `window.destroy`, un programme demande la fermeture d'une fenêtre, comme par son bouton. Si l'éditeur la garde ouverte, il la prête à nouveau.
+- Par `window.destroy`, un programme demande la fermeture d'une fenêtre, comme par son bouton. Si l'éditeur la garde ouverte, il la prête à nouveau. Un menu et une bulle n'ont pas de bouton : ils restent ouverts, et l'éditeur seul les ferme.
 - L'éditeur dessine lui-même dans ses fenêtres filles (`WindowPlacement::own_surface`). Le module `present` ne leur donne donc ni sortie, ni fil, ni image.
-- Une fenêtre que le module refuse (table pleine, `window.max`) marche quand même. Le journal des événements dit la raison une fois.
+- Une fenêtre que le module refuse (table pleine, `window.max`) marche quand même. Le journal des événements dit la raison une fois. L'éditeur la redemande quand une autre fenêtre se ferme.
 - Un seul dossier se lit à la fois. Le dernier dossier demandé pendant une lecture se lit ensuite.
 
 ## Pas encore fait
@@ -97,7 +97,7 @@ Le redémarrage de l'hôte reste à faire : il demande son propre lot et un choi
 | Promesse | État | Fichier | Essai |
 |---|---|---|---|
 | `window.list` et `window.*` connaissent toutes les fenêtres de l'éditeur | tenue | `t3dd_editor/src/app/lent_windows.rs`, `app/hosted.rs` | `the_module_window_lists_every_window_of_the_editor` |
-| Une fenêtre reste ouverte si le moteur s'arrête | tenue, établie par lecture | `t3dd_editor/src/desk.rs`, `app/hosted.rs` | aucun essai neuf |
+| Une fenêtre reste ouverte si le moteur s'arrête | tenue | `t3dd_editor/src/app/lent_windows.rs`, `app/hosted.rs` | `the_windows_of_the_editor_stay_open_once_its_engine_stopped` |
 | Le moteur ne présente rien dans une fenêtre que l'éditeur dessine | tenue | `t3dd_platform/src/client.rs`, `t3dd_present/src/module.rs` | `a_window_with_a_surface_of_its_program_takes_no_output` |
 | Les bandes de la vue sont des tâches de l'ordonnanceur | tenue | `t3dd_editor/src/bands.rs` | `the_bands_are_drawn_by_tasks_of_the_scheduler_of_the_host` |
 | L'attente d'une bande n'alloue rien | tenue | `t3dd_editor/src/bands.rs` | `a_wait_for_a_band_handed_back_late_allocates_nothing_even_the_first_of_a_thread` |
@@ -123,7 +123,10 @@ Fautes posées sous macOS, sur une branche supprimée depuis. Les dix sont rouge
   fil d'aide qui allouait à son premier dessin tardif, et un texte de refus écrit hors de son unique fonction. Le
   passage de la tête de la branche dit l'état final.
 - **Pas essayé** : aucune fenêtre n'a été ouverte. Aucune mesure d'images par seconde n'a été faite.
-- **Relecture complète et conformité** : à faire par des agents neufs.
+- **Relecture complète** : faite par un agent neuf. **Conformité** : à faire par un agent neuf.
+- **Défauts trouvés et corrigés** : une fenêtre ouverte à la fermeture d'un menu était prise pour ce menu, car le
+  système lui donne la même identité ; le focus reçu avant le prêt n'était pas dit ; une fenêtre refusée ne se
+  redemandait pas ; l'essai de la bande rendue tard pouvait dessiner cette bande dans le fil qui attend.
 
 Essais à faire dans l'éditeur ouvert :
 

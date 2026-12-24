@@ -13,8 +13,8 @@ use std::rc::{Rc, Weak};
 
 use t3dd_platform::{
     ChildRole, ChildWindow, DisplayKey, DisplaySource, HeaderWindow, NativeCreated, NativeWindowId,
-    NativeWindows, WindowChange, WindowClient, WindowError, WindowFrame, WindowHeader, WindowId,
-    WindowKeepAlive, WindowMode, WindowPlace, WindowSpec,
+    NativeWindows, PlatformEvent, PumpHost, WindowChange, WindowClient, WindowError, WindowFrame,
+    WindowHeader, WindowId, WindowKeepAlive, WindowMode, WindowPlace, WindowSpec,
 };
 
 use super::EngineWindow;
@@ -40,7 +40,7 @@ enum Stage {
     Asked(WindowId),
     /// The module holds it.
     Held(WindowId),
-    /// Refused: asked again once the module holds the main window anew.
+    /// Refused: asked again once the module let go of a window, which may have made room.
     Refused,
 }
 
@@ -64,8 +64,10 @@ pub(super) struct LentWindows {
     main_lent: bool,
     /// Whether the module let go of the main window, not told yet.
     main_let_go: bool,
-    /// The identity of the main window in the module when the others were last asked.
-    under: Option<WindowId>,
+    /// The windows the module just took, whose focus it is still to be told.
+    taken: Vec<NativeWindowId>,
+    /// Whether the module let go of a window since those refused were last asked.
+    ask_refused: bool,
     rows: Vec<Row>,
     /// The windows a program destroyed through the module, not told yet.
     destroyed: Vec<NativeWindowId>,
@@ -140,7 +142,7 @@ impl LentWindows {
         main: Option<WindowId>,
     ) -> Option<String> {
         let main = main.filter(|_| self.main_lent)?;
-        if self.under.replace(main) != Some(main) {
+        if std::mem::take(&mut self.ask_refused) {
             self.rows.retain(|row| row.stage != Stage::Refused);
         }
         self.rows.retain(|row| {
@@ -194,8 +196,8 @@ impl LentWindows {
             Some(child) => {
                 let parent = known
                     .parent()
-                    .and_then(|parent| self.identity(parent, main))
-                    .ok_or_else(|| refused("the window under it is not lent"))?;
+                    .ok_or_else(|| refused("no window is under it"))
+                    .and_then(|parent| self.identity(parent, main))?;
                 Some(ChildWindow { parent, ..child })
             }
             None => None,
@@ -211,17 +213,39 @@ impl LentWindows {
     }
 
     /// What the module knows `window` by, the main one by `main`.
-    fn identity(&self, window: NativeWindowId, main: WindowId) -> Option<WindowId> {
+    ///
+    /// # Errors
+    ///
+    /// Refused with that window; `window.busy` when it is still to be asked, the queue full.
+    fn identity(&self, window: NativeWindowId, main: WindowId) -> Result<WindowId, WindowError> {
         if self.main == Some(window) {
-            return Some(main);
+            return Ok(main);
         }
-        self.rows
-            .iter()
-            .find(|row| row.window == window)
-            .and_then(|row| match row.stage {
-                Stage::Asked(id) | Stage::Held(id) => Some(id),
-                Stage::Refused => None,
-            })
+        let stage = self.rows.iter().find(|row| row.window == window);
+        match stage.map(|row| row.stage) {
+            Some(Stage::Asked(id) | Stage::Held(id)) => Ok(id),
+            Some(Stage::Refused) => Err(refused("the window under it is not lent")),
+            None => Err(WindowError::new(
+                t3dd_platform::codes::BUSY,
+                t3dd_base::message!("the window under it is not asked yet"),
+            )),
+        }
+    }
+
+    /// Tells the module, by `host`, which of the windows it just took has the focus: the event of
+    /// the system came before it held that window.
+    pub(super) fn tell_focus(&mut self, desk: &Desk, host: &mut dyn PumpHost) {
+        for window in self.taken.drain(..) {
+            if let Some(known) = desk.known(window).filter(|known| known.has_focus()) {
+                let focus = PlatformEvent::Focus {
+                    window,
+                    focused: true,
+                    minimized: Some(known.is_minimized()),
+                };
+                let now = host.now();
+                host.on_event(&focus, now);
+            }
+        }
     }
 
     /// The windows of `desk`, over those of the system `natives`, lent to the module for the length
@@ -345,6 +369,7 @@ impl NativeWindows for Lending<'_> {
                 .and_then(|main| self.desk.known(main))
                 .ok_or_else(|| refused("its main window is not open"))?;
             windows.main_lent = true;
+            windows.taken.push(main.id());
             return Ok(main.created());
         }
         windows
@@ -354,6 +379,7 @@ impl NativeWindows for Lending<'_> {
                 Stage::Asked(id) if row.told == *spec => {
                     let known = self.desk.known(row.window)?;
                     row.stage = Stage::Held(id);
+                    windows.taken.push(row.window);
                     Some(known.created())
                 }
                 _ => None,
@@ -389,6 +415,7 @@ impl NativeWindows for Lending<'_> {
     /// destroyed as by its button ([`LentWindows::take_destroyed`]).
     fn destroy(&mut self, id: NativeWindowId) {
         let windows = &mut *self.windows;
+        windows.ask_refused = true;
         if windows.is_main(id) {
             windows.main_lent = false;
             windows.main_let_go = true;
@@ -441,13 +468,12 @@ mod tests {
     use t3dd_base::Nanos;
     use t3dd_math::PAIR_PARTS;
     use t3dd_platform::conformance::{NativeLog, NativeOp, ReferenceBackend, one_display};
-    use t3dd_platform::{
-        HeaderMoment, LoopWaker, PlatformEvent, PumpHost, WindowBackend, WindowPlacement,
-    };
+    use t3dd_platform::{HeaderMoment, LoopWaker, WindowBackend, WindowPlacement};
 
     use super::super::hosted::tests::{answered, beside_the_conductor_on};
     use super::*;
     use crate::desk::{LoopTurn, SystemWindow};
+    use crate::engine_host::EngineHostLink;
     use crate::test_kit::until;
 
     /// Fixed (test): the title the windows are given once the module let go of them.
@@ -461,6 +487,8 @@ mod tests {
         Title(usize, &'static str),
         Show(usize, bool),
         Close(usize),
+        /// The system gives the window the focus, before the module holds it.
+        Focus(usize),
         /// A turn with nothing to tell: what it allocates, given back.
         Rest(Sender<u64>),
     }
@@ -542,6 +570,7 @@ mod tests {
             }
             let mut lending = self.windows.lending(&self.desk, out);
             self.host.take_requests(&mut lending);
+            self.windows.tell_focus(&self.desk, &mut *self.host);
             let _refused = self.windows.served();
             for window in self.windows.take_destroyed(&self.desk) {
                 if let Some(known) = self.desk.known(window) {
@@ -555,6 +584,11 @@ mod tests {
                     Step::Open(spec) => self.open(&spec, out),
                     Step::Title(place, title) => self.window(place).set_title(title),
                     Step::Show(place, on) => self.window(place).set_visible(on),
+                    Step::Focus(place) => self.desk.note(&PlatformEvent::Focus {
+                        window: self.window(place).id(),
+                        focused: true,
+                        minimized: None,
+                    }),
                     Step::Close(place) => {
                         if let Some(window) = self.held.get_mut(place) {
                             *window = None;
@@ -679,6 +713,57 @@ mod tests {
             closes,
         };
         (given, played)
+    }
+
+    /// The titles of the windows `window.list` says open, those with the focus apart, in the order
+    /// of the letters.
+    fn open_and_focused(link: &mut EngineHostLink) -> (Vec<String>, Vec<String>) {
+        let answer = answered(link, "window.list", "{}");
+        let windows = answer["result"]["windows"].as_array();
+        let mut open = Vec::new();
+        let mut focused = Vec::new();
+        for window in windows.into_iter().flatten() {
+            if window["state"] == "open" {
+                let title = window["title"].as_str().unwrap_or_default().to_owned();
+                if window["focused"] == true {
+                    focused.push(title.clone());
+                }
+                open.push(title);
+            }
+        }
+        open.sort_unstable();
+        (open, focused)
+    }
+
+    /// A window whose focus came before the module held it is listed with it; one refused, the table
+    /// full, is listed once another closed. Faults posed: the focus not told → no window has it;
+    /// those refused not asked again → never listed.
+    #[test]
+    fn a_window_has_its_focus_and_one_refused_is_asked_again() {
+        let (given, played) = desk_loop();
+        beside_the_conductor_on(given, &["--set=window.max=2"], move |link, main| {
+            let mut comes = |titles: [&str; 2], focus: &str| {
+                let mut last = (Vec::new(), Vec::new());
+                let came = until(|| {
+                    last = open_and_focused(link);
+                    last.0 == titles && last.1 == [focus]
+                });
+                assert!(came, "{last:?}, expected: {titles:?}, {focus} focused");
+            };
+            played.play(vec![
+                Step::Main(main),
+                Step::Open(spec("Settings", None)),
+                Step::Focus(1),
+            ]);
+            comes(["Settings", "editor"], "Settings");
+            // No room for this one until the settings close.
+            played.play(vec![
+                Step::Open(spec("Colour", Some(ChildRole::Palette))),
+                Step::Focus(2),
+            ]);
+            played.play(vec![Step::Close(1)]);
+            comes(["Colour", "editor"], "Colour");
+        });
     }
 
     /// The engine stops under the windows of the editor: the module lets go of them, none is closed

@@ -163,6 +163,14 @@ impl Known {
         self.visible.get()
     }
 
+    pub(crate) fn has_focus(&self) -> bool {
+        self.focused.get()
+    }
+
+    pub(crate) fn is_minimized(&self) -> bool {
+        self.minimized.get()
+    }
+
     /// What the module `window` is told of it as it is lent to it.
     pub(crate) fn created(&self) -> NativeCreated {
         let PixelSize { width, height } = self.size.get();
@@ -496,7 +504,7 @@ impl SystemWindow {
     }
 
     pub(crate) fn has_focus(&self) -> bool {
-        self.known.focused.get()
+        self.known.has_focus()
     }
 
     pub(crate) fn is_visible(&self) -> bool {
