@@ -15,7 +15,7 @@ use crate::raster::groups::GROUPS;
 use crate::shaders::generated::{CameraBlock, PlainLight};
 use crate::view::switches::ViewSwitch;
 
-/// Fixed (platform): the most groups on one axis of a dispatch, on every card.
+/// Fixed (standard): the most groups on one axis of a dispatch, on every card.
 pub(crate) const AXIS_GROUPS: u32 = 65_535;
 /// Fixed (format): the words of the camera, and of the light.
 pub(crate) const BLOCK_WORDS: usize = 16;

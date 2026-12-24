@@ -26,9 +26,9 @@ pub(crate) const GROUP_COUNT: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
 const _: () = assert!(GROUP_COUNT.get() as usize == GROUPS);
 /// Fixed (format): the bytes of a word.
 const WORD_BYTES: u64 = 4;
-/// Fixed (format): the words before the heads of the groups, then those of a group (`HEAD_WORDS` and
-/// `GROUP_WORDS` of `shaders/view.slang`).
+/// Fixed (format): the words before the heads of the groups (`HEAD_WORDS` of `shaders/view.slang`).
 pub(crate) const HEAD_WORDS: u64 = 4;
+/// Fixed (format): the words of the head of a group (`GROUP_WORDS` of `shaders/view.slang`).
 pub(crate) const GROUP_WORDS: u64 = 4;
 /// Fixed (format): the bytes of the arguments of an indirect draw.
 pub(crate) const DRAW_BYTES: u64 = DRAW_WORDS as u64 * WORD_BYTES;
