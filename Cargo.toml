@@ -339,6 +339,10 @@ ktx2 = "0.5"
 basis-universal = "0.3"
 # Isolated game code (P7)
 wasmtime = "50"
+# The types of the files a box of the system lets choose, for `t3dd_system_ui` alone
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md):
+# the version `rfd` pulls in already, so no package more. Default features off: the type alone.
+objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTType"] }
 # Editor (P3b, P8)
 muda = { version = "=0.21.2", default-features = false }
 rfd = { version = "=0.18.0", default-features = false }

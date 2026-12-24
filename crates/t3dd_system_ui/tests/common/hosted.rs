@@ -1,5 +1,5 @@
 //! The module `system_ui` in a host of the modules of its own, over the windows of a client: shared
-//! by the tests of the module and by the test in a real window.
+//! by the tests of the module and by those on the main thread.
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
@@ -10,7 +10,7 @@ use t3dd_base::{MonotonicClock, NO_MODULES};
 use t3dd_command::test_support::{
     KeptAnswers, TestServiceLot, envelope_json, local_person, test_registry_builder,
 };
-use t3dd_command::{CallRequest, CallTicket, HostFacts, Registry};
+use t3dd_command::{CallRequest, CallTicket, HostFacts, Registry, Status};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_module::test_support::{
@@ -116,6 +116,8 @@ impl Hosted {
                 .freeze()
                 .unwrap_or_else(|error| panic!("the commands: {error}")),
         );
+        let runner = scheduler.job_runner(Arc::downgrade(&commands));
+        assert!(commands.set_runner(Box::new(runner)));
         let given = PrepareGiven {
             facts: &FactSet::new(),
             settings: &[],
@@ -166,7 +168,7 @@ impl Hosted {
         assert!(came, "{what}");
     }
 
-    /// The answer of the command `name` to `args`.
+    /// The answer of the command `name` to `args`, the end of its job awaited when it has one.
     pub(crate) fn call(&mut self, name: &str, args: &str) -> String {
         let mut person = local_person(false);
         let request = CallRequest::json(name, args);
@@ -175,9 +177,18 @@ impl Hosted {
             CallTicket::Queued(invocation) => {
                 let mut answers = KeptAnswers::default();
                 let _ = self.lot.run(&self.commands, &mut self.world);
-                answers
+                let mut envelope = answers
                     .take(&self.commands, invocation)
-                    .unwrap_or_else(|| panic!("{name} answers"))
+                    .unwrap_or_else(|| panic!("{name} answers"));
+                if envelope.status == Status::Pending {
+                    let ended = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                        let _ = self.lot.run(&self.commands, &mut self.world);
+                        let end = answers.take_final(&self.commands, invocation);
+                        end.map(|end| envelope = end).is_some()
+                    });
+                    assert!(ended, "the job of {name} ends");
+                }
+                envelope
             }
         };
         envelope_json(&self.commands, &envelope).to_string()
