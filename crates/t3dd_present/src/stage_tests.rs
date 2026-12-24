@@ -10,7 +10,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -1261,8 +1261,9 @@ struct OtherWork {
     copies: Option<Copied>,
     /// Whether the image carries a block of constants, which takes a place in the upload ring.
     block: bool,
-    /// Called at each recording; given, the pass records at every image.
-    recorded: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Called at each recording with the region the image claimed; given, the pass records at every
+    /// image.
+    recorded: Option<Box<dyn Fn(u32) + Send + Sync>>,
 }
 
 impl OtherWork {
@@ -1306,7 +1307,7 @@ impl PassRecord for OtherPass {
     ) -> Result<(), RecordFault> {
         let work = &self.work;
         if let Some(recorded) = &work.recorded {
-            recorded();
+            recorded(ctx.facts().region());
         }
         if let Some([Some(from), Some(into)]) =
             self.copy.map(|copy| copy.map(|token| ctx.current(token)))
@@ -1502,26 +1503,54 @@ fn two_windows_of_one_device_never_overlap_their_images() {
 }
 
 /// The plan of the image of each output claims its cases before a pass records (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10),
-/// and two outputs of one device never take one region: their images take turns, and the region
-/// is the number of the image among those of the device. Faults posed, each seen failing: the
-/// claim taken out (no region claimed); a counter of the images output by output (both outputs
-/// claim the same first region).
+/// and the outputs of one device share one count: their images take turns, and each takes the region
+/// after that of the image before it, whichever output it is of. Two outputs may well start in the
+/// same region, a whole turn apart (issue #310): what never happens is two images in a row there.
+/// Faults posed, each seen failing: the claim taken out (every image in the region 0); a counter of
+/// the images output by output (an image after one of the other output takes its region, or skips
+/// one).
 #[test]
-fn the_outputs_of_one_device_claim_distinct_regions() {
+fn the_outputs_of_one_device_claim_their_regions_in_turn() {
     let mut bench = Bench::new(true);
-    let first = bench.window();
-    let second = bench.window();
-    assert!(bench.presented(first, IMAGES), "the first presents");
-    assert!(bench.presented(second, IMAGES), "the second presents");
-    let first_region = |window| bench.shared_of(window).first_region.get().copied();
-    let (of_first, of_second) = (first_region(first), first_region(second));
+    let windows = [bench.window(), bench.window()];
+    // The images of the device in the order they are recorded, one out at a time: the window of
+    // each, the region it claimed.
+    let images: Arc<Mutex<Vec<(WindowId, u32)>>> = Arc::default();
+    for window in windows {
+        assert!(bench.presented(window, 1), "{}", bench.status());
+        let before = bench.form_of(window).number();
+        let log = Arc::clone(&images);
+        let work = OtherWork {
+            recorded: Some(Box::new(move |region| log.locked().push((window, region)))),
+            ..OtherWork::default()
+        };
+        bench.deposit_other(window, &Arc::new(work));
+        assert!(
+            bench.until(|bench| bench.form_of(window).number() != before
+                && bench.graph_facts(window).trial == TrialState::Proved),
+            "the form that notes its regions in force: {}",
+            bench.status()
+        );
+    }
+    let regions = bench.strong_device().upload_ring().regions();
+    assert!(regions > 1, "the device has {regions} regions");
+    // From here on, every image of the device is noted.
+    let from = images.locked().len();
+    let turns = usize::try_from(regions).unwrap_or(usize::MAX) * 2;
+    let met = bench.until(|_| {
+        let images = images.locked();
+        let noted = images.get(from..).unwrap_or_default();
+        let changes = noted.windows(2).filter(|pair| pair[0].0 != pair[1].0);
+        changes.count() >= turns
+    });
+    assert!(met, "the images take turns: {}", bench.status());
+    let images = images.locked();
+    let noted = images.get(from..).unwrap_or_default();
     assert!(
-        of_first.is_some() && of_second.is_some(),
-        "each image claims before it records: {of_first:?}, {of_second:?}"
-    );
-    assert_ne!(
-        of_first, of_second,
-        "two outputs of one device take distinct regions"
+        noted
+            .windows(2)
+            .all(|pair| pair[1].1 == (pair[0].1 + 1) % regions),
+        "each image takes the region after that of the image before, of {regions}: {noted:?}"
     );
 }
 

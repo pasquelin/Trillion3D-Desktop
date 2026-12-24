@@ -4106,6 +4106,7 @@ impl FrameConductor {
                     ],
                 );
                 self.resume_for_a_consumer(tracks);
+                self.await_complete(place);
             }
             Err(refused) => {
                 desk.desk.answer_refused(case, refused.code);
@@ -4148,6 +4149,24 @@ impl FrameConductor {
     fn main_steps(&self) -> Option<(TrackId, Rate)> {
         let main = self.main_track?;
         Some((main, self.tracks.get(main)?.clock.rate()))
+    }
+
+    /// The consumer just inscribed on the stage at `place`, the last there, is given nothing of a
+    /// track that published before the complete publication asked for it
+    /// (`resume_for_a_consumer`): a lot on its way, or a slot that waits for the stage, says only
+    /// what moved. Off the steady state.
+    fn await_complete(&mut self, place: usize) {
+        let Some(consumer) = held_at_mut(&mut self.stages, place)
+            .and_then(|stage| image_input(&mut stage.carrier))
+            .and_then(|input| input.consumers.last_mut())
+        else {
+            return;
+        };
+        for (id, _) in self.tracks.iter() {
+            if entry_in(&mut self.entries, id).is_some_and(|entry| entry.through.is_some()) {
+                consumer.await_complete(id);
+            }
+        }
     }
 
     /// A consumer inscribed has received nothing of the tracks it follows: each that published
