@@ -995,7 +995,9 @@ fn bridge(
             entry = opened.unwrap_or_else(|why| {
                 // An editor that let go of the track meanwhile, for another project or its close,
                 // wants no entry point any more: nothing failed.
-                if served.commands().track_ready(t3dd_base::TrackId::MAIN) {
+                let commands = served.commands();
+                let track = commands.program_track();
+                if commands.track_ready(track.unwrap_or(t3dd_base::TrackId::MAIN)) {
                     t3dd_base::say_error!(
                         "t3dd-editor: the host of the engine opens no entry point: {why}"
                     );

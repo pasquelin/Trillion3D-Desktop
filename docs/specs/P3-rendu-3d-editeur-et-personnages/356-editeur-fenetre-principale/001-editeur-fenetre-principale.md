@@ -110,8 +110,10 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 - Ouvrir le projet déjà ouvert ne redémarre rien, si son moteur tourne.
 - Une seconde demande pendant un changement est refusée (`editor.changing_project`).
 - Un dossier relu avant la demande ne compte pas pour le changement : seul le dossier demandé le fait avancer.
-- Le changement attend la fermeture d'une boîte du système, ou la fin d'un monde en fabrication. Raison : la réponse va au moteur qui l'a demandée. La question d'un projet qui ne s'est pas ouvert ne retient rien.
-- La scène de `--scene` s'ouvre seulement dans le projet du lancement.
+- Le changement attend la fermeture d'une boîte sur la scène ou le projet ouverts, ou la fin d'un monde en fabrication. `waits_for` le dit (`box`, `world`).
+- L'alerte d'une IA, d'une copie de secours ou d'un projet qui ne s'est pas ouvert ne retient rien : personne n'est peut-être là pour répondre.
+- Une alerte d'IA reste ouverte après le départ de son moteur. Si la personne accepte, l'éditeur lui dit que rien n'est fait.
+- La scène de `--scene` s'ouvre seulement dans le projet du lancement, au retour aussi.
 
 ### Travail non enregistré
 

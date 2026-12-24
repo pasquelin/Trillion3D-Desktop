@@ -195,6 +195,21 @@ impl Consent {
     }
 }
 
+/// The alert open on a request of an engine the editor let go of, which hears no answer any more;
+/// then the notice that says so.
+#[derive(Debug, Default)]
+pub(super) struct LeftAlert {
+    shown: Option<Pending<Answer>>,
+    notice: Option<Pending<()>>,
+}
+
+impl LeftAlert {
+    /// Whether one of them is open.
+    fn shows(&self) -> bool {
+        self.shown.is_some() || self.notice.is_some()
+    }
+}
+
 impl Drop for Consent {
     fn drop(&mut self) {
         self.registry.hide_confirmations();
@@ -440,10 +455,27 @@ fn question(entry: &ConfirmationEntry, objects: &[String], language: Language) -
     }
 }
 
+/// Says that what the person accepted is not done, its request over: in `log`, and in front of her,
+/// who believes it is.
+fn too_late(
+    log: &mut crate::command::Log,
+    language: Language,
+    window: &crate::desk::SystemWindow,
+) -> Pending<()> {
+    let said = Label::AskTooLate.text(language);
+    log.noted([said, "", ""], (LogLevel::Warning, LogTopic::Shell));
+    asks::notice(
+        (said, Label::AskTooLateHelp.text(language)),
+        Label::SetOk.text(language),
+        window,
+    )
+}
+
 impl Running {
     /// Follows what an AI asks the person: opened with the host, its alert shown once no other
     /// alert is, its answer given to the registry. Never waited for.
     pub(super) fn follow_consent(&mut self) {
+        self.follow_left_alert();
         if self.consent.get().is_none() && (self.host_link.is_some() || self.own_link.serves()) {
             let opened = Consent::open(self.host.shared_registry(), &self.wake)
                 .inspect_err(|error| t3dd_base::say_error!("t3dd-editor: {error}"));
@@ -472,16 +504,13 @@ impl Running {
             let same = objects == objects_of(&self.session, &entry);
             let told = if same { answer } else { Answer::Refuse };
             if !consent.give(told, entry.token) || told != answer {
-                let said = Label::AskTooLate.text(language);
-                self.log
-                    .noted([said, "", ""], (LogLevel::Warning, LogTopic::Shell));
-                // She believes it is done: said in front of her, not in the log alone.
-                if answer != Answer::Refuse {
-                    consent.notice = Some(asks::notice(
-                        (said, Label::AskTooLateHelp.text(language)),
-                        Label::SetOk.text(language),
-                        &self.window,
-                    ));
+                if answer == Answer::Refuse {
+                    self.log.noted(
+                        [Label::AskTooLate.text(language), "", ""],
+                        (LogLevel::Warning, LogTopic::Shell),
+                    );
+                } else {
+                    consent.notice = Some(too_late(&mut self.log, language, &self.window));
                 }
             }
         }
@@ -517,9 +546,40 @@ impl Running {
         }
     }
 
+    /// Lets go of the requests of the registry served, an alert open kept until its answer.
+    pub(super) fn leave_consent(&mut self) {
+        let left = std::mem::take(&mut self.consent).into_inner().flatten();
+        if let Some(mut consent) = left {
+            if let Some((shown, _)) = consent.shown.take() {
+                self.left_alert.shown = Some(shown);
+            }
+            if let Some(notice) = consent.notice.take() {
+                self.left_alert.notice = Some(notice);
+            }
+        }
+    }
+
+    /// Reads the answer to a request of an engine let go of: accepted, the person is told that
+    /// nothing is done.
+    fn follow_left_alert(&mut self) {
+        let left = &mut self.left_alert;
+        if left.notice.as_mut().and_then(Pending::answer).is_some() {
+            left.notice = None;
+            self.woken = true;
+        }
+        if let Some(answer) = left.shown.as_mut().and_then(Pending::answer) {
+            left.shown = None;
+            self.woken = true;
+            if answer != Answer::Refuse {
+                left.notice = Some(too_late(&mut self.log, self.language, &self.window));
+            }
+        }
+    }
+
     /// Whether the alert of a request is open.
     pub(super) fn consent_shown(&self) -> bool {
-        matches!(self.consent.get(), Some(Some(consent)) if consent.shows())
+        self.left_alert.shows()
+            || matches!(self.consent.get(), Some(Some(consent)) if consent.shows())
     }
 
     /// Whether an AI has the accord of the person for the session.

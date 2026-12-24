@@ -869,6 +869,9 @@ pub struct ProjectChangeState {
     /// `reading` (its folder), `stopping` (the engine of the project before), `starting` (its own);
     /// `ready` once an engine serves the project; `failed`, for `error`.
     pub state: String,
+    /// What holds a change whose folder is read: `box`, a box of the system the person has not
+    /// answered yet; `world`, a world being made. Empty otherwise.
+    pub waits_for: String,
     /// The number of the call that asked it: another call than the reader's asked since when it is
     /// not its own.
     pub invocation: u64,
@@ -4183,6 +4186,7 @@ pub mod commands {
         let change = &observed(ctx).ok_or_else(session_missing)?.editor.change;
         Ok(ProjectChangeState {
             state: change.step().name().to_owned(),
+            waits_for: change.waits_for().to_owned(),
             invocation: change.invocation(),
             project: change.project().to_owned(),
             served: change.served().to_owned(),

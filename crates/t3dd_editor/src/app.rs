@@ -47,6 +47,7 @@ use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
 use crate::panes::{Pane, PaneKind, Place, newly_stale};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
+use crate::project_change::{self, ChangeStep};
 use crate::readout::{self, Readout};
 use crate::scene_file::RestoredEnd;
 use crate::scene_thread::{ClosingFiles, NO_ANSWER, NotGiven, RescueEnd, begin_rescue};
@@ -214,9 +215,9 @@ fn closes_after(held: &mut Option<Leaving>, after: Option<Leaving>) {
 /// the project of the launch.
 type ProjectReading = (Receiver<ProjectRead>, (String, bool));
 
-/// What the thread that reads the folder of a project answers: the folder, the project read or
+/// What the thread that reads the folder of a project answers: the project read or
 /// why not, and whether the folder is no longer there at all.
-type ProjectRead = (String, Result<panels::Project, String>, bool);
+type ProjectRead = (Result<panels::Project, String>, bool);
 
 /// Whether a line of the window of settings named by `editor.settings.open`, not `found` among its
 /// lines, is gone to later: while the schema of the host has not come, or has come and the window
@@ -1339,6 +1340,8 @@ struct Running {
     /// What an AI asks the person, once the host is there ([`Self::follow_consent`]); none when
     /// the host gave no source for it.
     consent: std::cell::OnceCell<Option<consent::Consent>>,
+    /// The alert open of what an AI asked an engine let go of since.
+    left_alert: consent::LeftAlert,
     /// What wakes the loop from the threads of every host it serves with, and from the registry the
     /// editor makes itself.
     wake: std::sync::Arc<crate::engine_host::HostWake>,
@@ -3932,26 +3935,55 @@ impl Running {
     fn read_project(&mut self, folder: String, launch: bool) {
         let proxy = self.proxy.clone();
         let walk = scene_walk(&self.session);
-        let asked = folder.clone();
+        let read_in = folder.clone();
         let wake = move || {
             proxy.send(Wake::ProjectRead);
         };
         let read = crate::answering::start(PROJECT_READER, wake, move || {
-            let path = std::path::Path::new(&folder);
+            let path = std::path::Path::new(&read_in);
             let found = panels::project_found(path, walk);
             // Read off the images too: whether the folder is gone, not only unreadable.
             let gone = found.is_err() && !path.exists();
-            (folder, found, gone)
+            (found, gone)
         });
         match read {
-            Ok(answered) => self.project_reading = Some((answered, (asked, launch))),
+            Ok(answered) => self.project_reading = Some((answered, (folder, launch))),
             Err(error) => {
                 self.log_project_refused(&error.to_string());
                 if !launch {
-                    self.change_not_read(&asked, error.to_string());
+                    self.change_not_read(&folder, error.to_string());
                 }
             }
         }
+    }
+
+    /// What a change waits for, its folder read: a box or a question about the scene or the project
+    /// open, whose answer is for them, or a world being made, which would come in the next project.
+    /// Never an alert nobody may be there to answer: that of an AI, of a rescue copy, of a project
+    /// that did not open.
+    fn holds_change(&self) -> &'static str {
+        let a_box = self.project_box.is_some()
+            || self.picking.is_some()
+            || self.question.is_some()
+            || self.save_box.is_some()
+            || self.scene_ask.is_some();
+        if a_box {
+            project_change::A_BOX
+        } else if self.session.editor.edits_refused().is_some() {
+            project_change::A_WORLD
+        } else {
+            project_change::NOTHING
+        }
+    }
+
+    /// Whether a change goes on at the next turn without a wake: its engine to leave, or what held
+    /// it gone.
+    fn change_turns_again(&self) -> bool {
+        let change = &self.session.editor.change;
+        self.change_asked.is_some()
+            || (change.step() == ChangeStep::Reading
+                && change.waits_for() != project_change::NOTHING
+                && self.holds_change() == project_change::NOTHING)
     }
 
     /// The folder `folder` could not be read, for `why`: a change to it ends there, the engine still
@@ -3960,6 +3992,8 @@ impl Running {
         let change = &mut self.session.editor.change;
         if change.reads(folder) {
             change.fail(why);
+            // Without an engine, the person is still asked what follows.
+            self.change_ask_due = change.no_engine() && !self.quiet;
         }
     }
 
@@ -3970,29 +4004,25 @@ impl Running {
     /// the menus « Open Recent » of the systems forget it. A thread that ended without an answer (a
     /// panic) is refused in the log, and the next ask is read.
     ///
-    /// The project of a change waits, read, until no box nor question of the system is open, what
-    /// the person answers being for the engine that asked it, and until no world is made, which
-    /// would come in the next project.
+    /// The project of a change waits, read ([`Self::holds_change`]).
     fn take_project_read(&mut self) {
-        let editor = &self.session.editor;
-        if editor.change.step() == crate::project_change::ChangeStep::Reading
-            && (editor.edits_refused().is_some()
-                // The question of a project that did not open waits for nothing of an engine: a
-                // program goes on to another project under it.
-                || (self.system_box_open() && self.change_ask.is_none()))
-        {
-            return;
+        if self.session.editor.change.step() == ChangeStep::Reading {
+            let holds = self.holds_change();
+            self.session.editor.change.wait_for(holds);
+            if holds != project_change::NOTHING {
+                return;
+            }
         }
-        let Some((answer, (asked, launch))) = crate::answering::taken(&mut self.project_reading)
+        let Some((answer, (folder, launch))) = crate::answering::taken(&mut self.project_reading)
         else {
             return;
         };
-        let Ok((folder, found, gone)) = answer else {
+        let Ok((found, gone)) = answer else {
             t3dd_base::say_error!("t3dd-editor: the reader of the project stopped");
             self.log_project_refused("");
             if !launch {
                 let why = Label::ProjectUnread.text(self.language).to_owned();
-                self.change_not_read(&asked, why);
+                self.change_not_read(&folder, why);
             }
             self.woken = true;
             self.follow_project();
@@ -10353,6 +10383,7 @@ impl App {
             scene_ask: None,
             rescue_ask: None,
             consent: std::cell::OnceCell::new(),
+            left_alert: consent::LeftAlert::default(),
             wake,
             own_link: engine_change::OwnLink {
                 entry: None,
@@ -13584,7 +13615,7 @@ impl App {
                     "main: commands applied without an image: the window shows nothing"
                 ));
                 // What it left to do is done at a turn of its own: the loop does not sleep on it.
-                if running.close_turns_again() {
+                if running.close_turns_again() || running.change_turns_again() {
                     turn.wait(Pace::Again);
                     return;
                 }

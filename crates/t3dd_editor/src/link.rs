@@ -52,9 +52,13 @@ impl EntryValues {
         self.0.locked().clone()
     }
 
-    /// The host changed them to `settings`.
+    /// The host changed them to `settings`. The private folder stays the one the host opened, where
+    /// a program attached looks for the process again.
     fn follow(&self, settings: &LinkSettings) {
-        self.0.locked().clone_from(settings);
+        let mut kept = self.0.locked();
+        let dir = kept.socket_dir();
+        let dir = dir.map_or_else(String::new, |dir| dir.to_string_lossy().into_owned());
+        *kept = settings.clone().with_socket_dir(dir);
     }
 }
 
@@ -556,6 +560,16 @@ pub(crate) mod tests {
             registry,
             wake,
         }
+    }
+
+    /// The entry point the editor opens itself takes the changes of the host, in the folder the host
+    /// opened. Fault posed: the folder followed → a program attached no longer finds the editor.
+    #[test]
+    fn the_values_kept_follow_all_but_the_folder() {
+        let kept = super::EntryValues::in_folder("/run/opened".to_owned());
+        let changed = t3dd_link::LinkSettings::default().with_socket_dir("/run/other".to_owned());
+        kept.follow(&changed);
+        assert_eq!(kept.now().socket_dir(), Some(PathBuf::from("/run/opened")));
     }
 
     /// One registry in the process, reached by one link (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; T-PIL-3,

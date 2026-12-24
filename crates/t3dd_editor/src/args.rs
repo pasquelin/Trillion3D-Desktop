@@ -340,6 +340,8 @@ pub(crate) struct Options {
     /// The folder of the project and the font the command line gave, as it gave them: a path of
     /// the system need not be words its setting holds whole.
     given_paths: (Option<PathBuf>, Option<PathBuf>),
+    /// The scene the command line named and the project of the launch, once another opened.
+    launch_scene: Option<(PathBuf, String)>,
 }
 
 /// What the command line asks.
@@ -369,14 +371,25 @@ impl Options {
     }
 
     /// The next host starts on `project`, whole: `editor.project.path` says it, and the scene the
-    /// command line names, of the project of the launch, opens in no other.
+    /// command line names opens in the project of the launch alone, gone back to comprised.
     pub(crate) fn open_project(&mut self, project: PathBuf) {
-        let same = std::path::absolute(&self.project).is_ok_and(|open| open == project);
-        self.given.retain(|(name, _)| {
-            *name != ProjectSettings::PATH_NAME
-                && (same || *name != SceneFileSettings::OPEN_AT_START_NAME)
-        });
+        const SCENE: &str = SceneFileSettings::OPEN_AT_START_NAME;
+        let scene = self.given.iter().rfind(|(name, _)| *name == SCENE);
+        if let Some((_, words)) = scene.cloned()
+            && self.launch_scene.is_none()
+        {
+            let launch =
+                std::path::absolute(&self.project).unwrap_or_else(|_| self.project.clone());
+            self.launch_scene = Some((launch, words));
+        }
+        self.given
+            .retain(|(name, _)| ![ProjectSettings::PATH_NAME, SCENE].contains(name));
         self.give(ProjectSettings::PATH_NAME, project.display());
+        let scene = self.launch_scene.as_ref();
+        if let Some((_, words)) = scene.filter(|(launch, _)| *launch == project) {
+            let words = words.clone();
+            self.give(SCENE, words);
+        }
         self.project = project;
     }
 
@@ -517,6 +530,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         readout_period_ms: ReadoutSettings::PERIOD_MS_DEFAULT,
         given: Vec::new(),
         given_paths: (None, None),
+        launch_scene: None,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -859,6 +873,8 @@ mod tests {
         options.open_project(PathBuf::from("/work/Forest"));
         assert_eq!(given(&options, path).as_deref(), Some("/work/Forest"));
         assert_eq!(given(&options, scene), None);
+        options.open_project(PathBuf::from("/work/Castle"));
+        assert_eq!(given(&options, scene).as_deref(), Some("Hall"), "back");
     }
 
     #[test]

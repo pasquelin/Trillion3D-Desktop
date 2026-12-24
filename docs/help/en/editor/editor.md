@@ -330,7 +330,8 @@ measure and are never saved.
   itself and answers at the end: `done`, or `host.project_not_opened` with the reason. Past
   `cli.call_timeout_ms` it gives the `pending` answer; read `editor.project.get_change` then. When
   its `invocation` is not the number your answer gave, another project was asked since. While a box
-  of the system is open, or a world is made, the change waits (`reading`). An
+  of the system about the scene is open, or a world is made, the change waits: `reading`, and
+  `waits_for` says `box` or `world`. An
   approval given to an agent does not pass from one engine to the next.
 - **Open a scene**: a double click on it in the file browser (`editor.scene.open`), or
   `--scene <file>` at the launch (`editor.scene_file.open_at_start` for the session). The file is

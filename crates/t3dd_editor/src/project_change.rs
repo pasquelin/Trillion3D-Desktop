@@ -59,6 +59,13 @@ impl ChangeStep {
     }
 }
 
+/// Fixed (format): what a change waits for, in `waits_for` of `editor.project.get_change`: nothing.
+pub(crate) const NOTHING: &str = "";
+/// Fixed (format): a box or a question of the system the person has not answered yet.
+pub(crate) const A_BOX: &str = "box";
+/// Fixed (format): a world being made, or a scene being read.
+pub(crate) const A_WORLD: &str = "world";
+
 /// The change of project asked last.
 #[derive(Debug, Default)]
 pub(crate) struct ProjectChange {
@@ -71,6 +78,11 @@ pub(crate) struct ProjectChange {
     error: String,
     /// Whether no engine serves the editor: the same project asked again starts one.
     no_engine: bool,
+    /// How many were asked since the launch: what tells one from another, the numbers of the calls
+    /// starting again with each engine.
+    asked: u64,
+    /// What holds it while the folder is read already, as `editor.project.get_change` says it.
+    waits_for: &'static str,
     /// The number of the call that asked it; zero for the project of the launch.
     invocation: u64,
     /// The state of the scene the call admitted: changes made after it are asked about.
@@ -85,6 +97,7 @@ impl ProjectChange {
             served: project,
             no_engine,
             invocation: self.invocation,
+            asked: self.asked,
             ..Self::default()
         };
     }
@@ -92,6 +105,8 @@ impl ProjectChange {
     /// The project of `folder` is asked by the call `invocation`, the scene standing at `admitted`.
     pub(crate) fn ask(&mut self, folder: String, admitted: Point, invocation: u64) {
         self.invocation = invocation;
+        self.asked += 1;
+        self.waits_for = NOTHING;
         self.step = ChangeStep::Reading;
         self.project = folder;
         self.error.clear();
@@ -102,11 +117,13 @@ impl ProjectChange {
     pub(crate) fn goes_on(&mut self, step: ChangeStep) {
         self.step = step;
         self.no_engine = true;
+        self.waits_for = NOTHING;
     }
 
     /// The change ends without its project, for `why`.
     pub(crate) fn fail(&mut self, why: String) {
         self.step = ChangeStep::Failed;
+        self.waits_for = NOTHING;
         self.error = why;
     }
 
@@ -136,6 +153,20 @@ impl ProjectChange {
 
     pub(crate) fn error(&self) -> &str {
         &self.error
+    }
+
+    /// Which one it is among those asked since the launch.
+    pub(crate) fn asked(&self) -> u64 {
+        self.asked
+    }
+
+    /// The folder read, the change waits for `what` ([`NOTHING`], [`A_BOX`], [`A_WORLD`]).
+    pub(crate) fn wait_for(&mut self, what: &'static str) {
+        self.waits_for = what;
+    }
+
+    pub(crate) fn waits_for(&self) -> &'static str {
+        self.waits_for
     }
 
     /// The number of the call that asked it.
@@ -183,10 +214,19 @@ mod tests {
             (change.project(), change.served(), change.error()),
             ("/two", "/one", "the disk")
         );
-        change.ask("/one".to_owned(), point, 8);
+        let asked = change.asked();
+        change.wait_for(A_BOX);
+        change.ask("/one".to_owned(), point, 7);
         assert_eq!(change.error(), "", "the error of before gone");
+        assert_ne!(
+            change.asked(),
+            asked,
+            "another, its call of the same number"
+        );
+        assert_eq!(change.waits_for(), NOTHING, "nothing holds the new one yet");
         change.serves("/one".to_owned(), false);
-        assert_eq!(change.invocation(), 8, "its caller knows its end");
+        assert_eq!(change.invocation(), 7, "its caller knows its end");
+        assert_ne!(change.asked(), asked, "told from it once served too");
         assert_eq!(change.step(), ChangeStep::Ready);
     }
 
@@ -200,8 +240,10 @@ mod tests {
         change.ask("/two".to_owned(), History::new(1).point(), 1);
         assert!(!change.reads("/one"));
         assert!(change.reads("/two"));
+        change.wait_for(A_WORLD);
         change.goes_on(ChangeStep::Stopping);
         assert!(!change.reads("/two"), "read already");
+        assert_eq!(change.waits_for(), NOTHING, "nothing holds it any more");
     }
 
     /// Changes made after the call admitted it are asked about, never lost. Fault posed: any point

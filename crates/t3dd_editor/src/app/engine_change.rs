@@ -271,7 +271,7 @@ impl Running {
     fn leave_engine_for_another(&mut self) -> Vec<HostEnd> {
         self.play_calls_waiting();
         self.own_link.close();
-        self.consent = std::cell::OnceCell::new();
+        self.leave_consent();
         self.engine_window = None;
         if let Err(why) = self.let_go_of_engine() {
             // Its registry refuses every call; the next one takes its place all the same.
@@ -351,7 +351,7 @@ impl Running {
             .and_then(|_| engine_window_of(&link, served.system_ui_on));
         self.not_lent = None;
         self.host_link = Some(link);
-        self.consent = std::cell::OnceCell::new();
+        self.leave_consent();
         self.debugging.try_again();
         let project = self.session.editor.change.project().to_owned();
         self.session.editor.change.serves(project.clone(), false);
@@ -385,7 +385,7 @@ impl Running {
             self.woken = true;
             let change = &self.session.editor.change;
             // A program asked another project under the question.
-            if change.step() != ChangeStep::Failed || change.invocation() != asked {
+            if change.step() != ChangeStep::Failed || change.asked() != asked {
                 return;
             }
             let folder = match answer {
@@ -417,7 +417,7 @@ impl Running {
             discard: Label::ProjectBack.text(language),
             stay: Label::ProjectStay.text(language),
         };
-        let asked = change.invocation();
+        let asked = change.asked();
         self.change_ask = Some((asks::save_alert(&question, &self.window), asked));
     }
 }
