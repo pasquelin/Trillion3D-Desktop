@@ -1,0 +1,427 @@
+//! What closes a surface, and what the pool gives back, over a double of the desktop.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use t3dd_base::Nanos;
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::test_support::allocations_of;
+use t3dd_math::Rect;
+use t3dd_platform::{
+    HeaderWindow, HeaderWindows, LogicalKey, NamedKey, NativeWindowId, PlatformEvent, WheelUnit,
+    WindowClient, WindowFrame, WindowId,
+};
+
+use super::{Desk, PopupsLine};
+use crate::popup::tests::{screens, windows};
+use crate::popup::{CloseCause, PopupShared, PopupTold, RaisedWindowRequest, Screen};
+use crate::settings::{PopupSettings, Values};
+use crate::shell::SystemPart;
+use crate::shell::alert::tests::StillWindow;
+use crate::state::Shared;
+
+/// The desktop of the tests: every window at one place, on two screens.
+#[derive(Clone, Default)]
+struct Double {
+    inner_px: Rc<Cell<[i32; 2]>>,
+    active: Rc<Cell<bool>>,
+}
+
+impl HeaderWindows for Double {
+    fn window(&mut self, _: WindowId) -> Option<&dyn HeaderWindow> {
+        Some(&StillWindow)
+    }
+    fn asked(&self, _: WindowId) -> bool {
+        false
+    }
+    fn frame_of(&mut self, _: WindowId) -> Option<WindowFrame> {
+        Some(WindowFrame {
+            inner_px: self.inner_px.get(),
+            outer_px: self.inner_px.get(),
+            outer_size_px: [1200, 800],
+        })
+    }
+}
+
+impl Desk for Double {
+    fn screens_moved(&self) -> bool {
+        false
+    }
+    fn screens(&mut self) -> Vec<Screen> {
+        screens()
+    }
+    fn shown(&self, _: WindowId) -> bool {
+        true
+    }
+    fn focused(&self, _: WindowId) -> bool {
+        false
+    }
+    fn active(&self) -> bool {
+        self.active.get()
+    }
+    fn show(&self, _: &dyn HeaderWindow) -> bool {
+        true
+    }
+    fn publish_appearance(&mut self) {}
+}
+
+/// The line over two windows, the first with the focus, and what it told.
+struct Bench {
+    line: PopupsLine,
+    popups: Arc<PopupShared>,
+    ui: crate::SystemUi,
+    client: WindowClient,
+    windows: Vec<WindowId>,
+    desk: Double,
+    told: Arc<Mutex<Vec<PopupTold>>>,
+}
+
+/// What identifies a window for the system: no rule reads it.
+const NATIVE: NativeWindowId = NativeWindowId(1);
+
+fn focus(focused: bool) -> PlatformEvent<'static> {
+    PlatformEvent::Focus {
+        window: NATIVE,
+        focused,
+        minimized: None,
+    }
+}
+
+const PRESS: PlatformEvent<'static> = PlatformEvent::MouseButton {
+    window: NATIVE,
+    button: 0,
+    down: true,
+};
+
+const WHEEL: PlatformEvent<'static> = PlatformEvent::Wheel {
+    window: NATIVE,
+    delta: [0.0, 1.0],
+    unit: WheelUnit::Lines,
+};
+
+/// What macOS tells as two fingers rest on the trackpad.
+const STILL_WHEEL: PlatformEvent<'static> = PlatformEvent::Wheel {
+    window: NATIVE,
+    delta: [0.0, 0.0],
+    unit: WheelUnit::Pixels,
+};
+
+const ESCAPE: PlatformEvent<'static> = PlatformEvent::Key {
+    window: NATIVE,
+    code: None,
+    logical: LogicalKey::Named(NamedKey::Escape),
+    down: true,
+    repeat: false,
+    synthetic: false,
+};
+
+impl Bench {
+    fn new(settings: PopupSettings) -> Self {
+        let (client, windows) = windows(2);
+        let told = Arc::<Mutex<Vec<PopupTold>>>::default();
+        let heard = Arc::clone(&told);
+        let popups = Arc::new(PopupShared::new(Box::new(move |said| {
+            heard.locked().push(said);
+        })));
+        let values = Values {
+            popup: settings,
+            ..Values::default()
+        };
+        let shared = Arc::new(Shared::new(client.slots(), values));
+        let desk = Double::default();
+        let ui = crate::popup::tests::served(&client, &shared, &popups);
+        let mut line = PopupsLine::new(
+            Arc::clone(&popups),
+            shared,
+            client.clone(),
+            Box::new(desk.clone()),
+        );
+        for &window in &windows {
+            line.opened(window);
+        }
+        let mut bench = Self {
+            line,
+            popups,
+            ui,
+            client,
+            windows,
+            desk,
+            told,
+        };
+        bench.event(0, &focus(true));
+        bench.serve(0);
+        bench.told.locked().clear();
+        bench
+    }
+
+    fn serve(&mut self, now: u64) {
+        self.line.serve(&mut self.desk.clone(), Nanos(now));
+    }
+
+    /// `event` in the window of the interface `at`.
+    fn event(&mut self, at: usize, event: &PlatformEvent<'_>) {
+        self.line.event(Some(self.windows[at]), event);
+    }
+
+    /// Raises a surface over `owner`, changed by `with`: its number and its window.
+    fn open(
+        &self,
+        owner: WindowId,
+        with: impl FnOnce(&mut RaisedWindowRequest),
+    ) -> (u64, WindowId) {
+        let anchor = Rect::of([10.0, 10.0, 20.0, 10.0]);
+        let mut request = RaisedWindowRequest::new(owner, anchor, [100, 100]);
+        with(&mut request);
+        let (id, placed) = self
+            .ui
+            .open_popup(request)
+            .unwrap_or_else(|error| panic!("the surface: {error}"));
+        (id, placed.window)
+    }
+
+    /// The surfaces closed since the last call, and why.
+    fn closed(&self) -> Vec<(u64, CloseCause)> {
+        let told = core::mem::take(&mut *self.told.locked());
+        told.into_iter()
+            .filter_map(|told| match told {
+                PopupTold::Closed(id, _, cause) => Some((id, cause)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Fault seen failing: a press in a list closes the list.
+#[test]
+fn a_press_closes_what_is_not_under_it() {
+    let mut bench = Bench::new(PopupSettings::default());
+    let owner = bench.windows[0];
+    let (colours, _) = bench.open(owner, |request| request.stays_open = true);
+    let (list, list_window) = bench.open(owner, |_| {});
+    let (inner, inner_window) = bench.open(list_window, |_| {});
+    bench.line.event(Some(inner_window), &PRESS);
+    assert!(
+        bench.closed().is_empty(),
+        "the list pressed and the one under it"
+    );
+    bench.line.event(Some(list_window), &PRESS);
+    assert_eq!(bench.closed(), [(inner, CloseCause::ClickOutside)]);
+    bench.event(0, &PRESS);
+    assert_eq!(bench.closed(), [(list, CloseCause::ClickOutside)]);
+    // The same for a press the header of a window took.
+    let (list, _) = bench.open(owner, |_| {});
+    bench.line.pressed(owner);
+    assert_eq!(bench.closed(), [(list, CloseCause::ClickOutside)]);
+    assert!(bench.ui.popup(colours).is_some());
+}
+
+#[test]
+fn escape_closes_the_bubbles_and_the_last_surface() {
+    let mut bench = Bench::new(PopupSettings::default());
+    let owner = bench.windows[0];
+    let (list, list_window) = bench.open(owner, |_| {});
+    let (inner, _) = bench.open(list_window, |_| {});
+    let (bubble, _) = bench.open(owner, |request| request.passes_pointer = true);
+    bench.event(0, &ESCAPE);
+    let escape = CloseCause::Escape;
+    assert_eq!(bench.closed(), [(inner, escape), (bubble, escape)]);
+    bench.event(0, &ESCAPE);
+    assert_eq!(bench.closed(), [(list, escape)]);
+}
+
+/// Fault seen failing: a wheel that did not turn closes the list.
+#[test]
+fn the_wheel_closes_a_surface_from_elsewhere_only() {
+    for closes in [true, false] {
+        let mut bench = Bench::new(PopupSettings {
+            close_on_outside_wheel: closes,
+            ..PopupSettings::default()
+        });
+        let (list, window) = bench.open(bench.windows[0], |_| {});
+        bench.line.event(Some(window), &WHEEL);
+        assert!(bench.closed().is_empty());
+        bench.event(0, &STILL_WHEEL);
+        assert!(bench.closed().is_empty(), "two fingers that do not move");
+        bench.event(0, &WHEEL);
+        let expected = [(list, CloseCause::Wheel)];
+        assert_eq!(
+            bench.closed(),
+            expected.get(..usize::from(closes)).unwrap_or(&[])
+        );
+    }
+}
+
+/// The focus that goes from a window to its list is no loss; to another window or program, it is.
+/// Fault seen failing: the surfaces closed as soon as a window loses the focus.
+#[test]
+fn surfaces_close_when_the_focus_leaves_their_owner() {
+    let settle = PopupSettings::default().focus_settle().0;
+    let mut bench = Bench::new(PopupSettings::default());
+    let owner = bench.windows[0];
+    let (list, window) = bench.open(owner, |_| {});
+    bench.event(0, &focus(false));
+    bench.serve(0);
+    bench.line.event(Some(window), &focus(true));
+    bench.serve(settle);
+    assert!(bench.closed().is_empty(), "it took the focus of its owner");
+    bench.line.event(Some(window), &focus(false));
+    bench.event(1, &focus(true));
+    bench.serve(settle);
+    assert_eq!(bench.closed(), [(list, CloseCause::OwnerChanged)]);
+
+    let (list, _) = bench.open(bench.windows[1], |_| {});
+    bench.event(1, &focus(false));
+    bench.serve(0);
+    assert!(bench.closed().is_empty());
+    assert_eq!(bench.line.due(), Some(Nanos(settle)));
+    bench.serve(settle);
+    assert!(bench.told.locked().contains(&PopupTold::Active(false)));
+    assert_eq!(bench.closed(), [(list, CloseCause::AppDeactivated)]);
+}
+
+/// A box of the system takes the focus and gives it back: the program was in use all along. Fault seen
+/// failing: its return told as a change.
+#[test]
+fn a_box_of_the_system_is_no_change_of_the_program_in_use() {
+    let settle = PopupSettings::default().focus_settle().0;
+    let mut bench = Bench::new(PopupSettings::default());
+    let cases: [(bool, &[bool]); 2] = [(true, &[]), (false, &[false, true])];
+    for (active, told) in cases {
+        bench.desk.active.set(active);
+        bench.event(0, &focus(false));
+        bench.serve(0);
+        bench.serve(settle);
+        bench.event(0, &focus(true));
+        bench.serve(settle);
+        let said = core::mem::take(&mut *bench.told.locked());
+        let said = said.iter().filter_map(|said| match said {
+            PopupTold::Active(on) => Some(*on),
+            _ => None,
+        });
+        assert_eq!(said.collect::<Vec<_>>(), told);
+    }
+}
+
+/// A list asked over a window that went before the loop raised it. Fault seen failing: it stays, over
+/// nothing.
+#[test]
+fn a_surface_over_a_window_gone_meanwhile_closes() {
+    let mut bench = Bench::new(PopupSettings::default());
+    let (list, _) = bench.open(bench.windows[0], |_| {});
+    bench.line.closed(bench.windows[0]);
+    bench.serve(0);
+    assert_eq!(bench.closed(), [(list, CloseCause::OwnerChanged)]);
+}
+
+#[test]
+fn a_change_of_the_owner_or_a_box_of_the_system_closes_its_surfaces() {
+    let mut bench = Bench::new(PopupSettings::default());
+    let owner = bench.windows[0];
+    let moved = PlatformEvent::Moved {
+        window: NATIVE,
+        position_px: [0, 0],
+    };
+    let (list, _) = bench.open(owner, |_| {});
+    bench.event(0, &moved);
+    bench.serve(0);
+    assert!(bench.closed().is_empty(), "it is where it was");
+    bench.desk.inner_px.set([40, 0]);
+    bench.event(0, &moved);
+    bench.serve(0);
+    assert_eq!(bench.closed(), [(list, CloseCause::OwnerChanged)]);
+
+    let (list, _) = bench.open(owner, |request| request.stays_open = true);
+    bench.ui.box_opened(true);
+    assert_eq!(bench.closed(), [(list, CloseCause::SystemBoxOpened)]);
+
+    // A window that goes alone, then one that goes with its owner.
+    let (list, window) = bench.open(owner, |_| {});
+    bench.line.closed(window);
+    bench.serve(0);
+    assert_eq!(bench.closed(), [(list, CloseCause::WindowLost)]);
+    let (list, window) = bench.open(owner, |_| {});
+    bench.line.closed(window);
+    bench.line.closed(owner);
+    bench.serve(0);
+    assert_eq!(bench.closed(), [(list, CloseCause::OwnerChanged)]);
+}
+
+/// Fault seen failing: a surface raised again left to the library of windows, which gives it the focus.
+#[test]
+fn a_surface_raised_again_is_shown_by_the_desktop() {
+    let mut bench = Bench::new(PopupSettings::default());
+    assert!(bench.line.show_raised(&StillWindow));
+}
+
+/// The settings of a pool of one window.
+fn one_window() -> PopupSettings {
+    PopupSettings {
+        pool: 1,
+        ..PopupSettings::default()
+    }
+}
+
+/// The interface is told that a window it may still name gave back what drew it. Fault seen failing:
+/// what drew it taken back, and nothing said.
+#[test]
+fn reclaimed_window_is_said_to_the_interface() {
+    let mut bench = Bench::new(PopupSettings {
+        pool_bytes: 1,
+        ..one_window()
+    });
+    let (list, _) = bench.open(bench.windows[0], |_| {});
+    let _ = bench.ui.close_popup(list);
+    bench.serve(0);
+    let expected = [(list, CloseCause::Command), (list, CloseCause::Reclaimed)];
+    assert_eq!(bench.closed(), expected, "past the bytes allowed, at once");
+}
+
+/// Fault seen failing: the time counted from the start of the program.
+#[test]
+fn hidden_pool_releases_its_surface_after_keep() {
+    let mut bench = Bench::new(one_window());
+    let keep = one_window().keep().0;
+    let (list, _) = bench.open(bench.windows[0], |_| {});
+    bench.serve(5);
+    let _ = bench.ui.close_popup(list);
+    bench.serve(10);
+    assert_eq!(bench.line.due(), Some(Nanos(10 + keep)));
+    bench.serve(9 + keep);
+    assert_eq!(bench.closed(), [(list, CloseCause::Command)]);
+    bench.serve(10 + keep);
+    assert_eq!(bench.closed(), [(list, CloseCause::Reclaimed)]);
+    let state = bench.popups.state();
+    assert_eq!((state.pool.len(), state.pool_bytes()), (1, 0), "it stays");
+}
+
+/// Once the windows of the pool gave back what draws them, a turn asks nothing and allocates nothing.
+/// Fault seen failing: a turn asked for ever.
+#[test]
+fn hidden_pool_costs_no_wake() {
+    let mut bench = Bench::new(PopupSettings {
+        keep_ms: 0,
+        ..PopupSettings::default()
+    });
+    let (list, _) = bench.open(bench.windows[0], |_| {});
+    let _ = bench.ui.close_popup(list);
+    bench.serve(0);
+    bench.serve(0);
+    let places = PopupSettings::default().places();
+    assert_eq!(
+        bench.popups.state().pool.len(),
+        places,
+        "made for the next ones"
+    );
+    let mut desk = bench.desk.clone();
+    let counted = allocations_of!(|| {
+        for turn in 0..100 {
+            bench.line.serve(&mut desk, Nanos(turn));
+        }
+    });
+    assert_eq!((counted, bench.line.due()), (0, None));
+    // The two windows of the interface and those of the pool, no other.
+    let mut all = Vec::new();
+    let _ = bench.client.windows(&mut all);
+    assert_eq!(all.len(), places + 2);
+}

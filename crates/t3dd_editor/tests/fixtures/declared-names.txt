@@ -48,6 +48,7 @@ fact os.user_data_dir
 fact os.user_runtime_dir
 fact os.version
 fact platform.a11y.*
+fact platform.appearance.scrollbars
 fact power.low_power_mode
 fact power.thermal_state
 fact render.working_color_space
@@ -1191,6 +1192,12 @@ setting system_ui.os_dialog.answers_kept
 setting system_ui.os_dialog.look_every_ms
 setting system_ui.os_dialog.queue
 setting system_ui.os_dialog.wait_max_ms
+setting system_ui.popup.close_on_outside_wheel
+setting system_ui.popup.focus_settle_ms
+setting system_ui.popup.keep_ms
+setting system_ui.popup.pool
+setting system_ui.popup.pool_bytes
+setting system_ui.popup.prewarm
 setting task.attached_inbox_slots
 setting task.attached_participants_max
 setting task.background.pause_at_thermal
