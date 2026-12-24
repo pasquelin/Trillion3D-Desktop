@@ -43,6 +43,11 @@ elle n'est pas réglable.
 Un nombre littéral nu dans le code est donc soit un réglage qu'on a oublié de déclarer,
 soit une constante qu'on a oublié de nommer. Dans les deux cas, c'est un défaut.
 
+Deux essais de l'outillage (`xtask/src/settings_reach.rs`) complètent `dev.hardcoded.check`.
+
+- Une durée n'est jamais `Fixed (structure)` sans « Not a setting: … » et sa raison.
+- Un réglage que rien ne lit dit « Not read yet: … » dans sa documentation, que l'éditeur affiche.
+
 ## Exigences
 
 | Id | Exigence |

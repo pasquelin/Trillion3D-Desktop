@@ -291,7 +291,7 @@ pub(crate) struct ShaderReloadSettings {
               sources = "session", writer = author)]
     pub enabled: Option<bool>,
 
-    /// The objects of shaders of Vulkan on reloading.
+    /// The objects of shaders of Vulkan on reloading. Not read yet: it comes with the reloading.
     #[setting(default = ShaderObjectsChoice::Auto, machine = none,
               origin = "reasoning: (T-GPU-13): on where the extension is read, it removes the creation of a pipeline per iteration",
               sources = "session", writer = author)]
@@ -304,14 +304,16 @@ pub(crate) struct ShaderReloadSettings {
 #[reflect(name = "shader.check_settings", version = 1, default)]
 #[settings(domain = "shader.check", group = none)]
 pub(crate) struct ShaderCheckSettings {
-    /// The steps of the target, per channel, the variant with branches may differ by.
+    /// The steps of the target, per channel, the variant with branches may differ by. Not read yet:
+    /// it comes with the check of the branches.
     #[reflect(range(0..=255), unit = "count(steps)")]
     #[setting(default = 1, machine = none,
               origin = "reasoning: (§3.9): one step of quantization of the target, the rounding of one operation fused otherwise",
               sources = "project", writer = author)]
     pub branching_tolerance: u32,
 
-    /// The relative difference allowed on a floating target, above the floor of the format.
+    /// The relative difference allowed on a floating target, above the floor of the format. Not read
+    /// yet: it comes with the check of the branches.
     #[reflect(range(0.0..=0.0625), unit = "none")]
     #[setting(default = 0.000_976_562_5, machine = none,
               origin = "reasoning: (§3.9): 2^-10, the gap between two neighbouring floats of 16 bits around 1",
