@@ -4169,7 +4169,7 @@ pub mod commands {
     /// `ready` or `failed`. Without an engine (a project that did not start), the editor answers it
     /// all the same, and `editor.project.open` tries again or goes back to the project `served`.
     #[command(name = "editor.project.get_change", effect = observe,
-              example(args = r#"{"invocation": 0}"#))]
+              example(args = r#"{"invocation": "0"}"#))]
     pub(crate) fn project_get_change(
         _args: &ChangeArgs,
         ctx: &ObserveCtx<'_>,

@@ -564,7 +564,6 @@ impl PumpHost for Hosted<'_> {
         }
         let mut lending = self.windows.lending(&self.desk, &mut *out);
         self.module.leave(&mut lending);
-        drop(lending);
         self.desk.apply(out);
     }
 }
