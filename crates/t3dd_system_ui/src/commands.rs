@@ -124,7 +124,7 @@ mod set {
         }
     }
 
-    /// The headers of the interface, the menus, the alerts and the boxes of files of the system: served or not.
+    /// The headers, the menus, the alerts and the boxes of files of the system: served or not.
     ///
     /// Then what did not go as asked.
     #[command(name = "system_ui.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
