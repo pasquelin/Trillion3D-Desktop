@@ -158,12 +158,6 @@ pub(crate) struct HeadImage<'h> {
 }
 
 impl HeadViews {
-    /// The views `views` in the light `light`, from the next image on.
-    pub(crate) fn set(&mut self, views: Vec<HeadView>, light: PlainLight) {
-        self.views = views;
-        self.light = light;
-    }
-
     /// Writes every view for the image `image`, its camera where `cameras` says, or where a
     /// placement presented at the last moment does; its aids; and whether it has something new to
     /// show. In the head of an image: nothing allocated.
