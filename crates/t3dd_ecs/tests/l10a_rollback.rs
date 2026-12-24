@@ -9,6 +9,8 @@ mod commands;
 mod exact;
 #[path = "l10a_rollback/hierarchy.rs"]
 mod hierarchy;
+#[path = "common/rewind.rs"]
+mod rewind;
 #[path = "l10a_rollback/support.rs"]
 mod support;
 

@@ -103,6 +103,23 @@ impl World {
         state.dropped.clear();
     }
 
+    /// Notes the entities an exclusive system `predicted` makes at once, or by a batch, while it
+    /// runs: the scope `all` follows them whatever their types (amendment 82 point 11 (b)). The
+    /// births of the deferred changes are noted by the node of plan, which knows their writer.
+    pub(crate) fn note_births(&mut self, records: &[StructureRecord], from: &AppliedFrom) {
+        if !self.hooks.born.keeps()
+            || *from == AppliedFrom::StepPoint
+            || !self.running.as_ref().is_some_and(|reach| reach.predicted())
+        {
+            return;
+        }
+        for record in records {
+            if record.kind() == StructureKind::Create {
+                self.hooks.born.note(record.entity());
+            }
+        }
+    }
+
     /// `follow_application`, the deaths of the application taken.
     fn follow_records(
         &mut self,
@@ -143,7 +160,7 @@ impl World {
             let followed = if marked {
                 self.marked_followed(index_of(entity))
             } else {
-                self.predicted_archetype(archetype)
+                self.predicted_archetype(archetype) || self.hooks.born.has(entity)
             };
             if followed {
                 self.rollback.dead_open.insert(index_of(entity));
@@ -236,9 +253,10 @@ impl World {
                         || if marked {
                             self.marked_followed(index)
                         } else {
-                            self.cells.rollback.photos.iter().flatten().any(|photo| {
-                                photo.try_borrow().is_ok_and(|photo| photo.holds(index))
-                            })
+                            self.hooks.born.has(entity)
+                                || self.cells.rollback.photos.iter().flatten().any(|photo| {
+                                    photo.try_borrow().is_ok_and(|photo| photo.holds(index))
+                                })
                         };
                     for photo in self.cells.rollback.photos.iter().flatten() {
                         if let Some(mut photo) = photo.try_mut(&self.cells.rollback.bytes) {

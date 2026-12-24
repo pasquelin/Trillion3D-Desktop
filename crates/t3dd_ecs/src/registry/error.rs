@@ -181,6 +181,13 @@ pub mod codes {
         /// A node of the photo run for another scope of the going back than the one it was
         /// built for: it would read the switch `Predicted` without having said it.
         pub ROLLBACK_SCOPE_CHANGED = "ecs.rollback_scope_changed";
+        /// Two different systems of one stable name in a graph: what a system says it reaches,
+        /// its refusals and `system.list` go by the name. The passes of one system are one.
+        pub SYSTEM_NAME_TAKEN = "ecs.system_name_taken";
+        /// A batch of the world applied by an exclusive system that does not name one of its
+        /// types in `touches(…)`, in a world whose authority is elsewhere or in the scope `all`
+        /// of the going back: refused whole, counted in `authority_refused`.
+        pub BATCH_OUTSIDE_TOUCHES = "ecs.batch_outside_touches";
         /// A warning, never a refusal: the rows left empty in the last chunks of the
         /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
         /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
@@ -677,6 +684,19 @@ pub enum EcsError {
     /// `ecs.rollback_scope_changed`: a node of the photo built for another scope than the one
     /// the world follows.
     RollbackScopeChanged,
+    /// `ecs.system_name_taken`: another system of the graph has the stable name.
+    SystemNameTaken {
+        /// The stable name both have.
+        system: &'static str,
+    },
+    /// `ecs.batch_outside_touches`: the exclusive system that applies the batch and the type of
+    /// the batch it does not say it touches.
+    BatchOutsideTouches {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the type.
+        ty: &'static str,
+    },
 }
 
 impl From<ReflectError> for EcsError {
@@ -772,6 +792,8 @@ impl HasErrorCode for EcsError {
             Self::RollbackSinkTaken => codes::ROLLBACK_SINK_TAKEN,
             Self::RollbackSinkWindowOpen => codes::ROLLBACK_SINK_WINDOW_OPEN,
             Self::RollbackScopeChanged => codes::ROLLBACK_SCOPE_CHANGED,
+            Self::SystemNameTaken { .. } => codes::SYSTEM_NAME_TAKEN,
+            Self::BatchOutsideTouches { .. } => codes::BATCH_OUTSIDE_TOUCHES,
         }
     }
 }
@@ -1034,6 +1056,14 @@ impl fmt::Display for EcsError {
             Self::RollbackScopeChanged => f.write_str(
                 "this node of the photo was built for another scope of the going back than the one the world follows now: build the graph again (`capture_nodes` with the scope given to `World::set_rollback_scope`)",
             ),
+            Self::SystemNameTaken { system } => write!(
+                f,
+                "two different systems of this graph are named `{system}`: a stable name says one system; give one of them another name"
+            ),
+            Self::BatchOutsideTouches { system, ty } => write!(
+                f,
+                "the system `{system}` applies a batch of the world that holds `{ty}`, which it does not say it touches: name `{ty}` in its `touches(...)`, or take it out of the batch"
+            ),
         }
     }
 }
@@ -1186,6 +1216,11 @@ mod tests {
             EcsError::RollbackSinkTaken,
             EcsError::RollbackSinkWindowOpen,
             EcsError::RollbackScopeChanged,
+            EcsError::SystemNameTaken { system: "a.b" },
+            EcsError::BatchOutsideTouches {
+                system: "a.b",
+                ty: "a.c",
+            },
         ];
         // The codes of the errors, then those the world only says.
         assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());

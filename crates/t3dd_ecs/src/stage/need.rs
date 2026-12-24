@@ -753,7 +753,7 @@ impl<'x, 'y, E: Event> SystemNeed for EventOutbox<'x, 'y, E> {
         state: &'a Self::State,
         ctx: &'a RunCtx<'c, 'b>,
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
-        Ok(EventOutbox::<E>::with_key(ctx.take_writer()?, Some(*state)))
+        Ok(EventOutbox::<E>::declared(ctx.take_writer()?, *state))
     }
 }
 

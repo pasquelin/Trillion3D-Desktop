@@ -24,7 +24,6 @@
 | 245 | [Éditeur : affichage](P3-rendu-3d-editeur-et-personnages/359-editeur-affichage) |
 | 246 | [Éditeur : vue du rendu](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) |
 | 247 | [Éditeur : sélection et inspecteur](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) |
-| 249 | [Monde : retour en arrière, deuxième partie](P1-coeur-du-moteur/249-monde-retour-en-arriere-ordre-des-lots) |
 | 250 | [Monde : valeurs des commandes du monde](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) |
 | 251 | [Monde : photo du monde pour le retour en arrière](P1-coeur-du-moteur/382-monde-photo-du-monde-par-archetype) |
 | 254 | [Boucle d'image : nœud parallèle](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) |

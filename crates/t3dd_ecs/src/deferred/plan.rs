@@ -22,6 +22,7 @@
 
 use core::any::Any;
 use core::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use atomic_refcell::{AtomicRef, AtomicRefMut};
 use t3dd_base::FieldPath;
@@ -34,6 +35,7 @@ use crate::deferred::hooks::{
 use crate::deferred::lanes::{
     Item, Lane, LaneLog, Op, Record, WriterTable, pending_handle_of, pending_rank, round,
 };
+use crate::deferred::reach::{Reach, say_outside_reach};
 use crate::deferred::values::{ValueQueue, leads_to_entity};
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
@@ -46,6 +48,7 @@ use crate::entity::world::{
     replaces_held, step_archetype, step_archetype_adding,
 };
 use crate::event::EventKey;
+use crate::event::presentation::RangedAt;
 use crate::held::BYTE_BITS;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, StableIdentity};
@@ -738,6 +741,9 @@ fn take_keyed(
     Ok(had)
 }
 
+/// Fixed (structure): what a refusal names when the system says it destroys no entity.
+const DESTRUCTION: &str = "the destruction of an entity";
+
 /// The plan of one application, with everything it holds.
 struct Planner<'a> {
     cells: &'a WorldCells,
@@ -770,6 +776,13 @@ struct Planner<'a> {
     /// The stable name of the system of the writer being planned: what a refused identity
     /// names as its author.
     writer_name: &'static str,
+    /// Whether the records are checked against what their system says it reaches
+    /// (`World::checks_reach`): read once.
+    checks_reach: bool,
+    /// Whether a step is open: an event ranged at the boundary is of the next one.
+    in_step: bool,
+    /// What the system of the writer being planned says it reaches, when it is checked.
+    reach: Option<Arc<Reach>>,
 }
 
 /// Who ends an application planned and not finished (`World::end_application`).
@@ -832,6 +845,7 @@ impl World {
             t3dd_base::saturated_u32_of(self.version.saturating_sub(step.start.0))
         });
         let version = self.version;
+        let checks_reach = self.checks_reach();
         let step_start = self.step.map(|step| step.start.0);
         let World {
             cells,
@@ -893,6 +907,9 @@ impl World {
             stores_found: false,
             refusing: false,
             writer_name: "",
+            checks_reach,
+            in_step: step_start.is_some(),
+            reach: None,
         };
         let planned = planner.plan_writers(&table);
         let first_not_reached = planner.first_not_reached;
@@ -1188,7 +1205,11 @@ impl Planner<'_> {
                 close_open_before(table, at);
                 return Err(EcsError::Busy);
             };
-            self.writer_name = writer.name;
+            let (name, reach) = writer.round_said();
+            self.writer_name = name;
+            if self.checks_reach {
+                self.reach = reach.cloned();
+            }
             let mut outcome = Ok(());
             for case in cases.read_in_order() {
                 if !case.written {
@@ -1238,7 +1259,7 @@ impl Planner<'_> {
                         .rows_unsaid
                         .saturating_add(u64::from(log.rows_unsaid));
                     // Kept once: the first system whose records were refused so.
-                    let _first = self.cells.tally.rows_unsaid_first.set(writer.name);
+                    let _first = self.cells.tally.rows_unsaid_first.set(name);
                 }
             }
             // Applied even when the plan stopped in it: what was planned is never planned
@@ -1382,14 +1403,21 @@ impl Planner<'_> {
         let mut rest = records;
         while let Some(first) = rest.first() {
             let done = match first.op {
-                // The events emitted one after the other, of one type, are ranged together.
-                Op::Emit { event, .. } => {
+                // The events emitted one after the other, of one type and by one way, are ranged
+                // together.
+                Op::Emit {
+                    event, declared, ..
+                } => {
                     let group = rest
                         .iter()
-                        .position(|record| !emits(record.op, event))
+                        .position(|record| !emits(record.op, event, declared))
                         .unwrap_or(rest.len());
-                    let (taken, result) =
-                        self.plan_emits(&cx, event, rest.get(..group).unwrap_or_default());
+                    let emitted = rest.get(..group).unwrap_or_default();
+                    let (taken, result) = if self.may_emit(event, declared, emitted.len()) {
+                        self.plan_emits(&cx, event, emitted)
+                    } else {
+                        (emitted.len(), Ok(()))
+                    };
                     *planned = planned.saturating_add(t3dd_base::saturated_u32(taken));
                     outcome = result;
                     group
@@ -1436,7 +1464,9 @@ impl Planner<'_> {
         match queue.as_deref_mut() {
             Some(queue) => {
                 let version = self.change.version();
-                self.cells.events.take_group(event, queue, group, version)
+                let at = RangedAt::of(&self.cells.run_versions, self.in_step);
+                let events = &self.cells.events;
+                events.take_group(event, queue, group, version, at)
             }
             None => (group.len(), Ok(())),
         }
@@ -1588,7 +1618,7 @@ impl Planner<'_> {
             self.refused();
             return Ok(None);
         };
-        if self.foreign(location)? {
+        if self.foreign(location)? || !self.may_touch(key) {
             return Ok(None);
         }
         Ok(self
@@ -1641,13 +1671,119 @@ impl Planner<'_> {
         Ok(foreign)
     }
 
-    /// Whether the live entity `entity` belongs to another machine (`foreign`); `false` for an
-    /// entity that is not live.
-    fn foreign_entity(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
-        match self.live(entity) {
-            Some(location) => self.foreign(location),
-            None => Ok(false),
+    /// Whether the live entity `entity`, at `location`, is left by a destruction: of another
+    /// machine (`foreign`), or outside what the system says it destroys (`may_destroy`).
+    fn left_alive(&mut self, entity: EntityHandle, location: Location) -> Result<bool, EcsError> {
+        Ok(self.foreign(location)? || !self.may_destroy(entity, location)?)
+    }
+
+    /// Counts and says `n` changes refused because they reach `what`, which the declaration of
+    /// the system does not name (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 36).
+    #[cold]
+    fn outside_reach(&mut self, what: &'static str, n: u32) {
+        let refusals = &mut self.st.refusals;
+        refusals.authority_refused = refusals.authority_refused.saturating_add(u64::from(n));
+        self.refused_n(n);
+        say_outside_reach(self.writer_name, what);
+    }
+
+    /// Whether the system may create, add or remove the type `key`: refused and counted
+    /// otherwise. One test of an option where the records are not checked.
+    #[inline]
+    fn may_touch(&mut self, key: ComponentKey) -> bool {
+        let Some(reach) = &self.reach else {
+            return true;
+        };
+        if reach.touches(key) {
+            return true;
         }
+        self.outside_reach(self.cells.types.name_of(key), 1);
+        false
+    }
+
+    /// Whether the system may create an entity of the values `items`: refused and counted once
+    /// for the first type it may not touch.
+    #[inline]
+    fn may_create(&mut self, items: &[Item]) -> bool {
+        self.reach.is_none() || items.iter().all(|item| self.may_touch(item.key))
+    }
+
+    /// Whether the system may emit `count` events of the type `event` this way: one that says
+    /// what it touches emits by a declared outbox only; the others refused and counted.
+    #[inline]
+    fn may_emit(&mut self, event: EventKey, declared: bool, count: usize) -> bool {
+        if declared
+            || !self
+                .reach
+                .as_ref()
+                .is_some_and(|reach| reach.says_touches())
+        {
+            return true;
+        }
+        let decl = self.cells.types.events().decl(event);
+        let what = decl.map_or("", |decl| decl.desc.stable_name);
+        self.outside_reach(what, t3dd_base::saturated_u32(count));
+        false
+    }
+
+    /// Whether the system may destroy the live entity `entity`, at `location`: every type it
+    /// carries is of `destroys_with`, or set by the engine itself. The dense types judged once
+    /// per archetype (`Reach::destroys`); the keyed ones and the links it is the source of, out
+    /// of the archetypes, read in the stores that hold something. Refused and counted otherwise.
+    fn may_destroy(&mut self, entity: EntityHandle, location: Location) -> Result<bool, EcsError> {
+        if !self
+            .reach
+            .as_ref()
+            .is_some_and(|reach| reach.limits_destructions())
+        {
+            return Ok(true);
+        }
+        self.find_occupied_stores()?;
+        let Some(reach) = &self.reach else {
+            return Ok(true);
+        };
+        let cells = self.cells;
+        let archetype = self.graph.get(location.archetype)?;
+        let outside = if reach.destroys(&cells.types, location.archetype, archetype)? {
+            let mut apart = None;
+            for &key in &self.st.occupied_keyed {
+                if !reach.destroys_type(&cells.types, key)
+                    && cells
+                        .keyed(key)?
+                        .try_borrow()
+                        .map_err(|_| EcsError::Busy)?
+                        .value(entity)
+                        .is_some()
+                {
+                    apart = Some(key);
+                    break;
+                }
+            }
+            for &(key, _) in &self.st.occupied_links {
+                if apart.is_some() {
+                    break;
+                }
+                // The one read of the head of its ring first: most entities have no link.
+                if cells
+                    .pairs(key)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?
+                    .has_targets(entity)
+                    && !reach.destroys_type(&cells.types, key)
+                {
+                    apart = Some(key);
+                }
+            }
+            if apart.is_none() {
+                return Ok(true);
+            }
+            apart
+        } else {
+            reach.outside(&cells.types, archetype.by_name())
+        };
+        let what = outside.map_or(DESTRUCTION, |key| cells.types.name_of(key));
+        self.outside_reach(what, 1);
+        Ok(false)
     }
 
     /// Adds `op` to the steps of the store of `key`: replayed at once for a store the plan
@@ -1809,11 +1945,11 @@ impl Planner<'_> {
                     entity: None,
                     key: None,
                 };
-                if !self.keeps(cx.system, record) {
+                let items = item_range(cx.items, items, count)?;
+                if !self.may_create(items) || !self.keeps(cx.system, record) {
                     self.entities.release(handle)?;
                     return Ok(());
                 }
-                let items = item_range(cx.items, items, count)?;
                 if self.gives_a_type_twice(items) || !self.create(cx, handle, items, false)? {
                     self.entities.release(handle)?;
                     self.refused();
@@ -1831,8 +1967,8 @@ impl Planner<'_> {
                     entity: None,
                     key: None,
                 };
-                let kept = self.keeps(cx.system, record);
                 let items = item_range(cx.items, items, count)?;
+                let kept = self.may_create(items) && self.keeps(cx.system, record);
                 // The model judged once for all its copies.
                 let twice = kept && self.gives_a_type_twice(items);
                 for at in 0..n {
@@ -1855,7 +1991,7 @@ impl Planner<'_> {
                 let Some(location) = self.live(entity) else {
                     return Ok(());
                 };
-                if self.foreign(location)? {
+                if self.left_alive(entity, location)? {
                     return Ok(());
                 }
                 let record = DeferredRecord {
@@ -1885,7 +2021,7 @@ impl Planner<'_> {
                 let Some(location) = self.live(entity) else {
                     return Ok(());
                 };
-                if self.foreign(location)? {
+                if self.foreign(location)? || !self.may_touch(key) {
                     return Ok(());
                 }
                 if self.keeps_change(cx.system, RecordKind::Remove, entity, key) {
@@ -1935,7 +2071,7 @@ impl Planner<'_> {
                     entity: None,
                     key: Some(key),
                 };
-                if self.keeps(cx.system, record) {
+                if self.may_touch(key) && self.keeps(cx.system, record) {
                     self.change_matching(cx, filter, key, Some(index))?;
                 }
             }
@@ -1945,7 +2081,7 @@ impl Planner<'_> {
                     entity: None,
                     key: Some(key),
                 };
-                if self.keeps(cx.system, record) {
+                if self.may_touch(key) && self.keeps(cx.system, record) {
                     self.change_matching(cx, filter, key, None)?;
                 }
             }
@@ -2101,6 +2237,11 @@ impl Planner<'_> {
         }
         self.change.touch(self.graph.get(archetype)?.by_name());
         self.record(handle, None, StructureKind::Create);
+        // Followed by the scope `all` whatever its types (amendment 82 point 11 (b)).
+        #[cfg(feature = "rollback")]
+        if self.hooks.born.keeps() && self.reach.as_ref().is_some_and(|reach| reach.predicted()) {
+            self.hooks.born.note(handle);
+        }
         if let Some(holder) = identity_held {
             self.refused();
             self.cells
@@ -2675,7 +2816,8 @@ impl Planner<'_> {
         {
             return Ok(());
         }
-        if !self.keeps_change(cx.system, RecordKind::Unrelate, source, key) {
+        if !self.may_touch(key) || !self.keeps_change(cx.system, RecordKind::Unrelate, source, key)
+        {
             return Ok(());
         }
         let unlinked = self
@@ -2786,13 +2928,17 @@ impl Planner<'_> {
 
     /// Finds the cascade of the first entity of `cascade`: the sources of the links that
     /// destroy their source, each entity once. In `remote`, an entity of another machine is
-    /// spared (refused and counted), and its own sources with it (amendment 23 point 2).
+    /// spared (refused and counted), and its own sources with it (amendment 23 point 2); so is
+    /// one outside what the system says it destroys, where the records are checked.
     fn collect_cascade(&mut self) -> Result<(), EcsError> {
         let cells = self.cells;
         let mut next = 0;
         while let Some(&source_of_cascade) = self.st.cascade.get(next) {
             next += 1;
-            if next > 1 && self.foreign_entity(source_of_cascade)? {
+            if next > 1
+                && let Some(location) = self.live(source_of_cascade)
+                && self.left_alive(source_of_cascade, location)?
+            {
                 // Out of the cascade, its mark kept until the end with the others.
                 self.st.spared.push(source_of_cascade);
                 if let Some(slot) = self.st.cascade.get_mut(next - 1) {
@@ -3021,7 +3167,8 @@ impl Planner<'_> {
 
     /// Destroys every entity of `filter`, in the order a query walks them; a whole archetype
     /// is emptied at once (its chunks to the reserve, no row taken one by one) when nothing
-    /// can keep one of its rows (a sink, the authority of another machine).
+    /// can keep one of its rows (a sink, the authority of another machine, the check of what
+    /// the system says it destroys).
     fn destroy_matching(
         &mut self,
         cx: &LaneCx<'_>,
@@ -3031,8 +3178,9 @@ impl Planner<'_> {
         if self.st.list.is_empty() {
             return Ok(());
         }
-        let fast =
-            !self.hooks.any_sink && matches!(self.rules.authority_check, AuthorityCheck::Off);
+        let fast = !self.hooks.any_sink
+            && !self.checks_reach
+            && matches!(self.rules.authority_check, AuthorityCheck::Off);
         // The stores of links and of keyed values found, if not yet, for the whole list.
         self.find_occupied_stores()?;
         let list = core::mem::take(&mut self.st.list);
@@ -3045,12 +3193,13 @@ impl Planner<'_> {
                 self.clearing = Some(archetype);
             }
             for &entity in list.get(start..end).unwrap_or(&[]) {
-                // Gone already (an earlier cascade), or of another machine in `remote`.
+                // Gone already (an earlier cascade), of another machine in `remote`, or outside
+                // what the system says it destroys.
                 let Some(location) = self.live(entity) else {
                     continue;
                 };
-                let step = self.foreign(location).and_then(|foreign| {
-                    if foreign {
+                let step = self.left_alive(entity, location).and_then(|left| {
+                    if left {
                         Ok(())
                     } else {
                         self.destroy_found(cx, entity)
@@ -3379,9 +3528,9 @@ fn item_range(items: &[Item], start: u32, count: u32) -> Result<&[Item], EcsErro
     items.get(start..end).ok_or(EcsError::NoSuchRow)
 }
 
-/// Whether `op` emits an event of the type `event`.
-fn emits(op: Op, event: EventKey) -> bool {
-    matches!(op, Op::Emit { event: other, .. } if other == event)
+/// Whether `op` emits an event of the type `event` by the same way (`declared`).
+fn emits(op: Op, event: EventKey, declared: bool) -> bool {
+    matches!(op, Op::Emit { event: other, declared: way, .. } if other == event && way == declared)
 }
 
 #[cfg(test)]
