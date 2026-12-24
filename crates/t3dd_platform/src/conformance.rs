@@ -1034,6 +1034,11 @@ mod tests {
         assert!(driven.client.request_destroy(own).is_ok());
         driven.turn();
         assert_eq!(moments(&told), [(own, HeaderMoment::Closing)]);
+        // What the line attached to a window goes before it, whoever draws its header.
+        let system = driven.ids[0];
+        assert!(driven.client.request_destroy(system).is_ok());
+        driven.turn();
+        assert_eq!(moments(&told), [(system, HeaderMoment::Closing)]);
     }
 
     #[test]
