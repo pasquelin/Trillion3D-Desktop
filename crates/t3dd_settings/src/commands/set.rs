@@ -616,9 +616,10 @@ mod handlers {
               errors = WRITE)]
     fn set(args: &SetArgs, result: &mut Written, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
+        let commands = ctx.site().registry();
         let outcome = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                let outcome = session::write(service, call, args, Source::Session)?;
+                let outcome = session::write(service, call, commands, args, Source::Session)?;
                 *result = session::written(service.registry(), &args.name, &outcome);
                 Ok::<_, CommandError>(outcome)
             })
@@ -675,10 +676,11 @@ mod handlers {
               errors = READ_ERRORS)]
     fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
+        let commands = ctx.site().registry();
         let said;
         (*result, said) = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                session::clear(service, call, args, Source::Session)
+                session::clear(service, call, commands, args, Source::Session)
             })
             .map_err(|_| no_service())??;
         for code in said.codes() {
@@ -708,9 +710,10 @@ mod handlers {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let call = ctx.site().invocation();
+        let commands = ctx.site().registry();
         *result = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                session::simulate_facts(service, call, &args.facts)
+                session::simulate_facts(service, call, commands, &args.facts)
             })
             .map_err(|_| no_service())??;
         Ok(facts_applied(result))
@@ -722,18 +725,7 @@ mod handlers {
         args: &FactSimulateArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        session::plan_of_write(
-            ctx,
-            (
-                MarkedTargets::Facts(&args.facts),
-                MarkedChange::Facts(&args.facts),
-            ),
-            |service| session::simulate_plan(service.registry(), &args.facts),
-            || {
-                let facts: Vec<&str> = args.facts.iter().map(|fact| fact.name.as_str()).collect();
-                format!("facts simulated: {}", facts.join(", "))
-            },
-        )
+        session::simulate_facts_plan(ctx, &args.facts)
     }
 
     /// Give simulated facts back to the machine: those named, or all.
@@ -746,9 +738,10 @@ mod handlers {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let call = ctx.site().invocation();
+        let commands = ctx.site().registry();
         *result = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                session::clear_facts(service, call, &args.names)
+                session::clear_facts(service, call, commands, &args.names)
             })
             .map_err(|_| no_service())??;
         Ok(facts_applied(result))
@@ -757,18 +750,7 @@ mod handlers {
     /// The facts given back and the settings that read them.
     #[plan]
     fn fact_clear_plan(args: &FactClearArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        session::plan_of_write(
-            ctx,
-            (
-                MarkedTargets::FactNames(&args.names),
-                MarkedChange::FactsBack(&args.names),
-            ),
-            |service| Ok(session::clear_facts_plan(service, &args.names)),
-            || match args.names.as_slice() {
-                [] => String::from("every simulated fact given back to the machine"),
-                names => format!("facts given back to the machine: {}", names.join(", ")),
-            },
-        )
+        session::clear_facts_plan(ctx, &args.names)
     }
 
     // ----- S2, in the pass, the file of the player -----------------------------------------

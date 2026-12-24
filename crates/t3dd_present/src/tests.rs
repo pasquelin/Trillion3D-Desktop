@@ -1124,7 +1124,7 @@ fn every_present_wait_is_bounded() {
 
 /// An image of a form on trial that the card did not run whole for a reason that passes proves
 /// nothing and blames nothing: another is asked, as many times as a form may lose images, never
-/// without end; a whole one proves the form. Fault that turns it red: another image asked at each (a
+/// without end; a whole one proves the form. Fault seen failing: another image asked at each (a
 /// window still that draws for ever while a resource is not resident).
 #[test]
 fn a_form_on_trial_asks_a_bounded_number_of_images() {

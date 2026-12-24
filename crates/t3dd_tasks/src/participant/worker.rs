@@ -317,6 +317,18 @@ impl Stage {
             graphs: shared.graphs.new_cache(),
         }
     }
+
+    /// Ends the stage of `arena` on its thread: its reset, and its trim when one was asked since
+    /// the last (one relaxed read), then its counts published in `place`. At a stage that ended
+    /// and at each rest, so that a trim is served in a host that plays no frame too; never per
+    /// task.
+    pub(crate) fn end_arena(&mut self, arena: &mut WorkerArena, place: &super::SlotState) {
+        let trim = trim_requested_epoch();
+        let scope = (trim != self.trim).then_some(t3dd_alloc::TrimScope::Arenas);
+        self.trim = trim;
+        arena.end_stage(scope);
+        place.publish_arena(arena);
+    }
 }
 
 /// Runs a task found by participant `place`, whose arena is `arena`, and counts it.
@@ -333,10 +345,7 @@ pub(crate) fn run_found(
     let now = shared.stage_epoch.load(Ordering::Acquire);
     if now != stage.epoch {
         stage.epoch = now;
-        let trim = trim_requested_epoch();
-        let scope = (trim != stage.trim).then_some(t3dd_alloc::TrimScope::Arenas);
-        stage.trim = trim;
-        arena.end_stage(scope);
+        stage.end_arena(arena, &shared.slots[place].state);
     }
     let slot = &shared.slots[place];
     // Declared before the mark, so that it falls after it, whatever way the task leaves.
@@ -502,6 +511,10 @@ pub(crate) fn spawn_worker(
                 .store(super::STAYING, Ordering::Release);
             // Nothing made yet in this place: its new worker says when it made what it keeps.
             slot.state.provisioned.store(0, Ordering::Release);
+            // The arena of a worker gone is not shown as that of the new one.
+            slot.state.arena_capacity.store(0, Ordering::Relaxed);
+            slot.state.arena_high_water.store(0, Ordering::Relaxed);
+            slot.state.arena_resets.store(0, Ordering::Relaxed);
             // Born at rest, a worker of service; a worker of frame has no mark, nothing reads it.
             if family == Family::Service {
                 slot.state.resting.store(true, Ordering::Release);
@@ -724,6 +737,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     slot.state
         .arena_sequence
         .store(arena_sequence, Ordering::Release);
+    slot.state.publish_arena(&arena);
     let mut stage = Stage::now(shared);
     // The first read of its class, made with what it keeps: the read back after its class
     // posed allocates nothing (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`). Already made by a worker that raised its class
@@ -1313,7 +1327,7 @@ fn run_turns(
         shared
             .graphs
             .at_rest(shared, place, &mut held.stage.graphs, false);
-        held.arena.end_stage(None);
+        held.stage.end_arena(held.arena, &slot.state);
         let rest = sleep(shared, place, family, held.seeker, turns);
         turns.marks.set_searching(rest.woken);
         if rest.declined && !rest.woken {
@@ -1339,7 +1353,7 @@ fn run_turns(
             run_due(shared, place, held.arena, kind, payload);
             drop(returning);
             // What the timers wrote in the arena goes, frame or not (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 1).
-            held.arena.end_stage(None);
+            held.stage.end_arena(held.arena, &slot.state);
         }
     }
 }
@@ -1495,7 +1509,7 @@ fn run_waited_turns(
         shared
             .graphs
             .at_rest(shared, place, &mut stage.graphs, false);
-        arena.end_stage(None);
+        stage.end_arena(arena, &slot.state);
         sleep_waited(shared, place, turns.class_epoch);
         if leaves_rest_into_stop(shared, slot) {
             break;

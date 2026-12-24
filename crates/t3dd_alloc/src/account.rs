@@ -38,6 +38,11 @@ impl MemoryAccount {
         self.0
     }
 
+    /// The tag of the number `raw`, which `MemoryAccount::raw` gave.
+    pub(crate) const fn from_raw(raw: u16) -> Self {
+        Self(raw)
+    }
+
     /// The page and the slot of the tag in the table.
     const fn place(self) -> (usize, usize) {
         let index = self.0 as usize;

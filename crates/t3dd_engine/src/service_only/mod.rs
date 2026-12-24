@@ -42,7 +42,7 @@ use std::task::{Wake, Waker};
 use std::thread::Thread;
 use std::time::Duration;
 
-use t3dd_alloc::pressure;
+use t3dd_alloc::pressure_parts;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos, Rate, TickIndex, TrackId, US_PER_SECOND};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{
@@ -62,6 +62,7 @@ pub use world::ServiceOnlyWorld;
 
 use crate::boot::limits::MemoryWatcher;
 use crate::engine_commands::StopAsk;
+use crate::engine_commands::memory::TrimAsks;
 use crate::events::{HostSorter, RestPass};
 use crate::host::{HostState, ProgramStep};
 use crate::settings::apply::{ChangedParts, FoundationInForce, Targets};
@@ -657,6 +658,9 @@ impl ServiceOnlyLoop {
         let applied = boundary_applied.saturating_add(global.applied);
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
+        if let Some(trims) = self.trims() {
+            trims.follow_pressure(&self.commands);
+        }
         // After the last emitter of the lot (the pass, the sets put in force, the scheduler's
         // topics): what this lot emitted is numbered in it, and its readers woken; so is what
         // another thread emitted since the last pass. When nothing was emitted: one atomic read;
@@ -724,6 +728,11 @@ impl ServiceOnlyLoop {
         if parts.service_loop {
             self.follow_loop_settings();
         }
+        if let Some(values) = memory
+            && let Some(trims) = self.trims()
+        {
+            trims.put_values(values);
+        }
         // The values of the memory the pass put in force: none computed again.
         if parts.pressure
             && let Some(values) = memory
@@ -732,6 +741,11 @@ impl ServiceOnlyLoop {
                 .then(|| self.clock.now());
         }
         gives_read
+    }
+
+    /// The trims asked of the host.
+    pub(crate) fn trims(&self) -> Option<&Arc<TrimAsks>> {
+        t3dd_command::published(&self.commands)
     }
 
     /// The loop's own settings, read again after a change: the budget of a lot, the budget of
@@ -857,10 +871,11 @@ impl ServiceOnlyLoop {
             .next_poll_ms
             .map(|ms| now.saturating_add(NanoDuration::from_millis(u64::from(ms))));
         if poll.changed {
-            self.pending_facts.get_or_insert_with(FactSet::new).set(
-                MEMORY_PRESSURE,
-                FactValue::Text(Box::from(pressure().as_str())),
-            );
+            // The level read: the settings service keeps a simulated one in its place itself.
+            let (read, _simulated) = pressure_parts();
+            self.pending_facts
+                .get_or_insert_with(FactSet::new)
+                .set(MEMORY_PRESSURE, FactValue::Text(Box::from(read.as_str())));
         }
         if poll.allowed_changed {
             self.socle.memory_facts.allowed_bytes = poll.allowed_bytes;

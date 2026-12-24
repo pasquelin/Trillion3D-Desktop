@@ -29,8 +29,8 @@ use super::throttle::{Throttle, ThrottleReading};
 use super::worker::{BirthPlacement, spawn_worker};
 use super::{
     AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
-    ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
-    WaitedAbsence, WakePolicy, fraction_of, real_of,
+    ParticipantIndex, ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError,
+    Tunables, WaitedAbsence, WakePolicy, fraction_of, real_of,
 };
 use crate::atomics::Hardware;
 use crate::counters::Counter;
@@ -61,6 +61,19 @@ pub struct WorkerCounts {
     /// The waited workers of the service family (`task.waited_workers`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// amendment 42): counted apart from `service`, which the rule of the numbers gives.
     pub waited: u32,
+}
+
+/// What the arena of one worker counts, as `memory.arena.list` shows it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct WorkerArenaCounts {
+    /// The place of the worker.
+    pub participant: ParticipantIndex,
+    /// The bytes of its chunks.
+    pub capacity_bytes: u64,
+    /// The most a recent stage used.
+    pub high_water_bytes: u64,
+    /// The resets since its creation.
+    pub resets: u64,
 }
 
 /// What the calibration of the spinning read (§3.9).
@@ -2048,6 +2061,22 @@ impl Scheduler {
     /// The numbers of workers applied.
     pub fn worker_counts(&self) -> WorkerCounts {
         counts_of(&self.shared)
+    }
+
+    /// The arena of each worker, by place, as its worker published it at the end of its last
+    /// stage or as it went to rest: relaxed reads of three counts, no worker is asked anything.
+    pub fn arena_list(&self) -> impl Iterator<Item = WorkerArenaCounts> + '_ {
+        self.shared
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.occupant().family().is_some())
+            .map(|(place, slot)| WorkerArenaCounts {
+                participant: ParticipantIndex(place),
+                capacity_bytes: slot.state.arena_capacity.load(Ordering::Relaxed),
+                high_water_bytes: slot.state.arena_high_water.load(Ordering::Relaxed),
+                resets: slot.state.arena_resets.load(Ordering::Relaxed),
+            })
     }
 
     /// The cost of one wake, calibrated at start: the value the wait before sleeping already
