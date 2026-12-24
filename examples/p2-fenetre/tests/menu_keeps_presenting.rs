@@ -2,10 +2,14 @@
 //! and the images go on (`docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md`).
 //!
 //! The facade runs a game with the modules `gpu`, `input`, `window`, `render_graph`, `present` and
-//! `system_ui`: a real window, the card of the machine, the thread that presents of the module. A
-//! module of the test gives the output of the window the test pattern again and again, as a game that
+//! `system_ui`: a real window, a real menu, the thread that presents of the module. A module of the test gives the output of the window the test pattern again and again, as a game that
 //! draws does, and reads the images `present` counts as presented: before the menu, then while it is
 //! open.
+//!
+//! On a machine whose card meets the floor of the engine, the images reach the screen by Metal. On
+//! another one, as the machines of the check, the reference backend takes them: the conductor, the
+//! graph and the thread that presents are the same, but nothing reaches the screen. The test says
+//! which one ran.
 //!
 //! **Run only when asked**: it opens a window, and a menu it closes itself. Leave the mouse and the
 //! keyboard alone meanwhile. To run it, on a machine with a screen:
@@ -36,9 +40,10 @@ mod apple {
     use t3dd_command::{CallRequest, CallSource, Grants, Registry};
     use t3dd_engine::test_support::launch_arguments;
     use t3dd_engine::{EngineBuilder, ExitCause, error_text};
+    use t3dd_gpu::conformance::auto_adapter;
     use t3dd_gpu::{
-        BackgroundState, BackgroundSubmit, DeviceObject, GpuDevice, TextureFormat, TextureId,
-        module_device,
+        BackgroundState, BackgroundSubmit, DeviceObject, GpuDevice, GpuError, TextureFormat,
+        TextureId, module_device,
     };
     use t3dd_math::Rect;
     use t3dd_module::{
@@ -57,9 +62,9 @@ mod apple {
 
     /// Fixed (test): how long the images are counted, the menu shut and then open.
     const COUNTED_FOR: Duration = Duration::from_secs(2);
-    /// Fixed (test): the longest time without an image presented, the menu open: far above one image
-    /// on a slow machine, far below the time the menu holds the main thread.
-    const IMAGE_GAP_MAX: Duration = Duration::from_millis(250);
+    /// Fixed (test): the longest time without an image presented, the menu open: far above a pause
+    /// of a machine that others share (176 ms seen), far below the time the menu holds the main thread.
+    const IMAGE_GAP_MAX: Duration = Duration::from_millis(500);
     /// Fixed (test): how often the image is given again.
     const IMAGE_EVERY: Duration = Duration::from_millis(4);
     /// Fixed (test): the longest wait for the card.
@@ -195,7 +200,7 @@ mod apple {
                 self.led = true;
                 end(
                     &commands,
-                    Err("a module of the engine publishes nothing: no card?".to_owned()),
+                    Err("a module of the engine publishes nothing".to_owned()),
                 );
             } else {
                 self.opener.request_service();
@@ -366,8 +371,21 @@ mod apple {
         if !window_loop_tests_asked() {
             return Ok(Some(WINDOW_LOOP_NOT_ASKED));
         }
+        let backend: &[&str] = match auto_adapter(&t3dd_gpu_metal::REALIZATION) {
+            Ok(_) => {
+                eprintln!("the images go to the screen, by Metal");
+                &[]
+            }
+            Err(GpuError::NoUsableAdapter { .. }) => {
+                eprintln!(
+                    "no card at the floor: the images go to the reference, not to the screen"
+                );
+                &["--set", "gpu.backend=reference"]
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         let folder = TestFolder::new(NAME);
-        let arguments = launch_arguments(folder.path(), &folder.path().join("project"), &[]);
+        let arguments = launch_arguments(folder.path(), &folder.path().join("project"), backend);
         let mut engine = EngineBuilder::new(HostKind::Game, HostProfile::Development)
             .arguments(arguments)
             .modules(&MODULES, NO_MODULES, BuildMark(""))
