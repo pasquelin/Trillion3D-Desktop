@@ -28,7 +28,7 @@ pub enum AnswerOrigin {
     Person,
     /// The program or a command, which closed it.
     Command,
-    /// Nobody: its window closed, or the module stopped.
+    /// Nobody: its window closed, the module stopped, or the system took the box away.
     System,
 }
 

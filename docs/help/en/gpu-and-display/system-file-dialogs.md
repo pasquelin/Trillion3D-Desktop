@@ -63,7 +63,8 @@ the images, the simulation and the main thread go on.
   awaits it, or closes it by `system_ui.file_dialog.destroy`. Paths come from a person alone.
 - **A name taken**: the system itself asks the person before a file that exists is chosen to save to.
 
-A box whose window closes, or whose module is switched off, is cancelled and says `system`.
+A box whose window closes, whose module is switched off, or that the system takes away itself, is
+cancelled and says `system`.
 
 ## From Rust
 
