@@ -135,10 +135,10 @@ impl Bench {
 /// layouts of images, the copy of each presentation takes the output from the layout the lists of
 /// the image left it in, and gives it back there: a window that copies the image shown, then one
 /// another module draws. The pass of that module records no command and is the last to read a
-/// texture of the graph: no fault of the strict verifier is said. Faults: the presentation that
-/// supposes its output left as the destination of a copy; the stages of the pass that wrote the
-/// output left out of what the copy waits for (nothing orders them on Metal 4); the exit of a pass
-/// without a command taken for its entry (`gpu.read_before_written`).
+/// texture of the graph: no fault of the strict verifier is said. Faults seen failing: the
+/// presentation that supposes its output left as the destination of a copy; the stages of the pass
+/// that wrote the output left out of what the copy waits for (nothing orders them on Metal 4); the
+/// exit of a pass without a command taken for its entry (`gpu.read_before_written`).
 #[test]
 fn a_present_starts_from_what_the_graph_leaves() {
     let mut bench = Bench::of(&Setup {
