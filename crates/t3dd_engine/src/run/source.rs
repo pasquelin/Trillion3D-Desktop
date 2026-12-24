@@ -1693,7 +1693,7 @@ mod tests {
     use super::TrimAsks;
     use super::{
         ApplyJob, CompileEnd, CompileJob, FacadeServices, FacadeSorter, Fate, IDLE, NodeOrigin,
-        RecipeCompiler, RunOutcome, apply_body, compile_body,
+        RecipeCompiler, RunOutcome, TRIM_LOTS_LOST, apply_body, compile_body,
     };
     use crate::boot::ConductorLaunch;
     use crate::engine_commands::tracks::TrackAsks;
