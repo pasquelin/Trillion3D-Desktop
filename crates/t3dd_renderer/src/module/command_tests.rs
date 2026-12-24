@@ -179,7 +179,8 @@ impl Calls {
     }
 }
 
-/// What `$calls` answers to the command `$name` called with `$args`: the envelope, as JSON.
+/// What `$calls` answers to the command `$name` called with `$args`: the envelope, as JSON, where a
+/// number of 64 bits is a text.
 macro_rules! answer {
     ($calls:expr, $name:literal, $args:expr) => {{
         let calls: &mut Calls = &mut $calls;
@@ -208,11 +209,11 @@ fn scene_trim_is_played_through_the_registry() {
         let given = answer!(calls, "render.scene.trim", "{}");
         assert_eq!(given["status"], "done");
         assert_eq!(given["result"]["device"], 0);
-        assert_eq!(given["result"]["bytes"], SPARE_BYTES);
+        assert_eq!(given["result"]["bytes"], SPARE_BYTES.to_string());
         assert_eq!(calls.render().take_trims(), [DeviceId(0)]);
         let _ = calls.render().note_scenes(core::iter::empty());
         let nothing = answer!(calls, "render.scene.trim", "{\"device\":0}");
-        assert_eq!(nothing["result"]["bytes"], 0);
+        assert_eq!(nothing["result"]["bytes"], "0");
         assert!(calls.render().take_trims().is_empty());
     });
 }
@@ -247,14 +248,14 @@ fn stats_read_is_played_through_the_registry() {
         let images = &last["result"]["images"];
         assert_eq!(images.as_array().map_or(0, Vec::len), 1);
         for (field, expected) in [
-            ("image", 3),
-            ("images", 1),
-            ("changes_applied", 7),
-            ("sent_bytes", 640),
-            ("passes_recorded", 1),
-            ("passes_kept", 4),
-            ("passes_skipped", 5),
-            ("images_lost", 1),
+            ("image", "3"),
+            ("images", "1"),
+            ("changes_applied", "7"),
+            ("sent_bytes", "640"),
+            ("passes_recorded", "1"),
+            ("passes_kept", "4"),
+            ("passes_skipped", "5"),
+            ("images_lost", "1"),
         ] {
             assert_eq!(images[0][field], expected, "{field}");
         }
@@ -264,8 +265,8 @@ fn stats_read_is_played_through_the_registry() {
         assert!(why.contains("gpu.timing.get"), "{why}");
         let both = answer!(calls, "render.stats.read", "{\"images\":8}");
         let images = &both["result"]["images"];
-        assert_eq!(images[0]["image"], 3);
-        assert_eq!(images[1]["image"], 2);
+        assert_eq!(images[0]["image"], "3");
+        assert_eq!(images[1]["image"], "2");
         let refused = answer!(calls, "render.stats.read", "{\"images\":0}");
         let code = t3dd_command::codes::INVALID_ARGUMENTS.as_str();
         assert_eq!(refused["error"]["code"], code);
@@ -370,7 +371,7 @@ fn mesh_get_is_played_through_the_registry() {
         assert_eq!(detail["levels"].as_array().map_or(0, Vec::len), 1);
         assert_eq!(detail["levels"][0]["meshlets"], 2);
         assert_eq!(detail["fill_permille"], 500);
-        assert_eq!(detail["bytes"], 960);
+        assert_eq!(detail["bytes"], "960");
         let by_place = answer!(calls, "render.mesh.get", "{\"mesh\":3}");
         assert_eq!(&by_place["result"], detail);
         for args in ["{\"mesh\":4}", "{\"name\":\"tree\"}", "{}"] {
