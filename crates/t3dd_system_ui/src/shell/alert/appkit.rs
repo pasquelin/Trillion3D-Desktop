@@ -27,11 +27,11 @@ fn code_of(place: u32) -> NSModalResponse {
 }
 
 /// The button `code` names, among `count`; none for an alert taken away. The one button of the system,
-/// for an alert that gives none, answers a code of its own: every one above zero is a press, those of an
-/// alert taken away are not.
+/// for an alert that gives none, answers zero (read on macOS 2026-12-24), and an alert taken away a code
+/// below zero.
 fn place_of(code: NSModalResponse, count: u32) -> Option<u32> {
     if count == 0 {
-        return code.is_positive().then_some(0);
+        return (!code.is_negative()).then_some(0);
     }
     (0..count).find(|&place| code_of(place) == code)
 }
