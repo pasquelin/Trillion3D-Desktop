@@ -75,6 +75,7 @@ struct Tried {
     line: NotificationsLine,
     center: Double,
     notifications: Arc<NotificationShared>,
+    values: Arc<Shared>,
     ends: Ends,
 }
 
@@ -86,9 +87,10 @@ impl Tried {
         Self {
             line: NotificationsLine::new(
                 Arc::clone(&notifications),
-                values,
+                Arc::clone(&values),
                 Box::new(center.clone()),
             ),
+            values,
             center,
             notifications,
             ends,
@@ -129,7 +131,11 @@ fn a_notification_waits_for_the_person_to_allow_it() {
     let mut tried = Tried::new();
     let request = ask(&tried.notifications, None, KEPT);
     assert_eq!(tried.turn(), ["open", "ask 1"]);
-    assert_eq!(tried.turn(), [""; 0], "asked once");
+    // Another one makes the main thread look again: the first is neither asked nor handed over.
+    let other = ask(&tried.notifications, None, KEPT);
+    assert_eq!(tried.turn(), ["ask 2"], "asked once, not shown yet");
+    assert!(tried.notifications.asked.close(other));
+    assert_eq!(tried.turn(), ["withdraw 2"; 0]);
     tried.notifications.say_allowed(request, true);
     assert_eq!(tried.turn(), ["post 1"]);
     assert_eq!(
@@ -140,8 +146,8 @@ fn a_notification_waits_for_the_person_to_allow_it() {
     let asked = &tried.notifications.asked;
     assert!(asked.answer(request, Some(pressed), AnswerOrigin::Person));
     assert_eq!(
-        *tried.ends.locked(),
-        [(request, pressed, AnswerOrigin::Person)]
+        tried.ends.locked().last(),
+        Some(&(request, pressed, AnswerOrigin::Person))
     );
     assert_eq!(tried.turn(), ["withdraw 1"], "it leaves the centre");
 }
@@ -155,6 +161,24 @@ fn a_notification_the_person_refuses_is_said_refused() {
     tried.notifications.say_allowed(request, false);
     assert_eq!(tried.turn(), ["read"], "nothing handed to the system");
     let refused = NotificationEnd::Refused(NotificationRefusal::Denied);
+    assert_eq!(
+        tried.state(request),
+        Some(NotificationState::Ended(refused, AnswerOrigin::System))
+    );
+}
+
+/// The setting turned off while the person is asked: their yes shows nothing any more.
+#[test]
+fn a_notification_switched_off_meanwhile_is_not_shown() {
+    let mut tried = Tried::new();
+    let request = ask(&tried.notifications, None, KEPT);
+    let _ = tried.turn();
+    let mut off = Values::default();
+    off.notification.enabled = false;
+    tried.values.values.store(Arc::new(off));
+    tried.notifications.say_allowed(request, true);
+    assert_eq!(tried.turn(), [""; 0]);
+    let refused = NotificationEnd::Refused(NotificationRefusal::Disabled);
     assert_eq!(
         tried.state(request),
         Some(NotificationState::Ended(refused, AnswerOrigin::System))

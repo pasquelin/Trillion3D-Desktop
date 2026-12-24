@@ -135,7 +135,8 @@ refuses. Put the editor in a small bundle, signed on your machine alone:
 cargo xtask call dev.notification_bundle.create --args '{"release": true}'
 ```
 
-Run the line its result gives in `open`. The bundle is in the target directory; nothing is installed.
+Run the line its result gives in `open`: macOS refuses, without asking the person, the notifications of a
+program started by its path inside the bundle. The bundle is in the target directory; nothing is installed.
 `dev.notification_bundle.clear` removes it. The editor made again is a new program for macOS, which may
 ask you again.
 

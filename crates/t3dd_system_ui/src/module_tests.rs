@@ -360,7 +360,7 @@ fn notification_refusal_is_said_never_drawn() {
         let said = hosted.call(command, args);
         assert!(said.contains("\"path\":\"refused\""), "{said}");
         assert!(said.contains(reason.as_str()), "{said}");
-        assert!(said.contains("\"hint\":"), "what to do is said: {said}");
+        assert!(said.contains("\"hint\":\""), "what to do is said: {said}");
     }
     let status = hosted.call("system_ui.status", "{}");
     assert!(status.contains("\"notification\":\"refused\""), "{status}");

@@ -89,7 +89,8 @@ impl NotificationRefusal {
             }
             Self::Denied => {
                 "allow the program in the settings of the system, page Notifications; when \
-                 system_ui.notification.status says not_asked, the system refused the bundle: sign it again"
+                 system_ui.notification.status says not_asked, macOS never asked the person: open the \
+                 bundle by `open`, not the program in it"
             }
             Self::Failed => "ask it again; say the words in the interface meanwhile",
         }

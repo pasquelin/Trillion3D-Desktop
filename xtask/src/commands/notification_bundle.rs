@@ -66,8 +66,7 @@ pub mod commands {
         path.to_string_lossy().into_owned()
     }
 
-    /// Put the editor in a small application bundle signed on this machine, so that macOS shows its
-    /// notifications.
+    /// Put the editor in a bundle signed on this machine, for the notifications of macOS.
     ///
     /// Builds the editor, has it write its bundle in the folder `notification-bundle` of the target
     /// directory, signs it without an identity and checks the signature. Never opens it, installs

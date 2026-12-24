@@ -93,6 +93,16 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 23. **Une notification ignorée n'a pas de fin.** macOS ne dit pas qu'une personne l'a laissée passer. Le réglage `system_ui.notification.kept` borne donc l'attente : au-delà, la plus ancienne part.
 24. **Trois réglages de plus** : `.sound` (éteint), `.while_in_front` (allumé), `.kept` (16). 14.8 ne prévoit aucun réglage par genre : macOS montre les trois niveaux de la même façon, et la personne règle le reste dans les réglages du système.
 25. **Le petit paquet est fait par une commande de l'outillage**, `dev.notification_bundle.create`, et retiré par `dev.notification_bundle.clear`. Il vit dans le dossier de compilation. L'éditeur écrit lui-même son paquet (`--app-bundle`) : la fiche du paquet garde une seule écriture. L'outil le signe sans identité, contrôle la signature, et ne refait rien si l'éditeur n'a pas changé. Le choix 1 demande en plus que l'éditeur le fasse seul à la première notification : cette part reste due (« Attend »).
+26. **Mesuré sur la machine macOS de GitHub, le 2026-12-24** (passage 51661964863, branche de mesure supprimée), avec un petit programme d'essai, non l'éditeur :
+
+| Lancement du programme | Ce que macOS répond |
+|------------------------|---------------------|
+| nu, appel direct du centre | exception `bundleProxyForCurrentProcess is nil`, le programme s'arrête (code 134) |
+| nu, par le service | aucun appel, refus |
+| dans le paquet signé sans identité, par son chemin | la demande d'accord rend « non » sans demander ; la notification est refusée ; l'accord reste « jamais demandé » |
+| le même paquet, par `open` | l'accord part de « jamais demandé » ; sans personne pour répondre, aucune réponse en 15 s ; la notification est prise ; l'accord se lit ensuite « refusé » |
+
+   La signature sans identité suffit donc pour atteindre le centre. Il faut ouvrir le paquet par `open`. Aucune notification n'a été vue à l'écran.
 
 ## Dossier de l'`unsafe` des notifications
 

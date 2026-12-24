@@ -116,6 +116,13 @@ impl SystemPart for NotificationsLine {
         for kept in pending {
             let request = kept.request;
             match kept.state {
+                // Switched off while the person was asked: never shown.
+                NotificationState::Asked | NotificationState::Allowed
+                    if !settings.enabled && !self.posted.contains(&request) =>
+                {
+                    self.notifications
+                        .refuse(request, NotificationRefusal::Disabled);
+                }
                 NotificationState::Asked if !self.asked.contains(&request) => {
                     self.asked.push(request);
                     self.bridge.ask(request, &settings);
