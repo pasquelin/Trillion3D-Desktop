@@ -61,7 +61,8 @@ impl MenusLine {
         self.again = None;
         if self.shared.ended() {
             if self.shown.take().is_some() {
-                self.bridge.show_bar(None);
+                let shows = self.bridge.show_bar(None);
+                self.shared.say_bar_shown(shows);
             }
             self.bridge.let_go();
             self.ended = true;

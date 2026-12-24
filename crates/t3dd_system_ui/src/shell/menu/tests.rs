@@ -221,6 +221,7 @@ fn the_end_gives_the_bar_back_and_closes_the_menu() {
     tried.menus.end();
     tried.serve();
     assert!(tried.line.ended());
+    assert!(!tried.menus.bar_shown(), "a service kept says it too");
     assert_eq!(tried.system.0.borrow().bars, [Some(1), None]);
     assert!(tried.system.0.borrow().opened.is_empty());
     assert_eq!(*tried.told.locked(), [MenuTold::Dismissed(request)]);
