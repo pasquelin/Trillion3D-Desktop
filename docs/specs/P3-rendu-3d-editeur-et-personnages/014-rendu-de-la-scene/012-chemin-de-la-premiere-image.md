@@ -17,7 +17,7 @@ démonstration.
 dont les outils sont de licence admise ou déjà sur la machine : `slangc` (Slang vers `metallib` direct,
 et vers MSL), `spirv-cross` (SPIR-V vers MSL), et `metal` et `metallib` de Xcode. Les chaînes par DXC et
 par le convertisseur d'Apple (DXIL vers Metal) **attendent le mainteneur** (téléchargement et lecture de
-leurs licences, T-GPU-14) ; le banc les déclare « non mesurées », sans conclure contre elles.
+leurs licences, T-GPU-14) ; le banc les déclare « non mesurées », sans conclure contre elles. Le banc ne choisit pas la chaîne : elle se choisit à la ligne 235, après la mesure sur le GPU (choix du mainteneur, 2026-12-21).
 
 **Ordre 0 : ce qui doit être écrit ou validé, et son état réel, vérifié dans le code et dans git le 2026-12-21.**
 
@@ -35,7 +35,7 @@ leurs licences, T-GPU-14) ; le banc les déclare « non mesurées », sans concl
 | le trajet d'un pas jusqu'à la carte (demandé par `frame.md` A55.12 (a)) | `rendu-L1` | manquait ; **écrit le 2026-12-21, validée** ([R2.11 à R2.20](003-architecture.md)) |
 | F-R3 côté `present` et P-R3 (`presentation.md`, P-R1 tenue par P-R3) | `present-consommateurs`, `present-passe-finale` | **écrites et validées le 2026-12-21** ([partie 024](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md), PC.1 à PC.19 et PF.1 à PF.22) ; **l'aspect par défaut de P-R3 validé par le mainteneur** (question 12 du §13.4, avec la question 10) |
 | les deux demandes de `render-graph.md` (VALIDÉ, DEC-314) : F1 (`frame.md`, `OutputBoard::replace_graph`) et P1 (`presentation.md`, `present` construit son graphe par `RenderGraphs`) | `frame-graphe-remplace`, `graphe-sortie` | **F1 écrite et validée le 2026-12-21** (F1.1 à F1.20 de `frame.md`) ; **P1 écrite et validée le 2026-12-21** (P1.1 à P1.20 de `presentation.md`, R5.1 à R5.11 de `render-graph.md`) ; état d'avant : ni `replace_graph` dans `frame.md`, ni `RenderGraphs` dans `presentation.md` |
-| le banc B-GPU-8 | `shader-build-L1` | **n'existe pas** : lot de mesures `bench-prep-shaders-metal` (`bench/prep-shaders-metal`), spec 324, à faire |
+| le banc B-GPU-8 | `shader-build-L1` | écrit : lot `bench-prep-shaders-metal` (`bench/prep-shaders-metal`), spec 324 ; ses comptes sont lus, ses durées sont **à mesurer** |
 | `gpu-L3`, `gpu-L5`, `gpu-L6`, `gpu-L7`, `metal-L1`, `frame-etages-en-marche`, `frame-disparitions`, `geometrie-L1`, `graphe-L1`, `porte-chargement-modules` | `gpu-L5`, `gpu-L6`, `gpu-L7`, `metal-dessin`, `graphe-sortie`, `rendu-L1` | **fusionnés** |
 
 En tout, les sept amendements écrits pour `shaders-et-pipelines.md` (`gpu.md` 67, `core.md` 90, `workspace.md` 53, `ordonnanceur.md` 72, `render-graph.md` (retenue de chargement), `shaders-et-pipelines.md` (création sous Metal) et la réécriture de ce §14.1), ceux de ce design (cinq) et les deux de `render-graph.md` (F1, P1) précèdent `rendu-L1`.
@@ -50,7 +50,7 @@ shaders) et `shader-build-L1` (la chaîne Slang vers trois API) ; les autres son
 | 1 | `metal-pont-dessin` | `gpu.md` (G-R2) | la frontière Metal qui sait dessiner et calculer, tables d'arguments et contrôle des accès compris | G-R2 validé ; une place de frontière (DEC-242) | oui |
 | 1 | `gpu-L7` | `gpu.md` | les portées de temps de la carte | `gpu-L3` (fusionné) | oui |
 | 1 | `frame-consommateurs` | `frame.md` (F-R1, F-R3) | les mouvements des objets lus par le rendu, sans copie | F-R1, F-R3 validés | oui |
-| 1 | `bench-prep-shaders-metal` | `shaders-et-pipelines.md` (B-GPU-8) | le choix mesuré de la chaîne vers Metal, parmi les chaînes admises | un agent de mesures ; la chaîne (4), par DXC, attend la question 7 | oui, tout de suite |
+| 1 | `bench-prep-shaders-metal` | `shaders-et-pipelines.md` (B-GPU-8) | la comparaison mesurée, sans GPU, des chaînes vers Metal admises (choix du mainteneur, 2026-12-21) | un agent de mesures ; la chaîne (4), par DXC, attend la question 7 | oui, tout de suite |
 | 1 | `graphe-L1` | `render-graph.md` (VALIDÉ) | les passes déclarées, la liste des pipelines de chaque forme | lancé ; **fusion permise** (DEC-318) | oui |
 | 1 | `core-travail-de-fond` | `core.md` (§15.84) | le travail de fond d'un module (lecture des paquets de shaders, tables refaites) ; le champ `indivisible` d'un travail | l'amendement 86 validé | oui |
 | 1 | `core-lancements-ponctuels` | `core.md` (§15.88, partie B) | les compilateurs lancés sans attente, arbres arrêtés ; une seule recherche d'un programme dans le chemin | l'amendement 90 validé | oui |
