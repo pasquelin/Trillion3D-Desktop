@@ -405,7 +405,7 @@ fn read_texts(value: &Value, found: &mut Vec<String>) {
         },
         Value::Array(items) => items.iter().for_each(|item| read_texts(item, found)),
         Value::Object(fields) => {
-            for (name, held) in fields {
+            for name in fields.keys() {
                 if bounds_what_is_kept(name) {
                     add(name);
                 }

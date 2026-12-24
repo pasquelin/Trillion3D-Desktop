@@ -998,8 +998,9 @@ fn a_card_that_says_nothing_leaves_the_view_at_rest() {
                 reader.settled()
             }));
             alone += usize::from(reader.ended() == Some(Ended::Card));
-            // This host draws nothing: its images and what its card says are given here.
-            if debug.image_numbers.is_empty() {
+            // This host draws nothing and refuses its history at each whole reading: its images and
+            // what its card says are given here.
+            if debug.last_moved.is_none() {
                 debug.take(
                     rows::HISTORY,
                     &json!({"images": [{"image": 92, "period_ns": 24 * MILLI}], "last": 92}),
