@@ -4,6 +4,7 @@
 
 #[cfg(all(unix, feature = "signing"))]
 pub(crate) mod jobs;
+mod settings;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};

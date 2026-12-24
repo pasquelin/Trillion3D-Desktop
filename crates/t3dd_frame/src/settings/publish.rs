@@ -252,7 +252,8 @@ pub struct FramePublishSettings {
 #[reflect(name = "frame.publish_probe_settings", version = 1, default)]
 #[settings(domain = "frame.publish.probe", group = none)]
 pub struct FramePublishProbeSettings {
-    /// The bytes one round copies, every thread together.
+    /// The bytes one round copies, every thread together. Not in effect yet: nothing runs the
+    /// series.
     #[reflect(range(1_048_576..=1_073_741_824), unit = "bytes")]
     #[setting(default = 67_108_864, machine = none,
               origin = "to_measure: frame-pipeline; the case of 10⁶ records of 64 bytes of §12",
@@ -260,7 +261,8 @@ pub struct FramePublishProbeSettings {
               takes_effect = reload(resource("copy_saturation_probe"), reason = "the probe reads it when it runs: at start and when the topology of the machine changes"))]
     pub bytes: u64,
 
-    /// The rounds run for each count of threads, the best throughput kept.
+    /// The rounds run for each count of threads, the best throughput kept. Not in effect yet:
+    /// nothing runs the series.
     #[reflect(range(1..=100), unit = "count(rounds)")]
     #[setting(default = 5, machine = none,
               origin = "to_measure: frame-pipeline; the best of several rounds sets a preemption aside",
@@ -269,7 +271,7 @@ pub struct FramePublishProbeSettings {
     pub rounds: u32,
 
     /// The gain of throughput, in thousandths, under which one thread more no longer counts as
-    /// a gain.
+    /// a gain. Not read yet: nothing runs the series.
     #[reflect(range(0..=1000), unit = "count(thousandths)")]
     #[setting(default = 50, machine = none,
               origin = "to_measure: frame-pipeline; a gain of 5 % is past the noise of a series of copies",

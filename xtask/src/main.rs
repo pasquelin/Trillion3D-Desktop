@@ -50,6 +50,8 @@ mod provenance;
 mod rust_text;
 mod settings;
 mod settings_coverage;
+#[cfg(test)]
+mod settings_reach;
 mod shipped_build;
 mod test_shaders;
 #[cfg(test)]
