@@ -29,10 +29,16 @@
 - Sans carte : `src/module/switch_tests.rs`, `src/module/command_tests.rs` et les essais de chaque fichier.
 - Sur la carte : `src/module/sealed_tests/`, étape `sealed-draw`. Une personne la lance sur un Mac.
 - La partie 009 (§12) nomme les essais du lot.
+- GitHub a compilé et essayé la tête du code, `1a8ca4a0c`, sur macOS et sur Linux : tout passe.
+- Les vingt-trois essais du lot qui tournent sans carte ont été vus rouges, chacun avec sa faute.
+- `slangc` compile tous les shaders, et les fichiers générés sont ceux de l'outil. La carte louée par GitHub est
+  trop ancienne pour `sealed-draw` : les essais sur la carte n'ont donc pas encore tourné.
+- Le banc compile, ses propres essais passent. Il n'a pas été lancé.
 
 ### Ce qui reste
 
-- L'étape `sealed-draw` sur la vraie carte, puis une passe du banc et sa ligne de base.
+- L'étape `sealed-draw` sur la vraie carte, avec les fautes des essais qui y tournent.
+- Une passe du banc et sa ligne de base. Le critère de fin de la partie 011 les demande.
 - L'événement `render.view_latched_after_off` : il attend l'ensemble de verrou de `present` (P-R2).
 - Les historiques qui n'avancent pas (R-R1) : le graphe les avance encore à chaque image. Rien ne les lit encore.
 - Les temps de la carte de `render.stats.read` et de `render.view.get` (#179).
