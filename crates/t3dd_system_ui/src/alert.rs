@@ -572,9 +572,12 @@ pub(crate) mod tests {
                 scope.spawn(|| alerts.waited(request, t3dd_base::test_support::TEST_WAIT_LIMIT));
             // The wait is under way: it does not find the answer given already.
             std::thread::sleep(t3dd_base::test_support::TEST_PAUSE);
+            let answered = std::time::Instant::now();
             alerts.answer(request, Some(0), AlertOrigin::Person);
             let answer = waits.join().ok().flatten().and_then(AlertState::answer);
             assert_eq!(answer.map(|answer| answer.button), Some(0));
+            // Woken by the answer, not by the end of its delay.
+            assert!(answered.elapsed() < t3dd_base::test_support::TEST_WAIT_LIMIT / 2);
         });
     }
 }
