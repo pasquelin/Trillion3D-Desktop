@@ -47,7 +47,8 @@ mod apple {
 
     type Act = Box<dyn FnOnce() + Send>;
 
-    /// A line of the events that does on the main thread what the test asks.
+    /// A line of the events that does on the main thread what the test asks, one thing a turn: the
+    /// menus are served between two.
     struct Hand(mpsc::Receiver<Act>);
 
     impl EventLine for Hand {
@@ -62,7 +63,7 @@ mod apple {
         }
         fn closed(&mut self, _: WindowId) {}
         fn serve(&mut self, _: &mut dyn EventWindows, _: Nanos) {
-            while let Ok(act) = self.0.try_recv() {
+            if let Ok(act) = self.0.try_recv() {
                 act();
             }
         }
@@ -270,7 +271,7 @@ mod apple {
         ui.set_app_menu(rows)
             .map_err(|error| format!("{error:?}"))?;
         until("the bar follows", || ui.app_menu_shown() == shows)?;
-        // None is said at once: these turns pass after it.
+        // None is said at once: the turn of the first act serves it, over before the second.
         desk.on_main(|_| ())?;
         desk.on_main(|_| ())
     }
