@@ -125,10 +125,33 @@ Fautes posées sous macOS, sur une branche supprimée depuis. Les dix sont rouge
   fil d'aide qui allouait à son premier dessin tardif, et un texte de refus écrit hors de son unique fonction. Le
   passage de la tête de la branche dit l'état final.
 - **Pas essayé** : aucune fenêtre n'a été ouverte. Aucune mesure d'images par seconde n'a été faite.
-- **Relecture complète** : faite par un agent neuf. **Conformité** : à faire par un agent neuf.
+- **Relecture complète** : faite par un agent neuf. **Conformité** : faite par un agent neuf. Ses écarts sont
+  corrigés plus bas ; les corrections attendent leur relecture.
 - **Défauts trouvés et corrigés** : une fenêtre ouverte à la fermeture d'un menu était prise pour ce menu, car le
   système lui donne la même identité ; le focus reçu avant le prêt n'était pas dit ; une fenêtre refusée ne se
   redemandait pas ; l'essai de la bande rendue tard pouvait dessiner cette bande dans le fil qui attend.
+
+**Écarts de la conformité corrigés, 2026-12-24.**
+
+| Écart | Correction | Essai |
+|---|---|---|
+| Un programme ne lisait ni le refus de `window.set` ni sa raison | `window.get` et `window.list` donnent `refused` (changement, code, raison) ; l'événement `window.change_refused` le dit ; la réponse de `window.set` nomme `asked_values` ce qui est demandé | `a_change_refused_is_said_with_its_reason`, `the_module_window_lists_every_window_of_the_editor` |
+| La fenêtre principale refusait position, taille et focus | elle les prend, jamais sous sa taille la plus petite ; en plein écran, elle refuse place et taille avec sa raison | `the_main_window_takes_a_place_a_size_and_the_focus` |
+| `window.destroy` sur un menu ou une bulle ne fermait rien, sans le dire | refus `window.program_closes`, avec sa raison ; `own_close` le dit dans la liste | `a_window_its_program_closes_is_refused_to_a_command` |
+
+Fautes posées sur une branche supprimée depuis, vues rouges :
+
+| Faute | Ce que l'essai dit |
+|---|---|
+| Le refus du système n'est pas gardé | aucune ligne dans `refused` |
+| La fenêtre ne dit plus que son programme la ferme | `window.destroy` est accepté |
+| La taille la plus petite est oubliée | la fenêtre principale descend sous elle |
+
+- **GitHub**, tête 70215fb22 : macOS et Linux verts (passage 51611434228) ; Windows et Linux verts (passage
+  51611434617). Le passage macOS de ce second contrôle a un essai rouge, `lockstep_output_is_a_function_of_image_number`,
+  vert dans le premier sur le même code. Sa cause n'est pas établie.
+- **Auto-essai** (`--self-test`) sur la machine de travail : 322 étapes sur 322, trois lancements sur trois.
+- **Pas essayé** : les gestes de la liste ci-dessous, à la main.
 
 Essais à faire dans l'éditeur ouvert :
 
