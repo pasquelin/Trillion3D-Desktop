@@ -911,6 +911,14 @@ impl MainPresenter {
         Ok(true)
     }
 
+    /// Says to the engine what came before the image presented next: its own presenter measures nothing
+    /// of it.
+    pub(crate) fn say_lead(&self, lead: t3dd_present::Lead) {
+        if let Some(engine) = &self.engine {
+            engine.layer.say_lead(lead);
+        }
+    }
+
     /// What was sent so far.
     pub(crate) fn sent(&self) -> Sent {
         match &self.own {

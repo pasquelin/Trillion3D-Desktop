@@ -1177,6 +1177,12 @@ impl PaintedLayer {
         words.newest.load().is_none()
     }
 
+    /// Says what came before the image handed next: its painter rested, or painted all along. Without
+    /// it, a refresh without news is taken for a rest.
+    pub fn say_lead(&self, lead: crate::Lead) {
+        self.shared.say_lead(lead);
+    }
+
     /// Hands an image of `extent`, `changed` since the one before, over `view`. `paint` writes each
     /// rectangle sent: given the rectangle, the bytes from a row to the next and its rows, in the
     /// format of the output. It is called at once, for a few rectangles, in no order; never for a

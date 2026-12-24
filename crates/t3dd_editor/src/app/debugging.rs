@@ -10,7 +10,7 @@ use crate::command::{DebugSetArgs, LogLevel, LogTopic, SettingsOpenArgs, Source,
 use crate::debug::reader::{Pace, Reader, Said};
 use crate::debug::rows::{self, Row, Section};
 use crate::debug::view::{DebugHit, Dropped};
-use crate::debug::{Debug, Shown};
+use crate::debug::{Cause, Debug, Shown};
 use crate::session::PanelId;
 use crate::ui::Hit;
 use crate::view_tools::Bar;
@@ -24,7 +24,8 @@ const OVER_VIEW: usize = Bar::ALL.len() + widgets::AxisMark::PARTS;
 pub(super) struct Debugging {
     /// Its reader, while it shows.
     reader: Option<Reader>,
-    /// Whether the host refused it a source: not asked again.
+    /// Whether the host refused it a source: asked again as it is shown anew, or as the engine
+    /// serves again.
     refused: bool,
     pub(super) pill: crate::debug::view::Pill,
     /// The size it was last shown at, and what of it was last painted.
@@ -35,19 +36,16 @@ pub(super) struct Debugging {
 }
 
 impl Debugging {
-    /// An image is being drawn: a reading follows it, unless what was read asked it, or the readout
-    /// of the header alone (not `counted`).
-    pub(super) fn image(&mut self, period: Duration, counted: bool) {
+    /// An image of a movement is being drawn, or a command played: a reading follows it.
+    pub(super) fn image(&mut self, period: Duration) {
         if let Some(reader) = self.reader.as_mut() {
-            reader.image(Instant::now(), period, counted);
+            reader.image(Instant::now(), period);
         }
     }
 
-    /// The image asked next is asked by the reading alone.
-    pub(super) fn asks_image(&mut self) {
-        if let Some(reader) = self.reader.as_mut().filter(|reader| !reader.settled()) {
-            reader.asks_image();
-        }
+    /// The engine may give a source again: asked at the next turn.
+    pub(super) fn try_again(&mut self) {
+        self.refused = false;
     }
 
     /// The rectangle its pill draws in, its shadow with it.
@@ -75,6 +73,9 @@ impl Running {
         if self.debugging.shown != Some(shown) {
             // The pill came or went: the bars of the view are drawn again.
             self.debugging.shown = Some(shown);
+            if self.session.debug.cause != Cause::Stopped {
+                self.debugging.try_again();
+            }
             if shown != Shown::Closed {
                 self.session.debug.want();
             }
@@ -95,7 +96,12 @@ impl Running {
             self.stale_panel(PanelId::Debug);
         }
         if self.debugging.reader.is_none() && !self.debugging.refused {
-            match self.host_link.as_ref()?.source_beside() {
+            // No engine at all: said, never taken for measures that are missing.
+            let Some(link) = self.host_link.as_ref() else {
+                self.debug_stopped();
+                return None;
+            };
+            match link.source_beside() {
                 Ok(source) => self.debugging.reader = Some(Reader::new(source)),
                 Err(why) => {
                     self.debugging.refused = true;
@@ -109,6 +115,7 @@ impl Running {
         let period = self.debug_period();
         let settings = self.session.settings.followed().debug.now();
         let (images, readings) = (settings.images, settings.readings);
+        let unit = settings.image_unit;
         let millis = self
             .session
             .settings
@@ -117,6 +124,7 @@ impl Running {
             period,
             figures: Duration::from_millis(millis.unwrap_or_default()),
             steps: settings.step_images,
+            waits: self.movement.waits(),
         };
         self.session.debug.page = self
             .session
@@ -124,6 +132,7 @@ impl Running {
             .whole(t3dd_frame::settings::FrameHistorySettings::READ_LIMIT_NAME)
             .and_then(|page| usize::try_from(page).ok());
         self.session.debug.keep(images, readings);
+        self.session.debug.show_images_in(unit);
         self.session.debug.speak(self.language);
         self.follow_debug();
         let reader = self.debugging.reader.as_mut()?;
@@ -154,17 +163,30 @@ impl Running {
             }
             if let Some(spent) = reader.ended() {
                 self.session.debug.end();
-                let cost = spent + self.session.debug.drawing;
+                // The panel put away is painted no more: its last painting costs nothing now.
+                let drawing = if open {
+                    self.session.debug.drawing
+                } else {
+                    Duration::ZERO
+                };
+                let cost = spent + drawing;
                 self.session.debug.cost(super::millis(cost));
             }
-            if self.session.debug.version != self.debugging.painted {
-                reader.asks_image();
-                self.follow_debug();
-            }
+            self.follow_debug();
         }
         for said in told {
             self.debug_said(said);
         }
+    }
+
+    /// The engine stopped under the editor, or there is none: the reader goes with it, and the panel and
+    /// the pill say so.
+    pub(super) fn debug_stopped(&mut self) {
+        self.debugging.reader = None;
+        // Asked again once the engine serves again.
+        self.debugging.refused = true;
+        self.session.debug.stop();
+        self.follow_debug();
     }
 
     /// The panel and the pill are drawn again when what they show changed.

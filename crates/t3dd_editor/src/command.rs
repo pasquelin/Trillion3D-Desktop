@@ -650,6 +650,8 @@ pub struct DebugLine {
     /// `good`, `watch` or `bad`; empty when that is not said of it.
     #[reflect(trusted)]
     pub state: String,
+    /// Why it stands so, or has no value, as its bubble says it; empty: nothing more to say.
+    pub why: String,
     /// Whether the engine publishes it: else it has no value yet, whatever the scene.
     pub published: bool,
     /// The command that reads its detail.
@@ -676,6 +678,19 @@ pub struct DebugStep {
     pub value: Option<f64>,
 }
 
+/// An image of the chart of the images, as the pointer over it says it.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.debug_image", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugImage {
+    /// Its number, as `frame.history.read` gives it.
+    pub image: u64,
+    /// The images a second it makes; none when it ended a rest: it follows no other.
+    pub images_per_second: Option<f64>,
+    /// Its time in milliseconds; none as well.
+    pub milliseconds: Option<f64>,
+}
+
 /// The debugging of the engine as the panel shows it.
 #[t3dd_command::command_result]
 #[reflect(name = "editor.debug_state", default)]
@@ -686,7 +701,8 @@ pub struct DebugState {
     pub size: String,
     /// What limits the image: `cpu`, `gpu`, `both` (both are late, either may wait for the other),
     /// `display`, `memory`, `nothing`, `still` (the view is still, the measures are of its last
-    /// images: the sentence says what limited them) or `unknown` (not enough measures to say).
+    /// images: the sentence says what limited them), `stopped` (the engine stopped, nothing is
+    /// measured) or `unknown` (not enough measures to say).
     #[reflect(trusted)]
     pub limited_by: String,
     /// The same in a sentence, with its value.
@@ -698,6 +714,8 @@ pub struct DebugState {
     pub lines: Vec<DebugLine>,
     /// The steps of the last image: those with an ink of their own, then the others together.
     pub steps: Vec<DebugStep>,
+    /// The last images, `editor.debug.step_images` at most, the oldest first.
+    pub images: Vec<DebugImage>,
 }
 
 /// A folder, by its path.
@@ -1105,7 +1123,7 @@ pub mod commands {
         CloseArgs, RescueArgs, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState,
         TabCloseArgs,
     };
-    use super::{DebugLine, DebugSetArgs, DebugState, DebugStep};
+    use super::{DebugImage, DebugLine, DebugSetArgs, DebugState, DebugStep};
     use super::{
         FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
         ViewToolArgs,
@@ -4271,6 +4289,8 @@ pub mod commands {
         use t3dd_controls::widgets::MeasureState;
         let session = observed(ctx).ok_or_else(session_missing)?;
         let debug = &session.debug;
+        let images = session.settings.followed().debug.now().step_images;
+        let images = usize::try_from(images).unwrap_or(usize::MAX);
         let line = match debug.focus {
             Some(Focus::Line(row)) => rows::Row::of_rank(row).map_or("", |spec| spec.key),
             Some(Focus::Section(_)) | None => "",
@@ -4296,6 +4316,7 @@ pub mod commands {
                         None => "",
                     }
                     .to_owned(),
+                    why: debug.why(spec.row as u8).unwrap_or_default().to_owned(),
                     published: spec.published,
                     command: spec.command.to_owned(),
                     args: rows::args_of(spec.command, debug.history_at()),
@@ -4308,6 +4329,14 @@ pub mod commands {
                     label: step.name.clone(),
                     passes: step.passes.clone(),
                     value: millis.map(f64::from),
+                })
+                .collect(),
+            images: debug
+                .last_images(images)
+                .map(|(image, rate, millis)| DebugImage {
+                    image,
+                    images_per_second: rate.map(f64::from),
+                    milliseconds: millis.map(f64::from),
                 })
                 .collect(),
         })

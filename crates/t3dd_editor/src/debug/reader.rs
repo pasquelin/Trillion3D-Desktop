@@ -2,9 +2,10 @@
 //! its own beside the editor's (their answers wake the loop as every other), at most once a period,
 //! only while its pill or its panel shows, and never while answers of the last reading are awaited.
 //!
-//! It keeps no image going: once the images stop, it reads one last time, then sleeps until an image
-//! it did not ask itself is drawn ([`Reader::image`]). A still view is thus never drawn again for
-//! it, but the once that shows its last measures.
+//! It keeps no image going: only an image of a movement asks a reading ([`Reader::image`], told by
+//! [`crate::movement`]), never one of the editor for itself, whatever asked it. Once the movement
+//! stops, it reads one last time, then sleeps. A still view is thus never drawn again for it, but the
+//! once that shows its last measures.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,6 +45,8 @@ pub(crate) struct Pace {
     pub(crate) figures: Duration,
     /// The last images whose steps are asked.
     pub(crate) steps: u32,
+    /// Whether an image is wanted that did not leave yet: a view that waits for it is not still.
+    pub(crate) waits: bool,
 }
 
 /// What an answer is for.
@@ -100,10 +103,8 @@ pub(crate) struct Reader {
     awaited: Vec<Awaited>,
     /// When the next reading is due; none: it sleeps.
     pub(crate) due: Option<Instant>,
-    /// Whether an image it did not ask was drawn since the last reading.
+    /// Whether an image of a movement was drawn since the last reading.
     moved: bool,
-    /// Whether the next image is asked by what it read alone.
-    own_image: bool,
     /// The time its last reading took on the loop, its commands sent and its answers read.
     spent: Duration,
     /// Whether the time of the last reading was not given yet.
@@ -123,7 +124,6 @@ impl Reader {
             awaited: Vec::with_capacity(READING + ASKED_MOST),
             due: Some(Instant::now()),
             moved: true,
-            own_image: false,
             spent: Duration::ZERO,
             untold: false,
             measuring: false,
@@ -155,19 +155,11 @@ impl Reader {
         }
     }
 
-    /// An image was drawn: unless it was asked by what was read alone, or for the readout of the
-    /// header alone (not `counted`), a reading is due within `period`.
-    pub(crate) fn image(&mut self, now: Instant, period: Duration, counted: bool) {
-        if !std::mem::take(&mut self.own_image) && counted {
-            self.moved = true;
-            let next = now + period;
-            self.due = Some(self.due.map_or(next, |due| due.min(next)));
-        }
-    }
-
-    /// The image asked next shows what was read: it wakes no reading.
-    pub(crate) fn asks_image(&mut self) {
-        self.own_image = true;
+    /// An image of a movement was drawn, or a command played: a reading is due within `period`.
+    pub(crate) fn image(&mut self, now: Instant, period: Duration) {
+        self.moved = true;
+        let next = now + period;
+        self.due = Some(self.due.map_or(next, |due| due.min(next)));
     }
 
     /// Sends a reading when it is due, `debug` saying what to ask: after images, one more once the
@@ -183,7 +175,7 @@ impl Reader {
             return;
         }
         // One reading past the last image, for the figures of its end.
-        let moved = std::mem::take(&mut self.moved);
+        let moved = std::mem::take(&mut self.moved) || pace.waits;
         self.due = moved.then(|| now + pace.period.max(pace.figures));
         debug.begin(!moved);
         let began = Instant::now();

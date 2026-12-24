@@ -162,6 +162,12 @@ pub trait OutputStage: Send {
         let _ = resting;
     }
 
+    /// Whether the image `image_due` just gave ends a rest: the time since the one before it is then no
+    /// time of an image. Kept in its record of `frame.history.read`. Never by default.
+    fn after_rest(&self) -> bool {
+        false
+    }
+
     /// The group of its images, read when it is added: never two images of one group out at
     /// once, and the stages of a group take turns (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 7): the outputs
     /// of one graphics card, which encodes and submits one image at a time. None by default: a

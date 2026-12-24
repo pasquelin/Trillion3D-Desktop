@@ -13,10 +13,10 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use serde_json::Value;
-use t3dd_controls::widgets::{self, LiveChart, MeasureState};
+use t3dd_controls::widgets::{self, ChartSpec, GRADUATIONS, LiveChart, MeasureState};
 
 use crate::labels::{self, Label, Language};
-use crate::readout::{Budget, MILLI, size_shown, write_size};
+use crate::readout::{Budget, KIBI, MILLI, size_shown, write_size};
 use crate::theme;
 
 pub(crate) mod reader;
@@ -26,6 +26,7 @@ pub(crate) mod steps;
 pub(crate) mod view;
 
 use rows::{ROW_COUNT, ROWS, Row, Section, Unit};
+use settings::ImageUnit;
 
 /// Fixed (format): what a line without a value reads.
 pub(crate) const NO_VALUE: &str = "--";
@@ -41,9 +42,18 @@ pub(crate) const STEPS_NAMED: usize = 4;
 /// panel, played after the first, may hide them again.
 const SEEN_SHOWN: u8 = 2;
 
-/// Fixed (math): how many times the worst time of the window of measure the images read since may
-/// last: past it they came after a rest, and the measures are of the movement before.
-const APART: f64 = 2.0;
+/// Fixed (format): the values of the sentence that says why a line stands so: its own, and what bounds it.
+const REASONS: usize = 2;
+
+/// Fixed (structure): the lines that say how fast the images follow one another: at rest, none stands
+/// well or badly.
+const TIMES: [Row; 5] = [
+    Row::Rate,
+    Row::ImageTime,
+    Row::WorstTime,
+    Row::Processor,
+    Row::Card,
+];
 
 /// Fixed (structure): the lines of words under a chart.
 pub(crate) const CAPTIONS: usize = 2;
@@ -52,7 +62,7 @@ pub(crate) const CAPTIONS: usize = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Chart {
-    /// The time of each image, and the time the screen gives it.
+    /// The images a second each image makes, or its time, and what the screen gives.
     Images,
     /// The processor and the graphics card, each image.
     Work,
@@ -102,6 +112,8 @@ pub(crate) enum Cause {
     /// Not enough measures to say.
     #[default]
     Unknown,
+    /// The engine stopped, or the editor runs without it: nothing is measured.
+    Stopped,
     /// The view is still: the measures are those of its last images.
     Still,
     /// Nothing: the image keeps the rate of the screen.
@@ -166,6 +178,7 @@ impl Cause {
     pub(crate) const fn key(self) -> &'static str {
         match self {
             Self::Unknown => "unknown",
+            Self::Stopped => "stopped",
             Self::Still => "still",
             Self::Nothing => "nothing",
             Self::Card => "gpu",
@@ -182,7 +195,9 @@ impl Cause {
             Self::Card => Section::Steps,
             Self::Processor | Self::Both => Section::Work,
             Self::Memory => Section::Memory,
-            Self::Unknown | Self::Still | Self::Nothing | Self::Display => Section::Image,
+            Self::Unknown | Self::Stopped | Self::Still | Self::Nothing | Self::Display => {
+                Section::Image
+            }
         }
     }
 }
@@ -212,10 +227,18 @@ pub(crate) struct Debug {
     /// What each line reads, written when its value came.
     texts: [String; ROW_COUNT],
     states: [Option<MeasureState>; ROW_COUNT],
+    /// Why each line stands so, or has no value, in a sentence; empty: nothing more than what it is.
+    whys: [String; ROW_COUNT],
+    /// How long each reason is in `whys`: what the line is follows it.
+    reasons: [usize; ROW_COUNT],
     /// Rises when what the panel or the pill reads changed.
     pub(crate) version: u64,
     language: Language,
+    /// The time of each image that follows another, and the images a second it makes: a sample each,
+    /// none for an image that ended a rest.
     images: LiveChart,
+    rates: LiveChart,
+    image_unit: ImageUnit,
     work: LiveChart,
     steps: LiveChart,
     memory: LiveChart,
@@ -230,20 +253,25 @@ pub(crate) struct Debug {
     step_times: [Option<f32>; STEPS_NAMED + 1],
     /// The longest step of the last image, by its key, and its time in milliseconds.
     slowest: Option<(String, f64)>,
-    /// The last record of the history read, and the last image whose steps were.
+    /// The last record of the history read, and the last image whose steps were: the generation of its
+    /// output, whose images are numbered again, and its number.
     history_at: Option<u64>,
-    steps_at: Option<u64>,
+    steps_at: Option<(u64, u64)>,
     lost_before: Option<f64>,
     at_screen_rate: bool,
     moving: bool,
-    /// Whether no image but its own was drawn since the reading before.
+    /// Whether no image of a movement was drawn since the reading before.
     still: bool,
+    /// Whether the view is at rest: no image read last follows another.
+    resting: bool,
+    /// Whether the last images say no delay of display.
+    undelayed: bool,
     /// The times of the processor and of the card of the last reading alone, none kept of one
     /// before: only what was measured together is weighed.
     work_now: [Option<f64>; SIDES],
-    /// The shortest time between two of the images the reading brings, in milliseconds: without end
-    /// until they are read, none when nothing says it.
-    fresh: Option<f64>,
+    /// Whether an image the reading brings follows another, as the engine says it; none when it brings
+    /// none.
+    followed: Option<bool>,
     /// Whether the engine measures nothing: its measures are hidden.
     pub(crate) unmeasured: bool,
     /// The readings still to find the measures shown since a person asked to see them: until then
@@ -269,6 +297,8 @@ pub(crate) struct Debug {
     /// The sample of a chart under the pointer, and the words that say it.
     pub(crate) pointed: Option<(Chart, usize)>,
     captions: [String; CAPTIONS],
+    /// The words of the graduations of the chart being drawn.
+    scale: [String; GRADUATIONS],
     /// How long the last drawing of the panel took.
     pub(crate) drawing: std::time::Duration,
     /// The words of a number being written.
@@ -284,9 +314,13 @@ impl Debug {
             words: std::array::from_fn(|_| String::new()),
             texts: std::array::from_fn(|_| String::from(NO_VALUE)),
             states: [None; ROW_COUNT],
+            whys: std::array::from_fn(|_| String::new()),
+            reasons: [0; ROW_COUNT],
             version: 0,
             language: Language::English,
             images: LiveChart::new(images, 1),
+            rates: LiveChart::new(images, 1),
+            image_unit: ImageUnit::default(),
             work: LiveChart::new(images, SIDES),
             steps: LiveChart::new(images, STEPS_NAMED + 1),
             memory: LiveChart::new(readings, SIDES),
@@ -301,8 +335,10 @@ impl Debug {
             at_screen_rate: false,
             moving: false,
             still: false,
+            resting: false,
+            undelayed: false,
             work_now: [None; SIDES],
-            fresh: None,
+            followed: None,
             unmeasured: false,
             wanted: 0,
             page: None,
@@ -318,6 +354,7 @@ impl Debug {
             scroll: widgets::Scroller::default(),
             pointed: None,
             captions: std::array::from_fn(|_| String::new()),
+            scale: std::array::from_fn(|_| String::new()),
             drawing: std::time::Duration::ZERO,
             scratch: String::new(),
         };
@@ -332,6 +369,7 @@ impl Debug {
         let (images, readings) = (count(images), count(readings));
         if self.images.room() != images {
             self.images = LiveChart::new(images, 1);
+            self.rates = LiveChart::new(images, 1);
             self.work = LiveChart::new(images, SIDES);
             self.steps = LiveChart::new(images, STEPS_NAMED + 1);
             self.image_numbers.clear();
@@ -344,9 +382,43 @@ impl Debug {
         }
     }
 
+    /// The chart of the images shows them in `unit` from now.
+    pub(crate) fn show_images_in(&mut self, unit: ImageUnit) {
+        if std::mem::replace(&mut self.image_unit, unit) != unit {
+            self.version += 1;
+        }
+    }
+
+    /// Whether the chart `chart` shows a rate, whose least value is the worst.
+    pub(crate) fn is_rate(&self, chart: Chart) -> bool {
+        chart == Chart::Images && self.image_unit == ImageUnit::ImagesPerSecond
+    }
+
+    /// What the screen gives, across `chart`: its rate or its time; none for a chart it bounds not.
+    pub(crate) fn limit(&self, chart: Chart) -> Option<f32> {
+        let limit = match chart {
+            Chart::Images if self.is_rate(chart) => self.number(Row::ScreenRate),
+            Chart::Images | Chart::Work => self.budget(),
+            Chart::Steps | Chart::Memory => None,
+        };
+        shown(limit)
+    }
+
+    /// The last images, `most` at most, the oldest first: the number of each, its images a second and
+    /// its time in milliseconds, none for one that ended a rest.
+    pub(crate) fn last_images(
+        &self,
+        most: usize,
+    ) -> impl Iterator<Item = (u64, Option<f32>, Option<f32>)> {
+        let first = self.image_numbers.len().saturating_sub(most);
+        let numbers = self.image_numbers.iter().enumerate().skip(first);
+        numbers.map(|(at, number)| (*number, self.rates.value(at, 0), self.images.value(at, 0)))
+    }
+
     /// The chart `chart`.
     pub(crate) fn chart(&self, chart: Chart) -> &LiveChart {
         match chart {
+            Chart::Images if self.is_rate(chart) => &self.rates,
             Chart::Images => &self.images,
             Chart::Work => &self.work,
             Chart::Steps => &self.steps,
@@ -370,9 +442,60 @@ impl Debug {
         &self.texts[row.rank()]
     }
 
-    /// The number of the line `row`, in its unit.
+    /// The number of the line `row`, in its unit; the images a second of a view at rest are none.
     pub(crate) fn number(&self, row: Row) -> Option<f64> {
-        self.numbers[row.rank()]
+        self.numbers[row.rank()].filter(|_| !self.rests(row))
+    }
+
+    /// Whether the line `row` reads that the view is at rest.
+    fn rests(&self, row: Row) -> bool {
+        row == Row::Rate && self.resting && self.numbers[row.rank()].is_some()
+    }
+
+    /// Why the line of rank `row` stands as it does, or has no value, when there is more to say than
+    /// what it is.
+    pub(crate) fn why(&self, row: u8) -> Option<&str> {
+        let rank = usize::from(row);
+        let why = self.whys.get(rank)?.get(..self.reasons[rank])?;
+        (!why.is_empty()).then_some(why)
+    }
+
+    /// The name of the line of rank `row`, and why it stands so followed by what it is, for its bubble;
+    /// none when there is no reason to give.
+    pub(crate) fn explained(&self, row: u8) -> Option<(&str, &str)> {
+        self.why(row)?;
+        let name = Row::of_rank(row)?.name.text(self.language);
+        Some((name, self.whys[usize::from(row)].as_str()))
+    }
+
+    /// The round values of the scale of `chart` drawn as `spec` says, their words kept for
+    /// [`Self::scale`]. No allocation once grown.
+    pub(crate) fn graduate(
+        &mut self,
+        chart: Chart,
+        spec: &ChartSpec<'_>,
+    ) -> [Option<f32>; GRADUATIONS] {
+        let (unit, thousand) = match chart {
+            Chart::Images if self.is_rate(chart) => (Unit::ImagesPerSecond, MILLI),
+            Chart::Images | Chart::Work | Chart::Steps => (Unit::Millis, MILLI),
+            Chart::Memory => (Unit::Bytes, KIBI),
+        };
+        let values = self.chart(chart).graduations(spec, thousand);
+        // Whole numbers when the first is one, the others being its multiples.
+        let whole = values[0].is_none_or(|step| step.fract() == 0.0);
+        let decimals = if whole { 0 } else { TIME_DECIMALS };
+        for (words, value) in self.scale.iter_mut().zip(values) {
+            words.clear();
+            if let Some(value) = value {
+                write_measure(words, unit, f64::from(value), (decimals, self.language));
+            }
+        }
+        values
+    }
+
+    /// The words of the graduations of the chart last graduated ([`Self::graduate`]).
+    pub(crate) fn scale(&self) -> &[String] {
+        &self.scale
     }
 
     /// Whether the line `row` has a value.
@@ -432,6 +555,7 @@ impl Debug {
         for spec in &ROWS {
             self.write(spec.row);
         }
+        self.write_whys();
         self.write_sentence();
         self.version += 1;
     }
@@ -465,6 +589,7 @@ impl Debug {
         out.clear();
         let rank = row.rank();
         match (ROWS[rank].unit, self.numbers[rank]) {
+            _ if self.rests(row) => out.push_str(Label::DebugResting.text(self.language)),
             (Unit::Words, _) if !self.words[rank].is_empty() => out.push_str(&self.words[rank]),
             (_, Some(number)) => write_number(&mut out, ROWS[rank].unit, number, self.language),
             _ => out.push_str(NO_VALUE),
@@ -486,6 +611,10 @@ impl Debug {
     /// Takes the answer `result` of the command `command`: the one place that knows the names of
     /// the fields of the engine. What an answer does not hold is absent.
     pub(crate) fn take(&mut self, command: &str, result: &Value) {
+        if self.cause == Cause::Stopped {
+            // It answers: it serves again.
+            self.cause = Cause::Unknown;
+        }
         match command {
             rows::MEASURES => self.take_measures(result),
             rows::HISTORY => self.take_history(result),
@@ -496,6 +625,10 @@ impl Debug {
                     Row::CardBudget,
                     number_in(result, "budget_bytes").filter(|b| *b > 0.0),
                 );
+                // What the system says is used, else what the engine took.
+                let taken =
+                    number_in(result, "used_bytes").or_else(|| number_in(result, "taken_bytes"));
+                self.set(Row::CardMemory, taken);
                 self.set(Row::Textures, number_in(result, "textures"));
                 self.set(Row::Buffers, number_in(result, "buffers"));
                 let pressure = result["pressure"].as_str().unwrap_or_default();
@@ -559,10 +692,29 @@ impl Debug {
         }
     }
 
-    /// A reading begins, `still` when no image but the panel's own was drawn since the one before.
+    /// A reading begins, `still` when no image of a movement was drawn since the one before.
     pub(crate) fn begin(&mut self, still: bool) {
         self.still = still;
-        self.fresh = Some(f64::INFINITY);
+        self.followed = None;
+    }
+
+    /// The engine stopped, or there is none: nothing it said holds any more, and the panel says why.
+    /// Read again from the start once it answers.
+    pub(crate) fn stop(&mut self) {
+        if self.cause == Cause::Stopped {
+            return;
+        }
+        let new = Self::new(count_back(&self.images), count_back(&self.memory));
+        let old = std::mem::replace(self, new);
+        self.language = old.language;
+        self.image_unit = old.image_unit;
+        (self.focus, self.only_problems) = (old.focus, old.only_problems);
+        (self.scroll, self.wanted) = (old.scroll, old.wanted);
+        self.version = old.version + 1;
+        self.cause = Cause::Stopped;
+        self.name_steps_again();
+        self.write_whys();
+        self.write_sentence();
     }
 
     /// The section that shows what limits the image; of a view that is still, what limited it.
@@ -611,12 +763,11 @@ impl Debug {
         }
         match command {
             rows::MEASURES => self.unmeasured_now(),
-            rows::CARD_MEMORY => {
-                self.states[Row::CardMemory.rank()] = None;
-            }
             rows::HISTORY => {
-                self.fresh = None;
+                // Nothing says it any more: the measures are weighed as they are.
+                self.followed = Some(true);
                 self.behind = false;
+                self.undelayed = false;
             }
             _ => {}
         }
@@ -655,7 +806,6 @@ impl Debug {
             number_in(window, "gpu_bytes"),
         ];
         self.set(Row::ProcessMemory, held[0]);
-        self.set(Row::CardMemory, held[1]);
         if held.iter().any(Option::is_some) {
             // A chart of sizes: their f32 is exact to a few bytes in a million.
             let before = self.memory.len();
@@ -674,37 +824,32 @@ impl Debug {
         };
         let held = self.images.len();
         for image in images {
-            let period = millis_in(image, "period_ns").filter(|period| *period > 0.0);
+            // The time since the image before is that of this image only when it follows it.
+            let follows = image["after_rest"] != Value::Bool(true);
+            let period = millis_in(image, "period_ns").filter(|period| follows && *period > 0.0);
+            self.followed = Some(self.followed == Some(true) || period.is_some());
             self.images.push(&[shown(period)]);
+            self.rates
+                .push(&[shown(period.map(|period| MILLI / period))]);
             let work = [millis_in(image, "cpu_ns"), millis_in(image, "gpu_ns")];
             self.work.push(&work.map(shown));
             keep_number(
                 &mut self.image_numbers,
                 self.images.room(),
-                image["image"].as_u64().unwrap_or_default(),
+                whole_in(image, "image").unwrap_or_default(),
             );
         }
-        let fresh = images
-            .iter()
-            .filter_map(|image| millis_in(image, "period_ns"))
-            .filter(|period| *period > 0.0)
-            .reduce(f64::min);
-        let page = self.page.is_some_and(|page| images.len() >= page.max(1));
-        // The pages of one reading are weighed together.
-        self.fresh = if std::mem::replace(&mut self.behind, page) {
-            fresh.into_iter().chain(self.fresh).reduce(f64::min)
-        } else {
-            fresh
-        };
+        self.behind = self.page.is_some_and(|page| images.len() >= page.max(1));
         if !images.is_empty() {
             self.slide(&[Chart::Images, Chart::Work], held + images.len());
             self.version += 1;
         }
-        self.set_last(
-            Row::Delay,
-            images.last().and_then(|image| millis_in(image, "delay_ns")),
-        );
-        if let Some(last) = result["last"].as_u64() {
+        if let Some(last) = images.last() {
+            let delay = millis_in(last, "delay_ns");
+            self.undelayed = delay.is_none();
+            self.set(Row::Delay, delay);
+        }
+        if let Some(last) = whole_in(result, "last") {
             self.history_at = Some(last);
         }
     }
@@ -720,12 +865,11 @@ impl Debug {
             .filter(|image| {
                 // An image the answer was cut in has lost its first steps.
                 image["complete"] != Value::Bool(false)
-                    && image["image"]
-                        .as_u64()
-                        .is_some_and(|number| self.steps_at.is_none_or(|at| number > at))
+                    && place_of_image(image)
+                        .is_some_and(|place| self.steps_at.is_none_or(|at| place > at))
             })
             .collect();
-        fresh.sort_by_key(|image| image["image"].as_u64());
+        fresh.sort_by_key(|image| place_of_image(image));
         for image in fresh {
             let passes = steps_of(image);
             if passes.is_empty() {
@@ -761,11 +905,11 @@ impl Debug {
             self.steps.push(&times);
             self.slide(&[Chart::Steps], held + 1);
             self.step_times = times;
-            self.steps_at = image["image"].as_u64();
+            self.steps_at = place_of_image(image);
             keep_number(
                 &mut self.step_numbers,
                 self.steps.room(),
-                self.steps_at.unwrap_or_default(),
+                self.steps_at.unwrap_or_default().1,
             );
             self.slowest = steps
                 .into_iter()
@@ -879,19 +1023,30 @@ impl Debug {
                 .filter_map(|one| number_in(one, "count"))
                 .fold(0.0, |sum, one| sum + one)
         });
-        // Images lost since the last reading are to watch; those lost long ago are not.
-        self.states[Row::Lost.rank()] = Some(match self.lost_before {
-            Some(before) if lost > before => MeasureState::Watch,
-            _ => MeasureState::Good,
-        });
+        // Images lost since the last reading are to watch; those lost before are neither well nor
+        // badly.
+        self.states[Row::Lost.rank()] = match self.lost_before {
+            Some(before) if lost > before => Some(MeasureState::Watch),
+            _ if lost > 0.0 => None,
+            _ => Some(MeasureState::Good),
+        };
         self.lost_before = Some(lost);
         self.set(Row::Lost, Some(lost));
         self.set(Row::InFlight, number_in(output, "in_flight"));
         self.say(Row::Mode, output["mode"].as_str().unwrap_or_default());
     }
 
-    /// Says how the times stand against what the screen gives an image, and what limits it.
+    /// Says how the times stand against what the screen gives an image, and what limits it. An engine
+    /// that stopped stays said so until it answers.
     fn judge(&mut self) {
+        if self.cause == Cause::Stopped {
+            return;
+        }
+        // A reading that ends a movement may still bring its last images: the view is at rest all the
+        // same, and nothing is read any more to say so later. One that brings no image tells nothing
+        // new: a view at rest stays so.
+        self.resting = self.still || self.followed.map_or(self.resting, |follows| !follows);
+        self.write(Row::Rate);
         let chart = theme::chart();
         let budget = self.budget();
         let against = |millis: Option<f64>, bounds| {
@@ -915,15 +1070,16 @@ impl Debug {
         self.states[Row::ImageTime.rank()] = time;
         self.states[Row::Rate.rank()] = time.filter(|_| self.known(Row::Rate));
         self.states[Row::WorstTime.rank()] = against(self.number(Row::WorstTime), (late, late));
-        // The images that came last are of the window measured, not the first after a rest.
-        let together = self
-            .fresh
-            .zip(self.number(Row::WorstTime))
-            .is_none_or(|(fresh, worst)| fresh <= worst * APART);
+        // The measures are of the last movement: nothing is slow in a view at rest.
+        if self.resting {
+            for row in TIMES {
+                self.states[row.rank()] = None;
+            }
+        }
         let [processor, card] = self.work_now;
         let cause = Cause::of(
             Measures {
-                moving: self.moving && !self.still && together,
+                moving: self.moving && !self.resting,
                 at_screen_rate: self.at_screen_rate,
                 processor,
                 card,
@@ -933,7 +1089,49 @@ impl Debug {
             chart.readout_over_budget,
         );
         self.cause = cause;
+        self.write_whys();
         self.write_sentence();
+    }
+
+    /// Writes why each line stands as it does, or has no value.
+    fn write_whys(&mut self) {
+        let mut whys = std::mem::take(&mut self.whys);
+        let mut time = std::mem::take(&mut self.scratch);
+        let language = self.language;
+        time.clear();
+        write_time(&mut time, shown(self.budget()), language);
+        self.reasons = [0; ROW_COUNT];
+        for (why, spec) in whys.iter_mut().zip(&ROWS) {
+            why.clear();
+            let row = spec.row;
+            let trouble = self.state(row).filter(|_| self.in_trouble(row));
+            let timed = TIMES.contains(&row);
+            // What the screen gives, in the unit of the line.
+            let given = if row == Row::Rate {
+                self.text(Row::ScreenRate)
+            } else {
+                time.as_str()
+            };
+            let (says, values): (_, [&str; REASONS]) = match trouble {
+                _ if self.cause == Cause::Stopped => (Label::EngineStopped, ["", ""]),
+                _ if timed && self.resting => (Label::DebugLimitStill, ["", ""]),
+                Some(MeasureState::Bad) if timed => (Label::DebugTooSlow, [self.text(row), given]),
+                Some(_) if timed => (Label::DebugNearLimit, [self.text(row), given]),
+                Some(_) if row == Row::CardMemory => (
+                    Label::DebugLimitMemory,
+                    [self.text(row), self.text(Row::CardBudget)],
+                ),
+                Some(_) if row == Row::Lost => (Label::DebugLostNow, [self.text(row), ""]),
+                _ if row == Row::Delay && self.undelayed => (Label::DebugNoDelay, ["", ""]),
+                _ => continue,
+            };
+            labels::fill(why, says.text(language), &values);
+            self.reasons[row.rank()] = why.len();
+            why.push(' ');
+            why.push_str(spec.says.text(language));
+        }
+        self.scratch = time;
+        self.whys = whys;
     }
 
     /// Writes the sentence that says what limits the image, with its value and, for the graphics
@@ -942,7 +1140,7 @@ impl Debug {
         let mut out = std::mem::take(&mut self.scratch);
         out.clear();
         let values = match self.cause {
-            Cause::Unknown | Cause::Still => ["", ""],
+            Cause::Unknown | Cause::Stopped | Cause::Still => ["", ""],
             Cause::Nothing | Cause::Display => [self.text(Row::Rate), ""],
             Cause::Card => [self.text(Row::Card), self.text(Row::SlowestStep)],
             Cause::Processor => [self.text(Row::Processor), ""],
@@ -951,6 +1149,7 @@ impl Debug {
         };
         let said = match self.cause {
             Cause::Unknown => Label::DebugLimitUnknown,
+            Cause::Stopped => Label::EngineStopped,
             Cause::Still => Label::DebugLimitStill,
             Cause::Nothing => Label::DebugLimitNothing,
             Cause::Card => Label::DebugLimitCard,
@@ -961,7 +1160,7 @@ impl Debug {
         };
         labels::fill(&mut out, said.text(self.language), &values);
         match self.cause {
-            Cause::Unknown | Cause::Memory => {}
+            Cause::Unknown | Cause::Stopped | Cause::Memory => {}
             Cause::Still if self.last.is_some() => {
                 out.push(' ');
                 out.push_str(&self.last_sentence);
@@ -986,8 +1185,9 @@ impl Debug {
         changed
     }
 
-    /// The words under `chart`: the image pointed, its time, its work, then its steps, « -- » for
-    /// what it has not; else what the line across it stands for. No allocation once grown.
+    /// The words under `chart`: the image pointed, its images a second and its time (or that it ended a
+    /// rest), its work, then its steps, « -- » for what it has not; else what the line across it stands
+    /// for. No allocation once grown.
     pub(crate) fn captions(&mut self, chart: Chart) -> &[String; CAPTIONS] {
         let mut captions = std::mem::take(&mut self.captions);
         for caption in &mut captions {
@@ -1003,7 +1203,14 @@ impl Debug {
             (Chart::Images | Chart::Work, Some(sample)) => {
                 let number = self.image_numbers.get(sample).copied();
                 self.say_image(first, number);
-                say_time(first, "", self.images.value(sample, 0), language);
+                first.push_str(" · ");
+                match (self.rates.value(sample, 0), self.images.value(sample, 0)) {
+                    (Some(rate), time @ Some(_)) => {
+                        write_number(first, Unit::ImagesPerSecond, f64::from(rate), language);
+                        say_time(first, "", time, language);
+                    }
+                    _ => first.push_str(Label::DebugResting.text(language)),
+                }
                 for (series, name) in [Label::DebugProcessor, Label::DebugCard].iter().enumerate() {
                     let time = self.work.value(sample, series);
                     say_time(first, name.text(language), time, language);
@@ -1016,8 +1223,13 @@ impl Debug {
                 self.say_image(first, self.step_numbers.get(sample).copied());
                 self.say_steps(second, Some(sample));
             }
+            (Chart::Images, None) if self.is_rate(chart) => {
+                first.push_str(Label::DebugScreenLine.text(language));
+                first.push(' ');
+                first.push_str(self.text(Row::ScreenRate));
+            }
             (Chart::Images, None) => {
-                let budget = self.budget().map(|budget| budget as f32);
+                let budget = self.limit(chart);
                 say_time(first, Label::DebugBudget.text(language), budget, language);
             }
             (Chart::Memory, Some(sample)) => {
@@ -1097,13 +1309,17 @@ fn filled_by(command: &str) -> &'static [Row] {
             Row::Processor,
             Row::Card,
             Row::ProcessMemory,
-            Row::CardMemory,
             Row::Size,
         ],
         rows::HISTORY => &[Row::Delay],
         rows::TIMING => &[Row::SlowestStep],
         rows::PRESENT => &[Row::Lost, Row::InFlight, Row::Mode],
-        rows::CARD_MEMORY => &[Row::CardBudget, Row::Textures, Row::Buffers],
+        rows::CARD_MEMORY => &[
+            Row::CardMemory,
+            Row::CardBudget,
+            Row::Textures,
+            Row::Buffers,
+        ],
         rows::RENDER => &[Row::Objects, Row::Building],
         rows::MESHES => &[Row::Triangles],
         rows::GRAPH => &[Row::Fault],
@@ -1122,11 +1338,11 @@ fn steps_of(image: &Value) -> Vec<(&str, f64)> {
     let at = |depth: u64| {
         ranges
             .iter()
-            .filter(move |range| range["depth"].as_u64() == Some(depth))
+            .filter(move |range| whole_in(range, "depth") == Some(depth))
     };
     let deepest = ranges
         .iter()
-        .filter_map(|range| range["depth"].as_u64())
+        .filter_map(|range| whole_in(range, "depth"))
         .max()
         .unwrap_or_default();
     let level = (0..=deepest)
@@ -1142,6 +1358,18 @@ fn steps_of(image: &Value) -> Vec<(&str, f64)> {
             })
             .collect()
     })
+}
+
+/// Where `image` stands among those of `gpu.timing.get`: the generation of its output, then its number,
+/// which starts again with each.
+fn place_of_image(image: &Value) -> Option<(u64, u64)> {
+    let generation = whole_in(image, "generation").unwrap_or_default();
+    Some((generation, whole_in(image, "image")?))
+}
+
+/// The samples `chart` keeps, as [`Debug::new`] takes them.
+fn count_back(chart: &LiveChart) -> u32 {
+    u32::try_from(chart.room()).unwrap_or(u32::MAX)
 }
 
 /// A count of samples as the charts take it.
@@ -1166,6 +1394,15 @@ fn size_words(value: &Value, width: &str, height: &str) -> Option<String> {
 /// The first of the list `name` of `value`.
 fn first_of<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
     value[name].as_array()?.first()
+}
+
+/// The whole number `name` of `value`: a number, or its digits in words, as the engine writes one of 64
+/// bits.
+fn whole_in(value: &Value, name: &str) -> Option<u64> {
+    let field = &value[name];
+    field
+        .as_u64()
+        .or_else(|| field.as_str().and_then(|words| words.parse().ok()))
 }
 
 /// The number `name` of `value`: a number, or its digits in words (a whole number past what every
@@ -1209,23 +1446,38 @@ pub(crate) fn write_time(out: &mut String, millis: Option<f32>, language: Langua
 
 /// Writes `number` as `unit` says, with the words of `language`.
 fn write_number(out: &mut String, unit: Unit, number: f64, language: Language) {
-    let sign = labels::decimal_sign();
-    let (decimals, after) = match unit {
-        Unit::ImagesPerSecond => (0, Label::PerSecond.text(language)),
-        Unit::Hertz => (0, "Hz"),
-        Unit::Millis => (TIME_DECIMALS, "ms"),
+    let decimals = if unit == Unit::Millis {
+        TIME_DECIMALS
+    } else {
+        0
+    };
+    write_measure(out, unit, number, (decimals, language));
+}
+
+/// Writes `number` as `unit` says, with `decimals` decimals (a size has its own) and the words of
+/// `language`.
+fn write_measure(
+    out: &mut String,
+    unit: Unit,
+    number: f64,
+    (decimals, language): (usize, Language),
+) {
+    let after = match unit {
+        Unit::ImagesPerSecond => Label::PerSecond.text(language),
+        Unit::Hertz => "Hz",
+        Unit::Millis => "ms",
         Unit::Bytes => {
             // A size within the memory of a machine, never negative: within a u64.
             let _ = write_size(out, size_shown(number.max(0.0) as u64), language);
             return;
         }
-        Unit::Count | Unit::Words => (0, ""),
+        Unit::Count => {
+            write_count(out, number);
+            return;
+        }
+        Unit::Words => "",
     };
-    if unit == Unit::Count {
-        write_count(out, number);
-        return;
-    }
-    let _ = widgets::write_number(out, number, decimals, sign);
+    let _ = widgets::write_number(out, number, decimals, labels::decimal_sign());
     if !after.is_empty() {
         out.push('\u{a0}');
         out.push_str(after);
