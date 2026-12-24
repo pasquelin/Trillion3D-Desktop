@@ -30,6 +30,7 @@ use crate::scene::lent::Lent;
 use crate::scene::lot::{ImageLot, SceneLink};
 use crate::scene::meshes::MeshWork;
 use crate::scene::model::{SceneModel, SceneSetup, Served};
+use crate::scene::named::NamedMeshes;
 use crate::scene::retry::{Retry, RetryWaits};
 use crate::scene::step_records::StepRoom;
 use crate::settings::RenderSceneSettings;
@@ -110,6 +111,8 @@ pub struct DeviceScene {
     left_out: bool,
     /// Where the cameras of its views are.
     pub(crate) cameras: WatchedCameras,
+    /// The names registered, as last taken whole.
+    names_taken: u64,
 }
 
 /// One step as a scene applies it: the lanes of its values, where the packages hold them.
@@ -185,6 +188,7 @@ impl DeviceScene {
             placed_apart: 0,
             left_out: false,
             cameras: WatchedCameras::default(),
+            names_taken: 0,
         }
     }
 
@@ -423,6 +427,23 @@ impl DeviceScene {
                 self.model.meshes_mut().built(work.mesh, Err(code));
             }
         }
+    }
+
+    /// Takes the names registered as they are now, once for each change of them. Whether some wait for
+    /// a place. Off the image.
+    pub fn follow_names(&mut self, names: &NamedMeshes) -> bool {
+        if self.names_taken == names.revision() {
+            return false;
+        }
+        let image = self.model.image();
+        let card = &mut self.card;
+        let all = self
+            .model
+            .follow_names(names, |mesh| card.drop_mesh(mesh, image));
+        if all {
+            self.names_taken = names.revision();
+        }
+        !all
     }
 
     /// The point of service, at `now`, the card done with the images up to `done`. Off the image: the

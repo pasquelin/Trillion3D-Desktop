@@ -48,6 +48,14 @@ t3dd_base::error_codes! {
     /// An image had no room for the aids that changed: its output shows the image before, and the
     /// next one sends them.
     pub HELPERS_NOT_ARRIVED = "render.helpers_not_arrived";
+    /// No mesh of the scenes has this place or this name.
+    pub UNKNOWN_MESH = "render.unknown_mesh";
+    /// A name or a shape no mesh is registered with.
+    pub MESH_INVALID = "render.mesh_invalid";
+    /// An image reads the scene at this instant: ask again.
+    pub SCENE_BUSY = "render.scene_busy";
+    /// No device of this number is served.
+    pub UNKNOWN_DEVICE = "render.unknown_device";
 }
 
 /// The number of `code` in the events of the module: its place in the list plus one, 0 for a code of

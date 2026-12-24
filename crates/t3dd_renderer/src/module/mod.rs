@@ -11,6 +11,8 @@ mod output;
 mod scene;
 
 #[cfg(test)]
+mod command_tests;
+#[cfg(test)]
 mod helper_tests;
 #[cfg(test)]
 mod image_tests;
@@ -28,6 +30,7 @@ mod step_tests;
 mod switch_tests;
 
 use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use t3dd_base::{
@@ -69,6 +72,7 @@ use crate::scene::extract::{
     placement_record,
 };
 use crate::scene::intake::{ImagesMade, SceneChannels, SceneRules};
+use crate::scene::named::NamedMeshes;
 use crate::scene::retry::{Retry, RetryWaits};
 use crate::settings::{
     RenderCullSettings, RenderHelperSettings, RenderMeshSettings, RenderMeshletSettings,
@@ -76,7 +80,7 @@ use crate::settings::{
     RenderViewsSettings, SETTING_SETS, build_params,
 };
 use crate::shaders::generated::PlainLight;
-use crate::state::{ModuleReport, RenderModule, ViewCounts};
+use crate::state::{HeldScene, ImageTotals, ModuleReport, RenderModule, ViewCounts};
 use crate::view::camera::CameraPlace;
 use crate::view::contribution::{LeftOut, WORKING_COLOR_SPACE};
 use crate::view::counts::CountsRead;
@@ -220,6 +224,7 @@ impl ModuleDefinition for RenderModuleDefinition {
                 retry_at: None,
                 leaving_again: Retry::default(),
                 cameras: Vec::new(),
+                named: NamedMeshes::default(),
             },
         }))
     }
@@ -351,6 +356,8 @@ struct Served {
     id: DeviceId,
     /// The memory it allows itself.
     budget_bytes: u64,
+    /// Whether it draws by tiles.
+    tile_based: bool,
     ends: PipelineEnds,
     /// The creations that ended: emptied in place, its room kept.
     ended: Vec<PipelineId>,
@@ -417,6 +424,8 @@ struct Running {
     leaving_again: Retry,
     /// Where the camera of each view open was last, for the view of one gone to stay there.
     cameras: Vec<(TrackId, WatchedCamera)>,
+    /// The meshes registered by name, as the state of the module last had them.
+    named: NamedMeshes,
 }
 
 /// Where the camera of `entity` is in `world` now; `None` while it has no placement.
@@ -473,6 +482,7 @@ impl Served {
             device: Arc::downgrade(device),
             id: device.id(),
             budget_bytes: device.capabilities().profile().memory.budget_bytes,
+            tile_based: device.capabilities().profile().tile_based,
             ends: device.watch_pipeline_ends_for(service),
             ended: Vec::new(),
             pipelines: PipelineTable::default(),
@@ -816,8 +826,11 @@ impl Running {
             let done = ImagesMade::done(images.into_iter());
             let mut moved = false;
             scene.set_visible_capacity(self.rules.cull.visible_capacity);
+            let named = &self.named;
+            let mut unnamed = false;
             let result = scene.serve(device, (done, now), &mut |scene| {
                 scene.set_rules(&rules);
+                unnamed = scene.follow_names(named);
                 let watched = cameras.iter().filter(|(held, _)| *held == world);
                 moved = scene.cameras.replace(watched.map(|(_, camera)| *camera));
             });
@@ -855,7 +868,7 @@ impl Running {
             // Without passes, an image would bring the card nothing.
             let drawn = outputs.iter().any(DrawnOutput::is_given);
             wants_image |= drawn && (moved || did.wants_image || (did.again && silent));
-            self.come_back |= did.again || did.under_way;
+            self.come_back |= did.again || did.under_way || unnamed;
             self.retry_at = self.retry_at.into_iter().chain(did.due).min();
         }
         wants_image
@@ -904,6 +917,60 @@ impl Running {
             })
             .collect();
         self.cameras = next;
+    }
+
+    /// The scenes `asked` says leave, each made anew by the outputs that show it and published whole.
+    fn renew_scenes(&mut self, asked: &dyn Fn(&WorldScene) -> bool) {
+        let Some(served) = &mut self.device else {
+            return;
+        };
+        let (leaving, kept): (Vec<_>, Vec<_>) = served.scenes.drain(..).partition(asked);
+        served.scenes = kept;
+        for scene in leaving {
+            note_leaving(&scene, &mut self.builds, &mut self.images);
+            for output in &mut served.outputs {
+                output.publish_again(scene.world);
+            }
+            served.scenes_leaving.push(scene);
+        }
+    }
+
+    /// Takes what the commands asked of the state of the module: the meshes registered, and the
+    /// scenes that give back what they hold past their need.
+    fn take_asked(&mut self, state: &mut RenderModule) {
+        if self.named.revision() != state.named_meshes().revision() {
+            self.named = state.named_meshes().clone();
+        }
+        let trims = state.take_trims();
+        let device = self.device.as_ref().map(|served| served.id);
+        if device.is_some_and(|device| trims.contains(&device)) {
+            self.renew_scenes(&|scene| scene.report().is_some_and(|report| report.spare_bytes > 0));
+        }
+    }
+
+    /// What the graph counted of the images of each output.
+    fn count_images(&self, world: &World) -> Vec<(RenderOutputId, ImageTotals)> {
+        let (Some(served), Ok(graphs)) = (&self.device, world.resource::<RenderGraphState>())
+        else {
+            return Vec::new();
+        };
+        served
+            .outputs
+            .iter()
+            .filter_map(|output| {
+                let graph = output.place.graph;
+                let image = graphs.graphs.image(graph)?;
+                let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+                let totals = ImageTotals {
+                    images: read(&image.counts.images),
+                    recorded: read(&image.counts.recorded),
+                    kept: read(&image.counts.kept),
+                    skipped: read(&image.counts.skipped),
+                    lost: read(&image.counts.images_lost),
+                };
+                Some((graph, totals))
+            })
+            .collect()
     }
 
     /// Writes what the heads read, when it changed.
@@ -1051,6 +1118,7 @@ impl Running {
     /// changed.
     fn note(&self, state: &mut RenderModule) -> bool {
         let Some(served) = &self.device else {
+            state.note_held(core::iter::empty());
             let mut moved = state.note_scenes(core::iter::empty());
             moved |= state.note_meshes(core::iter::empty());
             moved |= state.note_report(ModuleReport {
@@ -1060,12 +1128,19 @@ impl Running {
             return moved;
         };
         state.keep_views(|view| self.known.contains(&view));
+        state.note_device(served.id, served.tile_based);
+        state.note_held(served.scenes.iter().map(|scene| HeldScene {
+            device: served.id,
+            world: scene.world,
+            shared: Arc::downgrade(&scene.shared),
+        }));
         let mut moved = state.note_scenes(served.scenes.iter().filter_map(WorldScene::report));
         moved |= state.note_meshes(served.scenes.iter().flat_map(WorldScene::meshes));
         moved |= state.note_report(ModuleReport {
             device: Some(served.id),
             pipelines: served.pipelines.lines().collect(),
             outputs: served.outputs.iter().map(DrawnOutput::report).collect(),
+            max_triangles: self.rules.meshlet.max_triangles,
             meshes_building: t3dd_base::saturated_u32(self.builds.len()),
             sections_failed: self.sections_failed,
         });
@@ -1101,16 +1176,8 @@ impl RunningModule for Running {
             let waiting = self.rules.scene.waiting_capacity;
             self.rules.scene = scene.clone();
             // The waiting places are an array of the scene: it is made again, and published whole.
-            if waiting != scene.waiting_capacity
-                && let Some(served) = &mut self.device
-            {
-                for scene in served.scenes.drain(..) {
-                    note_leaving(&scene, &mut self.builds, &mut self.images);
-                    for output in &mut served.outputs {
-                        output.publish_again(scene.world);
-                    }
-                    served.scenes_leaving.push(scene);
-                }
+            if waiting != scene.waiting_capacity {
+                self.renew_scenes(&|_| true);
             }
         } else if let Some(cull) = value_as::<RenderCullSettings>(values) {
             self.rules.cull = cull.clone();
@@ -1201,6 +1268,9 @@ impl RunningModule for Running {
 
         self.retry_at = next_leaves;
 
+        if let Ok(mut state) = ctx.world.resource_mut::<RenderModule>() {
+            self.take_asked(&mut state);
+        }
         let mut wants_image = changed || self.seen.due || helpers_changed;
         if let Some(device) = &device {
             let (settings, accounts, names) = (&self.rules.scene, &self.accounts, self.names);
@@ -1269,10 +1339,13 @@ impl RunningModule for Running {
             }
         }
         board.set_most(self.most_views());
-        if let Ok(mut state) = ctx.world.resource_mut::<RenderModule>()
-            && self.note(&mut state)
-        {
-            board.ask_shower();
+        let images = self.count_images(ctx.world);
+        if let Ok(mut state) = ctx.world.resource_mut::<RenderModule>() {
+            if self.note(&mut state) {
+                board.ask_shower();
+            }
+            let kept = NanoDuration::from_millis(self.rules.stats.history_ms.into());
+            state.note_images(&images, (now, kept));
         }
         if let Some(output) = ctx.output {
             board.ask_images_by(|| output.image_requests());

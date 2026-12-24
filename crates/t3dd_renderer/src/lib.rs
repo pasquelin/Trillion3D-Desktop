@@ -20,6 +20,7 @@ pub mod error;
 pub mod helpers;
 pub mod module;
 pub mod pipelines;
+pub mod policy;
 pub mod raster;
 pub mod scene;
 pub mod settings;

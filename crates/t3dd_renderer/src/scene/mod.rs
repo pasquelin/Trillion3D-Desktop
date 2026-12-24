@@ -12,6 +12,7 @@ pub mod lent;
 pub mod lot;
 pub mod meshes;
 pub mod model;
+pub mod named;
 pub mod passes;
 pub mod retry;
 pub mod slots;

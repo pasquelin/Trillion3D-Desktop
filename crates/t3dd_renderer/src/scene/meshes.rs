@@ -11,10 +11,12 @@ use t3dd_ecs::SameBits as _;
 use crate::component::MeshShape;
 use crate::scene::at;
 use crate::scene::delta::{MeshKey, NONE, SourceKind};
+use crate::scene::named::NamedMeshes;
 use crate::scene::slots::SlotAllocator;
 use crate::shaders::generated::MeshRecord;
 
-/// Fixed (structure): how often a mesh is listed to be sent: when it enters, then when it is built.
+/// Fixed (structure): how often a mesh is listed to be sent, most of the time: when it enters, then
+/// when it is built.
 const LISTINGS: usize = 2;
 
 /// Where a mesh is on its way to the card.
@@ -41,6 +43,8 @@ pub struct MeshOnCard {
     pub record: MeshRecord,
     /// The triangles of its finest level.
     pub triangles: u32,
+    /// The bytes of its geometry.
+    pub bytes: u64,
 }
 
 /// One mesh of the table.
@@ -54,15 +58,22 @@ pub struct MeshEntry {
     pub record: MeshRecord,
     /// The triangles of its finest level; zero before it is on the card.
     pub triangles: u32,
+    /// The bytes of its geometry on the card; zero before it is there.
+    pub bytes: u64,
     /// The instances that name it, one more for a name registered.
     pub users: u32,
-    /// The name it is registered under.
-    registered: Option<NameKey>,
+    /// The name it is registered under, and the shape registered.
+    registered: Option<(NameKey, MeshShape)>,
     /// Whether it is listed among those nobody uses.
     idle: bool,
 }
 
 impl MeshEntry {
+    /// The name it is registered under.
+    pub fn name(&self) -> Option<NameKey> {
+        self.registered.map(|(name, _)| name)
+    }
+
     /// Whether the build of `work` is the one it waits for: a name may have been given another
     /// shape since.
     pub fn is_built_from(&self, work: &MeshWork) -> bool {
@@ -245,6 +256,7 @@ impl MeshTable {
                 state,
                 record: MeshRecord::default(),
                 triangles: 0,
+                bytes: 0,
                 users: 0,
                 registered: None,
                 idle: false,
@@ -279,7 +291,13 @@ impl MeshTable {
         let held = self.ranks.get(&key).copied();
         let mesh = match held {
             Some(mesh) => mesh,
-            None => self.enter(key).ok_or(RegisterRefused::Full)?,
+            None => match self.enter(key) {
+                Some(mesh) => mesh,
+                None => {
+                    self.refused = self.refused.saturating_add(1);
+                    return Err(RegisterRefused::Full);
+                }
+            },
         };
         let entry = self
             .entries
@@ -287,19 +305,52 @@ impl MeshTable {
             .and_then(Option::as_mut)
             .ok_or(RegisterRefused::Full)?;
         match entry.registered {
-            Some(held) if held != name => return Err(RegisterRefused::SameFingerprint { held }),
-            Some(_) => {}
-            None => {
-                entry.registered = Some(name);
-                entry.users = entry.users.saturating_add(1);
+            Some((held, _)) if held != name => {
+                return Err(RegisterRefused::SameFingerprint { held });
             }
+            Some((_, held)) if held.same_bits(&shape) => return Ok(mesh),
+            Some(_) => {}
+            None => entry.users = entry.users.saturating_add(1),
         }
+        entry.registered = Some((name, shape));
         entry.state = MeshState::Wanted(shape);
         self.revision = self.revision.wrapping_add(1);
         if !self.wanted.contains(&mesh) {
             self.wanted.push(mesh);
         }
         Ok(mesh)
+    }
+
+    /// Registers the names of `names`, and forgets those it holds no more, `gone` told the place of
+    /// each: the instances that name one draw nothing from then on. Whether every name has its
+    /// place. Off the image.
+    pub fn follow_names(&mut self, names: &NamedMeshes, mut gone: impl FnMut(u32)) -> bool {
+        for mesh in 0..self.places.reached() {
+            let Some(Some(entry)) = self.entries.get_mut(at(mesh)) else {
+                continue;
+            };
+            if entry
+                .registered
+                .is_none_or(|(name, _)| names.get(name).is_some())
+            {
+                continue;
+            }
+            entry.registered = None;
+            entry.state = MeshState::Unregistered;
+            entry.record = MeshRecord::default();
+            (entry.triangles, entry.bytes) = (0, 0);
+            self.changed.push(mesh);
+            self.revision = self.revision.wrapping_add(1);
+            self.records_revision = self.records_revision.wrapping_add(1);
+            gone(mesh);
+            self.release(mesh);
+        }
+        let mut all = true;
+        for (name, shape) in names.iter() {
+            // Two names of one fingerprint are refused where they are registered.
+            all &= self.register(name, shape) != Err(RegisterRefused::Full);
+        }
+        all
     }
 
     /// Hands the meshes to build to `f`, each now being built. Off the image.
@@ -329,6 +380,7 @@ impl MeshTable {
                 entry.state = MeshState::Ready;
                 entry.record = there.record;
                 entry.triangles = there.triangles;
+                entry.bytes = there.bytes;
                 self.changed.push(mesh);
                 self.records_revision = self.records_revision.wrapping_add(1);
             }
@@ -430,6 +482,7 @@ mod tests {
         let there = MeshOnCard {
             record,
             triangles: 40,
+            bytes: 0,
         };
         assert!(meshes.built(mesh, Ok(there)));
         assert_eq!(meshes.get(mesh).map(|entry| entry.triangles), Some(40));
@@ -510,5 +563,54 @@ mod tests {
         );
         assert_eq!(table.register(first, MeshShape::sphere(3.0)), Ok(mesh));
         assert_eq!(table.get(mesh).map(|entry| entry.users), Some(1));
+    }
+
+    /// A scene takes the names there are, once each whatever the points of service, and lets go one
+    /// taken away: an instance that names it draws nothing, and its place stays while one does.
+    /// Faults to see failing: the mesh built again at each point of service; the record of the card
+    /// left as it was.
+    #[test]
+    fn a_scene_follows_the_names_registered() {
+        let Ok(name) = NameKey::new("rock") else {
+            panic!("a name");
+        };
+        let mut names = NamedMeshes::default();
+        assert_eq!(names.set(name, MeshShape::sphere(1.0)), Ok(()));
+        let mut full = MeshTable::default();
+        assert!(!full.follow_names(&names, |_| ()), "no room yet");
+        let mut meshes = table(4);
+        assert!(meshes.follow_names(&names, |_| ()));
+        let mesh = meshes.acquire(MeshKey::of_name(name));
+        meshes.take_wanted(|_| ());
+        let there = MeshOnCard {
+            record: MeshRecord {
+                meshlet_count: 3,
+                ..MeshRecord::default()
+            },
+            triangles: 40,
+            bytes: 64,
+        };
+        assert!(meshes.built(mesh, Ok(there)));
+        assert!(meshes.follow_names(&names, |_| ()));
+        assert_eq!(
+            meshes.get(mesh).map(|entry| (entry.state, entry.users)),
+            Some((MeshState::Ready, 2))
+        );
+        meshes.sent();
+        assert_eq!(names.remove(name), Some(MeshShape::sphere(1.0)));
+        let mut gone = Vec::new();
+        assert!(meshes.follow_names(&names, |mesh| gone.push(mesh)));
+        assert_eq!(gone, [mesh]);
+        assert_eq!(
+            meshes.changed().collect::<Vec<_>>(),
+            [(mesh, MeshRecord::default())]
+        );
+        assert_eq!(
+            meshes.get(mesh).map(|entry| (entry.state, entry.users)),
+            Some((MeshState::Unregistered, 1))
+        );
+        meshes.release(mesh);
+        meshes.retire_idle(1, |_, _| ());
+        assert!(meshes.is_empty());
     }
 }

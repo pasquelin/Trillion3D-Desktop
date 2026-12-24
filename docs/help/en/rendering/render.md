@@ -148,9 +148,9 @@ moved, and the memory on the card and on the processor.
 done with: instances and meshlets tested, kept, left out by their distance or by the field of view,
 triangles drawn. `meshlets_by_cone` counts those that show only their backs, `meshlets_by_size` those
 too small to touch the centre of a pixel. `draws` counts the draws that drew something: two at most
-for a view, the surfaces of one side and those of two sides, whatever the scene. `overflow` is not zero when the list of the visible meshlets was too small: some
-were not drawn. With `images`, it gives the last images of each view, the newest first, as many as
-`render.stats.history_ms` keeps.
+for a view, the surfaces of one side and those of two sides, whatever the scene. `overflow` is not
+zero when the list of the visible meshlets was too small: some were not drawn. With `images`, it
+gives the last images of each view, the newest first, as many as `render.stats.history_ms` keeps.
 
 ```
 render.scene.get {"device": 0}
@@ -165,9 +165,63 @@ and the scene stay the same, none of its passes is recorded, and its last image 
 
 `render.status` says the state of each pipeline, what each output draws or why it does not, and the
 passes recorded at every image (`always_recorded`, empty unless a module that adds passes to a view
-asks it). Each path says how it was decided (`policy`): `unmeasured` for now.
-`render.mesh.list` gives the meshes by pages, each with its state and,
-for one that failed, the cause.
+asks it). Each path says how it was decided (`policy`).
+
+`render.stats.read` gives what the last images did: the changes applied, the bytes sent, the passes
+recorded, taken again and left out, the images lost. An entry counts one image, or several when they
+followed one another too fast (`images`). The times of the graphics card per pass are not read back
+yet: `card_ns` is empty, and `card_why` says it.
+
+`render.instance.list` gives the instances by pages: give `next_cursor` as `cursor` until it is 0. A
+page may be empty before the last one. `mesh`, `layers`, `device` and `view` keep only some.
+`render.instance.get` gives the one of an entity: its slot, its mesh, its layers, its flags, and the
+views that may show it. When an image reads the scene at that instant, both give the error
+`render.scene_busy`: ask again.
+
+```
+render.stats.read {"images": 8}
+render.instance.list {"view": "0v1", "limit": 16}
+render.instance.get {"entity": "3v1"}
+```
+
+`render.scene.trim` gives back the memory of the graphics card the scenes hold past their need, after
+many objects left. The objects come back as they are sent again, over some images. The answer says the
+bytes given back; with 0, nothing happens.
+
+## Meshes registered by name
+
+An entity draws the mesh of a name when its mesh is `named`. Register the mesh before or after the
+entity: until it is there, the entity draws nothing.
+
+| Command | What it does |
+|---------|--------------|
+| `render.mesh.create` | registers `name`: a basic `shape`, or a `generator` (`recipe`, `seed`, `size`); a name registered again takes its new shape |
+| `render.mesh.destroy` | forgets `name`; what names it draws nothing any more; gives what it was |
+| `render.mesh.list` | the meshes by pages, each with its state and, for one that failed, the cause |
+| `render.mesh.get` | one mesh, by `mesh` or by `name`: its levels, how full its meshlets are, its bytes on the card |
+
+The recipe `varied` draws the kind, the proportions and the segments of a shape from the seed; the
+recipe `ball` draws only its segments. The same seed gives the same mesh on every machine.
+
+```
+render.mesh.create {"name": "rock", "generator": {"recipe": "varied", "seed": 7, "size": 0.5}}
+render.mesh.get {"name": "rock"}
+render.mesh.destroy {"name": "rock"}
+```
+
+A module does the same with `RenderModule::register_mesh` and `RenderModule::unregister_mesh`.
+
+## What depends on the graphics card
+
+Some ways to draw are faster on a card and slower on another. `render.policy.list` gives, for each
+card, the way chosen and how: `measured`, `forced`, or `unmeasured` while no time of that card was
+compared. `drawn_with` says what this build draws with. `render.policy.set` forces a line to that way,
+or gives it back to the measure with `auto`; another way is refused (`render.capability_missing`).
+
+```
+render.policy.list {}
+render.policy.set {"device": 0, "key": "raster_path", "value": "instances"}
+```
 
 ## Settings
 

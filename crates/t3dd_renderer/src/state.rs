@@ -3,20 +3,24 @@
 //! image nor for the card.
 
 use std::collections::VecDeque;
+use std::sync::Weak;
 
-use t3dd_base::{ErrorCode, HasErrorCode as _, NanoDuration, Nanos, TrackId};
+use t3dd_base::{ErrorCode, HasErrorCode as _, NameKey, NanoDuration, Nanos, TrackId};
 use t3dd_ecs::Resource;
 use t3dd_gpu::DeviceId;
 use t3dd_reflect::Reflect;
 use t3dd_render_graph::RenderOutputId;
 use t3dd_shader::ShaderError;
 
+use crate::component::MeshShape;
 use crate::error::RenderError;
 use crate::pipelines::LineState;
+use crate::policy::{PolicyKey, PolicyRefused, RenderPolicy};
 use crate::scene::delta::MeshKey;
-use crate::scene::intake::DeviceScene;
+use crate::scene::intake::{DeviceScene, SharedScene};
 use crate::scene::meshes::{MeshEntry, MeshState};
 use crate::scene::model::{SceneCounts, SceneFacts, SceneMemory};
+use crate::scene::named::NamedMeshes;
 use crate::shaders::generated::CullCounts;
 use crate::view::desc::ViewOutputId;
 use crate::view::hooks::{HookId, SectionHook, SectionHooks};
@@ -37,6 +41,9 @@ pub struct SceneReport {
     pub mesh_pending: u32,
     /// The slots there are.
     pub capacity: u32,
+    /// The bytes of the card `render.scene.trim` would give back: the slots past what the scene needs
+    /// with its margin.
+    pub spare_bytes: u64,
     /// The meshes.
     pub meshes: u32,
     /// The meshlets of the meshes on the card.
@@ -81,6 +88,7 @@ impl SceneReport {
             waiting: model.waiting(),
             mesh_pending: model.mesh_pending(),
             capacity: model.capacity(),
+            spare_bytes: spare_bytes(model.memory(), (model.capacity(), model.spare_slots())),
             meshes: model.meshes().len(),
             meshlets: 0,
             triangles: 0,
@@ -98,6 +106,12 @@ impl SceneReport {
                 * t3dd_base::saturated_u64(t3dd_frame::publish::TRANSFORM_RECORD_BYTES),
         }
     }
+}
+
+/// The bytes of the card `spare` slots take of `memory`, that of `capacity` slots.
+fn spare_bytes(memory: SceneMemory, (capacity, spare): (u32, u32)) -> u64 {
+    let slots = memory.card_records + memory.card_placements + memory.card_ranks;
+    slots / u64::from(capacity.max(1)) * u64::from(spare)
 }
 
 impl SceneReport {
@@ -197,6 +211,10 @@ pub struct MeshReport {
     pub meshlets: u32,
     /// Its triangles; zero before it is on the card.
     pub triangles: u32,
+    /// The bytes of its geometry on the card; zero before it is there.
+    pub bytes: u64,
+    /// The name it is registered under.
+    pub name: Option<NameKey>,
     /// The instances that name it.
     pub users: u32,
 }
@@ -210,9 +228,134 @@ impl MeshReport {
             state: entry.state,
             meshlets: entry.record.meshlet_count,
             triangles: entry.triangles,
+            bytes: entry.bytes,
+            name: entry.name(),
             users: entry.users,
         }
     }
+}
+
+/// The images of one output, counted since it opened, as the graph counts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ImageTotals {
+    /// The images planned.
+    pub(crate) images: u64,
+    /// The passes recorded.
+    pub(crate) recorded: u64,
+    /// The passes whose commands of an image before were taken again.
+    pub(crate) kept: u64,
+    /// The passes left out.
+    pub(crate) skipped: u64,
+    /// The images lost.
+    pub(crate) lost: u64,
+}
+
+impl ImageTotals {
+    /// What was counted since `before`; everything when the graph counts anew.
+    fn since(self, before: Self) -> Self {
+        let before = if self.images < before.images {
+            Self::default()
+        } else {
+            before
+        };
+        Self {
+            images: self.images.saturating_sub(before.images),
+            recorded: self.recorded.saturating_sub(before.recorded),
+            kept: self.kept.saturating_sub(before.kept),
+            skipped: self.skipped.saturating_sub(before.skipped),
+            lost: self.lost.saturating_sub(before.lost),
+        }
+    }
+}
+
+/// What the images of an output did between two points of service: one image, unless some followed
+/// one another before the module was served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ImageStats {
+    /// The output.
+    pub(crate) output: RenderOutputId,
+    /// The number of the last of these images, among those of the output.
+    pub(crate) image: u64,
+    /// What they did, all together.
+    pub(crate) did: ImageTotals,
+    /// The changes of the scenes the last of them applied.
+    pub(crate) changes_applied: u64,
+    /// The bytes the last of them sent for the scenes.
+    pub(crate) sent_bytes: u64,
+}
+
+/// The images of the outputs, the newest first, each with when it was noted.
+#[derive(Debug, Default)]
+pub(crate) struct StatsBook {
+    images: VecDeque<(Nanos, ImageStats)>,
+    /// What each output had counted when last noted.
+    counted: Vec<(RenderOutputId, ImageTotals)>,
+}
+
+impl StatsBook {
+    /// Notes the images `output` made since the last time, `totals` being its counts, `changes` and
+    /// `sent` those of the scenes at the last one; lets go what was noted more than `kept` before
+    /// `now`. An output that made none is not noted.
+    fn note(
+        &mut self,
+        (output, totals): (RenderOutputId, ImageTotals),
+        (changes_applied, sent_bytes): (u64, u64),
+        (now, kept): (Nanos, NanoDuration),
+    ) {
+        let rank = self.counted.iter().position(|(held, _)| *held == output);
+        let before = rank.map_or_else(ImageTotals::default, |rank| self.counted[rank].1);
+        match rank {
+            Some(rank) => self.counted[rank].1 = totals,
+            None => self.counted.push((output, totals)),
+        }
+        let did = totals.since(before);
+        if did.images > 0 {
+            self.images.push_front((
+                now,
+                ImageStats {
+                    output,
+                    image: totals.images,
+                    did,
+                    changes_applied,
+                    sent_bytes,
+                },
+            ));
+        }
+        while self.images.len() > 1
+            && self
+                .images
+                .back()
+                .is_some_and(|(noted, _)| noted.saturating_add(kept) < now)
+        {
+            self.images.pop_back();
+        }
+    }
+
+    /// Forgets what the outputs `open` does not say open had counted.
+    fn keep(&mut self, open: impl Fn(RenderOutputId) -> bool) {
+        self.counted.retain(|(output, _)| open(*output));
+    }
+}
+
+/// A scene as the commands of the instances read it: lent, as to the point of service.
+#[derive(Clone, Debug)]
+pub(crate) struct HeldScene {
+    /// The device.
+    pub(crate) device: DeviceId,
+    /// The world, by its track.
+    pub(crate) world: TrackId,
+    /// The scene.
+    pub(crate) shared: Weak<SharedScene>,
+}
+
+/// The table of policy of a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DevicePolicy {
+    device: DeviceId,
+    /// What a measure of the card says, or the safe default.
+    measured: RenderPolicy,
+    /// The same, the lines forced in their place.
+    taken: RenderPolicy,
 }
 
 /// Where the contribution of an output stands.
@@ -263,6 +406,8 @@ pub(crate) struct ModuleReport {
     pub(crate) outputs: Vec<OutputReport>,
     /// The meshes being built in the background, or waiting to be.
     pub(crate) meshes_building: u32,
+    /// The most triangles of a meshlet, those the meshes are built with.
+    pub(crate) max_triangles: u32,
     /// The sections another module fills that failed, all together.
     pub(crate) sections_failed: u64,
 }
@@ -284,6 +429,17 @@ pub struct RenderModule {
     meshes: Vec<MeshReport>,
     #[reflect(skip)]
     report: ModuleReport,
+    #[reflect(skip)]
+    stats: StatsBook,
+    #[reflect(skip)]
+    held: Vec<HeldScene>,
+    #[reflect(skip)]
+    policies: Vec<DevicePolicy>,
+    #[reflect(skip)]
+    names: NamedMeshes,
+    /// The devices whose scenes are to give back what they hold past their need.
+    #[reflect(skip)]
+    trims: Vec<DeviceId>,
 }
 
 impl RenderModule {
@@ -296,7 +452,124 @@ impl RenderModule {
             counts: CountsBook::default(),
             meshes: Vec::new(),
             report: ModuleReport::default(),
+            stats: StatsBook::default(),
+            held: Vec::new(),
+            policies: Vec::new(),
+            names: NamedMeshes::default(),
+            trims: Vec::new(),
         }
+    }
+
+    /// Registers `shape` under `name`, in place of the one it had: built in the background, then
+    /// drawn by the entities whose mesh is `MeshSource::Named(name)`, in every world.
+    ///
+    /// # Errors
+    ///
+    /// The other name registered whose fingerprint is the same: choose another one.
+    pub fn register_mesh(&mut self, name: NameKey, shape: MeshShape) -> Result<(), NameKey> {
+        self.names.set(name, shape)?;
+        self.views.ask();
+        Ok(())
+    }
+
+    /// Forgets the mesh `name`: what names it draws nothing any more. The shape it had; `None` when
+    /// nothing is registered under it.
+    pub fn unregister_mesh(&mut self, name: NameKey) -> Option<MeshShape> {
+        let shape = self.names.remove(name)?;
+        self.views.ask();
+        Some(shape)
+    }
+
+    /// The meshes registered.
+    pub fn named_meshes(&self) -> &NamedMeshes {
+        &self.names
+    }
+
+    /// Asks the scenes of `device` to give back what they hold past their need.
+    pub(crate) fn trim(&mut self, device: DeviceId) {
+        if !self.trims.contains(&device) {
+            self.trims.push(device);
+        }
+        self.views.ask();
+    }
+
+    /// The devices whose scenes were asked to give back, once.
+    pub(crate) fn take_trims(&mut self) -> Vec<DeviceId> {
+        core::mem::take(&mut self.trims)
+    }
+
+    /// Notes the device served, which draws by tiles or not: its table of policy, kept from then on.
+    pub(crate) fn note_device(&mut self, device: DeviceId, tile_based: bool) {
+        if self.policies.iter().any(|held| held.device == device) {
+            return;
+        }
+        let measured = RenderPolicy::unmeasured(tile_based);
+        self.policies.push(DevicePolicy {
+            device,
+            measured,
+            taken: measured,
+        });
+    }
+
+    /// The tables of policy, by device.
+    pub fn policies(&self) -> impl Iterator<Item = (DeviceId, &RenderPolicy)> {
+        self.policies.iter().map(|held| (held.device, &held.taken))
+    }
+
+    /// Forces the line `key` of the table of `device` to the choice of the word `choice`, or gives it
+    /// back to the measure when absent; `None` for a device never served.
+    pub(crate) fn force_policy(
+        &mut self,
+        device: DeviceId,
+        key: PolicyKey,
+        choice: Option<&str>,
+    ) -> Option<Result<(), PolicyRefused>> {
+        let held = self
+            .policies
+            .iter_mut()
+            .find(|held| held.device == device)?;
+        Some(match choice {
+            Some(choice) => held.taken.force(key, choice),
+            None => {
+                held.taken.give_back(key, &held.measured);
+                Ok(())
+            }
+        })
+    }
+
+    /// Notes the scenes the commands may read.
+    pub(crate) fn note_held(&mut self, held: impl Iterator<Item = HeldScene>) {
+        self.held.clear();
+        self.held.extend(held);
+    }
+
+    /// The scenes the commands may read.
+    pub(crate) fn held(&self) -> &[HeldScene] {
+        &self.held
+    }
+
+    /// Notes the counts of the images of the outputs, at the instant and kept for the time `when`
+    /// gives.
+    pub(crate) fn note_images(
+        &mut self,
+        totals: &[(RenderOutputId, ImageTotals)],
+        when: (Nanos, NanoDuration),
+    ) {
+        let sum = |count: fn(&SceneReport) -> u64| self.scenes.iter().map(count).sum();
+        let scenes = (
+            sum(|scene| scene.changes_applied),
+            sum(|scene| scene.sent_bytes),
+        );
+        for output in totals {
+            self.stats.note(*output, scenes, when);
+        }
+        self.stats
+            .keep(|output| totals.iter().any(|(held, _)| *held == output));
+    }
+
+    /// What the last images did, the newest first, as many as are kept.
+    pub(crate) fn image_stats(&self) -> impl Iterator<Item = &ImageStats> {
+        self.stats.images.iter().map(|(_, stats)| stats)
     }
 
     /// The views: a module that asks some clones them.
@@ -477,6 +750,7 @@ mod tests {
             waiting: 0,
             mesh_pending: 0,
             capacity: 0,
+            spare_bytes: 0,
             meshes: 0,
             meshlets: 0,
             triangles: 0,
@@ -564,6 +838,29 @@ mod tests {
             book.newest().map(|held| held.image).collect::<Vec<_>>(),
             [4]
         );
+    }
+
+    /// The images of an output are counted from one point of service to the next, those of a graph that
+    /// counts anew from its start; an output that made none adds nothing; they leave after their time.
+    /// Faults to see failing: the counts since the opening given as those of an image; an output at
+    /// rest noted at each point of service.
+    #[test]
+    fn the_images_are_counted_between_two_points_of_service() {
+        let output = t3dd_render_graph::test_support::output_id(0);
+        let totals = |images, recorded| ImageTotals {
+            images,
+            recorded,
+            ..ImageTotals::default()
+        };
+        let mut book = StatsBook::default();
+        for (now, counted) in [(1, totals(2, 20)), (2, totals(3, 21)), (3, totals(3, 21))] {
+            book.note((output, counted), (0, 0), (Nanos(now), KEPT));
+        }
+        let did: Vec<_> = book.images.iter().map(|(_, held)| held.did).collect();
+        assert_eq!(did, [totals(1, 1), totals(2, 20)]);
+        book.note((output, totals(1, 9)), (0, 0), (Nanos(100), KEPT));
+        let did: Vec<_> = book.images.iter().map(|(_, held)| held.did).collect();
+        assert_eq!(did, [totals(1, 9)]);
     }
 
     /// A list too short is said as it begins, once however many images last so, and again after one

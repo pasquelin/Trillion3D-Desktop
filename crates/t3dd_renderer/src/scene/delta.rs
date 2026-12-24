@@ -385,6 +385,11 @@ impl DrawDelta {
 }
 
 impl InstanceRecord {
+    /// Its flags.
+    pub fn flags(&self) -> u16 {
+        low_half(self.flags_and_lod)
+    }
+
     /// The record of a slot no instance holds, or whose record is not there yet: no mesh, so
     /// never drawn, never read half written.
     pub const EMPTY: Self = Self {

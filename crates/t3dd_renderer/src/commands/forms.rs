@@ -2,10 +2,12 @@
 
 use t3dd_base::HasErrorCode as _;
 use t3dd_gpu::{EXTENT_AXES, TextureId};
+use t3dd_render_graph::PolicyChoice;
 use t3dd_shader::ShaderError;
 
 use crate::component::MeshShape;
 use crate::pipelines::LineState;
+use crate::policy::{PolicyKey, RenderPolicy};
 use crate::scene::delta::{MeshKey, SourceKind};
 use crate::scene::meshes::MeshState;
 use crate::state::{MeshReport, OutputDrawing, OutputReport, SceneReport};
@@ -55,9 +57,6 @@ impl PipelineEntry {
     }
 }
 
-/// Fixed (format): the word of a choice no measure decided.
-const UNMEASURED: &str = "unmeasured";
-
 /// A choice among several ways to draw, and why it was made.
 #[t3dd_command::command_result]
 #[reflect(name = "render.path_entry", default)]
@@ -69,31 +68,42 @@ pub(crate) struct PathEntry {
     pub path: String,
     /// Why.
     pub reason: String,
-    /// How it was decided: `unmeasured`, no time of this graphics card compared yet.
+    /// How the line of `render.policy.list` it follows was decided: `measured`, `forced`, or
+    /// `unmeasured`, no time of this graphics card compared yet.
     pub policy: String,
 }
 
 impl PathEntry {
-    /// The choices of this build.
-    pub(crate) fn all() -> Vec<Self> {
+    /// The choices of this build, on a card whose table is `policy`.
+    pub(crate) fn all(policy: Option<&RenderPolicy>) -> Vec<Self> {
         [
-            ("raster", "instances", "the path every graphics card has"),
+            (
+                "raster",
+                "instances",
+                "the path every graphics card has",
+                PolicyKey::RasterPath,
+            ),
             (
                 "visibility",
                 "two_planes",
                 "the storage every graphics card has",
+                PolicyKey::VisibilityStorage,
             ),
             (
                 "occlusion",
                 "off",
                 "this build leaves nothing out for being hidden",
+                PolicyKey::OcclusionShape,
             ),
         ]
-        .map(|(choice, path, reason)| Self {
+        .map(|(choice, path, reason, key)| Self {
             choice: choice.to_owned(),
             path: path.to_owned(),
             reason: reason.to_owned(),
-            policy: UNMEASURED.to_owned(),
+            policy: policy
+                .map_or(PolicyChoice::Unmeasured, |policy| policy.line(key).1)
+                .as_str()
+                .to_owned(),
         })
         .into()
     }

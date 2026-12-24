@@ -487,11 +487,42 @@ fn a_mesh_on_its_way_is_counted_by_instance() {
             mesh,
             Ok(MeshOnCard {
                 record,
-                triangles: 0
+                triangles: 0,
+                bytes: 0,
             })
         ));
     }
     assert_eq!(scene.mesh_pending(), 0);
+}
+
+/// A scene many objects left holds blocks past its need; one just grown holds none. Faults to see
+/// failing: the slots of the margin given back, which the next object asks again; a part of a block
+/// counted.
+#[test]
+fn a_scene_objects_left_has_slots_to_spare() {
+    let mut scene = scene();
+    assert_eq!(scene.spare_slots(), 0);
+    // One entity of a high index: the table of the entities grows past the slots.
+    scene.begin_image(1);
+    assert!(step(&mut scene, 1, &[], &[add(BLOCK * 6 - 1)], &[]));
+    scene.serve(1, &mut { GRANT });
+    let rows: Vec<DrawDelta> = (0..BLOCK * 6).map(add).collect();
+    scene.begin_image(2);
+    assert!(step(&mut scene, 2, &[], &rows, &[]));
+    scene.sent();
+    scene.serve(2, &mut { GRANT });
+    assert_eq!(scene.instances(), BLOCK * 6);
+    assert_eq!(scene.spare_slots(), 0, "what was asked");
+    let gone: Vec<DrawDelta> = (0..BLOCK * 6)
+        .map(|index| row(DeltaKind::Remove, entity(index, 1), 1.0))
+        .collect();
+    scene.begin_image(3);
+    assert!(step(&mut scene, 3, &gone, &[], &[]));
+    scene.sent();
+    scene.serve(3, &mut { GRANT });
+    let spare = scene.spare_slots();
+    assert!(spare > 0 && spare.is_multiple_of(BLOCK), "{spare}");
+    assert_eq!(scene.capacity() - spare, BLOCK, "the margin");
 }
 
 /// 88 bytes an instance on the card, 4 an entity; on the processor 16 bytes of source a slot.

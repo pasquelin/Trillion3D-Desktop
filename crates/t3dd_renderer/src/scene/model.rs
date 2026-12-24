@@ -12,6 +12,7 @@ use t3dd_frame::publish::TransformRecord;
 
 use crate::scene::delta::{DeltaKind, MeshKey, NONE, SourceKind};
 use crate::scene::meshes::MeshTable;
+use crate::scene::named::NamedMeshes;
 use crate::scene::slots::SlotAllocator;
 use crate::scene::table::{EntityTable, Place};
 use crate::scene::{at, headroom};
@@ -137,6 +138,17 @@ pub struct Served {
     /// Whether the budget refuses the growth the scene needs, for the first time since it last
     /// grew: said once.
     pub over_budget: bool,
+}
+
+/// An instance that holds a slot.
+#[derive(Clone, Copy, Debug)]
+pub struct HeldInstance<'m> {
+    /// The index of its entity.
+    pub index: u32,
+    /// The generation of its entity.
+    pub generation: u32,
+    /// What the card reads of it.
+    pub record: &'m InstanceRecord,
 }
 
 /// How much the arrays of the scene hold, on the processor as on the card.
@@ -334,6 +346,42 @@ impl SceneModel {
     pub fn record(&self, slot: u32) -> Option<&InstanceRecord> {
         let (block, row) = self.split(slot);
         self.blocks.get(block)?.records.get(row)
+    }
+
+    /// The instance that holds `slot`: its entity and its record; `None` for a slot nobody holds.
+    pub fn instance(&self, slot: u32) -> Option<HeldInstance<'_>> {
+        let owner = self.owner(slot);
+        if !owner.is(state::LIVE) {
+            return None;
+        }
+        Some(HeldInstance {
+            index: owner.index,
+            generation: owner.generation,
+            record: self.record(slot)?,
+        })
+    }
+
+    /// The slots of a block.
+    pub fn block_slots(&self) -> u32 {
+        self.setup.block_slots.max(1)
+    }
+
+    /// The slots past what the scene needs with its margin, whole blocks: what a scene made anew
+    /// would not ask.
+    pub fn spare_slots(&self) -> u32 {
+        let block = u64::from(self.block_slots());
+        let least = self.slots_wanted().div_ceil(block) * block;
+        self.slots
+            .capacity()
+            .saturating_sub(t3dd_base::saturated_u32_of(least))
+    }
+
+    /// Takes the names registered as they are now, `gone` told the mesh of each it forgets. Whether
+    /// every name has its place: the table grows for the others. Off the image.
+    pub fn follow_names(&mut self, names: &NamedMeshes, gone: impl FnMut(u32)) -> bool {
+        let all = self.meshes.follow_names(names, gone);
+        self.meshes_refused |= !all;
+        all
     }
 
     /// The instances whose mesh is not on the card yet: they draw nothing.

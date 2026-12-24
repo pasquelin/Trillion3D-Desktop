@@ -316,7 +316,11 @@ fn mesh_on_card(built: &BuiltMesh, buffer: u32, first: u64) -> MeshOnCard {
         vertex_words: built.attributes().layout().words,
         ..MeshRecord::default()
     };
-    MeshOnCard { record, triangles }
+    MeshOnCard {
+        record,
+        triangles,
+        bytes: mesh_bytes(built),
+    }
 }
 
 /// Writes `built` in the range `rank`.

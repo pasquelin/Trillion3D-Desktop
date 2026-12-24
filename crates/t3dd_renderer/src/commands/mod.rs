@@ -6,6 +6,10 @@
 
 mod aids;
 mod forms;
+pub(crate) mod instances;
+mod mesh_edit;
+mod policy;
+mod stats;
 
 use t3dd_base::{HasErrorCode as _, StableId};
 use t3dd_command::{CommandError, WorldRead};
@@ -18,6 +22,7 @@ use crate::state::RenderModule;
 use crate::view::desc::ViewOutputId;
 
 pub(crate) use forms::always_recorded;
+pub use mesh_edit::{MeshGenerator, MeshRecipe};
 
 /// The refusal `error` of the render as a command gives it: its code, and what it says.
 fn refusal(error: RenderError) -> CommandError {
@@ -93,10 +98,18 @@ mod set {
         PipelineEntry, StatusArgs, StatusResult, ViewArgs, ViewEntry, ViewListArgs, ViewListResult,
         ViewOpenArgs, ViewSetArgs,
     };
+    use super::instances::{
+        InstanceEntry, InstanceGetArgs, InstanceListArgs, InstanceListResult, SceneTrimArgs,
+        SceneTrimResult,
+    };
+    use super::mesh_edit::{MeshCreateArgs, MeshDestroyArgs, MeshDetail, MeshGetArgs, NamedMesh};
+    use super::policy::{PolicyList, PolicyListArgs, PolicySetArgs};
+    use super::stats::{StatsReadArgs, StatsReadResult};
     use super::{camera_of, output_of, refusal, view_of, world_of};
     use crate::codes::{
-        CAPABILITY_MISSING, HELPERS_FULL, HELPERS_INVALID, UNKNOWN_ENTITY, UNKNOWN_HELPERS,
-        UNKNOWN_OUTPUT, UNKNOWN_VIEW, VIEW_INVALID, VIEW_OVER_CAPACITY, VIEWS_FULL,
+        CAPABILITY_MISSING, HELPERS_FULL, HELPERS_INVALID, MESH_INVALID, MESH_NAME_FINGERPRINT,
+        SCENE_BUSY, UNKNOWN_DEVICE, UNKNOWN_ENTITY, UNKNOWN_HELPERS, UNKNOWN_MESH, UNKNOWN_OUTPUT,
+        UNKNOWN_VIEW, VIEW_INVALID, VIEW_OVER_CAPACITY, VIEWS_FULL,
     };
     use crate::error::RenderError;
     use crate::helpers::HelperBatch;
@@ -364,7 +377,12 @@ mod set {
                     .iter()
                     .map(|(recipe, line)| PipelineEntry::of(recipe, *line))
                     .collect(),
-                paths: PathEntry::all(),
+                paths: PathEntry::all(
+                    render
+                        .policies()
+                        .find(|(device, _)| Some(*device) == report.device)
+                        .map(|(_, policy)| policy),
+                ),
                 outputs: report.outputs.iter().map(DrawnOutputEntry::of).collect(),
                 always_recorded: super::always_recorded(render.hooks()),
                 instances: sum(|scene| scene.instances.into()),
@@ -404,6 +422,184 @@ mod set {
                     0
                 },
             }
+        })
+    }
+
+    /// A mesh: its levels, how full its meshlets are, its bytes on the graphics card.
+    #[command(name = "render.mesh.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_MESH), example(args = "{\"mesh\":0}"), example(args = "{\"name\":\"rock\"}"))]
+    fn render_mesh_get(
+        args: &MeshGetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<MeshDetail, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| super::mesh_edit::detail(render, args))?
+    }
+
+    /// Register a mesh under a name: a basic shape, or one made from a seed.
+    ///
+    /// It is built in the background: `render.mesh_ready` says it, then the entities whose mesh is
+    /// that name draw it. A name registered again takes its new shape.
+    #[command(
+        name = "render.mesh.create",
+        effect = control,
+        scope = global,
+        errors(MESH_INVALID, MESH_NAME_FINGERPRINT),
+        example(args = "{\"name\":\"rock\",\"generator\":{\"recipe\":\"varied\",\"seed\":7,\"size\":0.5}}"),
+    )]
+    fn render_mesh_create(
+        args: &MeshCreateArgs,
+        result: &mut NamedMesh,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        *result = ctx.with_module_state::<RenderModule, _>(|render| {
+            super::mesh_edit::create(render, args)
+        })??;
+        Ok(Applied::Done)
+    }
+
+    /// What `render.mesh.create` would register.
+    #[plan]
+    fn render_mesh_create_plan(
+        args: &MeshCreateArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let made = ctx.with_module_state::<RenderModule, _>(|render| {
+            super::mesh_edit::planned(render, args)
+        })??;
+        Ok(Plan {
+            summary: format!("the mesh {} would be registered, then built", made.name),
+            ..Plan::default()
+        })
+    }
+
+    /// Forget a mesh registered under a name; the entities that name it draw nothing any more.
+    ///
+    /// It gives what the mesh was: `render.mesh.create` registers it again.
+    #[command(name = "render.mesh.destroy", effect = destroy, scope = global, errors(MESH_INVALID, UNKNOWN_MESH), example(args = "{\"name\":\"rock\"}"))]
+    fn render_mesh_destroy(
+        args: &MeshDestroyArgs,
+        ctx: &mut DestroyCtx<'_>,
+    ) -> Result<NamedMesh, CommandError> {
+        t3dd_command::with_resource_mut::<RenderModule, _>(ctx.world()?, |render| {
+            super::mesh_edit::destroy(render, args)
+        })?
+    }
+
+    /// What `render.mesh.destroy` would forget.
+    #[plan]
+    fn render_mesh_destroy_plan(
+        args: &MeshDestroyArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| {
+            super::mesh_edit::registered(render, args).map(drop)
+        })??;
+        Ok(Plan {
+            summary: format!("the mesh {} would leave every scene", args.name),
+            ..Plan::default()
+        })
+    }
+
+    /// The instances the graphics card holds, by pages: their entity, their slot, their mesh.
+    #[command(name = "render.instance.list", effect = observe, scope = global, idempotent, errors(UNKNOWN_VIEW, SCENE_BUSY), example(args = "{}"), example(args = "{\"view\":\"0v1\",\"mesh\":0,\"limit\":16}"))]
+    fn render_instance_list(
+        args: &InstanceListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<InstanceListResult, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| super::instances::list(render, args))?
+    }
+
+    /// What the graphics card holds of an entity: its slot, its mesh, its layers, the views that
+    /// may show it.
+    #[command(name = "render.instance.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_ENTITY, SCENE_BUSY), example(args = "{\"entity\":\"0v1\"}"))]
+    fn render_instance_get(
+        args: &InstanceGetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<InstanceEntry, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| super::instances::get(render, args))?
+    }
+
+    /// Give back the memory of the graphics card the scenes hold past their need.
+    ///
+    /// Their arrays are made anew at their size: the objects come back as they are sent again. Nothing
+    /// happens when there is nothing to give back.
+    #[command(name = "render.scene.trim", effect = control, scope = global, errors(UNKNOWN_DEVICE), example(args = "{}"), example(args = "{\"device\":0}"))]
+    fn render_scene_trim(
+        args: &SceneTrimArgs,
+        result: &mut SceneTrimResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        *result = ctx.with_module_state::<RenderModule, _>(|render| {
+            super::instances::trim(render, args)
+        })??;
+        Ok(Applied::Done)
+    }
+
+    /// What `render.scene.trim` would give back.
+    #[plan]
+    fn render_scene_trim_plan(
+        args: &SceneTrimArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let given = ctx.with_module_state::<RenderModule, _>(|render| {
+            super::instances::to_trim(render, args)
+        })??;
+        Ok(Plan {
+            summary: format!("the scenes would give back {} bytes", given.bytes),
+            ..Plan::default()
+        })
+    }
+
+    /// What the last images did: the changes applied, the bytes sent, the passes recorded, kept and
+    /// left out.
+    #[command(name = "render.stats.read", effect = observe, scope = global, idempotent, example(args = "{}"), example(args = "{\"images\":8}"))]
+    fn render_stats_read(
+        args: &StatsReadArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<StatsReadResult, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| super::stats::read(render, args))
+    }
+
+    /// The ways to draw that depend on the graphics card, and how each was decided.
+    #[command(name = "render.policy.list", effect = observe, scope = global, idempotent, example(args = "{}"), example(args = "{\"device\":0}"))]
+    fn render_policy_list(
+        args: &PolicyListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<PolicyList, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| {
+            super::policy::lines_of(render, args.device)
+        })
+    }
+
+    /// Force a way to draw of a graphics card, or give it back to the measure with `auto`.
+    ///
+    /// Only what this build draws with can be forced: `drawn_with` of `render.policy.list`.
+    #[command(
+        name = "render.policy.set",
+        effect = control,
+        scope = global,
+        errors(UNKNOWN_DEVICE, CAPABILITY_MISSING),
+        example(args = "{\"device\":0,\"key\":\"raster_path\",\"value\":\"auto\"}"),
+    )]
+    fn render_policy_set(
+        args: &PolicySetArgs,
+        result: &mut PolicyList,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        *result =
+            ctx.with_module_state::<RenderModule, _>(|render| super::policy::set(render, args))??;
+        Ok(Applied::Done)
+    }
+
+    /// What `render.policy.set` would force.
+    #[plan]
+    fn render_policy_set_plan(
+        args: &PolicySetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| super::policy::check(render, args))??;
+        Ok(Plan {
+            summary: format!("the line {} would be {}", args.key, args.value),
+            ..Plan::default()
         })
     }
 
