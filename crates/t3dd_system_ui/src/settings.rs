@@ -182,40 +182,42 @@ pub struct FullScreenSettings {
     pub settle_every_ms: u64,
 }
 
-/// The alerts and the boxes of the system (`system_ui.os_dialog.*`).
+/// The alerts and the boxes of files of the system (`system_ui.os_dialog.*`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
     name = "system_ui.os_dialog_settings",
     version = 1,
     default,
-    editor(title = "Alerts of the system", category = "general")
+    editor(title = "Alerts and boxes of files", category = "general")
 )]
 #[settings(domain = "system_ui.os_dialog", group = none)]
 pub struct OsDialogSettings {
-    /// The most alerts that wait for an answer; past it, one more is refused.
-    #[reflect(range(1..=256), unit = "count(alerts)", editor(title = "Alerts waiting", category = "general"))]
+    /// The most alerts that wait for an answer, and the most boxes of files; past it, one more is
+    /// refused.
+    #[reflect(range(1..=256), unit = "count(boxes)", editor(title = "Alerts or boxes of files waiting", category = "general"))]
     #[setting(default = 8, machine = none,
               origin = "reasoning: a few alerts asked while one is open (011-presentation 14.8)",
               scope = global, sources = "user, session", writer = player)]
     pub queue: u32,
 
-    /// The alerts answered whose answer is kept, the newest first.
-    #[reflect(range(1..=256), unit = "count(alerts)", editor(title = "Answers of the alerts kept", category = "general"))]
+    /// The answers kept of the alerts, and those of the boxes of files, the newest first.
+    #[reflect(range(1..=256), unit = "count(boxes)", editor(title = "Answers kept", category = "general"))]
     #[setting(default = 16, machine = none,
               origin = "reasoning: twice the alerts that may wait, for a slow reader",
               scope = global, sources = "user, session", writer = player)]
     pub answers_kept: u32,
 
-    /// How long `system_ui.alert.wait` waits at most, in milliseconds.
-    #[reflect(range(0..=60_000), unit = "ms", editor(title = "Longest wait for an alert", category = "general"))]
+    /// How long `system_ui.alert.wait` and `system_ui.file_dialog.wait` wait at most, in
+    /// milliseconds.
+    #[reflect(range(0..=60_000), unit = "ms", editor(title = "Longest wait for an answer", category = "general"))]
     #[setting(default = 5000, machine = none,
               origin = "reasoning: a wait holds a thread of work asleep; ask again past it",
               scope = global, sources = "user, session", writer = player)]
     pub wait_max_ms: u32,
 
-    /// How often an alert that cannot show yet is tried again, in milliseconds: a button of the mouse
-    /// is held, or another sheet of the system is on the window.
-    #[reflect(range(10..=1000), unit = "ms", editor(title = "Period of the tries of an alert", category = "general"))]
+    /// How often an alert or a box of files that cannot show yet is tried again, in milliseconds: a
+    /// button of the mouse is held, or another sheet of the system is on the window.
+    #[reflect(range(10..=1000), unit = "ms", editor(title = "Period of the tries of a box", category = "general"))]
     #[setting(default = 50, machine = none,
               origin = "reasoning: a person does not see a twentieth of a second, and nothing turns otherwise",
               scope = global, sources = "user, session", writer = player)]

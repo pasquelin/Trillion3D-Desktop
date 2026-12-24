@@ -3,7 +3,7 @@
 //! or a box of files
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md`).
 //!
-//! The box is made by the caller; this module attaches it to the window and takes it away. Every
+//! The box is made by the caller, once the window has room for it; this module attaches it to the window and takes it away. Every
 //! message is a safe method of `objc2-app-kit`, on the main thread; the view is taken from the handle
 //! by the one conversion the surface uses (P169, P170), and no `unsafe` is here.
 
@@ -18,6 +18,9 @@ use crate::surface::{appkit_view, view_of};
 
 /// What receives the code of the end of a box, on the main thread.
 pub type SheetEnded = Box<dyn Fn(NSModalResponse)>;
+
+/// What makes the box to attach, with what receives its end.
+pub type BoxMaker<'a> = Box<dyn FnOnce() -> (SystemBox, SheetEnded) + 'a>;
 
 /// A box of the system to attach.
 #[derive(Debug)]
@@ -64,15 +67,16 @@ pub enum SheetOpening {
     NoWindow,
 }
 
-/// Attaches `shown` to `window` and returns at once; `ended` receives the code of its end.
+/// Attaches the box `make` gives to `window` and returns at once. `make` is called only when the box
+/// is to show: a window that waits for its turn is asked again and again, and a box costs a call to
+/// another process.
 ///
 /// The run loop enters no special mode: the main thread is not held. Refused: a handle of another
 /// kind than AppKit (`gpu.surface.window_kind_unsupported`).
 pub fn open_sheet(
     window: &WindowHandle<'_>,
     _main: MainThreadMarker,
-    shown: SystemBox,
-    ended: SheetEnded,
+    make: BoxMaker<'_>,
 ) -> Result<SheetOpening, BridgeError> {
     let RawWindowHandle::AppKit(handle) = window.as_raw() else {
         return Err(BridgeError::WindowKindUnsupported);
@@ -84,6 +88,7 @@ pub fn open_sheet(
     if parent.attachedSheet().is_some() {
         return Ok(SheetOpening::Busy);
     }
+    let (shown, ended) = make();
     // AppKit copies the block, and lets it go once it is called.
     let ended = RcBlock::new(move |code: NSModalResponse| ended(code));
     match &shown {

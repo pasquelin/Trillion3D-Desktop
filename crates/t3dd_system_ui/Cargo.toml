@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_system_ui"
-description = "The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it; the alerts of the system, and its notifications."
+description = "The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it; the alerts of the system, its boxes of files, and its notifications."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
