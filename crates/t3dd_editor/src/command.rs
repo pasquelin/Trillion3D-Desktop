@@ -9324,7 +9324,7 @@ mod tests {
     /// are forgotten; its answer is `pending` and names the command that says its end. The project
     /// open is read again without a change, unless no engine serves it. Faults posed: no check of the
     /// scene → its changes lost without a word; `done` answered → a program believes the project
-    /// open before it is.
+    /// open before it is; a second change taken meanwhile → the first one lost.
     #[test]
     fn another_project_asks_for_the_scene_and_says_where_its_end_is_read() {
         use crate::project_change::ChangeStep;
@@ -9363,6 +9363,11 @@ mod tests {
         assert!(
             session.editor.change.admits(true, point),
             "those it forgets"
+        );
+        assert_eq!(
+            codes_planned_and_applied((&mut host, &mut session), NAME, forgets),
+            [Some(codes::CHANGING_PROJECT); 2],
+            "one change at a time"
         );
         session.editor.change.fail("no".to_owned());
         session.editor.change.engine_stopped();
