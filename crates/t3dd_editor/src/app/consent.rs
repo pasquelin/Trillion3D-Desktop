@@ -49,7 +49,8 @@ const CUT: char = '…';
 const HIDDEN: char = '\u{fffd}';
 
 /// Fixed (structure): the commands that act on the object chosen when they are given none.
-const ACT_ON_THE_CHOSEN: [&str; 2] = [
+const ACT_ON_THE_CHOSEN: [&str; 3] = [
+    commands::CameraTargetSetChosenCommand::REF.name,
     commands::EntityRemoveCommand::REF.name,
     commands::VisibilitySetChosenCommand::REF.name,
 ];

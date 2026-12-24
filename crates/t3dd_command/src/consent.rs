@@ -30,9 +30,10 @@ const COVERED: [Effect; 3] = [Effect::Control, Effect::Edit, Effect::Persist];
 /// made again. Any other asks a person each time, a command added since first: what writes out of
 /// the project (the files of the person, the clipboard, a provider outside the host, another
 /// project opened, an input injected as if a person gave it); what loses something for good
-/// (another scene saved over, the steps of undo, an entity destroyed, a track closed); the replay
+/// (another scene saved over, the steps of undo, which another scene opened or the editor closed
+/// loses after a saving, the value of a relation, an entity destroyed, a track closed); the replay
 /// of a script, whose lines are not read here.
-const COVERED_COMMANDS: [&str; 161] = [
+const COVERED_COMMANDS: [&str; 154] = [
     "backup.restore",
     "command.provider.disable",
     "command.run_batch",
@@ -40,7 +41,6 @@ const COVERED_COMMANDS: [&str; 161] = [
     "component.enable",
     "debug_panel.visibility.set",
     "editor.app.cancel_close",
-    "editor.app.close",
     "editor.calibrator.close",
     "editor.calibrator.layout.set",
     "editor.calibrator.open",
@@ -88,10 +88,8 @@ const COVERED_COMMANDS: [&str; 161] = [
     "editor.panel_rail.set",
     "editor.position.set",
     "editor.readout.set",
-    "editor.rescue.restore",
     "editor.sample.clear",
     "editor.sample.set",
-    "editor.scene.open",
     "editor.scene.save",
     "editor.scene_part.set",
     "editor.scene_root.set",
@@ -101,7 +99,6 @@ const COVERED_COMMANDS: [&str; 161] = [
     "editor.settings.close",
     "editor.settings.open",
     "editor.sort.set",
-    "editor.swarm.add",
     "editor.tool.set",
     "editor.view_maximized.set",
     "editor.view_tool.set",
@@ -111,8 +108,6 @@ const COVERED_COMMANDS: [&str; 161] = [
     "editor.world.pause",
     "editor.world.resume",
     "engine.loading.open",
-    "entity.relation.add",
-    "entity.relation.remove",
     "entity.set_parent",
     "frame.idle.check",
     "frame.output.request_image",
@@ -182,7 +177,6 @@ const COVERED_COMMANDS: [&str; 161] = [
     "shader_build.artifact.export",
     "shader_build.bindings.generate",
     "shader_build.cancel",
-    "shader_build.job_cache.trim",
     "system.disable",
     "system.enable",
     "system_ui.buttons.set",
@@ -306,9 +300,8 @@ fn leaves_project(text: &str) -> bool {
         || drive
         || text.split(['/', '\\']).any(|part| part == "..")
         || StoragePath::parse(text).is_some_and(|path| path.root != StorageRoot::Project)
-        // The arguments of a step may be given as a text of JSON.
-        || serde_json::from_str::<Value>(text)
-            .is_ok_and(|value| !value.is_string() && asks_each_time(&value))
+        // The arguments of a step may be given as a text of JSON, the value of a setting too.
+        || serde_json::from_str::<Value>(text).is_ok_and(|value| asks_each_time(&value))
 }
 
 /// The argument by which a command forgets changes not saved (`editor.app.close`,
@@ -425,8 +418,8 @@ mod tests {
     use super::*;
 
     /// A place out of the project, however written, is seen; a name, a sentence and a path of the
-    /// project are not. Faults this test is made to see: a path in a step given as a text, a root
-    /// of the storage other than the project, a path that climbs, work forgotten by a value a step
+    /// project are not. Faults this test is made to see: a path in a step or in a value given as a
+    /// text, a root of the storage other than the project, a path that climbs, work forgotten by a value a step
     /// cites, the arguments of a step cited whole.
     #[test]
     fn a_place_out_of_the_project_is_seen() {
@@ -439,6 +432,7 @@ mod tests {
             r#"{"steps": [{"name": "x.y", "args": "{\"path\": \"/tmp/a\"}"}]}"#,
             r#"{"steps": [{"name": "x.y", "args": {"path": {"$step": 0, "pointer": "/a"}}}]}"#,
             r#"{"steps": [{"name": "x.y", "args": {"$step": 0}}]}"#,
+            r#"{"value": "\"/tmp/a\""}"#,
         ] {
             let args = serde_json::from_str::<Value>(out).unwrap_or_default();
             assert!(asks_each_time(&args), "{out}");
