@@ -659,7 +659,6 @@ impl ServiceOnlyLoop {
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
         if let Some(trims) = self.trims() {
-            trims.follow_registry(&self.commands);
             trims.follow_pressure(&self.commands);
         }
         // After the last emitter of the lot (the pass, the sets put in force, the scheduler's

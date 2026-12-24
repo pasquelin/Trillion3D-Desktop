@@ -3,7 +3,7 @@
 //!
 //! The service task owns a `PressureWatcher` and calls `poll` at the interval it returns;
 //! the conductor reads `pressure()` at each service point and sets off the trim the
-//! settings ask (`MemorySettingsValues::trim_for_pressure`). The same reading re-reads the
+//! settings in force ask (`settings::pressure_trim_in_force`). The same reading re-reads the
 //! memory the process is allowed to use: a container limit may change while the engine
 //! runs.
 
@@ -196,8 +196,9 @@ pub struct PressurePoll {
     pub reading: PressureReading,
     /// The pressure in force after it (simulated if set).
     pub in_force: MemoryPressure,
-    /// Whether the pressure in force changed since the previous poll: the facade emits
-    /// `memory.pressure.changed` and pushes the fact `memory.pressure`.
+    /// Whether the pressure changed since the previous poll, the level read or the simulated
+    /// one: the facade pushes the fact `memory.pressure`, which is the level read, a level read
+    /// under a simulation included.
     pub changed: bool,
     /// The allowed memory re-read.
     pub allowed_bytes: u64,
@@ -229,8 +230,8 @@ pub struct PressureWatcher {
     unread_total_bytes: u64,
     /// The allowed memory last known: at start, the one read with the facts.
     allowed_bytes: u64,
-    /// The pressure in force last seen: at start, the one published.
-    in_force: MemoryPressure,
+    /// The level read and the simulated one last seen: at start, those published.
+    seen: (MemoryPressure, Option<MemoryPressure>),
 }
 
 impl PressureWatcher {
@@ -256,7 +257,7 @@ impl PressureWatcher {
             total_bytes,
             unread_total_bytes: values.unread_total_bytes,
             allowed_bytes,
-            in_force: pressure(),
+            seen: pressure_parts(),
         })
     }
 
@@ -289,15 +290,15 @@ impl PressureWatcher {
             .probe
             .read(&self.thresholds, self.total_bytes, self.unread_total_bytes);
         publish_read(reading.level);
-        let in_force = pressure();
-        let changed = self.in_force != in_force;
-        self.in_force = in_force;
+        let (read, simulated) = pressure_parts();
+        let changed = self.seen != (read, simulated);
+        self.seen = (read, simulated);
         let allowed_changed = self.allowed_bytes != allowed_bytes;
         self.allowed_bytes = allowed_bytes;
         let next_poll_ms = self.next_interval(at_rest && !changed && !allowed_changed);
         PressurePoll {
             reading,
-            in_force,
+            in_force: simulated.unwrap_or(read),
             changed,
             allowed_bytes,
             allowed_origin,
@@ -853,6 +854,18 @@ mod tests {
             assert_eq!(poll.in_force, poll.reading.level);
             assert_eq!(poll.changed, poll.in_force != before, "{before:?}");
         }
+        // Under a simulation too, a level read that changed is told: the fact is the level read,
+        // and the end of the simulation gives it back.
+        simulate_pressure(Some(MemoryPressure::Critical));
+        for before in MemoryPressure::ALL {
+            publish_read(before);
+            let mut watcher =
+                PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes)?;
+            let poll = watcher.poll(false);
+            assert_eq!(poll.in_force, MemoryPressure::Critical);
+            assert_eq!(poll.changed, poll.reading.level != before, "{before:?}");
+        }
+        simulate_pressure(None);
         publish_read(MemoryPressure::Normal);
         let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes)?;
         let first = watcher.poll(false);

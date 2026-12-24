@@ -76,6 +76,13 @@ impl PoolCard {
         self.slot_bytes.store(stats.slot_bytes, Ordering::Relaxed);
     }
 
+    /// Shows a new pool: its first counts, then its number.
+    pub(super) fn show(&self, stats: &PoolStats) {
+        self.publish(stats);
+        self.state
+            .store(NEXT_POOL.fetch_add(1, Ordering::Relaxed), Ordering::Release);
+    }
+
     /// Gives the card back: its pool is gone.
     pub(super) fn give_back(&self) {
         self.state.store(FREE, Ordering::Release);
@@ -121,9 +128,9 @@ impl CardPage {
     }
 }
 
-/// Takes a card for a new pool and writes `stats` in it. At the creation of a pool only,
+/// Takes a card for a new pool, hidden until `PoolCard::show`. At the creation of a pool only,
 /// which allocates its blocks already: a page may be made here.
-pub(super) fn take_card(stats: &PoolStats) -> &'static PoolCard {
+pub(super) fn take_card() -> &'static PoolCard {
     let mut page = &FIRST_PAGE;
     loop {
         let cards = page.cards.get_or_init(|| {
@@ -132,16 +139,16 @@ pub(super) fn take_card(stats: &PoolStats) -> &'static PoolCard {
                 .collect()
         });
         let free = cards.iter().map(|card| &card.0).find(|card| {
-            card.state
-                .compare_exchange(FREE, TAKEN, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
+            // Read first: a card already taken is not written, so its owner keeps its line.
+            card.state.load(Ordering::Relaxed) == FREE
+                && card
+                    .state
+                    .compare_exchange(FREE, TAKEN, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok()
         });
         if let Some(card) = free {
             // Before the counts: a reader that sees one of them sees the card taken.
             fence(Ordering::Release);
-            card.publish(stats);
-            card.state
-                .store(NEXT_POOL.fetch_add(1, Ordering::Relaxed), Ordering::Release);
             return card;
         }
         page = page.next.get_or_init(|| Box::new(CardPage::new()));

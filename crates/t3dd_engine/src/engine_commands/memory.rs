@@ -8,24 +8,26 @@
 //! no world and no module: its tickets are answered at once.
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
+use t3dd_alloc::settings::arena_policy_in_force;
 use t3dd_alloc::{
     AllocatorRelease, FOOTPRINT_UNAVAILABLE, MemoryPressure, MemorySettingsValues, NudgeReport,
     TrimReport, TrimScope, memory_returns_to_system, pressure, pressure_trim_in_force,
     resident_bytes,
 };
 use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
-use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_base::{MonotonicClock, Nanos, TickIndex, TrackId};
 use t3dd_collections::BoundedQueue;
-use t3dd_command::{CommandError, InvocationId, JobId, Plan, Registry, codes, published};
+use t3dd_command::{CommandError, InvocationId, JobId, Plan, Registry, codes};
 use t3dd_module::ModuleDemand;
 use t3dd_module::commands::board_of;
 use t3dd_reflect::Reflect;
 use t3dd_tasks::{Band, Scheduler, SchedulerHandle, TaskTraits};
 
 use super::forms::DOMAIN_TEXT_MAX_BYTES;
+use super::state;
 
 /// Fixed (structure): the trims that wait at once; one more is refused, never waited for. A trim
 /// takes one lot, so a queue this long only fills when a caller asks without waiting.
@@ -33,9 +35,6 @@ const TRIMS_WAITING: NonZeroUsize = match NonZeroUsize::new(64) {
     Some(places) => places,
     None => NonZeroUsize::MIN,
 };
-
-/// Fixed (structure): the byte of `TrimAsks::told` and `TrimAsks::handled` for no level.
-const NO_LEVEL: u8 = u8::MAX;
 
 /// Fixed (text): the level that is no level, as `memory.pressure.simulate` takes and gives it.
 const NONE: &str = "none";
@@ -265,17 +264,7 @@ pub(super) fn simulated_name(level: Option<MemoryPressure>) -> String {
 
 /// The scheduler of the host.
 fn scheduler_of(registry: &Registry) -> Result<Arc<Scheduler>, CommandError> {
-    published::<SchedulerHandle>(registry)
-        .ok_or_else(|| missing("scheduler"))?
-        .scheduler()
-}
-
-/// The refusal of a host that publishes no `what`.
-fn missing(what: &'static str) -> CommandError {
-    CommandError::new(
-        codes::UNAVAILABLE,
-        t3dd_base::message!("this host publishes no {what}", what = what),
-    )
+    state::<SchedulerHandle>(registry, "scheduler")?.scheduler()
 }
 
 /// `memory.arena.list`.
@@ -297,8 +286,10 @@ pub(super) fn arena_list(registry: &Registry) -> Result<MemoryArenaList, Command
 pub(super) fn pool_list(tag: Option<&str>) -> MemoryPoolList {
     MemoryPoolList {
         pools: t3dd_alloc::pools()
-            .map(|stats| MemoryPoolEntry {
-                tag: stats.account.stats().name.to_owned(),
+            .map(|stats| (stats.account.stats().name, stats))
+            .filter(|(name, _)| tag.is_none_or(|tag| *name == tag))
+            .map(|(name, stats)| MemoryPoolEntry {
+                tag: name.to_owned(),
                 layout: stats.layout.as_str().to_owned(),
                 overflow: stats.overflow.as_str().to_owned(),
                 capacity_slots: stats.capacity_slots,
@@ -310,7 +301,6 @@ pub(super) fn pool_list(tag: Option<&str>) -> MemoryPoolList {
                 growths: stats.growths,
                 retired_slots: stats.retired_slots,
             })
-            .filter(|pool| tag.is_none_or(|tag| pool.tag == tag))
             .collect(),
     }
 }
@@ -319,7 +309,7 @@ pub(super) fn pool_list(tag: Option<&str>) -> MemoryPoolList {
 
 /// How a trim ended.
 #[derive(Debug)]
-enum TrimOutcome {
+pub(crate) enum TrimOutcome {
     /// Served: what each owner gave back, and whether the host has a world and modules.
     Done {
         /// What each owner gave back.
@@ -368,11 +358,18 @@ pub(crate) struct TrimAsks {
     values: Mutex<MemorySettingsValues>,
     /// The registry of the host, for the wakes from a task.
     registry: OnceLock<Weak<Registry>>,
-    /// The level last told by `memory.pressure.changed`, by its byte, or `NO_LEVEL`.
+    /// The level last told by `memory.pressure.changed`, by its byte.
     told: AtomicU8,
-    /// The level that set off the last trim since the pressure last called for none, or
-    /// `NO_LEVEL`: a pressure that lasts trims once, one that rises again trims again.
+    /// The level that set off the last trim since the pressure last called for none, by its
+    /// byte; `normal`, which sets off no trim, when none did. A pressure that lasts trims once,
+    /// one that rises again trims again.
     handled: AtomicU8,
+    /// The level of the last trim the pressure set off, by its byte, and when it was asked on
+    /// `clock`; `normal` when none was. A pressure that comes and goes trims at most once per
+    /// `memory.arena.high_water_window_s`, so that the images do not make again and again what
+    /// each trim gave back.
+    trimmed: (AtomicU8, AtomicU64),
+    clock: MonotonicClock,
     /// Whether the host stops, and who waits for it.
     stopping: (Mutex<bool>, Condvar),
 }
@@ -387,7 +384,12 @@ impl TrimAsks {
             values: Mutex::new(values),
             registry: OnceLock::new(),
             told: AtomicU8::new(pressure().byte()),
-            handled: AtomicU8::new(NO_LEVEL),
+            handled: AtomicU8::new(MemoryPressure::Normal.byte()),
+            trimmed: (
+                AtomicU8::new(MemoryPressure::Normal.byte()),
+                AtomicU64::new(0),
+            ),
+            clock: MonotonicClock::start(),
             stopping: (Mutex::new(false), Condvar::new()),
         }
     }
@@ -413,7 +415,7 @@ impl TrimAsks {
     /// # Errors
     ///
     /// `memory.release_unavailable` for the allocator; `command.unavailable` when too many wait.
-    fn ask(
+    pub(crate) fn ask(
         self: &Arc<Self>,
         registry: &Registry,
         scope: TrimScope,
@@ -435,10 +437,17 @@ impl TrimAsks {
                 self.waiting
                     .push(Arc::clone(&ticket))
                     .map_err(|_| too_many())?;
-                // After the push: a lot that lowers this bit reads the queue at its return.
+                // After the push: the queue is read once this bit is lowered, never before.
                 board.raise(ModuleDemand::TRIM_LEFT);
             }
-            None => self.finish(registry, &ticket, Some(TrimReport::new()), board.is_some()),
+            None => self.finish(
+                registry,
+                &ticket,
+                TrimOutcome::Done {
+                    report: TrimReport::new(),
+                    world: board.is_some(),
+                },
+            ),
         }
         Ok(ticket)
     }
@@ -453,18 +462,16 @@ impl TrimAsks {
         !self.waiting.is_empty()
     }
 
-    /// Answers `ticket`: `report` is what the owners gave back, none when the lots lost it;
-    /// `world`, whether the host has a world and modules. Tells `memory.trimmed`, starts the
+    /// Answers `ticket` with how its trim ended. Tells `memory.trimmed`, starts the
     /// nudge of the allocator the settings ask, and wakes the job once nothing is left to do.
     pub(crate) fn finish(
         self: &Arc<Self>,
         registry: &Registry,
         ticket: &Arc<TrimTicket>,
-        report: Option<TrimReport>,
-        world: bool,
+        outcome: TrimOutcome,
     ) {
-        let served = report.is_some();
-        if let Some(report) = &report
+        let served = matches!(outcome, TrimOutcome::Done { .. });
+        if let TrimOutcome::Done { report, .. } = &outcome
             && let Some(topic) = registry.topic(super::set::MEMORY_TRIMMED.name)
         {
             let owners = u64::try_from(report.given_back().len()).unwrap_or(u64::MAX);
@@ -483,10 +490,7 @@ impl TrimAsks {
                 ],
             );
         }
-        let _first = ticket.outcome.set(match report {
-            Some(report) => TrimOutcome::Done { report, world },
-            None => TrimOutcome::Lost,
-        });
+        let _first = ticket.outcome.set(outcome);
         let values = *self.values.locked();
         if !(served && values.nudge_after(ticket.scope)) {
             self.end_nudge(registry, ticket, Nudge::NotAsked);
@@ -543,17 +547,9 @@ impl TrimAsks {
         }
         let delay = values.release_nudge_delay();
         let (stopping, stopped) = &self.stopping;
-        let began = std::time::Instant::now();
         let wait = core::time::Duration::from_nanos(delay.0);
-        let mut held = stopping.locked();
-        while !*held {
-            // A notice without a stop goes on waiting for what is left.
-            let left = wait.saturating_sub(began.elapsed());
-            if left.is_zero() {
-                break;
-            }
-            held = stopped.wait_timeout_locked(held, left).0;
-        }
+        let (held, _ran_out) =
+            stopped.wait_timeout_while_locked(stopping.locked(), wait, |stops| !*stops);
         if *held {
             return Nudge::NotRun;
         }
@@ -571,7 +567,9 @@ impl TrimAsks {
 
     /// Follows the pressure in force, at a service point of the host: tells
     /// `memory.pressure.changed` when the level changed, and asks the trim the settings set off
-    /// at a rise, once for a pressure that lasts. Without a change: atomic reads alone.
+    /// at a rise, once for a pressure that lasts. One that comes back, no higher, within the
+    /// window of the last trim waits for its end: trimmed by the first lot after it, if it still
+    /// lasts. Without a change: atomic reads alone, and one of the clock while it waits.
     pub(crate) fn follow_pressure(self: &Arc<Self>, registry: &Registry) {
         // One thread follows a host: relaxed counts of its own.
         let level = pressure();
@@ -597,13 +595,23 @@ impl TrimAsks {
             }
         }
         let Some(scope) = pressure_trim_in_force(level) else {
-            self.handled.store(NO_LEVEL, Ordering::Relaxed);
+            self.handled
+                .store(MemoryPressure::Normal.byte(), Ordering::Relaxed);
             return;
         };
-        let handled = self.handled.load(Ordering::Relaxed);
-        if handled != NO_LEVEL && handled >= level.byte() {
+        if self.handled.load(Ordering::Relaxed) >= level.byte() {
             return;
         }
+        let now = self.clock.now();
+        let (last_level, last_at) = &self.trimmed;
+        if last_level.load(Ordering::Relaxed) >= level.byte()
+            && now.saturating_since(Nanos(last_at.load(Ordering::Relaxed)))
+                < arena_policy_in_force().high_water_window
+        {
+            return;
+        }
+        last_level.store(level.byte(), Ordering::Relaxed);
+        last_at.store(now.0, Ordering::Relaxed);
         self.handled.store(level.byte(), Ordering::Relaxed);
         // The allocator refused: the rest of the scope is still given back.
         let asked = self.ask(registry, scope, None).or_else(|refused| {
@@ -652,7 +660,7 @@ fn too_many() -> CommandError {
 
 /// The trims of the host.
 fn asks_of(registry: &Registry) -> Result<&Arc<TrimAsks>, CommandError> {
-    published::<Arc<TrimAsks>>(registry).ok_or_else(|| missing("trims asked"))
+    state::<Arc<TrimAsks>>(registry, "trims asked")
 }
 
 /// What the job of `memory.trim` keeps between its steps.

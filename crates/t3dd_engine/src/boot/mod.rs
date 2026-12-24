@@ -1619,6 +1619,12 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     if let Some(ask) = t3dd_command::published::<StopAsk>(&commands) {
         ask.follow_service_loop(Arc::clone(&waker));
     }
+    // The trims asked wake the jobs of this registry.
+    if let Some(trims) =
+        t3dd_command::published::<Arc<crate::engine_commands::memory::TrimAsks>>(&commands)
+    {
+        trims.follow_registry(&commands);
+    }
     // The panics of the workers this loop reads, counted before the waker is given: none
     // between the two is lost.
     let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);

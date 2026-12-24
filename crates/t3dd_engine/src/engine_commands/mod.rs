@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
 use t3dd_base::{TickIndex, TrackId};
-use t3dd_command::{InvocationId, Registry};
+use t3dd_command::{CommandError, InvocationId, Registry};
 use t3dd_frame::conductor::ConductorStop;
 
 use crate::service_only::LoopWaker;
@@ -322,6 +322,19 @@ pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u6
     }
 }
 
+/// A state the start publishes, or the refusal that says it is missing.
+fn state<'a, T: 'static>(
+    registry: &'a Registry,
+    what: &'static str,
+) -> Result<&'a T, CommandError> {
+    t3dd_command::published::<T>(registry).ok_or_else(|| {
+        CommandError::new(
+            t3dd_command::codes::UNAVAILABLE,
+            t3dd_base::message!("this host publishes no {what}", what = what),
+        )
+    })
+}
+
 #[t3dd_command::command_set(markers)]
 mod set {
     use core::fmt::Write as _;
@@ -330,7 +343,7 @@ mod set {
     use t3dd_base::{RawHandle, TickIndex};
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, JobCtx, JobStep, NoArgs, ObserveCtx,
-        Plan, codes as command_codes, published,
+        Plan, codes as command_codes,
     };
     use t3dd_journal::{
         JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
@@ -355,21 +368,8 @@ mod set {
         MemoryArenaList, MemoryPoolList, MemoryPoolListArgs, MemoryPressureSimulateArgs,
         MemoryPressureSimulateResult, MemoryTrimArgs, MemoryTrimResult, TrimWork,
     };
-    use super::{FoundationFacts, MULTIPLAYER_OPTIONS, StopAsk, composition, role_name};
+    use super::{FoundationFacts, MULTIPLAYER_OPTIONS, StopAsk, composition, role_name, state};
     use t3dd_module::commands::board_of;
-
-    /// A state the start publishes, or the refusal that says it is missing.
-    fn state<'a, T: 'static>(
-        registry: &'a t3dd_command::Registry,
-        what: &'static str,
-    ) -> Result<&'a T, CommandError> {
-        published::<T>(registry).ok_or_else(|| {
-            CommandError::new(
-                command_codes::UNAVAILABLE,
-                t3dd_base::message!("this host publishes no {what}", what = what),
-            )
-        })
-    }
 
     /// What a read of the history gives, as lines.
     struct Lines(Vec<JournalLine>);

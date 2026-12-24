@@ -47,7 +47,7 @@ use super::costs::{PropagationMeasure, TopologyFollow};
 use super::pressure::PressureTimer;
 use super::sink::TaskValues;
 use super::world::MAIN_BOUNDARY;
-use crate::engine_commands::memory::{TrimAsks, TrimTicket};
+use crate::engine_commands::memory::{TrimAsks, TrimOutcome, TrimTicket};
 use crate::engine_commands::{
     PANIC_OF_THE_APPLICATION, PANIC_OF_THE_ENGINE, PANIC_WORDS, PanicSource, stop_on_panic,
 };
@@ -1300,6 +1300,11 @@ impl TrimService {
         })
     }
 
+    /// Whether a trim is in service or waits: what a lot that trims is asked for. Atomic reads.
+    fn asked(&self) -> bool {
+        self.serving.is_some() || self.asks.waits()
+    }
+
     /// The trim a lot that trims carries: the one in service, else the next that waits; none
     /// when nobody asked one.
     fn carry(&mut self) -> Option<Box<LotTrim>> {
@@ -1317,21 +1322,25 @@ impl TrimService {
     /// A lot of the main track came back with `trim`: its bytes are added, the ticket answered
     /// when it is done, and the demand raised again while a trim goes on or waits.
     fn back(&mut self, trim: Option<Box<LotTrim>>, commands: &Registry, board: &ModuleBoard) {
-        if let (Some(trim), Some(mut served)) = (trim, self.serving.take()) {
-            for (owner, bytes) in trim.report().given_back() {
-                served.report.record(owner, *bytes);
-            }
+        if let Some(trim) = trim
+            && let Some(mut served) = self.serving.take()
+        {
+            served.report.add_given_back(trim.report());
             served.lost = if trim.served() { 0 } else { served.lost + 1 };
             if trim.finished() {
-                self.asks
-                    .finish(commands, &served.ticket, Some(served.report), true);
+                let outcome = TrimOutcome::Done {
+                    report: served.report,
+                    world: true,
+                };
+                self.asks.finish(commands, &served.ticket, outcome);
             } else if served.lost >= TRIM_LOTS_LOST {
-                self.asks.finish(commands, &served.ticket, None, true);
+                self.asks
+                    .finish(commands, &served.ticket, TrimOutcome::Lost);
             } else {
                 self.serving = Some(served);
             }
         }
-        if self.serving.is_some() || self.asks.waits() {
+        if self.asked() {
             board.raise(ModuleDemand::TRIM_LEFT);
         }
     }
@@ -1368,7 +1377,12 @@ impl ServiceSource for FacadeServices {
         {
             demand = demand.with(ServiceDemand::FACTS);
         }
+        // The bit only wakes: lowered before the trims asked are read, so that one asked meanwhile
+        // raises it again, and that no lot trims for a bit left without a trim.
         if word.contains(ModuleDemand::TRIM_LEFT) {
+            self.board.take(ModuleDemand::TRIM_LEFT);
+        }
+        if self.trims.as_ref().is_some_and(TrimService::asked) {
             demand = demand.with(ServiceDemand::TRIM);
         }
         // The end of a compilation, of any world, is taken by the lot of the main track.
@@ -3882,13 +3896,42 @@ mod tests {
         assert_eq!(allocated, 0);
         assert!(!board.demand().contains(ModuleDemand::TRIM_LEFT));
         assert!(
-            harness
-                .services
-                .take(TrackId::MAIN, ServiceDemand::TRIM)
-                .trim
-                .is_none(),
+            trims.carry().is_none(),
             "a trim nobody asked answers nobody"
         );
+    }
+
+    /// The bit of the trims only wakes: left raised without a trim asked, no lot trims. A trim
+    /// asked is demanded until its answer: a main lot that comes back without it keeps its
+    /// ticket, which the next lot carries.
+    #[test]
+    fn a_main_lot_back_without_its_trim_keeps_the_ticket() {
+        let mut harness = harness();
+        harness.services.main = Some(TrackId::MAIN);
+        let commands = Arc::clone(&harness.sink.commands);
+        let board = Arc::clone(&harness.services.board);
+        let trims_demanded = |harness: &Harness| {
+            harness
+                .services
+                .pending(TrackId::MAIN)
+                .contains(ServiceDemand::TRIM)
+        };
+        board.raise(ModuleDemand::TRIM_LEFT);
+        assert!(!trims_demanded(&harness), "no trim is asked");
+
+        let asks = t3dd_command::published::<Arc<TrimAsks>>(&commands)
+            .unwrap_or_else(|| panic!("the trims are published"));
+        let scope = t3dd_alloc::TrimScope::Buffers;
+        let _ticket = asks
+            .ask(&commands, scope, None)
+            .unwrap_or_else(|refused| panic!("the trim is asked: {refused}"));
+        for _ in 0..2 {
+            assert!(trims_demanded(&harness), "the trim asked is demanded");
+            let mut bundle = harness.services.take(TrackId::MAIN, ServiceDemand::TRIM);
+            let carried = bundle.trim.take().map(|trim| trim.scope());
+            assert_eq!(carried, Some(scope));
+            harness.services.give_back(bundle);
+        }
     }
 
     /// The topic `name` of `commands`, and what hears it: the events the host numbers.

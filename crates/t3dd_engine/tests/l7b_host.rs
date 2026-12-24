@@ -355,6 +355,14 @@ const IN_A_LOT: [(&str, &str); 3] = [
     (MemoryPressureSimulateCommand::NAME, r#"{"level": "none"}"#),
 ];
 
+/// The invocation of a call, answered at once or not.
+fn invocation_of(ticket: CallTicket) -> t3dd_command::InvocationId {
+    match ticket {
+        CallTicket::Ready(envelope) => envelope.invocation,
+        CallTicket::Queued(invocation) => invocation,
+    }
+}
+
 /// The final envelope of `name` called with `args` on `registry`, or of its plan under `dry_run`,
 /// as JSON; `lot` runs between two looks, for a host whose lots the test plays.
 fn final_answer(
@@ -370,31 +378,30 @@ fn final_answer(
         CallTicket::Ready(envelope) if envelope.status != t3dd_command::Status::Pending => {
             return Ok(envelope_json(registry, &envelope));
         }
-        CallTicket::Ready(envelope) => envelope.invocation,
-        CallTicket::Queued(invocation) => invocation,
+        ticket => invocation_of(ticket),
     };
-    final_of(registry, name, invocation, lot)
+    final_of(registry, name, invocation, &mut KeptAnswers::default(), lot)
 }
 
-/// The final envelope of the call `invocation` of `name`, as JSON; `lot` as in `final_answer`.
+/// The final envelope of the call `invocation` of `name`, as JSON; `answers` keeps those of other
+/// calls met on the way; `lot` as in `final_answer`.
 fn final_of(
     registry: &Registry,
     name: &str,
     invocation: t3dd_command::InvocationId,
+    answers: &mut KeptAnswers,
     lot: &mut dyn FnMut(),
 ) -> Result<serde_json::Value, String> {
-    let mut answers = KeptAnswers::default();
-    let mut patience = Patience::new();
-    loop {
-        if let Some(envelope) = answers.take_final(registry, invocation) {
-            return Ok(envelope_json(registry, &envelope));
+    let mut said = None;
+    wait_until(registry, name, |registry| {
+        said = answers.take_final(registry, invocation);
+        if said.is_none() {
+            lot();
         }
-        if patience.spent(registry) {
-            return Err(format!("{name}: not answered within {}", patience.said()));
-        }
-        lot();
-        std::thread::sleep(DRIVER_LOOK);
-    }
+        said.is_some()
+    })?;
+    said.map(|envelope| envelope_json(registry, &envelope))
+        .ok_or_else(|| format!("{name}: no answer"))
 }
 
 /// Each command of the foundation that answers at once answers in `registry`, without a
@@ -4553,26 +4560,13 @@ fn loading_opened(
     args: &str,
     dry_run: bool,
 ) -> Result<serde_json::Value, String> {
-    let request = CallRequest::json(EngineLoadingOpenCommand::NAME, args);
-    let request = if dry_run { request.dry_run() } else { request };
-    let invocation = match registry.call(&mut interface_person(), request) {
-        CallTicket::Ready(envelope) => return Ok(envelope_json(registry, &envelope)),
-        CallTicket::Queued(invocation) => invocation,
-    };
-    let mut answers = KeptAnswers::default();
-    let mut patience = Patience::new();
-    loop {
-        if let Some(envelope) = answers.take_final(registry, invocation) {
-            return Ok(envelope_json(registry, &envelope));
-        }
-        if patience.spent(registry) {
-            return Err(format!(
-                "engine.loading.open: not answered within {}",
-                patience.said()
-            ));
-        }
-        std::thread::sleep(DRIVER_LOOK);
-    }
+    final_answer(
+        registry,
+        EngineLoadingOpenCommand::NAME,
+        args,
+        dry_run,
+        &mut || (),
+    )
 }
 
 /// The window of loading as `engine.loading.status` says it: its number, and whether it is open.
@@ -4753,7 +4747,8 @@ fn hoard_bytes() -> u64 {
     u64::try_from(HOARD * size_of::<u64>()).unwrap_or(u64::MAX)
 }
 
-/// Runs an engine of the two hoarders, `more` in its arguments, while `drive` works on it.
+/// Runs an engine of the two hoarders, `more` in its arguments, while `drive` works on it; the
+/// reading of the pressure off, so that no trim comes from the machine.
 fn with_hoarders(
     more: &[&str],
     drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
@@ -4761,7 +4756,9 @@ fn with_hoarders(
     let _alone = alone();
     TRIM_SLOWLY.store(false, Ordering::Relaxed);
     let project = Project::new(None);
-    let (engine, lent) = started_with(builder(&project, more), &HOARDERS);
+    let mut arguments = vec![PRESSURE_READING_OFF];
+    arguments.extend_from_slice(more);
+    let (engine, lent) = started_with(builder(&project, &arguments), &HOARDERS);
     driven(engine, lent, |lent| {
         wait_until(lent, "the hoarders are on", |lent| {
             HOARDS
@@ -4787,6 +4784,23 @@ fn tag_bytes(registry: &Registry, name: &str) -> u64 {
 /// The final answer of `memory.trim` with `args`, played by the run of the engine.
 fn trimmed(registry: &Registry, args: &str) -> Result<serde_json::Value, String> {
     final_answer(registry, MemoryTrimCommand::NAME, args, false, &mut || ())
+}
+
+/// Asks `memory.trim` with `args` and does not wait: the invocation of the call.
+fn trim_not_awaited(registry: &Registry, args: &str) -> t3dd_command::InvocationId {
+    invocation_of(registry.call(
+        &mut interface_person(),
+        CallRequest::json(MemoryTrimCommand::NAME, args),
+    ))
+}
+
+/// Simulates the pressure `level`, the main track asleep first, and waits for the answer.
+fn simulate_level(registry: &Registry, level: &str) -> Result<(), String> {
+    written_asleep(
+        registry,
+        MemoryPressureSimulateCommand::NAME,
+        &format!(r#"{{"level": "{level}"}}"#),
+    )
 }
 
 /// The bytes the owner `name` gave back in the answer `said` of `memory.trim`; none when it is
@@ -4874,13 +4888,7 @@ fn memory_trim_over_several_lots_counts_each_owner_once() {
 #[test]
 fn two_trims_asked_together_each_get_their_own_answer() {
     with_hoarders(&[], |lent| {
-        let ask = |args: &str| match lent.call(
-            &mut interface_person(),
-            CallRequest::json(MemoryTrimCommand::NAME, args),
-        ) {
-            CallTicket::Ready(envelope) => envelope.invocation,
-            CallTicket::Queued(invocation) => invocation,
-        };
+        let ask = |args: &str| trim_not_awaited(lent, args);
         let asked = [
             ("pools", ask(r#"{"scope": "pools"}"#)),
             ("buffers", ask(r#"{"scope": "buffers"}"#)),
@@ -4888,14 +4896,13 @@ fn two_trims_asked_together_each_get_their_own_answer() {
         // One reader for both: an answer met while looking for the other is kept.
         let mut answers = KeptAnswers::default();
         for (scope, invocation) in asked {
-            let mut said = None;
-            wait_until(lent, "the trim answers", |lent| {
-                said = answers.take_final(lent, invocation);
-                said.is_some()
-            })?;
-            let said = said.map_or_else(serde_json::Value::default, |envelope| {
-                envelope_json(lent, &envelope)
-            });
+            let said = final_of(
+                lent,
+                MemoryTrimCommand::NAME,
+                invocation,
+                &mut answers,
+                &mut || (),
+            )?;
             assert_eq!(said["status"], "done", "{said}");
             assert_eq!(said["result"]["scope"], scope, "{said}");
             let buffers = (scope == "buffers").then(hoard_bytes);
@@ -4911,30 +4918,115 @@ fn two_trims_asked_together_each_get_their_own_answer() {
     });
 }
 
-/// A trim asked just before the stop is answered: done, or cancelled by the stop, never left.
+/// Fixed (test): the longest delay of the nudge of the allocator
+/// (`memory.release.nudge_delay_ms`, its highest bound).
+const LONGEST_NUDGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A trim whose nudge waits when the engine stops is answered — done, or cancelled by the stop —,
+/// and the stop does not wait for the nudge. Fault posed: `TrimAsks::close` that does nothing →
+/// the stop lasts the delay of the nudge.
 #[test]
 fn a_trim_asked_before_the_stop_is_answered() {
     let _alone = alone();
     TRIM_SLOWLY.store(false, Ordering::Relaxed);
     let project = Project::new(None);
-    let (engine, lent) = started_with(builder(&project, &[]), &HOARDERS);
+    let delay = format!(
+        "--set=memory.release.nudge_delay_ms={}",
+        LONGEST_NUDGE.as_millis()
+    );
+    let arguments: [&str; 3] = [PRESSURE_READING_OFF, "--set=memory.release.on=trim", &delay];
+    let (engine, lent) = started_with(builder(&project, &arguments), &HOARDERS);
     let kept = Arc::clone(&lent);
     let (asked, _run, engine) = run_driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
-        match lent.call(
-            &mut interface_person(),
-            CallRequest::json(MemoryTrimCommand::NAME, "{}"),
-        ) {
-            CallTicket::Ready(envelope) => Ok(envelope.invocation),
-            CallTicket::Queued(invocation) => Ok(invocation),
-        }
+        let mut heard = Heard::sorted_by_the_host(lent, &["memory.trimmed"])?;
+        let invocation = trim_not_awaited(lent, "{}");
+        wait_until(lent, "the trim is served", |lent| {
+            !heard.since(lent, 1).is_empty()
+        })?;
+        // Only the nudge is left, which waits its delay.
+        Ok((invocation, std::time::Instant::now()))
     });
     let _report = engine.stop();
-    let invocation = asked.unwrap_or_else(|said| panic!("{said}"));
+    let (invocation, stopped_at) = asked.unwrap_or_else(|said| panic!("{said}"));
+    let lasted = stopped_at.elapsed();
+    assert!(
+        lasted < LONGEST_NUDGE / 2,
+        "the stop waited for the nudge: {lasted:?}"
+    );
     let said = KeptAnswers::default()
         .take_final(&kept, invocation)
         .unwrap_or_else(|| panic!("the trim is left without an answer"));
     assert_ne!(said.status, t3dd_command::Status::Pending);
+}
+
+/// `memory.trimmed` tells each trim, asked or set off by the pressure, and
+/// `memory.pressure.changed` each change of the level in force, with the words their
+/// declarations say.
+#[test]
+fn the_trims_and_the_levels_are_told_by_their_topics() {
+    with_hoarders(&[], |lent| {
+        let topics = ["memory.trimmed", "memory.pressure.changed"];
+        let mut heard = Heard::sorted_by_the_host(lent, &topics)?;
+        let said = trimmed(lent, r#"{"scope": "buffers"}"#)?;
+        for level in ["critical", "none"] {
+            simulate_level(lent, level)?;
+        }
+        let mut told: [Vec<[u64; 3]>; 2] = [Vec::new(), Vec::new()];
+        wait_until(lent, "the two trims and the two levels are told", |lent| {
+            for (topic, words) in heard.since(lent, EVENTS_READ_AT_MOST) {
+                told[topic].push([words[0], words[1], words[2]]);
+            }
+            told.iter().all(|events| events.len() >= 2)
+        })?;
+        let [trims, levels] = told;
+        let owners = said["result"]["owners"].as_array().map_or(0, Vec::len);
+        let scope = |scope: t3dd_alloc::TrimScope| u64::from(scope.byte());
+        let asked = [
+            scope(t3dd_alloc::TrimScope::Buffers),
+            count_of(&said["result"]["total_bytes"]).unwrap_or(0),
+            u64::try_from(owners).unwrap_or(u64::MAX),
+        ];
+        assert!(asked[1] >= 2 * hoard_bytes(), "{said}");
+        assert_eq!(trims[0], asked, "the trim asked, as its answer says it");
+        assert_eq!(trims[1][0], scope(t3dd_alloc::TrimScope::All));
+        assert_eq!(trims.len(), 2, "{trims:?}");
+        let level = |level: t3dd_alloc::MemoryPressure| u64::from(level.code());
+        let normal = level(t3dd_alloc::MemoryPressure::Normal);
+        let critical = level(t3dd_alloc::MemoryPressure::Critical);
+        assert_eq!(levels, [[critical, normal, 1], [normal, critical, 0]]);
+        Ok(())
+    });
+}
+
+/// A pressure that comes and goes trims once per `memory.arena.high_water_window_s`, so that the
+/// images do not make again what each trim gave back; a higher level trims at once; the window
+/// over, the pressure trims again.
+#[test]
+fn a_pressure_that_comes_and_goes_trims_once_a_window() {
+    with_hoarders(&["--set=memory.arena.high_water_window_s=3600"], |lent| {
+        let trims = || scopes_seen(0).len();
+        for _ in 0..3 {
+            simulate_level(lent, "warning")?;
+            wait_until(lent, "the first rise trims", |_| trims() >= 1)?;
+            simulate_level(lent, "none")?;
+        }
+        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        assert_eq!(trims(), 1, "each return of the pressure trimmed");
+        simulate_level(lent, "critical")?;
+        wait_until(lent, "a higher level trims", |_| trims() == 2)?;
+        written_asleep(
+            lent,
+            SetCommand::NAME,
+            r#"{"name":"memory.arena.high_water_window_s","value":"0.1"}"#,
+        )?;
+        let mut simulated = Ok(());
+        wait_until(lent, "the window over, a return trims", |lent| {
+            simulated = simulate_level(lent, "none").and_then(|()| simulate_level(lent, "warning"));
+            simulated.is_err() || trims() >= 3
+        })?;
+        simulated
+    });
 }
 
 /// A simulated pressure trims every running module, once for a pressure that lasts, again when it
@@ -4942,13 +5034,7 @@ fn a_trim_asked_before_the_stop_is_answered() {
 #[test]
 fn a_simulated_pressure_trims_every_running_module() {
     with_hoarders(&[], |lent| {
-        let simulate = |level: &str| {
-            written_asleep(
-                lent,
-                MemoryPressureSimulateCommand::NAME,
-                &format!(r#"{{"level": "{level}"}}"#),
-            )
-        };
+        let simulate = |level: &str| simulate_level(lent, level);
         let trimmed = |times: usize| {
             wait_until(lent, "every module is trimmed", |_| {
                 (0..HOARDS.len()).all(|place| scopes_seen(place).len() == times)
@@ -4976,11 +5062,7 @@ fn a_simulated_pressure_trims_every_running_module() {
 fn a_pressure_trims_nothing_when_the_setting_is_off() {
     with_hoarders(&["--set=memory.trim.on_pressure=never"], |lent| {
         for level in ["warning", "critical", "none"] {
-            written_asleep(
-                lent,
-                MemoryPressureSimulateCommand::NAME,
-                &format!(r#"{{"level": "{level}"}}"#),
-            )?;
+            simulate_level(lent, level)?;
         }
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
         assert_eq!(scopes_seen(0), []);
@@ -5051,11 +5133,7 @@ fn pressure_simulate_none_gives_the_reading_back() {
     with_hoarders(&["--set=memory.trim.on_pressure=never"], |lent| {
         let read = pressure_said(lent);
         for level in ["critical", "none"] {
-            written_asleep(
-                lent,
-                MemoryPressureSimulateCommand::NAME,
-                &format!(r#"{{"level": "{level}"}}"#),
-            )?;
+            simulate_level(lent, level)?;
         }
         assert_eq!(pressure_said(lent), read);
         Ok(())

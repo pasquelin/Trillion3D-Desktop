@@ -1026,10 +1026,7 @@ fn facts_result(outcome: ReplyOutcome) -> Result<FactsResult, CommandError> {
 /// The level the simulated fact `memory.pressure` names in `facts`, when they hold it: refused
 /// when it is no level, since the trims and the settings then see one value.
 fn simulated_level(facts: &FactSet) -> Result<Option<MemoryPressure>, CommandError> {
-    let Some((_, value)) = facts
-        .iter()
-        .find(|(name, _)| *name == fact_names::MEMORY_PRESSURE)
-    else {
+    let Some((_, value)) = facts.members(fact_names::MEMORY_PRESSURE).next() else {
         return Ok(None);
     };
     MemoryPressure::ALL
@@ -1115,6 +1112,8 @@ pub(crate) fn simulate_plan(
 ) -> Result<Plan, CommandError> {
     development_only(registry)?;
     let set = facts_of(registry, facts)?;
+    // The plan refuses the level that `simulate_facts` refuses.
+    simulated_level(&set)?;
     Ok(facts_plan(registry, set.iter().map(|(name, _)| name)))
 }
 

@@ -477,21 +477,16 @@ impl WorldAccess for ServiceLent<'_> {
     }
 }
 
-/// Whether the demand of the lot carries the trim (`ServiceDemand::TRIM`): one read.
-fn trim_asked(lot: &TrackLot) -> bool {
-    lot.service
-        .bundle
-        .as_ref()
-        .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM))
-}
-
-/// What the trim of the lot covers, once `trim_asked`: the scope asked, or everything.
-fn trim_scope(lot: &TrackLot) -> TrimScope {
-    lot.service
-        .bundle
-        .as_ref()
-        .and_then(|bundle| bundle.trim.as_ref())
-        .map_or(TrimScope::All, |trim| trim.scope())
+/// What the trim the demand of the lot carries (`ServiceDemand::TRIM`) covers: the scope asked, or
+/// everything; none without a trim, one read.
+fn trim_asked(lot: &TrackLot) -> Option<TrimScope> {
+    let bundle = lot.service.bundle.as_ref()?;
+    bundle.demand.contains(ServiceDemand::TRIM).then(|| {
+        bundle
+            .trim
+            .as_ref()
+            .map_or(TrimScope::All, |trim| trim.scope())
+    })
 }
 
 /// Fixed (text): the owner a trim names for the chunks the nodes of the stores gave back.
@@ -570,10 +565,9 @@ impl ExclusiveTask for ServiceTrim {
         let after_peak = core::mem::take(&mut lot.service.after_peak);
         let mut gone = GoneLanes::default();
         let asked = trim_asked(lot);
-        let scope = trim_scope(lot);
         // Off the steady state: a report allocates once an owner writes in it.
         let mut report = TrimReport::new();
-        let (stores, world) = if asked {
+        let (stores, world) = if let Some(scope) = asked {
             let stores = lot.world.take_trimmed_by_nodes();
             trim_world(&mut lot.world, scope, &mut report, gone.world());
             (stores, report.total_bytes())
@@ -582,14 +576,14 @@ impl ExclusiveTask for ServiceTrim {
             lot.world.take_released(gone.world());
             (0, 0)
         };
-        if !asked && !after_peak {
+        if asked.is_none() && !after_peak {
             lot.service.gone = gone.into_task();
             return Ok(ExclusiveOutcome::Continue);
         }
         // The free slots, the joins and the reserve are buffers: a trim of the pools leaves them
         // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
         // A21.5), unless a peak asks them itself.
-        let slots_asked = asked && scope.covers_buffers();
+        let slots_asked = asked.is_some_and(TrimScope::covers_buffers);
         let slots = if slots_asked || after_peak {
             trim_slots(
                 &lot.world,
@@ -622,7 +616,7 @@ impl ExclusiveTask for ServiceTrim {
             lot.service.progress = lot.service.progress.saturating_add(1);
         }
         // The answer of the trim asked, when one waits for it.
-        if asked
+        if asked.is_some()
             && let Some(answer) = lot
                 .service
                 .bundle
@@ -721,7 +715,7 @@ impl ExclusiveTask for ServiceAnswers {
         let lot = lot_of(input)?;
         // The nodes of the stores give back chunks, which are pools: a trim that leaves the pools
         // lets down their request, before the first of them plans.
-        if trim_asked(lot) && !trim_scope(lot).covers_pools() {
+        if trim_asked(lot).is_some_and(|scope| !scope.covers_pools()) {
             lot.world.set_trim_requested(false);
         }
         if lot.service.answers_first {

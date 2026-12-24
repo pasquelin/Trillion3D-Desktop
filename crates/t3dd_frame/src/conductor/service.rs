@@ -107,22 +107,15 @@ impl LotTrim {
 
     /// Node S5 ran: what the owners of the track gave back.
     pub(crate) fn track_ran(&mut self, given: &TrimReport) {
-        self.add(given);
+        self.report.add_given_back(given);
         self.track_done = true;
     }
 
     /// The trim of the modules ran: what they gave back in this lot, and whether it reached the
     /// last one.
     pub fn modules_ran(&mut self, given: &TrimReport, finished: bool) {
-        self.add(given);
+        self.report.add_given_back(given);
         self.modules = Some(finished);
-    }
-
-    /// Adds what `given` holds.
-    fn add(&mut self, given: &TrimReport) {
-        for (owner, bytes) in given.given_back() {
-            self.report.record(owner, *bytes);
-        }
     }
 }
 

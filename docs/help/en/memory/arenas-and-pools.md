@@ -166,7 +166,8 @@ gives it on to the system is not certain, so there is a *release nudge*, behind
 
 Under pressure, the conductor sets off a trim as `memory.trim.on_pressure` says, with the scope
 `memory.trim.scope_on_pressure`. A pressure that lasts sets off one trim; a pressure that rises to
-`critical` sets off another.
+`critical` sets off another. A pressure that comes and goes sets off at most one trim per
+`memory.arena.high_water_window_s`, so that the images do not make the same memory again and again.
 
 To ask a trim yourself:
 
