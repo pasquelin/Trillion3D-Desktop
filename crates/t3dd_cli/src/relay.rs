@@ -24,7 +24,7 @@ use t3dd_base::MessageTemplate;
 use t3dd_command::grammar::{TOOL_NAME, domain_of, is_tool_domain};
 use t3dd_command::{
     CALL_BY_NAME, Catalog, CatalogCommand, CommandError, Effect, Envelope, InvocationId, RUN_BATCH,
-    Registry, Script, ScriptLine, Status, WrittenEnvelope, codes, take_catalog_commands,
+    Registry, Script, ScriptLine, Status, codes, take_catalog_commands,
 };
 use t3dd_link::{ClientCall, LinkError};
 use t3dd_mcp::{HostCall, McpHost, McpSettings};
@@ -65,6 +65,9 @@ const PROJECT_CHANGE: &str = "editor.project.get_change";
 /// Fixed (format): the fields of the result of [`PROJECT_CHANGE`] the tool reads: where the change
 /// is, and why the project did not open.
 const CHANGE_FIELDS: (&str, &str) = ("state", "error");
+/// Fixed (format): the number of the call that asked a change, in what the answer of that call gives
+/// its reader and in what [`PROJECT_CHANGE`] answers.
+const INVOCATION_FIELD: &str = "invocation";
 /// Fixed (format): the states of [`PROJECT_CHANGE`] that end a change: the project open, or not.
 const CHANGE_ENDS: (&str, &str) = ("ready", "failed");
 /// Fixed (format): the fields of an envelope the end of a change writes again: its status, and what
@@ -663,6 +666,7 @@ impl ToolHost {
         if begun["hint_command"] != PROJECT_CHANGE {
             return envelope;
         }
+        let asked = number_of(&begun["hint_args"][INVOCATION_FIELD]);
         let until = Instant::now() + remote.timeout();
         let read = ClientCall::new(PROJECT_CHANGE, "{}");
         while Instant::now() < until && !remote.is_cut() {
@@ -671,10 +675,12 @@ impl ToolHost {
                 break;
             }
             // Cut while the engine changes: looked at again.
-            let end = remote.call(&read).ok().and_then(|read| change_end(&read));
-            match end {
-                Some(Ok(())) => return change_done(begun).unwrap_or(envelope),
-                Some(Err(why)) => {
+            let end = remote.call(&read).ok();
+            match end.and_then(|read| change_end(&read, asked)) {
+                // Another project was asked since: the end of this one is not known.
+                Some(ChangeEnd::Replaced) => break,
+                Some(ChangeEnd::Open) => return change_done(begun).unwrap_or(envelope),
+                Some(ChangeEnd::Failed(why)) => {
                     return self.refused(refusal_of(
                         HOST_PROJECT_NOT_OPENED,
                         &PROJECT_NOT_OPENED,
@@ -750,15 +756,41 @@ impl ToolHost {
     }
 }
 
-/// How the change of project ended, as `read` ([`PROJECT_CHANGE`]) says it: the project open, or why
-/// not; nothing while it goes on, or for an answer that does not say.
-fn change_end(read: &[u8]) -> Option<Result<(), String>> {
-    let read = WrittenEnvelope::read(read)?;
+/// How a change of project ended.
+#[derive(Debug, PartialEq)]
+enum ChangeEnd {
+    /// The project is open.
+    Open,
+    /// It did not open, for this reason.
+    Failed(String),
+    /// Another call asked another change since.
+    Replaced,
+}
+
+/// The number `value` holds, a number of 64 bits written as a text.
+fn number_of(value: &Value) -> Option<u64> {
+    value
+        .as_str()
+        .map_or_else(|| value.as_u64(), |digits| digits.parse::<u64>().ok())
+}
+
+/// How the change of project the call `asked` began ended, as `read` ([`PROJECT_CHANGE`]) says it;
+/// nothing while it goes on, or for an answer that does not say.
+fn change_end(read: &[u8], asked: Option<u64>) -> Option<ChangeEnd> {
+    let read = serde_json::from_slice::<Value>(read).ok()?;
+    let result = &read["result"];
     let (state, error) = CHANGE_FIELDS;
     let (ready, failed) = CHANGE_ENDS;
-    match read.result_text(state)? {
-        end if end == ready => Some(Ok(())),
-        end if end == failed => Some(Err(read.result_text(error).unwrap_or_default().to_owned())),
+    let state = result[state].as_str()?;
+    if number_of(&result[INVOCATION_FIELD]) != asked {
+        return Some(ChangeEnd::Replaced);
+    }
+    match state {
+        end if end == ready => Some(ChangeEnd::Open),
+        end if end == failed => {
+            let why = result[error].as_str().unwrap_or_default();
+            Some(ChangeEnd::Failed(why.to_owned()))
+        }
         _ => None,
     }
 }
@@ -1089,21 +1121,28 @@ mod tests {
     }
 
     /// A change of project ends as the editor says: done once its engine serves, refused with its
-    /// reason when it does not start; nothing while it goes on. Faults posed: `reading` taken for an
-    /// end → a program told the project open before it is; a failure taken for a success.
+    /// reason when it does not start; nothing while it goes on; the change another call asked since is
+    /// never taken for it. Faults posed: `reading` taken for an end → a program told the project open
+    /// before it is; a failure taken for a success; the number of the call not read → the project a
+    /// person went back to said to be the one asked.
     #[test]
     fn a_change_of_project_ends_as_the_editor_says() {
-        let read = |state: &str, error: &str| {
+        let answered = |state: &str, error: &str, invocation: &str| {
             let read = serde_json::json!({"format": t3dd_command::RESULT_FORMAT, "status": "done",
-                "result": {"state": state, "error": error}});
-            change_end(read.to_string().as_bytes())
+                "result": {"state": state, "error": error, "invocation": invocation}});
+            change_end(read.to_string().as_bytes(), Some(1))
         };
+        let read = |state: &str, error: &str| answered(state, error, "1");
         for going_on in ["reading", "stopping", "starting"] {
             assert_eq!(read(going_on, ""), None, "{going_on}");
         }
-        assert_eq!(read("ready", ""), Some(Ok(())));
-        assert_eq!(read("failed", "no disk"), Some(Err("no disk".to_owned())));
-        assert_eq!(change_end(b"cut"), None);
+        assert_eq!(read("ready", ""), Some(ChangeEnd::Open));
+        assert_eq!(
+            read("failed", "no disk"),
+            Some(ChangeEnd::Failed("no disk".to_owned()))
+        );
+        assert_eq!(answered("ready", "", "2"), Some(ChangeEnd::Replaced));
+        assert_eq!(change_end(b"cut", Some(1)), None);
         let begun = serde_json::json!({"format": t3dd_command::RESULT_FORMAT, "status": "pending",
             "invocation": "0000000000000001", "hint": "read it", "hint_command": PROJECT_CHANGE,
             "hint_args": {"invocation": "1"}});

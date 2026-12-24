@@ -368,6 +368,18 @@ impl Options {
         self.given.push((name, words.to_string()));
     }
 
+    /// The next host starts on `project`, whole: `editor.project.path` says it, and the scene the
+    /// command line names, of the project of the launch, opens in no other.
+    pub(crate) fn open_project(&mut self, project: PathBuf) {
+        let same = std::path::absolute(&self.project).is_ok_and(|open| open == project);
+        self.given.retain(|(name, _)| {
+            *name != ProjectSettings::PATH_NAME
+                && (same || *name != SceneFileSettings::OPEN_AT_START_NAME)
+        });
+        self.give(ProjectSettings::PATH_NAME, project.display());
+        self.project = project;
+    }
+
     /// Takes the values of the settings of the editor the run reads at the opening from
     /// `settings`, where the command line wrote what it gave (`given`) for the session, over the
     /// file of the user, over the defaults.
@@ -821,6 +833,33 @@ fn on_off(name: &str, value: Option<OsString>) -> Result<bool, String> {
 mod tests {
     use super::*;
     use t3dd_base::Fnv;
+
+    /// The next host starts on the project opened: its path in place of the one of the launch, and
+    /// the scene of the launch asked in its own project alone, tried again comprised. Fault posed:
+    /// the values of the launch given to every host → the scene of a project asked in another.
+    #[test]
+    fn the_scene_of_the_launch_opens_in_no_other_project() {
+        let line = ["--project", "/work/Castle", "--scene", "Hall"].map(OsString::from);
+        let Ok(Parsed::Run(mut options)) = parse(line) else {
+            panic!("the arguments are read");
+        };
+        options.project = PathBuf::from("/work/Castle");
+        let given = |options: &Options, name: &str| {
+            let mut found = options.given.iter().filter(|(given, _)| *given == name);
+            let value = found.next().map(|(_, words)| words.clone());
+            assert!(found.next().is_none(), "{name} once");
+            value
+        };
+        let (path, scene) = (
+            ProjectSettings::PATH_NAME,
+            SceneFileSettings::OPEN_AT_START_NAME,
+        );
+        options.open_project(PathBuf::from("/work/Castle"));
+        assert_eq!(given(&options, scene).as_deref(), Some("Hall"));
+        options.open_project(PathBuf::from("/work/Forest"));
+        assert_eq!(given(&options, path).as_deref(), Some("/work/Forest"));
+        assert_eq!(given(&options, scene), None);
+    }
 
     #[test]
     fn the_help_joined_from_the_declarations_is_the_help_written_before() {

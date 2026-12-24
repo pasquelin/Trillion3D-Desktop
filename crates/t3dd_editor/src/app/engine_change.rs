@@ -76,9 +76,7 @@ impl EngineChange {
             },
         }
     }
-}
 
-impl EngineChange {
     /// What is still to end of a change left as the editor closes.
     pub(super) fn into_ends(self) -> Vec<HostEnd> {
         match self.phase {
@@ -117,11 +115,15 @@ impl OwnLink {
         registry: &Arc<t3dd_command::Registry>,
         wake: &Arc<HostWake>,
     ) -> Result<(), String> {
-        if let Some(values) = &self.values {
-            let before = self.entry.take();
-            self.entry = Some(OwnEntry::open(before, registry, values, wake)?);
-        }
-        Ok(())
+        let Some(values) = &self.values else {
+            return Ok(());
+        };
+        let entry = match self.entry.take().filter(|entry| entry.is_of(registry)) {
+            Some(entry) => entry,
+            None => OwnEntry::of(registry, wake)?,
+        };
+        // Kept when it does not open: the registry takes one doorbell, which the next try rings.
+        self.entry.insert(entry).open(values, wake)
     }
 }
 
@@ -168,7 +170,7 @@ impl App {
             .restart_wait_factor;
         let bound = running.session.settings.stop_bound_now() * factor;
         let ends = running.leave_engine_for_another();
-        self.options.project = project;
+        self.options.open_project(project);
         self.change = Some(EngineChange::after(ends, Instant::now() + bound));
         true
     }
@@ -240,6 +242,29 @@ pub(super) fn open_first_scene(host: &mut Host, session: &Session) {
     }
 }
 
+/// Serves `session` and `host` with the host of `link` from now on: its registry, then its settings.
+/// The entry point of the editor, closed, with what the next one of its own opens with; why the
+/// host cannot be joined otherwise.
+fn serve_with(
+    (host, session): (&mut Host, &mut Session),
+    (link, served): (&mut EngineHostLink, &mut Served),
+    wake: &Arc<HostWake>,
+    language: Language,
+) -> Result<OwnLink, String> {
+    let track = served
+        .track
+        .take()
+        .ok_or_else(|| Label::EngineHostAbsent.text(language).to_owned())?;
+    host.join_engine(session, track, wake)?;
+    let settings = &mut session.settings;
+    settings.serve_on(Arc::clone(&served.follows), served.system_ui_on);
+    settings.serve(link);
+    Ok(OwnLink {
+        entry: None,
+        values: served.entry.take(),
+    })
+}
+
 impl Running {
     /// Goes on alone for the time of a change: the calls that waited played and answered, then
     /// everything held of the engine let go of. What of it is still to end.
@@ -287,6 +312,7 @@ impl Running {
     fn show_change(&mut self) {
         let said = self.session.editor.change.step().said();
         self.inputs.documents.wait_for(said);
+        self.sync_front();
         self.layer_stale = true;
         self.overlays_stale = true;
         self.woken = true;
@@ -301,28 +327,25 @@ impl Running {
     ) -> Option<Option<MainThreadEngine>> {
         self.play_calls_waiting();
         let engine = served.engine.take();
-        let joined = served
-            .track
-            .take()
-            .ok_or_else(|| Label::EngineHostAbsent.text(self.language).to_owned())
-            .and_then(|track| self.host.join_engine(&mut self.session, track, &self.wake));
-        if let Err(why) = joined {
-            self.host_ends.extend(link.into_end());
-            drop(served);
-            if let Some(engine) = engine {
-                // It never ran.
-                let _report = engine.stop();
+        let joined = serve_with(
+            (&mut self.host, &mut self.session),
+            (&mut link, &mut served),
+            &self.wake,
+            self.language,
+        );
+        match joined {
+            Ok(own_link) => self.own_link = own_link,
+            Err(why) => {
+                self.host_ends.extend(link.into_end());
+                drop(served);
+                if let Some(engine) = engine {
+                    // It never ran.
+                    let _report = engine.stop();
+                }
+                self.change_failed(why);
+                return None;
             }
-            self.change_failed(why);
-            return None;
         }
-        let settings = &mut self.session.settings;
-        settings.serve_on(Arc::clone(&served.follows), served.system_ui_on);
-        settings.serve(&mut link);
-        self.own_link = OwnLink {
-            entry: None,
-            values: served.entry.take(),
-        };
         self.engine_window = engine
             .as_ref()
             .and_then(|_| engine_window_of(&link, served.system_ui_on));
@@ -333,7 +356,7 @@ impl Running {
         let project = self.session.editor.change.project().to_owned();
         self.session.editor.change.serves(project.clone(), false);
         self.show_change();
-        self.say_project_open(project);
+        self.note_project_open(project);
         open_first_scene(&mut self.host, &self.session);
         self.follow_engine_window();
         Some(engine)
@@ -358,11 +381,13 @@ impl Running {
     /// the system is open, and does it: open it again, go back to the project before, or go on
     /// without an engine.
     pub(super) fn follow_change_ask(&mut self) {
-        let answer = self.change_ask.as_mut().and_then(Pending::answer);
-        if let Some(answer) = answer {
-            self.change_ask = None;
+        if let Some((answer, asked)) = answered(&mut self.change_ask) {
             self.woken = true;
             let change = &self.session.editor.change;
+            // A program asked another project under the question.
+            if change.step() != ChangeStep::Failed || change.invocation() != asked {
+                return;
+            }
             let folder = match answer {
                 Keep::Save => change.project(),
                 Keep::Discard => change.served(),
@@ -392,7 +417,8 @@ impl Running {
             discard: Label::ProjectBack.text(language),
             stay: Label::ProjectStay.text(language),
         };
-        self.change_ask = Some(asks::save_alert(&question, &self.window));
+        let asked = change.invocation();
+        self.change_ask = Some((asks::save_alert(&question, &self.window), asked));
     }
 }
 
@@ -415,7 +441,7 @@ mod tests {
     use super::*;
     use crate::engine_host::arguments;
     use crate::engine_settings::EngineSettings;
-    use crate::link::tests::{announcement_under, answered_by};
+    use crate::link::tests::{announcement_under, answered_by, answered_to_agent};
     use crate::session::StepRate;
     use crate::swarm::BASE_ENTITIES;
     use crate::test_kit::{HostTestFolder, box_made, chosen, host_turn, played, until};
@@ -495,16 +521,12 @@ mod tests {
                 Look::Serves(joined) => {
                     let (mut link, mut served) = *joined;
                     let engine = served.engine.take();
-                    let track = served.track.take().ok_or("a track")?;
-                    self.host
-                        .join_engine(&mut self.session, track, &self.wake)?;
-                    let settings = &mut self.session.settings;
-                    settings.serve_on(Arc::clone(&served.follows), served.system_ui_on);
-                    settings.serve(&mut link);
-                    self.own_link = OwnLink {
-                        entry: None,
-                        values: served.entry.take(),
-                    };
+                    self.own_link = serve_with(
+                        (&mut self.host, &mut self.session),
+                        (&mut link, &mut served),
+                        &self.wake,
+                        Language::English,
+                    )?;
                     self.link = Some(link);
                     let registry = Arc::downgrade(self.host.shared_registry());
                     let _sent = self.said.send(Said::Serves(registry, engine.is_some()));
@@ -659,11 +681,6 @@ mod tests {
         }
     }
 
-    /// The facts of the host of `folder`, its announcement under `runtime`.
-    fn facts(folder: &HostTestFolder) -> Vec<String> {
-        folder.facts_with_runtime()
-    }
-
     /// Several projects are opened one after the other in one loop: each engine is over, its
     /// registry let go of whole and its entry point gone, before the next serves; the loop turns and
     /// answers its commands meanwhile; the session, what is not saved comprised, outlives them all.
@@ -671,14 +688,14 @@ mod tests {
     /// never let go; the next host started before the end of the one before → refused by the facade.
     #[test]
     fn projects_opened_in_turn_leave_nothing_of_the_engines_before() {
-        const OPENED: usize = 3;
+        const OPENED: usize = 10;
         let mut turn = host_turn();
         let folders: Vec<HostTestFolder> = (0..OPENED).map(|_| turn.alone()).collect();
         let (kept, turns) = in_a_loop(|tell, said| {
             let mut before: Option<(Weak<Registry>, &Path)> = None;
             let runtimes: Vec<_> = folders.iter().map(HostTestFolder::runtime).collect();
             for (folder, runtime) in folders.iter().zip(&runtimes) {
-                let _told = tell.send(Told::Open(folder.project(), facts(folder)));
+                let _told = tell.send(Told::Open(folder.project(), folder.facts_with_runtime()));
                 let registry = serves(said);
                 assert!(
                     until(|| announcement_under(runtime).is_some()),
@@ -694,22 +711,57 @@ mod tests {
         assert!(turns > u64::try_from(OPENED).unwrap_or(u64::MAX), "{turns}");
     }
 
+    /// An entry point of the editor that cannot open its files does so at the next try, on the same
+    /// registry. Fault posed: the entry let go of when it does not open → its doorbell taken for ever.
+    #[test]
+    fn an_entry_point_that_did_not_open_opens_at_the_next_try() {
+        let folder = t3dd_base::test_support::TestFolder::new("ol");
+        let taken = folder.path().join("taken");
+        assert!(std::fs::write(&taken, "a file").is_ok());
+        let values = |dir: &Path| Some(EntryValues::in_folder(dir.display().to_string()));
+        let registry = crate::session::own_registry(RATE_HZ).unwrap_or_else(|why| panic!("{why}"));
+        let wake = HostWake::new();
+        let mut own = OwnLink {
+            entry: None,
+            values: values(&taken),
+        };
+        assert!(own.open(&registry, &wake).is_err(), "a file, not a folder");
+        assert!(!own.serves());
+        own.values = values(&folder.path().join("run"));
+        assert_eq!(own.open(&registry, &wake), Ok(()));
+        assert!(own.serves());
+        own.close();
+    }
+
     /// A project whose engine does not start leaves the loop alive, says why, and lets a program read
     /// it and the person open another: the entry point the editor opens itself answers
-    /// `editor.project.get_change`, and is gone once the next engine serves. Fault posed: no entry
-    /// point of its own → nothing answers.
+    /// `editor.project.get_change`, and is gone once the next engine serves; what the person took
+    /// back from the agents while the engine served stays taken back there. Faults posed: no entry
+    /// point of its own → nothing answers; its values those of the start of the engine → an agent
+    /// has its scopes again.
     #[test]
     fn a_project_that_does_not_start_is_said_and_another_opens() {
         let mut turn = host_turn();
         let (good, bad) = (turn.alone(), turn.alone());
         let runtime = good.runtime();
         let (kept, _) = in_a_loop(|tell, said| {
-            let _told = tell.send(Told::Open(good.project(), facts(&good)));
+            let _told = tell.send(Told::Open(good.project(), good.facts_with_runtime()));
             let first = serves(said);
+            assert!(until(|| announcement_under(&runtime).is_some()));
+            let served = announcement_under(&runtime).unwrap_or_default();
+            let reads = |at: &Path| {
+                let read = answered_to_agent(at, "editor.project.get_change", "{}");
+                read["result"].is_object()
+            };
+            assert!(reads(&served), "an agent reads");
+            let taken_back = r#"{"name":"link.grants","value":"[]"}"#;
+            let set = answered_by(&served, "setting.set", taken_back);
+            assert_eq!(set["status"], "done", "{set}");
+            assert!(until(|| !reads(&served)), "the engine follows");
             let missing = bad.project().join("no-such-folder");
             // Tried again too: what the first failure opened serves the second.
             for _ in 0..2 {
-                let _told = tell.send(Told::Open(missing.clone(), facts(&bad)));
+                let _told = tell.send(Told::Open(missing.clone(), bad.facts_with_runtime()));
                 match said.recv_timeout(TEST_WAIT_LIMIT) {
                     Ok(Said::Failed(why)) => assert!(why.contains("no-such-folder"), "{why}"),
                     Ok(Said::Serves(..)) => panic!("the start is refused"),
@@ -721,8 +773,9 @@ mod tests {
                 let change = answered_by(&own, "editor.project.get_change", "{}");
                 assert_eq!(change["result"]["state"], "failed", "{change}");
                 assert_ne!(change["result"]["error"], "", "{change}");
+                assert!(!reads(&own), "taken back without an engine too");
             }
-            let _told = tell.send(Told::Open(good.project(), facts(&good)));
+            let _told = tell.send(Told::Open(good.project(), good.facts_with_runtime()));
             let _again = serves(said);
             assert!(until(|| announcement_under(&runtime).is_some()));
             let next = announcement_under(&runtime).unwrap_or_default();

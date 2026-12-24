@@ -869,6 +869,9 @@ pub struct ProjectChangeState {
     /// `reading` (its folder), `stopping` (the engine of the project before), `starting` (its own);
     /// `ready` once an engine serves the project; `failed`, for `error`.
     pub state: String,
+    /// The number of the call that asked it: another call than the reader's asked since when it is
+    /// not its own.
+    pub invocation: u64,
     /// The folder of the project asked last.
     pub project: String,
     /// The folder of the project whose engine served last.
@@ -4076,6 +4079,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let folder = project_folder(&args.folder)?;
+        let invocation = ctx.site().invocation().number();
         let session = session(ctx)?;
         if args.opened {
             // Only the folder the window just read: taken once.
@@ -4099,7 +4103,8 @@ pub mod commands {
         let changes = may_open_project(&session.editor, &folder, args.discard)?;
         if changes {
             let point = session.editor.history.point();
-            session.editor.change.ask(folder.clone(), point);
+            let editor = &mut session.editor;
+            editor.change.ask(folder.clone(), point, invocation);
         }
         let kept = session.editor.kept_mut(writ());
         kept.project = Some(folder);
@@ -4178,6 +4183,7 @@ pub mod commands {
         let change = &observed(ctx).ok_or_else(session_missing)?.editor.change;
         Ok(ProjectChangeState {
             state: change.step().name().to_owned(),
+            invocation: change.invocation(),
             project: change.project().to_owned(),
             served: change.served().to_owned(),
             engine: !change.no_engine(),
@@ -9359,6 +9365,22 @@ mod tests {
         };
         assert_eq!(answer.status, Status::Pending);
         assert_eq!(answer.after_pending, Some("editor.project.get_change"));
+        // The number its reader is given is the one of the change it reads, written the same.
+        let json = |host: &crate::session::Host, envelope: &t3dd_command::Envelope| {
+            let written = envelope.to_json(host.shared_registry());
+            serde_json::from_str::<serde_json::Value>(&written).unwrap_or_default()
+        };
+        let begun = json(&host, &answer);
+        const READ: &str = "editor.project.get_change";
+        let read = host.call_json(READ, "{}").or_else(|| {
+            host.boundary(&mut session);
+            host.answer()
+        });
+        let read = read.map(|read| json(&host, &read)).unwrap_or_default();
+        assert_eq!(
+            read["result"]["invocation"], begun["hint_args"]["invocation"],
+            "{read}"
+        );
         assert_eq!(session.editor.change.step(), ChangeStep::Reading);
         let point = session.editor.history.point();
         assert!(

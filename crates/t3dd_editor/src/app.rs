@@ -210,9 +210,9 @@ fn closes_after(held: &mut Option<Leaving>, after: Option<Leaving>) {
     }
 }
 
-/// Where the thread that reads the folder of a project asked answers, and whether it is the project
-/// of the launch.
-type ProjectReading = (Receiver<ProjectRead>, bool);
+/// Where the thread that reads the folder of a project asked answers, that folder, and whether it is
+/// the project of the launch.
+type ProjectReading = (Receiver<ProjectRead>, (String, bool));
 
 /// What the thread that reads the folder of a project answers: the folder, the project read or
 /// why not, and whether the folder is no longer there at all.
@@ -1349,7 +1349,8 @@ struct Running {
     /// Whether the person is to be asked what follows a project that did not open, and that
     /// question, while it shows.
     change_ask_due: bool,
-    change_ask: Option<Pending<asks::Keep>>,
+    /// (with the number of the call whose project did not open).
+    change_ask: Option<(Pending<asks::Keep>, u64)>,
     /// The box of the system that names the file a scene is saved to asked, until it is shown
     /// (with what closes the scene once written, if anything); then the box shown.
     save_box_due: Option<Option<Leaving>>,
@@ -3931,6 +3932,7 @@ impl Running {
     fn read_project(&mut self, folder: String, launch: bool) {
         let proxy = self.proxy.clone();
         let walk = scene_walk(&self.session);
+        let asked = folder.clone();
         let wake = move || {
             proxy.send(Wake::ProjectRead);
         };
@@ -3942,21 +3944,21 @@ impl Running {
             (folder, found, gone)
         });
         match read {
-            Ok(answered) => self.project_reading = Some((answered, launch)),
+            Ok(answered) => self.project_reading = Some((answered, (asked, launch))),
             Err(error) => {
                 self.log_project_refused(&error.to_string());
                 if !launch {
-                    self.change_not_read(error.to_string());
+                    self.change_not_read(&asked, error.to_string());
                 }
             }
         }
     }
 
-    /// The folder of the project asked could not be read, for `why`: a change to it ends there, the
-    /// engine still serving the project before.
-    fn change_not_read(&mut self, why: String) {
+    /// The folder `folder` could not be read, for `why`: a change to it ends there, the engine still
+    /// serving the project before.
+    fn change_not_read(&mut self, folder: &str, why: String) {
         let change = &mut self.session.editor.change;
-        if change.step().under_way() {
+        if change.reads(folder) {
             change.fail(why);
         }
     }
@@ -3967,15 +3969,30 @@ impl Running {
     /// why it is refused; a folder no longer there leaves the projects opened, by its command, as
     /// the menus « Open Recent » of the systems forget it. A thread that ended without an answer (a
     /// panic) is refused in the log, and the next ask is read.
+    ///
+    /// The project of a change waits, read, until no box nor question of the system is open, what
+    /// the person answers being for the engine that asked it, and until no world is made, which
+    /// would come in the next project.
     fn take_project_read(&mut self) {
-        let Some((answer, launch)) = crate::answering::taken(&mut self.project_reading) else {
+        let editor = &self.session.editor;
+        if editor.change.step() == crate::project_change::ChangeStep::Reading
+            && (editor.edits_refused().is_some()
+                // The question of a project that did not open waits for nothing of an engine: a
+                // program goes on to another project under it.
+                || (self.system_box_open() && self.change_ask.is_none()))
+        {
+            return;
+        }
+        let Some((answer, (asked, launch))) = crate::answering::taken(&mut self.project_reading)
+        else {
             return;
         };
         let Ok((folder, found, gone)) = answer else {
             t3dd_base::say_error!("t3dd-editor: the reader of the project stopped");
             self.log_project_refused("");
             if !launch {
-                self.change_not_read(Label::ProjectUnread.text(self.language).to_owned());
+                let why = Label::ProjectUnread.text(self.language).to_owned();
+                self.change_not_read(&asked, why);
             }
             self.woken = true;
             self.follow_project();
@@ -3989,7 +4006,7 @@ impl Running {
             }
             Ok(_) if !self.scene_may_leave(&folder) => {}
             Ok(project) => {
-                let changes = self.session.editor.change.step().under_way();
+                let changes = self.session.editor.change.reads(&folder);
                 self.session.editor.scene.in_project(project.root.clone());
                 if changes {
                     // The scene of the project before closes with it; its engine is left at the end
@@ -4009,7 +4026,7 @@ impl Running {
             Err(why) => {
                 self.log_project_refused(&why);
                 if !launch {
-                    self.change_not_read(why);
+                    self.change_not_read(&folder, why);
                 }
                 let recent = &self.session.editor.kept().recent_projects;
                 if !launch && gone && recent.contains(&folder) {
@@ -4032,7 +4049,7 @@ impl Running {
     fn scene_may_leave(&mut self, folder: &str) -> bool {
         let editor = &mut self.session.editor;
         let (unsaved, point) = (editor.history.unsaved(), editor.history.point());
-        if !editor.change.step().under_way() || editor.change.admits(unsaved, point) {
+        if !editor.change.reads(folder) || editor.change.admits(unsaved, point) {
             return true;
         }
         let why = Label::RefusedUnsaved.text(self.language);
@@ -4041,11 +4058,16 @@ impl Running {
         false
     }
 
-    /// Says the project of `folder` open: the setting of the project of the host written, and it
-    /// comes first among the projects opened, by its command, which admits only the folders the
-    /// window read.
+    /// Says the project of `folder` open: the setting of the project of the host written, then as
+    /// [`Self::note_project_open`].
     fn say_project_open(&mut self, folder: String) {
         self.call_setting(PROJECT_SETTING.to_owned(), Some(folder.clone()));
+        self.note_project_open(folder);
+    }
+
+    /// The project of `folder` comes first among the projects opened, by its command, which admits
+    /// only the folders the window read.
+    fn note_project_open(&mut self, folder: String) {
         self.session.editor.note_project_read(folder.clone());
         let args = command::ProjectArgs {
             folder,
@@ -4112,9 +4134,8 @@ impl Running {
     /// Opens the project in `folder`, asked by `source`, by its command: another project closes the
     /// scene, asked first when it has changes not saved ([`Self::ask_before_closing`]).
     fn open_project(&mut self, folder: String, source: Source) {
+        let changes = command::commands::changes_project(&self.session.editor, &folder);
         let leaving = Leaving::Project(folder);
-        let changes = matches!(&leaving, Leaving::Project(folder)
-            if command::commands::changes_project(&self.session.editor, folder));
         let leaving = if changes {
             self.ask_before_closing(leaving)
         } else {
@@ -13438,6 +13459,8 @@ impl App {
             if testing {
                 running.asks_to_the_test();
             }
+            // One read that waited for what was under way.
+            running.take_project_read();
             running.follow_question();
             running.read_answer();
             running.follow_files();

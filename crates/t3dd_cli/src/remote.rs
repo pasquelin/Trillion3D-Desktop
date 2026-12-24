@@ -96,6 +96,14 @@ fn place_of(cancelled: &AtomicBool) -> usize {
     std::ptr::from_ref(cancelled).addr()
 }
 
+/// What the process of `known` announces now: another entry point, or the same; none once it
+/// announces nothing.
+pub(crate) fn announced_now(known: &HostAnnouncement) -> Option<HostAnnouncement> {
+    let folder = known.token_file.parent()?;
+    let file = folder.join(t3dd_link::announcement_file_name(known.pid));
+    HostAnnouncement::read(&file).ok()
+}
+
 impl std::fmt::Debug for RemoteHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteHost")
@@ -209,9 +217,7 @@ impl RemoteHost {
 
     /// Where the process of `known` announces itself now, and a connection made there.
     fn announced_again(&self, known: &Reach) -> Option<(Reach, (LinkClient, LinkCutter))> {
-        let folder = known.announcement.token_file.parent()?;
-        let file = folder.join(t3dd_link::announcement_file_name(known.announcement.pid));
-        let announcement = HostAnnouncement::read(&file).ok()?;
+        let announcement = announced_now(&known.announcement)?;
         let token = announcement.read_token().ok()?;
         let reach = Reach {
             announcement,

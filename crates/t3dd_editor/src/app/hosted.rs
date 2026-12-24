@@ -130,6 +130,12 @@ impl EngineTurns {
         self.engine.loop_left(pump.leave(out));
         true
     }
+
+    /// What made the engine fail, if anything did; its end waited for when it is not over.
+    fn fault(self) -> Option<String> {
+        let ended = self.engine.finish_run();
+        ended.err().map(|error| t3dd_engine::error_text(&error))
+    }
 }
 
 /// What the loop of the editor serves: the engine of the project open, if one runs, and the clock of
@@ -163,14 +169,14 @@ impl Module {
         self.turns = engine.map(|engine| EngineTurns::begin(engine, self.traits.waker()));
     }
 
-    /// Whether no engine runs: one that is over is let go of, its fault kept.
+    /// Whether no engine runs: one that is over is let go of, its fault kept, once its module was
+    /// ([`Self::leave_when_asked`]), which closes its windows.
     pub(super) fn is_over(&mut self) -> bool {
-        if let Some(turns) = self.turns.take_if(|turns| turns.engine.over()) {
-            self.fault = turns
-                .engine
-                .finish_run()
-                .err()
-                .map(|error| t3dd_engine::error_text(&error));
+        if let Some(turns) = self
+            .turns
+            .take_if(|turns| turns.pump.is_none() && turns.engine.over())
+        {
+            self.fault = turns.fault();
         }
         self.turns.is_none()
     }
@@ -185,16 +191,11 @@ impl Module {
     /// Waits for the end of the engine once the loop of the editor ended, within the bound put as it
     /// closed; what made the last one fail.
     pub(super) fn finish(&mut self) -> Result<(), String> {
-        let ended = match self.turns.take() {
-            Some(turns) => turns
-                .engine
-                .finish_run()
-                .map(drop)
-                .map_err(|error| t3dd_engine::error_text(&error)),
-            None => Ok(()),
-        };
+        if let Some(turns) = self.turns.take() {
+            self.fault = turns.fault();
+        }
         self.last_wait = None;
-        ended.and(self.fault.take().map_or(Ok(()), Err))
+        self.fault.take().map_or(Ok(()), Err)
     }
 
     /// Takes the loop the module `window` gave, when one waits.
@@ -384,6 +385,8 @@ impl Hosted<'_> {
             self.app.lends_its_window = engine.is_some();
             self.windows = LentWindows::default();
             self.module.serve_engine(engine);
+            // A loop it gave before it was served woke nobody.
+            self.module.follow();
         }
     }
 

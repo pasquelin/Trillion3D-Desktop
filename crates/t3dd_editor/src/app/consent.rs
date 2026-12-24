@@ -486,11 +486,12 @@ impl Running {
             }
         }
         // Never in the middle of a gesture, which the alert would end, nor before the question of a
-        // close under way.
+        // close under way, nor for an engine about to stop, which would hear no answer.
         let busy = self.button_down
             || self.drag.is_some()
             || self.flight.flies()
-            || self.session.editor.close.is_some();
+            || self.session.editor.close.is_some()
+            || self.session.editor.change.step().under_way();
         if !busy
             && !self.system_box_open()
             && let Some(consent) = self.consent.get_mut().and_then(Option::as_mut)

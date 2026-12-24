@@ -986,14 +986,20 @@ fn bridge(
     ready: (&Sender<Result<Served, String>>, Option<MainThreadEngine>),
     orders: &Receiver<BridgeOrder>,
 ) {
-    serve_the_editor(served, follow, (wake, opens_link), ready);
+    let values = crate::link::EntryValues::of(served);
+    serve_the_editor(served, follow, (wake, opens_link, values.clone()), ready);
     let mut entry = None;
     while let Ok(BridgeOrder::TrackTaken) = orders.recv() {
         if entry.is_none() {
-            entry = crate::link::LinkServing::open(served, wake).unwrap_or_else(|why| {
-                t3dd_base::say_error!(
-                    "t3dd-editor: the host of the engine opens no entry point: {why}"
-                );
+            let opened = crate::link::LinkServing::open(served, values.as_ref(), wake);
+            entry = opened.unwrap_or_else(|why| {
+                // An editor that let go of the track meanwhile, for another project or its close,
+                // wants no entry point any more: nothing failed.
+                if served.commands().track_ready(t3dd_base::TrackId::MAIN) {
+                    t3dd_base::say_error!(
+                        "t3dd-editor: the host of the engine opens no entry point: {why}"
+                    );
+                }
                 None
             });
         }
@@ -1006,7 +1012,11 @@ fn bridge(
 fn serve_the_editor(
     served: &ServedBy,
     follow: Follows,
-    (wake, opens_link): (&Arc<HostWake>, Sender<BridgeOrder>),
+    (wake, opens_link, entry): (
+        &Arc<HostWake>,
+        Sender<BridgeOrder>,
+        Option<crate::link::EntryValues>,
+    ),
     (ready, engine): (&Sender<Result<Served, String>>, Option<MainThreadEngine>),
 ) {
     let commands = served.commands();
@@ -1054,7 +1064,7 @@ fn serve_the_editor(
         system_ui_on: served.module_initially_on(t3dd_system_ui::MODULE_NAME),
         engine,
         tasks: served.task_opener(),
-        entry: crate::link::EntryValues::of(served),
+        entry,
     }));
     // An editor open already looks at its turns.
     wake.wake();

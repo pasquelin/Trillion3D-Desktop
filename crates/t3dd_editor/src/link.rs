@@ -9,9 +9,10 @@
 //! The settings `link.*` it opens with are the host's, as its start resolved them; those that take
 //! effect without a restart follow their changes. Nothing here runs on the thread of the window.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use t3dd_base::TrackId;
+use t3dd_base::sync::MutexThroughPoison as _;
 use t3dd_command::Registry;
 use t3dd_engine::ServedBy;
 use t3dd_link::{Endpoint, EndpointHandle, HostDescription, LinkDoorbell, LinkSettings};
@@ -21,10 +22,19 @@ use crate::engine_host::{HostWake, WindowWaker};
 
 /// What the entry point of a host opens with, kept for the one the editor opens itself once no
 /// engine serves it ([`OwnEntry`]).
+/// Its values follow those of the host while its own entry point serves: a scope taken back from the
+/// agents stays taken back without an engine.
 #[derive(Clone)]
-pub(crate) struct EntryValues(LinkSettings);
+pub(crate) struct EntryValues(Arc<Mutex<LinkSettings>>);
 
 impl EntryValues {
+    /// The defaults, the private folder `dir`.
+    #[cfg(test)]
+    pub(crate) fn in_folder(dir: String) -> Self {
+        let settings = LinkSettings::default().with_socket_dir(dir);
+        Self(Arc::new(Mutex::new(settings)))
+    }
+
     /// Those the start of the host `served` resolved; none when its module `link` is off.
     pub(crate) fn of(served: &ServedBy) -> Option<Self> {
         if !served.module_initially_on(t3dd_link::MODULE_NAME) {
@@ -34,7 +44,17 @@ impl EntryValues {
             .resolved(LinkSettings::DECL)
             .and_then(value_as::<LinkSettings>)
             .cloned()
-            .map(Self)
+            .map(|settings| Self(Arc::new(Mutex::new(settings))))
+    }
+
+    /// The values the next opening takes.
+    fn now(&self) -> LinkSettings {
+        self.0.locked().clone()
+    }
+
+    /// The host changed them to `settings`.
+    fn follow(&self, settings: &LinkSettings) {
+        self.0.locked().clone_from(settings);
     }
 }
 
@@ -87,34 +107,35 @@ pub(crate) struct OwnEntry {
 }
 
 impl OwnEntry {
-    /// Opens the entry point of `registry`, whose track the calling thread plays, on `values`; a
-    /// call wakes the loop by `state`, told whether it serves. `before`, the one closed last, whose
-    /// doorbell serves again when it is of the same registry. Off the images: it touches files and
-    /// starts a thread.
+    /// The entry point of `registry`, whose track the calling thread plays, not open yet
+    /// ([`Self::open`]); a call wakes the loop by `state`.
+    pub(crate) fn of(registry: &Arc<Registry>, state: &Arc<HostWake>) -> Result<Self, String> {
+        let _first =
+            registry.set_track_waker(TrackId::MAIN, Box::new(WindowWaker(Arc::clone(state))));
+        Ok(Self {
+            registry: Arc::clone(registry),
+            doorbell: doorbell_of(registry)?,
+            serving: None,
+        })
+    }
+
+    /// Whether it is the one of `registry`: its doorbell then serves again.
+    pub(crate) fn is_of(&self, registry: &Arc<Registry>) -> bool {
+        Arc::ptr_eq(&self.registry, registry)
+    }
+
+    /// Opens it on `values`, `state` told whether it serves; refused, it may be opened again. Off
+    /// the images: it touches files and starts a thread.
     pub(crate) fn open(
-        before: Option<Self>,
-        registry: &Arc<Registry>,
-        EntryValues(settings): &EntryValues,
+        &mut self,
+        values: &EntryValues,
         state: &Arc<HostWake>,
-    ) -> Result<Self, String> {
-        let before = before.filter(|before| Arc::ptr_eq(&before.registry, registry));
-        let mut entry = match before {
-            Some(before) => before,
-            None => {
-                let _first = registry
-                    .set_track_waker(TrackId::MAIN, Box::new(WindowWaker(Arc::clone(state))));
-                Self {
-                    registry: Arc::clone(registry),
-                    doorbell: doorbell_of(registry)?,
-                    serving: None,
-                }
-            }
-        };
-        entry.close();
-        let endpoint = endpoint_of(registry, settings, &entry.doorbell)?;
+    ) -> Result<(), String> {
+        self.close();
+        let endpoint = endpoint_of(&self.registry, &values.now(), &self.doorbell)?;
         let handle = endpoint.handle();
         state.set_link_open(true);
-        let serve = served_to_its_end(endpoint, Arc::clone(&entry.doorbell), Arc::clone(state));
+        let serve = served_to_its_end(endpoint, Arc::clone(&self.doorbell), Arc::clone(state));
         let thread = std::thread::Builder::new()
             .name(t3dd_link::THREAD_NAME.to_owned())
             .spawn(serve)
@@ -122,8 +143,8 @@ impl OwnEntry {
                 state.set_link_open(false);
                 format!("its thread: {error}")
             })?;
-        entry.serving = Some((handle, thread));
-        Ok(entry)
+        self.serving = Some((handle, thread));
+        Ok(())
     }
 
     /// Whether it is open.
@@ -155,29 +176,33 @@ pub(crate) struct LinkServing {
 impl LinkServing {
     /// Opens the entry point of the host `served` and serves it on a dedicated thread: its doorbell
     /// installed in the registry, its private folder, its token, its socket and its announcement
-    /// made; the values of `link.*` the host holds now, and their changes followed; whether it
+    /// made; the values of `link.*` the host holds, `values`, and their changes followed; whether it
     /// serves told to the window by `state`, which it wakes. Off the images: it touches files and
     /// starts a thread. None when `module.link.initial_state` switches the module off: nothing
     /// made, no thread, no socket, no file (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Why it did not open,
     /// otherwise.
-    pub(crate) fn open(served: &ServedBy, state: &Arc<HostWake>) -> Result<Option<Self>, String> {
+    pub(crate) fn open(
+        served: &ServedBy,
+        values: Option<&EntryValues>,
+        state: &Arc<HostWake>,
+    ) -> Result<Option<Self>, String> {
         if !served.module_initially_on(t3dd_link::MODULE_NAME) {
             return Ok(None);
         }
-        let EntryValues(settings) =
-            EntryValues::of(served).ok_or("the host holds no values of the settings link.*")?;
+        let values = values.ok_or("the host holds no values of the settings link.*")?;
         let registry = served.commands();
         let doorbell = doorbell_of(&registry)?;
-        let endpoint = endpoint_of(&registry, &settings, &doorbell)?;
+        let endpoint = endpoint_of(&registry, &values.now(), &doorbell)?;
         let handle = endpoint.handle();
         // The values that take effect without a restart reach the loop of the entry point as the
         // host changes them; the others wait for the next opening, as the declaration says.
-        let live = handle.clone();
+        let (live, kept) = (handle.clone(), values.clone());
         let followed = served.follow(
             LinkSettings::DECL,
             Box::new(move |values| {
                 if let Some(settings) = value_as::<LinkSettings>(values) {
                     live.set_live(settings);
+                    kept.follow(settings);
                 }
             }),
         );
@@ -253,11 +278,21 @@ pub(crate) mod tests {
 
     /// What the host of `announcement` answers a terminal that calls `name` with `args`.
     pub(crate) fn answered_by(announcement: &Path, name: &str, args: &str) -> Value {
+        answered_to(true, announcement, (name, args))
+    }
+
+    /// What the host of `announcement` answers an agent that calls `name` with `args`.
+    pub(crate) fn answered_to_agent(announcement: &Path, name: &str, args: &str) -> Value {
+        answered_to(false, announcement, (name, args))
+    }
+
+    /// What the host of `announcement` answers a call, of a terminal or of an agent.
+    fn answered_to(terminal: bool, announcement: &Path, (name, args): (&str, &str)) -> Value {
         let answered = HostAnnouncement::read(announcement).and_then(|announcement| {
             let token = announcement.read_token()?;
             let identity = ClientIdentity {
-                client: String::from("terminal of the test"),
-                terminal: true,
+                client: String::from("client of the test"),
+                terminal,
                 ..ClientIdentity::default()
             };
             let mut client = LinkClient::attach_as(&announcement, &token, &identity)?;

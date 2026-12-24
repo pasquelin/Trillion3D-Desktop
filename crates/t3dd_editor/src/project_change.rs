@@ -71,6 +71,8 @@ pub(crate) struct ProjectChange {
     error: String,
     /// Whether no engine serves the editor: the same project asked again starts one.
     no_engine: bool,
+    /// The number of the call that asked it; zero for the project of the launch.
+    invocation: u64,
     /// The state of the scene the call admitted: changes made after it are asked about.
     admitted: Option<Point>,
 }
@@ -82,12 +84,14 @@ impl ProjectChange {
             project: project.clone(),
             served: project,
             no_engine,
+            invocation: self.invocation,
             ..Self::default()
         };
     }
 
-    /// The project of `folder` is asked, the scene standing at `admitted`.
-    pub(crate) fn ask(&mut self, folder: String, admitted: Point) {
+    /// The project of `folder` is asked by the call `invocation`, the scene standing at `admitted`.
+    pub(crate) fn ask(&mut self, folder: String, admitted: Point, invocation: u64) {
+        self.invocation = invocation;
         self.step = ChangeStep::Reading;
         self.project = folder;
         self.error.clear();
@@ -104,6 +108,12 @@ impl ProjectChange {
     pub(crate) fn fail(&mut self, why: String) {
         self.step = ChangeStep::Failed;
         self.error = why;
+    }
+
+    /// Whether the folder `folder`, read, is the one this change waits for: a folder read again
+    /// before it was asked is not.
+    pub(crate) fn reads(&self, folder: &str) -> bool {
+        self.step == ChangeStep::Reading && self.project == folder
     }
 
     /// The engine stopped by itself.
@@ -126,6 +136,11 @@ impl ProjectChange {
 
     pub(crate) fn error(&self) -> &str {
         &self.error
+    }
+
+    /// The number of the call that asked it.
+    pub(crate) fn invocation(&self) -> u64 {
+        self.invocation
     }
 
     pub(crate) fn no_engine(&self) -> bool {
@@ -153,7 +168,7 @@ mod tests {
         let mut change = ProjectChange::default();
         change.serves("/one".to_owned(), false);
         assert!(!change.step().under_way() && !change.no_engine());
-        change.ask("/two".to_owned(), point);
+        change.ask("/two".to_owned(), point, 7);
         assert_eq!(change.step().name(), "reading");
         assert!(change.step().said().is_none(), "the engine still draws");
         assert!(change.step().task().is_some(), "the status bar says it");
@@ -168,10 +183,25 @@ mod tests {
             (change.project(), change.served(), change.error()),
             ("/two", "/one", "the disk")
         );
-        change.ask("/one".to_owned(), point);
+        change.ask("/one".to_owned(), point, 8);
         assert_eq!(change.error(), "", "the error of before gone");
         change.serves("/one".to_owned(), false);
+        assert_eq!(change.invocation(), 8, "its caller knows its end");
         assert_eq!(change.step(), ChangeStep::Ready);
+    }
+
+    /// The folder of the project open, read again, answers after another project was asked: it is not
+    /// the one the change waits for, nor is any folder once the engine stops. Fault posed: any
+    /// reading taken while a change is under way → the engine started again on the project before.
+    #[test]
+    fn a_folder_read_before_the_change_does_not_end_it() {
+        let mut change = ProjectChange::default();
+        change.serves("/one".to_owned(), false);
+        change.ask("/two".to_owned(), History::new(1).point(), 1);
+        assert!(!change.reads("/one"));
+        assert!(change.reads("/two"));
+        change.goes_on(ChangeStep::Stopping);
+        assert!(!change.reads("/two"), "read already");
     }
 
     /// Changes made after the call admitted it are asked about, never lost. Fault posed: any point
@@ -180,7 +210,7 @@ mod tests {
     fn changes_made_after_the_call_are_not_admitted() {
         let mut history = History::new(1);
         let mut change = ProjectChange::default();
-        change.ask("/two".to_owned(), history.point());
+        change.ask("/two".to_owned(), history.point(), 1);
         assert!(change.admits(true, history.point()), "those it forgets");
         history.reset();
         let later = history.point();

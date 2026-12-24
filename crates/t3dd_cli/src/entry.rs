@@ -789,7 +789,10 @@ fn make_http_gate_at_enable(
         )?;
         let (remote, no_host) = match &announcement {
             Some(announcement) => {
-                match attach_announced(announcement.clone(), identity_of(&cli, false), &cli) {
+                // Where its process opened its entry point last (an editor whose project changed).
+                let now = crate::remote::announced_now(announcement);
+                let now = now.unwrap_or_else(|| announcement.clone());
+                match attach_announced(now, identity_of(&cli, false), &cli) {
                     Ok(remote) => (Some(remote), None),
                     Err(refused) => {
                         t3dd_journal::journal!(

@@ -245,7 +245,7 @@ of the host (see « From a terminal » below).
 | `editor.collection.create` | the « + » of the collections in the column of folders; refused (`editor.full`) once `editor.collections_most` collections are kept |
 | `editor.field.set` | a list of a panel that carries no setting, a field of a file, the model of the generation, the category of the palette, the kind and the template of a library, a field of a form validated, the lock of an axis of the position |
 | `editor.project.open` | the row « Ouvrir un projet » of the chooser of the project and File › Ouvrir un projet… (⌘O), which show the system's box of folders; a row of File › Projets récents, the projects opened, the most recent first, at most `editor.recent_projects_most` (16 by default), kept from one opening of the editor to the next: the folder of a project, read away from the images; then the scene closes, the engine of the project before stops and another starts on this one, the editor and its windows staying open (see « Open a project » below). Refused while the scene has changes not saved (`editor.unsaved`) unless `discard` forgets them, and while another project opens (`editor.changing_project`); a folder that cannot be read is refused in the log, the project before staying open; once read, the window alone says it with `opened` (any other folder said read is refused, `editor.not_read`): the project comes first among the recent ones, and the folder chosen and the scroll of the browser start again |
-| `editor.project.get_change` | nothing in the window: the view and the status bar say it; where the change of project asked last is (`state`), the folder asked, the one whose engine served last, whether an engine serves, and why the project did not open |
+| `editor.project.get_change` | nothing in the window: the view and the status bar say it; where the change of project asked last is (`state`), the number of the call that asked it (`invocation`), the folder asked, the one whose engine served last, whether an engine serves, and why the project did not open |
 | `editor.settings.open` | Cmd+,, the gear of the header, Fichier › Réglages; with `page`, Aide › Raccourcis and `--settings`; a page chosen in its list and a search typed keep themselves by it; with `name`, the line of a setting: its page, scrolled to it, the focus on it; asked again while open, the window comes to the front, unless `in_place` (what the window asks of itself) |
 | `editor.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
 | `editor.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the file browser, Right and Left on them |
@@ -328,7 +328,9 @@ measure and are never saved.
   `ready`, or `failed` with its `error`. The link of the program is cut while the engine changes,
   and the next engine opens another, with another token. `t3dd` (terminal, MCP, UTCP) attaches again by
   itself and answers at the end: `done`, or `host.project_not_opened` with the reason. Past
-  `cli.call_timeout_ms` it gives the `pending` answer; read `editor.project.get_change` then. An
+  `cli.call_timeout_ms` it gives the `pending` answer; read `editor.project.get_change` then. When
+  its `invocation` is not the number your answer gave, another project was asked since. While a box
+  of the system is open, or a world is made, the change waits (`reading`). An
   approval given to an agent does not pass from one engine to the next.
 - **Open a scene**: a double click on it in the file browser (`editor.scene.open`), or
   `--scene <file>` at the launch (`editor.scene_file.open_at_start` for the session). The file is

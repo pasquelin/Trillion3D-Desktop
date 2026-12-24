@@ -109,6 +109,9 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 - L'attente du démarrage a la borne du premier démarrage (`editor.engine_host.start_wait_ms`).
 - Ouvrir le projet déjà ouvert ne redémarre rien, si son moteur tourne.
 - Une seconde demande pendant un changement est refusée (`editor.changing_project`).
+- Un dossier relu avant la demande ne compte pas pour le changement : seul le dossier demandé le fait avancer.
+- Le changement attend la fermeture d'une boîte du système, ou la fin d'un monde en fabrication. Raison : la réponse va au moteur qui l'a demandée. La question d'un projet qui ne s'est pas ouvert ne retient rien.
+- La scène de `--scene` s'ouvre seulement dans le projet du lancement.
 
 ### Travail non enregistré
 
@@ -120,12 +123,14 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 ### Réponse à une IA
 
 - `editor.project.open` répond `pending`, et nomme `editor.project.get_change`.
-- `editor.project.get_change` dit l'étape (`ready`, `reading`, `stopping`, `starting`, `failed`), le projet, celui d'avant et l'erreur.
+- `editor.project.get_change` dit l'étape (`ready`, `reading`, `stopping`, `starting`, `failed`), le numéro de l'appel, le projet, celui d'avant et l'erreur.
+- Le relais compare ce numéro au sien. Si un autre changement a pris la place, il rend la réponse `pending`, jamais « faite ».
 - L'arrêt de l'ancien moteur coupe la liaison de l'IA. Le nouveau moteur ouvre la sienne, avec un nouveau secret.
 - Le relais `t3dd` (terminal, MCP, UTCP) se rattache seul au même programme. Il lit l'étape jusqu'à la fin, puis rend l'issue : faite, ou en erreur. Il n'envoie jamais deux fois l'ouverture.
 - Sa borne est `cli.call_timeout_ms`. Passé ce délai, il rend la réponse `pending`, qui nomme la lecture.
 - Un accord donné à l'IA pour l'ancien moteur ne passe pas au nouveau : elle le redemande.
 - Après un échec, l'éditeur ouvre la liaison sur son propre registre. L'IA lit l'erreur et peut réessayer. Cette liaison a son fil dédié, `t3dd_link::THREAD_NAME`, joint à sa fermeture. Raison : aucun ordonnanceur ne tourne alors. Si l'éditeur n'a jamais eu de moteur, elle ne s'ouvre pas.
+- Cette liaison garde les droits que la personne a retirés aux IA pendant que le moteur tournait. Si elle ne s'ouvre pas, l'essai suivant la rouvre.
 
 ## Rapport
 
@@ -228,7 +233,7 @@ Essais à faire dans l'éditeur ouvert :
 | Rien ne reste sur la carte graphique | en partie : les objets partent avec leur moteur ; la mémoire de la carte n'est pas mesurée | `t3dd_editor/src/app/hosted.rs` | essai 13 ci-dessus |
 | L'éditeur répond et dit l'étape pendant le changement | tenue | `t3dd_editor/src/project_change.rs`, `app/engine_change.rs` | `a_change_says_where_it_is_and_what_it_goes_back_to` |
 | Un projet qui ne démarre pas laisse l'éditeur ouvert, avec la raison et trois choix | tenue | `t3dd_editor/src/app/engine_change.rs` | `a_project_that_does_not_start_is_said_and_another_opens` |
-| Un travail non enregistré n'est jamais perdu sans accord | tenue | `t3dd_editor/src/app/closing.rs`, `command.rs` | `another_project_asks_for_the_scene_and_says_where_its_end_is_read`, `changes_made_after_the_call_are_not_admitted` |
+| Un travail non enregistré n'est jamais perdu sans accord | tenue | `t3dd_editor/src/app.rs`, `command.rs` | `another_project_asks_for_the_scene_and_says_where_its_end_is_read`, `changes_made_after_the_call_are_not_admitted` |
 | Une seconde demande pendant un changement est refusée | tenue | `t3dd_editor/src/command.rs` | `another_project_asks_for_the_scene_and_says_where_its_end_is_read` |
 | L'IA reçoit une réponse vraie, à travers le changement de liaison | tenue | `t3dd_cli/src/relay.rs`, `remote.rs`, `t3dd_command/src/gate.rs` | `a_change_of_project_ends_as_the_editor_says`, `a_host_that_opens_its_entry_point_again_is_reached_again`, `an_end_read_later_is_pending_and_names_its_reader` |
 
