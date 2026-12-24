@@ -225,12 +225,17 @@ change the project without asking again until the editor closes; the status bar 
 click on it takes that approval back. « Refuse », the first button, answers `command.cancelled`.
 Without an answer within `command.confirmation_ttl_ms`, the agent reads
 `command.confirmation_expired`. The approval of a session never covers the classes `destroy` and
-`external`, a command that needs `admin`, or a path outside the project: these ask each time. So do
-the commands that write outside the project, open another one, or lose something for good
-(`setting.save`, `setting.user.*`, `setting.all_projects.*`, `editor.project.open`,
-`editor.recent_project.remove`, `editor.scene.save_as`, `shader_build.key.create`,
-`persist.pending.resume`, `editor.shortcut.*`, `history.clear`, `engine.stop`),
-a call that forgets changes not saved (`discard`) and `script.run`. The person who accepts too late
+`external`, a command that needs `admin`, or a path outside the project: these ask each time. It
+covers a fixed list of commands, each known to act inside the project or the running engine and to
+be undone, kept or made again. Any other command asks each time, alone or as a step of a batch: one
+that acts outside the project (`setting.save`, `setting.user.*`, `setting.all_projects.*`,
+`editor.recent_project.remove`, `editor.shortcut.*`, `shader_build.key.create`, `shader_build.run`,
+`persist.pending.resume`, `command.provider.enable`, `input.event.simulate`, a copy to the
+clipboard), one that opens another project or loses something for good (`editor.project.open`,
+`editor.scene.save_as`, `history.clear`, `engine.stop`, `entity.destroy`, `world.track.close`,
+`window.destroy`, `editor.log.clear`), and a command added since that nobody has listed. So do a
+call that forgets changes not saved (`discard`), `script.run`, and a step of a batch that cites the
+result of another (`$step`) elsewhere than in its argument `entity`. The person who accepts too late
 is told so by a second alert: her approval started nothing, and the agent must ask again. An
 agent never gives itself an approval: `confirmation.approve`, `confirmation.reject` and
 `confirmation.session.remove` are refused to it. A host without a person in front of it answers

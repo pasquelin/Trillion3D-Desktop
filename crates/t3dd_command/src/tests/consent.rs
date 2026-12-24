@@ -75,8 +75,8 @@ fn accepted(registry: &Registry) -> Outcome<Option<t3dd_base::ErrorCode>> {
     ))
 }
 
-/// Fixed (structure): a call of the class `edit` or `control` of the tests, in the project.
-const CHANGE: (&str, &str) = ("demo.set", r#"{"value":1}"#);
+/// Fixed (structure): a call an accord covers, in the project.
+const CHANGE: (&str, &str) = ("gesture.open", r#"{"label":"drag"}"#);
 
 /// Once a person accepts the session, the changes of that client ask nobody; another client still
 /// asks, and the accord taken back, the first asks again. Fault seen: the accord kept by the
@@ -131,6 +131,43 @@ fn an_accord_never_covers_the_dangerous() -> Outcome {
     ] {
         assert_eq!(refusal(&registry, &mut agent, name, &args), waits, "{name}");
     }
+    Ok(())
+}
+
+/// A command nobody wrote among those an accord covers asks a person each time, though its class is
+/// covered, alone, by its name or in a batch, and the accord cannot be given on it.
+/// Fault this test is made to see: a command added since covered by its class alone.
+#[test]
+fn a_command_not_known_to_the_accord_asks_each_time() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
+    let mut agent = client(2, "one");
+    let waits = Some(codes::NEEDS_CONFIRMATION);
+    let new = ("demo.set", r#"{"value":1}"#);
+    let batch = |held: &[(&str, &str)]| {
+        let steps: Vec<String> = held
+            .iter()
+            .map(|(name, args)| format!(r#"{{"name":"{name}","args":{args}}}"#))
+            .collect();
+        format!(r#"{{"steps":[{}]}}"#, steps.join(","))
+    };
+    assert_eq!(refusal(&registry, &mut agent, CHANGE.0, CHANGE.1), waits);
+    assert_eq!(accepted(&registry)?, None);
+    let run = crate::batch::RUN_BATCH;
+    let covered = refusal(&registry, &mut agent, run, &batch(&[CHANGE, CHANGE]));
+    assert_eq!(covered, None);
+    let by_name = format!(r#"{{"name":"{}","args":{}}}"#, new.0, new.1);
+    for (name, args) in [
+        (new.0, new.1.to_owned()),
+        (run, batch(&[CHANGE, new])),
+        (crate::batch::CALL_BY_NAME, by_name),
+        ("history.clear", r#"{"document":"0v1"}"#.to_owned()),
+    ] {
+        assert_eq!(refusal(&registry, &mut agent, name, &args), waits, "{name}");
+    }
+    let waiting = registry.confirmations.waiting(0);
+    assert_eq!(waiting.len(), 4);
+    assert!(waiting.iter().all(|parked| !parked.coverable));
     Ok(())
 }
 
@@ -254,6 +291,9 @@ fn a_request_says_the_arguments_of_the_steps_as_objects() -> Outcome {
         return Err("one request waits".into());
     };
     let args: serde_json::Value = serde_json::from_str(&only.args)?;
-    assert_eq!(args["steps"][0]["args"], serde_json::json!({"value": 1}));
+    assert_eq!(
+        args["steps"][0]["args"],
+        serde_json::json!({"label": "drag"})
+    );
     Ok(())
 }

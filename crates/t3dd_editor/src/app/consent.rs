@@ -37,12 +37,22 @@ const TEXT_END_SHOWN: usize = 40;
 /// The characters of a text shown whole.
 const TEXT_SHOWN: usize = TEXT_END_SHOWN + TEXT_END_SHOWN;
 
-/// Fixed (structure): the commands of a batch named in the alert, the count of the others said
-/// after them: past it, the alert would not fit a screen.
+/// Fixed (structure): the commands of a batch, its objects and the items of a list named in the
+/// alert, the count of the others said after them: past it, the alert would not fit a screen.
 const COMMANDS_SHOWN: usize = 12;
 
 /// Fixed (format): what marks a text cut.
 const CUT: char = '…';
+
+/// Fixed (format): what stands for a sign the alert does not show: a text that holds one is never
+/// read as the same text without it.
+const HIDDEN: char = '\u{fffd}';
+
+/// Fixed (structure): the commands that act on the object chosen when they are given none.
+const ACT_ON_THE_CHOSEN: [&str; 2] = [
+    commands::EntityRemoveCommand::REF.name,
+    commands::VisibilitySetChosenCommand::REF.name,
+];
 
 /// Fixed (format): how the name of the programs of one maker starts, and the name a person knows
 /// them by.
@@ -62,8 +72,16 @@ const PLAIN_WORDS: [(&str, Label); 7] = [
 /// The request an alert shows.
 struct Shown {
     entry: ConfirmationEntry,
-    /// The object it was said to act on.
-    object: Option<EntityHandle>,
+    /// The objects it was said to act on, one a call.
+    objects: Vec<Option<Object>>,
+}
+
+/// The object a call acts on.
+#[derive(Clone, Copy, PartialEq)]
+struct Object {
+    entity: EntityHandle,
+    /// Whether it is the one chosen, that the call does not name.
+    chosen: bool,
 }
 
 /// The requests of the registry, followed for the person.
@@ -185,16 +203,22 @@ impl Drop for Consent {
 fn is_shown(sign: char) -> bool {
     // Fixed (standard): the separators of line and of paragraph and the marks of direction of
     // Unicode (UAX #9, its formats), its signs without a drawing (the joiners, the soft hyphen,
-    // the mark of byte order) and its tags.
+    // the mark of byte order, the fillers, the selectors of variation) and its tags.
     let hidden = matches!(sign,
         '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{200b}'..='\u{200f}'
-        | '\u{061c}' | '\u{00ad}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+        | '\u{061c}' | '\u{00ad}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
+        | '\u{034f}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}' | '\u{2800}'
+        | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
     !sign.is_control() && !hidden
 }
 
-/// `text`, that a program chose, as the alert shows it: its middle cut past [`TEXT_SHOWN`].
+/// `text`, that a program chose, as the alert shows it: its middle cut past [`TEXT_SHOWN`], each
+/// sign it does not show marked ([`HIDDEN`]).
 fn shortened(text: &str) -> String {
-    let signs: Vec<char> = text.chars().filter(|each| is_shown(*each)).collect();
+    let signs: Vec<char> = text
+        .chars()
+        .map(|each| if is_shown(each) { each } else { HIDDEN })
+        .collect();
     if signs.len() <= TEXT_SHOWN {
         return signs.into_iter().collect();
     }
@@ -203,11 +227,19 @@ fn shortened(text: &str) -> String {
     start.iter().chain([&CUT]).chain(end).collect()
 }
 
-/// Shortens each text of `value`, the names of its fields included.
+/// Shortens each text of `value`, the names of its fields included, and each list past
+/// [`COMMANDS_SHOWN`], the count of what it left out said: a long one hides no field after it.
 fn shorten_texts(value: &mut Value) {
     match value {
         Value::String(text) => *text = shortened(text),
-        Value::Array(items) => items.iter_mut().for_each(shorten_texts),
+        Value::Array(items) => {
+            let unsaid = items.len().saturating_sub(COMMANDS_SHOWN);
+            items.truncate(COMMANDS_SHOWN);
+            items.iter_mut().for_each(shorten_texts);
+            if unsaid > 0 {
+                items.push(Value::String(format!("{CUT} +{unsaid}")));
+            }
+        }
         Value::Object(fields) => {
             *fields = std::mem::take(fields)
                 .into_iter()
@@ -239,30 +271,86 @@ fn commands_of_steps(args: &Value) -> Vec<String> {
     held
 }
 
-/// The object `entry` acts on: the entity it gives; for the removal, which takes a name or nothing
-/// too, the one of that name, else the one chosen. `None` for a command of no object, or an object
-/// gone.
-fn object_of(session: &Session, entry: &ConfirmationEntry) -> Option<EntityHandle> {
-    let args: Value = serde_json::from_str(&entry.args).ok()?;
-    let part = |name: &str| args["entity"][name].as_u64()?.try_into().ok();
-    let named = match (part("index"), part("generation")) {
-        (Some(index), Some(generation)) => ObjectArgs {
-            entity: Some(EntityArgs { index, generation }),
-            name: None,
-        },
-        _ if entry.command == commands::EntityRemoveCommand::REF.name => ObjectArgs {
-            entity: None,
-            name: args["name"].as_str().map(str::to_owned),
-        },
-        _ => return None,
+/// The object a call of `command` with `args` acts on: the entity it gives, however it gives it;
+/// else, for a command of [`ACT_ON_THE_CHOSEN`], the one it names or the one chosen. `None` for a
+/// command of no object, an object gone, or one a step before makes.
+fn object_of(session: &Session, command: &str, args: &Value) -> Option<Object> {
+    let given = |held: &Value, index: &str, generation: &str| {
+        let part = |name: &str| held[name].as_u64()?.try_into().ok();
+        Some(EntityArgs {
+            index: part(index)?,
+            generation: part(generation)?,
+        })
     };
-    commands::object_named(session, &named).ok()
+    let entity = given(&args["entity"], "index", "generation")
+        .or_else(|| given(args, "index", "generation"))
+        .or_else(|| given(args, "entity_index", "entity_generation"));
+    let takes_the_chosen = ACT_ON_THE_CHOSEN.contains(&command) && !args["entity"].is_object();
+    if entity.is_none() && !takes_the_chosen {
+        return None;
+    }
+    let name = match entity {
+        Some(_) => None,
+        None => args["name"].as_str().map(str::to_owned),
+    };
+    let chosen = entity.is_none() && name.is_none();
+    let entity = commands::object_named(session, &ObjectArgs { entity, name }).ok()?;
+    Some(Object { entity, chosen })
 }
 
-/// The name of `object` in the tree of the scene, as the alert says it.
-fn object_said(session: &Session, object: EntityHandle) -> Option<String> {
-    let object = commands::object_state(session, object).ok()?;
-    Some(shortened(&object.name))
+/// The objects `entry` acts on: that of its command, or that of each step of a batch.
+fn objects_of(session: &Session, entry: &ConfirmationEntry) -> Vec<Option<Object>> {
+    let args = serde_json::from_str(&entry.args).unwrap_or(Value::Null);
+    if entry.command != RUN_BATCH {
+        return vec![object_of(session, &entry.command, &args)];
+    }
+    let steps = args["steps"].as_array().into_iter().flatten();
+    steps
+        .map(|step| {
+            let command = step["name"].as_str().unwrap_or_default();
+            let args = &step["args"];
+            // One a step gives by its name is read in the arguments: looked for in the whole scene
+            // for each step, it would stop the image.
+            let by_name = args["name"].is_string() && !args["entity"].is_object();
+            if by_name && ACT_ON_THE_CHOSEN.contains(&command) {
+                return None;
+            }
+            object_of(session, command, args)
+        })
+        .collect()
+}
+
+/// The names of the `objects` of `entry` in the tree of the scene, once each, as the alert says
+/// them. The one chosen is not said for a batch: a step before may choose another.
+fn objects_said(
+    session: &Session,
+    entry: &ConfirmationEntry,
+    objects: &[Option<Object>],
+) -> Vec<String> {
+    let mut said = Vec::new();
+    for object in objects.iter().flatten() {
+        if object.chosen && entry.command == RUN_BATCH {
+            continue;
+        }
+        if let Ok(state) = commands::object_state(session, object.entity) {
+            let name = format!("« {} »", shortened(&state.name));
+            if !said.contains(&name) {
+                said.push(name);
+            }
+        }
+    }
+    said
+}
+
+/// The first of `names` the alert says, the count of the others after them, and that count.
+fn listed(names: &[String]) -> (String, usize) {
+    let named = &names[..names.len().min(COMMANDS_SHOWN)];
+    let unsaid = names.len() - named.len();
+    let mut said = named.join(", ");
+    if unsaid > 0 {
+        said.push_str(&format!(" {CUT} +{unsaid}"));
+    }
+    (said, unsaid)
 }
 
 /// The name a person reads for the client that names itself `client`.
@@ -301,10 +389,10 @@ fn makes_a_cube(args: &Value) -> bool {
     }
 }
 
-/// The question that says `entry` to the person: who asks and what, in plain words; then the name
-/// of the `object` it acts on, when it acts on one; then the command and its arguments; then what
+/// The question that says `entry` to the person: who asks and what, in plain words; then the names
+/// of the `objects` it acts on, when it acts on some; then the command and its arguments; then what
 /// the accord for the session covers, when it is offered.
-fn question(entry: &ConfirmationEntry, object: Option<&str>, language: Language) -> AnswerQuestion {
+fn question(entry: &ConfirmationEntry, objects: &[String], language: Language) -> AnswerQuestion {
     let client = client_words(&entry.client, language);
     let mut args = serde_json::from_str(&entry.args).unwrap_or(Value::Null);
     let plain = PLAIN_WORDS
@@ -318,19 +406,18 @@ fn question(entry: &ConfirmationEntry, object: Option<&str>, language: Language)
         Some(label) => filled(label.text(language), &[&client]),
         None => filled(Label::AskOther.text(language), &[&client, &entry.command]),
     };
-    let mut message = object.map_or_else(String::new, |name| format!("« {name} »\n"));
+    let mut message = String::new();
+    if !objects.is_empty() {
+        message.push_str(&listed(objects).0);
+        message.push('\n');
+    }
     message.push_str(&entry.command);
     let mut unsaid = 0;
     if entry.command == RUN_BATCH {
         // Said first and whole: no argument pushes one out of the alert.
-        let held = commands_of_steps(&args);
-        let named = &held[..held.len().min(COMMANDS_SHOWN)];
-        message.push_str(&format!(" → {}", named.join(", ")));
-        unsaid = held.len() - named.len();
-        if unsaid > 0 {
-            message.push_str(&format!(" {CUT} +{unsaid}"));
-        }
-        message.push('\n');
+        let (held, more) = listed(&commands_of_steps(&args));
+        message.push_str(&format!(" → {held}\n"));
+        unsaid = more;
     }
     shorten_texts(&mut args);
     message.push(' ');
@@ -377,11 +464,11 @@ impl Running {
             consent.notice = None;
             self.woken = true;
         }
-        if let Some((answer, Shown { entry, object })) = super::answered(&mut consent.shown) {
+        if let Some((answer, Shown { entry, objects })) = super::answered(&mut consent.shown) {
             self.woken = true;
-            // What is chosen may have changed under the alert: she accepted for the object she
-            // read, never for another.
-            let same = object == object_of(&self.session, &entry);
+            // What is chosen may have changed under the alert: she accepted for the objects of
+            // then, never for others.
+            let same = objects == objects_of(&self.session, &entry);
             let told = if same { answer } else { Answer::Refuse };
             if !consent.give(told, entry.token) || told != answer {
                 let said = Label::AskTooLate.text(language);
@@ -408,11 +495,11 @@ impl Running {
             && let Some(consent) = self.consent.get_mut().and_then(Option::as_mut)
             && let Some(entry) = consent.next()
         {
-            let object = object_of(&self.session, &entry);
-            let named = object.and_then(|object| object_said(&self.session, object));
-            let question = question(&entry, named.as_deref(), language);
+            let objects = objects_of(&self.session, &entry);
+            let named = objects_said(&self.session, &entry, &objects);
+            let question = question(&entry, &named, language);
             let shown = asks::answer_alert(&question, &self.window);
-            consent.shown = Some((shown, Shown { entry, object }));
+            consent.shown = Some((shown, Shown { entry, objects }));
         }
     }
 
@@ -466,10 +553,10 @@ mod tests {
     fn a_request_is_said_in_plain_words() {
         let create = commands::EntityCreateCommand::REF.name;
         let mut asked = entry("claude-code", create);
-        let alone = question(&asked, None, Language::French);
+        let alone = question(&asked, &[], Language::French);
         assert_eq!(alone.title, "Claude veut créer un cube");
         assert_eq!(alone.session, None);
-        let named = question(&asked, Some("Table"), Language::French);
+        let named = question(&asked, &["« Table »".to_owned()], Language::French);
         assert!(named.message.starts_with("« Table »\n"));
         assert_eq!(
             alone.message,
@@ -477,10 +564,10 @@ mod tests {
             "the arguments are said whole"
         );
         asked.session = true;
-        let offered = question(&asked, None, Language::French);
+        let offered = question(&asked, &[], Language::French);
         assert_eq!(offered.session, Some("Accepter pour cette session"));
         assert!(offered.message.len() > alone.message.len());
-        let other = question(&entry("", "a.b"), None, Language::French);
+        let other = question(&entry("", "a.b"), &[], Language::French);
         assert_eq!(other.title, "Une IA veut lancer une commande : a.b");
     }
 
@@ -501,6 +588,40 @@ mod tests {
         assert_eq!(long.chars().count(), ARGS_SHOWN + 1);
     }
 
+    /// The objects said are those the request acts on, and they are seen to change: the one chosen
+    /// for a call or a step that names none. Faults this test is made to see: a sign not shown
+    /// dropped, two objects read as one; the object of a step followed by nobody.
+    #[test]
+    fn the_objects_of_a_request_are_said_and_followed() {
+        let (mut host, mut session) = crate::test_kit::opened(0);
+        let first = crate::test_kit::box_made(&mut host, &mut session);
+        let remove = commands::EntityRemoveCommand::REF.name;
+        let mut alone = entry("claude", remove);
+        alone.args = "{}".to_owned();
+        let mut batch = entry("claude", RUN_BATCH);
+        batch.args = serde_json::json!({"steps": [{"name": remove, "args": {}}]}).to_string();
+        let mut named = entry("claude", RUN_BATCH);
+        let handle = crate::command::entity_args(first);
+        let given = serde_json::json!({"index": handle.index, "generation": handle.generation});
+        let step = serde_json::json!({"name": "a.b", "args": {"entity": given}});
+        named.args = serde_json::json!({ "steps": [step] }).to_string();
+        let before = [&alone, &batch, &named].map(|asked| objects_of(&session, asked));
+        let said = |session: &Session, asked: &ConfirmationEntry| {
+            objects_said(session, asked, &objects_of(session, asked)).len()
+        };
+        assert_eq!(
+            [&alone, &batch, &named].map(|asked| said(&session, asked)),
+            [1, 0, 1]
+        );
+        let second = crate::test_kit::box_made(&mut host, &mut session);
+        assert_ne!(first, second);
+        let after = [&alone, &batch, &named].map(|asked| objects_of(&session, asked));
+        assert!(before[0] != after[0], "another chosen");
+        assert!(before[1] != after[1], "another chosen, for a step");
+        assert!(before[2] == after[2], "the same object named");
+        assert_eq!(shortened("Table\u{200b}"), format!("Table{HIDDEN}"));
+    }
+
     /// Neither a long name nor many steps hide what is asked. Faults this test is made to see: the
     /// arguments cut at their end alone, the last steps of a batch said nowhere.
     #[test]
@@ -509,20 +630,25 @@ mod tests {
         asked.args =
             serde_json::json!({"path": "a".repeat(ARGS_SHOWN) + "/end.t3d", "discard": true})
                 .to_string();
-        let message = question(&asked, None, Language::French).message;
+        let message = question(&asked, &[], Language::French).message;
         assert!(message.contains(r#"/end.t3d","discard":true"#), "{message}");
+        // A long list hides no field after it.
+        let names = vec!["a.b"; ARGS_SHOWN];
+        asked.args = serde_json::json!({"names": names, "to": "user"}).to_string();
+        let message = question(&asked, &[], Language::French).message;
+        assert!(message.contains(r#""to":"user""#), "{message}");
         asked.command = RUN_BATCH.to_owned();
         let mut steps = vec![serde_json::json!({"name": "a.b", "args": {}}); ARGS_SHOWN];
         steps.push(serde_json::json!({"name": "editor.entity.remove"}));
         asked.args = serde_json::json!({ "steps": steps }).to_string();
-        let message = question(&asked, None, Language::French).message;
+        let message = question(&asked, &[], Language::French).message;
         assert!(
             message.contains("→ a.b, editor.entity.remove\n"),
             "{message}"
         );
         steps.push(serde_json::json!({"name": "editor.scene.open", "args": {"discard": true}}));
         asked.args = serde_json::json!({ "steps": steps }).to_string();
-        let message = question(&asked, None, Language::French).message;
+        let message = question(&asked, &[], Language::French).message;
         assert!(
             message.contains("editor.scene.open (discard)\n"),
             "{message}"
@@ -530,7 +656,7 @@ mod tests {
         steps.extend((0..ARGS_SHOWN).map(|rank| serde_json::json!({"name": format!("a.{rank}")})));
         asked.args = serde_json::json!({ "steps": steps }).to_string();
         asked.session = true;
-        let many = question(&asked, None, Language::French);
+        let many = question(&asked, &[], Language::French);
         assert!(
             many.message.contains(&format!(" {CUT} +")),
             "{}",

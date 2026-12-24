@@ -3,9 +3,9 @@
 //! alone, until it is taken back or the host stops. Kept in memory: no setting nor file holds it.
 //!
 //! It never covers a class `destroy` or `external`, what asks the scope `admin` (a write of a
-//! setting marked `admin` included), a tool newer than what the client saw, a command of
-//! [`ASKED_EACH_TIME`], a call that names a place out of the project, nor one that forgets work not
-//! saved. Only a source that holds the scope `approve` gives it or takes it back.
+//! setting marked `admin` included), a tool newer than what the client saw, a command that is not
+//! one of [`COVERED_COMMANDS`], a call that names a place out of the project, nor one that forgets
+//! work not saved. Only a source that holds the scope `approve` gives it or takes it back.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,6 +14,7 @@ use arc_swap::ArcSwapOption;
 use serde_json::Value;
 use t3dd_base::sync::MutexThroughPoison as _;
 
+use crate::batch::{RUN_BATCH, STEP_KEY};
 use crate::commands::AccordEntry;
 use crate::decl::{CommandDecl, Effect};
 use crate::endpoint::{CallSource, Grants};
@@ -24,37 +25,182 @@ use crate::registry::Registry;
 /// Fixed (structure): the classes an accord covers, the choice of the maintainer.
 const COVERED: [Effect; 3] = [Effect::Control, Effect::Edit, Effect::Persist];
 
-/// Fixed (structure): the commands no accord covers though their class is, by their name, or by the
-/// start of their names (up to a dot): the replay of a script, whose lines are not read here; what
-/// writes out of the project (the files of the person, those of all her projects, another project
-/// opened); what replaces or forgets for good (another scene saved over, the steps of undo).
-const ASKED_EACH_TIME: [&str; 12] = [
-    "script.run",
-    "setting.user.",
-    "setting.all_projects.",
-    // Its file is that of the person when the call names none.
-    "setting.save",
-    "shader_build.key.create",
-    // It ends the writings a stop cut, of any folder.
-    "persist.pending.resume",
-    "editor.project.open",
-    "editor.recent_project.remove",
-    "editor.shortcut.",
-    "editor.scene.save_as",
-    "history.clear",
-    // It may forget what was not saved (its own word for it is `discard_unsaved`).
-    "engine.stop",
+/// Fixed (structure): the commands an accord covers, sorted, each read before its name was written
+/// here: it acts in the project or in the running engine, and what it changes is undone, kept or
+/// made again. Any other asks a person each time, a command added since first: what writes out of
+/// the project (the files of the person, the clipboard, a provider outside the host, another
+/// project opened, an input injected as if a person gave it); what loses something for good
+/// (another scene saved over, the steps of undo, an entity destroyed, a track closed); the replay
+/// of a script, whose lines are not read here.
+const COVERED_COMMANDS: [&str; 161] = [
+    "backup.restore",
+    "command.provider.disable",
+    "command.run_batch",
+    "component.disable",
+    "component.enable",
+    "debug_panel.visibility.set",
+    "editor.app.cancel_close",
+    "editor.app.close",
+    "editor.calibrator.close",
+    "editor.calibrator.layout.set",
+    "editor.calibrator.open",
+    "editor.calibrator.program.launch",
+    "editor.calibrator.set_chosen",
+    "editor.calibrator.settings.open",
+    "editor.calibrator.split.set",
+    "editor.calibrator.view.move",
+    "editor.camera.move",
+    "editor.camera.move_across",
+    "editor.camera.move_head",
+    "editor.camera.restore",
+    "editor.camera.step",
+    "editor.camera_speed.set",
+    "editor.camera_target.set",
+    "editor.camera_target.set_chosen",
+    "editor.collection.create",
+    "editor.colour.set",
+    "editor.colour_shown.set",
+    "editor.debug.set",
+    "editor.document.close",
+    "editor.document.open",
+    "editor.document.set_chosen",
+    "editor.edit.redo",
+    "editor.edit.undo",
+    "editor.entity.create",
+    "editor.entity.move",
+    "editor.entity.remove",
+    "editor.entity_name.set",
+    "editor.field.set",
+    "editor.files_view.set",
+    "editor.filter.set",
+    "editor.fold.set",
+    "editor.folder.set",
+    "editor.folder_branch.set",
+    "editor.fullscreen.set",
+    "editor.history_step.set",
+    "editor.layout.restore",
+    "editor.layout.size.set",
+    "editor.log_filter.set",
+    "editor.module.set",
+    "editor.panel.move",
+    "editor.panel.open",
+    "editor.panel.set",
+    "editor.panel_rail.set",
+    "editor.position.set",
+    "editor.readout.set",
+    "editor.rescue.restore",
+    "editor.sample.clear",
+    "editor.sample.set",
+    "editor.scene.open",
+    "editor.scene.save",
+    "editor.scene_part.set",
+    "editor.scene_root.set",
+    "editor.scroll.move",
+    "editor.selection.clear",
+    "editor.selection.set",
+    "editor.settings.close",
+    "editor.settings.open",
+    "editor.sort.set",
+    "editor.swarm.add",
+    "editor.tool.set",
+    "editor.view_maximized.set",
+    "editor.view_tool.set",
+    "editor.visibility.set",
+    "editor.visibility.set_chosen",
+    "editor.window.set",
+    "editor.world.pause",
+    "editor.world.resume",
+    "engine.loading.open",
+    "entity.relation.add",
+    "entity.relation.remove",
+    "entity.set_parent",
+    "frame.idle.check",
+    "frame.output.request_image",
+    "frame.pause",
+    "frame.resume",
+    "frame.step",
+    "gesture.close",
+    "gesture.open",
+    "gpu.adapter.reread",
+    "gpu.memory.trim",
+    "gpu.surface.export",
+    "gpu.texture.export",
+    "gpu.validate.clear",
+    "history.redo",
+    "history.restore",
+    "history.undo",
+    "job.cancel",
+    "job.pause",
+    "job.resume",
+    "journal.clear",
+    "module.background.cancel",
+    "module.disable",
+    "module.enable",
+    "play.binding.set",
+    "play.player.add",
+    "present.output.reread",
+    "present.output.run",
+    "render.helpers.add",
+    "render.helpers.clear",
+    "render.view.open",
+    "render.view.set",
+    "render_graph.memory.trim",
+    "render_graph.pass.disable",
+    "render_graph.pass.enable",
+    "render_graph.policy.set",
+    "session.export_script",
+    "setting.clear",
+    "setting.export",
+    "setting.fact.clear",
+    "setting.fact.simulate",
+    "setting.file.merge",
+    "setting.file.migrate",
+    "setting.file.reload",
+    "setting.import",
+    "setting.platform.clear",
+    "setting.platform.create",
+    "setting.platform.match.clear",
+    "setting.platform.match.set",
+    "setting.platform.order.set",
+    "setting.platform.remove",
+    "setting.platform.set",
+    "setting.profile.clear",
+    "setting.profile.create",
+    "setting.profile.remove",
+    "setting.profile.set",
+    "setting.project.clear",
+    "setting.project.set",
+    "setting.schema.generate",
+    "setting.set",
+    "shader.inventory.export",
+    "shader.package.load",
+    "shader.package.unload",
+    "shader.prepare.pause",
+    "shader.prepare.resume",
+    "shader.prepare.run",
+    "shader.trim",
+    "shader_build.artifact.export",
+    "shader_build.bindings.generate",
+    "shader_build.cancel",
+    "shader_build.job_cache.trim",
+    "system.disable",
+    "system.enable",
+    "system_ui.buttons.set",
+    "task.counter.clear",
+    "task.topology.reread",
+    "window.create",
+    "window.display.reread",
+    "window.set",
+    "world.random.set",
+    "world.track.open",
+    "world.types.reload",
 ];
 
-/// Whether `name` is one of [`ASKED_EACH_TIME`].
-fn asked_each_time(name: &str) -> bool {
-    ASKED_EACH_TIME.iter().any(|asked| {
-        if asked.ends_with('.') {
-            name.starts_with(asked)
-        } else {
-            name == *asked
-        }
-    })
+/// Whether an accord covers the command `decl`, its arguments aside: one of [`COVERED_COMMANDS`],
+/// or one that only reads, whatever its arguments.
+fn covers(decl: &CommandDecl) -> bool {
+    let reads = decl.effect() == Effect::Observe && decl.gate_check.is_none();
+    !decl.admin && (reads || COVERED_COMMANDS.binary_search(&decl.name).is_ok())
 }
 
 /// What tells the client that makes the calls of a source from any other, as its connection says it.
@@ -151,16 +297,14 @@ fn covered(grants: Grants) -> Grants {
         })
 }
 
-/// Whether `text` names a place out of the project, or a command that writes there: a path from
-/// the root of the machine or of the user, one that climbs, one of another root of the storage.
+/// Whether `text` names a place out of the project: a path from the root of the machine or of the
+/// user, one that climbs, one of another root of the storage.
 /// Asks once too often, never once too few.
 fn leaves_project(text: &str) -> bool {
     let drive = text.as_bytes().get(1) == Some(&b':') && text.as_bytes()[0].is_ascii_alphabetic();
     text.starts_with(['/', '\\', '~'])
         || drive
         || text.split(['/', '\\']).any(|part| part == "..")
-        // The command a call by name or a step of a batch holds.
-        || asked_each_time(text)
         || StoragePath::parse(text).is_some_and(|path| path.root != StorageRoot::Project)
         // The arguments of a step may be given as a text of JSON.
         || serde_json::from_str::<Value>(text)
@@ -173,21 +317,32 @@ fn leaves_project(text: &str) -> bool {
 /// Fixed (format): the name every command that loses work gives it.
 pub const FORGETS_WORK: &str = "discard";
 
+/// Fixed (format): the argument that names an object of the scene by its handle, the one a step of
+/// a batch may cite under an accord: a handle names no place, and forgets nothing.
+const OBJECT_ARG: &str = "entity";
+
 /// Whether the arguments `value` ask a person each time, whatever the accord: a text leaves the
-/// project ([`leaves_project`]), or work not saved is forgotten ([`FORGETS_WORK`]) — or may be: a
-/// step of a batch may cite there the result of another, known only once it is played.
+/// project ([`leaves_project`]), or work not saved is forgotten ([`FORGETS_WORK`]) — or may be: the
+/// result of another step a step of a batch cites is known only once it is played.
 fn asks_each_time(value: &Value) -> bool {
     match value {
         Value::String(text) => leaves_project(text),
         Value::Array(items) => items.iter().any(asks_each_time),
         Value::Object(fields) => {
-            fields
-                .get(FORGETS_WORK)
-                .is_some_and(|forgets| *forgets != Value::Bool(false))
-                || fields.values().any(asks_each_time)
+            is_cited(value)
+                || fields.iter().any(|(name, held)| match name.as_str() {
+                    FORGETS_WORK => *held != Value::Bool(false),
+                    OBJECT_ARG if is_cited(held) => false,
+                    _ => asks_each_time(held),
+                })
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
+}
+
+/// Whether `value` stands for the result of another step of its batch.
+fn is_cited(value: &Value) -> bool {
+    value.get(STEP_KEY).is_some()
 }
 
 impl Registry {
@@ -203,11 +358,27 @@ impl Registry {
         let CallArgs::Json(text) = &request.args else {
             return None;
         };
-        let stays = !decl.admin
-            && !asked_each_time(decl.name)
-            && (text.trim().is_empty()
-                || serde_json::from_str::<Value>(text).is_ok_and(|args| !asks_each_time(&args)));
+        let args = if text.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str::<Value>(text).ok()?
+        };
+        let stays = covers(decl)
+            && !asks_each_time(&args)
+            && (decl.name != RUN_BATCH || self.covers_steps(&args));
         stays.then(|| covered(source.grants))
+    }
+
+    /// Whether an accord covers the command of each step of the batch `args`.
+    fn covers_steps(&self, args: &Value) -> bool {
+        args["steps"].as_array().is_none_or(|steps| {
+            steps.iter().all(|step| {
+                step["name"]
+                    .as_str()
+                    .and_then(|name| self.decl(self.find(name)?))
+                    .is_some_and(covers)
+            })
+        })
     }
 
     /// Whether the client of `source` has an accord. One atomic read while none was given.
@@ -255,8 +426,8 @@ mod tests {
 
     /// A place out of the project, however written, is seen; a name, a sentence and a path of the
     /// project are not. Faults this test is made to see: a path in a step given as a text, a root
-    /// of the storage other than the project, a path that climbs, a command that writes out of the
-    /// project held by another, work forgotten by a value a step cites.
+    /// of the storage other than the project, a path that climbs, work forgotten by a value a step
+    /// cites, the arguments of a step cited whole.
     #[test]
     fn a_place_out_of_the_project_is_seen() {
         for out in [
@@ -266,9 +437,8 @@ mod tests {
             r#"{"path": "user:a"}"#,
             r#"{"path": "C:\\a"}"#,
             r#"{"steps": [{"name": "x.y", "args": "{\"path\": \"/tmp/a\"}"}]}"#,
-            r#"{"name": "setting.user.set", "args": {}}"#,
-            r#"{"name": "setting.save", "args": {"all": true}}"#,
-            r#"{"steps": [{"name": "editor.scene.save_as", "args": {"path": "a"}}]}"#,
+            r#"{"steps": [{"name": "x.y", "args": {"path": {"$step": 0, "pointer": "/a"}}}]}"#,
+            r#"{"steps": [{"name": "x.y", "args": {"$step": 0}}]}"#,
         ] {
             let args = serde_json::from_str::<Value>(out).unwrap_or_default();
             assert!(asks_each_time(&args), "{out}");
@@ -276,11 +446,20 @@ mod tests {
         let kept = r#"{"name": "Table: a/b", "path": "project:scenes/a", "at": [1, true, null]}"#;
         let args = serde_json::from_str::<Value>(kept).unwrap_or_default();
         assert!(args.is_object() && !asks_each_time(&args));
-        let cited = serde_json::json!({"$step": 0, "pointer": "/chosen"});
+        let cited = serde_json::json!({"$step": 0, "pointer": "/entity"});
+        let object = serde_json::json!({"steps": [{"args": {"entity": cited}}]});
+        assert!(!asks_each_time(&object), "the object a step before made");
         for (forgets, asked) in [(true.into(), true), (false.into(), false), (cited, true)] {
             let args = serde_json::json!({"steps": [{"args": {"discard": forgets}}]});
             assert_eq!(asks_each_time(&args), asked, "{args}");
         }
+    }
+
+    /// The list is sorted, as its search reads it. Fault this test is made to see: a name written
+    /// out of its place, never found.
+    #[test]
+    fn the_commands_covered_are_sorted() {
+        assert!(COVERED_COMMANDS.is_sorted());
     }
 
     /// An accord grants what waited for a person among its three classes, nothing else.
