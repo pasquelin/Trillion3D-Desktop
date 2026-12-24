@@ -162,10 +162,6 @@ pub(crate) enum PopupTold {
 
 /// A window a surface may be raised over, as the main thread last read it.
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[cfg_attr(
-    not(any(target_os = "macos", test)),
-    expect(dead_code, reason = "no line of the main thread serves there yet")
-)]
 pub(crate) struct Owner {
     pub(crate) window: WindowId,
     /// From the corner of its inner area on the desktop, the size of its frame, in points.
@@ -175,10 +171,6 @@ pub(crate) struct Owner {
 
 /// A screen, in points of the desktop.
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[cfg_attr(
-    not(any(target_os = "macos", test)),
-    expect(dead_code, reason = "no line of the main thread serves there yet")
-)]
 pub(crate) struct Screen {
     pub(crate) key: DisplayKey,
     pub(crate) whole: Rect,
