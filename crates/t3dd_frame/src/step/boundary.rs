@@ -311,7 +311,7 @@ impl ExclusiveTask for BoundaryNode {
                     }
                 }
                 if let Some(since) = rejoin {
-                    publication.rejoin(since);
+                    publication.rejoin(since, &mut lot.reserves);
                 }
             }
         }

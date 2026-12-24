@@ -678,7 +678,7 @@ fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
     for (part, room) in [(0, 16), (1, 4_096), (2, 4_096), (3, 0)] {
         feed.output
             .write(part, |case| {
-                case.transforms = t3dd_alloc::FrameBuffer::new(account, room)
+                case.transforms.open = t3dd_alloc::FrameBuffer::new(account, room)
             })
             .map_err(|_| "a case")?;
     }
@@ -691,7 +691,7 @@ fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
     let mut rooms = Vec::new();
     for part in 0..4 {
         feed.output
-            .write(part, |case| rooms.push(case.transforms.capacity()))
+            .write(part, |case| rooms.push(case.transforms.open.capacity()))
             .map_err(|_| "a case")?;
     }
     feed.close_round();
@@ -926,7 +926,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     feed.output.begin(capacity)?;
     for case in feed.output.read_in_order() {
         let case = case.value().ok_or("a case read")?;
-        assert!(case.transforms.is_empty() && case.sets.is_empty());
+        assert!(case.transforms.open.is_empty() && case.sets.open.is_empty());
     }
     feed.close_round();
     // The next publication gives those rows again, in its own step, still complete: the run
@@ -1735,6 +1735,295 @@ fn a_step_during_a_delay_allocates_nothing() {
     assert_eq!(counted, 0);
 }
 
+/// After a trim, a step that says again what a late view missed holds a record in more parts than any
+/// step since, and fills lanes the slot kept from before the trim, longer than the room: it moves no
+/// mark of the reserve, which would make every spare again in the step, makes no lane, and its
+/// records come in the order of the rows.
+#[test]
+fn a_late_step_after_a_trim_moves_no_mark() -> Outcome {
+    /// Fixed (test): the rows that move at a step, side by side in one part.
+    const MOVED: usize = 4;
+    let mut world = world(SMALL_L1D)?;
+    let rows = row_of(&mut world, ENTITIES)?;
+    let (copies, settings) = born_with_threads(3)?;
+    let copies = Some((copies, settings.decl_index()));
+    let mut bench = Bench::new(world, cased(3), &[], copies)?;
+    let first = bench.step(|_| Ok(()))?;
+    assert_eq!(first.lanes, 3, "every part holds a record");
+    let from = |at: usize| -> BTreeSet<EntityHandle> {
+        rows.iter().copied().skip(at).take(MOVED).collect()
+    };
+    // The memory of that step given back, down to what a step since needs: the slot of the lot is
+    // out, and keeps its lanes.
+    bench.lot()?.reserves.open_window();
+    let _ = bench.step(|world| shift(world, &from(0), 1.0))?;
+    let feed = Arc::clone(&bench.feed);
+    let reserves = &mut bench.lot()?.reserves;
+    let _bytes = reserves.trim((None, None), (1_000, true), &mut [], Some(&feed));
+    let marks = reserves.transforms.marks();
+    assert_eq!((marks.width, reserves.transforms.room()), (1, MOVED));
+    // What the view misses: steps of one part each, over the three parts.
+    let since = feed.cursor();
+    let mut wanted = BTreeSet::new();
+    let mut missed = 0;
+    for at in [0, 20, 40, 300, 320, 560, 580] {
+        let moved = from(at);
+        let seen = bench.step(|world| shift(world, &moved, 1.0))?;
+        assert_eq!(seen.lanes, 1, "one part holds the rows from {at}");
+        missed += seen.transforms.len();
+        wanted.extend(moved.iter().map(|entity| entity.raw().index()));
+    }
+    let lanes_made = |lot: &TrackLot| {
+        let slot = lot.slot.as_ref();
+        slot.map(|slot| slot.publication().transforms().family().grown())
+    };
+    let made = lanes_made(bench.lot()?);
+    let own = from(60);
+    wanted.extend(own.iter().map(|entity| entity.raw().index()));
+    let said = bench.play(1, |lot| {
+        shift(&mut lot.world, &own, 1.0)?;
+        let slot = lot.slot.as_mut().ok_or("the slot of the lot")?;
+        let room = &mut crate::publish::PublicationRoom::default();
+        lot.reserves
+            .ready_pieces(slot, ([missed, 0], 1), Some(&feed), room);
+        lot.set_rejoin(Some(since));
+        Ok(())
+    })?;
+    let said = said.first().ok_or("the step that says again")?;
+    let wanted: Vec<u32> = wanted.into_iter().collect();
+    assert_eq!(
+        said.instances(),
+        wanted,
+        "each row once, in the order of the rows"
+    );
+    let lot = bench.lot()?;
+    assert_eq!(lot.reserves.transforms.marks(), marks, "a mark moved");
+    assert_eq!(lot.reserves.transforms.room(), MOVED, "the room moved");
+    assert_eq!(lanes_made(lot), made, "a lane made in the step");
+    Ok(())
+}
+
+/// A trim that gives everything back leaves no room to say again in: no lane is made ready, the
+/// step that writes raises the marks.
+#[test]
+fn no_lane_is_made_ready_at_no_room() -> Outcome {
+    let account = t3dd_alloc::declare_account("test.frame.no_room")?;
+    let mut reserves = PublishReserves::default();
+    reserves.mark_placements(16, account);
+    let _bytes = reserves.trim((None, None), (0, false), &mut [], None);
+    assert_eq!(reserves.transforms.room(), 0);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+    let room = &mut crate::publish::PublicationRoom::default();
+    reserves.ready_pieces(&mut slot, ([1_000, 0], 1), None, room);
+    assert!(!reserves.holds_pieces());
+    Ok(())
+}
+
+/// The step that says again what a late view missed fails after node 9, a jump in a lane its case
+/// filled: the launch that takes the lanes back throws the round first, and the next step publishes
+/// the jump.
+#[test]
+fn a_jump_in_a_lane_of_a_failed_late_step_is_published_again() -> Outcome {
+    /// Fixed (test): the room of the lanes, many times less than the rows of the scene.
+    const ROOM: usize = 16;
+    let mut world = world(SMALL_L1D)?;
+    let rows = row_of(&mut world, ENTITIES)?;
+    let jumper = *rows.first().ok_or("a row")?;
+    let (node, feed) = bound_node(&world, 1)?;
+    let (version, _) = played(&node, &mut world, 1)?;
+    let _ = handed_over(&feed, version)?;
+    let account = t3dd_alloc::declare_account("test.frame.late_jump")?;
+    let mut reserves = PublishReserves::default();
+    reserves.mark_placements(ROOM, account);
+    let lanes = rows.len().div_ceil(ROOM);
+    reserves
+        .pieces
+        .transforms
+        .fill(lanes, &mut reserves.transforms);
+    feed.output.begin(1)?;
+    feed.output.write(0, |case| {
+        case.transforms.open = t3dd_alloc::FrameBuffer::new(account, ROOM);
+    })?;
+    feed.close_round();
+    feed.rejoin(feed.cursor(), &mut reserves);
+    world.mark_jump_now(jumper)?;
+    let all: BTreeSet<EntityHandle> = rows.iter().copied().collect();
+    shift_in::<GlobalPlacement>(&mut world, &all, 50.0, |global| &mut global.position)?;
+    let _failed = played(&node, &mut world, 2)?;
+    assert!(!world.jumped(jumper)?, "the walk cleared its bit");
+    feed.take_pieces(&mut reserves);
+    assert!(feed.pieces()?.is_empty(), "the lanes taken back");
+    let (version, _) = played(&node, &mut world, 3)?;
+    let index = jumper.raw().index();
+    let record = handed_over(&feed, version)?
+        .into_iter()
+        .find(|record| record.instance == index)
+        .ok_or("the record of the jumper")?;
+    assert!(record.has(flags::TELEPORT), "its jump lost");
+    Ok(())
+}
+
+/// The lanes made ready for a step that says again go back to the spares when that step never came,
+/// its lot cut short: the next launch takes them.
+#[test]
+fn the_lanes_of_a_late_step_that_never_came_go_back() -> Outcome {
+    let account = t3dd_alloc::declare_account("test.frame.late_cut")?;
+    let mut reserves = PublishReserves::default();
+    reserves.transforms.note_step(1, 16, account);
+    let _made = reserves.transforms.fill(8);
+    let spares = reserves.transforms.spares();
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+    let room = &mut crate::publish::PublicationRoom::default();
+    reserves.ready_pieces(&mut slot, ([64, 0], 1), None, room);
+    assert!(reserves.holds_pieces() && reserves.transforms.spares() < spares);
+    let order = crate::ring::RingOrder::new(0, 0);
+    let mut ring = crate::ring::FrameRing::new(TrackId::MAIN, 3, 4, order).map_err(|_| "a ring")?;
+    reserves.follow_ring(&mut ring);
+    assert!(!reserves.holds_pieces());
+    assert_eq!(reserves.transforms.spares(), spares);
+    Ok(())
+}
+
+/// A complete publication, opened while a view is late, leaves nothing to say again.
+#[test]
+fn a_complete_publication_leaves_nothing_to_say_again() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let _ = row_of(&mut world, ENTITIES)?;
+    let (node, feed) = bound_node(&world, 1)?;
+    feed.rejoin(
+        PublishCursor::at(world.version()),
+        &mut PublishReserves::default(),
+    );
+    let _complete = played(&node, &mut world, 1)?;
+    assert!(!feed.rejoins(), "said by the complete publication");
+    Ok(())
+}
+
+/// A step that raises the room raises the lanes made ready for the step of its lot that says again,
+/// still to come, and leaves the spares whole.
+#[test]
+fn a_rise_raises_the_lanes_made_ready() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let _ = row_of(&mut world, ENTITIES)?;
+    let (node, feed) = bound_node(&world, 1)?;
+    let (version, _) = played(&node, &mut world, 1)?;
+    let account = t3dd_alloc::declare_account("test.frame.late_rise")?;
+    let mut reserves = PublishReserves::default();
+    reserves.mark_placements(16, account);
+    let ready = &mut reserves.pieces.transforms;
+    ready.fill(2, &mut reserves.transforms);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+    let step = VersionRange::starting(version, 2);
+    let _ = feed.hand_over(Some(&mut slot), Some(step), &mut reserves)?;
+    let room = reserves.transforms.room();
+    assert!(room > 16, "the room rose");
+    assert_eq!(reserves.transforms.spares(), 3, "a spare for each step");
+    let mut ready = reserves.pieces.transforms.drain();
+    assert!(ready.all(|lane| lane.capacity() >= room));
+    Ok(())
+}
+
+/// More steps of spares asked, the marks where they were: the spares of those steps are made, and
+/// none for the lanes the slots hold already.
+#[test]
+fn more_steps_of_spares_make_no_lane_for_the_slots() -> Outcome {
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 8;
+    let account = t3dd_alloc::declare_account("test.frame.more_spares")?;
+    let mut reserves = PublishReserves::default();
+    let reserve = &mut reserves.transforms;
+    reserve.follow_ring(3, None);
+    reserve.note_step(1, 16, account);
+    let _made = reserve.fill(4);
+    for _ in 0..3 {
+        let mut slot = FrameSlot::new(TrackId::MAIN, STEPS);
+        slot.publication_mut()
+            .transforms_mut()
+            .settle(reserve, STEPS);
+    }
+    for steps in [4, 6] {
+        let _made = reserve.fill(steps);
+        assert_eq!(reserve.spares(), steps);
+    }
+    Ok(())
+}
+
+/// The lanes a consumer took and gave none for are made at the launch of the next lot of the slot,
+/// whatever moved the marks since: its step allocates nothing, the spares stay whole, and the slot
+/// tells no shape before that step.
+#[test]
+fn lanes_a_consumer_took_are_made_before_the_step() -> Outcome {
+    /// What came between the last step of the slot and the launch.
+    #[derive(Clone, Copy, Debug)]
+    enum Between {
+        Nothing,
+        Rise,
+        Trim,
+    }
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 4;
+    let account = t3dd_alloc::declare_account("test.frame.late_taken")?;
+    let case_of = || {
+        let mut case = t3dd_alloc::FrameBuffer::new(account, 64);
+        case.push(TransformRecord::default());
+        case
+    };
+    let cases = [Between::Nothing, Between::Rise, Between::Trim];
+    for (between, full) in cases
+        .into_iter()
+        .flat_map(|one| [(one, true), (one, false)])
+    {
+        let mut reserves = PublishReserves::default();
+        reserves.transforms.follow_ring(1, None);
+        let mut slot = FrameSlot::new(TrackId::MAIN, STEPS);
+        // The lanes of the slot taken for an empty vector after each lot: the second one takes the
+        // part the reserve kept for the slot.
+        for _ in 0..2 {
+            lot_of_one_step(&mut slot, &mut case_of(), &mut reserves);
+            let family = slot.publication_mut().transforms_mut().family_mut();
+            family.take_family(&mut Vec::new());
+        }
+        slot.restart(TickIndex(1));
+        let spares = reserves.transforms.spares();
+        match between {
+            Between::Nothing => {}
+            Between::Rise => {
+                reserves.transforms.note_step(1, 128, account);
+                let _made = reserves.transforms.fill(STEPS - 1);
+            }
+            Between::Trim => {
+                let _bytes = reserves.trim((None, None), (1_000, false), &mut [], None);
+            }
+        }
+        if !full {
+            // The spares away, as after a long delay.
+            let held = reserves.transforms.spares();
+            let away = &mut reserves.pieces.transforms;
+            away.fill(held, &mut reserves.transforms);
+        }
+        let told = slot.publication().transforms().family().shape();
+        reserves.make_missing(&mut slot);
+        let shape = slot.publication().transforms().family().shape();
+        assert_eq!(shape, told, "a shape told before the step: {between:?}");
+        let mut case = case_of();
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            lot_of_one_step(&mut slot, &mut case, &mut reserves);
+        });
+        assert_eq!(
+            counted, 0,
+            "a lane made in the step, spares full: {full}, between: {between:?}"
+        );
+        if full {
+            assert_eq!(
+                reserves.transforms.spares(),
+                spares,
+                "a spare lost: {between:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Three backlogs as deep as a slot holds in a ring whose stages show every step, the first read
 /// and its slot free: the launch of the next lot takes its lanes back, and the third, in a slot
 /// already taken, allocates nothing.
@@ -1817,7 +2106,7 @@ fn the_cases_past_the_parts_of_a_rise_hold_the_room() -> Outcome {
     feed.output.begin(3)?;
     for part in 0..3 {
         feed.output.write(part, |case| {
-            case.transforms = t3dd_alloc::FrameBuffer::new(account, 4);
+            case.transforms.open = t3dd_alloc::FrameBuffer::new(account, 4);
         })?;
     }
     let mut reserves = PublishReserves::default();
@@ -1828,7 +2117,7 @@ fn the_cases_past_the_parts_of_a_rise_hold_the_room() -> Outcome {
     let mut rooms = Vec::new();
     for part in 0..4 {
         feed.output
-            .write(part, |case| rooms.push(case.transforms.capacity()))?;
+            .write(part, |case| rooms.push(case.transforms.open.capacity()))?;
     }
     assert_eq!(rooms, [64, 64, 64, 0]);
     Ok(())
