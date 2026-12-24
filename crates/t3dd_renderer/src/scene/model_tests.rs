@@ -327,7 +327,11 @@ fn a_waiting_instance_keeps_the_placement_it_received() {
     let born = [row(DeltaKind::Add, entity(3, 2), 1.0)];
     assert!(step(&mut scene, 2, &gone, &born, &[placed(3)]));
     let waiting = scene.place(3);
-    assert!(matches!(waiting, Place::Waiting(_)));
+    let Place::Waiting(case) = waiting else {
+        panic!("{waiting:?}: no slot is free");
+    };
+    // The entity born, not the one whose index it takes.
+    assert_eq!(scene.waiting_generation(case), Some(2));
     assert_eq!(scene.moves_to_send().count(), 1);
     scene.sent();
     let served = scene.serve(1, &mut { GRANT });

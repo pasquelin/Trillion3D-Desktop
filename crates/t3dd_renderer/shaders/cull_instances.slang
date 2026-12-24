@@ -47,9 +47,10 @@ static const uint TALLIES = TALLY_MESHLETS_HIGH + 1;
 // neither sum wraps.
 static const uint HALF_BITS = 16;
 static const uint HALF_MASK = (1 << HALF_BITS) - 1;
-// Fixed (structure): the most meshlets of the entries: the last group of threads that tests them ends
-// before 32 bits do.
-static const uint MOST_MESHLETS = 0xFFFFFFFF - GROUP_THREADS;
+// Fixed (structure): the most meshlets of the entries: a dispatch runs whole rows of groups, and the
+// last thread of the last row that 32 bits hold is under them.
+static const uint ROW_THREADS = AXIS_GROUPS * GROUP_THREADS;
+static const uint MOST_MESHLETS = 0xFFFFFFFF / ROW_THREADS * ROW_THREADS;
 groupshared uint tallies[TALLIES];
 // The instances the group keeps, then the first of their places in the list of the view and among the
 // entries.

@@ -1,7 +1,7 @@
 //! The instants the images of the output came back at, noted by the thread of the conductor and read
 //! by the point of service once the measure is over.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 use t3dd_frame::conductor::ImageReport;
@@ -23,12 +23,18 @@ const NANOS_PER_SECOND: f64 = 1e9;
 /// Fixed (math): the images the slowest one of is read: a hundred.
 const HUNDRED: usize = 100;
 
+/// The refusal of a measure without an image.
+const NO_IMAGE: &str = "no image came back during the measure";
+
 /// The log of the images.
 #[derive(Debug)]
 pub struct ImageLog {
     returned: Box<[AtomicU64]>,
     images: AtomicUsize,
     failed: AtomicU32,
+    /// Whether the next image is the first one counted: the thread of the conductor alone writes the
+    /// counts, so that a restart falls on no image half noted.
+    restarts: AtomicBool,
 }
 
 impl ImageLog {
@@ -39,13 +45,13 @@ impl ImageLog {
             returned: (0..room).map(|_| AtomicU64::new(0)).collect(),
             images: AtomicUsize::new(0),
             failed: AtomicU32::new(0),
+            restarts: AtomicBool::new(false),
         }
     }
 
     /// Forgets the images before.
     pub fn restart(&self) {
-        self.failed.store(0, Ordering::Relaxed);
-        self.images.store(0, Ordering::Release);
+        self.restarts.store(true, Ordering::Release);
     }
 
     /// The figures of the images counted since `restart`.
@@ -55,6 +61,9 @@ impl ImageLog {
     /// Too few images, more than the room, or an image that failed: no figure is given for less than
     /// what was asked.
     pub fn figures(&self) -> Result<Value, String> {
+        if self.restarts.load(Ordering::Acquire) {
+            return Err(NO_IMAGE.to_owned());
+        }
         let images = self.images.load(Ordering::Acquire);
         let failed = self.failed.load(Ordering::Relaxed);
         if failed > 0 {
@@ -73,21 +82,32 @@ impl ImageLog {
 
 impl ImageWatch for ImageLog {
     fn image_done(&self, report: &ImageReport) {
+        let restarts = self.restarts.load(Ordering::Acquire);
+        if restarts {
+            self.failed.store(0, Ordering::Relaxed);
+        }
         if report.failed || report.consumer_fault {
             self.failed.fetch_add(1, Ordering::Relaxed);
         }
-        let rank = self.images.load(Ordering::Relaxed);
+        let rank = if restarts {
+            0
+        } else {
+            self.images.load(Ordering::Relaxed)
+        };
         if let Some(place) = self.returned.get(rank) {
             place.store(report.returned.0, Ordering::Relaxed);
         }
         self.images.store(rank + 1, Ordering::Release);
+        if restarts {
+            self.restarts.store(false, Ordering::Release);
+        }
     }
 }
 
 /// The figures of images that came back at the instants `at`, in nanoseconds.
 fn figures_of(at: &[u64]) -> Result<Value, String> {
     let (Some(first), Some(last)) = (at.first(), at.last()) else {
-        return Err("no image came back during the measure".to_owned());
+        return Err(NO_IMAGE.to_owned());
     };
     let mut intervals: Vec<f64> = at
         .iter()

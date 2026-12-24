@@ -291,7 +291,8 @@ encore : le lot qui l'apporte la donnera à ce test.
 **Bornes de cette forme** :
 
 - les vues d'un monde ont ensemble au plus 2³⁰ places d'instances ; au-delà, la déclaration est refusée ;
-- la somme préfixe des paquets candidats d'un monde tient dans 32 bits, moins 64. Les groupes d'instances
+- la somme préfixe des paquets candidats d'un monde tient dans 32 bits, par rangées entières de
+  groupes : 4 294 901 760 paquets au plus. Les groupes d'instances
   comptent aussi les retenues au-delà. S'il y en a trop, l'image ne dessine aucun paquet, et `overflow` donne le
   plus grand nombre de 32 bits. Aucun paquet n'est lu par une somme fausse. Essai
   `more_meshlets_than_a_sum_holds_are_refused`.

@@ -23,9 +23,11 @@ use crate::view::desc::{ViewDesc, ViewOutputId};
 const PAGE: u32 = 64;
 /// Fixed (structure): the most instances one may ask at once: an answer a person or a program reads.
 const PAGE_MOST: u32 = 1024;
-/// Fixed (structure): the slots a page looks at before it gives its cursor back, whatever it found:
-/// it borrows the scene from the images for that long.
-const SLOTS_LOOKED_AT: u32 = 65_536;
+/// Fixed (structure): the slots a page looks at in one loan of the scene, which an image that begins
+/// meanwhile misses.
+const SLOTS_LOOKED_AT: u32 = 4096;
+/// Fixed (structure): the loans a page takes before it gives its cursor back, whatever it found.
+const LOANS: u32 = 16;
 
 /// The arguments of `render.instance.list`.
 #[t3dd_command::command_args]
@@ -216,13 +218,13 @@ fn busy() -> CommandError {
 fn page_of(
     model: &SceneModel,
     (first, most): (u32, usize),
-    wanted: impl Fn(&HeldInstance) -> bool,
+    wanted: &impl Fn(&HeldInstance) -> bool,
 ) -> (Vec<(u32, HeldInstance)>, Option<u32>) {
     let end = model.reached();
     let looked_at: Range<u32> = first..end.min(first.saturating_add(SLOTS_LOOKED_AT));
     let mut found = Vec::new();
     for slot in looked_at.clone() {
-        if let Some(held) = model.instance(slot).filter(&wanted) {
+        if let Some(held) = model.instance(slot).filter(wanted) {
             found.push((slot, held));
             if found.len() >= most {
                 return (found, Some(slot + 1).filter(|next| *next < end));
@@ -274,12 +276,28 @@ pub(crate) fn list(
             && view.is_none_or(|view| may_show(&view, held))
     };
     let shared = scene.shared.upgrade().ok_or_else(busy)?;
-    // An image misses the scene meanwhile: read here, written after.
-    let read = shared.scene.with(|held| {
-        let page = page_of(&held.model, (slot, at(most)), wanted);
-        (page, held.model.block_slots())
-    });
-    let ((found, next), block_slots) = read.ok_or_else(busy)?;
+    // An image that begins during a loan misses the scene: each is short, and the entries are written
+    // after them all.
+    let (mut found, mut next, mut block_slots) = (Vec::new(), Some(slot), 1);
+    for loan in 0..LOANS {
+        let left = at(most).saturating_sub(found.len());
+        let Some(first) = next.filter(|_| left > 0) else {
+            break;
+        };
+        let read = shared.scene.with(|held| {
+            let page = page_of(&held.model, (first, left), &wanted);
+            (page, held.model.block_slots())
+        });
+        match read {
+            Some(((more, after), slots)) => {
+                found.extend(more);
+                (next, block_slots) = (after, slots);
+            }
+            None if loan == 0 => return Err(busy()),
+            // An image has it: the page ends here, its cursor after what was read.
+            None => break,
+        }
+    }
     let instances = found
         .iter()
         .map(|(slot, held)| entry(scene, (*slot, block_slots), held, &views))
@@ -319,13 +337,16 @@ pub(crate) fn get(
                     .instance(slot)
                     .filter(|held| entity_of(held) == Some(entity))
                     .map(|held| entry(scene, (slot, model.block_slots()), &held, &views)),
-                Place::Waiting(_) => Some(InstanceEntry {
-                    entity: entity.to_string(),
-                    device: scene.device.0,
-                    world: scene.world.to_raw().into(),
-                    mobility: NOT_RANGED.to_owned(),
-                    ..InstanceEntry::default()
-                }),
+                Place::Waiting(case) => {
+                    let generation = model.waiting_generation(case);
+                    (generation == Some(entity.raw().generation().get())).then(|| InstanceEntry {
+                        entity: entity.to_string(),
+                        device: scene.device.0,
+                        world: scene.world.to_raw().into(),
+                        mobility: NOT_RANGED.to_owned(),
+                        ..InstanceEntry::default()
+                    })
+                }
                 Place::None => None,
             }
         });

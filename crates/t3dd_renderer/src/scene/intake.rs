@@ -407,8 +407,8 @@ impl DeviceScene {
         } else {
             self.left_out = true;
         }
-        let uploads =
-            (changed || link.uploads() || self.carried_from.is_some()) && self.card.waits();
+        let asked = link.take_upload_asked() || link.uploads();
+        let uploads = (changed || asked || self.carried_from.is_some()) && self.card.waits();
         link.set_uploads(uploads);
         if (uploads || changed || lot.has_work()) && self.carried_from.is_none() {
             self.carried_from = Some(lot.serial);
@@ -541,7 +541,7 @@ impl DeviceScene {
             None => served.again = true,
         }
         if card.waits() {
-            link.set_uploads(true);
+            link.ask_upload();
             served.wants_image = true;
         }
         served.wants_image |= late || model.has_changes();

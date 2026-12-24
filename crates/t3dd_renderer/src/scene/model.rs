@@ -361,6 +361,12 @@ impl SceneModel {
         })
     }
 
+    /// The generation of the entity that waits in the place `case` for a slot.
+    pub fn waiting_generation(&self, case: u32) -> Option<u32> {
+        let held = self.case(case).filter(|held| held.used)?;
+        Some(held.delta.entity_generation)
+    }
+
     /// The slots of a block.
     pub fn block_slots(&self) -> u32 {
         self.setup.block_slots.max(1)

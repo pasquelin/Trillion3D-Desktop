@@ -62,8 +62,8 @@ pub struct MeshEntry {
     pub bytes: u64,
     /// The instances that name it, one more for a name registered.
     pub users: u32,
-    /// The name it is registered under, and the shape registered.
-    registered: Option<(NameKey, MeshShape)>,
+    /// The name it is registered under, the shape registered, and how many times it was asked.
+    registered: Option<(NameKey, MeshShape, u64)>,
     /// Whether it is listed among those nobody uses.
     idle: bool,
 }
@@ -71,7 +71,7 @@ pub struct MeshEntry {
 impl MeshEntry {
     /// The name it is registered under.
     pub fn name(&self) -> Option<NameKey> {
-        self.registered.map(|(name, _)| name)
+        self.registered.map(|(name, ..)| name)
     }
 
     /// Whether the build of `work` is the one it waits for: a name may have been given another
@@ -272,13 +272,20 @@ impl MeshTable {
         Some(mesh)
     }
 
-    /// Registers `shape` under `name`, or gives the name another shape. Its place. Off the image.
+    /// Registers `shape` under `name`, or gives the name another shape. The same shape whose build
+    /// failed is built again when `asked`, the times it was asked, is another one. Its place. Off the
+    /// image.
     ///
     /// # Errors
     ///
     /// The table full; another name of the same fingerprint, nothing changed.
-    pub fn register(&mut self, name: NameKey, shape: MeshShape) -> Result<u32, RegisterRefused> {
-        self.register_at(MeshKey::of_name(name), name, shape)
+    pub fn register(
+        &mut self,
+        name: NameKey,
+        shape: MeshShape,
+        asked: u64,
+    ) -> Result<u32, RegisterRefused> {
+        self.register_at(MeshKey::of_name(name), name, (shape, asked))
     }
 
     /// The same, the fingerprint of the name being `key`.
@@ -286,7 +293,7 @@ impl MeshTable {
         &mut self,
         key: MeshKey,
         name: NameKey,
-        shape: MeshShape,
+        (shape, asked): (MeshShape, u64),
     ) -> Result<u32, RegisterRefused> {
         let held = self.ranks.get(&key).copied();
         let mesh = match held {
@@ -305,17 +312,23 @@ impl MeshTable {
             .and_then(Option::as_mut)
             .ok_or(RegisterRefused::Full)?;
         match entry.registered {
-            Some((held, _)) if held != name => {
+            Some((held, ..)) if held != name => {
                 return Err(RegisterRefused::SameFingerprint { held });
             }
-            Some((_, held)) if held.same_bits(&shape) => return Ok(mesh),
+            Some((_, held, before))
+                if held.same_bits(&shape)
+                    && (before == asked || !matches!(entry.state, MeshState::Failed(_))) =>
+            {
+                entry.registered = Some((name, shape, asked));
+                return Ok(mesh);
+            }
             Some(_) => {}
             None => entry.users = entry.users.saturating_add(1),
         }
         // Wanted already, it is listed. One listed twice, its name forgotten then given again, is
         // handed once: being built then, it is no longer wanted.
         let listed = matches!(entry.state, MeshState::Wanted(_));
-        entry.registered = Some((name, shape));
+        entry.registered = Some((name, shape, asked));
         entry.state = MeshState::Wanted(shape);
         self.revision = self.revision.wrapping_add(1);
         if !listed {
@@ -334,7 +347,7 @@ impl MeshTable {
             };
             if entry
                 .registered
-                .is_none_or(|(name, _)| names.get(name).is_some())
+                .is_none_or(|(name, ..)| names.get(name).is_some())
             {
                 continue;
             }
@@ -349,9 +362,9 @@ impl MeshTable {
             self.release(mesh);
         }
         let before = self.refused;
-        for (name, shape) in names.iter() {
+        for (name, shape, asked) in names.iter() {
             // Two names of one fingerprint are refused where they are registered.
-            let _ = self.register(name, shape);
+            let _ = self.register(name, shape, asked);
         }
         // The same names, asked again until they have a place, ask no more room each time.
         let unplaced = self.refused.saturating_sub(before);
@@ -556,18 +569,18 @@ mod tests {
         table.grow(4);
         let key = MeshKey::of_name(first);
         let shape = MeshShape::sphere(1.0);
-        let Ok(mesh) = table.register(first, shape) else {
+        let Ok(mesh) = table.register(first, shape, 0) else {
             panic!("a name in an empty table");
         };
         assert_eq!(
-            table.register_at(key, second, MeshShape::sphere(2.0)),
+            table.register_at(key, second, (MeshShape::sphere(2.0), 0)),
             Err(RegisterRefused::SameFingerprint { held: first })
         );
         assert_eq!(
             table.get(mesh).map(|entry| entry.state),
             Some(MeshState::Wanted(shape))
         );
-        assert_eq!(table.register(first, MeshShape::sphere(3.0)), Ok(mesh));
+        assert_eq!(table.register(first, MeshShape::sphere(3.0), 0), Ok(mesh));
         assert_eq!(table.get(mesh).map(|entry| entry.users), Some(1));
     }
 
@@ -621,5 +634,33 @@ mod tests {
         meshes.release(mesh);
         meshes.retire_idle(1, |_, _| ());
         assert!(meshes.is_empty());
+    }
+
+    /// A shape whose build failed is built again when it is asked again, and then alone: another name
+    /// that comes tries nothing. Faults to see failing: the state left failed; the build tried again at
+    /// each change of the names.
+    #[test]
+    fn a_failed_mesh_is_built_again_once_asked_again() {
+        let (Ok(rock), Ok(tree)) = (NameKey::new("rock"), NameKey::new("tree")) else {
+            panic!("two names");
+        };
+        let mut names = NamedMeshes::default();
+        assert_eq!(names.set(rock, MeshShape::sphere(1.0)), Ok(()));
+        let mut meshes = table(4);
+        assert!(meshes.follow_names(&names, |_| ()));
+        let mesh = meshes.acquire(MeshKey::of_name(rock));
+        let works = |meshes: &mut MeshTable| {
+            let mut works = Vec::new();
+            meshes.take_wanted(|work| works.push(work.mesh));
+            works
+        };
+        assert_eq!(works(&mut meshes), [mesh]);
+        assert!(meshes.built(mesh, Err(crate::codes::MESH_INVALID)));
+        assert_eq!(names.set(tree, MeshShape::sphere(2.0)), Ok(()));
+        assert!(meshes.follow_names(&names, |_| ()));
+        assert!(!works(&mut meshes).contains(&mesh));
+        assert_eq!(names.set(rock, MeshShape::sphere(1.0)), Ok(()));
+        assert!(meshes.follow_names(&names, |_| ()));
+        assert_eq!(works(&mut meshes), [mesh]);
     }
 }

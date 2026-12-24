@@ -3,7 +3,6 @@
 
 use t3dd_base::NameKey;
 use t3dd_collections::FastMap;
-use t3dd_ecs::SameBits as _;
 
 use super::delta::MeshKey;
 use crate::component::MeshShape;
@@ -11,7 +10,8 @@ use crate::component::MeshShape;
 /// The shapes registered, by name.
 #[derive(Clone, Debug, Default)]
 pub struct NamedMeshes {
-    names: Vec<(NameKey, MeshShape)>,
+    /// Each with how many times its shape was asked: one that could not be built is tried again.
+    names: Vec<(NameKey, MeshShape, u64)>,
     /// The rank in the list of the name of each fingerprint.
     ranks: FastMap<MeshKey, usize>,
     /// Raised by each change; zero before the first.
@@ -19,7 +19,8 @@ pub struct NamedMeshes {
 }
 
 impl NamedMeshes {
-    /// Registers `shape` under `name`, in place of the one it had.
+    /// Registers `shape` under `name`, in place of the one it had. The same again asks that a scene
+    /// where its build failed tries once more.
     ///
     /// # Errors
     ///
@@ -32,12 +33,14 @@ impl NamedMeshes {
     fn set_at(&mut self, key: MeshKey, name: NameKey, shape: MeshShape) -> Result<(), NameKey> {
         let rank = self.ranks.get(&key).copied();
         match rank.and_then(|rank| self.names.get_mut(rank)) {
-            Some((held, _)) if *held != name => return Err(*held),
-            Some((_, held)) if held.same_bits(&shape) => return Ok(()),
-            Some((_, held)) => *held = shape,
+            Some((held, ..)) if *held != name => return Err(*held),
+            Some((_, held, asked)) => {
+                *held = shape;
+                *asked = asked.wrapping_add(1);
+            }
             None => {
                 self.ranks.insert(key, self.names.len());
-                self.names.push((name, shape));
+                self.names.push((name, shape, 0));
             }
         }
         self.revision = self.revision.wrapping_add(1);
@@ -52,7 +55,7 @@ impl NamedMeshes {
     pub fn check(&self, name: NameKey) -> Result<(), NameKey> {
         let rank = self.ranks.get(&MeshKey::of_name(name)).copied();
         match rank.and_then(|rank| self.names.get(rank)) {
-            Some((held, _)) if *held != name => Err(*held),
+            Some((held, ..)) if *held != name => Err(*held),
             _ => Ok(()),
         }
     }
@@ -61,8 +64,8 @@ impl NamedMeshes {
     pub fn remove(&mut self, name: NameKey) -> Option<MeshShape> {
         let rank = self.rank(name)?;
         self.ranks.remove(&MeshKey::of_name(name));
-        let (_, shape) = self.names.swap_remove(rank);
-        if let Some((moved, _)) = self.names.get(rank) {
+        let (_, shape, _) = self.names.swap_remove(rank);
+        if let Some((moved, ..)) = self.names.get(rank) {
             self.ranks.insert(MeshKey::of_name(*moved), rank);
         }
         self.revision = self.revision.wrapping_add(1);
@@ -80,8 +83,8 @@ impl NamedMeshes {
         Some(self.names.get(self.rank(name)?)?.1)
     }
 
-    /// The names and their shapes.
-    pub fn iter(&self) -> impl Iterator<Item = (NameKey, MeshShape)> + '_ {
+    /// The names, their shapes, and how many times each shape was asked.
+    pub fn iter(&self) -> impl Iterator<Item = (NameKey, MeshShape, u64)> + '_ {
         self.names.iter().copied()
     }
 
@@ -99,17 +102,17 @@ mod tests {
         NameKey::new(text).unwrap_or_else(|error| panic!("{text}: {error}"))
     }
 
-    /// A shape given again changes nothing; another one does; a name taken away is not found. Fault
-    /// to see failing: the number raised by the same shape, which builds the mesh again.
+    /// A name keeps the last shape given, asked again or changed: the scenes are told of both; a name
+    /// taken away is not found. Fault to see failing: the number not raised by the same shape, whose
+    /// build that failed is never tried again.
     #[test]
     fn a_name_keeps_its_last_shape() {
         let mut names = NamedMeshes::default();
         assert_eq!(names.set(name("rock"), MeshShape::sphere(1.0)), Ok(()));
         let before = names.revision();
         assert_eq!(names.set(name("rock"), MeshShape::sphere(1.0)), Ok(()));
-        assert_eq!(names.revision(), before);
-        assert_eq!(names.set(name("rock"), MeshShape::sphere(2.0)), Ok(()));
         assert_ne!(names.revision(), before);
+        assert_eq!(names.set(name("rock"), MeshShape::sphere(2.0)), Ok(()));
         assert_eq!(names.get(name("rock")), Some(MeshShape::sphere(2.0)));
         assert_eq!(names.remove(name("rock")), Some(MeshShape::sphere(2.0)));
         assert_eq!(names.remove(name("rock")), None);

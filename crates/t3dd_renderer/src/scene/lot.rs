@@ -138,8 +138,11 @@ pub struct SceneLink {
     applied: AtomicU64,
     /// The arrays they were recorded over.
     over: AtomicU64,
-    /// Whether an array has bytes the card does not have.
+    /// Whether the image under way sends bytes of the arrays: written by the heads alone, so that
+    /// the passes of an image all read one answer.
     uploads: AtomicBool,
+    /// Whether the point of service has bytes for the next image that reaches the scene.
+    upload_asked: AtomicBool,
     /// The records the upload ring had no room for, in the image under way.
     refused: AtomicU32,
     /// The bytes the passes of the image under way put in the upload ring.
@@ -168,6 +171,7 @@ impl SceneLink {
             applied: AtomicU64::new(0),
             over: AtomicU64::new(0),
             uploads: AtomicBool::new(false),
+            upload_asked: AtomicBool::new(false),
             refused: AtomicU32::new(0),
             sent: AtomicU64::new(0),
             sent_before: AtomicU64::new(0),
@@ -199,7 +203,17 @@ impl SceneLink {
         self.missed.swap(false, Ordering::Relaxed)
     }
 
-    /// Says whether an array has bytes to send. Relaxed, as every word here: the nodes of the
+    /// Asks the next head that reaches the scene to send the bytes an array has. Off the image.
+    pub fn ask_upload(&self) {
+        self.upload_asked.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::ask_upload`] was called since the last head that asked it.
+    pub fn take_upload_asked(&self) -> bool {
+        self.upload_asked.swap(false, Ordering::Relaxed)
+    }
+
+    /// Says whether an array has bytes to send. By the head. Relaxed, as every word here: the nodes of the
     /// image order the writing and the readings.
     pub fn set_uploads(&self, waits: bool) {
         self.uploads.store(waits, Ordering::Relaxed);
@@ -344,5 +358,17 @@ mod tests {
         lot.clear_steps();
         lot.add_step([&[][..], &rows[..]].into_iter(), 4);
         assert_eq!((lot.plan.records(), lot.plan.lost()), (4, 0));
+    }
+
+    /// The bytes the point of service asks to send wait for a head: the passes of the image under way
+    /// keep the answer they had, and one head alone takes the demand. Fault to see failing: the point of
+    /// service writing the word the passes read.
+    #[test]
+    fn an_upload_asked_waits_for_the_next_head() {
+        let link = SceneLink::new(core::num::NonZeroUsize::MIN, 0);
+        link.ask_upload();
+        assert!(!link.uploads());
+        assert!(link.take_upload_asked());
+        assert!(!link.take_upload_asked());
     }
 }
