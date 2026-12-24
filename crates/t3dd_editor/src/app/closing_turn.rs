@@ -6,7 +6,7 @@ use super::*;
 pub(super) struct ClosingTurn<'a, 't> {
     running: &'a mut Running,
     turn: &'a LoopTurn<'t>,
-    /// Whether the self-test runs: it answers the question the system would show.
+    /// Whether the self-test runs: it answers itself the question the system would show.
     #[cfg(feature = "self-test")]
     pub(super) testing: bool,
 }
@@ -46,10 +46,10 @@ impl closing::CloseWindow for ClosingTurn<'_, '_> {
     }
 
     fn does(&mut self, next: CloseNext) {
-        // The test keeps the scene open, as Cancel does.
+        // The test answers it by a step of its own ([`crate::selftest::Gesture::AnswerClose`]).
         #[cfg(feature = "self-test")]
         if self.testing && matches!(next, CloseNext::Show(_)) {
-            self.running.scene_ask = Some(asks::answered_now(asks::Keep::Stay));
+            self.running.scene_ask = Some(asks::unanswered());
             self.running.woken = true;
             return;
         }

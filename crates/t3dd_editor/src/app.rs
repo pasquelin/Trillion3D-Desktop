@@ -499,11 +499,25 @@ pub(crate) fn begin_host(
 /// What a wake of the host does to `window`, in its order: what came read first (`serve`, which
 /// lowers the permit of the wake, whether anything moved), then whether the entry point serves read
 /// (`follow_link`). A change of the link told before the lowering is read after it; one told after
-/// it raises the permit again and wakes the loop: never lost.
-fn host_woken<W>(window: &mut W, serve: fn(&mut W) -> bool, follow_link: fn(&mut W)) -> bool {
+/// it raises the permit again and wakes the loop: never lost. When something moved, `follows` (what
+/// the next boundary reads, [`follows_now`]) is raised: a setting is followed with no command to
+/// wait for.
+fn host_woken<W>(
+    window: &mut W,
+    serve: fn(&mut W) -> bool,
+    follow_link: fn(&mut W),
+    follows: fn(&mut W) -> &mut bool,
+) -> bool {
     let moved = serve(window);
     follow_link(window);
+    *follows(window) |= moved;
     moved
+}
+
+/// Whether a boundary that applied `applied` calls follows what they changed: some were applied, or
+/// something moved outside them since the last one.
+fn follows_now(applied: u32, moved_outside: bool) -> bool {
+    applied > 0 || moved_outside
 }
 
 /// The host of the engine once joined, or what the editor opens with in its place.
@@ -1550,8 +1564,8 @@ struct Running {
     hand: Hand,
     /// The flight of the camera on the keys while a button holds it (`navigation.rs`).
     flight: Flight,
-    /// Another document came in front, or a world was made, since the last boundary: the rows of
-    /// the menus, the hand and the choice follow.
+    /// Another document came in front, a world was made, or a setting of the host moved, since the
+    /// last boundary: the rows of the menus, the hand, the choice and what follows a setting do.
     moved_outside: bool,
     /// The entity whose name the field of the properties is typed for: the one chosen when its edit
     /// began, which the name kept names again.
@@ -2726,8 +2740,8 @@ impl Running {
         self.session.editor.scroll_ends = self.inputs.scroll_ends;
         let before = self.shown_by_panels();
         self.fly();
-        // Another document came in front, or a world was made, since: the rows of the menus
-        // follow it.
+        // Another document came in front, a world was made or a setting moved, since: what shows
+        // or follows them does.
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.apply_calls();
         // What shows what is kept follows it only when a write moved it (a count, never a
@@ -2784,7 +2798,7 @@ impl Running {
         if std::mem::take(&mut self.session.editor.log_cleared) {
             self.log.clear();
         }
-        if applied == 0 && !moved_outside {
+        if !follows_now(applied, moved_outside) {
             return applied;
         }
         // Another entity chosen while a name is typed: the edit ends, the name kept for the one
@@ -3356,10 +3370,10 @@ impl Running {
             return;
         }
         self.navigation_version = followed.version();
-        // The keys of the profile at once; a flight under way ends, what holds it may differ.
+        // The keys of the profile at once. A flight under way goes on: the button or the keys that
+        // hold it end it when they come up, whatever the profile says now.
         let keys = self.scheme().keys();
         self.session.shortcuts.follow_profile(keys);
-        self.flight.end();
         self.take_speeds();
         self.layer_stale = true;
         self.woken = true;
@@ -4835,6 +4849,11 @@ impl Running {
                 return;
             }
         };
+        // The end of the command that opened it, or that forgot the changes of the one before.
+        #[cfg(feature = "self-test")]
+        {
+            self.world_made = true;
+        }
         if rescued {
             let editor = &mut self.session.editor;
             editor.history.mark_unsaved();
@@ -7587,9 +7606,11 @@ impl Running {
 
     /// Reads what came from the host ([`host_woken`]); when something moved, the language the host
     /// holds now, written from the window, a terminal or a program, followed at once, whether a
-    /// command was applied or not, and an image asked.
+    /// command was applied or not, and an image asked, whose boundary follows every other setting.
     fn read_host(&mut self) {
-        if host_woken(self, Self::serve_settings, Self::follow_link) {
+        if host_woken(self, Self::serve_settings, Self::follow_link, |window| {
+            &mut window.moved_outside
+        }) {
             self.follow_language();
             self.woken = true;
         }
@@ -10804,7 +10825,10 @@ impl App {
         self.cadence.composed(on_screen);
         let barred = Instant::now();
         #[cfg(feature = "self-test")]
-        let fingerprint = testing.then(|| space::fingerprint(&running.frame, view));
+        let fingerprint = testing.then(|| {
+            let pill = running.debugging.reach(&running.inputs.look);
+            space::fingerprint(&running.frame, view, pill)
+        });
         // A window covered is given no image by the system: the image composed is not presented.
         // Handed over to the thread of presentation, never waiting for the screen.
         let shown = if on_screen {
@@ -14615,6 +14639,7 @@ mod tests {
     struct LinkWindow {
         wake: std::sync::Arc<crate::engine_host::HostWake>,
         shown: bool,
+        follows: bool,
     }
 
     /// A wake of the host whose entry point opens while the window reads: the permit raised by an
@@ -14626,7 +14651,11 @@ mod tests {
         let wake = crate::engine_host::HostWake::new();
         // An answer came: the permit is up, its one event of the loop on its way.
         wake.wake();
-        let mut window = LinkWindow { wake, shown: false };
+        let mut window = LinkWindow {
+            wake,
+            shown: false,
+            follows: false,
+        };
         let serve = |window: &mut LinkWindow| {
             // The entry point opens as the window reads: the permit is up, no event comes.
             window.wake.set_link_open(true);
@@ -14634,8 +14663,56 @@ mod tests {
             false
         };
         let follow = |window: &mut LinkWindow| window.shown = window.wake.link_open();
-        assert!(!host_woken(&mut window, serve, follow));
+        assert!(!host_woken(&mut window, serve, follow, |window| {
+            &mut window.follows
+        }));
         assert!(window.shown, "the status bar says the link open");
+        assert!(!window.follows, "no setting moved");
+    }
+
+    /// A setting another program writes in the host is followed at the next boundary, which applies
+    /// no command. Fault posed: what moved not told to the boundary, and the new key of the boost
+    /// waits for the next command (the first step of a flight).
+    #[test]
+    fn a_setting_moved_in_the_host_is_followed_with_no_command() {
+        struct Served {
+            session: Session,
+            link: crate::engine_host::EngineHostLink,
+            follows: bool,
+        }
+        use crate::settings::{BoostKey, NavigationSettings};
+        let (mut turn, _host, session, link) = crate::test_kit::opened_on_host(0);
+        let mut window = Served {
+            session,
+            link,
+            follows: false,
+        };
+        let navigation = |window: &Served| {
+            let followed = &window.session.settings.followed().navigation;
+            (followed.version(), followed.now().boost_key)
+        };
+        let before = navigation(&window);
+        assert_eq!(before.1, BoostKey::Shift);
+        let mut agent = turn.link();
+        let name = NavigationSettings::BOOST_KEY_NAME;
+        let _ = agent.call(
+            "setting.set",
+            &format!(r#"{{"name":"{name}","value":"alt"}}"#),
+        );
+        let moved = crate::test_kit::until(|| {
+            while agent.next_answer().is_some() {}
+            host_woken(
+                &mut window,
+                |window| window.session.serve_settings(&mut window.link),
+                |_| {},
+                |window| &mut window.follows,
+            );
+            navigation(&window).1 == BoostKey::Alt
+        });
+        assert!(moved, "the host gave the new value");
+        assert_ne!(navigation(&window).0, before.0);
+        assert!(follows_now(0, window.follows), "no command to wait for");
+        assert!(!follows_now(0, false), "nothing moved, nothing to follow");
     }
 
     /// A failure met at every image is said once, then again only after a success. Fault caught: the

@@ -175,6 +175,7 @@ pub(super) fn report_image(
                     .is_some_and(|pane| pane.window.is_visible()),
                 busy: running.busy_counts(),
                 dialog: running.question.is_some(),
+                close_asked: running.scene_ask.is_some(),
                 windows: WindowKind::ALL
                     .map(|kind| running.windows.iter().any(|window| window.kind == kind)),
                 modules: std::array::from_fn(|place| {
@@ -428,6 +429,15 @@ impl App {
                     return Err("no question open".to_owned());
                 }
                 running.answer_question(index == 0);
+                Ok(())
+            }
+            Gesture::AnswerClose(answer) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.scene_ask.is_none() {
+                    return Err("no question of a close open".to_owned());
+                }
+                running.scene_ask = Some(crate::asks::answered_now(answer));
+                running.woken = true;
                 Ok(())
             }
             Gesture::InWindow(kind, part) => {
