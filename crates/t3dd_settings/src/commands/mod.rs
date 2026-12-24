@@ -75,7 +75,12 @@ pub use search::{NameOrder, SettingsSearch, declaration_lacks};
 pub use service::{
     PendingCommonReload, PendingReload, SettingsService, UserSave, invocation_of, invocation_word,
 };
-pub use session::MASKED_PLAN;
+// The functions `memory.pressure.simulate` shares with `setting.fact.simulate` and
+// `setting.fact.clear`: one simulated value of a fact, whatever the command.
+pub use admin_writes::{fact_clear_check, fact_simulate_check};
+pub use session::{
+    MASKED_PLAN, clear_facts, clear_facts_plan, simulate_facts, simulate_facts_plan,
+};
 pub use set::commands::{AUTHOR_ERRORS, FILE_WRITE_ERRORS, LIST_ERRORS, READ_ERRORS};
 pub use set::{SETTING_COMMANDS, commands};
 pub use topics::{

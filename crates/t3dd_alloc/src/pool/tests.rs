@@ -746,3 +746,78 @@ fn each_value_is_dropped_once() -> Outcome {
     }
     Ok(())
 }
+
+/// The cards of the pools under `account`: the directory is the one of the process, shared by
+/// the tests that run together.
+fn cards_of(account: MemoryAccount) -> Vec<PoolStats> {
+    pools().filter(|card| card.account == account).collect()
+}
+
+#[test]
+fn the_directory_shows_each_living_pool_under_its_tag() -> Outcome {
+    let account = declare_account("test.pool.directory")?;
+    let grows = limits(PoolLayout::Blocks, 16, 1, 1024, PoolOverflow::GrowAndReport);
+    let mut first = Pool::<u32>::new(account, grows)?;
+    let second = Pool::<u32>::new(
+        account,
+        limits(PoolLayout::Flat, 16, 2, 2, PoolOverflow::Refuse),
+    )?;
+    let cards = cards_of(account);
+    assert_eq!(cards.len(), 2);
+    assert!(cards.contains(&first.stats()) && cards.contains(&second.stats()));
+
+    // A growth, blocks given back and new limits are shown at once.
+    let handles = fill(&mut first, 0..33)?;
+    assert_eq!(first.stats().growths, 2);
+    assert!(cards_of(account).contains(&first.stats()));
+    for handle in &handles {
+        first.remove(*handle);
+    }
+    assert!(first.release_free_blocks() > 0);
+    assert!(cards_of(account).contains(&first.stats()));
+    first.set_limits(512, PoolOverflow::GrowAndReport)?;
+    assert!(cards_of(account).contains(&first.stats()));
+
+    drop(first);
+    assert_eq!(cards_of(account), [second.stats()]);
+    drop(second);
+    assert_eq!(cards_of(account), []);
+    Ok(())
+}
+
+#[test]
+fn the_directory_holds_more_pools_than_a_page() -> Outcome {
+    let account = declare_account("test.pool.many")?;
+    let one = limits(PoolLayout::Flat, 1, 1, 1, PoolOverflow::Refuse);
+    let many = (0..200)
+        .map(|_| Pool::<u8>::new(account, one))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(cards_of(account).len(), many.len());
+    Ok(())
+}
+
+#[test]
+fn publishing_pool_counts_costs_nothing_per_insert() -> Outcome {
+    let account = declare_account("test.pool.publish_cost")?;
+    let mut pool = Pool::<u32>::new(
+        account,
+        limits(PoolLayout::Blocks, 1024, 1, 4, PoolOverflow::GrowAndReport),
+    )?;
+    let written = || directory::PUBLISHED.with(core::cell::Cell::get);
+    let before = written();
+    let handles = fill(&mut pool, 0..1024)?;
+    for handle in handles.iter().skip(24) {
+        pool.remove(*handle);
+    }
+    assert_eq!(
+        written(),
+        before,
+        "an insertion or a removal wrote the card"
+    );
+    assert_eq!(cards_of(account)[0].live, 0, "not published yet");
+    pool.publish_counts();
+    assert_eq!(written(), before + 1);
+    assert_eq!(cards_of(account), [pool.stats()]);
+    assert_eq!(cards_of(account)[0].live, 24);
+    Ok(())
+}

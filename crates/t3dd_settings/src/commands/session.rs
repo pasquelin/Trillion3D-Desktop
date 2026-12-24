@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 
+use t3dd_alloc::MemoryPressure;
 use t3dd_base::ErrorCode;
 use t3dd_command::{CommandError, InvocationId, ObserveCtx, Plan};
 
@@ -31,7 +32,7 @@ use crate::commands::observe::{
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, ReloadTarget, Source, TakesEffect};
-use crate::fact::FactSet;
+use crate::fact::{FactSet, FactValue, fact_names};
 use crate::file::read_command_line;
 use crate::index::{Lookup, SettingKey};
 use crate::registry::SettingsRegistry;
@@ -1025,8 +1026,37 @@ fn facts_result(outcome: ReplyOutcome) -> Result<FactsResult, CommandError> {
     }
 }
 
-/// `setting.fact.simulate`: `facts` replace those of the machine for the session.
-pub(crate) fn simulate_facts(
+/// The level the simulated fact `memory.pressure` names in `facts`, when they hold it: refused
+/// when it is no level, since the trims and the settings then see one value.
+fn simulated_level(facts: &FactSet) -> Result<Option<MemoryPressure>, CommandError> {
+    let Some((_, value)) = facts.members(fact_names::MEMORY_PRESSURE).next() else {
+        return Ok(None);
+    };
+    MemoryPressure::ALL
+        .into_iter()
+        .find(|level| matches!(value, FactValue::Text(text) if **text == *level.as_str()))
+        .map(Some)
+        .ok_or_else(|| {
+            failure(
+                codes::ARGUMENT_INVALID,
+                format!(
+                    "`{}` takes {}",
+                    fact_names::MEMORY_PRESSURE,
+                    MemoryPressure::ALL.map(MemoryPressure::as_str).join(", ")
+                ),
+            )
+        })
+}
+
+/// `setting.fact.simulate`, and `memory.pressure.simulate`, its alias on the fact
+/// `memory.pressure`: `facts` replace those of the machine for the session, in development only.
+/// The level of `memory.pressure` lands in the one simulated value of `t3dd_alloc`, which the
+/// trims read.
+///
+/// # Errors
+///
+/// `command.unsupported_in_mode` in a shipped game; the refusal of a fact that does not read.
+pub fn simulate_facts(
     service: &mut SettingsService,
     call: InvocationId,
     commands: &t3dd_command::Registry,
@@ -1034,7 +1064,60 @@ pub(crate) fn simulate_facts(
 ) -> Result<FactsResult, CommandError> {
     development_only(service.registry())?;
     let set = facts_of(service.registry(), facts)?;
-    facts_result(service.simulate_facts(call, commands, set))
+    let level = simulated_level(&set)?;
+    let result = facts_result(service.simulate_facts(call, commands, set))?;
+    Ok(match level {
+        Some(_) => put_simulated_pressure(level, result),
+        None => result,
+    })
+}
+
+/// Puts `level` in the one simulated pressure. A fact equal to the one read applies nothing in
+/// the settings, yet the simulation changed what the trims see: it then counts in `result`.
+fn put_simulated_pressure(level: Option<MemoryPressure>, mut result: FactsResult) -> FactsResult {
+    let (_read, before) = t3dd_alloc::pressure_parts();
+    t3dd_alloc::simulate_pressure(level);
+    if before != level && result.applied == 0 && result.waiting == 0 {
+        result.applied = 1;
+    }
+    result
+}
+
+/// The plan of `simulate_facts`: the facts replaced and the settings that read them.
+///
+/// # Errors
+///
+/// Those of `simulate_facts`.
+pub fn simulate_facts_plan(ctx: &ObserveCtx<'_>, facts: &[FactArg]) -> Result<Plan, CommandError> {
+    plan_of_write(
+        ctx,
+        (MarkedTargets::Facts(facts), MarkedChange::Facts(facts)),
+        |service| simulate_plan(service.registry(), facts),
+        || {
+            let facts: Vec<&str> = facts.iter().map(|fact| fact.name.as_str()).collect();
+            format!("facts simulated: {}", facts.join(", "))
+        },
+    )
+}
+
+/// The plan of `clear_facts`: the facts given back and the settings that read them.
+///
+/// # Errors
+///
+/// The refusal of the marks of the plan.
+pub fn clear_facts_plan(ctx: &ObserveCtx<'_>, names: &[String]) -> Result<Plan, CommandError> {
+    plan_of_write(
+        ctx,
+        (
+            MarkedTargets::FactNames(names),
+            MarkedChange::FactsBack(names),
+        ),
+        |service| Ok(clear_plan_of(service, names)),
+        || match names {
+            [] => String::from("every simulated fact given back to the machine"),
+            names => format!("facts given back to the machine: {}", names.join(", ")),
+        },
+    )
 }
 
 /// The plan of `setting.fact.simulate`: the facts replaced, the settings that read them.
@@ -1044,22 +1127,36 @@ pub(crate) fn simulate_plan(
 ) -> Result<Plan, CommandError> {
     development_only(registry)?;
     let set = facts_of(registry, facts)?;
+    // The plan refuses the level that `simulate_facts` refuses.
+    simulated_level(&set)?;
     Ok(facts_plan(registry, set.iter().map(|(name, _)| name)))
 }
 
-/// `setting.fact.clear`: the simulated facts `names` (all when empty) take back the values of
-/// the machine.
-pub(crate) fn clear_facts(
+/// `setting.fact.clear`, and `memory.pressure.simulate` with `none`: the simulated facts `names`
+/// (all when empty) take back the values of the machine; the pressure is the one read again.
+///
+/// # Errors
+///
+/// The refusal of the settings service.
+pub fn clear_facts(
     service: &mut SettingsService,
     call: InvocationId,
     commands: &t3dd_command::Registry,
     names: &[String],
 ) -> Result<FactsResult, CommandError> {
-    facts_result(service.clear_simulated(call, commands, names))
+    let result = facts_result(service.clear_simulated(call, commands, names))?;
+    let held = service.simulated_facts();
+    if !held
+        .iter()
+        .any(|(name, _)| **name == *fact_names::MEMORY_PRESSURE)
+    {
+        return Ok(put_simulated_pressure(None, result));
+    }
+    Ok(result)
 }
 
 /// The plan of `setting.fact.clear`.
-pub(crate) fn clear_facts_plan(service: &SettingsService, names: &[String]) -> Plan {
+pub(crate) fn clear_plan_of(service: &SettingsService, names: &[String]) -> Plan {
     let given = service
         .simulated_facts()
         .iter()

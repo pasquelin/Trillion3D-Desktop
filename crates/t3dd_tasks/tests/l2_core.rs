@@ -539,3 +539,91 @@ fn the_shelf_of_steps_is_taken_by_the_service_while_a_run_is_open() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
+
+/// Fixed (test): what a task writes in the arena of its worker, over the first chunk.
+const ARENA_WRITE: usize = 1 << 20;
+/// Fixed (test): the first chunk of an arena.
+const ARENA_START: usize = 64 << 10;
+
+/// The frame workers of the test of the arenas that met, so that each one takes a task.
+static MET: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// Fixed (test): the workers of the frame a machine of four cores gives.
+const FRAME_WORKERS: u64 = 3;
+
+/// Writes `payload[1]` bytes in its arena, then waits until each frame worker does as much.
+fn meet_in_the_arena(ctx: &TaskContext<'_>, payload: TaskPayload) {
+    let at = usize::try_from(payload.0[0]).unwrap_or(0);
+    let bytes = usize::try_from(payload.0[1]).unwrap_or(0);
+    let written = ctx.scratch().alloc_slice_fill_copy(bytes, 1_u8);
+    assert_eq!(written.len(), bytes);
+    MET[at].fetch_add(1, Ordering::AcqRel);
+    let _all_met = until(|| MET[at].load(Ordering::Acquire) >= FRAME_WORKERS);
+}
+
+static MEET: TaskKind = TaskKind {
+    name: "test.meet_in_the_arena",
+    run: meet_in_the_arena,
+};
+
+/// `memory.arena.list` reads the arena of every worker, and a trim asked is served as each
+/// worker goes to rest: no stage is ever advanced here, as in a host that plays no frame.
+#[test]
+fn arena_list_reads_every_worker() {
+    within(|| {
+        let mut config = quiet_config();
+        config.arena_initial_bytes = Some(ARENA_START);
+        config.arena_retention = t3dd_alloc::ArenaRetention::Keep;
+        config.arena_high_water_window = NanoDuration::from_millis(1);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let start = u64::try_from(ARENA_START).unwrap_or(u64::MAX);
+        let wrote = u64::try_from(ARENA_WRITE).unwrap_or(u64::MAX);
+        let counts = scheduler.worker_counts();
+        let workers = usize::try_from(counts.frame + counts.service).unwrap_or(0);
+        // Every worker shows its arena as soon as it made it, before its first task.
+        assert!(until(|| {
+            let sized = |arena: &t3dd_tasks::WorkerArenaCounts| arena.capacity_bytes >= start;
+            scheduler.arena_list().filter(sized).count() >= workers
+        }));
+
+        let meet = |at: u64, bytes: u64| {
+            for _ in 0..FRAME_WORKERS {
+                scheduler.spawn_fixed(&MEET, TaskPayload([at, bytes, 0, 0]), Band::Frame)?;
+            }
+            Ok::<(), TaskError>(())
+        };
+        let frame_arenas = || {
+            let mut arenas: Vec<_> = scheduler.arena_list().collect();
+            arenas.sort_by_key(|arena| core::cmp::Reverse(arena.capacity_bytes));
+            arenas.truncate(usize::try_from(FRAME_WORKERS).unwrap_or(0));
+            arenas
+        };
+        meet(0, wrote)?;
+        assert!(
+            until(|| frame_arenas().iter().all(|arena| {
+                arena.capacity_bytes >= wrote && arena.high_water_bytes >= wrote && arena.resets > 0
+            })),
+            "each frame worker shows what its task wrote: {:?}",
+            frame_arenas()
+        );
+
+        // Two windows later the mark is down; the arenas keep their chunks until a trim.
+        std::thread::sleep(Duration::from_millis(10));
+        let asked = t3dd_alloc::request_trim(
+            t3dd_alloc::TrimScope::Arenas,
+            t3dd_alloc::ReleaseOn::Never,
+            true,
+        );
+        assert_eq!(asked, Ok(()));
+        meet(1, 16)?;
+        assert!(
+            until(|| scheduler
+                .arena_list()
+                .all(|arena| arena.capacity_bytes < wrote)),
+            "each worker trimmed its arena as it went to rest: {:?}",
+            frame_arenas()
+        );
+        let _report = scheduler.stop();
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

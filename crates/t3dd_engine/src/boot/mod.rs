@@ -1399,6 +1399,9 @@ fn common_start(
             },
         }),
         Box::new(StopAsk::default()),
+        Box::new(Arc::new(
+            crate::engine_commands::memory::TrimAsks::of_a_new_host(memory_values),
+        )),
     ];
     if let Some(place) = place {
         published.push(Box::new(place));
@@ -1615,6 +1618,12 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     // A stop asked from another thread than the loop's — a stop signal of the system — wakes it.
     if let Some(ask) = t3dd_command::published::<StopAsk>(&commands) {
         ask.follow_service_loop(Arc::clone(&waker));
+    }
+    // The trims asked wake the jobs of this registry.
+    if let Some(trims) =
+        t3dd_command::published::<Arc<crate::engine_commands::memory::TrimAsks>>(&commands)
+    {
+        trims.follow_registry(&commands);
     }
     // The panics of the workers this loop reads, counted before the waker is given: none
     // between the two is lost.

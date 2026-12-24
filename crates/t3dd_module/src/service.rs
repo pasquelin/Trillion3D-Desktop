@@ -28,7 +28,7 @@ use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_ecs::RoomToFree;
-use t3dd_frame::conductor::{MainServiceLoad, ServiceBundle, ServiceDemand, TrackLot};
+use t3dd_frame::conductor::{LotTrim, MainServiceLoad, ServiceBundle, ServiceDemand, TrackLot};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::contract::ServiceContext;
@@ -47,6 +47,11 @@ fn lot_of(input: &mut dyn RunInput) -> Result<&mut TrackLot, TaskFault> {
 /// The host of the modules the facade lends the lot, if it lends it.
 fn host_of(bundle: &mut Option<ServiceBundle>) -> Option<&mut ModuleHost> {
     bundle.as_mut()?.load.as_mut()?.downcast_mut::<ModuleHost>()
+}
+
+/// The trim the facade asked of the lot, when it waits for an answer.
+fn asked_trim(bundle: &mut Option<ServiceBundle>) -> Option<&mut LotTrim> {
+    bundle.as_mut()?.trim.as_deref_mut()
 }
 
 /// Node S3 of the service lot: the modules. It holds the board of its host, so that a lot
@@ -151,16 +156,25 @@ impl ExclusiveTask for ModuleTrimNode {
             return Ok(ExclusiveOutcome::Continue);
         }
         let end = lot.service.main.as_deref().map(|load| load.budget.end());
+        let scope = asked_trim(&mut lot.service.bundle).map_or(TrimScope::All, |trim| trim.scope());
         let Some(host) = host_of(&mut lot.service.bundle) else {
+            // Without the host, no module gives anything back: the answer does not wait for it.
+            if let Some(trim) = asked_trim(&mut lot.service.bundle) {
+                trim.modules_ran(&TrimReport::new(), true);
+            }
             return Ok(ExclusiveOutcome::Continue);
         };
         // Off the steady state: the report allocates.
         let started = self.clock.now();
         let mut report = TrimReport::new();
         let mut gone = RoomToFree::default();
-        let finished = host.trim(TrimScope::All, &mut report, &mut gone, end);
+        let finished = host.trim(scope, &mut report, &mut gone, end);
         // What the modules gave up leaves with the lot, freed by a worker of the background.
         lot.service.free_apart(gone);
+        // The answer of the trim asked, when one waits for it: the bytes of this lot only.
+        if let Some(trim) = asked_trim(&mut lot.service.bundle) {
+            trim.modules_ran(&report, finished);
+        }
         if report.total_bytes() > 0 {
             lot.service.progress = lot.service.progress.saturating_add(1);
         }
