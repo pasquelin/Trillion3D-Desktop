@@ -310,23 +310,40 @@ fn leaves_project(text: &str) -> bool {
 /// Fixed (format): the name every command that loses work gives it.
 pub const FORGETS_WORK: &str = "discard";
 
+/// Fixed (format): how the names start of the settings that bound what can be undone or given back:
+/// one lowered forgets the oldest steps at once, or the copies kept of the files.
+const BOUNDS_WHAT_IS_KEPT: [&str; 4] = [
+    "editor.history.depth",
+    "history.max_",
+    "history.total_",
+    "persist.backup",
+];
+
+/// Whether `text` names a setting that bounds what can be undone or given back.
+fn bounds_what_is_kept(text: &str) -> bool {
+    BOUNDS_WHAT_IS_KEPT
+        .iter()
+        .any(|start| text.starts_with(start))
+}
+
 /// Fixed (format): the argument that names an object of the scene by its handle, the one a step of
 /// a batch may cite under an accord: a handle names no place, and forgets nothing.
 const OBJECT_ARG: &str = "entity";
 
 /// Whether the arguments `value` ask a person each time, whatever the accord: a text leaves the
-/// project ([`leaves_project`]), or work not saved is forgotten ([`FORGETS_WORK`]) — or may be: the
-/// result of another step a step of a batch cites is known only once it is played.
+/// project ([`leaves_project`]), a setting that bounds what can be undone is named, or work not
+/// saved is forgotten ([`FORGETS_WORK`]) — or may be: the result of another step a step of a batch
+/// cites is known only once it is played.
 fn asks_each_time(value: &Value) -> bool {
     match value {
-        Value::String(text) => leaves_project(text),
+        Value::String(text) => leaves_project(text) || bounds_what_is_kept(text),
         Value::Array(items) => items.iter().any(asks_each_time),
         Value::Object(fields) => {
             is_cited(value)
                 || fields.iter().any(|(name, held)| match name.as_str() {
                     FORGETS_WORK => *held != Value::Bool(false),
                     OBJECT_ARG if is_cited(held) => false,
-                    _ => asks_each_time(held),
+                    _ => bounds_what_is_kept(name) || asks_each_time(held),
                 })
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
@@ -420,7 +437,7 @@ mod tests {
     /// A place out of the project, however written, is seen; a name, a sentence and a path of the
     /// project are not. Faults this test is made to see: a path in a step or in a value given as a
     /// text, a root of the storage other than the project, a path that climbs, work forgotten by a value a step
-    /// cites, the arguments of a step cited whole.
+    /// cites, the arguments of a step cited whole, a setting that shortens the undo.
     #[test]
     fn a_place_out_of_the_project_is_seen() {
         for out in [
@@ -433,6 +450,8 @@ mod tests {
             r#"{"steps": [{"name": "x.y", "args": {"path": {"$step": 0, "pointer": "/a"}}}]}"#,
             r#"{"steps": [{"name": "x.y", "args": {"$step": 0}}]}"#,
             r#"{"value": "\"/tmp/a\""}"#,
+            r#"{"name": "editor.history.depth", "value": "1"}"#,
+            r#"{"values": {"history.max_steps": 1}}"#,
         ] {
             let args = serde_json::from_str::<Value>(out).unwrap_or_default();
             assert!(asks_each_time(&args), "{out}");
@@ -440,6 +459,8 @@ mod tests {
         let kept = r#"{"name": "Table: a/b", "path": "project:scenes/a", "at": [1, true, null]}"#;
         let args = serde_json::from_str::<Value>(kept).unwrap_or_default();
         assert!(args.is_object() && !asks_each_time(&args));
+        let undone = serde_json::json!({"steps": [{"name": "history.undo", "args": {}}]});
+        assert!(!asks_each_time(&undone), "a command, no setting");
         let cited = serde_json::json!({"$step": 0, "pointer": "/entity"});
         let object = serde_json::json!({"steps": [{"args": {"entity": cited}}]});
         assert!(!asks_each_time(&object), "the object a step before made");

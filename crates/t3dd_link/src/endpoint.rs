@@ -536,7 +536,8 @@ struct Connection {
     pending_bounded: usize,
     /// To close once what it has to write is written: a refusal ends it.
     closing: bool,
-    /// Its client sent its last byte: it is closed once its calls are answered and written.
+    /// Its client sent its last byte: it is closed once its calls are answered and written, those
+    /// that wait for a person given up.
     input_ended: bool,
     /// Its socket failed, or its peer is gone.
     gone: bool,
@@ -554,6 +555,9 @@ struct Awaited {
     /// `wait_ms` as any wait of a call (`Registry::joined_wait`), then told that its first call
     /// runs still; `None` for any other call, which its answer ends.
     until: Option<Instant>,
+    /// Whether it waits for the person in front of the host: a client that sent its last byte gave
+    /// it up, and its request must leave her.
+    for_person: bool,
 }
 
 /// The bounds an answer is held to: the bound of a message, and what a key of request keeps.
@@ -1856,6 +1860,7 @@ impl Endpoint {
                         invocation: envelope.invocation,
                         id: header.id,
                         until: None,
+                        for_person: true,
                     },
                     bounded,
                 );
@@ -1909,6 +1914,7 @@ impl Endpoint {
                 invocation,
                 id: header.id,
                 until,
+                for_person: false,
             },
             bounded,
         );
@@ -2051,8 +2057,10 @@ impl Endpoint {
                     self.hot.write_timeout_ms
                 );
             }
+            // A cut read as a last byte: she would accept what nobody waits for any more.
             let done = (connection.closing
-                || (connection.input_ended && connection.pending.is_empty()))
+                || (connection.input_ended
+                    && connection.pending.iter().all(|awaited| awaited.for_person)))
                 && connection.outbox.is_empty();
             let late = !connection.gone
                 && !done

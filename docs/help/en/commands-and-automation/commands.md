@@ -230,17 +230,22 @@ covers a fixed list of commands, each known to act inside the project or the run
 be undone, kept or made again. Any other command asks each time, alone or as a step of a batch: one
 that acts outside the project (`setting.save`, `setting.user.*`, `setting.all_projects.*`,
 `editor.recent_project.remove`, `editor.shortcut.*`, `shader_build.key.create`, `shader_build.run`,
-`shader_build.job_cache.trim`, `persist.pending.resume`, `command.provider.enable`, `input.event.simulate`, a copy to the
-clipboard), one that opens another project or loses something for good (`editor.project.open`,
-`editor.scene.save_as`, `history.clear`, `engine.stop`, `entity.destroy`, `entity.relation.*`,
-`world.track.close`, `window.destroy`, `editor.log.clear`; and, since they empty the steps of undo,
-`editor.scene.open`, `editor.app.close`, `editor.rescue.restore`, `editor.swarm.*`),
-and a command added since that nobody has listed. So do a
-call that forgets changes not saved (`discard`), `script.run`, and a step of a batch that cites the
-result of another (`$step`) elsewhere than in its argument `entity`. The person who accepts too late
-is told so by a second alert: her approval started nothing, and the agent must ask again. An
-agent never gives itself an approval: `confirmation.approve`, `confirmation.reject` and
-`confirmation.session.remove` are refused to it. A host without a person in front of it answers
+`shader_build.job_cache.trim`, `persist.pending.resume`, `command.provider.enable`,
+`input.event.simulate`, a copy to the clipboard), one that opens another project or loses something
+for good (`editor.project.open`, `editor.scene.save_as`, `history.clear`, `engine.stop`,
+`entity.destroy`, `entity.relation.add` and `.remove`, `world.track.close`, `window.destroy`,
+`editor.log.clear`; and, since they empty the steps of undo, `editor.scene.open`,
+`editor.app.close`, `editor.rescue.restore`, `editor.swarm.*`), and a command added since that
+nobody has listed. So do a call that names a setting of the history or of the copies kept
+(`editor.history.depth`,
+`history.max_*`, `history.total_*`, `persist.backup*`), one that forgets changes not saved
+(`discard`), `script.run`, and a step of a batch that cites the result of another (`$step`)
+elsewhere than in its argument `entity`. The approval also covers how the editor is laid out
+(`editor.panel.*`, `editor.layout.*`, `editor.debug.set`), kept with the files of the person. The
+person who accepts too late is told so by a second alert: her approval started nothing, and the
+agent must ask again. An agent never gives itself an approval: `confirmation.approve`,
+`confirmation.reject` and `confirmation.session.remove` are refused to it.
+A host without a person in front of it answers
 `command.needs_confirmation` at once; a person then runs the command from a terminal attached to
 the host (`t3dd --attach <pid> call <command>`), which asks the confirmation there. A command the
 catalogue does not know (its class is not known) is refused, and so is a script named by its path
