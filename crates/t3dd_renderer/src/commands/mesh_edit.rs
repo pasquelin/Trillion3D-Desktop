@@ -12,13 +12,15 @@ use crate::state::{MeshReport, RenderModule};
 
 /// Fixed (format): the longest name of a mesh a command takes, in bytes.
 const NAME_BYTES: u32 = 128;
-/// Fixed (structure): the segments a generated shape has at least, and how many more its seed may
-/// give it: from a mesh of a few meshlets to one of some hundreds.
+/// Fixed (structure): the segments a generated shape has at least: a mesh of a few meshlets.
 const LEAST_SEGMENTS: u16 = 12;
+/// Fixed (structure): how many more its seed may give it: up to a mesh of some hundreds of meshlets.
 const MORE_SEGMENTS: u16 = 84;
 /// Fixed (structure): the least part of its size a generated shape keeps on an axis its seed
 /// narrows.
 const LEAST_PART: f32 = 0.4;
+/// Fixed (math): a half.
+const HALF: f32 = 0.5;
 /// Fixed (structure): the kinds a varied mesh is drawn among.
 const KINDS: u32 = 5;
 
@@ -86,13 +88,13 @@ impl MeshGenerator {
                 segments,
             },
             3 => MeshShape::Capsule {
-                radius: radius / 2.0,
-                half_height: size / 2.0,
+                radius: radius * HALF,
+                half_height: size * HALF,
                 segments,
             },
             _ => MeshShape::Torus {
                 major: size,
-                minor: radius / 2.0,
+                minor: radius * HALF,
                 segments,
             },
         }

@@ -19,9 +19,9 @@ use crate::scene::table::Place;
 use crate::state::{HeldScene, RenderModule};
 use crate::view::desc::{ViewDesc, ViewOutputId};
 
-/// Fixed (structure): the instances of a page that says no number, and the most one may ask: an
-/// answer a person or a program reads at once.
+/// Fixed (structure): the instances of a page that says no number.
 const PAGE: u32 = 64;
+/// Fixed (structure): the most instances one may ask at once: an answer a person or a program reads.
 const PAGE_MOST: u32 = 1024;
 /// Fixed (structure): the slots a page looks at before it gives its cursor back, whatever it found:
 /// it borrows the scene from the images for that long.

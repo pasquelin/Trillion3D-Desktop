@@ -12,8 +12,9 @@ use crate::offscreen::ImageWatch;
 /// Fixed (structure): the images a second the room of the log is made for: past any card on a scene
 /// of a thousand instances.
 const MOST_IMAGES_PER_SECOND: u64 = 20_000;
-/// Fixed (math): the milliseconds, then the nanoseconds, of a second.
+/// Fixed (math): the milliseconds of a second.
 const MILLIS_PER_SECOND: u64 = 1_000;
+/// Fixed (math): the nanoseconds of a second.
 const NANOS_PER_SECOND: f64 = 1e9;
 /// Fixed (math): the quantile one image in a hundred is over.
 const NINETY_NINE: f64 = 0.99;

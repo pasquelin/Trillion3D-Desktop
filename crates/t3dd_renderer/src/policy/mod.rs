@@ -91,7 +91,7 @@ pub enum PolicyKey {
 }
 
 impl PolicyKey {
-    /// Every line, in the order the commands give them.
+    /// Fixed (structure): every line, in the order the commands give them.
     pub const ALL: [Self; 4] = [
         Self::RasterPath,
         Self::VisibilityStorage,
