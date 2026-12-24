@@ -939,8 +939,8 @@ fn the_card_is_read_until_the_last_image() {
     assert!(debug.text(Row::SlowestStep).ends_with("10,00\u{a0}ms"));
     assert!(!debug.awaits_card(), "read");
     // An image the editor drew for itself, told by the history: of the interface, never of the view.
-    let own =
-        json!({"images": [{"image": 93, "period_ns": 24 * MILLI, "after_rest": true}], "last": 93});
+    let own = json!({"images": [{"image": 93, "period_ns": 24 * MILLI, "after_rest": true, "aside": true}],
+            "last": 93});
     for still in [false, true] {
         debug.begin(still);
         debug.take(rows::HISTORY, &own);
@@ -952,6 +952,17 @@ fn the_card_is_read_until_the_last_image() {
         assert_eq!(debug.text(Row::Card), "20,00\u{a0}ms", "still: {still}");
         assert!(!debug.awaits_card());
     }
+    // The view drawn once after a rest, by a command: the card is that of its image.
+    debug.begin(true);
+    let once = json!({"images": [{"image": 94, "period_ns": 900 * MILLI, "after_rest": true}],
+        "last": 94});
+    debug.take(rows::HISTORY, &once);
+    debug.end();
+    assert!(debug.awaits_card(), "a view drawn again");
+    debug.begin(true);
+    debug.take(rows::TIMING, &json!({"images": [timed(94, 30)]}));
+    debug.end();
+    assert_eq!(debug.text(Row::Card), "30,00\u{a0}ms");
     // In a movement, the card is the mean of its images.
     debug.begin(false);
     read(&mut debug, (24, 5, 22));
@@ -1115,7 +1126,7 @@ fn rest_of(debug: &mut Debug) {
     let images: Vec<_> = [8_u64, 208, 8, 276]
         .iter()
         .zip(91..)
-        .map(|(period, image)| json!({"image": image, "period_ns": period * MILLI, "after_rest": true}))
+        .map(|(period, image)| json!({"image": image, "period_ns": period * MILLI, "after_rest": true, "aside": true}))
         .collect();
     debug.begin(false);
     take(debug, rows::HISTORY, &json!({"images": images, "last": 94}));

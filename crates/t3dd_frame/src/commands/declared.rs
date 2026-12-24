@@ -2089,6 +2089,9 @@ mod set {
         /// Whether it ended a rest: nothing new was to show since the image before, and `period_ns`
         /// is no time of an image.
         pub after_rest: bool,
+        /// Whether it shows nothing new of what is measured, as who paints it says (the interface
+        /// around a view, painted alone): its times are of no figure.
+        pub aside: bool,
     }
 
     impl HistoryImageEntry {
@@ -2113,6 +2116,7 @@ mod set {
                 gpu_ns: record.gpu_ns,
                 period_ns: record.period_ns,
                 after_rest: record.after_rest,
+                aside: record.aside,
             }
         }
     }

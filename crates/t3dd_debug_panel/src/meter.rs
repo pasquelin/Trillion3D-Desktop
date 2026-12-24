@@ -108,7 +108,7 @@ pub(crate) struct Meter {
     /// The images handed over since the system last told an instant.
     untold: u32,
     works: VecDeque<Work>,
-    /// The images whose painter said a rest, not back yet: their work is of no movement.
+    /// The images whose painter said they are of no figure, not back yet.
     idle: Vec<u64>,
 }
 
@@ -124,10 +124,10 @@ impl Meter {
     /// Takes one note. Whether an image was presented or showed.
     pub(crate) fn take(&mut self, event: ImageEvent, rules: MeterRules) -> bool {
         match event {
-            ImageEvent::AfterRest { image, said } => {
+            ImageEvent::AfterRest { image, said, aside } => {
                 self.shown.rested.push((image, said));
                 self.presented.rested.push((image, said));
-                if said {
+                if aside {
                     self.idle.push(image);
                 }
                 false
@@ -220,7 +220,11 @@ mod tests {
 
     /// The image `image` leaves after a refresh without news.
     fn rest(image: u64) -> ImageEvent {
-        ImageEvent::AfterRest { image, said: false }
+        ImageEvent::AfterRest {
+            image,
+            said: false,
+            aside: false,
+        }
     }
 
     /// A window painted again every 125 ms, at rest between two: said by who paints it, none of them is
@@ -233,6 +237,7 @@ mod tests {
             let said = ImageEvent::AfterRest {
                 image: u64::try_from(image).unwrap_or(0),
                 said: true,
+                aside: true,
             };
             meter.take(said, RULES);
             show(&mut meter, image, at);
@@ -244,11 +249,12 @@ mod tests {
         );
     }
 
-    /// The work of an image after a rest its painter said, seconds after a slow movement, is not taken
-    /// for that of the movement, and nothing of it is kept. Fault to see failing: a processor of 40 ms
-    /// said at 1 ms once a line of the interface was drawn again at rest.
+    /// The work of an image its painter said of no figure, seconds after a slow movement, is not taken
+    /// for that of the movement, and nothing of it is kept; that of a view drawn once after a rest is. Fault to see failing: a processor of 40 ms
+    /// said at 1 ms once a line of the interface was drawn again at rest; a setting changed by a
+    /// command that changes no figure.
     #[test]
-    fn the_work_of_an_image_after_a_rest_said_counts_in_no_figure() {
+    fn the_work_of_an_image_aside_counts_in_no_figure() {
         let mut meter = Meter::default();
         let worked = |image: u64, at: u64, millis: u64| ImageEvent::Worked {
             image,
@@ -258,13 +264,12 @@ mod tests {
         };
         meter.take(worked(1, 40, 40), RULES);
         meter.take(worked(2, 80, 40), RULES);
-        meter.take(
-            ImageEvent::AfterRest {
-                image: 3,
-                said: true,
-            },
-            RULES,
-        );
+        let after = |image, aside| ImageEvent::AfterRest {
+            image,
+            said: true,
+            aside,
+        };
+        meter.take(after(3, true), RULES);
         meter.take(worked(3, 5_000, 1), RULES);
         let rates = meter.rates();
         assert_eq!((rates.cpu_ns, rates.gpu_ns), (Some(40 * MS), Some(40 * MS)));
@@ -272,6 +277,9 @@ mod tests {
         // The movement that follows is counted.
         meter.take(worked(4, 5_010, 9), RULES);
         assert_eq!(meter.rates().cpu_ns, Some(9 * MS));
+        meter.take(after(5, false), RULES);
+        meter.take(worked(5, 9_000, 7), RULES);
+        assert_eq!(meter.rates().cpu_ns, Some(7 * MS));
     }
 
     /// A meter given images at `at`, in milliseconds of a clock of the test.

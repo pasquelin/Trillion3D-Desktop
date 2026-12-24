@@ -168,6 +168,12 @@ pub trait OutputStage: Send {
         false
     }
 
+    /// Whether the image `image_due` just gave shows nothing new of what is measured, as who paints
+    /// it says: its times are of no figure. Kept in the same record. Never by default.
+    fn aside(&self) -> bool {
+        false
+    }
+
     /// The group of its images, read when it is added: never two images of one group out at
     /// once, and the stages of a group take turns (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 7): the outputs
     /// of one graphics card, which encodes and submits one image at a time. None by default: a

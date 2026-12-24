@@ -891,7 +891,8 @@ impl Debug {
             let period = millis_in(image, "period_ns").filter(|period| follows && *period > 0.0);
             self.followed = Some(self.followed == Some(true) || period.is_some());
             let number = whole_in(image, "image").unwrap_or_default();
-            if period.is_some() {
+            // One the view was drawn in, even alone after a rest: a command changed what it shows.
+            if image["aside"] != Value::Bool(true) {
                 self.last_moved = Some(number);
             }
             self.images.push(&[shown(period)]);
@@ -922,7 +923,7 @@ impl Debug {
             return;
         };
         self.card_answers = true;
-        // Up to the last image of a movement the history told: those the editor draws since, to show these
+        // Up to the last image of the view the history told: those the editor draws since, to show these
         // very measures or for a command, are of the interface alone.
         let last = self.last_moved;
         // The oldest first, those read already left out.

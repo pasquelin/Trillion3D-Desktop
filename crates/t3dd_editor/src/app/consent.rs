@@ -427,7 +427,13 @@ fn question(entry: &ConfirmationEntry, objects: &[String], language: Language) -
     let hidden: Vec<String> = to_read
         .iter()
         .map(|text| shortened(text))
-        .filter(|text| !shown.contains(Value::from(text.as_str()).to_string().trim_matches('"')))
+        .filter(|text| {
+            // Between its bounds, as a whole text or in one given as a text of JSON: a longer name
+            // that holds it does not show it.
+            let whole = Value::from(text.as_str()).to_string();
+            let within = Value::from(whole.as_str()).to_string();
+            !shown.contains(&whole) && !shown.contains(within.trim_matches('"'))
+        })
         .collect();
     if !hidden.is_empty() {
         let (said, more) = listed(&hidden);
@@ -670,6 +676,11 @@ mod tests {
         // A place far in the arguments is said before them.
         let save = serde_json::json!({"name": "a.save", "args": {"path": "scenes/last.t3d"}});
         steps.push(save);
+        asked.args = serde_json::json!({ "steps": steps }).to_string();
+        let message = question(&asked, &[], Language::French).message;
+        assert!(message.contains(" → scenes/last.t3d\n"), "{message}");
+        // A longer name shown does not show it.
+        steps[0]["args"] = serde_json::json!({"path": "scenes/last.t3d.bak"});
         asked.args = serde_json::json!({ "steps": steps }).to_string();
         let message = question(&asked, &[], Language::French).message;
         assert!(message.contains(" → scenes/last.t3d\n"), "{message}");

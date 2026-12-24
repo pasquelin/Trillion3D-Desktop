@@ -1264,7 +1264,7 @@ impl OutputStage for PresentStage {
         let lead = self.lead;
         let refused = core::mem::replace(&mut self.offered, true);
         // A rest its painter says is one, even when no refresh came between the two images.
-        let said = lead == crate::Lead::Rest;
+        let said = lead.is_rest();
         self.after_rest = said || (refused && lead != crate::Lead::Work);
         if refused || said {
             self.shared.events.note_lead(lead);
@@ -1278,6 +1278,10 @@ impl OutputStage for PresentStage {
 
     fn after_rest(&self) -> bool {
         self.after_rest
+    }
+
+    fn aside(&self) -> bool {
+        self.lead == crate::Lead::Aside
     }
 
     fn next_due(&self) -> Option<Nanos> {
