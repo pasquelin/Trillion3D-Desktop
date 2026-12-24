@@ -217,11 +217,16 @@ pub struct TakenStep {
 }
 
 impl TakenStep {
-    /// The steps of `slot`, in their order, pushed into `into`. Within its room: no allocation.
+    /// The steps of `slot` from that of rank `opening` on, in their order, pushed into `into`.
+    /// Within its room: no allocation.
     #[inline]
-    pub(crate) fn copy_index(slot: &FrameSlot, into: &mut Vec<Self>) {
-        let mut before = 0;
-        for (rank, step) in slot.step_index().iter().enumerate() {
+    pub(crate) fn copy_index(slot: &FrameSlot, opening: usize, into: &mut Vec<Self>) {
+        let steps = slot.step_index();
+        let mut before = opening
+            .checked_sub(1)
+            .and_then(|last| steps.get(last))
+            .map_or(0, |step| step.ends.transforms);
+        for (rank, step) in steps.iter().enumerate().skip(opening) {
             into.push(Self {
                 clock: step.clock,
                 complete: step.complete,

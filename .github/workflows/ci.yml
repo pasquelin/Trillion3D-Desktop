@@ -83,6 +83,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.event_name == 'push' }}
+          # Without it, one red test loses the cache of the whole job (issue #305).
+          cache-on-failure: true
       # cargo-deny's own release profile asks for fat LTO and one codegen unit, slow to
       # build on every run that misses the cache; lowered here for this build only.
       - &install-deny
@@ -148,7 +150,8 @@ jobs:
   build:
     name: Lints, tests, documentation (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: &build-timeout 120
+    # A bound for a job that hangs. Windows without a cache needs more than two hours (issue #305).
+    timeout-minutes: &build-timeout 200
     strategy:
       fail-fast: false
       matrix:

@@ -736,6 +736,11 @@ impl CreationBatch {
         self.sections.len()
     }
 
+    /// Whether something is left to apply: false once done or cancelled.
+    fn has_work_left(&self) -> bool {
+        !self.prepared || self.groups_left() != 0 || !self.links.is_empty()
+    }
+
     /// The groups left to apply.
     pub fn groups_left(&self) -> u32 {
         t3dd_base::saturated_u32(self.groups.len().saturating_sub(self.next_group))
@@ -834,6 +839,11 @@ impl World {
     /// for other types than the world's, for columns of a section of unequal lengths, or reserved
     /// handles that are not one per row; `NoSuchRow` for a row in no group, or a group or a
     /// link past the rows of its section.
+    ///
+    /// A batch `World` applied by an exclusive system that says what it touches, in a world
+    /// whose authority is elsewhere or in the scope `all` of the going back, is refused whole
+    /// (`BatchOutsideTouches`, counted in `authority_refused`) when a type of a section or of
+    /// its links is not one it names.
     pub fn apply_creation_batch(
         &mut self,
         batch: &mut CreationBatch,
@@ -848,6 +858,18 @@ impl World {
             },
             BatchOrigin::Service { .. } => Bound::Clock(budget),
         };
+        // A batch with nothing left, or made for the types before a reload, is answered by its
+        // preparation: its keys are not compared.
+        let same_types = batch.types.stamp() == self.cells.types.stamp();
+        if origin == BatchOrigin::World && batch.has_work_left() && same_types {
+            let sections = batch.sections.iter().map(|section| section.keys.as_slice());
+            let links = batch
+                .payloads
+                .iter()
+                .filter(|(_, column)| !column.is_empty());
+            let links = links.map(|(key, _)| core::slice::from_ref(key));
+            self.check_batch_reach(sections.chain(links))?;
+        }
         self.prepare_batch(batch)?;
         let stopwatch = ThreadStopwatch::start();
         let mut progress = BatchProgress::default();
@@ -959,8 +981,7 @@ impl World {
             // or not. With work left, a batch split over several steps whose world took new
             // keys between two of them refuses its rest (`ecs.types_changed`); what it created
             // stays.
-            let done = batch.groups_left() == 0 && batch.links.is_empty();
-            return if done || same_types {
+            return if !batch.has_work_left() || same_types {
                 Ok(())
             } else {
                 Err(EcsError::TypesChanged)

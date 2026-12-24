@@ -11,6 +11,7 @@ use t3dd_tasks::NodeRank;
 
 use crate::change::WorldVersion;
 use crate::change::step::{NodeRewind, graph_rank};
+use crate::deferred::reach::Reach;
 use crate::deferred::{AuthorityCheck, SystemId};
 use crate::entity::world::same_authority;
 use crate::entity::world::{World, WorldId};
@@ -166,9 +167,9 @@ pub struct GraphSystems {
     stamp: u64,
     entries: Vec<GraphEntry>,
     /// The systems of the authority left out of the graph (`BuiltSystem::left_out`), by their
-    /// stable names: they take no place, so the system the compiler places next may be built at
+    /// declarations: they take no place, so the system the compiler places next may be built at
     /// the rank one of them was built at.
-    left_out: Vec<&'static str>,
+    left_out: Vec<&'static SystemDecl>,
     /// The mode of authority its systems were built for, from the first added: a world of
     /// another mode refuses the graph (amendment 24 point 37 (a)).
     authority: Option<AuthorityCheck>,
@@ -209,7 +210,9 @@ impl GraphSystems {
     /// naming both modes (`AuthorityMismatch`), for a system built for another mode of
     /// authority than the systems added before it; there, its `world` field is the mode the
     /// system added was built for, not the mode of a world. An exclusive system in a family was refused
-    /// when it was built (`build_exclusive`).
+    /// when it was built (`build_exclusive`). `ecs.system_name_taken` for a system whose stable
+    /// name another declaration has in the graph: what a system says it reaches, its refusals
+    /// and `system.list` go by the name.
     pub fn add(
         &mut self,
         rank: NodeRank,
@@ -228,13 +231,14 @@ impl GraphSystems {
         if let Some(mode) = self.authority {
             same_authority(mode, built.authority)?;
         }
+        self.refuse_name_taken(rank, decl)?;
         self.authority = Some(built.authority);
         if built.left_out {
             // Once, at its first pass, however many passes leave it out. A name left out is
             // never placed: being left out depends only on its declaration and on the mode,
             // and every system of one graph has the same mode (checked just above).
-            if !self.left_out.contains(&decl.name) {
-                self.left_out.push(decl.name);
+            if !self.left_out.iter().any(|left| left.name == decl.name) {
+                self.left_out.push(decl);
             }
             return Ok(());
         }
@@ -264,6 +268,19 @@ impl GraphSystems {
             readers: built.readers.0.clone(),
             deadline,
         });
+        Ok(())
+    }
+
+    /// Refuses the system of `decl` at `rank` when another system, of another declaration, has
+    /// its stable name in the graph, placed at another rank or left out (amendment 24 point
+    /// 42 (e)): `SystemNameTaken`. The passes of one system share its declaration.
+    fn refuse_name_taken(&self, rank: NodeRank, decl: &'static SystemDecl) -> Result<(), EcsError> {
+        let placed = self.entries.iter().filter(|entry| entry.rank != rank);
+        let placed = placed.filter_map(|entry| entry.system.as_ref().map(|system| system.decl));
+        let mut held = placed.chain(self.left_out.iter().copied());
+        if held.any(|held| held.name == decl.name && !core::ptr::eq(held, decl)) {
+            return Err(EcsError::SystemNameTaken { system: decl.name });
+        }
         Ok(())
     }
 
@@ -341,7 +358,7 @@ impl GraphSystems {
     /// they were added: what `system.list` says `authority_only` for a world whose authority is
     /// elsewhere.
     pub fn left_out(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.left_out.iter().copied()
+        self.left_out.iter().map(|decl| decl.name)
     }
 
     /// The systems placed in the graph, in the order they were added (a system placed again at
@@ -501,7 +518,12 @@ impl World {
         }
         for entry in &systems.entries {
             if let Some(cell) = &entry.writer {
-                let writer = self.add_graph_writer(graph, SystemId(entry.rank), entry.name())?;
+                let reach = entry.system.as_ref().map(|system| {
+                    let decl = system.decl;
+                    Arc::new(Reach::of(decl.name, decl.classes, &system.accesses))
+                });
+                let writer =
+                    self.add_graph_writer(graph, SystemId(entry.rank), entry.name(), reach)?;
                 // Checked above: unset, or set to this very writer.
                 let _ = cell.get_or_init(|| (graph, writer));
             }

@@ -182,8 +182,8 @@ impl UserSave {
     }
 }
 
-/// The topics the service emits, found once per service batch in the registry of commands:
-/// their identity there, when one has a subscriber.
+/// The topics the service emits: their identity in the registry of commands, found once, when one
+/// has a subscriber (`SettingsService::hear`).
 #[derive(Clone, Copy, Default)]
 struct Listened {
     changed: Option<TopicId>,
@@ -294,14 +294,20 @@ impl SettingsService {
         &mut self.registry
     }
 
-    /// The start of a service batch, at `now`: which topics of the domain have a subscriber.
-    /// Their identities are found once, at the first batch, by name; then only their counts of
-    /// subscribers are read, by identity (`Registry::subscribers`), five reads and no name
-    /// compared.
+    /// The start of a service batch, at `now`: which topics of the domain have a subscriber
+    /// (`hear`), for the entries that come from no command.
     pub fn begin_lot(&mut self, now: Nanos, commands: &Registry) {
         self.now = now;
         self.release_former_notes();
         self.release_former_reloads();
+        self.hear(commands);
+    }
+
+    /// Reads which topics of the domain have a subscriber now, for the pass open or the next one.
+    /// Their identities are found once, at the first batch, by name; then only their counts of
+    /// subscribers are read, by identity (`Registry::subscribers`), five reads and no name
+    /// compared.
+    fn hear(&mut self, commands: &Registry) {
         let topics = *self.topics.get_or_insert_with(|| Listened::of(commands));
         let heard = |topic: Option<TopicId>| topic.filter(|topic| commands.subscribers(*topic) > 0);
         self.listened = Listened {
@@ -311,6 +317,9 @@ impl SettingsService {
             file: heard(topics.file),
             fact: heard(topics.fact),
         };
+        self.registry
+            .follow_changes(self.listened.changed.is_some());
+        self.registry.follow_origins(self.listened.origin.is_some());
     }
 
     /// Adds an entry that comes from no command (facts, a target reloaded), applied at the next
@@ -388,8 +397,15 @@ impl SettingsService {
     /// Node S2: applies the entry of the call `call` in the pass, as `apply` does with its word
     /// (`invocation_word`). A call replayed (its source derived for a replay) marks no file of
     /// the player to write, neither for its own write nor for what the registry posed because
-    /// of it: a replay writes no file.
-    pub fn apply_call(&mut self, call: InvocationId, entry: SettingsEntry) -> ReplyOutcome {
+    /// of it: a replay writes no file. Who listens is read again in `commands` at each call: one who
+    /// subscribed since the batch began, before this call was made, hears of it (issue #307).
+    pub fn apply_call(
+        &mut self,
+        call: InvocationId,
+        commands: &Registry,
+        entry: SettingsEntry,
+    ) -> ReplyOutcome {
+        self.hear(commands);
         self.apply_entry(invocation_word(call), entry, !replayed(call))
     }
 
@@ -476,6 +492,8 @@ impl SettingsService {
     /// other events of the pass go to their subscribers. `None` when no pass is open; the
     /// waits a context removed outside a pass ended are said all the same.
     pub fn close_pass(&mut self, commands: &Registry) -> Option<SettingsVersion> {
+        // For the waits a call said again, taken here.
+        self.hear(commands);
         let was_open = self.open;
         self.open = false;
         let version = if was_open {
@@ -952,8 +970,10 @@ impl SettingsService {
     pub fn create_user(
         &mut self,
         call: InvocationId,
+        commands: &Registry,
         id: UserProfileId,
     ) -> Result<Vec<(SettingKey, SettingValue)>, SettingsError> {
+        self.hear(commands);
         self.open_pass();
         // No owner holds copies of a user profile yet: they go at once.
         let (_copies, posed) = self.registry.user_create(id)?;
@@ -969,7 +989,8 @@ impl SettingsService {
 
     /// Node S2, `setting.user.remove`: the user profile `id` goes, in the pass; a write of its
     /// file that waits goes with it.
-    pub fn remove_user(&mut self, id: UserProfileId) {
+    pub fn remove_user(&mut self, commands: &Registry, id: UserProfileId) {
+        self.hear(commands);
         self.open_pass();
         self.registry.user_removed(id);
         self.users.retain(|save| save.profile != Some(id));
@@ -985,7 +1006,12 @@ impl SettingsService {
     /// values of the machine are kept, to give back: a value that waits
     /// `setting.fact_settle_ms` is the machine's (the simulation replaces it). A name the
     /// registry does not know is not kept as simulated.
-    pub fn simulate_facts(&mut self, call: InvocationId, facts: FactSet) -> ReplyOutcome {
+    pub fn simulate_facts(
+        &mut self,
+        call: InvocationId,
+        commands: &Registry,
+        facts: FactSet,
+    ) -> ReplyOutcome {
         for (name, _) in facts.iter() {
             if !self.simulated.iter().any(|(held, _)| &**held == name) {
                 let registry = &self.registry;
@@ -998,7 +1024,7 @@ impl SettingsService {
                 self.simulated.push((Box::from(name), real));
             }
         }
-        let outcome = self.apply_call(call, SettingsEntry::Facts(facts));
+        let outcome = self.apply_call(call, commands, SettingsEntry::Facts(facts));
         if let ReplyOutcome::Facts(facts) = &outcome
             && !facts.unknown.is_empty()
         {
@@ -1010,7 +1036,12 @@ impl SettingsService {
 
     /// Node S2, `setting.fact.clear`: the facts `names` (every simulated fact when empty) take
     /// back the values of the machine.
-    pub fn clear_simulated(&mut self, call: InvocationId, names: &[String]) -> ReplyOutcome {
+    pub fn clear_simulated(
+        &mut self,
+        call: InvocationId,
+        commands: &Registry,
+        names: &[String],
+    ) -> ReplyOutcome {
         let mut facts = FactSet::new();
         self.simulated.retain(|(name, real)| {
             let given = names.is_empty() || names.iter().any(|wanted| **wanted == **name);
@@ -1019,7 +1050,7 @@ impl SettingsService {
             }
             !given
         });
-        self.apply_call(call, SettingsEntry::Facts(facts))
+        self.apply_call(call, commands, SettingsEntry::Facts(facts))
     }
 
     /// The compiler of the profiles, taken by a work on the files of the author: one at a
@@ -1041,7 +1072,6 @@ impl SettingsService {
         self.open = true;
         self.events.clear();
         let subscribed = self.listened.changed.is_some();
-        self.registry.follow_origins(self.listened.origin.is_some());
         self.registry.open_pass(self.now, subscribed, &mut self.out);
         // The buffers the worlds applied since come back, their capacity reused.
         self.registry.recycle(&mut self.batch, &mut self.out);

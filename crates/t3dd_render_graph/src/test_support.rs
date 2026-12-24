@@ -54,6 +54,11 @@ pub const fn output_id(slot: u32) -> RenderOutputId {
     RenderOutputId::unopened(slot)
 }
 
+/// The images the ring of the times of `image` was asked to hold (`RenderGraphs::set_period`).
+pub fn timing_images(image: &OutputImage) -> u32 {
+    image.timing_images()
+}
+
 /// What goes wrong in the outputs of a test (`RenderGraphs::faults`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GraphFaults {
