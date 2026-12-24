@@ -522,7 +522,7 @@ pub fn test_only(attrs: &[Attribute]) -> bool {
 }
 
 /// The text of the documentation of `attrs`, its lines joined.
-fn documentation(attrs: &[Attribute]) -> String {
+pub(crate) fn documentation(attrs: &[Attribute]) -> String {
     let mut text = String::new();
     for attr in attrs {
         if let Meta::NameValue(pair) = &attr.meta

@@ -14,7 +14,7 @@
 //! Its limits: it reads words, not meaning, as the guard of the editor did before it was split. A
 //! set declared through a macro that writes the attributes for it escapes it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use t3dd_base::test_support::{bare_code, literal_at};
 
@@ -153,11 +153,22 @@ fn argument<'a>(attribute: &'a str, head: &str, key: &str) -> Option<&'a str> {
 }
 
 /// Every set of settings the sources of the crates under `crates` declare, each with its file
-/// (`<crate>/<path from src/>`): the sources of a crate of derivations, and the folders and files
-/// of tests, left out.
+/// ([`engine_sources`]).
 fn declared_sets(crates: &Path) -> Result<Vec<(String, Option<String>)>> {
-    let entries = std::fs::read_dir(crates).map_err(Error::io(action::READ, crates))?;
     let mut declared = Vec::new();
+    for (file, path) in engine_sources(crates)? {
+        for set in sets_in(&path)? {
+            declared.push((file.clone(), set));
+        }
+    }
+    Ok(declared)
+}
+
+/// The sources of the crates under `crates`, each with its name (`<crate>/<path from src/>`): the
+/// sources of a crate of derivations, and the folders and files of tests, left out.
+pub(crate) fn engine_sources(crates: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let entries = std::fs::read_dir(crates).map_err(Error::io(action::READ, crates))?;
+    let mut sources = Vec::new();
     for entry in entries {
         let entry = entry.map_err(Error::io(action::READ, crates))?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -179,12 +190,10 @@ fn declared_sets(crates: &Path) -> Result<Vec<(String, Option<String>)>> {
             }
             let within = path.strip_prefix(&folder).unwrap_or(&path);
             let file = format!("{name}/{}", crate::math_api::joined(within));
-            for set in sets_in(&path)? {
-                declared.push((file.clone(), set));
-            }
+            sources.push((file, path));
         }
     }
-    Ok(declared)
+    Ok(sources)
 }
 
 /// The lines of [`PINNED_SETS`] `text` holds, each `(carried, name)`: the sets the editor carries
