@@ -1,0 +1,79 @@
+# The measured program of the bench `rendu-1m-instances` (README.md of the bench): a game started by
+# the facade of the engine, whose one module makes the scene, opens its views without a window and
+# reads what they cost. Built by the bench's command (`bench/rendu-1m-instances/`); launched alone,
+# it is not a measure.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): its
+# dependencies enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "rendu-1m-instances-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde_json = "=1.0.157"
+# The launch, the settings read, the quantiles: the common side only.
+bench-runner = { path = "../../shared", default-features = false }
+# The engine, as a shipped game takes it.
+t3dd_alloc = { path = "../../../crates/t3dd_alloc" }
+t3dd_base = { path = "../../../crates/t3dd_base" }
+t3dd_command = { path = "../../../crates/t3dd_command" }
+# The entities of the scene and their placements.
+t3dd_ecs = { path = "../../../crates/t3dd_ecs" }
+t3dd_engine = { path = "../../../crates/t3dd_engine" }
+# The stage of the output no window shows, that of the example of the first scene.
+t3dd_frame = { path = "../../../crates/t3dd_frame" }
+t3dd_gpu = { path = "../../../crates/t3dd_gpu" }
+t3dd_gpu_module = { path = "../../../crates/t3dd_gpu_module" }
+t3dd_math = { path = "../../../crates/t3dd_math" }
+t3dd_module = { path = "../../../crates/t3dd_module" }
+t3dd_present = { path = "../../../crates/t3dd_present" }
+t3dd_render_graph = { path = "../../../crates/t3dd_render_graph" }
+# What is measured.
+t3dd_renderer = { path = "../../../crates/t3dd_renderer" }
+t3dd_screen_pass = { path = "../../../crates/t3dd_screen_pass" }
+t3dd_settings = { path = "../../../crates/t3dd_settings" }
+t3dd_shader = { path = "../../../crates/t3dd_shader" }
+t3dd_tasks = { path = "../../../crates/t3dd_tasks" }
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of the
+# root do not apply to a project outside the workspace.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (cargo run, no filter). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

@@ -533,6 +533,7 @@ impl Running {
                 self.settings.offscreen_height,
             ],
             period: NanoDuration::from_millis(u64::from(self.settings.offscreen_image_ms)),
+            watch: None,
         }
     }
 

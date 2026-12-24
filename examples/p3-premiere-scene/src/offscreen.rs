@@ -36,13 +36,21 @@ const HEAD_NODE: &str = "first_scene.head";
 /// Fixed (structure): the number of no form: the graph numbers them from one.
 const NO_FORM: u64 = 0;
 
+/// Who is told of each image of the output that came back.
+pub trait ImageWatch: core::fmt::Debug + Send + Sync {
+    /// An image came back. On the thread of the conductor, between two images: no wait.
+    fn image_done(&self, report: &ImageReport);
+}
+
 /// What an offscreen output is opened with.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct OffscreenRules {
     /// The size of its images, width then height, in pixels.
     pub extent: [u32; EXTENT_AXES],
     /// The least time between the starts of two of its images.
     pub period: NanoDuration,
+    /// With one, an image leaves at each period, news or not: a measure.
+    pub watch: Option<Arc<dyn ImageWatch>>,
 }
 
 /// What the stage says to the point of service.
@@ -174,6 +182,7 @@ struct OffscreenStage {
     failed_runs: u32,
     proved: u64,
     group: ImageGroup,
+    watch: Option<Arc<dyn ImageWatch>>,
 }
 
 impl OutputStage for OffscreenStage {
@@ -226,6 +235,10 @@ impl OutputStage for OffscreenStage {
                 self.service.request();
             }
         }
+        if let Some(watch) = &self.watch {
+            watch.image_done(report);
+            self.clock.asked = true;
+        }
     }
 
     fn system_image_requested(&mut self) {
@@ -249,6 +262,7 @@ struct Opened {
     id: RenderOutputId,
     access: ImageAccess,
     period: NanoDuration,
+    watch: Option<Arc<dyn ImageWatch>>,
     shared: Arc<Shared>,
     lease: Option<StageLease>,
     /// The stage the full board gave back, asked again.
@@ -292,6 +306,7 @@ impl Opened {
             id,
             access,
             period: rules.period,
+            watch: rules.watch.clone(),
             shared: Arc::default(),
             lease: None,
             unadded: None,
@@ -410,6 +425,7 @@ impl Opened {
                         failed_runs: 0,
                         proved: NO_FORM,
                         group: ImageGroup(self.access.group()),
+                        watch: self.watch.clone(),
                     }),
                     graph,
                 }

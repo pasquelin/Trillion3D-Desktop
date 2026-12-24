@@ -1,0 +1,143 @@
+//! The instants the images of the output came back at, noted by the thread of the conductor and read
+//! by the point of service once the measure is over.
+
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+use serde_json::{Value, json};
+use t3dd_frame::conductor::ImageReport;
+
+use crate::fields;
+use crate::offscreen::ImageWatch;
+
+/// Fixed (structure): the images a second the room of the log is made for: past any card on a scene
+/// of a thousand instances.
+const MOST_IMAGES_PER_SECOND: u64 = 20_000;
+/// Fixed (math): the milliseconds, then the nanoseconds, of a second.
+const MILLIS_PER_SECOND: u64 = 1_000;
+const NANOS_PER_SECOND: f64 = 1e9;
+/// Fixed (math): the quantile one image in a hundred is over.
+const NINETY_NINE: f64 = 0.99;
+
+/// The log of the images.
+#[derive(Debug)]
+pub struct ImageLog {
+    returned: Box<[AtomicU64]>,
+    images: AtomicUsize,
+    failed: AtomicU32,
+}
+
+impl ImageLog {
+    /// With room for `lasts_ms` milliseconds of images: nothing is allocated as they come.
+    pub fn new(lasts_ms: u64) -> Self {
+        let room = lasts_ms.div_ceil(MILLIS_PER_SECOND) * MOST_IMAGES_PER_SECOND;
+        Self {
+            returned: (0..room).map(|_| AtomicU64::new(0)).collect(),
+            images: AtomicUsize::new(0),
+            failed: AtomicU32::new(0),
+        }
+    }
+
+    /// Forgets the images before.
+    pub fn restart(&self) {
+        self.failed.store(0, Ordering::Relaxed);
+        self.images.store(0, Ordering::Release);
+    }
+
+    /// The figures of the images counted since `restart`.
+    ///
+    /// # Errors
+    ///
+    /// Too few images, more than the room, or an image that failed: no figure is given for less than
+    /// what was asked.
+    pub fn figures(&self) -> Result<Value, String> {
+        let images = self.images.load(Ordering::Acquire);
+        let failed = self.failed.load(Ordering::Relaxed);
+        if failed > 0 {
+            return Err(format!("{failed} images failed during the measure"));
+        }
+        let Some(returned) = self.returned.get(..images) else {
+            return Err(format!("{images} images: more than the log has room for"));
+        };
+        let at: Vec<u64> = returned
+            .iter()
+            .map(|at| at.load(Ordering::Relaxed))
+            .collect();
+        figures_of(&at)
+    }
+}
+
+impl ImageWatch for ImageLog {
+    fn image_done(&self, report: &ImageReport) {
+        if report.failed || report.consumer_fault {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+        let rank = self.images.load(Ordering::Relaxed);
+        if let Some(place) = self.returned.get(rank) {
+            place.store(report.returned.0, Ordering::Relaxed);
+        }
+        self.images.store(rank + 1, Ordering::Release);
+    }
+}
+
+/// The figures of images that came back at the instants `at`, in nanoseconds.
+fn figures_of(at: &[u64]) -> Result<Value, String> {
+    let (Some(first), Some(last)) = (at.first(), at.last()) else {
+        return Err("no image came back during the measure".to_owned());
+    };
+    let mut intervals: Vec<f64> = at
+        .windows(2)
+        .map(|pair| pair[1].saturating_sub(pair[0]) as f64)
+        .collect();
+    if intervals.is_empty() || first == last {
+        return Err("one image alone came back during the measure".to_owned());
+    }
+    intervals.sort_by(f64::total_cmp);
+    let figure = centiles(&intervals);
+    let low = bench_runner::quantile(&intervals, NINETY_NINE);
+    Ok(json!({
+        fields::IMAGES: at.len(),
+        fields::FPS_MEAN: intervals.len() as f64 * NANOS_PER_SECOND / last.saturating_sub(*first) as f64,
+        fields::FPS_LOW: NANOS_PER_SECOND / low,
+        fields::INTERVAL_NS: figure,
+    }))
+}
+
+/// The median and the 99th centile of `sorted`.
+pub fn centiles(sorted: &[f64]) -> Value {
+    json!({
+        fields::MEDIAN: bench_runner::quantile(sorted, bench_runner::MEDIAN),
+        fields::P99: bench_runner::quantile(sorted, NINETY_NINE),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mean counts the intervals, not the images, and the low figure reads the longest ones.
+    /// Faults: one image too many in the mean; the shortest intervals read for the longest.
+    #[test]
+    fn the_figures_read_the_intervals() -> Result<(), String> {
+        // A hundred intervals of 10 ms, then two of 20 ms.
+        let mut at: Vec<u64> = (0..=100).map(|image| image * 10_000_000).collect();
+        at.extend([1_020_000_000, 1_040_000_000]);
+        let figures = figures_of(&at)?;
+        let read = |field: &str| figures[field].as_f64().unwrap_or_default();
+        assert!((read(fields::FPS_MEAN) - 102.0 / 1.04).abs() < 1e-6);
+        assert!((read(fields::FPS_LOW) - 50.0).abs() < 1.0);
+        assert_eq!(figures[fields::INTERVAL_NS][fields::MEDIAN], json!(1e7));
+        assert!(figures_of(&[5]).is_err());
+        Ok(())
+    }
+
+    /// An image past the room is said, never left out of the count. Fault: a log full that gives the
+    /// figures of its first images.
+    #[test]
+    fn a_full_log_gives_no_figure() {
+        let log = ImageLog::new(1);
+        log.images.store(log.returned.len() + 1, Ordering::Release);
+        assert!(log.figures().is_err());
+        log.restart();
+        assert!(log.figures().is_err(), "no image yet");
+    }
+}
