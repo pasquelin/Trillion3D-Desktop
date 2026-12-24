@@ -312,9 +312,10 @@ pub(crate) fn destroy(
 
 #[cfg(test)]
 mod tests {
-    use t3dd_geometry::{BuildParams, build_shape};
+    use t3dd_geometry::build_shape;
 
     use super::*;
+    use crate::settings::{RenderMeshSettings, RenderMeshletSettings, build_params};
 
     /// A seed gives the same shape each time, two seeds rarely the same one, and each can be built.
     /// Faults to see failing: the seed left out; a proportion of zero.
@@ -324,10 +325,14 @@ mod tests {
             seed,
             ..MeshGenerator::default()
         };
+        let params = build_params(
+            &RenderMeshletSettings::default(),
+            &RenderMeshSettings::default(),
+        );
         let shapes: Vec<MeshShape> = (0..64).map(|seed| made(seed).shape()).collect();
         for (seed, shape) in (0..).zip(&shapes) {
             assert_eq!(made(seed).shape(), *shape);
-            let built = build_shape(&shape.desc(), &BuildParams::default());
+            let built = build_shape(&shape.desc(), &params);
             assert!(built.is_ok(), "the seed {seed}: {shape:?}");
         }
         let same = shapes.windows(2).filter(|pair| pair[0] == pair[1]).count();

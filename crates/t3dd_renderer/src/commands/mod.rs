@@ -508,8 +508,7 @@ mod set {
         ctx.with_module_state::<RenderModule, _>(|render| super::instances::list(render, args))?
     }
 
-    /// What the graphics card holds of an entity: its slot, its mesh, its layers, the views that
-    /// may show it.
+    /// What the graphics card holds of an entity: its slot, its mesh, the views that may show it.
     #[command(name = "render.instance.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_ENTITY, SCENE_BUSY), example(args = "{\"entity\":\"0v1\"}"))]
     fn render_instance_get(
         args: &InstanceGetArgs,
@@ -549,8 +548,7 @@ mod set {
         })
     }
 
-    /// What the last images did: the changes applied, the bytes sent, the passes recorded, kept and
-    /// left out.
+    /// What the last images did: the changes, the bytes sent, the passes recorded and left out.
     #[command(name = "render.stats.read", effect = observe, scope = global, idempotent, example(args = "{}"), example(args = "{\"images\":8}"))]
     fn render_stats_read(
         args: &StatsReadArgs,
