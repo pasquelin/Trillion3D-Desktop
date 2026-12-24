@@ -3,6 +3,7 @@
 
 use t3dd_base::NameKey;
 use t3dd_collections::FastMap;
+use t3dd_ecs::SameBits as _;
 
 use super::delta::MeshKey;
 use crate::component::MeshShape;
