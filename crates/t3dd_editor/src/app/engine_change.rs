@@ -448,7 +448,9 @@ mod tests {
         said: Sender<Said>,
         closes: bool,
         /// The entity made before the first change: the session outlives every engine.
-        made: Option<t3dd_ecs::EntityHandle>,
+        made: t3dd_ecs::EntityHandle,
+        /// Whether that entity stood, not saved, as the loop closed.
+        kept: bool,
         /// How many turns the loop took while a change was under way, its commands answered.
         turns_of_changes: u64,
     }
@@ -529,7 +531,15 @@ mod tests {
                         self.asked = (folder, facts);
                         self.leave().unwrap_or_else(|why| panic!("{why}"));
                     }
-                    Told::Close => self.closes = true,
+                    Told::Close => {
+                        // Read while the last engine serves. The choice was let go of by the
+                        // commands of the changes: the entity is chosen again.
+                        let choose = Action::Choose(self.made);
+                        let _chosen = played(&mut self.host, &mut self.session, choose);
+                        self.kept = chosen(&self.session) == self.made
+                            && self.session.editor.history.unsaved();
+                        self.closes = true;
+                    }
                 }
             }
             self.module.follow();
@@ -615,7 +625,8 @@ mod tests {
                 told,
                 said: says,
                 closes: false,
-                made: Some(made),
+                made,
+                kept: false,
                 turns_of_changes: 0,
             };
             assert!(backend.run(&mut program).is_ok(), "the loop ran");
@@ -623,13 +634,7 @@ mod tests {
                 assert!(link.stop_within(TEST_WAIT_LIMIT), "the last host ends");
             }
             assert_eq!(program.module.finish(), Ok(()), "the last engine ends well");
-            // The choice was let go of by the commands of the changes: the entity is chosen again.
-            let made = program.made.map(Action::Choose);
-            let choose = made.unwrap_or(Action::ChooseNone);
-            let _chosen = played(&mut program.host, &mut program.session, choose);
-            let kept = Some(chosen(&program.session)) == program.made
-                && program.session.editor.history.unsaved();
-            (kept, program.turns_of_changes)
+            (program.kept, program.turns_of_changes)
         });
         act(&tell, &said);
         let _told = tell.send(Told::Close);
