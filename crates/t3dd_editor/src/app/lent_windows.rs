@@ -121,7 +121,7 @@ impl LentWindows {
                 any = true;
             }
         }
-        any.then(|| "its loop did not take it".to_owned())
+        any.then(|| refused("its loop did not take it").to_string())
     }
 
     /// Tells the module, by `client`, the windows of `desk` as they are now, the main one held under

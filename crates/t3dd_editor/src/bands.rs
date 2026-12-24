@@ -365,6 +365,9 @@ impl Board {
 
     /// The work of a thread of the editor that helps: asleep until bands wait, or the view is gone.
     fn help_until_closed(&self) {
+        // The first read of the theme by a thread takes its slot, an allocation: made as it starts,
+        // since its first band may come many images later.
+        drop(theme::chart());
         while !self.closed.load(Ordering::Acquire) {
             self.help(false);
             // Woken since the last look, it does not sleep.
