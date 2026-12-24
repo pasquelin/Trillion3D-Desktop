@@ -307,7 +307,9 @@ pub struct ShaderBuildSettings {
 impl ShaderBuildSettings {
     /// Whether a build whose call names no API writes the package of `api`.
     pub(crate) fn builds_for(&self, api: PackageApi) -> bool {
-        self.apis.iter().any(|choice| PackageApi::from(choice) == api)
+        self.apis
+            .iter()
+            .any(|choice| PackageApi::from(choice) == api)
     }
 }
 

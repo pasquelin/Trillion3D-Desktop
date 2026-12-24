@@ -223,7 +223,10 @@ fn misread(fields: &[Field], words: &BTreeSet<String>) -> Vec<String> {
 fn sources(crates: &Path) -> Result<Vec<(String, Source, BTreeSet<String>)>> {
     let mut found = Vec::new();
     for (file, path) in engine_sources(crates)? {
-        if file.split('/').any(|part| part.starts_with(TEST_AIDS_PREFIX)) {
+        if file
+            .split('/')
+            .any(|part| part.starts_with(TEST_AIDS_PREFIX))
+        {
             continue;
         }
         let text = std::fs::read_to_string(&path).map_err(Error::io(action::READ, &path))?;
